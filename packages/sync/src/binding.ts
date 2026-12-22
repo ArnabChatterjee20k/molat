@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type Operation, type Point, type SchemaSpec, type TextRun, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   attrsFromStored,
@@ -171,6 +171,20 @@ interface TextRange {
   readonly at: number;
   readonly length: number;
   readonly attributes: Attributes;
+}
+
+type InsertInline = Extract<Operation, { type: "insert_inline" }>;
+
+/** The part of some text from `from` to `to`. */
+function sliceText(runs: readonly TextRun[], from: number, to: number): TextRun[] {
+  const part: TextRun[] = [];
+  let at = 0;
+  for (const run of runs) {
+    const text = run.text.slice(Math.max(0, from - at), Math.max(0, to - at));
+    if (text !== "") part.push({ ...run, text });
+    at += run.text.length;
+  }
+  return part;
 }
 
 /** Blocks whose form a change can have changed. */
@@ -1140,6 +1154,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * its way: that one, if the block's parent and children allow it. They need not: a block moved and
    * retyped at once comes back under its old parent. Then undefined: the type it showed is stored,
    * or, when it showed none, the first of its kind that fits, since no type is on its way any more.
+   * An empty type would stay for good.
    */
   const typeToStore = (block: Block, parent: BlockId | null): TypeAndAttrs | undefined => {
     if (waitingTypes.get(block.id)?.shown !== block.type) return undefined;
@@ -1152,9 +1167,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (waiting !== undefined && allowsHere(waiting.type)) return waiting;
     const schema = options.schema;
     if (block.type !== "" || schema === undefined) return undefined;
+    const known = (typeof holderType === "string" && Object.hasOwn(schema.blocks, holderType) ? schema.blocks[holderType]!.children : schema.topLevel) ?? Object.keys(schema.blocks);
     const kind = kindOf(block);
-    const known = typeof holderType === "string" && Object.hasOwn(schema.blocks, holderType) ? schema.blocks[holderType]!.children : schema.topLevel;
-    const type = known?.find((name) => Object.hasOwn(schema.blocks, name) && schema.blocks[name]!.kind === kind && takesChildren(name, block));
+    const ofKind = known.filter((name) => Object.hasOwn(schema.blocks, name) && schema.blocks[name]!.kind === kind);
+    // With children of kinds no type takes together, those that don't fit show in another form.
+    const unfit = waitingTypes.get(block.id)!.waiting;
+    if (!ofKind.some((name) => takesChildren(name, block)) && ofKind.includes(unfit.type)) return unfit;
+    const type = ofKind.find((name) => takesChildren(name, block)) ?? ofKind[0];
     return type === undefined ? undefined : { type, attrs: nonEmpty(defaultAttrsOf(type)) };
   };
 
@@ -1561,6 +1580,62 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     ];
   };
 
+  /** Marks changed on the stored offsets `from` to `to`. */
+  const forgetSpanMarks = (text: LimitedText, from: number, to: number): void => {
+    if (text.spans.some(({ at }) => at >= from && at < to)) text.spans = text.spans.map((span) => (span.at >= from && span.at < to ? { ...span, marks: undefined } : span));
+  };
+
+  /**
+   * An edit inside an atom shown as text stores the atom as that text (see editOffset), which arrives
+   * as the text inserted before the atom, and the atom removed. The editor has most of that text
+   * already: these ops change only the rest, so carets beside it and in it stay. `length` is how much is
+   * removed after the inserted text; undefined when no atom shown as text is at either end of that.
+   */
+  const keepingAtomText = (spans: readonly AtomSpan[], { blockId, offset }: InsertInline, inlines: readonly Inline[], length: number): Operation[] | undefined => {
+    if (!inlines.every((inline) => "text" in inline)) return undefined;
+    const first = spans.find((span) => span.at === offset);
+    const last = spans.find((span) => span.at === offset + length - 1);
+    if (first === undefined && last === undefined) return undefined;
+    const inserted = inlines.map((inline) => (inline as TextRun).text).join("");
+    /** How much of the inserted text, from its start or its end, is the atom's, with at least its marks. */
+    const sharedWith = (span: AtomSpan | undefined, most: number, fromEnd: boolean): number => {
+      if (span?.marks === undefined) return 0;
+      const charAt = (text: string, i: number): string => text.charAt(fromEnd ? text.length - 1 - i : i);
+      let shared = 0;
+      for (const inline of fromEnd ? [...inlines].reverse() : inlines) {
+        if (!span.marks.every((mark) => inline.marks?.some((other) => isSameJson(mark, other)))) break;
+        const end = Math.min(most, span.text.length, shared + (inline as TextRun).text.length);
+        while (shared < end && charAt(inserted, shared) === charAt(span.text, shared)) shared++;
+        if (shared < end || end === most || end === span.text.length) break;
+      }
+      // Never between the two halves of a character.
+      const cut = fromEnd ? inserted.length - shared : shared;
+      const cutInSpan = fromEnd ? span.text.length - shared : shared;
+      const isCut = (text: string, at: number): boolean => at > 0 && at < text.length && isHighSurrogate(text.charCodeAt(at - 1)) && isLowSurrogate(text.charCodeAt(at));
+      return shared > 0 && (isCut(inserted, cut) || isCut(span.text, cutInSpan)) ? shared - 1 : shared;
+    };
+    const start = sharedWith(first, inserted.length, false);
+    const end = sharedWith(last, Math.min(inserted.length - start, first === last ? last!.text.length - start : Infinity), true);
+    if (start + end === 0) return undefined;
+    const at = shownOffset(blockId, offset);
+    const removed = shownOffset(blockId, offset + length) - at - start - end;
+    const middle = sliceText(inlines as readonly TextRun[], start, inserted.length - end);
+    const ops: Operation[] = [];
+    if (middle.length > 0) ops.push({ type: "insert_inline", blockId, offset: at + start, inlines: middle });
+    if (removed > 0) ops.push({ type: "remove_inline", blockId, offset: at + inserted.length - end, length: removed });
+    // Marks the text got as the atom became it.
+    let from = 0;
+    for (const { text, marks } of inlines as readonly TextRun[]) {
+      const to = from + text.length;
+      for (const [span, low, high] of [[first, 0, start], [last, inserted.length - end, inserted.length]] as const) {
+        const [a, b] = [Math.max(from, low), Math.min(to, high)];
+        if (a < b) for (const mark of marks ?? []) if (!span!.marks!.some((other) => isSameJson(mark, other))) ops.push({ type: "add_mark", blockId, from: at + a, to: at + b, mark });
+      }
+      from = to;
+    }
+    return ops;
+  };
+
   /** The stored offset of an offset the editor's operation names. An edit inside an atom shown as text first makes it that text. */
   const editOffset = (id: BlockId, offset: number): number => {
     const text = limitedTexts.get(id)!;
@@ -1605,7 +1680,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         if (!limitedTexts.has(op.blockId)) return applyOne(op);
         editOffset(op.blockId, op.to);
         const from = editOffset(op.blockId, op.from);
-        return applyOne({ ...op, from, to: storedOffset(op.blockId, op.to) });
+        const to = storedOffset(op.blockId, op.to);
+        forgetSpanMarks(limitedTexts.get(op.blockId)!, from, to);
+        return applyOne({ ...op, from, to });
       }
       case "split_block": {
         const text = limitedTexts.get(op.blockId);
@@ -1693,7 +1770,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const shownOperations = (ops: readonly Operation[]): Operation[] => {
     const shown: Operation[] = [];
     const changed = noChanges();
-    for (const op of ops) {
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i]!;
       const text = op.type === "insert_block" || op.type === "move_block" || op.type === "remove_block" ? undefined : limitedTexts.get(op.blockId);
       switch (op.type) {
         case "insert_inline": {
@@ -1702,7 +1780,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
             if (op.inlines.some((inline) => !("text" in inline) || (inline.marks?.length ?? 0) > 0)) changed.written.add(op.blockId);
             break;
           }
-          shown.push({ ...op, offset: shownOffset(op.blockId, op.offset), inlines: [...shownContent(op.inlines, text.limits)] });
+          const inlines = shownContent(op.inlines, text.limits);
+          const next = ops[i + 1];
+          if (next?.type === "remove_inline" && next.blockId === op.blockId && next.offset === op.offset + contentSize(op.inlines)) {
+            const kept = keepingAtomText(text.spans, op, inlines, next.length);
+            if (kept !== undefined) {
+              shown.push(...kept);
+              spliceSpans(text, op.offset, next.length, contentSize(op.inlines), atomSpans(op.inlines, text.limits));
+              i++;
+              break;
+            }
+          }
+          shown.push({ ...op, offset: shownOffset(op.blockId, op.offset), inlines: [...inlines] });
           spliceSpans(text, op.offset, 0, contentSize(op.inlines), atomSpans(op.inlines, text.limits));
           break;
         }
@@ -1723,6 +1812,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
             if (op.type === "add_mark") changed.written.add(op.blockId);
           } else if (text.limits?.hidesMark(op.type === "add_mark" ? op.mark.type : op.markType) !== true) {
             shown.push({ ...op, from: shownOffset(op.blockId, op.from), to: shownOffset(op.blockId, op.to) });
+            forgetSpanMarks(text, op.from, op.to);
           }
           break;
         }

@@ -2,7 +2,7 @@
 // schema doesn't allow"). Two valid edits can combine into one: a list retyped while someone adds an
 // item to it. The rule reads only what is stored and the type shown for the parent, so `readDoc` and
 // every editor show the same document, and nobody has to write anything.
-import { defaultSchemaSpec, type Attrs, type BlockKind, type BlockSpec, type Inline, type InlineAtom, type JsonValue, type SchemaSpec, type TextRun } from "@molat/engine";
+import { defaultSchemaSpec, type Attrs, type BlockKind, type BlockSpec, type Inline, type InlineAtom, type JsonValue, type Mark, type SchemaSpec, type TextRun } from "@molat/engine";
 import { sameExtra, sameMarks } from "./layout.ts";
 import { wellFormed } from "./peer-json.ts";
 
@@ -18,10 +18,11 @@ export interface ContentLimits {
   textOf(atom: InlineAtom): string | undefined;
 }
 
-/** An atom shown as text: where it is stored, and its text. */
+/** An atom shown as text: where it is stored, its text, and the marks shown on it (undefined once they changed). */
 export interface AtomSpan {
   readonly at: number;
   readonly text: string;
+  readonly marks: readonly Mark[] | undefined;
 }
 
 export interface ShownForms {
@@ -151,7 +152,7 @@ export function atomSpans(content: readonly Inline[], limits: ContentLimits): At
   let at = 0;
   for (const inline of content) {
     const text = isText(inline) ? undefined : limits.textOf(inline);
-    if (text !== undefined) spans.push({ at, text });
+    if (text !== undefined) spans.push({ at, text, marks: (inline.marks ?? []).filter((mark) => !limits.hidesMark(mark.type)) });
     at += isText(inline) ? inline.text.length : 1;
   }
   return spans;

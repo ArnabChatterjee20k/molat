@@ -408,7 +408,8 @@ what is stored; `applyShown` translates the editor's operations before they are 
 - Typing in an item shown as a task stores the text. Ticking it stores `checked`. The type is stored only
   when they choose another one. When the list's type changes back, the item is what it was.
 - Offsets are mapped past the line breaks and mentions that show as text, which are one long where they are
-  stored. An edit inside a mention's name first stores the mention as that text; an edit beside it doesn't.
+  stored. An edit inside a mention's name first stores the mention as that text; an edit beside it doesn't. Other
+  editors, which show that text already, get only the difference, so carets in and beside the name stay.
 - Splitting, joining, moving, or removing and undoing keeps the hidden parts (`removedForms` holds
   the last 1000 removed blocks that had any).
 
@@ -526,6 +527,10 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - The person who added a line break or a mention can't undo that one step while it shows as text
   (see "Blocks the schema doesn't allow"): undo changes nobody's text and reports a conflict. Their
   other steps still undo. An operation that replaces content in place would lift this (#770).
+- Two people who edit inside one mention's name at the same time, while it shows as text, both store it as
+  text: the name is there twice. Nothing is lost, and both editors show the same.
+- An agent that gives such a block another type gets a reply worked out before the stored formatting shows
+  again, so its hash doesn't match the next read. An edit with that hash is refused as a version conflict.
 - Deleting text with hidden formatting and undoing that brings the text back without the
   formatting, since the editor never had it.
 - Undoing the retype of a list fails when someone else has added an item to it since (#755).

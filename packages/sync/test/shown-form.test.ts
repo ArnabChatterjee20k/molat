@@ -128,6 +128,24 @@ describe("an item whose list became another kind (#748)", () => {
     expect(sync(again)[0]!.children![1]).toMatchObject({ type: "task_item", attrs: { checked: true } });
   });
 
+  it("a list removed while its type waits comes back with a type, whatever mix of items it holds", () => {
+    // B shows L with no type: its new one waits, and its items are of two kinds.
+    const [a, b] = sides([{ id: "L", type: "bullet_list", children: [item("a"), item("c")] }, paragraph("y", { text: "end" })], defaultSchemaSpec);
+    a.apply({ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "x" }] });
+    const typed = Y.encodeStateVector(a.ydoc);
+    blocksOf(b.ydoc).get("c")!.set("type", "task_item");
+    b.ydoc.transact(() => blocksOf(b.ydoc).get("L")!.delete("type"), fromPeer);
+    blocksOf(a.ydoc).get("L")!.set("type", "ordered_list");
+    Y.applyUpdate(b.ydoc, Y.encodeStateAsUpdate(a.ydoc, typed), fromPeer);
+    expect(findBlock(b.editor.doc, "L")!.type).toBe("");
+    b.apply({ type: "remove_block", blockId: "L" });
+    expect(b.run("undo")).toBe(true);
+    expect(storedType(b, "L")).not.toBe("");
+    const [list] = sync([a, b], defaultSchemaSpec);
+    expect(list!.type).toMatch(/_list$/);
+    expect(list!.children).toHaveLength(2);
+  });
+
   it("comes back in its stored form when its removal is undone", () => {
     const both = clash();
     both[0].apply({ type: "remove_block", blockId: "n" });
@@ -266,6 +284,44 @@ describe("text a code block can't have (#753)", () => {
     expect(storedContent(b, "x").some((inline) => "type" in inline && inline.type === "hard_break")).toBe(true);
   });
 
+  describe("a step whose undo the block can't have any more doesn't block the ones before it", () => {
+    const linked = (href: string): Inline => ({ text: "one", marks: [{ type: "link", attrs: { href } }] });
+    const cases: [string, Inline[], Operation[]][] = [
+      ["bold text marked as inline code", [{ text: "one", marks: [{ type: "bold" }] }, { text: " two" }], [{ type: "remove_mark", blockId: "x", from: 0, to: 3, markType: "bold" }, { type: "add_mark", blockId: "x", from: 0, to: 3, mark: { type: "code" } }]],
+      ["a link's address changed", [linked("https://a.example"), { text: " two" }], [{ type: "add_mark", blockId: "x", from: 0, to: 3, mark: { type: "link", attrs: { href: "https://b.example" } } }]],
+      ["bold removed", [{ text: "one", marks: [{ type: "bold" }] }, { text: " two" }], [{ type: "remove_mark", blockId: "x", from: 0, to: 3, markType: "bold" }]],
+      ["bold text deleted", [{ text: "one", marks: [{ type: "bold" }] }, { text: " two" }], [{ type: "remove_inline", blockId: "x", offset: 0, length: 3 }]],
+      ["a line break deleted", [{ text: "one" }, { type: "hard_break" }, { text: " two" }], [{ type: "remove_inline", blockId: "x", offset: 3, length: 1 }]],
+    ];
+    for (const [name, content, ops] of cases) {
+      it(name, () => {
+        const both = sides([paragraph("x", ...content), paragraph("y", { text: "end" })]);
+        const [a, b] = both;
+        b.apply({ type: "insert_inline", blockId: "y", offset: 3, inlines: [{ text: "!" }] });
+        b.apply(...ops);
+        expect(a.run("setBlockType", { type: "code_block" }, caret("x", 0))).toBe(true);
+        const shown = textOf(sync(both)[0]);
+        b.run("undo");
+        expect(textOf(sync(both)[0])).toHaveLength(shown.length);
+        expect(b.run("undo")).toBe(true);
+        expect(sync(both).map(textOf)).toEqual([shown, "end"]);
+        expect(b.editor.can("undo")).toBe(false);
+      });
+    }
+
+    it("an edit in a block that shows with no type now", () => {
+      const both = sides([paragraph("y", { text: "end" }), { id: "k", type: "blockquote", children: [paragraph("q", { text: "in" })] }]);
+      const [a, b] = both;
+      b.apply({ type: "insert_inline", blockId: "y", offset: 3, inlines: [{ text: "!" }] });
+      b.apply({ type: "insert_inline", blockId: "q", offset: 2, inlines: [{ text: "?" }] });
+      blocksOf(a.ydoc).get("k")!.set("type", "table_row");
+      sync(both);
+      b.run("undo");
+      expect(b.run("undo")).toBe(true);
+      expect(findBlock({ blocks: sync(both) }, "y")!.content).toEqual([{ text: "end" }]);
+    });
+  });
+
   it("keeps a caret beside a line break or a mention in place as it becomes text and back", () => {
     for (const [atom, text] of [[{ type: "hard_break" }, "\n"], [mention("Ada"), "@Ada"]] as const) {
       // Before the atom, after it, and at the end of "one|atom|two".
@@ -280,6 +336,35 @@ describe("text a code block can't have (#753)", () => {
         blocksOf(a.ydoc).get("x")!.set("type", "paragraph");
         expect(sync(both)[0]).toEqual(paragraph("x", { text: "one" }, atom, { text: "two" }));
         expect(caretOf(), `back from ${offset}`).toEqual({ blockId: "x", offset });
+      }
+    }
+  });
+
+  it("keeps someone's caret in place when someone else edits inside a mention's name", () => {
+    // "one@Ada Lo two"; the caret's text around it says where it should be afterwards.
+    const comment = { type: "comment", attrs: { thread: "t" } };
+    const edits: [string, Operation, (offset: number) => number][] = [
+      ["typing", { type: "insert_inline", blockId: "x", offset: 6, inlines: [{ text: "ZZ" }] }, (at) => (at <= 6 ? at : at + 2)],
+      ["deleting", { type: "remove_inline", blockId: "x", offset: 5, length: 2 }, (at) => (at <= 5 ? at : Math.max(5, at - 2))],
+      ["deleting from before the name", { type: "remove_inline", blockId: "x", offset: 1, length: 5 }, (at) => (at <= 1 ? at : Math.max(1, at - 5))],
+      ["deleting past the name", { type: "remove_inline", blockId: "x", offset: 6, length: 6 }, (at) => (at <= 6 ? at : Math.max(6, at - 6))],
+      // The tail goes to a new block, and a caret in it goes along.
+      ["splitting", { type: "split_block", blockId: "x", offset: 6, newBlockId: "n" }, (at) => (at <= 6 ? at : at - 6)],
+      ["commenting", { type: "add_mark", blockId: "x", from: 5, to: 7, mark: comment }, (at) => at],
+    ];
+    for (const [name, edit, moved] of edits) {
+      for (let offset = 0; offset <= 14; offset++) {
+        const both = clash({ type: "insert_inline", blockId: "x", offset: 3, inlines: [mention("Ada Lo")] });
+        const [a, b] = both;
+        b.editor.apply({ ops: [], actor: b.editor.actor, selectionAfter: caret("x", offset) });
+        a.apply(edit);
+        sync(both);
+        const { offset: found } = (b.editor.selection as Extract<Selection, { kind: "text" }>).head;
+        // The part of the name in the new block is new there.
+        if (name === "splitting" && offset > 3 && offset < 10) continue;
+        // Text typed exactly at the caret can go on either side of it, as anywhere.
+        const expected = name === "typing" && offset === 6 ? [6, 8] : [moved(offset)];
+        expect(expected, `${name}, from ${offset}`).toContain(found);
       }
     }
   });
