@@ -401,6 +401,49 @@ gets `set_block` plus a full text replace for that block.
   the value Yjs will end with, also when several people set it at once, as far as the updates it
   depends on were received.
 
+## Blocks the schema doesn't allow
+
+Two edits that are each valid can combine into something the schema refuses: a list becomes a task
+list while someone adds a list item, or a paragraph becomes code while someone makes a word in it bold
+(#748, #753). Yjs keeps both. Such a block is **shown in another form and stored as it was**.
+Everyone works out the same form from what is stored (`src/shown-form.ts`), so `readDoc`, every editor, a
+fresh load and the server's REST, MCP and exports show the same, and nobody writes anything for it.
+
+| Stored | Shown |
+|---|---|
+| A type its parent (as shown) doesn't allow | The first type the parent allows of the same kind that can hold the same children. The parent comes first, so the rule runs down the tree |
+| ... and there is none, or the block is an atom | No type (`""`), which an editor shows anywhere, read-only |
+| A type of another kind than the block's, or a required attr missing or refused by its `validate` | No type |
+| Attrs the shown type can't have, or values it refuses | Left out |
+| Marks the block's type can't have | Left out |
+| A line break or a mention in a code block | A newline; `@` and the mention's label, or its id |
+| Another inline item the schema has but not in this block | Its name in brackets, such as `[sticker]` |
+| A type, mark or inline item the schema doesn't have | As it is |
+
+A block that fits where it is, which is nearly all of them, has no state for this and isn't changed.
+
+**What is stored when someone edits such a block** is what they changed, and nothing else. The rest of the binding works in
+what is stored; `applyShown` translates the editor's operations before they are applied, and
+`sendStored` those for the editor. So:
+
+- Typing in an item shown as a task stores the text. Ticking it stores `checked`. The type is stored only
+  when they choose another one. When the list's type changes back, the item is what it was.
+- Offsets are mapped past the line breaks and mentions that show as text, which are one long where they are
+  stored. An edit inside a mention's name first stores the mention as that text; an edit beside it doesn't. Other
+  editors, which show that text already, get only the difference, so carets in and beside the name stay.
+- Splitting, joining, moving, or removing and undoing keeps the hidden parts (`removedForms` holds
+  the last 1000 removed blocks that had any).
+
+While a block's type is on its way, an open editor keeps the last one it saw (see "Out-of-order updates") and shows the
+blocks inside it to match, where `readDoc` has no type for it yet and shows them as stored. They agree again when the
+type arrives.
+
+When a change gives a block another form, the operations for it follow in the same transaction, after those of
+the change: `set_block`, or removals and insertions in its text. The engine checks the schema at the end
+of a transaction, so what comes in between may break it. Past 100 such operations in one block's text, the whole text is
+replaced instead. The work is linear in the blocks and items whose form is looked at: those the change touched, and the
+children of those whose type changed.
+
 ## Values from peers
 
 Anyone in a room can write any Yjs value anywhere, so every value is read defensively
@@ -506,7 +549,15 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.
-- Constraints that depend on block types and two operations together (marks or atoms a block
-  type does not allow after a concurrent type change, a child type a container does not allow)
-  are not repaired here. That is schema normalization, which belongs to the engine. The same goes for a block shown at the top
-  level after a cycle when its type is not in `topLevel`.
+- The person who added a line break or a mention can't undo that one step while it shows as text
+  (see "Blocks the schema doesn't allow"): undo changes nobody's text and reports a conflict. Their
+  other steps still undo. An operation that replaces content in place would lift this (#770).
+- Two people who edit inside one mention's name at the same time, while it shows as text, both store it as
+  text: the name is there twice. Nothing is lost, and both editors show the same.
+- An agent that gives such a block another type gets a reply worked out before the stored formatting shows
+  again, so its hash doesn't match the next read. An edit with that hash is refused as a version conflict.
+- Deleting text with hidden formatting and undoing that brings the text back without the
+  formatting, since the editor never had it.
+- Undoing the retype of a list fails when someone else has added an item to it since (#755).
+- Replicas running a version from before #748 refuse a document that holds such blocks, as they
+  always did. Deploy server and clients together.

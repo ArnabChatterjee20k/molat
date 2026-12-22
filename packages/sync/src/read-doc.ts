@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { blocksOf, field, markEncodingFor, needsChild, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, createPlacer, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { placeholderOf } from "./placeholder.ts";
+import { shownContent, shownFormsOf } from "./shown-form.ts";
 import { SegmentedText, type Segment } from "./segments.ts";
 import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
 
@@ -10,6 +11,8 @@ import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
  * The Molat Doc a Y.Doc holds. Reads everything; use it to load, not on every update.
  * A document whose blocks were all removed reads as one empty paragraph, which is not stored until
  * someone edits it. One that never had a block reads as no blocks: write its starting content first.
+ * A block the schema doesn't allow where concurrent edits left it reads in the form every editor
+ * shows (see LAYOUT.md "Blocks the schema doesn't allow"), not as it is stored.
  * Pass the same schema as to `bindYDoc`: it decides how marks are stored and which one shows
  * when two marks that exclude each other were added concurrently, and which containers left with
  * no stored child are hidden (with none, the engine's default schema decides all three; see LAYOUT.md).
@@ -73,15 +76,25 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     childrenOf.set(placement.parent, siblings);
   }
 
-  const build = (parent: BlockId | null): Block[] => {
+  const forms = shownFormsOf(schema);
+  const build = (parent: BlockId | null, parentType: string | null): Block[] => {
     const siblings = childrenOf.get(parent) ?? [];
     siblings.sort((a, b) => (comesBefore(a, b, rankOf) ? -1 : comesBefore(b, a, rankOf) ? 1 : 0));
     return siblings.map(({ id }) => {
-      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding));
-      return block.children !== undefined ? { ...block, children: build(id) } : block;
+      const entry = entries.get(id)!;
+      const { type: storedType, attrs: storedAttrs, content, ...rest } = readShallowBlock(id, entry, segmentInlines(segments.get(id)?.segment, encoding));
+      const { type, attrs } = forms.typeUnder(parentType, { type: storedType, attrs: storedAttrs }, readKind(entry));
+      const limits = content === undefined ? undefined : forms.limitsOf(type);
+      const block: Block = {
+        ...rest,
+        type,
+        ...(attrs === undefined ? {} : { attrs }),
+        ...(content === undefined ? {} : { content: limits === undefined ? content : shownContent(content, limits) }),
+      };
+      return block.children !== undefined ? { ...block, children: build(id, type) } : block;
     });
   };
-  const blocks = build(null);
+  const blocks = build(null, null);
   if (blocks.length > 0) return { blocks };
   const placeholder = placeholderOf(ydoc, schema);
   return { blocks: placeholder === undefined ? [] : [placeholder.block] };
