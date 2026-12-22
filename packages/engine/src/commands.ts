@@ -1977,17 +1977,12 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
       if (goingContainer(d, current.id, resolving)) continue;
       if (leaveToOtherAuthor(d, current, resolving)) continue;
       takeOut(d, keptOf(d, current, resolving), rejecting);
+      if (blockOf(view(d), current.id) && keptOf(d, block(d, current.id), resolving).length > 0) liftHolders(d, current.id, found, resolving);
       const emptied = blockOf(view(d), current.id);
       if (!emptied) continue;
       if (keptOf(d, emptied, resolving).length > 0) {
         // Nowhere else to put what isn't new with it: it stays for that block's sake, without what is new in it.
-        step(d, { type: "set_block", blockId: current.id, suggestion: null });
-        for (const { blockId, kind } of found) {
-          if (kind !== "insert" || !blockOf(view(d), blockId) || !isWithin(view(d), blockId, current.id) || blockId === current.id) continue;
-          const around = parentOf(d, blockId);
-          step(d, { type: "remove_block", blockId });
-          removeEmptyAncestors(d, around);
-        }
+        keepHolder(d, current.id, found, resolving);
         continue;
       }
       // What it still holds goes first when a block came out of it: someone who is typing in that block may be
@@ -2043,6 +2038,49 @@ function goingContainer(d: Draft, id: BlockId, resolving: ReadonlySet<string>): 
  */
 function keptOf(d: Draft, container: Block, resolving: ReadonlySet<string>): BlockId[] {
   return notNewIn(d, container, resolving).filter((kept) => !isBlank(kept)).map(({ id }) => id);
+}
+
+/** The blocks among `found` that are suggested new inside `container`, as they are now, in document order. */
+function newIn(d: Draft, container: BlockId, found: readonly SuggestedBlock[]): Block[] {
+  return found.flatMap(({ blockId, kind }) => {
+    const inner = kind === "insert" && blockId !== container ? blockOf(view(d), blockId) : undefined;
+    return inner && isWithin(view(d), blockId, container) ? [inner] : [];
+  });
+}
+
+/**
+ * Takes the innermost new blocks that hold something to keep out of a new container that goes, where the
+ * kept block can't stand without them: someone else's item keeps the new list it is in, but not the quote or table around that.
+ */
+function liftHolders(d: Draft, container: BlockId, found: readonly SuggestedBlock[], resolving: ReadonlySet<string>): void {
+  const holders = newIn(d, container, found).filter(({ id, type }) => d.state.schema.topLevel.has(type) && keptOf(d, block(d, id), resolving).length > 0);
+  const outer = new Set<BlockId>();
+  for (const { id } of holders) for (let around = parentOf(d, id); around !== null && around !== container && !outer.has(around); around = parentOf(d, around)) outer.add(around);
+  for (const { id } of holders) {
+    if (outer.has(id)) continue;
+    const from = parentOf(d, id);
+    const lifted = liftOut(d, id, container);
+    if (!lifted.ok) throw new Abort(lifted.error);
+    if (!lifted.value) continue;
+    keepHolder(d, id, found, resolving);
+    removeEmptyAncestors(d, from);
+  }
+}
+
+/** Keeps a new block whose suggestion is rejected for what it holds, without what is new in it. */
+function keepHolder(d: Draft, holder: BlockId, found: readonly SuggestedBlock[], resolving: ReadonlySet<string>): void {
+  // From the end back, so a container is looked at once what is new in it is gone.
+  for (const { id } of newIn(d, holder, found).reverse()) {
+    const inner = blockOf(view(d), id);
+    if (!inner || leaveToOtherAuthor(d, inner, resolving)) continue;
+    const around = parentOf(d, id);
+    if (keptOf(d, inner, resolving).length > 0) step(d, { type: "set_block", blockId: id, suggestion: null });
+    else {
+      step(d, { type: "remove_block", blockId: id });
+      removeEmptyAncestors(d, around);
+    }
+  }
+  step(d, { type: "set_block", blockId: holder, suggestion: null });
 }
 
 /** Whether a block and all in it hold no text, no atom and no suggestion. */

@@ -616,11 +616,15 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
   const first = !isNew && block.children && mode.rangeDeletion === undefined ? keptTextIn(block, "first") : undefined;
   if (first?.suggestion?.kind === "join") return pendingChange(first);
   if (isNew) {
-    for (const carried of notNewIn(d, block)) {
+    const kept = notNewIn(d, block);
+    for (const carried of kept) {
       if (carried.suggestion && !isOwnSuggestion(carried.suggestion, mode.actor)) return pendingChange(carried);
       if (ownInsertedAround(d, carried.id, mode.actor)) return pendingChange(carried);
       const removed = suggestBlockRemoval(d, mode, { type: "remove_block", blockId: carried.id });
       if (!removed.ok) return removed;
+    }
+    // Only once all have gone back: one may go back into another that was still in here.
+    for (const carried of kept) {
       // With no former place to go back to, it is suggested for removal beside this block, not gone with it.
       if (!blockOf(view, carried.id) || !isWithin(view, carried.id, block.id)) continue;
       const lifted = liftOut(d, carried.id, block.id);

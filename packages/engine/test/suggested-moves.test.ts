@@ -335,6 +335,88 @@ describe("rejecting keeps the text a suggestion did not add", () => {
     expect(resolve(typed, "rejectSuggestions")).toEqual({ blocks: [p("a"), p("k", "kept")] });
   });
 
+  describe("someone else's suggested Enter in a line that a suggestion put in nested new blocks", () => {
+    const quoted = ["toggleContainer", { type: "blockquote" }] as const;
+    const listed = ["toggleList", { type: "bullet_list" }] as const;
+    const before = (): Doc => ({ blocks: [p("b", "t1"), p("z")] });
+    /** The line with these put around it by one suggestion, in a suggested new table or not. */
+    const wrapped = (commands: readonly (typeof quoted | typeof listed)[], inTable: boolean): Doc => {
+      const editor = createEditor({ doc: before(), actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId: "b", offset: 0 }, head: { blockId: "b", offset: 0 } } });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      if (inTable) {
+        const table: Block = { id: "t", type: "table", children: [{ id: "row", type: "table_row", children: [{ id: "cell", type: "table_cell", children: [p("in", "")] }] }] };
+        expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: table }, move("b", "cell", 1)], actor: user }));
+      }
+      for (const [command, args] of commands) expectOk(editor.run(command, args));
+      return valid(editor.doc);
+    };
+    const idsBy = (doc: Doc, actor: Actor) => [...new Set(findBlockSuggestions(doc).filter((found) => (found.author as Actor).id === actor.id).map((found) => found.suggestion))];
+    const readable = (doc: Doc) => [...textBlocks(doc)].map((block) => block.content!.map((inline) => ("text" in inline ? inline.text : "")).join("")).filter((text) => text !== "");
+    const characters = (doc: Doc) => readable(doc).join("").split("").sort().join("");
+    const rejectEach = (doc: Doc, actor: Actor) => idsBy(doc, actor).reduce((left, id) => (findBlockSuggestions(left).some((found) => found.suggestion === id) ? resolve(left, "rejectSuggestion", [id]) : left), doc);
+
+    for (const [name, commands] of [
+      ["a quote, then a list", [quoted, listed]],
+      ["a list, then a quote", [listed, quoted]],
+      ["a quote, a list and a quote", [quoted, listed, quoted]],
+      ["a list, a quote and a list", [listed, quoted, listed]],
+      ["two quotes and a list", [quoted, quoted, listed]],
+      ["a list", [listed]],
+    ] as const) {
+      for (const inTable of [false, true]) {
+        it(`${name}${inTable ? ", in a new table" : ""}: rejecting those keeps the text, whichever is resolved first`, () => {
+          for (const offset of [0, 1, 2]) {
+            const split = createEditor({ doc: wrapped(commands, inTable), actor: other, now: () => 0, selection: { kind: "text", anchor: { blockId: "b", offset }, head: { blockId: "b", offset } } });
+            expectOk(split.run("setSuggesting", { on: true }));
+            expectOk(split.run("splitBlock"));
+            const both = valid(split.doc);
+            const lines = ["t1".slice(0, offset), "t1".slice(offset), "z"].filter((text) => text !== "");
+
+            const alone = rejectEach(both, user);
+            expect(idsBy(alone, user)).toEqual([]);
+            expect(characters(alone), `at ${offset}`).toBe("1tz");
+            expect(idsOf(alone).length === 0 ? alone : resolve(alone, "rejectSuggestions")).toEqual(before());
+            if (findBlockSuggestions(both).some((found) => found.kind === "insert" && (found.author as Actor).id === other.id && findBlock(both, found.blockId)!.type === "list_item")) {
+              // A suggested item needs its list, which stays where it is: the line may go back to a place after it.
+              expect(readable(alone).sort(), `at ${offset}`).toEqual([...lines].sort());
+              expect(idsBy(alone, other)).toEqual(idsBy(both, other));
+              expect(readable(resolve(alone, "acceptSuggestions")).sort()).toEqual([...lines].sort());
+            }
+
+            expect(rejectEach(rejectEach(both, other), user)).toEqual(before());
+            // Accepting it first waits for the new blocks around it, or it stays when they are rejected.
+            const reviewing = createEditor({ doc: both, actor: reviewer });
+            const accepted = reviewing.run("acceptSuggestion", { suggestion: idsBy(both, other)[0]! });
+            if (!accepted.ok) expect(accepted.error.code).toBe("command_not_applicable");
+            expect(readable(reviewing.doc)).toEqual(readable(both));
+            expect(characters(rejectEach(valid(reviewing.doc), user)), `at ${offset}, accepted first: ${accepted.ok}`).toBe("1tz");
+          }
+        });
+      }
+    }
+  });
+
+  it("a list kept for someone else's item leaves the new quote around it, and what is new in it goes", () => {
+    const at = (doc: Doc, actor: Actor, ...edits: (readonly [string, Record<string, unknown>?])[]): Doc => {
+      const editor = createEditor({ doc, actor, now: () => 0, selection: { kind: "text", anchor: { blockId: "b", offset: 1 }, head: { blockId: "b", offset: 1 } } });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      for (const [command, args] of edits) expectOk(editor.run(command, args));
+      return valid(editor.doc);
+    };
+    const wrapped = at({ blocks: [p("b", "t1"), p("z")] }, user, ["toggleContainer", { type: "blockquote" }], ["toggleList", { type: "bullet_list" }]);
+    const own = findBlockSuggestions(wrapped)[0]!.suggestion;
+    const item = [...findBlock(wrapped, wrapped.blocks[0]!.id)!.children![0]!.children!][0]!.id;
+    const added = suggest(wrapped, [{ type: "insert_block", parentId: item, index: 0, block: p("n", "new") }]);
+    const both = at(added, other, ["splitBlock"]);
+    const mine = [...new Set(findBlockSuggestions(both).filter((found) => (found.author as Actor).id === user.id).map((found) => found.suggestion))];
+    expect(mine).toContain(own);
+    const left = resolve(both, "rejectSuggestions", mine);
+    expect(left.blocks.map((block) => block.type)).toEqual(["bullet_list", "paragraph", "paragraph"]);
+    expect(texts(left)).toEqual(["1", "t", "z"]);
+    expect(findBlockSuggestions(left).every((found) => (found.author as Actor).id === other.id)).toBe(true);
+    expect(resolve(left, "rejectSuggestions")).toEqual({ blocks: [p("b", "t1"), p("z")] });
+  });
+
   it("no text is joined into a former place, by a key, a range delete or an op; an empty line is", () => {
     const doc = suggest({ blocks: [p("a", "ab"), p("tail"), p("z")] }, [{ type: "insert_block", parentId: null, index: 0, block: quote("new", p("n", "new")) }, move("a", "new", 1)]);
     const spot = placeOf(doc, "a");
