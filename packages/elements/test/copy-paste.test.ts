@@ -2,7 +2,7 @@
 // Copying each kind of block and inline from <molat-editor> and pasting it back: it comes back as itself.
 import { chartBlock } from "@molat/charts";
 import { embedAttrsFor, embedBlock } from "@molat/embeds";
-import { createEditor, defineBlock, type Attrs, type Block, type BlockId, type Editor, type Inline } from "@molat/engine";
+import { createEditor, defineBlock, isTextRun, type Attrs, type Block, type BlockId, type Editor, type Inline } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
@@ -65,15 +65,20 @@ function mount(blocks: Block[], caret: BlockId): { element: MolatEditor; control
   return { element, controller };
 }
 
+/** What a copy or cut of the DOM selection puts on the clipboard, or nothing when the view leaves it to the browser. */
+function dispatchCopy(element: MolatEditor, type: "copy" | "cut"): Record<string, string> | null {
+  const data: Record<string, string> = {};
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { setData: (type: string, value: string) => (data[type] = value) } });
+  element.querySelector(".molat-editor-surface")!.dispatchEvent(event);
+  return event.defaultPrevented ? data : null;
+}
+
 /** What a copy of everything in the editor puts on the clipboard, by the view or else as the browser does. */
 function copyAll(element: MolatEditor): Record<string, string> {
   const surface = element.querySelector(".molat-editor-surface")!;
   document.getSelection()!.selectAllChildren(surface);
-  const data: Record<string, string> = {};
-  const event = new Event("copy", { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "clipboardData", { value: { setData: (type: string, value: string) => (data[type] = value) } });
-  surface.dispatchEvent(event);
-  return event.defaultPrevented ? data : { "text/html": surface.innerHTML, "text/plain": "plain text" };
+  return dispatchCopy(element, "copy") ?? { "text/html": surface.innerHTML, "text/plain": "plain text" };
 }
 
 function paste(element: MolatEditor, data: Record<string, string>): void {
@@ -98,6 +103,64 @@ describe("copying from the editor and pasting back", () => {
       const { element, controller } = mount([p("empty")], "empty");
       paste(element, data);
       expect(controller.doc.blocks.map((pasted) => shape(pasted))).toEqual([line("before"), block, line("after")].map((copied) => shape(copied)));
+    });
+  }
+
+  /** Cuts from one block's text to another's, and pastes that into an empty document. */
+  function cutAndPaste(block: Block, from: readonly [BlockId, number], to: readonly [BlockId, number]): unknown[] {
+    const source = mount([line("before"), block], "before");
+    const textIn = (id: BlockId) => document.createTreeWalker(source.element.querySelector(`[data-block-id="${id}"]`)!, NodeFilter.SHOW_TEXT).nextNode()!;
+    document.getSelection()!.setBaseAndExtent(textIn(from[0]), from[1], textIn(to[0]), to[1]);
+    const data = dispatchCopy(source.element, "cut")!;
+    source.element.remove();
+    const { element, controller } = mount([p("empty")], "empty");
+    paste(element, data);
+    return controller.doc.blocks.map((pasted) => shape(pasted));
+  }
+
+  it("keeps a list, its checks and a table when some of their items or rows are cut", () => {
+    const tasks = cases["task list"]!;
+    expect(cutAndPaste(tasks, ["x0-text", 0], ["x1-text", 7])).toEqual([shape(tasks)]);
+    const table = anchoredTable([["a", "b"], ["c", "d"], ["e", "f"]], "t");
+    const [cut] = cutAndPaste(table, ["pa", 0], ["pd", 1]) as { type: string; children: { type: string }[] }[];
+    expect(cut!.children.map((child) => child.type)).toEqual(["table_column", "table_column", "table_row", "table_row"]);
+  });
+
+  it("keeps the spaces and line breaks at the ends of cut text", () => {
+    const code: Block = { id: "x", type: "code_block", content: [{ text: "a\n  b\nc" }] };
+    expect(cutAndPaste(code, ["x", 1], ["x", 6])).toEqual([shape(p("x", { type: "hard_break" }, { text: "  b" }, { type: "hard_break" }))]);
+    expect(cutAndPaste(p("x", { text: "the  brown fox" }), ["x", 3], ["x", 11])).toEqual([shape(p("x", { text: "  brown " }))]);
+  });
+
+  it("keeps text in elements from elsewhere that are named like blocks", () => {
+    const { element, controller } = mount([p("empty")], "empty");
+    const html = `<figure data-type="image"><img src="https://example.com/a.png"><figcaption>Cap</figcaption></figure><div data-type="image"><p>no image</p></div><div data-type="embed"><p>no address</p></div><div data-type="poll" data-attrs='{"question":"Q"}'>with it</div><div data-block-id="u" data-type="unheard" data-rendition=""><p>shown</p></div><p>by <span data-atom="unheard">@ana</span></p>`;
+    paste(element, { "text/html": html, "text/plain": "plain" });
+    const read = controller.doc.blocks.map((block) => (block.content ? block.content.map((inline) => (isTextRun(inline) ? inline.text : "?")).join("") : block.type));
+    expect(read).toEqual(["image", "Cap", "no image", "no address", "poll", "with it", "shown", "by @ana"]);
+  });
+
+  it("reads custom blocks when one is listed twice", () => {
+    const at = { blockId: "empty", offset: 0 };
+    const controller = createEditor({ doc: { blocks: [p("empty")] }, blocks: customBlocks, selection: { kind: "text", anchor: at, head: at } });
+    const element = document.createElement("molat-editor") as MolatEditor;
+    element.viewOptions = { customBlocks: [...customBlocks, pollBlock] };
+    element.controller = controller;
+    document.body.append(element);
+    paste(element, { "text/html": `<h2>T</h2><test-poll data-block-id="t" data-type="poll" data-attrs='{"question":"Q"}'></test-poll>`, "text/plain": "plain" });
+    expect(controller.doc.blocks.map((block) => block.type)).toEqual(["heading", "poll", "paragraph"]);
+  });
+
+  for (const [place, isSuggesting] of [["a table cell", false], ["an empty line while suggesting", true]] as const) {
+    it(`keeps every heading and list of 100 sections with 25 tables pasted into ${place}`, () => {
+      const section = (i: number) => `<h2>h</h2><p>p</p><ul><li>a</li><li>b</li></ul>${i % 4 === 0 ? `<table><tr><td>${["c", "<ul><li>c</li></ul>", "<h3>c</h3>"][i % 3]}</td></tr></table>` : ""}`;
+      const { element, controller } = isSuggesting ? mount([p("empty")], "empty") : mount([anchoredTable([["y"]], "t")], "py");
+      if (isSuggesting) controller.run("setSuggesting", { on: true });
+      paste(element, { "text/html": `<p>s</p>${Array.from({ length: 100 }, (_, i) => section(i)).join("")}`, "text/plain": "plain" });
+      const blocks = isSuggesting ? controller.doc.blocks : controller.doc.blocks[0]!.children!.at(-1)!.children![0]!.children!;
+      const count = (type: string) => blocks.filter((block) => block.type === type).length;
+      // Unwrapped tables give what their cells hold: 9 lists and 8 headings.
+      expect([count("heading"), count("bullet_list"), count("table")]).toEqual(isSuggesting ? [100, 100, 25] : [108, 108, 0]);
     });
   }
 
