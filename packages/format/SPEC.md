@@ -274,6 +274,10 @@ HTML copied from the editor names its blocks and marks (`data-type`, `data-mark`
 only as HTML does: a heading's level, a code block's language, the image in a `<figure>`, a link's
 `href`. `fromHTML` reads those too, takes `header` in `data-attrs` of a `<tr>` or `<col>` as that row or
 column being a header, and reads an inline atom without an attr its type requires as its text.
+A block without children that lacks a required attr is read by its tag, so its text stays, and text
+beside the image in a `<figure>`, such as a caption, follows the image. The spaces of inline elements
+with `white-space: pre-wrap` are kept, as browsers copy part of a line. With the read option
+`readsUnknownByTag`, used for pastes, types the schema doesn't know are read by tag too.
 
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,

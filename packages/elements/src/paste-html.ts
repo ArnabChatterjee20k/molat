@@ -1,5 +1,5 @@
-import { defaultSchemaSpec, isTextRun } from "@molat/engine";
-import type { Attrs, AttrSpec, Block, Inline, Mark, SchemaSpec } from "@molat/engine";
+import { defaultSchemaSpec, isTextRun, schemaWithBlocks } from "@molat/engine";
+import type { Attrs, AttrSpec, Block, BlockDefinition, Inline, Mark, SchemaSpec } from "@molat/engine";
 import { fromHTML } from "@molat/format";
 
 const MAX_LEVELS = 200;
@@ -12,8 +12,15 @@ const MAX_LEVELS = 200;
  * HTML can't be read (too long, nested too deep), so the view pastes the plain text instead.
  */
 export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
-  const result = fromHTML(html, schema);
+  const result = fromHTML(html, schema, { readsUnknownByTag: true });
   return result.ok ? withoutUnknownNames(result.value.blocks, schema) : null;
+}
+
+/** The default schema with an app's blocks, for reading what is pasted. A block named like another one is left out rather than refused with the rest. */
+export function pasteSchema(customBlocks: readonly BlockDefinition[]): SchemaSpec {
+  const byType = new Map<string, BlockDefinition>();
+  for (const block of customBlocks) if (!has(defaultSchemaSpec.blocks, block.type) && !has(defaultSchemaSpec.atoms, block.type) && !byType.has(block.type)) byType.set(block.type, block);
+  return schemaWithBlocks(defaultSchemaSpec, [...byType.values()]);
 }
 
 const has = (record: object, name: string): boolean => Object.prototype.hasOwnProperty.call(record, name);
