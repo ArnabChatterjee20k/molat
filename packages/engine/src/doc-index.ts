@@ -131,9 +131,9 @@ export function shellOf(view: DocView, id: BlockId): BlockShell | undefined {
   return peekBlock(view, id);
 }
 
-/** The ids of a block's children, in order. */
-export function childIdsOf(view: DocView, id: BlockId): BlockId[] {
-  return peekSiblings(view, id).map((child) => child.id);
+/** The ids of a block's children, in order; undefined when it holds none by nature (a text block, an atom), which is not the same as an empty container. */
+export function childIdsOf(view: DocView, id: BlockId): BlockId[] | undefined {
+  return peekBlock(view, id)?.children?.map((child) => child.id);
 }
 
 export function siblingsOf(view: DocView, parentId: BlockId | null): readonly Block[] {

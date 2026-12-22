@@ -2,14 +2,15 @@
 // may keep a document, block or list they were given, so none of those may ever change. Everything
 // given out here is frozen, which makes a stray write throw, and compared with a deep copy at the end.
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { applyOperation, commandNames, createEditor, createState, defaultSchema, defineBlock, fail, findBlock, findBlockSuggestions, findPlace, invertOperations, ok, runCommand } from "../src/index.ts";
-import type { Actor, Block, BlockCommandContext, BlockId, Doc, Editor, Operation, Selection } from "../src/index.ts";
+import type { Actor, Block, BlockCommandContext, BlockId, Doc, Editor, EditorState, Operation, Selection } from "../src/index.ts";
 import { runOperation, startRun } from "../src/apply-operation.ts";
 import { blockOf, nextBlock, peekBlock, peekSiblings, previousBlock, siblingsOf } from "../src/doc-index.ts";
 import type { DocView } from "../src/doc-index.ts";
 import { contentLength } from "../src/inline.ts";
+import { createSuggestionMode } from "../src/suggest.ts";
 
 const user: Actor = { kind: "user", id: "u" };
 const peer: Actor = { kind: "user", id: "peer" };
@@ -45,18 +46,36 @@ function chooser(picks: readonly number[]) {
 }
 type Chooser = ReturnType<typeof chooser>;
 
-// Documents of paragraphs, quotes and lists, a few levels deep.
-type Shape = null | { readonly isList: boolean; readonly items: readonly Shape[] };
+// Documents of paragraphs, quotes, lists and tables, a few levels deep, with blocks of types the schema
+// doesn't know anywhere, directly in lists too.
+type Leaf = "paragraph" | "unknown text" | "unknown atom" | "table";
+type Shape = Leaf | { readonly kind: "quote" | "list" | "unknown container"; readonly items: readonly Shape[] };
+const leaf = fc.constantFrom<Leaf>("paragraph", "paragraph", "paragraph", "paragraph", "table", "unknown text", "unknown atom");
 const { shape } = fc.letrec<{ shape: Shape }>((tie) => ({
-  shape: fc.oneof({ maxDepth: 3, weight: 2, arbitrary: fc.constant(null) }, { weight: 2, arbitrary: fc.record({ isList: fc.boolean(), items: fc.array(tie("shape"), { minLength: 1, maxLength: 4 }) }) }),
+  shape: fc.oneof(
+    { maxDepth: 3, weight: 2, arbitrary: leaf },
+    { weight: 2, arbitrary: fc.record({ kind: fc.constantFrom("quote" as const, "quote" as const, "list" as const, "list" as const, "unknown container" as const), items: fc.array(tie("shape"), { minLength: 1, maxLength: 4 }) }) },
+    { weight: 1, arbitrary: fc.constant<Shape>({ kind: "unknown container", items: [] }) },
+  ),
 }));
 const docArb: fc.Arbitrary<Doc> = fc.array(shape, { minLength: 1, maxLength: 6 }).map((shapes) => {
   let next = 0;
+  const newId = () => `b${next++}`;
+  const text = (type: string): Block => {
+    const id = newId();
+    return { id, type, content: [{ text: `text${id}` }] };
+  };
   const build = (item: Shape): Block => {
-    const id = `b${next++}`;
-    if (!item) return { id, type: "paragraph", content: [{ text: `text${id}` }] };
-    if (!item.isList) return { id, type: "blockquote", children: item.items.map(build) };
-    return { id, type: "bullet_list", children: item.items.map((child) => ({ id: `b${next++}`, type: "list_item", children: [build(null), ...(child ? [build(child)] : [])] })) };
+    if (item === "paragraph") return text("paragraph");
+    if (item === "unknown text") return text("future_text");
+    if (item === "unknown atom") return { id: newId(), type: "future_atom" };
+    if (item === "table") {
+      const row = (): Block => ({ id: newId(), type: "table_row", children: [0, 1].map(() => ({ id: newId(), type: "table_cell", children: Array.from({ length: 1 + (next % 4) }, () => text("paragraph")) })) });
+      return { id: newId(), type: "table", children: [row(), row()] };
+    }
+    if (item.kind === "quote") return { id: newId(), type: "blockquote", children: item.items.map(build) };
+    if (item.kind === "unknown container") return { id: newId(), type: "future_box", children: item.items.map(build) };
+    return { id: newId(), type: "bullet_list", children: item.items.map((child) => (child === "unknown text" ? build(child) : { id: newId(), type: "list_item", children: [text("paragraph"), ...(child === "paragraph" ? [] : [build(child)])] })) };
   };
   return { blocks: shapes.map(build) };
 });
@@ -134,6 +153,34 @@ function editorKeeping(doc: Doc, keeper: Keeper, choose: Chooser): Editor {
   return editor;
 }
 
+/**
+ * What a command does from a state, or the error it throws, with new ids counted up. With `isCopying`
+ * every operation copies the lists it changes, as all did before #643: a run sees none as its own.
+ */
+function outcomeOf(state: EditorState, name: string, args: Record<string, unknown> | undefined, isSuggesting: boolean, isCopying: boolean): unknown {
+  let count = 0;
+  const ids = vi.spyOn(globalThis.crypto, "getRandomValues").mockImplementation((bytes) => {
+    count++;
+    for (let i = 0; i < 4; i++) (bytes as Uint8Array)[i] = Math.floor(count / 36 ** i) % 36;
+    return bytes;
+  });
+  const { has } = Set.prototype;
+  const copying = isCopying
+    ? vi.spyOn(Set.prototype, "has").mockImplementation(function (this: Set<unknown>, item: unknown) {
+        return !Array.isArray(item) && has.call(this, item);
+      })
+    : undefined;
+  try {
+    const result = runCommand(state, name, args, user, { dryRun: true, time: 0, ...(isSuggesting ? { suggesting: createSuggestionMode(user, null) } : {}) });
+    return result.ok ? { doc: result.value.state.doc, transaction: result.value.transaction } : result;
+  } catch (error) {
+    return String(error);
+  } finally {
+    copying?.mockRestore();
+    ids.mockRestore();
+  }
+}
+
 const builtIn: readonly [name: string, args?: Record<string, unknown>][] = [
   ["deleteSelection"],
   ["deleteBackward"],
@@ -154,6 +201,16 @@ const builtIn: readonly [name: string, args?: Record<string, unknown>][] = [
 ];
 
 describe("documents, blocks and lists given out", () => {
+  it("don't change when the block before, read with previousBlock, is a container this run emptied", () => {
+    const quote: Block = { id: "quote", type: "blockquote", children: [{ id: "inside", type: "paragraph", content: [{ text: "in" }] }] };
+    const run = startRun({ blocks: [quote, { id: "after", type: "paragraph", content: [{ text: "after" }] }] }, defaultSchema);
+    expect(runOperation(run, { type: "remove_block", blockId: "inside" }).ok).toBe(true);
+    const keeper = createKeeper();
+    expect(keeper.keep(previousBlock(run.view, "after"))).toEqual({ ...quote, children: [] });
+    expect(runOperation(run, { type: "move_block", blockId: "after", parentId: "quote", index: 0 }).ok).toBe(true);
+    keeper.expectUnchanged();
+  });
+
   it("only uses commands that exist", () => {
     for (const [name] of builtIn) expect(commandNames).toContain(name);
   });
@@ -206,6 +263,20 @@ describe("documents, blocks and lists given out", () => {
           }
         }
         keeper.expectUnchanged();
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("leave every command doing what it does when each operation copies the lists it changes", () => {
+    fc.assert(
+      fc.property(docArb, picksArb, (doc, picks) => {
+        const choose = chooser(picks);
+        for (let i = 0; i < 5; i++) {
+          const [name, args] = choose.of(builtIn);
+          const state = createState({ doc, selection: randomSelection(doc, choose) });
+          for (const isSuggesting of [false, true]) expect(outcomeOf(state, name, args, isSuggesting, false), name).toEqual(outcomeOf(state, name, args, isSuggesting, true));
+        }
       }),
       { numRuns: propertyRuns() },
     );

@@ -1072,6 +1072,7 @@ function liftItems(d: Draft, itemIds: readonly BlockId[]): void {
 
 /**
  * Moves the blocks of items `start`..`end` of a list out to the list's parent, where the items were.
+ * A block that sits in the list without being an item (unknown text, say) moves out whole.
  * The items after them stay a list of the same kind, and a numbered one goes on counting.
  */
 function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: number): void {
@@ -1098,16 +1099,19 @@ function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: numbe
     step(d, { type: "insert_block", parentId, index: listIndex + 1, block: { id: tailId, type: list.type, ...(tailAttrs ? { attrs: tailAttrs } : {}), ...extra, children: [] } });
     tail.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: tailId, index: i }));
   }
+  const emptied: BlockId[] = [];
   for (const itemId of items.slice(start, end + 1)) {
-    for (const child of childIdsOf(view(d), itemId)) step(d, { type: "move_block", blockId: child, parentId, index: at++ });
+    const children = childIdsOf(view(d), itemId);
+    if (children) emptied.push(itemId);
+    for (const id of children ?? [itemId]) step(d, { type: "move_block", blockId: id, parentId, index: at++ });
   }
-  if (childIdsOf(view(d), listId).length === end - start + 1) {
+  if (childIdsOf(view(d), listId)!.length === emptied.length) {
     // Only the emptied items are left: the list goes with them.
     step(d, { type: "remove_block", blockId: listId });
     removeEmptyAncestors(d, parentId);
     return;
   }
-  for (const itemId of items.slice(start, end + 1)) step(d, { type: "remove_block", blockId: itemId });
+  for (const itemId of emptied) step(d, { type: "remove_block", blockId: itemId });
 }
 
 /**
@@ -1120,6 +1124,7 @@ function outdentItems(d: Draft, listId: BlockId, start: number, end: number): vo
   const moving = items.slice(start, end + 1);
   const tail = items.slice(end + 1);
   const last = moving[moving.length - 1]!;
+  if (tail.length > 0 && !block(d, last).children) return notApplicable("The items after this block can't become its sub-list: it can't hold blocks.", "Select the items after it too.");
   const parentItemId = parentOf(d, listId)!;
   const outerList = parentOf(d, parentItemId)!;
   const nestedAttrs = freshListAttrs(d, list);
@@ -1353,13 +1358,13 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const itemId = place.parentId!;
     const itemType = shellOf(view(d), itemId)!.type;
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
-    if (exitsEmptyItem && text.length === 0 && childIdsOf(view(d), itemId).length === 1) return liftItem(d, itemId);
+    if (exitsEmptyItem && text.length === 0 && childIdsOf(view(d), itemId)!.length === 1) return liftItem(d, itemId);
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const listId = parentOf(d, itemId)!;
     const newItemId = newBlockId(d);
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, children: [] } });
-    const moving = childIdsOf(view(d), itemId).slice(place.index + 1);
+    const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
