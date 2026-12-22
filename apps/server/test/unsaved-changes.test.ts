@@ -258,6 +258,18 @@ describe("a change that could not be stored", () => {
     await room.close();
   });
 
+  it("doesn't stop the room when it goes on from content that was removed for good", async () => {
+    const room = await Room.load("d", createMemoryStore(), options, createMetrics());
+    const peer = fakePeer("sender");
+    room.join(peer);
+    room.receive(peer, updateMessage(update([[7, 0, (e) => gc(e, 3)]])));
+    room.receive(peer, updateMessage(update([[7, 0, (e) => (encoding.writeUint8(e, 4), encoding.writeVarUint(e, 1), encoding.writeVarString(e, "body"), encoding.writeVarString(e, "abcde"))]])));
+    expect(peer.closedWith).toBeNull();
+    expect(room.isFailed).toBe(false);
+    expect(Y.getState(room.doc.store, 7)).toBe(5);
+    await room.close();
+  });
+
   it("is refused when it puts content the document has somewhere else", async () => {
     const room = await Room.load("d", createMemoryStore(), options, createMetrics());
     const [first, second] = [fakePeer("first"), fakePeer("second")];

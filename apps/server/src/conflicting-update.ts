@@ -10,9 +10,9 @@ import { isSameValue } from "./restore.ts";
 type Structs = ReturnType<typeof Y.decodeUpdate>["structs"];
 
 /**
- * `update` as Yjs can apply it. When an item is partly known, and the known part was removed for good, Yjs throws as it
- * tries to attach the rest. An editor sends that when it typed on in a block someone else removed, and sends all of it
- * again. Then only what is new to the document is left in the update.
+ * `update` as Yjs can apply it. An item may be partly known, with the known part removed for good: an editor that typed on
+ * in a block someone else removed, and sends all of it again, sends one. Yjs takes it when the block is gone, and throws
+ * when what the item belongs to is still there. So then only what is new to the document is left in the update.
  */
 export function applicableTo(doc: Y.Doc, update: Uint8Array, structs: Structs): Uint8Array {
   const continuesRemoved = structs.some((struct) => {
