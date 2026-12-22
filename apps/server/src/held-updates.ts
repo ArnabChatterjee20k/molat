@@ -4,6 +4,7 @@
 // tells whose update failed: a harmless edit would fail because of what someone else left waiting, now and at every later
 // load. So they are taken out of the document and applied on their own, once what they wait for is there.
 import * as Y from "yjs";
+import { isConflicting } from "./conflicting-update.ts";
 
 export interface HeldUpdate {
   /** What the document could not take yet. */
@@ -33,6 +34,17 @@ export class HeldUpdates {
     return this.held.map((update) => update.row);
   }
 
+  /** What waits, as updates. */
+  updates(): Uint8Array[] {
+    return this.held.map(({ update }) => update);
+  }
+
+  /** Takes what a snapshot left waiting out of the document. Undefined when nothing was left, or when all of it is already held. */
+  takeFromSnapshot(row?: Uint8Array): HeldUpdate | undefined {
+    const waiting = takeWaiting(this.doc);
+    return waiting === undefined || this.isHolding(waiting.update) ? undefined : this.hold(waiting, row ?? waiting.update);
+  }
+
   /**
    * Takes what the latest update left waiting out of the document. `row` is the stored row it came from; without one the
    * update is new, and is its own row. Undefined when nothing was left, or when the same is already held.
@@ -41,10 +53,49 @@ export class HeldUpdates {
     const waiting = takeWaiting(this.doc);
     if (waiting === undefined) return undefined;
     if (row === undefined && this.held.some(({ update }) => isSame(update, waiting.update))) return undefined;
-    const held = { ...waiting, row: row ?? waiting.update };
+    return this.hold(waiting, row ?? waiting.update);
+  }
+
+  private hold(waiting: Pick<HeldUpdate, "update" | "waitsFor">, row: Uint8Array): HeldUpdate {
+    const held = { ...waiting, row };
     this.held.push(held);
     this.byteLength += held.update.byteLength;
     return held;
+  }
+
+  /** Stops holding every update whose ids the document has come to use for something else, and returns their rows. */
+  takeConflicting(): Uint8Array[] {
+    const rows: Uint8Array[] = [];
+    this.held = this.held.filter((held) => {
+      if (!isConflicting(this.doc, Y.decodeUpdate(held.update).structs)) return true;
+      rows.push(held.row);
+      this.byteLength -= held.update.byteLength;
+      return false;
+    });
+    return rows;
+  }
+
+  /** Whether two held updates have content under the same id. Merged, only one of them would be left. */
+  isOverlapping(): boolean {
+    const all = new Map<string, [number, number][]>();
+    for (const { update } of this.held) {
+      for (const [key, ranges] of rangesOf(update)) if (key.startsWith("content")) all.set(key, [...(all.get(key) ?? []), ...ranges]);
+    }
+    return [...all.values()].some((ranges) => ranges.sort((a, b) => a[0] - b[0]).some(([from], index) => index > 0 && from < ranges[index - 1]![1]));
+  }
+
+  /** Whether everything in `update` is in what is held. */
+  private isHolding(update: Uint8Array): boolean {
+    if (this.held.length === 0) return false;
+    const all = rangesOf(this.held.length === 1 ? this.held[0]!.update : Y.mergeUpdates(this.updates()));
+    return [...rangesOf(update)].every(([key, ranges]) => {
+      const within = all.get(key) ?? [];
+      let index = 0;
+      return ranges.every(([from, to]) => {
+        while (index < within.length && within[index]![1] < to) index++;
+        return index < within.length && within[index]![0] <= from;
+      });
+    });
   }
 
   /** Stops holding every update that may be applied now, and returns them in the order in which they are likely to fit. */
@@ -62,6 +113,22 @@ export class HeldUpdates {
     });
     return ready.sort((a, b) => a.clock - b.clock).map(({ held }) => held);
   }
+}
+
+/** The clocks an update has content for, and those it deletes, per client: in order, with neighbours joined. */
+function rangesOf(update: Uint8Array): Map<string, [from: number, to: number][]> {
+  const { structs, ds } = Y.decodeUpdate(update);
+  const ranges = new Map<string, [number, number][]>();
+  const add = (key: string, from: number, to: number): void => {
+    const list = ranges.get(key) ?? [];
+    const last = list.at(-1);
+    if (last !== undefined && last[1] === from) last[1] = to;
+    else list.push([from, to]);
+    ranges.set(key, list);
+  };
+  for (const struct of structs) if (!(struct instanceof Y.Skip)) add(`content ${struct.id.client}`, struct.id.clock, struct.id.clock + struct.length);
+  for (const [client, deletions] of ds.clients) for (const { clock, len } of deletions) add(`deletions ${client}`, clock, clock + len);
+  return ranges;
 }
 
 /** Takes the structs and deletions Yjs set aside out of `doc`, as one update; undefined when there are none. */

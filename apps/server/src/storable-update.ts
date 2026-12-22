@@ -5,6 +5,7 @@
 // Yjs could read but not write must be refused before it is applied, even one that Yjs would set aside for now. So must an
 // update that can never be applied, whatever arrives later. This looks at the update alone, so the answer never changes. How
 // it fits in a document is not checked here: a room that fails to apply one starts again from its store.
+import * as decoding from "lib0/decoding";
 import * as Y from "yjs";
 
 /**
@@ -16,23 +17,17 @@ export const maxValueDepth = 100;
 /** Whether a stored row can be read, applied and written again. */
 export function isReadableRow(row: Uint8Array): boolean {
   try {
-    return isStorable(Y.decodeUpdate(row));
+    return isStorable(row, Y.decodeUpdate(row));
   } catch {
     return false;
   }
 }
 
-/** Whether a decoded update can be applied, and everything in it encoded and read again. Linear in the update. */
-export function isStorable({ structs, ds }: ReturnType<typeof Y.decodeUpdate>): boolean {
-  const clients = new Set<number>();
-  let client: number | undefined;
+/** Whether `update` can be applied, and everything in it encoded and read again. `decoded` is what it decodes to. Linear in the update. */
+export function isStorable(update: Uint8Array, { structs, ds }: ReturnType<typeof Y.decodeUpdate>): boolean {
+  // Yjs applies only the last of a client's lists, and says nothing of the others.
+  if (decoding.readVarUint(decoding.createDecoder(update)) !== new Set(structs.map(({ id }) => id.client)).size) return false;
   for (const struct of structs) {
-    if (struct.id.client !== client) {
-      client = struct.id.client;
-      // Yjs applies only the last of a client's lists, and says nothing of the others.
-      if (clients.has(client)) return false;
-      clients.add(client);
-    }
     // Yjs adds up lengths past what it can read back.
     if (!Number.isSafeInteger(struct.id.clock + struct.length)) return false;
     if (struct instanceof Y.Skip) continue;
@@ -43,7 +38,7 @@ export function isStorable({ structs, ds }: ReturnType<typeof Y.decodeUpdate>): 
     if (struct.origin !== null && Y.compareIDs(struct.origin, struct.rightOrigin)) return false;
     // Yjs looks up what an item builds on without checking that it comes before the item.
     for (const id of [struct.origin, struct.rightOrigin, struct.parent]) {
-      if (id instanceof Y.ID && id.client === client && id.clock >= struct.id.clock) return false;
+      if (id instanceof Y.ID && id.client === struct.id.client && id.clock >= struct.id.clock) return false;
     }
     const content: unknown = struct.content;
     if (content instanceof Y.ContentFormat) {

@@ -13,7 +13,7 @@ export interface LoadedDocument {
   readonly held: HeldUpdates;
   /** Rows the document does without, whole or in part. They must stay in the store. */
   readonly setAside: readonly { readonly row: Uint8Array; readonly error: unknown; /** Only the part that waited for other updates is missing. */ readonly wasWaiting: boolean }[];
-  /** What the snapshot left waiting. A snapshot never holds that any more, so it needs a row of its own. */
+  /** What the snapshot left waiting: no row has it. */
   readonly withoutRow: Uint8Array | undefined;
 }
 
@@ -44,7 +44,7 @@ export function loadDocument({ snapshot, updates }: Pick<StoredDocument, "snapsh
         let decoded: ReturnType<typeof Y.decodeUpdate>;
         try {
           decoded = Y.decodeUpdate(row);
-          if (!isStorable(decoded)) throw new Error("the update can't be stored again");
+          if (!isStorable(row, decoded)) throw new Error("the update can't be stored again");
         } catch (error) {
           failed.set(position, { part: "row", error });
           return;
@@ -53,6 +53,7 @@ export function loadDocument({ snapshot, updates }: Pick<StoredDocument, "snapsh
         current = { position, part: "row" };
         Y.applyUpdate(doc, row);
         if (failure) new HeldUpdates(doc).take();
+        else if (row === fromSnapshot) held.takeFromSnapshot(row);
         else held.take(row);
         for (let ready = held.takeReady(); ready.length > 0; ready = held.takeReady()) {
           for (const { update, row: source } of ready) {

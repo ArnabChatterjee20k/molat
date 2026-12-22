@@ -875,8 +875,8 @@ describe("Room", () => {
     expect(replica.getText("body").toString()).toBe("a");
   });
 
-  it("keeps an update Yjs can't integrate yet through a compaction and a reload, and completes it when the missing part arrives", async () => {
-    const store = createMemoryStore();
+  it.each([true, false])("keeps an update Yjs can't integrate yet through a compaction and a reload, and completes it when the missing part arrives (store leaves rows alone: %s)", async (leavesRows) => {
+    const store = createMemoryStore({ leavesRows });
     const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, createMetrics());
     const editor = fakePeer("edit");
     room.join(editor);
@@ -888,8 +888,8 @@ describe("Room", () => {
     room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, afterFirst)));
     await room.flush();
     expect(store.snapshotsWritten).toBe(1);
-    // In a row of its own: a snapshot holds only what is in the document.
-    expect(store.documents.get("doc")!.updates).toHaveLength(1);
+    // In a row of its own, or in the snapshot when the store would drop the row.
+    expect(store.documents.get("doc")!.updates).toHaveLength(leavesRows ? 1 : 0);
     const reloaded = await Room.load("doc", store, { ...options, compactAfterUpdates: 1 }, createMetrics());
     expect(reloaded.doc.getText("body").toString()).toBe("");
     const [other, reader] = [fakePeer("edit"), fakePeer("edit")];

@@ -10,7 +10,8 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { loadDocument, type LoadedDocument } from "../src/load-document.ts";
 import { createMetrics } from "../src/metrics.ts";
 import { messageType, Room, RoomFailedError, type Peer } from "../src/room.ts";
-import { createMemoryStore } from "./collab-client.ts";
+import type { DocumentStore } from "../src/document-store.ts";
+import { createContractStore, createMemoryStore } from "./collab-client.ts";
 
 const options = { flushIntervalMs: 60_000, encodeIntervalMs: 0, maxDocumentBytes: 1024 * 1024 };
 
@@ -102,13 +103,14 @@ const step = fc.oneof(
     }),
   },
   { weight: 1, arbitrary: fc.record({ do: fc.constant("agent" as const), at: fc.nat(), text: fc.string({ minLength: 1, maxLength: 3 }) }) },
+  { weight: 1, arbitrary: fc.record({ do: fc.constant("store crash" as const), after: fc.nat(6) }) },
   { weight: 1, arbitrary: fc.record({ do: fc.constantFrom("crash" as const, "close" as const, "snapshot" as const) }) },
 );
 
 type Step = typeof step extends fc.Arbitrary<infer T> ? T : never;
 
-async function run(steps: readonly Step[], isChanged: boolean, compactAfterUpdates: number): Promise<void> {
-  const store = createMemoryStore();
+async function run(steps: readonly Step[], isChanged: boolean, compactAfterUpdates: number, store: DocumentStore): Promise<void> {
+  const contractStore = "crashAfter" in store ? (store as ReturnType<typeof createContractStore>) : undefined;
   const metrics = createMetrics();
   const load = () => Room.load("d", store, { ...options, compactAfterUpdates }, metrics);
   const outbox: Uint8Array[] = [];
@@ -165,6 +167,8 @@ async function run(steps: readonly Step[], isChanged: boolean, compactAfterUpdat
       } catch (error) {
         if (!(error instanceof RoomFailedError)) throw error;
       }
+    } else if (one.do === "store crash") {
+      contractStore?.crashAfter(one.after);
     } else if (one.do === "crash") {
       sender.closedWith ??= 1006;
       await restart();
@@ -173,19 +177,35 @@ async function run(steps: readonly Step[], isChanged: boolean, compactAfterUpdat
       await room.close();
       await restart();
     }
+    if (contractStore?.hasCrashed) {
+      // The server went down with it: what the room still had is gone.
+      sender.closedWith ??= 1006;
+      contractStore.recover();
+      await restart();
+    }
     if (room.isFailed) {
       expect(isChanged).toBe(true);
       await room.close();
       await restart();
     }
-    await room.flush();
+    try {
+      await room.flush();
+    } catch (error) {
+      if (!contractStore?.hasCrashed) throw error;
+    }
+    if (contractStore?.hasCrashed) {
+      sender.closedWith ??= 1006;
+      contractStore.recover();
+      await restart();
+    }
     // What a server that starts now would have.
     const loaded = loadDocument(await store.load("d"));
     for (const { sent, confirmed } of senders) for (const update of sent.slice(0, confirmed)) expect(missingFrom(loaded, update)).toBeUndefined();
     for (const { client, clock } of agentTexts) expect(Y.getState(loaded.doc.store, client)).toBeGreaterThanOrEqual(clock);
     if (!isChanged) expect(loaded.setAside).toEqual([]);
     // A waiting deletion may be applied in part when it is read again, so both get the stored rows once more.
-    const { updates } = await store.load("d");
+    const { snapshot, updates: rows } = await store.load("d");
+    const updates = snapshot === null ? rows : [...rows, snapshot];
     const [stored, open] = (loaded.held.size === 0 ? [loaded.doc, room.doc] : [loaded.doc, room.doc].map((doc) => loadDocument({ snapshot: Y.encodeStateAsUpdate(doc), updates }).doc)).map((doc) => doc.getText("body"));
     // With neighbours changed to ones no editor writes, Yjs itself may order the same text in two ways.
     if (isChanged) expect([...stored!.toString()].sort()).toEqual([...open!.toString()].sort());
@@ -194,16 +214,21 @@ async function run(steps: readonly Step[], isChanged: boolean, compactAfterUpdat
 }
 
 /** The cases of each property are shared out, so each part has its own time limit. */
-const compactions = [1000, 3, 1];
+const parts: [what: string, compactAfterUpdates: number, createStore: () => DocumentStore][] = [
+  ["a store that leaves rows alone, no snapshots", 1000, () => createMemoryStore({ leavesRows: true })],
+  ["a store that leaves rows alone, a snapshot after 3 updates", 3, () => createMemoryStore({ leavesRows: true })],
+  ["a store with only the required methods, a snapshot after 3 updates", 3, createContractStore],
+  ["a store with only the required methods, a snapshot after every update", 1, createContractStore],
+];
 
-describe.each(compactions)("everything confirmed is in what a new server loads (snapshot after %i updates)", (compactAfterUpdates) => {
+describe.each(parts)("everything confirmed is in what a new server loads (%s)", (_, compactAfterUpdates, createStore) => {
   it.each([
     ["late, repeated, split and out of order", false],
     ["with bytes changed", true],
   ])("when messages arrive %s", async (_, isChanged) => {
     await fc.assert(
-      fc.asyncProperty(fc.array(step, { minLength: 5, maxLength: 30 }), (steps) => run(steps, isChanged, compactAfterUpdates)),
-      { numRuns: Math.ceil(propertyRuns() / compactions.length) },
+      fc.asyncProperty(fc.array(step, { minLength: 5, maxLength: 30 }), (steps) => run(steps, isChanged, compactAfterUpdates, createStore())),
+      { numRuns: Math.ceil(propertyRuns() / parts.length) },
     );
   });
 });

@@ -40,10 +40,9 @@ export function createMemoryStore(): DocumentStore {
       stored.updates.push(update);
       documents.set(documentId, stored);
     },
-    async compact(documentId, state, _basedOnVersion, keptRows = []) {
+    async compact(documentId, state) {
       const version = (documents.get(documentId)?.snapshotVersion ?? 0) + 1;
-      const kept = (documents.get(documentId)?.updates ?? []).filter((row) => keptRows.some((other) => Buffer.from(other).equals(row)));
-      documents.set(documentId, { snapshot: state, snapshotVersion: version, updates: kept });
+      documents.set(documentId, { snapshot: state, snapshotVersion: version, updates: [] });
       return { version, state };
     },
     async isReady() {
@@ -60,7 +59,7 @@ function storeOfOneProcess(store: DocumentStore): DocumentStore & { crash(): voi
     appendUpdate: async (documentId, update) => {
       if (!isCrashed) await store.appendUpdate(documentId, update);
     },
-    compact: async (documentId, state, ...rest) => (isCrashed ? { version: rest[0] ?? 0, state } : store.compact(documentId, state, ...rest)),
+    compact: async (documentId, state, basedOnVersion) => (isCrashed ? { version: basedOnVersion ?? 0, state } : store.compact(documentId, state, basedOnVersion)),
     isReady: () => store.isReady(),
     crash() {
       isCrashed = true;

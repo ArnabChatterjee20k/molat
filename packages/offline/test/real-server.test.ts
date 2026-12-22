@@ -50,13 +50,11 @@ function memoryStore(): DocumentStore & { text(documentId: string): string } {
       stored.updates.push(update);
       documents.set(documentId, stored);
     },
-    async compact(documentId, state, _basedOnVersion, keptRows = []) {
+    async compact(documentId, state) {
       const stored = documents.get(documentId);
-      const isKept = (row: Uint8Array) => keptRows.some((other) => Buffer.from(other).equals(row));
-      const rows = stored?.updates ?? [];
-      const merged = Y.mergeUpdates([...(stored?.snapshot ? [stored.snapshot] : []), ...rows.filter((row) => !isKept(row)), state]);
+      const merged = Y.mergeUpdates([...(stored?.snapshot ? [stored.snapshot] : []), ...(stored?.updates ?? []), state]);
       const version = (stored?.snapshotVersion ?? 0) + 1;
-      documents.set(documentId, { snapshot: merged, snapshotVersion: version, updates: rows.filter(isKept) });
+      documents.set(documentId, { snapshot: merged, snapshotVersion: version, updates: [] });
       return { version, state: merged };
     },
     async isReady() {

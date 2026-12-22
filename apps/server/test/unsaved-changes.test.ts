@@ -14,7 +14,7 @@ import { createMetrics, renderMetrics } from "../src/metrics.ts";
 import { closeCode, messageType, Room, RoomFailedError, type Peer } from "../src/room.ts";
 import { createCollabServer, type CollabServer } from "../src/server.ts";
 import { isStorable, maxValueDepth } from "../src/storable-update.ts";
-import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
+import { createContractStore, createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const options = { flushIntervalMs: 0, compactAfterUpdates: 1000, encodeIntervalMs: 0 };
 
@@ -197,6 +197,8 @@ describe("a change that could not be stored", () => {
     ["it deletes past what can be read back", update([], [[7, [[5, maxClock]]]])],
     ["it builds on itself", update([[9, 1, (e) => textAfter(e, 0x44, 9, 1, "x")]])],
     ["it builds on its own later content", update([[9, 1, (e) => textAfter(e, 0x84, 9, 5, "x")]])],
+    ["it lists one client twice", update([[7, 0, (e) => gc(e, 4)], [7, 0, (e) => gc(e, 1)]])],
+    ["it lists one client twice, the second where the first ended", update([[7, 0, (e) => gc(e, 4)], [7, 4, (e) => gc(e, 1)]])],
     ["it goes between one neighbour and itself", update([[9, 1, (e) => (encoding.writeUint8(e, 0xc4), [9, 0, 9, 0].forEach((value) => encoding.writeVarUint(e, value)), encoding.writeVarString(e, "x"))]])],
     ["it lists deletions out of order", update([], [[7, [[100, 5], [1, 5]]]])],
   ])("is refused, and leaves the room and the store alone, when %s", async (_, bad) => {
@@ -255,10 +257,10 @@ describe("a change that could not be stored", () => {
   it("is found in time linear in the update", () => {
     const wide = itemUpdate(contentTag.embed, (e) => encoding.writeVarString(e, `[${"[],".repeat(300_000)}[]]`));
     const deep = itemUpdate(contentTag.embed, (e) => encoding.writeVarString(e, lists(300_000)));
-    const updates = [wide, deep].map((update) => Y.decodeUpdate(update));
-    expect(updates.map(isStorable)).toEqual([true, false]);
+    const updates = [wide, deep].map((update) => [update, Y.decodeUpdate(update)] as const);
+    expect(updates.map((both) => isStorable(...both))).toEqual([true, false]);
     const start = performance.now();
-    updates.map(isStorable);
+    updates.map((both) => isStorable(...both));
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 });
@@ -274,7 +276,7 @@ describe("an update that waits for another", () => {
   }
 
   it("closes nobody for good when it can't be applied on its turn, and the document opens without it", async () => {
-    const store = createMemoryStore();
+    const store = createMemoryStore({ leavesRows: true });
     const metrics = createMetrics();
     const room = await Room.load("d", store, options, metrics);
     const [waiter, editor] = [fakePeer("waiter"), fakePeer("editor")];
@@ -373,7 +375,7 @@ describe("a stored update that can't be used", () => {
   };
   for (const [what, rows] of Object.entries(damaged)) {
     it(`is set aside and kept when it ${what}, and the document opens with the rest`, async () => {
-      const store = createMemoryStore();
+      const store = createMemoryStore({ leavesRows: true });
       await store.appendUpdate("d", textEdit("before "));
       for (const row of rows) await store.appendUpdate("d", row);
       await store.appendUpdate("d", textEdit("after "));
@@ -390,6 +392,99 @@ describe("a stored update that can't be used", () => {
       for (const part of ["before ", "after ", "new "]) expect(text).toContain(part);
     });
   }
+});
+
+describe("a document with many updates that can't be used", () => {
+  it("takes no more updates that have to wait, and still takes the others", async () => {
+    const store = createMemoryStore();
+    for (let index = 0; index < 256; index++) await store.appendUpdate("d", new Uint8Array([200, 1, index % 100, index >> 7]));
+    const room = await Room.load("d", store, { ...options, flushIntervalMs: 60_000 }, createMetrics());
+    const [waiter, editor] = [fakePeer("waiter"), fakePeer("editor")];
+    room.join(waiter);
+    room.join(editor);
+    room.receive(waiter, updateMessage(update([[7, 5, (e) => textAfter(e, 0x84, 7, 4, "x")]])));
+    expect(waiter.closedWith).toBe(closeCode.rateLimited);
+    room.receive(editor, updateMessage(textEdit("fine")));
+    expect(editor.closedWith).toBeNull();
+    expect(room.doc.getText("body").toString()).toBe("fine");
+    await room.close();
+  });
+});
+
+describe("a store with only the required methods", () => {
+  const edits = (() => {
+    const doc = new Y.Doc();
+    doc.clientID = 7;
+    const updates: Uint8Array[] = [];
+    doc.on("update", (change: Uint8Array) => updates.push(change));
+    for (const text of ["one ", "two ", "three ", "four "]) doc.getText("body").insert(doc.getText("body").length, text);
+    return updates;
+  })();
+  const options = { flushIntervalMs: 60_000, compactAfterUpdates: 1, encodeIntervalMs: 0 };
+
+  it("loses nothing that was confirmed, wherever it crashes while updates wait", async () => {
+    /** The server runs until the store crashes, starts again, and gets the rest. Returns how many steps the store took. */
+    async function runWithCrash(crashAfter: number): Promise<number> {
+      const store = createContractStore();
+      store.crashAfter(crashAfter);
+      let room = await Room.load("d", store, options, createMetrics());
+      const peer = Object.assign(fakePeer("editor"), { wantsSavedCount: true });
+      room.join(peer);
+      const stored: Uint8Array[] = [];
+      // The first one is missing, so all of these wait. Then other edits, each with a snapshot.
+      for (const change of [edits[3]!, edits[1]!, textEdit("other "), edits[2]!, textEdit("last ")]) {
+        room.receive(peer, updateMessage(change));
+        await room.flush().catch(() => {});
+        if (store.hasCrashed) break;
+        stored.push(change);
+      }
+      const steps = store.steps;
+      store.recover();
+      room = await Room.load("d", store, options, createMetrics());
+      const back = fakePeer("editor");
+      room.join(back);
+      room.receive(back, updateMessage(edits[0]!));
+      expect(back.closedWith).toBeNull();
+      await room.close();
+      const text = await storedText(store);
+      // What waits shows once everything before it is there.
+      const waited = [edits[1]!, edits[2]!, edits[3]!].map((change) => stored.includes(change));
+      let expected = "one ";
+      for (const [index, word] of ["two ", "three ", "four "].entries()) {
+        if (!waited[index]) break;
+        expected += word;
+      }
+      expect(text).toContain(expected);
+      if (stored.length >= 3) expect(text).toContain("other ");
+      // Whatever still waits is stored too, and completes when the editor sends the rest.
+      const last = await Room.load("d", store, options, createMetrics());
+      const again = fakePeer("editor");
+      last.join(again);
+      for (const [index, change] of edits.entries()) if (index > 0 && !waited[index - 1]) last.receive(again, updateMessage(change));
+      expect(last.doc.getText("body").toString()).toContain("one two three four ");
+      await last.close();
+      return steps;
+    }
+    const steps = await runWithCrash(1000);
+    expect(steps).toBeGreaterThan(15);
+    for (let crashAfter = 0; crashAfter <= steps; crashAfter++) await runWithCrash(crashAfter);
+  });
+
+  it("keeps its rows, without a snapshot, while one of them can't be used", async () => {
+    const store = createContractStore();
+    const { build, remove } = nestedLists(20_000);
+    const row = Y.mergeUpdates([build, remove]);
+    await store.appendUpdate("d", textEdit("before "));
+    await store.appendUpdate("d", row);
+    const metrics = createMetrics();
+    const room = await Room.load("d", store, options, metrics);
+    expect(await room.edit("agent", 0, (doc) => doc.getText("body").insert(0, "new "))).toEqual({ isApplied: true, isSaved: true });
+    await room.close();
+    const stored = await store.load("d");
+    expect(stored.snapshot).toBeNull();
+    expect(stored.updates).toContainEqual(row);
+    expect(await storedText(store)).toBe("new before ");
+  });
 });
 
 describe("a restore", () => {

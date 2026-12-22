@@ -185,6 +185,7 @@ export class Room {
   private closing: Promise<void> | undefined;
   private closeDeadline = Number.POSITIVE_INFINITY;
   private compactFailures = 0;
+  private isSkippingSnapshots = false;
   /** Epoch ms before which a failed compaction isn't retried on flush. */
   private compactRetryAt = 0;
   /** The document's encoded size: exact after a measure, then an upper bound grown by each applied update. */
@@ -264,7 +265,8 @@ export class Room {
     doc.on("afterAllTransactions", () => (this.isSettled = true));
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
     this.awareness.on("update", (change: AwarenessChange) => this.onAwarenessUpdate(change));
-    if (withoutRow !== undefined) this.queueForStorage(withoutRow, true);
+    // The next snapshot of a store that leaves rows alone won't hold it, so it needs a row by then.
+    if (withoutRow !== undefined && store.compactExcept) this.queueForStorage(withoutRow, true);
   }
 
   /** The stored rows a snapshot must neither hold nor replace. */
@@ -492,7 +494,7 @@ export class Room {
       return;
     }
     const decoded = Y.decodeUpdate(update);
-    if (!isStorable(decoded)) {
+    if (!isStorable(update, decoded)) {
       logEvent("warn", "update.unstorable", { documentId: this.documentId, actor: peer.authorization.actor });
       this.refuse(peer, "unstorable-update", closeCode.malformedMessage, "change can't be stored");
       return;
@@ -522,7 +524,8 @@ export class Room {
     } catch (error) {
       throw this.fail(error, sender);
     }
-    if (sender !== undefined && this.held.size >= maxHeldUpdates && takeWaiting(this.doc) !== undefined) {
+    // Updates that failed on their turn count too: each costs a load one more replay.
+    if (sender !== undefined && this.held.size + this.setAsideRows.length >= maxHeldUpdates && takeWaiting(this.doc) !== undefined) {
       // Not kept and not confirmed: the sender still has it, and nobody else is held up.
       countLimitHit(this.metrics, "held-updates");
       this.refuse(sender, "rate-limited", closeCode.rateLimited, "too many updates waiting for others");
@@ -1025,22 +1028,53 @@ export class Room {
     }, this.options.flushIntervalMs);
   }
 
+  /**
+   * Whether a snapshot of everything stored would keep it all. An update that can't be used could make the whole snapshot
+   * unreadable, and of two things under one id only one would be left. The document then keeps its rows.
+   */
+  private canMergeRows(): boolean {
+    for (const row of this.held.takeConflicting()) this.setAside(row, new Error(conflictMessage));
+    return this.setAsideRows.length === 0 && !this.held.isOverlapping();
+  }
+
+  /** Applies a snapshot, which may hold edits, and updates that wait, from another writer. */
+  private takeInSnapshot(state: Uint8Array): void {
+    try {
+      this.change(() => Y.applyUpdate(this.doc, state, fromStore));
+    } catch (error) {
+      throw this.fail(error);
+    }
+    const held = this.held.takeFromSnapshot();
+    if (held !== undefined && this.store.compactExcept) this.queueForStorage(held.update, true);
+  }
+
   private async compact(): Promise<void> {
+    if (!this.store.compactExcept && !this.canMergeRows()) {
+      if (!this.isSkippingSnapshots) logEvent("warn", "snapshot.skipped", { documentId: this.documentId, setAside: this.setAsideRows.length });
+      this.isSkippingSnapshots = true;
+      return;
+    }
+    this.isSkippingSnapshots = false;
     try {
       await this.enqueue(async () => {
         // A snapshot of a document that is ahead of its updates would store what the room could not take.
         if (this.hasFailed) throw new RoomFailedError(this.documentId);
-        const state = this.encodeDocument();
+        const document = this.encodeDocument();
         const keptRows = this.keptRows();
+        // Any store keeps what its snapshot is given, so there what waits goes along. A store merges its rows too.
+        const waiting = this.store.compactExcept ? [] : this.held.updates();
+        const state = waiting.length === 0 ? document : Y.mergeUpdates([document, ...waiting]);
         // Compaction encodes the whole document anyway, so the size limit gets an exact measure for free.
-        this.measureDocument(state);
-        const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion, keptRows);
+        this.measureDocument(document);
+        const snapshot = await (this.store.compactExcept
+          ? this.store.compactExcept(this.documentId, state, this.snapshotVersion, keptRows)
+          : this.store.compact(this.documentId, state, this.snapshotVersion));
         this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
         this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
         if (!this.hasFailed) {
-          this.applyUpdate(snapshot.state, fromStore);
+          this.takeInSnapshot(snapshot.state);
           this.applyReady();
         }
       });
