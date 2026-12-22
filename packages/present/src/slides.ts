@@ -1,4 +1,4 @@
-import { contentText, type Block, type BlockId, type Doc } from "@molat/engine";
+import { contentText, withoutFormerPlaces, type Block, type BlockId, type Doc } from "@molat/engine";
 
 /** One slide of a deck made from a document. */
 export interface Slide {
@@ -53,7 +53,7 @@ export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
   // First pass: split as written. A part can hold only rules and notes, which shows nothing.
   const parts: OpenSlide[] = [];
   let current = openSlide();
-  for (const block of doc.blocks) {
+  for (const block of withoutFormerPlaces(doc).blocks) {
     if (isSplitHeading(block, headingLevel)) {
       // A rule followed straight by a heading starts one slide, not an empty one and then another.
       if (current.title || current.body.length > 0 || current.notes.length > 0) {

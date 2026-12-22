@@ -150,6 +150,31 @@ test("a suggested break shows a paragraph mark that the caret skips, and its car
   await expect(surface.locator('[data-block-id="first-half"]')).toHaveText("One thought ends here.Then aAnother starts here.");
 });
 
+test("a suggested move shows \"Moved from here\" in the former place, one entry in the panel, and rejecting it from the card puts the block back", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const order = () => surface.evaluate((root) => [...root.children].map((element) => element.getAttribute("data-block-id")));
+  const before = await order();
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await page.evaluate(() => {
+    const editor = window.molatSuggestions.controller;
+    editor.apply({ ops: [{ type: "move_block", blockId: "extra", parentId: null, index: 0 }], actor: editor.actor });
+  });
+  const spot = surface.locator('[data-suggested-change="moved"]');
+  await expect(spot).toHaveCount(1);
+  expect(await spot.evaluate((element) => [getComputedStyle(element, "::after").content, getComputedStyle(element).textDecorationLine])).toEqual(['"Moved from here"', "none"]);
+  await expect(surface.locator('[data-block-id="extra"]')).toHaveAttribute("data-suggested-change", "move");
+  const rows = page.locator("molat-suggestions-panel [data-suggestion]").filter({ hasText: "Move block: Text" });
+  await expect(rows).toHaveCount(1);
+
+  await spot.hover();
+  const card = page.locator(".molat-suggestion-card-content");
+  await expect(card).toContainText("Move block: Text");
+  await card.getByRole("button", { name: "Reject suggestion" }).click();
+  await expect(spot).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
+  expect(await order()).toEqual(before);
+});
+
 test("pointing at a block suggested for removal opens its card", async ({ page }) => {
   const list = page.locator('.molat-editor-surface [data-block-id="old-list"]');
   await page.locator('.molat-editor-surface [data-block-id="old-1-text"]').hover();

@@ -1022,12 +1022,12 @@ class View implements EditorView, InputHost {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
       placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
     }
-    removeReviewMarking(content);
+    const hasLeftOut = removeReviewMarking(content);
     for (const drawn of content.querySelectorAll(this.#ownDrawnBlocks)) {
       const attrs = findBlock(this.controller.doc, drawn.getAttribute(BLOCK_ATTR) ?? "")?.attrs;
       if (attrs) drawn.setAttribute(ATTRS_ATTR, JSON.stringify(attrs));
     }
-    return { content, text: this.#coversPlaceholder(range) ? plainTextOf(content) : this.#selectedText(range, content) };
+    return { content, text: this.#coversPlaceholder(range) || hasLeftOut ? plainTextOf(content) : this.#selectedText(range, content) };
   }
 
   /** The browser's text of the selection leaves images out: with one that has a description, the text is read from `content`. */

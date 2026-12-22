@@ -102,11 +102,21 @@ export function isUnderReview(range: Range, root: HTMLElement): boolean {
   return false;
 }
 
-/** Takes the marking of suggestions and comments off, keeping the text it was on. */
-export function removeReviewMarking(content: HTMLElement): void {
+/** Takes the marking of suggestions and comments off, keeping the text it was on. Returns whether empty blocks that only kept a moved block's former place went with it. */
+export function removeReviewMarking(content: HTMLElement): boolean {
   for (const mark of content.querySelectorAll(REVIEW_MARKS)) mark.replaceWith(...mark.childNodes);
+  // An empty block that keeps the former place of a moved one is no content, nor is what holds nothing else.
+  let hasLeftOut = false;
+  for (const spot of content.querySelectorAll(`[${SUGGESTED_CHANGE_ATTR}="moved"]`)) {
+    if (spot.textContent !== "") continue;
+    let gone: Element = spot;
+    while (gone.parentElement && gone.parentElement !== content && gone.parentElement.childNodes.length === 1) gone = gone.parentElement;
+    gone.remove();
+    hasLeftOut = true;
+  }
   for (const block of content.querySelectorAll<HTMLElement>(`[${SUGGESTED_CHANGE_ATTR}]`)) unmarkSuggestedBlock(block);
   content.normalize();
+  return hasLeftOut;
 }
 
 /** Makes links and image addresses absolute, as the browser's own copy does, so they work where they are pasted. */

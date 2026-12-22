@@ -58,23 +58,30 @@ export interface Block {
 /**
  * A suggested change to a block's structure, waiting to be accepted or rejected (see the engine's review.ts).
  * - "insert": the block, with all it holds, is suggested new. Reject removes it.
+ *   With `holdsKept`, it holds blocks that are not new with it: only those in it with an "insert" too are. Reject keeps the others.
  * - "split": suggested Enter: the block was split off the text block `from`. Reject joins it back into `from`.
  * - "join": suggested join of this text block into the text block before it. Accept joins them.
  * - "remove": the block, with all it holds, is suggested for removal. Accept removes it.
+ *   With `moved`, it is an empty block that keeps the former place of the block `moved`; both accept and reject remove it.
+ * - "move": the block, with all it holds, was moved here; the block `from` keeps its former place. Reject moves it back there.
  * - "set": its type and attrs are a suggested change from `previous`. Reject sets `previous` back.
  *
  * A document can hold a kind from a newer client. It stays on the block as it is, but counts as no
- * suggestion: `findBlockSuggestions` leaves it out, accepting and rejecting never touch it, and a new
- * suggestion on the block takes its place.
+ * suggestion: `findBlockSuggestions` leaves it out, accepting and rejecting never touch it, and
+ * suggestion mode refuses an edit that would put another suggestion in its place.
  */
 export interface BlockSuggestion {
-  readonly kind: "insert" | "split" | "join" | "remove" | "set";
+  readonly kind: "insert" | "split" | "join" | "remove" | "move" | "set";
   /** The suggestion id, shared with the `insertion` and `deletion` marks of the same suggestion. */
   readonly suggestion: string;
   readonly author: Actor;
-  /** For "split": the block it was split from. */
+  /** For "split": the block it was split from. For "move": the block that keeps its former place. */
   readonly from?: BlockId;
-  /** For "set": the type and attrs before the change. */
+  /** For "remove", on a block that only keeps a former place: the block that was moved away from it. */
+  readonly moved?: BlockId;
+  /** For "insert": it holds blocks that were there before or were put in it directly, which carry no "insert". */
+  readonly holdsKept?: true;
+  /** For "set", and for a "move" of a block whose type changed too: the type and attrs before the change. */
   readonly previous?: { readonly blockType: string; readonly attrs?: Attrs };
 }
 
