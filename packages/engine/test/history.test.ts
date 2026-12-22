@@ -824,3 +824,29 @@ describe("text put back where removals collapsed the first piece of a split rang
     expect(wrong).toEqual([]);
   });
 });
+
+// Another actor's text splits the range an undo covers, and a split and a merge can then put its
+// pieces in one block in another order. The pieces are still removed one after another, so each
+// must be taken from the end of the block backwards, wherever it came from (#697).
+describe("undo of text whose pieces changed order in one block (#697)", () => {
+  /** ann types "ab", the agent writes X between, splits before "b" and joins the first block after the second. */
+  function reordered(): EditorState {
+    let state = type(stateOf("<p>|</p>"), "ab", 0);
+    const ops: Operation[] = [
+      { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "X" }] },
+      { type: "split_block", blockId: "b1", offset: 2, newBlockId: "s" },
+      { type: "merge_block", blockId: "b1", intoBlockId: "s" },
+    ];
+    for (const [i, op] of ops.entries()) state = must(applyTransaction(state, { ops: [op], actor: agent }, { time: 1000 * (i + 1) })).state;
+    expect(render(state.doc)).toBe("<p>baX</p>");
+    return state;
+  }
+
+  it.each(["auto", "mapped"] as const)("removes the user's text and keeps the agent's, and redo puts it back (%s)", (path) => {
+    let state = reordered();
+    state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
+    expect(render(state.doc)).toBe("<p>X</p>");
+    state = must(replay(state, ann, "redo", { time: 6000 }, path)).state;
+    expect(render(state.doc)).toBe("<p>baX</p>");
+  });
+});
