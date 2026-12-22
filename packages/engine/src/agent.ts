@@ -196,8 +196,14 @@ function viewOfBlock(block: Block, parentId: BlockId | null, index: number): Age
     ...(block.content !== undefined ? { content: block.content, text: contentText(block.content) } : {}),
     ...(block.children !== undefined ? { children: block.children.map((child) => child.id) } : {}),
     ...(block.extra !== undefined ? { extra: block.extra } : {}),
-    ...(block.suggestion !== undefined ? { suggestion: block.suggestion } : {}),
+    ...(block.suggestion !== undefined ? { suggestion: viewOfSuggestion(block.suggestion) } : {}),
   };
+}
+
+/** The documented fields of a block suggestion, and only those, whatever else a stored one carries. */
+function viewOfSuggestion(suggestion: BlockSuggestion): BlockSuggestion {
+  const { kind, suggestion: id, author, from, previous } = suggestion;
+  return { kind, suggestion: id, author, ...(from !== undefined ? { from } : {}), ...(previous !== undefined ? { previous } : {}) };
 }
 
 /** The view of a block by id, or undefined when the doc has no such block. */

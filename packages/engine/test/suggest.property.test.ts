@@ -349,4 +349,44 @@ describe("suggestion mode with block edits (property)", () => {
       { numRuns: propertyRuns() },
     );
   });
+
+  it("a paste of several blocks after them, at any place, holds to the same (#681)", () => {
+    const text = (type: string, value: string, attrs?: Attrs): Block => ({ id: "x", type, ...(attrs ? { attrs } : {}), content: [{ text: value }] });
+    const pieceArb = fc.constantFrom<Block>(
+      text("paragraph", "P"),
+      text("heading", "H", { level: 2 }),
+      { id: "r", type: "horizontal_rule" },
+      { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [text("paragraph", "item")] }] },
+    );
+    const pasteArb = fc.array(pieceArb, { minLength: 1, maxLength: 3 });
+    const withoutIds = (doc: Doc): unknown => JSON.parse(JSON.stringify(doc.blocks, (key, value: unknown) => (key === "id" ? undefined : value)));
+    fc.assert(
+      fc.property(docArb, fc.array(blockEditArb, { maxLength: 8 }), fc.array(fc.boolean(), { maxLength: 8 }), pasteArb, fc.nat(9), fc.nat(99), (blocks, edits, bySecond, pasted, blockPick, atPick) => {
+        const { original, suggested, direct } = suggestBlockEdits(blocks, edits, bySecond);
+        const runs = logicalBlocks(suggested);
+        const index = blockPick % runs.length;
+        const units = unitsOf(runs[index]!);
+        // A paste replaces an empty block. One whose text is only struck isn't empty yet, and replacing it takes a suggested removal (#543).
+        if (units.length === 0 && runs[index]!.some((block) => block.content!.length > 0 || runs[index]!.length > 1)) return;
+        const at = atPick % (units.length + 1);
+        const point = at === 0 ? { blockId: runs[index]![0]!.id, offset: 0 } : { blockId: units[at - 1]!.blockId, offset: units[at - 1]!.offset + 1 };
+        // Pasted at the end of a block that another is suggested to join, the blocks land between the two, so the join reaches them instead (#702).
+        const block = runs[index]!.find((candidate) => candidate.id === point.blockId)!;
+        if (block !== runs[index]!.at(-1) && !unitsOf([block]).some((unit) => unit.offset >= point.offset)) return;
+        const caretAt = (place: UnitPlace) => ({ kind: "text" as const, anchor: place, head: place });
+        const editor = createEditor({ doc: suggested, selection: caretAt(point), actor: user, now: () => 0 });
+        expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+        const result = editor.run("insertContent", { blocks: pasted });
+        if (!result.ok) {
+          expect(result.error.code).toBe("suggestion_unsupported");
+          return;
+        }
+        const plain = createEditor({ doc: direct, selection: caretAt({ blockId: direct.blocks[index]!.id, offset: at }), actor: user, now: () => 0 });
+        expect(plain.run("insertContent", { blocks: pasted }).ok).toBe(true);
+        expect(resolveOneByOne(editor.doc, [], () => false)).toEqual(original);
+        expect(withoutIds(resolveOneByOne(editor.doc, [], () => true))).toEqual(withoutIds(plain.doc));
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
 });

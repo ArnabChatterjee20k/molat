@@ -790,6 +790,8 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   // While suggesting, the whole range is one suggestion: one deletion id, its join, and the text typed in its place.
   const deletion = d.suggest ? startRangeDeletion(d.suggest) : undefined;
   if (to.offset > 0) removeInlineKeepingUnknownAtoms(d, to.blockId, 0, to.offset);
+  // While suggesting: how much of the last block's range is still there, struck (the rest was the actor's own text, removed).
+  const toStruck = d.suggest && to.offset > 0 ? to.offset - d.suggest.removedCount : 0;
   const fromLength = lengthOf(d, from.blockId);
   if (fromLength > from.offset) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, fromLength - from.offset);
   // Tables holding either end keep their rows and cells: covered cells and captions are emptied.
@@ -833,17 +835,22 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   for (const id of cleared) clearRegion(d, id);
   // The two ends don't join across content the schema doesn't know.
   let caretAt = from;
+  let seamOffset: number | null = null;
   if (!keepsUnknown && regionOf(d, from.blockId) === regionOf(d, to.blockId)) {
     const seam = joinText(d, to.blockId, from.blockId);
     // The block the range started in was the actor's own suggested empty line, taken back.
     if (seam.blockId !== from.blockId) caretAt = seam;
+    else seamOffset = seam.offset;
   }
   if (d.suggest && deletion !== undefined) {
     endRangeDeletion(d.suggest);
     if (caretAt === from) {
-      // A suggested deletion leaves the text in place: the caret goes after what was struck in the
-      // first block, where a replacement typed next joins the same suggestion.
-      caretAt = { blockId: from.blockId, offset: lengthOf(d, from.blockId) };
+      // A suggested deletion leaves the text in place: the caret goes after what was struck, where a
+      // replacement typed next joins the same suggestion. That is the end of the first block, unless
+      // the join was made for real (an own suggested split taken back): then it is after the struck
+      // start of the joined text.
+      const isJoinedForReal = seamOffset !== null && !blockOf(view(d), to.blockId);
+      caretAt = { blockId: from.blockId, offset: isJoinedForReal ? seamOffset! + toStruck : lengthOf(d, from.blockId) };
       d.suggest.run = { suggestion: deletion, blockId: from.blockId, offset: caretAt.offset, isInsertion: false };
     }
   }

@@ -126,6 +126,13 @@ describe("readDoc", () => {
     expect(valueOf(readDoc(doc, { blockIds: ["p3"] })).blocks[0]!.suggestion).toEqual(split);
   });
 
+  it("shows only the documented fields of a block suggestion, whatever else is stored (#681)", () => {
+    const join: BlockSuggestion = { kind: "join", suggestion: "s1", author: { kind: "user", id: "u1" } };
+    const stored = { ...join, note: "kept by a newer client" } as BlockSuggestion;
+    const doc: Doc = { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "a" }] }, { id: "p2", type: "paragraph", content: [{ text: "b" }], suggestion: stored }] };
+    expect(valueOf(readDoc(doc)).blocks[1]!.suggestion).toStrictEqual(join);
+  });
+
   it("refuses malformed reads with invalid_request, too_large or block_not_found", () => {
     const doc = sampleDoc();
     expect(errorOf(readDoc(doc, { blockIds: ["p1"], limit: 2 })).code).toBe("invalid_request");
