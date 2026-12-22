@@ -35,6 +35,8 @@ interface TextPos {
   recoveries: Recovery[];
   /** Set on a place an op puts something at. Only a change that says what it reverts brings one back: around text or a block that merely looks to be back, places aren't certain. */
   isPlace?: true;
+  /** Set on a place past the start of text that looks to be back since: it may belong further on in it. */
+  isGuess?: true;
   /** Set on an anchor: the removal whose text its undo puts back here. */
   readonly anchorOf?: number;
   /** Removals it was past, whose text goes back before it when undone. Unset for a later edit's position, which is moved past plain inverses only. */
@@ -556,7 +558,10 @@ export function stated(link: ChainLink): ChainLink {
 }
 
 function mapText(pos: TextPos, link: ChainLink): void {
-  if (link.isInferred && pos.isPlace && link.applied.op.type !== "split_block") link = stated(link);
+  if (link.isInferred && pos.isPlace && link.applied.op.type !== "split_block") {
+    if (pos.recoveries.some((r) => r.link === link.mirror && r.kind === "inline" && r.delta > 0)) pos.isGuess = true;
+    link = stated(link);
+  }
   if ((workLeft -= 1 + pos.recoveries.length) < 0) throw new WorkExhausted();
   const op = link.applied.op;
   for (const r of pos.recoveries) if (r.kind === "inline" && r.at) mapText(r.at, link);
@@ -814,6 +819,7 @@ function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): 
     recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)),
     ...(pos.anchorOf !== undefined ? { anchorOf: pos.anchorOf } : {}),
     ...(pos.isPlace ? { isPlace: pos.isPlace } : {}),
+    ...(pos.isGuess ? { isGuess: pos.isGuess } : {}),
     ...(pos.removedBefore ? { removedBefore: new Set(pos.removedBefore) } : {}),
     ...(pos.joins ? { joins: pos.joins } : {}),
   };
@@ -1138,6 +1144,11 @@ class Tracked {
     if (op.type === "merge_block" && link.mirror !== undefined && this.joinsBeforeSplit.has(link.mirror) && point.joins?.link === link.id) point.joins = this.joinsBeforeSplit.get(link.mirror);
   }
 
+  /** Whether text goes back to a place that is only believed to be right. */
+  get isGuess(): boolean {
+    return this.op.type === "insert_inline" && this.texts.some((pos) => pos.isGuess);
+  }
+
   /** The operations at the mapped positions; none when what they target is gone. */
   result(): Operation[] {
     const op = this.op;
@@ -1254,6 +1265,11 @@ export class Rebase {
   through(chain: Iterable<ChainLink>): this {
     follow(this.items, [], chain);
     return this;
+  }
+
+  /** Whether text goes back to a place that is only believed to be right. */
+  get isGuess(): boolean {
+    return this.items.some((item) => item.isGuess);
   }
 
   /** The operations at the positions followed so far. */

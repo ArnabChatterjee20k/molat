@@ -132,9 +132,7 @@ function revertedBy(log: OperationLog, op: Operation, start: number, isFromElsew
 function noteRemoval({ gone, removed }: OperationLog, { op }: AppliedOperation, id: number, mirror: number | undefined): void {
   if (op.type === "merge_block" || op.type === "remove_block") gone.set(op.blockId, id);
   else if (op.type === "split_block") gone.delete(op.newBlockId);
-  else if (op.type === "insert_block") {
-    gone.delete(op.block.id);
-  }
+  else if (op.type === "insert_block") gone.delete(op.block.id);
   else if (op.type === "remove_inline" && op.removed) {
     const key = textKey(op.removed);
     removed.set(key, [...(removed.get(key) ?? []).slice(1 - SAME_TEXT_LIMIT), id]);
