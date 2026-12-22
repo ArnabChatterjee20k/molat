@@ -42,7 +42,7 @@ import {
 } from "./layout.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
-import { placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
+import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
@@ -354,7 +354,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const readStored = (id: BlockId): void => {
     const entry = entries.get(id);
     readWhileWaiting.delete(id);
-    if (entry === undefined) return setStored(id, undefined);
+    // A peer can put anything in the map; only Y.Maps are blocks.
+    if (!(entry instanceof Y.Map)) return setStored(id, undefined);
     // An update that arrives before one it depends on can delete a key's old value while its new
     // value waits, so a key can be missing for a while. Keep the last value seen until it lands.
     // With nothing held back the key was deleted (a server restore does that): read as it is (#627).
@@ -458,8 +459,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ops: Operation[] = [];
     for (const [id, { source, attrs }] of [...awaitingType]) {
       const entry = entries.get(id);
-      const from = entries.get(source);
-      if (entry === undefined || entry.has(field.type)) {
+      const stored: unknown = entries.get(source);
+      const from = stored instanceof Y.Map ? (stored as Y.Map<unknown>) : undefined;
+      if (!(entry instanceof Y.Map) || entry.has(field.type)) {
         awaitingType.delete(id);
         continue;
       }
@@ -1456,15 +1458,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     editorTypesAndAttrs.clear();
     editorSuggestions.clear();
     const renamed = new Set<BlockId>();
+    let hasHeldUpdates = false;
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       if (placeholder !== undefined && ops.some((op) => blockIdsNamedBy(op).includes(placeholder!.block.id))) {
-        const { block, textKey } = placeholder;
-        storePlaceholder(ydoc, placeholder);
-        placeholder = undefined;
-        const text = textsMap.get(textKey)!;
-        register(textKey, text, SegmentedText.from(readContent(text, currentReviewIndex())));
-        readStored(block.id);
+        const { block, textKey, order } = placeholder;
+        if (isUsed(ydoc, placeholder)) {
+          // A peer's change this binding hasn't heard of yet took its names: stored like any new block.
+          takePlaceholder();
+          writeBlock(block, null, 0, order);
+        } else {
+          hasHeldUpdates = storePlaceholder(transaction, placeholder);
+          placeholder = undefined;
+          const text = textsMap.get(textKey)!;
+          register(textKey, text, SegmentedText.from(readContent(text, currentReviewIndex())));
+          readStored(block.id);
+        }
       }
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
       for (const op of ops) {
@@ -1490,6 +1499,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     revealBelow(moved, origin ?? null);
     const changes = withPlaceholder([], takePlaceholder(), 0);
     if (changes.length > 0) options.onRemoteTransaction({ ops: changes, actor: remoteActor, addToHistory: false }, origin ?? null);
+    // They may have waited for the placeholder. The editor gets them as a peer's change, after its own.
+    if (hasHeldUpdates) applyHeldUpdates(ydoc);
   };
 
   /**
@@ -2142,7 +2153,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const afterTransaction = (transaction: Y.Transaction): void => {
     const hasReviewChanges = pendingReviewTexts === "all" || pendingReviewTexts.size > 0;
     const hasReadsToRepeat = readWhileWaiting.size > 0 && !isHoldingUpdates();
-    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges && !hasReadsToRepeat)) return;
+    // A peer can write under the placeholder's client without touching a block; another is shown then, as in readDoc.
+    const isPlaceholderUsed = placeholder !== undefined && isUsed(ydoc, placeholder);
+    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges && !hasReadsToRepeat && !isPlaceholderUsed)) return;
     const events = pendingEntryEvents;
     const textEvents = pendingTextEvents;
     const reviewTexts = pendingReviewTexts;

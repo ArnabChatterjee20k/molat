@@ -115,6 +115,16 @@ export function isWithin(view: DocView, id: BlockId, ancestorId: BlockId): boole
   return false;
 }
 
+/** The blocks of `ids` that aren't inside another block of `ids`. */
+export function outermostOf(view: DocView, ids: readonly BlockId[]): BlockId[] {
+  const all = new Set(ids);
+  return ids.filter((id) => {
+    let current = entryOf(view, id)?.parentId ?? null;
+    while (current !== null && !all.has(current)) current = entryOf(view, current)?.parentId ?? null;
+    return current === null;
+  });
+}
+
 /** Puts `block` where the block with the same id is, rebuilding its ancestors. */
 export function replaceBlock(view: DocView, block: Block): void {
   const entry = entryOf(view, block.id)!;
