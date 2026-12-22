@@ -1,6 +1,6 @@
 import { commentLimits, type CommentStore } from "@molat/backend";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
 import { OfflineComments } from "../src/offline-comments.ts";
@@ -38,16 +38,98 @@ test("replies and resolving wait while offline, and are sent once and in order o
   expect(await bodies(comments)).toEqual(["First", "From Ben", "Second", "Third"]);
   expect((await ben.get(id))!.isResolved).toBe(true);
   expect(comments.waitingCount).toBe(0);
-  expect(pushed).toEqual([4]);
+  // Once when the connection was cut, once when everything was sent.
+  expect(pushed).toEqual([1, 4]);
 });
 
-test("a connection that drops and returns while sending neither loses nor repeats a reply", async () => {
+/** The server Ana writes to, taking its time: each write waits for `letThrough`. */
+async function slowServer() {
+  const backend = createMemoryBackend();
+  const connection = new CopyConnection(new Y.Doc(), new Y.Doc());
+  const server: CommentStore = backend.backend({ actor: ana }).comments!;
+  const { id } = await server.create(documentId, { quote: "brave", blockId: "p1" }, "First");
+  const held: (() => void)[] = [];
+  const turn = () => new Promise<void>((resolve) => held.push(resolve));
+  const slow: CommentStore = {
+    ...server,
+    reply: async (thread, body) => (await turn(), server.reply(thread, body)),
+    resolve: async (thread, isResolved) => (await turn(), server.resolve(thread, isResolved)),
+  };
+  const comments = new OfflineComments(slow, documentId, ana, connection);
+  const pushed: string[][] = [];
+  comments.subscribe(documentId, (threads) => pushed.push(threads[0]!.comments.map((comment) => comment.body)));
+  const letThrough = async () => {
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    held.shift()!();
+  };
+  const bodies = async (store: CommentStore) => (await store.get(id))!.comments.map((comment) => comment.body);
+  return { connection, comments, server, id, held, bodies, letThrough, pushed };
+}
+
+test("a connection that drops while replies are being sent leaves every one of them in view, and sends the rest once, in order", async () => {
+  const { connection, comments, server, id, held, bodies, letThrough, pushed } = await slowServer();
+  connection.goOffline();
+  await comments.reply(id, "A");
+  await comments.reply(id, "B");
+  await comments.resolve(id, true);
+  connection.goOnline();
+  // Dropped with A on its way: A still arrives, B and the resolve stay behind.
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  connection.goOffline();
+  await letThrough();
+  expect(await bodies(comments)).toEqual(["First", "A", "B"]);
+  expect((await comments.list(documentId))[0]!.isResolved).toBe(true);
+  // The panel is told the same.
+  expect(pushed.at(-1)).toEqual(["First", "A", "B"]);
+  expect(comments.waitingCount).toBe(2);
+  expect(await bodies(server)).toEqual(["First", "A"]);
+  await comments.reply(id, "C");
+  expect(await bodies(comments)).toEqual(["First", "A", "B", "C"]);
+
+  connection.goOnline();
+  for (let count = 0; count < 3; count++) await letThrough();
+  expect(await bodies(comments)).toEqual(["First", "A", "B", "C"]);
+  expect(await bodies(server)).toEqual(["First", "A", "B", "C"]);
+  expect((await server.get(id))!.isResolved).toBe(true);
+  expect(comments.waitingCount).toBe(0);
+});
+
+test("a reply written while older ones are being sent goes after them, also when the connection drops in between", async () => {
+  const { connection, comments, server, id, bodies, letThrough } = await slowServer();
+  connection.goOffline();
+  for (const body of ["A", "B", "C"]) await comments.reply(id, body);
+  connection.goOnline();
+  const late = comments.reply(id, "D");
+  await letThrough();
+  connection.goOffline();
+  await late;
+  expect(comments.waitingCount).toBe(3);
+  expect(await bodies(comments)).toEqual(["First", "A", "B", "C", "D"]);
+  connection.goOnline();
+  for (let count = 0; count < 3; count++) await letThrough();
+  await vi.waitFor(() => expect(comments.waitingCount).toBe(0));
+  expect(await bodies(server)).toEqual(["First", "A", "B", "C", "D"]);
+});
+
+test("a reply on its way when the connection drops is in view once it lands", async () => {
+  const { connection, comments, id, held, bodies, letThrough } = await slowServer();
+  const sending = comments.reply(id, "A");
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  connection.goOffline();
+  await letThrough();
+  await sending;
+  expect(await bodies(comments)).toEqual(["First", "A"]);
+  expect(comments.waitingCount).toBe(0);
+});
+
+test("switching quickly between online and offline neither loses nor repeats a reply", async () => {
   const { connection, comments, ben, id, bodies } = await anaAndBen();
   connection.goOffline();
   await comments.reply(id, "Second");
   await comments.reply(id, "Third");
   connection.goOnline();
   connection.goOffline();
+  expect(await bodies(comments)).toEqual(["First", "Second", "Third"]);
   const late = comments.reply(id, "Fourth");
   connection.goOnline();
   await late;
