@@ -1,9 +1,9 @@
 // Keeps the charts of an editor drawn from the tables they follow: when a document change touches a
 // chart's source table, the chart gets the table as it is now.
 
-import { type ChartSource, type ChartSourceState, createLinkedCsvReader, findTableBlock, isChartSource, parseChartSource, readChartSource } from "@molat/charts";
+import { type ChartSource, type ChartSourceState, findTableBlock, isChartSource, keptChartData, parseChartSource, readChartSource } from "@molat/charts";
 import { findBlock } from "@molat/engine";
-import type { Actor, Block, Doc, EditorChange, EditorController, JsonValue, Operation } from "@molat/engine";
+import type { Actor, Block, EditorChange, EditorController, JsonValue } from "@molat/engine";
 import type { MolatChart } from "./chart.ts";
 
 /** What a chart's source was last read from: the same source attr and the same table block mean the same state. */
@@ -30,32 +30,6 @@ const isSyncActor = (actor: Actor): boolean => actor.kind === "system" && actor.
 
 /** The actor the follower writes kept data as: not a person, so a suggestion mode or another author's pending suggestion cannot turn it into a suggestion or refuse it. */
 const CHART_SOURCE_ACTOR: Actor = { kind: "system", id: "chart-source" };
-
-/** The linked charts of a document and the tables they name, from one walk with an explicit stack. */
-function linkedCharts(doc: Doc): { block: Block; source: ChartSource }[] {
-  const found: { block: Block; source: ChartSource }[] = [];
-  const stack: Block[] = [...doc.blocks];
-  while (stack.length > 0) {
-    const block = stack.pop()!;
-    const attr = block.type === "chart" ? block.attrs?.source : undefined;
-    if (attr !== undefined && isChartSource(attr)) found.push({ block, source: parseChartSource(attr) });
-    if (block.children) for (const child of block.children) stack.push(child);
-  }
-  return found;
-}
-
-/** Operations that give the charts of `now` that followed a table `before` held and `now` no longer has that table's last data. */
-function keptDataOps(before: Doc, now: Doc): Operation[] {
-  const ops: Operation[] = [];
-  const read = createLinkedCsvReader((id) => findTableBlock(before, id));
-  for (const { block, source } of linkedCharts(now)) {
-    if (findTableBlock(now, source.tableId)) continue;
-    const csv = read(source);
-    if (csv === null || csv === block.attrs?.csv) continue;
-    ops.push({ type: "set_block", blockId: block.id, attrs: { ...block.attrs, csv } });
-  }
-  return ops;
-}
 
 /**
  * Gives every `<molat-chart>` in `surface` whose block has a `source` the state of that source, now
@@ -88,7 +62,7 @@ export function followChartSources(surface: HTMLElement, controller: EditorContr
     }
     // Any change applied by this editor writes the data down (a person, an agent, a stream or the table repair); one from sync is written by the editor that made it.
     if (change?.docChanged && !isSyncActor(change.actor) && change.transaction.ops.some((op) => op.type === "remove_block")) {
-      const ops = keptDataOps(before, doc);
+      const { ops } = keptChartData(before, doc);
       if (ops.length > 0) controller.apply({ ops, actor: CHART_SOURCE_ACTOR, addToHistory: false });
     }
   }

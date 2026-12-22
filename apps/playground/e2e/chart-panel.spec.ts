@@ -59,3 +59,31 @@ test("a keystroke in a 1,000-column table redraws the panel within the time budg
   });
   expect(milliseconds).toBeLessThan(500);
 });
+
+test("attaching and removing a data file from the keyboard keeps the panel open and the focus in it", async ({ page, inputMode }) => {
+  const csv = `Month,Sales\n${Array.from({ length: 30_000 }, (_, i) => `Month ${i},${i}`).join("\n")}\n`;
+  await page.route("https://files.example/**", (route) => route.fulfill({ status: 200, contentType: "text/csv", headers: { "access-control-allow-origin": "*" }, body: csv }));
+  await page.goto(`/?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const caret = { blockId: "start", offset: 0 };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+    editor.run("insertChart", { sample: true });
+    const chartPanel = document.querySelector('molat-chart-panel[surface="pane-a"]') as unknown as { assets: unknown };
+    chartPanel.assets = { upload: async () => ({ url: "https://files.example/big.csv" }) };
+  });
+  await page.locator("#pane-a molat-chart button.edit").click();
+  const panel = page.locator(".molat-chart-panel-content:visible");
+  const attach = panel.locator('[data-action="attach"]');
+  const detach = panel.locator('[data-action="detach"]');
+  await attach.focus();
+  const chooser = page.waitForEvent("filechooser");
+  await page.keyboard.press("Enter");
+  await (await chooser).setFiles({ name: "big.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+  await expect(detach).toBeFocused();
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(panel.locator("textarea")).toBeFocused();
+  await expect(panel).toBeVisible();
+});

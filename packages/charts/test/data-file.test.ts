@@ -1,7 +1,7 @@
 import { createEditor } from "@molat/engine";
 import type { Block, Editor } from "@molat/engine";
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { chartBlock, ChartError, DATA_FILE_LIMITS, fetchChartData, isChartDataFile, parseChartDataFile } from "../src/index.ts";
 
 const user = { kind: "user", id: "local" } as const;
@@ -9,7 +9,7 @@ const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
 const file = { url: "https://files.example.com/sales.csv", name: "sales.csv" };
 
 /** A fetch that answers with `body`, as a stream of `chunk`-sized pieces, and counts the pieces read. */
-function answer(body: string, init: { status?: number; type?: string; length?: number; chunk?: number } = {}): { fetch: typeof fetch; read: () => number; seen: () => RequestInit | undefined } {
+function answer(body: string, init: { status?: number; type?: string | undefined; length?: number; chunk?: number } = {}): { fetch: typeof fetch; read: () => number; seen: () => RequestInit | undefined } {
   const bytes = new TextEncoder().encode(body);
   const chunk = init.chunk ?? (bytes.length || 1);
   let pieces = 0;
@@ -140,19 +140,31 @@ describe("fetchChartData", () => {
     expect(await codeOf(() => fetchChartData(file, { fetch: answer(wide + "\n1\n").fetch }))).toBe("too_many_columns");
   });
 
-  it("answers worst-case text within the time budget and with its own errors", async () => {
-    const hostile = ['"'.repeat(300_000), ",".repeat(300_000), "a\n" + '""'.repeat(150_000), "a\n".repeat(150_000)];
-    const run = async () => {
-      for (const text of hostile) {
-        const code = await codeOf(() => fetchChartData(file, { fetch: answer(text, { chunk: 16_384 }).fetch }));
-        expect(code === undefined || !code.startsWith("other:"), `${text.slice(0, 10)} ${code}`).toBe(true);
-      }
-    };
-    await run();
-    const start = performance.now();
-    await run();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs() * 2);
+  it("reads the content types a CSV file is served as, a generic type and none, and refuses others", async () => {
+    const accepted = ["text/csv", "TEXT/CSV; charset=utf-8", "text/plain", "text/comma-separated-values", "text/tab-separated-values", "application/csv", "application/vnd.ms-excel", "application/octet-stream", undefined];
+    for (const type of accepted) expect(await codeOf(() => fetchChartData(file, { fetch: answer(sales, { type }).fetch })), String(type)).toBeUndefined();
+    const refused = ["text/html", "application/json", "image/svg+xml", "text/csv-schema", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"];
+    for (const type of refused) expect(await codeOf(() => fetchChartData(file, { fetch: answer(sales, { type }).fetch })), type).toBe("data_unavailable");
   });
+
+  const worstCases: { name: string; text: string; code?: string }[] = [
+    { name: "only quotes", text: '"'.repeat(300_000) },
+    { name: "only separators", text: ",".repeat(300_000), code: "too_many_columns" },
+    { name: "escaped quotes in one cell", text: "a\n" + '""'.repeat(150_000) },
+    { name: "many one-cell rows", text: "a\n".repeat(150_000), code: "too_many_rows" },
+    { name: "an unclosed quote before many separators", text: `"${"a,".repeat(150_000)}`, code: "unclosed_quote" },
+    { name: "an unclosed quote in the second cell", text: `x,"${"a".repeat(300_000)}`, code: "unclosed_quote" },
+  ];
+  for (const { name, text, code } of worstCases) {
+    it(`answers ${name} within the time budget and with its own errors`, async () => {
+      const read = () => codeOf(() => fetchChartData(file, { fetch: answer(text, { chunk: 16_384 }).fetch }));
+      await read(); // warm-up
+      const { ms, value } = await timeFastestAsync(read);
+      if (code !== undefined) expect(value).toBe(code);
+      else expect(value ?? "").not.toMatch(/^other:/);
+      expect(ms).toBeLessThan(timeBudgetMs());
+    });
+  }
 
   it("passes an abort through", async () => {
     const controller = new AbortController();
