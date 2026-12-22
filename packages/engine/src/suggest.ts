@@ -459,6 +459,8 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
   if (!isNew) {
     // Suggested for removal already, by anyone, as with text already struck.
     if (removedAround(view, block.id)) return ok();
+    // The edit moved all of another author's new container out again: an empty one can't stay.
+    if (block.children?.length === 0) return plain(d, op);
     // So is a container with nothing left in it; one suggested to move goes back, so it is not removed with what it moved into.
     if (isGone(block)) return block.suggestion?.kind === "move" && isOwnSuggestion(block.suggestion, mode.actor) ? putBack(d, block) : ok();
     if (isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
@@ -677,6 +679,21 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     if (!kept.ok) return kept;
     if (place.parentId === target && index > place.index) index++;
     suggestion = blockSuggestionOf(mode, "move", { from: spot.id, ...(pending?.previous ? { previous: pending.previous } : {}) });
+  }
+  // Moved into a new block of the actor that is itself in one suggested with this move, each could only be
+  // accepted after the other. The move becomes part of the inner one's suggestion.
+  const container = target === null ? undefined : ownInsertedAround(view, target, mode.actor);
+  const containerId = container?.suggestion!.suggestion;
+  if (pending?.kind === "move" && container && containerId !== pending.suggestion) {
+    for (let current: BlockId | null = container.id; current !== null; current = placeOf(view, current)!.parentId) {
+      const around = blockOf(view, current)!.suggestion;
+      if (around?.kind !== "insert" || around.suggestion !== pending.suggestion) continue;
+      suggestion = { ...pending, suggestion: containerId! };
+      const spot = formerPlaceOf(view, block);
+      const joined = spot ? plain(d, { type: "set_block", blockId: spot.id, suggestion: { ...spot.suggestion!, suggestion: containerId! } }) : ok();
+      if (!joined.ok) return joined;
+      break;
+    }
   }
   const moved = moveApart(d, { ...op, index }, block);
   if (!moved.ok) return moved;

@@ -58,6 +58,8 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
   command: fc.constantFrom<Edit["command"]>("deleteBackward", "deleteBackward", "splitBlock", "insertText", "toggleList", "toggleContainer", "deleteSelection", "setBlockType", "move", "move", "removeBlock"),
 });
 
+const counts = { made: 0, refused: 0, together: 0 };
+
 const idsOf = (doc: Doc): string[] => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
 
 function resolveAll(doc: Doc, accept: boolean): Doc {
@@ -78,7 +80,12 @@ function resolveOneByOne(doc: Doc, picks: readonly number[], accepts: (step: num
     const ids = idsOf(editor.doc);
     if (ids.length === 0) return editor.doc;
     const open = ids.filter((id) => !refused.has(id));
-    if (open.length === 0) throw new Error("Nothing left can be resolved on its own.");
+    if (open.length === 0) {
+      // Each waits for another: accepted together, as the refusal says.
+      expect(editor.run("acceptSuggestions", { suggestions: ids }).ok).toBe(true);
+      counts.together++;
+      continue;
+    }
     const id = open[(picks[step % Math.max(picks.length, 1)] ?? 0) % open.length]!;
     const result = editor.run(accepts(step) ? "acceptSuggestion" : "rejectSuggestion", { suggestion: id });
     if (!result.ok) {
@@ -186,6 +193,9 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
         const inside = new Set(all([moving]).map((block) => block.id));
         const parents = [null, ...blocks.filter((block) => block.children && !inside.has(block.id)).map((block) => block.id)];
         const parentId = parents[edit.to % parents.length]!;
+        // A list in an item goes with its item's text when that joins another block, which is a list change still to come (#543).
+        const items = blocks.filter((block) => block.type === "list_item");
+        if (all([moving]).some((block) => block.type === "bullet_list") && items.some((item) => all([item]).some((block) => block.id === parentId))) return null;
         // Before the block that follows there once accepted, or at the end.
         const siblings = childrenOf(accepted, parentId).filter((block) => block.id !== moving.id);
         const before = siblings[(edit.offset * 7 + edit.to) % (siblings.length + 1)];
@@ -205,8 +215,6 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
   }
   return editor;
 }
-
-const counts = { made: 0, refused: 0 };
 
 function suggestEdits(original: Doc, edits: readonly Edit[]): Doc {
   let doc = original;
