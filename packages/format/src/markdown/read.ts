@@ -14,7 +14,7 @@ import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
-import { canReadLine, maxCustomBlockLine, readBlockLine } from "./custom-block.ts";
+import { canReadLine, offeredLine, readBlockLine } from "./custom-block.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
@@ -177,8 +177,9 @@ class MarkdownReader {
         if (close !== undefined && close < end) {
           // The schema says what a known type holds; for an unknown one, `text` in the opener does.
           const kind = own(this.schema?.blocks, open.type)?.kind;
-          // Inside a text block the lines are its content: they are never offered to custom blocks.
-          const isText = kind === "text" || (kind === undefined && open.isText);
+          // Inside a text block the lines are its content: they are never offered to custom blocks, also
+          // when this schema has the type as a container and the writer's had it as text.
+          const isText = kind === "text" || open.isText;
           if (isText) this.linesOff++;
           let children: Draft[];
           try {
@@ -247,15 +248,7 @@ class MarkdownReader {
    * anything longer than a custom block reads, or with inline tags, autolinks or review markup in it.
    */
   paragraphLine(node: FlowNode): { line: string; idPath?: string[] } | null {
-    if (node.type !== "paragraph" || node.sourceLine === null) return null;
-    const slice = node.sourceLine;
-    // Room for an id comment after the longest line.
-    if (slice.length > maxCustomBlockLine + 128) return null;
-    const open = slice.endsWith("-->") ? slice.lastIndexOf("<!--") : -1;
-    const idPath = open === -1 ? null : readIdComment(slice.slice(open));
-    const line = (idPath ? slice.slice(0, open) : slice).trim();
-    if (withoutInlineTags(line) !== line) return null;
-    return line === "" ? null : { line, ...(idPath ? { idPath } : {}) };
+    return node.type !== "paragraph" || node.sourceLine === null ? null : offeredLine(node.sourceLine);
   }
 
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */
