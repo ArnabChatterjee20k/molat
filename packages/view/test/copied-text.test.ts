@@ -1,0 +1,103 @@
+// @vitest-environment happy-dom
+// What a copy, cut or drag of suggested and commented text carries: the text's own formatting only.
+import { createEditor, type Actor, type Block, type Mark } from "@molat/engine";
+import { afterEach, describe, expect, it } from "vitest";
+import { mountView, type EditorView } from "../src/index.ts";
+
+let view: EditorView | undefined;
+afterEach(() => {
+  view?.destroy();
+  view = undefined;
+  document.body.replaceChildren();
+});
+
+const ada: Actor = { kind: "user", id: "Ada" };
+const author = { kind: "user", id: "Ada" };
+const insertion: Mark = { type: "insertion", attrs: { suggestion: "s1", author } };
+const deletion: Mark = { type: "deletion", attrs: { suggestion: "s1", author } };
+const comment: Mark = { type: "comment", attrs: { thread: "t1" } };
+const bold: Mark = { type: "bold" };
+const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [{ id: `${id}-text`, type: "paragraph", content: [{ text }] }] });
+
+const blocks: Block[] = [
+  { id: "plain", type: "paragraph", content: [{ text: "nothing here" }] },
+  { id: "words", type: "paragraph", content: [{ text: "We " }, { text: "think", marks: [bold, deletion] }, { text: "know", marks: [insertion] }, { text: " it, " }, { text: "maybe", marks: [comment] }, { text: "." }] },
+  { id: "head", type: "heading", attrs: { level: 2 }, content: [{ text: "The plan" }], suggestion: { kind: "remove", suggestion: "s2", author: ada } },
+  { id: "list", type: "bullet_list", children: [item("i1", "one"), item("i2", "two")], suggestion: { kind: "remove", suggestion: "s3", author: ada } },
+  { id: "picture", type: "image", attrs: { src: "/assets/a.png", alt: "" }, suggestion: { kind: "remove", suggestion: "s4", author: ada } },
+  { id: "end", type: "paragraph", content: [{ text: "end" }] },
+];
+
+function mount() {
+  const editor = createEditor({ doc: { blocks }, actor: ada });
+  const el = document.createElement("div");
+  document.body.append(el);
+  view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec });
+  const textIn = (selector: string): Node => {
+    const node = document.createTreeWalker(el.querySelector(selector)!, NodeFilter.SHOW_TEXT).nextNode();
+    if (!node) throw new Error(`no text in ${selector}`);
+    return node;
+  };
+  const select = (from: string, start: number, to: string, end: number) => document.getSelection()!.setBaseAndExtent(textIn(from), start, textIn(to), end);
+  return { el, editor, textIn, select };
+}
+
+const block = (id: string) => `[data-block-id="${id}"]`;
+
+/** Dispatches the event and returns what the view put in its data (nothing when it left that to the browser). */
+function dispatch(target: Node, type: "copy" | "cut" | "dragstart") {
+  const data: Record<string, string> = {};
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, type === "dragstart" ? "dataTransfer" : "clipboardData", { value: { setData: (kind: string, value: string) => (data[kind] = value) } });
+  target.dispatchEvent(event);
+  return { html: data["text/html"], text: data["text/plain"], isPrevented: event.defaultPrevented };
+}
+
+describe("copying text under review", () => {
+  it("leaves text without suggestions or comments to the browser", () => {
+    const { el, select } = mount();
+    select(block("plain"), 0, block("plain"), 7);
+    expect(dispatch(el, "copy")).toEqual({ html: undefined, text: undefined, isPrevented: false });
+  });
+
+  it("keeps the text and its own marks, without the suggestion and comment marks", () => {
+    const { el, select } = mount();
+    select(block("words"), 0, `${block("words")} [data-mark="comment"]`, 3);
+    expect(dispatch(el, "copy")).toEqual({ html: 'We <strong data-mark="bold">think</strong>know it, may', text: "We thinkknow it, may", isPrevented: true });
+    select(`${block("words")} del`, 1, `${block("words")} del`, 4);
+    expect(dispatch(el, "copy").html).toBe('<strong data-mark="bold">hin</strong>');
+  });
+
+  it("keeps a heading or list the selection is inside, without the block's suggestion", () => {
+    const { el, select } = mount();
+    select(block("head"), 4, block("head"), 8);
+    expect(dispatch(el, "copy").html).toMatch(/^<h2 [^>]*>plan<\/h2>$/);
+    select(block("i1"), 1, block("i2"), 2);
+    const { html } = dispatch(el, "copy");
+    expect(html).toMatch(/^<ul [^>]*><li [^>]*><p [^>]*>ne<\/p><\/li><li [^>]*><p [^>]*>tw<\/p><\/li><\/ul>$/);
+    expect(html).not.toMatch(/suggest/i);
+  });
+
+  it("copies an image's full address, so it loads where it is pasted", () => {
+    const { el, select } = mount();
+    select(block("i2"), 0, block("end"), 3);
+    const holder = document.createElement("template");
+    holder.innerHTML = dispatch(el, "copy").html!;
+    expect(holder.content.querySelector("img")!.getAttribute("src")).toBe(new URL("/assets/a.png", document.baseURI).href);
+  });
+
+  it("cuts the same way", () => {
+    const { el, select } = mount();
+    select(block("head"), 0, block("head"), 3);
+    expect(dispatch(el, "cut").html).toMatch(/^<h2 [^>]*class="molat-top"[^>]*>The<\/h2>$/);
+  });
+
+  it("drags the same content, and leaves the drag to the browser", () => {
+    const { select, textIn } = mount();
+    select(`${block("words")} ins`, 0, `${block("words")} ins`, 4);
+    expect(dispatch(textIn(`${block("words")} ins`), "dragstart")).toEqual({ html: "know", text: "know", isPrevented: false });
+    // Dragging an image is not dragging the selected text.
+    select(block("i2"), 0, block("end"), 3);
+    expect(dispatch(document.querySelector("img")!, "dragstart").html).toBeUndefined();
+  });
+});
