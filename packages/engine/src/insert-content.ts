@@ -2,15 +2,16 @@
 import { createBlockId } from "./block-id.ts";
 import { abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { lastTextIn, placeOf } from "./doc-index.ts";
-import { contentLength, sliceContent } from "./inline.ts";
-import { isPlainObject } from "./json.ts";
+import { contentLength, sliceContent, withMarks } from "./inline.ts";
+import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Block, BlockId, Inline, Point } from "./model.ts";
-import { isReviewMark } from "./review.ts";
+import { DELETION_MARK, isReviewMark, withoutSuggestionMarks } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import { caret } from "./selection.ts";
 import { isIdTaken } from "./state.ts";
 import type { Draft } from "./state.ts";
+import { insertedAround, isOwnSuggestion } from "./suggest.ts";
 import { isTableStructureType } from "./table.ts";
 
 /** Most blocks, counting nested ones, a slice may hold. */
@@ -180,6 +181,32 @@ function plainLines(blocks: readonly Block[]): string[] {
   return lines;
 }
 
+/**
+ * What of the text after the caret is copied after the pasted blocks while suggesting, when it can't
+ * be split off with its marks: the copy is suggested new text, so it takes no suggestion marks along,
+ * and it leaves out what stays behind in the caret's block (text already struck, and inline atoms the
+ * schema doesn't know, which are never struck).
+ */
+function copiedTail(d: Draft, tail: readonly Inline[]): Inline[] {
+  return tail
+    .filter((inline) => !(inline.marks ?? []).some((mark) => mark.type === DELETION_MARK) && (isTextRun(inline) || d.state.schema.atoms.has(inline.type)))
+    .map((inline) => withMarks(inline, withoutSuggestionMarks(inline.marks ?? [])));
+}
+
+/**
+ * While suggesting: whether the text after the caret can be split off, as Enter does, and joined by
+ * `last`, the last pasted block when it is a text block. The split-off block takes that block's type,
+ * so the type must allow everything in the text, and be the actor's to set.
+ */
+function canSplitTail(d: Draft, target: Block, tail: readonly Inline[], last: Block | null): boolean {
+  if (last === null || (last.type === target.type && attrsEqual(last.attrs, target.attrs) && !last.extra)) return true;
+  const inserted = insertedAround(view(d), target.id);
+  if (last.extra || (inserted && !isOwnSuggestion(inserted.suggestion!, d.suggest!.actor))) return false;
+  // What fits is kept one to one, so anything left out shows as a missing inline or fewer marks.
+  const fitted = fitContent(d, tail, d.state.schema.blocks.get(last.type), false);
+  return fitted.length === tail.length && fitted.every((inline, i) => (inline.marks?.length ?? 0) === (tail[i]!.marks?.length ?? 0));
+}
+
 function setCaret(d: Draft, point: Point): void {
   d.selection = caret(point);
 }
@@ -242,8 +269,20 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
   const rest = isHeadMerged ? pieces.slice(1) : pieces;
 
   // The text after the caret waits until the pasted blocks are in.
-  const tail = sliceContent(target.content, point.offset, targetLength);
-  if (tail.length > 0) step(d, { type: "remove_inline", blockId: target.id, offset: point.offset, length: targetLength - point.offset });
+  // While suggesting it is split off instead, as Enter does, so it keeps its marks and their authors.
+  let tail = sliceContent(target.content, point.offset, targetLength);
+  let tailStart: Block | null = null;
+  let splitsTail = false;
+  if (d.suggest) {
+    const copied = copiedTail(d, tail);
+    const lastPasted = pieces[pieces.length - 1]!;
+    if (!isListMode && copied.length > 0) {
+      if (kindOf(lastPasted) === "text") tailStart = cloneBlock(d, used, lastPasted);
+      splitsTail = canSplitTail(d, target, tail, tailStart);
+    }
+    if (!splitsTail) tail = copied;
+  }
+  if (targetLength > point.offset && !splitsTail) step(d, { type: "remove_inline", blockId: target.id, offset: point.offset, length: targetLength - point.offset });
 
   let caretPoint: Point = { blockId: target.id, offset: point.offset };
   if (isHeadMerged) {
@@ -256,6 +295,9 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     if (inlines.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines });
     caretPoint = { blockId: target.id, offset: point.offset + contentLength(inlines) };
   }
+
+  const tailId = freshId(d, used);
+  if (splitsTail) step(d, { type: "split_block", blockId: target.id, offset: caretPoint.offset, newBlockId: tailId });
 
   // Place the blocks, each with new ids.
   const inserted: Block[] = [];
@@ -272,7 +314,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     step(d, { type: "insert_block", parentId: containerId, index: index++, block: clone });
     inserted.push(clone);
   };
-  for (const piece of rest) {
+  for (const piece of splitsTail && tailStart ? rest.slice(0, -1) : rest) {
     const spec = schema.blocks.get(piece.type);
     if (!spec) return doesNotFit(`Block type "${piece.type}" is not in the schema.`, "Insert only block types the schema has.", { type: piece.type });
     if (isListMode) {
@@ -287,6 +329,18 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
       }
       insert(cloneBlock(d, used, piece));
     }
+  }
+
+  if (splitsTail) {
+    // The last pasted text block becomes the start of the split-off text, which takes its type.
+    if (tailStart) {
+      if (!canHold(containerId, tailStart.type)) return doesNotFit(`A "${tailStart.type}" block can't go ${containerId === null ? "at the top level" : `inside a "${block(d, containerId).type}"`}.`, "Paste it where the schema allows it, or insert other blocks.", { type: tailStart.type, parentId: containerId });
+      const { type, attrs } = block(d, tailId);
+      if (type !== tailStart.type || !attrsEqual(attrs, tailStart.attrs)) step(d, { type: "set_block", blockId: tailId, blockType: tailStart.type, attrs: tailStart.attrs ?? {} });
+      if (tailStart.content!.length > 0) step(d, { type: "insert_inline", blockId: tailId, offset: 0, inlines: tailStart.content! });
+    }
+    setCaret(d, { blockId: tailId, offset: contentLength(tailStart?.content ?? []) });
+    return;
   }
 
   const laterSiblings = isListMode ? block(d, itemId!).children!.slice(placeOf(view(d), target.id)!.index + 1) : [];
