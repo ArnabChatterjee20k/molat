@@ -490,7 +490,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     },
     {
       name: "search_document",
-      description: "Finds plain text in the document's text blocks. Each hit has the block id, the [from, to) range, the block's hash and a snippet.",
+      description: "Finds plain text in the document's text blocks. Each hit has the block id, the [from, to) range, the block's hash and a snippet. Offsets count UTF-16 units, as JavaScript string indexes do (most emoji take 2 or more), and each atom as 1.",
       access: "read",
       inputSchema: {
         type: "object",
@@ -528,7 +528,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     },
     {
       name: "replace_text",
-      description: "Replaces the range [from, to) of one text block (default: all of it) with text, or with content to give marks and atoms. Text takes the marks of the first replaced character, except suggestion marks (insertion, deletion).",
+      description: "Replaces the range [from, to) of one text block (default: all of it) with text, or with content to give marks and atoms. Text takes the marks of the first replaced character, except suggestion marks (insertion, deletion). Offsets count UTF-16 units, as JavaScript string indexes do (most emoji take 2 or more), and each atom as 1; one inside an emoji is refused with the offsets around it.",
       access: "edit",
       inputSchema: {
         type: "object",
@@ -592,7 +592,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     },
     {
       name: "patch_document",
-      description: "Applies a list of Molat operations (insert_inline, remove_inline, add_mark, remove_mark, insert_block, remove_block, move_block, set_block, split_block, merge_block) in one step: all apply or none does.",
+      description: "Applies a list of Molat operations (insert_inline, remove_inline, add_mark, remove_mark, insert_block, remove_block, move_block, set_block, split_block, merge_block) in one step: all apply or none does. Offsets count UTF-16 units, as JavaScript string indexes do (most emoji take 2 or more), and each atom as 1; one inside an emoji is refused with the offsets around it.",
       access: "edit",
       inputSchema: {
         type: "object",

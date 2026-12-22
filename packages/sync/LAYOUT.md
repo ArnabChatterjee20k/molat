@@ -90,6 +90,27 @@ block always stays in its text. Moving a block never touches its text.
 - **Inline atoms are embeds**: `{ type, attrs?, extra? }`, with their marks as formatting attributes.
 - Inserted text always carries an explicit attribute set, so it never picks up marks from its
   neighbours; marks are exactly what the operation said.
+- **Every edit ends formatting with its own markers** (`src/format-ends.ts`, #788). Yjs stores
+  formatting as markers between characters: a value holds until the next marker for its key. On its
+  own it leaves the end of a range to a marker that is already there, or restores the old value just before
+  one. A concurrent edit that deletes that marker then lets the value run on over text nobody
+  formatted, into the next block. So after an edit, for each key it formatted, and each key with a marker where
+  it deleted text:
+  - where its range ends, there is a marker the edit wrote itself;
+  - a value it writes that goes on after that has such an end too, where that value stopped before.
+
+  The text reads the same, and clients from before #788 read it the same way. They still write the old way, so
+  formatting can spread when one of them takes part. Text it has spread to in a stored document can't be
+  told from text someone formatted, so nothing repairs it.
+- **Our reading of a change writes nothing** (`src/text-delta.ts`). Yjs's `event.delta` deletes markers
+  that look redundant. While an update waits for one it builds on, Yjs has applied only its deletions,
+  so a marker that is needed can look so. Someone who edits in that state still stores the formatting
+  they see at that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
+  A client that only watches can still write, rarely: after a remote change, Yjs's own cleanup deletes
+  markers it finds redundant, and that deletion is sent to everyone.
+- **Only strings, embeds and shared types are content.** A peer can store other kinds of item in a
+  shared text. Nothing shows them, but Yjs counts them in its indexes, so typing in such a text can
+  land in the wrong place (#808).
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
   types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
   text at once, and both are stored. The text then shows only one, the same on every replica: the
@@ -368,6 +389,17 @@ gets `set_block` plus a full text replace for that block.
   If the original is merged or removed first, or its type is not allowed where the split-off
   block is shown, the binding writes the schema's default block type and its default attrs
   instead (or the first text type the parent allows, when the parent refuses the default). An explicit empty type on such a block (the inverse of an operation) counts as no type.
+  A block whose new `parent` waits keeps its last place only while its type may be there. When its
+  type is stored and the last parent's stored type doesn't allow it (it was moved and retyped, and
+  the type landed first), it is not shown, as `readDoc` has it, until its parent lands (#736).
+  Removing a block locally while its `type` waits would lose that type: it lands in the removed
+  entry. So the binding looks up the waiting type and attrs among the updates Yjs holds back
+  (`heldBackValues`), and undoing the removal stores those instead of the ones the block showed, if
+  the block's parent and children allow that type where it comes back. They may not: of a block moved
+  and retyped at once, both wait, and undo puts it back under its old parent. Then the type it showed
+  is stored, or, when it showed none, the first type of its kind that fits there. The lookup finds
+  the value Yjs will end with, also when several people set it at once, as far as the updates it
+  depends on were received.
 
 ## Values from peers
 
