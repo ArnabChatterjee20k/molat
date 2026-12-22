@@ -1,0 +1,236 @@
+// Blocks the schema doesn't allow where concurrent edits left them show in another form, the same
+// one for everyone, and nothing is written for it (#748, #753; LAYOUT.md "Blocks the schema doesn't allow").
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { createEditor, createSchema, defaultSchemaSpec, findBlock, validateDoc, type Block, type Editor, type Inline, type Operation, type SchemaSpec, type Selection } from "@molat/engine";
+import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
+import { blocksOf, segmentInlines, textsOf } from "../src/layout.ts";
+import { SegmentedText } from "../src/segments.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+
+const fromPeer = Symbol("peer");
+const paragraph = (id: string, ...content: Inline[]): Block => ({ id, type: "paragraph", content });
+const item = (id: string, type = "list_item"): Block => ({ id, type, children: [paragraph(`p${id}`, { text: id })] });
+const mention = (label: string): Inline => ({ type: "mention", attrs: { id: "u1", label } });
+
+interface Side {
+  readonly ydoc: Y.Doc;
+  readonly editor: Editor;
+  apply(...ops: Operation[]): void;
+  run(name: string, args?: Record<string, unknown>, selection?: Selection): boolean;
+}
+
+function sides(blocks: readonly Block[], schema?: SchemaSpec): [Side, Side] {
+  const seed = new Y.Doc();
+  seed.clientID = 1;
+  const withSchema = schema === undefined ? {} : { schema };
+  const loader = bindYDoc(seed, { ...withSchema, onRemoteTransaction: () => {} });
+  loader.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
+  loader.destroy();
+  const side = (i: number): Side => {
+    const ydoc = new Y.Doc();
+    ydoc.clientID = i + 2;
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(seed), fromPeer);
+    const editor = createEditor({ doc: readDoc(ydoc, schema), actor: { kind: "user", id: `u${i}` }, ...(schema === undefined ? {} : { schema: createSchema(schema) }) });
+    // With no onRemoteRefused, an update the editor refuses throws.
+    bindEditor(ydoc, editor, withSchema);
+    return {
+      ydoc,
+      editor,
+      apply: (...ops) => expect(editor.apply({ ops, actor: editor.actor })).toMatchObject({ ok: true }),
+      run: (name, args, selectionAfter) => {
+        if (selectionAfter !== undefined) editor.apply({ ops: [], actor: editor.actor, selectionAfter });
+        return editor.run(name as "undo", args as undefined).ok;
+      },
+    };
+  };
+  return [side(0), side(1)];
+}
+
+/** Both get everything. Each then shows what `readDoc` reads, for them and for someone who opens it fresh, and it is valid. */
+function sync([a, b]: readonly [Side, Side], schema?: SchemaSpec): readonly Block[] {
+  const [fromA, fromB] = [a, b].map(({ ydoc }) => Y.encodeStateAsUpdate(ydoc)) as [Uint8Array, Uint8Array];
+  Y.applyUpdate(b.ydoc, fromA, fromPeer);
+  Y.applyUpdate(a.ydoc, fromB, fromPeer);
+  const fresh = new Y.Doc();
+  Y.applyUpdate(fresh, Y.encodeStateAsUpdate(a.ydoc));
+  const doc = readDoc(fresh, schema);
+  expect(validateDoc(doc, a.editor.schema)).toMatchObject({ ok: true });
+  expect(a.editor.doc).toEqual(doc);
+  expect(b.editor.doc).toEqual(doc);
+  return doc.blocks;
+}
+
+const storedType = ({ ydoc }: Side, id: string): unknown => blocksOf(ydoc).get(id)!.get("type");
+const storedAttrs = ({ ydoc }: Side, id: string): unknown => blocksOf(ydoc).get(id)!.get("attrs");
+/** A block's text with everything stored in it. */
+function storedContent({ ydoc }: Side, id: string): Inline[] {
+  for (const text of textsOf(ydoc).values()) {
+    const segments = SegmentedText.from((text as Y.Text).toDelta());
+    for (const segment of segments.all()) if (segment.boundary?.block === id) return segmentInlines(segment);
+  }
+  return [];
+}
+const textOf = (block: Block | undefined | null): string => (block?.content ?? []).map((inline) => ("text" in inline ? inline.text : "?")).join("");
+const code = (id: string): Operation => ({ type: "set_block", blockId: id, blockType: "code_block", attrs: {} });
+const caret = (blockId: string, offset: number): Selection => ({ kind: "text", anchor: { blockId, offset }, head: { blockId, offset } });
+
+describe("an item whose list became another kind (#748)", () => {
+  const list: Block[] = [{ id: "L", type: "bullet_list", children: [item("a")] }];
+  const toTasks: Operation[] = [
+    { type: "set_block", blockId: "L", blockType: "task_list", attrs: {} },
+    { type: "set_block", blockId: "a", blockType: "task_item", attrs: { checked: false } },
+  ];
+  /** A turns the list into tasks while B adds a list item. */
+  function clash(): [Side, Side] {
+    const both = sides(list);
+    both[0].apply(...toTasks);
+    both[1].apply({ type: "insert_block", parentId: "L", index: 1, block: item("n") });
+    sync(both);
+    return both;
+  }
+
+  it("shows as the list's kind of item, in both editors, and is stored as it was", () => {
+    const both = clash();
+    expect(readDoc(both[0].ydoc).blocks).toMatchObject([{ type: "task_list", children: [{ id: "a", type: "task_item" }, { id: "n", type: "task_item", children: [{ content: [{ text: "n" }] }] }] }]);
+    expect(storedType(both[0], "n")).toBe("list_item");
+  });
+
+  it("stores only what someone changes in it", () => {
+    const both = clash();
+    both[0].apply({ type: "insert_inline", blockId: "pn", offset: 1, inlines: [{ text: "ew" }] });
+    expect([storedType(both[0], "n"), storedAttrs(both[0], "n")]).toEqual(["list_item", {}]);
+    both[0].apply({ type: "set_block", blockId: "n", attrs: { checked: true } });
+    expect([storedType(both[0], "n"), storedAttrs(both[0], "n")]).toEqual(["list_item", { checked: true }]);
+    expect(findBlock(sync(both) && both[1].editor.doc, "n")).toMatchObject({ type: "task_item", attrs: { checked: true } });
+    // Undoing the tick doesn't store the type either.
+    expect(both[0].run("undo")).toBe(true);
+    expect(storedType(both[0], "n")).toBe("list_item");
+    sync(both);
+    // Choosing a type does.
+    both[0].apply({ type: "move_block", blockId: "n", parentId: null, index: 0 }, { type: "set_block", blockId: "n", blockType: "blockquote", attrs: {} });
+    expect(storedType(both[0], "n")).toBe("blockquote");
+    sync(both);
+  });
+
+  it("keeps attrs its shown type can't have, and shows them when the list changes back", () => {
+    const both = sides([{ id: "L", type: "task_list", children: [{ ...item("a", "task_item"), attrs: { checked: true } }, { ...item("b", "task_item"), attrs: { checked: true } }] }]);
+    // A makes it a bullet list, while B adds a ticked task.
+    both[0].apply({ type: "set_block", blockId: "L", blockType: "bullet_list", attrs: {} }, ...["a", "b"].map((id): Operation => ({ type: "set_block", blockId: id, blockType: "list_item", attrs: {} })));
+    both[1].apply({ type: "insert_block", parentId: "L", index: 2, block: { ...item("n", "task_item"), attrs: { checked: true } } });
+    expect(sync(both)[0]!.children![2]).toEqual({ ...item("n") });
+    both[1].apply({ type: "set_block", blockId: "L", blockType: "task_list", attrs: {} }, ...["a", "b", "n"].map((id): Operation => ({ type: "set_block", blockId: id, blockType: "task_item", attrs: {} })));
+    sync(both);
+    const again = sides([{ id: "L", type: "task_list", children: [item("a", "task_item")] }]);
+    again[0].apply({ type: "set_block", blockId: "L", blockType: "bullet_list", attrs: {} }, { type: "set_block", blockId: "a", blockType: "list_item", attrs: {} });
+    again[1].apply({ type: "insert_block", parentId: "L", index: 1, block: { ...item("n", "task_item"), attrs: { checked: true } } });
+    sync(again);
+    // Only the list's stored type changes back, as from a peer.
+    blocksOf(again[0].ydoc).get("L")!.set("type", "task_list");
+    expect(sync(again)[0]!.children![1]).toMatchObject({ type: "task_item", attrs: { checked: true } });
+  });
+
+  it("comes back in its stored form when its removal is undone", () => {
+    const both = clash();
+    both[0].apply({ type: "remove_block", blockId: "n" });
+    expect(both[0].run("undo")).toBe(true);
+    expect(storedType(both[0], "n")).toBe("list_item");
+    expect(sync(both)[0]!.children).toHaveLength(2);
+  });
+
+  it("two people who turn one list into different kinds, and one who moves an item into it, all see one list", () => {
+    const both = sides([...list, { id: "T", type: "task_list", children: [item("t", "task_item"), item("u", "task_item")] }]);
+    both[0].apply(...toTasks);
+    both[1].apply({ type: "set_block", blockId: "L", blockType: "ordered_list", attrs: { start: 1 } }, { type: "move_block", blockId: "t", parentId: "L", index: 0 }, { type: "set_block", blockId: "t", blockType: "list_item", attrs: {} });
+    const [first] = sync(both);
+    expect(new Set(first!.children!.map((child) => child.type)).size).toBe(1);
+    expect(first!.children).toHaveLength(2);
+  });
+});
+
+describe("text a code block can't have (#753)", () => {
+  const bold: Operation = { type: "add_mark", blockId: "x", from: 0, to: 3, mark: { type: "bold" } };
+  const lineBreak: Operation = { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ type: "hard_break" }] };
+  /** A turns "one two" into code while B makes `ops`. */
+  function clash(...ops: Operation[]): [Side, Side] {
+    const both = sides([paragraph("x", { text: "one two" }), paragraph("y", { text: "end" })]);
+    both[0].apply(code("x"));
+    both[1].apply(...ops);
+    sync(both);
+    return both;
+  }
+
+  it("shows as plain text, and its formatting comes back with the paragraph", () => {
+    const both = clash(bold, lineBreak, { type: "insert_inline", blockId: "x", offset: 0, inlines: [mention("Ada")] });
+    expect(findBlock(both[0].editor.doc, "x")).toEqual({ id: "x", type: "code_block", content: [{ text: "@Adaone\n two" }] });
+    const stored = storedContent(both[0], "x");
+    expect(stored).toEqual([mention("Ada"), { text: "one", marks: [{ type: "bold" }] }, { type: "hard_break" }, { text: " two" }]);
+    both[1].run("setBlockType", { type: "paragraph" }, caret("x", 0));
+    expect(sync(both)[0]).toEqual(paragraph("x", ...stored));
+  });
+
+  it("keeps hidden formatting through typing, splitting, joining and removing the block", () => {
+    const both = clash({ ...bold, to: 7 }, lineBreak);
+    const [a] = both;
+    // "one\n two": typing before, in and after the line break.
+    a.apply({ type: "insert_inline", blockId: "x", offset: 4, inlines: [{ text: "!" }] });
+    a.apply({ type: "insert_inline", blockId: "x", offset: 9, inlines: [{ text: "?" }] });
+    expect(textOf(sync(both)[0])).toBe("one\n! two?");
+    const stored = storedContent(a, "x");
+    expect(stored.filter((inline) => !("text" in inline))).toEqual([{ type: "hard_break" }]);
+    a.apply({ type: "remove_block", blockId: "x" });
+    expect(a.run("undo")).toBe(true);
+    expect(storedContent(a, "x")).toEqual(stored);
+    sync(both);
+    a.apply({ type: "split_block", blockId: "x", offset: 5, newBlockId: "x2" });
+    expect(sync(both).map(textOf)).toEqual(["one\n!", " two?", "end"]);
+    expect([...storedContent(a, "x"), ...storedContent(a, "x2")].map((inline) => inline.marks?.length ?? 0)).toEqual([1, 0, 0, 1, 0]);
+    a.apply({ type: "merge_block", blockId: "x2", intoBlockId: "x" });
+    expect(textOf(sync(both)[0])).toBe("one\n! two?");
+    expect(storedContent(a, "x")).toEqual(stored);
+    // Text joined into a paragraph shows its formatting there.
+    a.apply({ type: "merge_block", blockId: "x", intoBlockId: "y" });
+    expect(sync(both)).toHaveLength(1);
+    expect(findBlock(a.editor.doc, "y")!.content).toEqual([{ text: "end" }, ...stored]);
+  });
+
+  it("makes a mention plain text only when someone edits inside it", () => {
+    const both = clash({ type: "insert_inline", blockId: "x", offset: 3, inlines: [mention("Ada")] });
+    const [a] = both;
+    // "one@Ada two"
+    a.apply({ type: "remove_inline", blockId: "x", offset: 0, length: 3 });
+    expect(storedContent(a, "x")[0]).toEqual(mention("Ada"));
+    a.apply({ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "-" }] });
+    expect(storedContent(a, "x")).toEqual([{ text: "@A-da two" }]);
+    expect(textOf(sync(both)[0])).toBe("@A-da two");
+    a.apply({ type: "remove_inline", blockId: "x", offset: 1, length: 5 });
+    expect(textOf(sync(both)[0])).toBe("@two");
+  });
+
+  it("removes a mention whole, or the part someone selects", () => {
+    const both = clash({ type: "insert_inline", blockId: "x", offset: 3, inlines: [mention("Ada")] });
+    both[0].apply({ type: "remove_inline", blockId: "x", offset: 5, length: 3 });
+    expect(textOf(sync(both)[0])).toBe("one@Atwo");
+    const again = clash({ type: "insert_inline", blockId: "x", offset: 3, inlines: [mention("Ada")] });
+    again[0].apply({ type: "remove_inline", blockId: "x", offset: 3, length: 4 });
+    expect(storedContent(again[0], "x")).toEqual([{ text: "one two" }]);
+    sync(again);
+  });
+
+  it("a comment, which code can have, stays and can be added over a line break", () => {
+    const comment = { type: "comment", attrs: { thread: "t" } };
+    const both = clash(lineBreak, { type: "add_mark", blockId: "x", from: 0, to: 4, mark: comment });
+    expect(findBlock(both[1].editor.doc, "x")!.content).toEqual([{ text: "one\n", marks: [comment] }, { text: " two" }]);
+    both[1].apply({ type: "add_mark", blockId: "x", from: 2, to: 6, mark: { type: "comment", attrs: { thread: "s" } } });
+    sync(both);
+  });
+
+  it("bold that arrives after the block became code is hidden too, and its author can undo it", () => {
+    const both = clash(bold);
+    const [a, b] = both;
+    expect(findBlock(b.editor.doc, "x")!.content).toEqual([{ text: "one two" }]);
+    expect(b.run("undo")).toBe(true);
+    expect(storedContent(b, "x")).toEqual([{ text: "one two" }]);
+    sync(both);
+  });
+});

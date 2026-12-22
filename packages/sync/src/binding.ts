@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   attrsFromStored,
@@ -42,6 +42,7 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
+import { atomSpans, isHidingAny, shownContent, shownFormsOf, type AtomSpan, type ContentLimits, type TypeAndAttrs } from "./shown-form.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
@@ -100,10 +101,32 @@ interface Sibling {
   order: string;
 }
 
-interface TypeAndAttrs {
-  readonly type: string;
-  readonly attrs: Attrs | undefined;
+/**
+ * How the editor shows the text of a block that can't have all of it: `spans` are the atoms it
+ * shows as text. `limits` is null for text joined from two blocks shown differently: the editor
+ * gets such a block's text again after the change.
+ */
+interface LimitedText {
+  readonly limits: ContentLimits | null;
+  spans: readonly AtomSpan[];
 }
+
+/** A removed block that was shown in another form than stored, so undo can bring the stored one back. */
+interface RemovedForm {
+  readonly shown: TypeAndAttrs;
+  readonly stored: TypeAndAttrs;
+  readonly shownContent: readonly Inline[] | undefined;
+  readonly storedContent: readonly Inline[] | undefined;
+}
+
+/** Removed blocks whose stored form is remembered; past that, the oldest are forgotten. */
+const maxRemovedForms = 1000;
+
+/**
+ * Most atoms or mark runs of one block changed one by one when the form of its text changes; past
+ * that the editor gets the whole text again. Each op costs the engine a copy of the block's inlines.
+ */
+const maxFormOps = 100;
 
 interface Anchor {
   readonly blockId: BlockId;
@@ -147,6 +170,16 @@ interface TextRange {
   readonly at: number;
   readonly length: number;
   readonly attributes: Attributes;
+}
+
+/** Blocks whose form a change can have changed. */
+interface FormChanges {
+  /** Inserted, moved, or given a type or attrs. */
+  readonly placed: Set<BlockId>;
+  /** Given another type than the editor showed: their children's form can change with it. */
+  readonly retyped: Set<BlockId>;
+  /** Whose text may have something their type can't have. */
+  readonly written: Set<BlockId>;
 }
 
 type MarkOperation = Extract<Operation, { type: "add_mark" | "remove_mark" }>;
@@ -272,6 +305,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const positions = new Map<BlockId, StoredPosition>();
   const storedChildren = new Map<BlockId | null, Set<BlockId>>();
   const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
+  /** The type and attrs the editor shows, for the blocks it shows in another form than stored. */
+  const shownTypes = new Map<BlockId, TypeAndAttrs>();
+  /** How the editor shows the text of the blocks that can't have all of theirs. */
+  const limitedTexts = new Map<BlockId, LimitedText>();
   // The pending suggestion (`Block.suggestion`) of each stored block as last seen (undefined: none),
   // with the entry it was read from: a re-inserted block's new entry is read afresh.
   const suggestions = new Map<BlockId, { readonly entry: Y.Map<unknown>; readonly suggestion: BlockSuggestion | undefined }>();
@@ -336,6 +373,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (position === undefined) {
       positions.delete(id);
       typesAndAttrs.delete(id);
+      shownTypes.delete(id);
+      limitedTexts.delete(id);
       suggestions.delete(id);
       places.delete(id);
       sortingByText.delete(id);
@@ -385,7 +424,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     suggestions.set(id, { entry, suggestion });
   };
 
+  const forms = shownFormsOf(options.schema);
+  const removedForms = new Map<BlockId, RemovedForm>();
+
   /** Type and attrs of a shown block, as the editor's Doc has them. */
+  const shownTypeOf = (id: BlockId): TypeAndAttrs => shownTypes.get(id) ?? typeAndAttrsOf(id);
+
+  /** Everything a text block holds, also what the editor can't show in it. */
+  const storedContentOf = (id: BlockId): Inline[] => segmentInlines(segmentOf(id)?.segment, encoding);
+
+  /** Type and attrs of a shown block as stored, or as last seen while they are on their way. */
   const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
 
   /**
@@ -1108,7 +1156,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /** Writes a new block at `index` among `parent`'s children, with its content and children. */
-  const writeBlock = (block: Block, parent: BlockId | null, index: number, order: string): void => {
+  const writeBlock = (given: Block, parent: BlockId | null, index: number, order: string): void => {
+    const block = withStoredForm(given);
     let textPlace: TextPlace | undefined;
     if (block.content !== undefined) {
       // Text first: a replica then never integrates the entry before the boundary it names.
@@ -1118,6 +1167,45 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       textPlace = { text: shared.key, token };
     }
     writeEntry(block, parent, order, textPlace);
+    keepShownForm(given, block);
+  };
+
+  /** A block to insert, with the stored form of the removed block it brings back where it shows the same (undo). */
+  const withStoredForm = (block: Block): Block => {
+    const form = removedForms.get(block.id);
+    if (form === undefined) return block;
+    removedForms.delete(block.id);
+    const isSameType = block.type === form.shown.type && isSameJson(block.attrs ?? {}, form.shown.attrs ?? {});
+    const isSameContent = block.content !== undefined && form.storedContent !== undefined && isSameJson(block.content, form.shownContent ?? []);
+    const { attrs, ...rest } = block;
+    return {
+      ...rest,
+      ...(isSameType ? { type: form.stored.type, ...attrsField(form.stored.attrs) } : attrsField(attrs)),
+      ...(isSameContent ? { content: form.storedContent! } : {}),
+    };
+  };
+
+  /** After writing `stored` for the block the editor inserted as `given`: how the editor shows it. */
+  const keepShownForm = (given: Block, stored: Block): void => {
+    if (given === stored) return;
+    if (given.type !== stored.type || !isSameJson(given.attrs ?? {}, stored.attrs ?? {})) shownTypes.set(given.id, { type: given.type, attrs: given.attrs });
+    const limits = forms.limitsOf(given.type);
+    if (limits !== undefined && given.content !== stored.content) limitedTexts.set(given.id, { limits, spans: atomSpans(stored.content ?? [], limits) });
+  };
+
+  /** Remembers the stored form of a block about to be removed, if the editor shows another. */
+  const noteRemovedForm = (id: BlockId): void => {
+    const text = limitedTexts.get(id);
+    if (!shownTypes.has(id) && !text?.limits) return;
+    const content = text?.limits ? storedContentOf(id) : undefined;
+    removedForms.delete(id);
+    removedForms.set(id, {
+      shown: shownTypeOf(id),
+      stored: typeAndAttrsOf(id),
+      shownContent: content && shownContent(content, text!.limits!),
+      storedContent: content,
+    });
+    if (removedForms.size > maxRemovedForms) for (const oldest of removedForms.keys()) return void removedForms.delete(oldest);
   };
 
   /**
@@ -1141,6 +1229,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     entryOf(id);
     for (const removed of shownSubtree(id).reverse()) {
       for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
+      noteRemovedForm(removed);
       clearText(removed);
       noteWaitingType(removed);
       entries.delete(removed);
@@ -1396,6 +1485,340 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
+  // ---- The form the editor shows (see shown-form.ts) -------------------------------------------
+  //
+  // Everything above and the remote path below work in what is stored. A block the schema doesn't
+  // allow where it is shows in another form: the editor's operations on it are translated before
+  // they are applied, and operations for the editor in `sendStored`. Only such blocks have state here.
+
+  const noChanges = (): FormChanges => ({ placed: new Set(), retyped: new Set(), written: new Set() });
+
+  /** The stored offset of an offset in the text the editor shows; inside an atom shown as text, the atom's. */
+  const storedOffset = (id: BlockId, offset: number): number => {
+    let before = 0;
+    for (const { at, text } of limitedTexts.get(id)?.spans ?? []) {
+      if (at + before >= offset) break;
+      if (offset < at + before + text.length) return at;
+      before += text.length - 1;
+    }
+    return offset - before;
+  };
+
+  /** The offset in the text the editor shows of a stored offset. */
+  const shownOffset = (id: BlockId, offset: number): number => {
+    let shown = offset;
+    for (const { at, text } of limitedTexts.get(id)?.spans ?? []) {
+      if (at >= offset) break;
+      shown += text.length - 1;
+    }
+    return shown;
+  };
+
+  /** Moves the spans of a text as `removed` offsets at `at` go and `inserted` come, with the atoms among them shown as `spans`. */
+  const spliceSpans = (text: LimitedText, at: number, removed: number, inserted: number, spans: readonly AtomSpan[] = []): void => {
+    if (text.spans.length === 0 && spans.length === 0) return;
+    text.spans = [
+      ...text.spans.filter((span) => span.at < at),
+      ...spans.map((span) => ({ ...span, at: span.at + at })),
+      ...text.spans.filter((span) => span.at >= at + removed).map((span) => ({ ...span, at: span.at + inserted - removed })),
+    ];
+  };
+
+  /** The stored offset of an offset the editor's operation names. An edit inside an atom shown as text first makes it that text. */
+  const editOffset = (id: BlockId, offset: number): number => {
+    const text = limitedTexts.get(id)!;
+    const at = storedOffset(id, offset);
+    const into = offset - shownOffset(id, at);
+    const span = into === 0 ? undefined : text.spans.find((each) => each.at === at);
+    if (span === undefined) return at;
+    let before = 0;
+    const atom = storedContentOf(id).find((inline) => {
+      const isIt = before === at;
+      before += contentSize([inline]);
+      return isIt;
+    });
+    applyOne({ type: "insert_inline", blockId: id, offset: at, inlines: [textRun(span.text, atom?.marks ?? [], undefined)] });
+    applyOne({ type: "remove_inline", blockId: id, offset: at + span.text.length, length: 1 });
+    spliceSpans(text, at, 1, span.text.length);
+    return at + into;
+  };
+
+  /** Applies one operation the editor made on the document it shows. */
+  const applyShown = (op: Operation, changed: FormChanges): void => {
+    switch (op.type) {
+      case "insert_inline": {
+        const text = limitedTexts.get(op.blockId);
+        if (text === undefined) return applyOne(op);
+        const offset = editOffset(op.blockId, op.offset);
+        applyOne({ ...op, offset });
+        return spliceSpans(text, offset, 0, contentSize(op.inlines));
+      }
+      case "remove_inline": {
+        const text = limitedTexts.get(op.blockId);
+        if (text === undefined) return applyOne(op);
+        // The end first: making an atom there its text leaves the start where it is.
+        editOffset(op.blockId, op.offset + op.length);
+        const from = editOffset(op.blockId, op.offset);
+        const length = storedOffset(op.blockId, op.offset + op.length) - from;
+        applyOne({ ...op, offset: from, length });
+        return spliceSpans(text, from, length, 0);
+      }
+      case "add_mark":
+      case "remove_mark": {
+        if (!limitedTexts.has(op.blockId)) return applyOne(op);
+        editOffset(op.blockId, op.to);
+        const from = editOffset(op.blockId, op.from);
+        return applyOne({ ...op, from, to: storedOffset(op.blockId, op.to) });
+      }
+      case "split_block": {
+        const text = limitedTexts.get(op.blockId);
+        const shown = shownTypes.get(op.blockId);
+        const offset = text === undefined ? op.offset : editOffset(op.blockId, op.offset);
+        const { newBlockType: type = shown?.type, newBlockAttrs: attrs = shown?.attrs, ...rest } = op;
+        // A half that keeps the type shown for the block keeps the stored one with it.
+        const keepsType = shown !== undefined && type === shown.type;
+        const keepsAttrs = keepsType && isSameJson(attrs ?? {}, shown.attrs ?? {});
+        applyOne(keepsType ? { ...rest, offset, ...(keepsAttrs ? {} : { newBlockAttrs: attrs ?? {} }) } : { ...op, offset });
+        if (keepsType) shownTypes.set(op.newBlockId, { type: type!, attrs });
+        if (text !== undefined) {
+          limitedTexts.set(op.newBlockId, { limits: text.limits, spans: text.spans.filter((span) => span.at >= offset).map((span) => ({ ...span, at: span.at - offset })) });
+          text.spans = text.spans.filter((span) => span.at < offset);
+          changed.written.add(op.newBlockId);
+        }
+        changed.placed.add(op.newBlockId);
+        return;
+      }
+      case "merge_block": {
+        const [into, merged] = [limitedTexts.get(op.intoBlockId), limitedTexts.get(op.blockId)];
+        if (into === undefined && merged === undefined) return applyOne(op);
+        const intoLength = textSegment(op.intoBlockId).segment.length;
+        const limits = into !== undefined && merged !== undefined ? (into.limits === merged.limits ? into.limits : null) : (into ?? merged)!.limits;
+        const plain = into === undefined ? op.intoBlockId : merged === undefined ? op.blockId : undefined;
+        // Text without a form of its own is shown as stored: the same under these limits only if they hide nothing of it.
+        const isAlike = limits !== null && (plain === undefined || !isHidingAny(storedContentOf(plain), limits));
+        const spans = [...(into?.spans ?? []), ...(merged?.spans ?? []).map((span) => ({ ...span, at: span.at + intoLength }))];
+        applyOne(op);
+        limitedTexts.set(op.intoBlockId, { limits: isAlike ? limits : null, spans });
+        changed.placed.add(op.intoBlockId);
+        changed.written.add(op.intoBlockId);
+        return;
+      }
+      case "insert_block":
+        applyOne(op);
+        for (const id of blockIdsNamedBy(op)) {
+          changed.placed.add(id);
+          changed.written.add(id);
+        }
+        return;
+      case "move_block":
+        applyOne(op);
+        changed.placed.add(op.blockId);
+        return;
+      case "set_block": {
+        const shown = shownTypes.get(op.blockId);
+        if (op.blockType === undefined && op.attrs === undefined) return applyOne(op);
+        const before = shown ?? typeAndAttrsOf(op.blockId);
+        const type = op.blockType ?? before.type;
+        changed.placed.add(op.blockId);
+        if (type !== before.type) changed.retyped.add(op.blockId);
+        if (shown === undefined) return applyOne(op);
+        const attrs = op.attrs ?? shown.attrs;
+        if (type !== shown.type) applyOne({ ...op, blockType: type, attrs: attrs ?? {} });
+        else {
+          // The type shown is not a change to the one stored, and attrs the shown type can't have stay.
+          if (op.suggestion !== undefined) applyOne({ type: "set_block", blockId: op.blockId, suggestion: op.suggestion });
+          if (!isSameJson(attrs ?? {}, shown.attrs ?? {})) storeShownAttrs(op.blockId, shown, attrs);
+        }
+        shownTypes.set(op.blockId, { type, attrs });
+        return;
+      }
+      default:
+        return applyOne(op);
+    }
+  };
+
+  /** Stores the attrs the editor gave a block shown in another form, next to those that form doesn't show. */
+  const storeShownAttrs = (id: BlockId, shown: TypeAndAttrs, attrs: Attrs | undefined): void => {
+    const stored = typeAndAttrsOf(id);
+    const hidden = Object.entries(stored.attrs ?? {}).filter(([name]) => !Object.hasOwn(shown.attrs ?? {}, name));
+    const next = readPeerAttrs(Object.fromEntries([...hidden, ...Object.entries(attrs ?? {})]));
+    entryOf(id).set(field.attrs, toStoredFields(next));
+    typesAndAttrs.set(id, { type: stored.type, attrs: next });
+  };
+
+  /** Sends operations worked out from what is stored to the editor, as they are on the document it shows. */
+  const sendStored = (ops: readonly Operation[], origin: unknown): void => send(shownOperations(ops), origin);
+
+  const send = (ops: readonly Operation[], origin: unknown): void => {
+    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
+  };
+
+  const shownOperations = (ops: readonly Operation[]): Operation[] => {
+    const shown: Operation[] = [];
+    const changed = noChanges();
+    for (const op of ops) {
+      const text = op.type === "insert_block" || op.type === "move_block" || op.type === "remove_block" ? undefined : limitedTexts.get(op.blockId);
+      switch (op.type) {
+        case "insert_inline": {
+          if (text === undefined || text.limits === null) {
+            shown.push(op);
+            if (op.inlines.some((inline) => !("text" in inline) || (inline.marks?.length ?? 0) > 0)) changed.written.add(op.blockId);
+            break;
+          }
+          shown.push({ ...op, offset: shownOffset(op.blockId, op.offset), inlines: [...shownContent(op.inlines, text.limits)] });
+          spliceSpans(text, op.offset, 0, contentSize(op.inlines), atomSpans(op.inlines, text.limits));
+          break;
+        }
+        case "remove_inline": {
+          if (text === undefined) {
+            shown.push(op);
+            break;
+          }
+          const from = shownOffset(op.blockId, op.offset);
+          shown.push({ ...op, offset: from, length: shownOffset(op.blockId, op.offset + op.length) - from });
+          spliceSpans(text, op.offset, op.length, 0);
+          break;
+        }
+        case "add_mark":
+        case "remove_mark": {
+          if (text === undefined) {
+            shown.push(op);
+            if (op.type === "add_mark") changed.written.add(op.blockId);
+          } else if (text.limits?.hidesMark(op.type === "add_mark" ? op.mark.type : op.markType) !== true) {
+            shown.push({ ...op, from: shownOffset(op.blockId, op.from), to: shownOffset(op.blockId, op.to) });
+          }
+          break;
+        }
+        case "split_block": {
+          shown.push(text === undefined ? op : { ...op, offset: shownOffset(op.blockId, op.offset) });
+          shownTypes.delete(op.newBlockId);
+          limitedTexts.delete(op.newBlockId);
+          if (text !== undefined) {
+            limitedTexts.set(op.newBlockId, { limits: text.limits, spans: text.spans.filter((span) => span.at >= op.offset).map((span) => ({ ...span, at: span.at - op.offset })) });
+            text.spans = text.spans.filter((span) => span.at < op.offset);
+          }
+          changed.placed.add(op.newBlockId);
+          changed.written.add(op.newBlockId);
+          break;
+        }
+        case "insert_block":
+          shown.push(op);
+          for (const id of blockIdsNamedBy(op)) {
+            shownTypes.delete(id);
+            limitedTexts.delete(id);
+            changed.placed.add(id);
+            changed.written.add(id);
+          }
+          break;
+        case "set_block":
+          shown.push(op);
+          if (op.blockType === undefined) break;
+          changed.placed.add(op.blockId);
+          if (shownTypes.has(op.blockId) || op.previous?.blockType !== op.blockType) changed.retyped.add(op.blockId);
+          shownTypes.set(op.blockId, { type: op.blockType, attrs: op.attrs });
+          break;
+        case "move_block":
+          shown.push(op);
+          changed.placed.add(op.blockId);
+          break;
+        default:
+          shown.push(op);
+      }
+    }
+    shown.push(...settleForms(changed));
+    return shown;
+  };
+
+  /**
+   * Works out again the form of the blocks a change can have given another one, and returns the ops
+   * that bring the editor from the form it shows them in to that one. Parents first, since a block's
+   * form follows its parent's: a block whose type changed has its children looked at too.
+   */
+  const settleForms = ({ placed, retyped, written }: FormChanges): Operation[] => {
+    const ops: Operation[] = [];
+    const levels: Set<BlockId>[] = [];
+    const levelOf = (id: BlockId): number => {
+      let level = 0;
+      for (let above = shownParent.get(id) ?? null; above !== null && level <= MAX_BLOCK_DEPTH; above = shownParent.get(above) ?? null) level++;
+      return level;
+    };
+    const queue = (level: number, id: BlockId): void => void (levels[level] ??= new Set()).add(id);
+    for (const id of new Set([...placed, ...written])) if (shownParent.has(id) && entries.has(id)) queue(levelOf(id), id);
+    for (let level = 0; level < levels.length; level++) {
+      for (const id of levels[level] ?? []) {
+        const stored = typeAndAttrsOf(id);
+        const before = shownTypeOf(id);
+        const parent = shownParent.get(id) ?? null;
+        const after = forms.typeUnder(parent === null ? null : shownTypeOf(parent).type, stored, readKind(entries.get(id)!));
+        if (after === stored) {
+          shownTypes.delete(id);
+        } else shownTypes.set(id, after);
+        if (before.type !== after.type || !isSameJson(before.attrs ?? {}, after.attrs ?? {})) {
+          ops.push({ type: "set_block", blockId: id, blockType: after.type, attrs: after.attrs ?? {}, previous: { blockType: before.type, ...attrsField(before.attrs) } });
+          editorTypesAndAttrs.delete(id);
+        }
+        const isRetyped = before.type !== after.type || retyped.has(id);
+        if (isRetyped) for (const child of childrenOf.get(id) ?? []) queue(level + 1, child.id);
+        if (isRetyped || written.has(id)) ops.push(...settleText(id, forms.limitsOf(after.type)));
+      }
+    }
+    return ops;
+  };
+
+  /** The ops that bring a block's text from how the editor shows it to how a block with `limits` shows it. */
+  const settleText = (id: BlockId, limits: ContentLimits | undefined): Operation[] => {
+    const text = limitedTexts.get(id);
+    if (text === undefined && limits === undefined) return [];
+    const content = storedContentOf(id);
+    const shownLength = shownOffset(id, contentSize(content));
+    if (limits !== undefined && isHidingAny(content, limits)) limitedTexts.set(id, { limits, spans: atomSpans(content, limits) });
+    else limitedTexts.delete(id);
+    if (text?.limits === limits) return [];
+    return text?.limits === null ? wholeText(id, content, shownLength, limits) : textFormOps(id, content, shownLength, text, limits);
+  };
+
+  const wholeText = (id: BlockId, content: readonly Inline[], shownLength: number, limits: ContentLimits | undefined): Operation[] => [
+    ...(shownLength === 0 ? [] : [{ type: "remove_inline", blockId: id, offset: 0, length: shownLength } as const]),
+    ...(content.length === 0 ? [] : [{ type: "insert_inline", blockId: id, offset: 0, inlines: limits === undefined ? content : shownContent(content, limits) } as const]),
+  ];
+
+  /** The ops that turn text shown as `from` says (undefined: as stored) into the same text under `to`. */
+  const textFormOps = (id: BlockId, content: readonly Inline[], shownLength: number, from: LimitedText | undefined, to: ContentLimits | undefined): Operation[] => {
+    // By its spans: an atom the editor itself just put in shows as an atom, whatever the block was before.
+    const textAt = new Map(from?.spans.map(({ at, text }) => [at, text]));
+    let at = 0;
+    const atomOps: Operation[] = [];
+    const hidden = new Set<string>();
+    const back: MarkOperation[] = [];
+    // Offsets under `from` for the atoms, and under `to` for the marks, which go after them.
+    let before = 0;
+    let after = 0;
+    for (const inline of content) {
+      const atom = "text" in inline ? undefined : (inline as InlineAtom);
+      const [old, now] = [textAt.get(at), atom && to?.textOf(atom)];
+      const sizeBefore = atom === undefined ? contentSize([inline]) : (old?.length ?? 1);
+      const sizeAfter = atom === undefined ? sizeBefore : (now?.length ?? 1);
+      if (old !== now) {
+        // The new form goes before the old one leaves, so a caret after it stays after it.
+        const inlines = to === undefined ? [inline] : [...shownContent([inline], to)];
+        atomOps.unshift({ type: "insert_inline", blockId: id, offset: before, inlines }, { type: "remove_inline", blockId: id, offset: before + sizeAfter, length: sizeBefore });
+      }
+      for (const mark of inline.marks ?? []) {
+        const [wasHidden, isHidden] = [from?.limits?.hidesMark(mark.type) === true, to?.hidesMark(mark.type) === true];
+        if (isHidden && !wasHidden) hidden.add(mark.type);
+        if (wasHidden && !isHidden) back.push({ type: "add_mark", blockId: id, from: after, to: after + sizeAfter, mark });
+      }
+      at += contentSize([inline]);
+      before += sizeBefore;
+      after += sizeAfter;
+      if (atomOps.length + back.length > maxFormOps) return wholeText(id, content, shownLength, to);
+    }
+    return [...atomOps, ...[...hidden].map((markType): Operation => ({ type: "remove_mark", blockId: id, from: 0, to: after, markType })), ...coalesceMarkOps(back)];
+  };
+
+  // How the editor, whose Doc equals `readDoc`, shows each block at the start.
+  settleForms({ placed: new Set(shownParent.keys()), retyped: new Set(), written: new Set(shownParent.keys()) });
+
   /**
    * Before a local move or removal of a block in a broken parent cycle, writes `parent: null` for
    * the block shown at the top level because of that cycle. Otherwise the move would end the cycle
@@ -1478,7 +1901,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         }
       }
     }
-    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
+    sendStored(ops, origin);
   };
 
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
@@ -1492,6 +1915,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     heldBack = undefined;
     storedOtherwise.clear();
     const renamed = new Set<BlockId>();
+    const changed = noChanges();
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       if (placeholder !== undefined && ops.some((op) => blockIdsNamedBy(op).includes(placeholder!.block.id))) {
@@ -1505,7 +1929,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
       for (const op of ops) {
         for (const id of blockIdsNamedBy(op)) if (wellFormed(id) !== id) renamed.add(wellFormed(id));
-        applyOne(wellFormedOperation(op));
+        applyShown(wellFormedOperation(op), changed);
         // Only texts where a block was placed, moved or removed (see `restacked`); typing settles nothing.
         if (restacked.size > 0) settleSortKeys();
         else {
@@ -1523,6 +1947,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       editorSuggestions.delete(id);
     }
     heldBack = undefined;
+    for (const id of renamed) changed.placed.delete(id);
+    send(settleForms(changed), origin ?? null);
     giveStoredAttrs(origin ?? null);
     revealBelow(moved, origin ?? null);
     const taken = takePlaceholder();
@@ -1530,7 +1956,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // As for a peer's change of their types: they can also be hidden now, or no longer fit.
     const corrections = storedOtherwise.size === 0 ? [] : operationsFromYEvents([], [], new Set(), new Set());
     const changes = withPlaceholder(corrections, taken, rootsBefore);
-    if (changes.length > 0) options.onRemoteTransaction({ ops: changes, actor: remoteActor, addToHistory: false }, origin ?? null);
+    sendStored(changes, origin ?? null);
   };
 
   /**
@@ -1542,7 +1968,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ops: Operation[] = [];
     for (const [id, editor] of editorTypesAndAttrs) {
       const stored = typesAndAttrs.get(id);
-      if (!shownParent.has(id) || stored === undefined) continue;
+      if (!shownParent.has(id) || stored === undefined || shownTypes.has(id)) continue;
       ops.push({ type: "set_block", blockId: id, blockType: stored.type, attrs: stored.attrs ?? {}, previous: { blockType: editor.type, ...attrsField(editor.attrs) } });
     }
     for (const [id, editor] of editorSuggestions) {
@@ -1552,7 +1978,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     editorTypesAndAttrs.clear();
     editorSuggestions.clear();
-    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
+    sendStored(ops, origin);
   };
 
   /**
@@ -2220,7 +2646,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const taken = takePlaceholder();
     const rootsBefore = siblingsOf(null).length;
     const ops = withPlaceholder(operationsFromYEvents(events, textEvents, reviewTexts, textEvents.length === 0 ? new Set() : textsWithCutPairs(transaction)), taken, rootsBefore);
-    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, transaction.origin);
+    sendStored(ops, transaction.origin);
   };
   entries.observeDeep(entriesObserver);
   textsMap.observeDeep(textsObserver);
@@ -2234,7 +2660,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const found = shownParent.has(blockId) ? segmentOf(blockId) : undefined;
     let position: unknown = null;
     if (found !== undefined) {
-      const index = found.shared.segments.indexIn(found.segment, Math.min(Math.max(point.offset, 0), found.segment.length));
+      const index = found.shared.segments.indexIn(found.segment, Math.min(storedOffset(blockId, Math.max(point.offset, 0)), found.segment.length));
       position = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(found.shared.text, index));
     }
     const anchor: Anchor = { blockId, offset: point.offset, position };
@@ -2261,13 +2687,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const found = shared.segments.pointAt(absolute.index);
         const blockId = found?.segment.boundary?.block;
         if (found === undefined || blockId === undefined || !shownParent.has(blockId) || segmentOf(blockId)?.segment !== found.segment) return null;
-        return { blockId, offset: found.offset };
+        return { blockId, offset: shownOffset(blockId, found.offset) };
       }
     }
     // Before this replica has the text the position refers to, use the sent offset.
     if (!shownParent.has(anchor.blockId)) return null;
     const offset = typeof anchor.offset === "number" && Number.isFinite(anchor.offset) ? Math.trunc(anchor.offset) : 0;
-    return { blockId: anchor.blockId, offset: Math.max(0, Math.min(offset, segmentOf(anchor.blockId)?.segment.length ?? 0)) };
+    return { blockId: anchor.blockId, offset: Math.max(0, Math.min(offset, shownOffset(anchor.blockId, segmentOf(anchor.blockId)?.segment.length ?? 0))) };
   };
 
   return {
@@ -2380,6 +2806,13 @@ function coalesceMarkOps(ops: readonly MarkOperation[]): MarkOperation[] {
     return out;
   };
   return [...joined("remove_mark"), ...joined("add_mark")];
+}
+
+/** The size of content in offsets: text in UTF-16 units, 1 per atom. */
+function contentSize(content: readonly Inline[]): number {
+  let size = 0;
+  for (const inline of content) size += "text" in inline && typeof inline.text === "string" ? inline.text.length : 1;
+  return size;
 }
 
 function nonEmpty(attrs: Attrs | undefined): Attrs | undefined {

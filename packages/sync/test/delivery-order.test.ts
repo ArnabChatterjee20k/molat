@@ -614,7 +614,7 @@ describe("several peers' updates delivered in any order (property)", () => {
     expect(compared).toBeGreaterThan(deliveries / 2);
   }, 60_000);
 
-  it("does so too with retypes, moves between kinds of list, and local removals and undo, while the shared document is valid (#736)", () => {
+  it("does so too with retypes, moves between kinds of list, and local removals and undo (#736, #748)", () => {
     let deliveries = 0;
     let compared = 0;
     fc.assert(
@@ -624,13 +624,6 @@ describe("several peers' updates delivered in any order (property)", () => {
           { id: "L1", type: "task_list", children: ["b", "c"].map((id) => ({ ...item(id), type: "task_item", attrs: { checked: false } })) },
           { id: "L2", type: "ordered_list", attrs: { start: 1 }, children: [item("e")] },
         ]);
-        // One peer retyping a list while another puts an item in it leaves a shared document the schema
-        // refuses, and the editor with it: a limit LAYOUT.md lists. A replica is checked until it holds one.
-        const broken = new Set<Replica>();
-        const isValid = (replica: Replica): boolean => {
-          if (!validateDoc(readDoc(replica.ydoc, schema), replica.editor.schema).ok) broken.add(replica);
-          return !broken.has(replica);
-        };
         const waiting: Uint8Array[][] = replicas.map(() => []);
         const deliver = (to: number, pick: number): void => {
           const queue = waiting[to]!;
@@ -640,14 +633,13 @@ describe("several peers' updates delivered in any order (property)", () => {
           const at = pick % 3 === 0 ? pick % queue.length : queue.length - 1;
           Y.applyUpdate(replica.ydoc, queue.splice(at, 1)[0]!, fromPeer);
           deliveries++;
-          if (isValid(replica) && expectInStep(replica)) compared++;
+          if (expectInStep(replica)) compared++;
         };
         all.forEach((each, i) => {
           if (each.kind === "deliver") return deliver(each.to, each.pick);
           const replica = replicas[each.replica]!;
-          if (broken.has(replica)) return;
           run(replica, each, `n${i}`, waiting[each.replica]!);
-          if (isValid(replica)) expectInStep(replica);
+          expectInStep(replica);
           for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
         });
         waiting.forEach((queue, to) => {
@@ -657,7 +649,6 @@ describe("several peers' updates delivered in any order (property)", () => {
         const expected = readDoc(replicas[0]!.ydoc, schema);
         for (const replica of replicas) {
           expect(readDoc(replica.ydoc, schema)).toEqual(expected);
-          if (!isValid(replica)) continue;
           expectInStep(replica);
           expect(replica.editor.doc).toEqual(expected);
           // Nobody gave a block the empty type, so none was stored for one whose type was on its way.
@@ -666,7 +657,7 @@ describe("several peers' updates delivered in any order (property)", () => {
       }),
       { numRuns: propertyRuns() },
     );
-    // The rest had a place waiting, or a shared document the schema refuses.
+    // The rest had a place waiting.
     expect(compared).toBeGreaterThan(deliveries / 2);
   }, 60_000);
 });
