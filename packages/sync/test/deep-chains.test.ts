@@ -505,7 +505,8 @@ describe("live replicas and a fresh load agree, around cycles and the limit", ()
         let added = 0;
         for (const s of steps) {
           const stored = [...blocksOf(b.ydoc).keys()].sort();
-          const shown = shownBlocks(a.doc);
+          // Not the paragraph shown for an emptied document: it isn't stored, and holds no blocks.
+          const shown = shownBlocks(a.doc).filter(({ id }) => stored.includes(id));
           if (s.kind === "repoint" || s.kind === "add") {
             if (stored.length === 0 && s.kind === "repoint") continue;
             const parent = s.parent === -1 || stored.length === 0 ? null : stored[s.parent % stored.length]!;
