@@ -440,12 +440,10 @@ describe("deleting a range across blocks (#446)", () => {
 describe("edits suggestion mode does not turn into suggestions", () => {
   it("refuses structure edits it can't suggest yet with suggestion_unsupported and changes nothing", () => {
     const attempts: [string, string, Record<string, unknown>?][] = [
-      ["<p>a|b</p>", "toggleList", { type: "bullet_list" }],
-      ["<ul><li><p>a|b</p></li></ul>", "splitBlock"],
       ["<ul><li><p>a</p></li><li><p>|b</p></li></ul>", "indent"],
       ["<ul><li><p>a[</p></li><li><p>b</p></li><li><p>c]</p></li></ul>", "indent"],
       ["<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li></ul></li></ul>", "outdent"],
-      ["<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", "outdent"],
+      ["<ul><li><p>a</p></li><li><p>b|</p></li><li><p>c</p></li></ul>", "outdent"],
       ["<p>a<b>b|</b></p>", "setBlockType", { type: "code_block" }],
     ];
     for (const [text, command, args] of attempts) {
@@ -457,9 +455,11 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     }
   });
 
-  it("refuses moving blocks applied directly, and says what to do", () => {
-    const editor = suggesting("<p>a</p><p>b</p>");
-    const result = editor.apply({ ops: [{ type: "move_block", blockId: "b2", parentId: null, index: 0 }], actor: user });
+  it("refuses moving list items applied directly, and says what to do", () => {
+    const editor = suggesting("<ul><li><p>a</p></li><li><p>b</p></li></ul>");
+    const [first, second] = editor.doc.blocks[0]!.children!;
+    expect([first!.type, second!.type]).toEqual(["list_item", "list_item"]);
+    const result = editor.apply({ ops: [{ type: "move_block", blockId: second!.id, parentId: editor.doc.blocks[0]!.id, index: 0 }], actor: user });
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.code).toBe("suggestion_unsupported");
@@ -589,12 +589,12 @@ describe("edits suggestion mode does not turn into suggestions", () => {
   });
 
   it("can() says what would be refused", () => {
-    const editor = suggesting("<p>a|b</p>");
+    const editor = suggesting("<ul><li><p>a</p></li><li><p>|b</p></li></ul>");
     expect(editor.can("insertText", { text: "x" })).toBe(true);
-    expect(editor.can("splitBlock")).toBe(true);
-    expect(editor.can("toggleList", { type: "bullet_list" })).toBe(false);
+    expect(editor.can("toggleContainer", { type: "blockquote" })).toBe(true);
+    expect(editor.can("indent")).toBe(false);
     expectOk(editor.run("setSuggesting", { on: false }));
-    expect(editor.can("toggleList", { type: "bullet_list" })).toBe(true);
+    expect(editor.can("indent")).toBe(true);
   });
 
   it("never rewrites a remote transaction", () => {

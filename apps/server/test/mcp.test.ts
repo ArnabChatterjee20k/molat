@@ -342,6 +342,38 @@ describe("MCP tools", () => {
     }
   });
 
+  it("reads and edits a block the schema doesn't allow where it is as editors show it, and leaves the rest of it stored", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [
+      { id: "x", type: "paragraph", content: [{ text: "run", marks: [{ type: "bold" }] }, { type: "hard_break" }, { text: "now" }] },
+      { id: "L", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("p", "item")] }] },
+    ]);
+    const entries = editor.doc.getMap<Y.Map<unknown>>("blocks");
+    editor.doc.transact(() => {
+      entries.get("x")!.set("type", "code_block");
+      entries.get("L")!.set("type", "task_list");
+    });
+    const shown = readDoc(editor.doc).blocks;
+    expect(shown).toMatchObject([{ type: "code_block", content: [{ text: "run\nnow" }] }, { type: "task_list", children: [{ type: "task_item" }] }]);
+    let read = await tool(base, "d1", "read_document", { blockIds: ["x", "L", "i"] });
+    for (const deadline = Date.now() + 5000; read.value.blocks[1].type !== "task_list" && Date.now() < deadline; ) read = await tool(base, "d1", "read_document", { blockIds: ["x", "L", "i"] });
+    expect(read.value.blocks[0].content).toEqual(shown[0]!.content);
+    expect(read.value.blocks.map((block: { type: string }) => block.type)).toEqual(["code_block", "task_list", "task_item"]);
+
+    const edited = await tool(base, "d1", "patch_document", {
+      ops: [
+        { type: "insert_inline", blockId: "x", offset: 7, inlines: [{ text: "!" }] },
+        { type: "set_block", blockId: "i", attrs: { checked: true } },
+      ],
+      expectedBlocks: { x: read.value.blocks[0].hash, i: read.value.blocks[2].hash },
+    });
+    expect(edited.value.error).toBeUndefined();
+    await waitFor(() => textOf(editor)[0] === "run\nnow!");
+    expect(entries.get("i")!.toJSON()).toMatchObject({ type: "list_item", attrs: { checked: true } });
+    entries.get("x")!.set("type", "paragraph");
+    expect(readDoc(editor.doc).blocks[0]!.content).toEqual([{ text: "run", marks: [{ type: "bold" }] }, { type: "hard_break" }, { text: "now!" }]);
+  });
+
   it("reports the principal's own kind, so a token cannot make a client an agent, and takes no model or run it was not given", async () => {
     const edits: McpEdit[] = [];
     const { base } = await start({ onEdit: (edit) => edits.push(edit) });

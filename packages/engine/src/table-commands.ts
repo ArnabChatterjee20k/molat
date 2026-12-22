@@ -448,7 +448,7 @@ function mergeCellsCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const covered = grid.cells.filter((cell) => cell.row >= top && cell.row <= bottom && cell.column >= left && cell.column <= right);
   if (covered.length < 2) return notApplicable("Select at least two cells to merge.");
-  const inserted = d.suggest && insertedAround(view(d), tableId);
+  const inserted = d.suggest && insertedAround(d, tableId);
   // Merging moves blocks and removes cells, which can't be suggested as one change: only the author's own new table takes it.
   if (d.suggest && !(inserted && isOwnSuggestion(inserted.suggestion!, d.suggest.actor))) throw new Abort(suggestionUnsupported("changing the structure of a table").error);
   let moving = covered.length;

@@ -170,6 +170,42 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     await reader.close();
   });
 
+  it("keeps the rows that wait or can't be read through a snapshot, and opens the document each time", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const source = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    for (const text of ["first ", "second ", "third "]) source.getText("body").insert(source.getText("body").length, text);
+    const unreadable = new Uint8Array([200, 1, 7]);
+    await store.appendUpdate(documentId, updates[0]!);
+    await store.appendUpdate(documentId, unreadable);
+    await store.appendUpdate(documentId, updates[2]!);
+
+    const options = { flushIntervalMs: 0, compactAfterUpdates: 1, encodeIntervalMs: 0 };
+    const metrics = createMetrics();
+    const room = await Room.load(documentId, store, options, metrics);
+    expect(metrics.storedUpdatesSetAside).toBe(1);
+    expect(await room.edit("agent", 0, (doc) => doc.getMap("meta").set("title", "Kept"))).toEqual({ isApplied: true, isSaved: true });
+    await room.close();
+    const waiting = await store.load(documentId);
+    expect(waiting.snapshot).not.toBeNull();
+    expect(waiting.updates).toEqual([unreadable, updates[2]].map((row) => Buffer.from(row!)));
+
+    const again = await Room.load(documentId, store, options, createMetrics());
+    expect(contentOf(again.doc)).toEqual({ body: "first ", meta: { title: "Kept" } });
+    const editor = fakeEditor("editor");
+    again.join(editor);
+    again.receive(editor, updateMessage(updates[1]!));
+    expect(contentOf(again.doc).body).toBe("first second third ");
+    await again.close();
+    // The one that waited is in the snapshot now; the unreadable one stays.
+    expect((await store.load(documentId)).updates).toEqual([Buffer.from(unreadable)]);
+    const last = await Room.load(documentId, store, options, createMetrics());
+    expect(contentOf(last.doc)).toEqual({ body: "first second third ", meta: { title: "Kept" } });
+    await last.close();
+  });
+
   it("compacts again after a crash left a snapshot object that nothing points to", async () => {
     const documentId = `it-${randomUUID()}`;
     const store = createPersistentStore(sql, s3, bucket);
@@ -258,8 +294,12 @@ function fakeEditor(actor: string): Peer {
 function textInsert(text: string): Uint8Array {
   const doc = new Y.Doc();
   doc.getText("body").insert(0, text);
+  return updateMessage(Y.encodeStateAsUpdate(doc));
+}
+
+function updateMessage(update: Uint8Array): Uint8Array {
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, messageType.sync);
-  syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+  syncProtocol.writeUpdate(encoder, update);
   return encoding.toUint8Array(encoder);
 }

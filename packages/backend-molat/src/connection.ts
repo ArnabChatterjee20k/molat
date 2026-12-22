@@ -78,7 +78,7 @@ function errorFor(code: number, reason: string | undefined): BackendError {
           ? "forbidden"
           : code === closeCode.malformedMessage
             ? "invalid"
-            : code === closeCode.restarting || code === 1001 || code === 1013
+            : code === closeCode.restarting || code === 1001 || code === 1011 || code === 1013
               ? "unavailable"
               : "offline";
   return new BackendError(kind, `molat-server closed the connection (${code}${reason ? ` ${reason}` : ""})`);

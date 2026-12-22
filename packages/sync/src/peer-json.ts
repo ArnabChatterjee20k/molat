@@ -208,7 +208,7 @@ export function readPeerAttrs(value: unknown, budget: { nodes: number } = { node
   return count > 0 ? (attrs as Attrs) : undefined;
 }
 
-/** Fields a `BlockSuggestion` has at most: kind, suggestion, author, from, previous. */
+/** Fields a `BlockSuggestion` has at most: kind, suggestion, author, from and previous (a move whose type changed). */
 const suggestionFieldCount = 5;
 
 /**

@@ -115,6 +115,12 @@ async function waitFor(check: () => boolean | Promise<boolean>, what: string, ti
   }
 }
 
+function varUint(value: number): number[] {
+  const bytes: number[] = [];
+  for (; value > 127; value = Math.floor(value / 128)) bytes.push((value % 128) | 128);
+  return [...bytes, value];
+}
+
 function type(provider: OfflineProvider, value: string): void {
   const body = provider.doc.getText("body");
   body.insert(body.length, value);
@@ -134,6 +140,66 @@ describe("against the real molat-server", () => {
     // Synced means applied in the room; closing the server flushes it to the store.
     await stopServer(server);
     expect(store.text(setup.documentId)).toBe("written offline");
+  });
+
+  it("shows edits as not synced while the server can't store them, and syncs them once it can", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const store = memoryStore();
+    const append = store.appendUpdate.bind(store);
+    let isDown = false;
+    store.appendUpdate = async (documentId, update) => {
+      if (isDown) throw new Error("storage down");
+      await append(documentId, update);
+    };
+    await startServer(store, port);
+    const provider = open({ ...setup, url: `ws://127.0.0.1:${port}`, timing: { ...fastTiming, heartbeatIntervalMs: 200, replyTimeoutMs: 300 } });
+    await waitFor(() => provider.status === "synced", "synced");
+    isDown = true;
+    const statuses = new Set<string>();
+    provider.onChange(() => statuses.add(provider.status));
+    type(provider, "kept");
+    await waitFor(() => statuses.has("offline"), "offline");
+    expect(provider.pendingChanges).toBeGreaterThan(0);
+    expect(statuses).not.toContain("synced");
+    isDown = false;
+    await waitFor(() => provider.status === "synced", "synced again");
+    expect(store.text(setup.documentId)).toBe("kept");
+  });
+
+  it("reconnects and loses no edit when the server has to load the document again", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const store = memoryStore();
+    const server = await startServer(store, port);
+    const provider = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "one");
+    await waitFor(() => provider.status === "synced" && provider.pendingChanges === 0, "synced after typing");
+    const statuses = new Set<string>();
+    provider.onChange(() => statuses.add(provider.status));
+
+    // Lists too deep for Yjs to delete, then the update that deletes them: the room can't finish it.
+    const other = new Y.Doc();
+    let list = other.getArray<unknown>("lists");
+    other.transact(() => {
+      for (let level = 0; level < 20_000; level++) {
+        const inner = new Y.Array<unknown>();
+        list.insert(0, [inner]);
+        list = inner;
+      }
+    });
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/collab/${setup.documentId}`, ["molat", `molat.token.${token()}`]);
+    await new Promise((resolve) => (socket.onopen = resolve));
+    for (const update of [Y.encodeStateAsUpdate(other), new Uint8Array([0, 1, ...varUint(other.clientID), 1, 0, 1])]) {
+      socket.send(new Uint8Array([0, 2, ...varUint(update.length), ...update]));
+    }
+    await waitFor(() => statuses.has("offline"), "offline");
+    type(provider, " two");
+    await waitFor(() => provider.status === "synced" && provider.pendingChanges === 0, "synced again");
+    expect(server.metrics.roomsFailed).toBe(1);
+    await waitFor(() => store.text(setup.documentId) === "one two", "both edits stored");
+    socket.close();
   });
 
   it("shares one connection between two tabs and syncs both tabs' edits", async () => {

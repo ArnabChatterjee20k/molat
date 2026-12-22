@@ -72,7 +72,7 @@ no text moves, so concurrent typing ends up where its author put it.
 | `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
 | `merge_block` of blocks in different texts, or with a shown block between their segments | copies the text (as before) and clears the merged block's content |
 | `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
-| `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion |
+| `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
 
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text
@@ -168,7 +168,7 @@ getArray("reviewMarks"): one record per element
 
 ## Block suggestions
 
-`Block.suggestion` (a pending suggested split, join, type change, inserted or removed block, #352) is stored
+`Block.suggestion` (a pending suggested split, join, type change, move, inserted or removed block, #352) is stored
 as its JSON under the entry's `suggestion` key, so peers and a reload see it as pending, not as
 accepted (#540). `null` means none; so does no key on a block that never had one.
 
@@ -284,7 +284,7 @@ stored state into the same tree on every replica:
 
 | Stored state | Shown as | Why |
 |---|---|---|
-| Parent chain reaches a block that no longer exists | Not shown | A delete of a container wins over a concurrent insert or move into it. |
+| Parent chain reaches a block that no longer exists | Not shown | A delete of a container wins over a concurrent insert or move into it (#775), unless it was empty by then (see "Containers left empty"). |
 | Block first seen without its `parent` key | Not shown until the key lands | An update that arrives before one it depends on can delete the old value while the new one waits. A block is always stored with a parent (`null` at the top), so a missing key is a value on its way, not the top level (where, for example, a table cell would be refused). A block already placed keeps its last position meanwhile. |
 | Parent pointers form a cycle (A moved into B while B moved into A) | The cycle's smallest id is shown at the top level; the rest hang below it | No block is lost, and every replica breaks the cycle at the same block. The next local edit writes `parent: null` for that block so storage matches what is shown. |
 | Deeper than `MAX_BLOCK_DEPTH` (the engine's limit; level 1 is the top) | Not shown | A block the local editor accepts shows on every replica, and a peer can store chains of any length without making the shown tree deeper. |
@@ -303,6 +303,14 @@ added) the container and its subtree are inserted again, like any block that pla
 A container of a type the schema knows that has no stored child left (peers removed its last
 children at once, such as the cells of a table row deleted by two column deletes) is not shown
 either, and the same goes for the blocks above it; it shows again once a child is stored in it.
+
+The binding uses the same rule when it removes a container: one that already holds nothing (its blocks
+were moved out or removed one by one, or it holds only such containers) keeps its entries, about 100 bytes for each block that held only blocks, and shows nowhere (putting a quote around two paragraphs and taking it off again adds 150 to 200 bytes to the document each time, a two-item list 390 to 490). A
+block that a peer puts back into it at that moment brings it back instead of being lost with it: one person accepting
+and another rejecting the move of a quote's only block does exactly that (#543). A container that
+still holds something when it is removed goes with all of it, as in the table above. Undoing the removal
+writes the same id again; once a peer's block has brought the container back, that undo is refused, and so is the peer's undo of the move that did.
+A refused undo is dropped, so the next one goes on to the edit before it.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
 engine's default schema does (the one an editor created without a schema uses). This differs
 (like the mark rules above) from the binding's other uses of the schema, where "no schema" means every type is allowed
@@ -400,6 +408,49 @@ gets `set_block` plus a full text replace for that block.
   is stored, or, when it showed none, the first type of its kind that fits there. The lookup finds
   the value Yjs will end with, also when several people set it at once, as far as the updates it
   depends on were received.
+
+## Blocks the schema doesn't allow
+
+Two edits that are each valid can combine into something the schema refuses: a list becomes a task
+list while someone adds a list item, or a paragraph becomes code while someone makes a word in it bold
+(#748, #753). Yjs keeps both. Such a block is **shown in another form and stored as it was**.
+Everyone works out the same form from what is stored (`src/shown-form.ts`), so `readDoc`, every editor, a
+fresh load and the server's REST, MCP and exports show the same, and nobody writes anything for it.
+
+| Stored | Shown |
+|---|---|
+| A type its parent (as shown) doesn't allow | The first type the parent allows of the same kind that can hold the same children. The parent comes first, so the rule runs down the tree |
+| ... and there is none, or the block is an atom | No type (`""`), which an editor shows anywhere, read-only |
+| A type of another kind than the block's, or a required attr missing or refused by its `validate` | No type |
+| Attrs the shown type can't have, or values it refuses | Left out |
+| Marks the block's type can't have | Left out |
+| A line break or a mention in a code block | A newline; `@` and the mention's label, or its id |
+| Another inline item the schema has but not in this block | Its name in brackets, such as `[sticker]` |
+| A type, mark or inline item the schema doesn't have | As it is |
+
+A block that fits where it is, which is nearly all of them, has no state for this and isn't changed.
+
+**What is stored when someone edits such a block** is what they changed, and nothing else. The rest of the binding works in
+what is stored; `applyShown` translates the editor's operations before they are applied, and
+`sendStored` those for the editor. So:
+
+- Typing in an item shown as a task stores the text. Ticking it stores `checked`. The type is stored only
+  when they choose another one. When the list's type changes back, the item is what it was.
+- Offsets are mapped past the line breaks and mentions that show as text, which are one long where they are
+  stored. An edit inside a mention's name first stores the mention as that text; an edit beside it doesn't. Other
+  editors, which show that text already, get only the difference, so carets in and beside the name stay.
+- Splitting, joining, moving, or removing and undoing keeps the hidden parts (`removedForms` holds
+  the last 1000 removed blocks that had any).
+
+While a block's type is on its way, an open editor keeps the last one it saw (see "Out-of-order updates") and shows the
+blocks inside it to match, where `readDoc` has no type for it yet and shows them as stored. They agree again when the
+type arrives.
+
+When a change gives a block another form, the operations for it follow in the same transaction, after those of
+the change: `set_block`, or removals and insertions in its text. The engine checks the schema at the end
+of a transaction, so what comes in between may break it. Past 100 such operations in one block's text, the whole text is
+replaced instead. The work is linear in the blocks and items whose form is looked at: those the change touched, and the
+children of those whose type changed.
 
 ## Values from peers
 
@@ -503,10 +554,23 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - Replicas running a version from before #540 ignore the `suggestion` key: they show suggested
   blocks as accepted, and a block they re-insert (undo) comes back without it. Deploy
   server and clients together.
+- Replicas running a version from before suggested moves (#543) read `move`, a removal with `moved` and an
+  insertion with `holdsKept` as no suggestion they can resolve. They show the moved block in its new
+  place, an ordinary empty paragraph in its former place, and a new quote or list as an ordinary one.
+  They can't reject such a quote or list, so they can't remove the original text in it that way. If
+  someone there removes the empty paragraph, rejecting the move later leaves the block where it is.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.
-- Constraints that depend on block types and two operations together (marks or atoms a block
-  type does not allow after a concurrent type change, a child type a container does not allow)
-  are not repaired here. That is schema normalization, which belongs to the engine. The same goes for a block shown at the top
-  level after a cycle when its type is not in `topLevel`.
+- The person who added a line break or a mention can't undo that one step while it shows as text
+  (see "Blocks the schema doesn't allow"): undo changes nobody's text and reports a conflict. Their
+  other steps still undo. An operation that replaces content in place would lift this (#770).
+- Two people who edit inside one mention's name at the same time, while it shows as text, both store it as
+  text: the name is there twice. Nothing is lost, and both editors show the same.
+- An agent that gives such a block another type gets a reply worked out before the stored formatting shows
+  again, so its hash doesn't match the next read. An edit with that hash is refused as a version conflict.
+- Deleting text with hidden formatting and undoing that brings the text back without the
+  formatting, since the editor never had it.
+- Undoing the retype of a list fails when someone else has added an item to it since (#755).
+- Replicas running a version from before #748 refuse a document that holds such blocks, as they
+  always did. Deploy server and clients together.

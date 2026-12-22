@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { applyTransaction, createState, discardHistoryStep, runCommand, textBlocks } from "../src/index.ts";
+import { applyTransaction, createState, discardHistoryStep, findBlockSuggestions, runCommand, textBlocks } from "../src/index.ts";
 import type { Actor, AppliedTransaction, Block, EditorState, Operation, Result } from "../src/index.ts";
 import { replay } from "../src/commands.ts";
 import { historyOf } from "../src/history.ts";
@@ -296,6 +296,43 @@ it.each(["auto", "mapped"] as const)("undoes a paste in time after someone made 
   run();
   expect(run()).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
+
+describe("undo of a suggested quote that someone else pressed Enter in", () => {
+  const [annSuggests, benSuggests] = actors.map((actor) => createSuggestionMode(actor, null));
+  const start: readonly Block[] = [paragraph("a", "ab"), paragraph("b", "tail")];
+
+  /** Runs a command as someone, with a selection in one block. */
+  function runIn(state: EditorState, who: number, command: string, args: Readonly<Record<string, unknown>> | undefined, blockId: string, from: number, to: number, suggesting?: typeof annSuggests): EditorState {
+    const selected = must(applyTransaction(state, { ops: [], actor: actors[who]!, selectionAfter: { kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: to } } })).state;
+    return must(runCommand(selected, command, args, actors[who]!, { time: state.history.length * 5000, ...(suggesting ? { suggesting } : {}) })).state;
+  }
+  const rejected = (state: EditorState, suggestions = [...new Set(findBlockSuggestions(state.doc).map((found) => found.suggestion))]) => shown(must(runCommand(state, "rejectSuggestions", { suggestions }, { kind: "user", id: "reviewer" })).state.doc.blocks);
+
+  it.each([
+    ["directly", undefined, "a b tail"],
+    ["as a suggestion", benSuggests, "ab tail"],
+  ] as const)("keeps the text when the suggestion is rejected after that (Enter %s)", (_, suggesting, left) => {
+    for (const path of ["auto", "mapped"] as const) {
+      let state = runIn(createState({ doc: { blocks: start } }), ann, "toggleContainer", { type: "blockquote" }, "a", 0, 2, annSuggests);
+      state = runIn(state, ben, "splitBlock", undefined, "a", 1, 1, suggesting);
+      state = must(replay(state, actors[ann]!, "undo", { time: 1e6 }, path)).state;
+      expect(shown(state.doc.blocks)).toBe("quote(a b) tail");
+      expect(rejected(state)).toBe(left);
+    }
+  });
+
+  it("still takes out what is new in it, when the undone step moved a line into a suggested quote", () => {
+    for (const path of ["auto", "mapped"] as const) {
+      const apply = (state: EditorState, op: Operation, time: number) => must(applyTransaction(state, { ops: [op], actor: actors[ann]! }, { time, suggesting: annSuggests! })).state;
+      let state = apply(createState({ doc: { blocks: start } }), { type: "insert_block", parentId: null, index: 2, block: quote("quote", paragraph("new", "new")) }, 0);
+      const suggestion = findBlockSuggestions(state.doc)[0]!.suggestion;
+      state = apply(state, { type: "move_block", blockId: "a", parentId: "quote", index: 1 }, 5000);
+      state = runIn(state, ben, "splitBlock", undefined, "a", 1, 1);
+      state = must(replay(state, actors[ann]!, "undo", { time: 1e6 }, path)).state;
+      expect(rejected(state, [suggestion])).toBe("a tail b");
+    }
+  });
+});
 
 const commands = ["deleteBackward", "insertText", "splitBlock", "insertContent", "toggleList", "toggleContainer", "outdent"] as const;
 const keepsText: ReadonlySet<string> = new Set(["splitBlock", "toggleList", "toggleContainer", "outdent"]);

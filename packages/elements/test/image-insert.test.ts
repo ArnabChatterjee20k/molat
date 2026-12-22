@@ -447,6 +447,26 @@ describe("an image upload that finishes after the popover closed", () => {
     expect(document.activeElement).toBe(surface);
   });
 
+  test("an entry chosen while the popover shows a background failure takes the focus into its field", async () => {
+    decodesAs(8, 8);
+    const { uploader, pending } = slowStore();
+    const { editor, element, menu, chooseImage, urlInput, error } = await mountEditor({ assets: uploader });
+    pasteInto(element, png());
+    await settle();
+    await settle();
+    await closePopover(menu);
+    element.querySelector<HTMLElement>(".molat-editor-surface")!.focus();
+    pending[0]!.reject(new Error("offline"));
+    await settle();
+    await settle();
+    expect(error().hidden).toBe(false);
+    await chooseImage();
+    expect(document.activeElement).toBe(urlInput());
+    expect(error().hidden).toBe(true);
+    expect(menu.isAsking).toBe(true);
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "/" }]);
+  });
+
   test("a background failure leaves an upload chosen in the open popover alone", async () => {
     decodesAs(8, 8);
     const { uploader, pending, remove } = slowStore();
