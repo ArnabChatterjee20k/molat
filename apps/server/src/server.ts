@@ -280,7 +280,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         if (!response.headersSent) response.writeHead(500).end();
       });
     } else if (slidesExport !== null && slidesExportPath.test(path)) {
-      void slidesExport.handle(request, response, slidesExportPath.exec(path)![1]!).catch((error: unknown) => {
+      void slidesExport.handle(request, response, slidesExportPath.exec(path)![1]!, whenGone(response)).catch((error: unknown) => {
         logEvent("error", "slides_export.failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
@@ -700,6 +700,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     async close() {
       if (isShuttingDown) return;
       isShuttingDown = true;
+      const downloadsAnswered = slidesExport?.close();
       clearInterval(heartbeat);
       for (const ws of connections) ws.close(serverRestartCode, "server restarting");
       // Rooms already closing keep retrying their flush; shutdown gives them all the same deadline.
@@ -708,7 +709,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       idleRooms.clear();
       const closing = [...rooms.values(), ...[...closingRooms.values()].map(({ entry }) => entry)];
       rooms.clear();
-      await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs)]);
+      await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs), downloadsAnswered]);
       for (const ws of connections) ws.terminate();
       wss.close();
       http.closeAllConnections();

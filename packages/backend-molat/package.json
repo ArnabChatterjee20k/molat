@@ -12,7 +12,7 @@
     "@molat/backend": "*",
     "@molat/engine": "*",
     "lib0": "^0.2.121",
-    "yjs": "^13.6.33"
+    "yjs": "~13.6.9"
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",

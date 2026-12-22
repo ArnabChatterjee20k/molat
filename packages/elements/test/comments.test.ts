@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Comment threads: the popover, the panel, the toolbar button and Mod+Alt+M, on the real engine and the memory backend's store.
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
-import type { CommentStore } from "@molat/backend";
+import { BackendError, type CommentStore } from "@molat/backend";
 import { createEditor, findCommentThreads, type Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
@@ -788,6 +788,21 @@ describe("keyboard only", () => {
     await until(() => expect(popover.isOpen).toBe(true));
     expect(content().getAttribute("initial-focus")).toBe("[data-autofocus]");
     expect(replyInput().hasAttribute("data-autofocus")).toBe(true);
+  });
+
+  test("Mod+Alt+M on a thread that can't be read moves the focus to the reason, so what is typed next stays out of the text", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const unreachable: CommentStore = { ...store, get: () => Promise.reject(new BackendError("offline", "no connection")) };
+    const { popover } = await mountComments(controller, unreachable);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    // Opened by the caret, it leaves the focus in the text; asked for, it takes it.
+    expect(content().contains(document.activeElement)).toBe(false);
+    expect(popover.start()).toBe(true);
+    await until(() => expect(document.activeElement).toBe(visibleError(content())));
+    expect(document.activeElement!.textContent).toContain("Can't reach the comments service.");
+    expect(findCommentThreads(controller.doc)[0]!.thread).toBe(thread.id);
   });
 
   test("with no comment popover for the editor, the key is left to the browser", async () => {
