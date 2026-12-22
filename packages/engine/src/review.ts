@@ -203,19 +203,36 @@ export function isBlockSuggestion(value: unknown): value is BlockSuggestion {
   return !hasPrevious || isPreviousBlock(value.previous);
 }
 
+/**
+ * Whether a value is a block suggestion of a kind this version doesn't know, from a newer client: an
+ * object with a `kind` it has no name for, within the limits of one attr value. It is kept with the
+ * block as it is, and nothing here reads it: the block counts as having no suggestion.
+ */
+export function isUnknownBlockSuggestion(value: unknown): boolean {
+  if (!isPlainObject(value) || typeof value.kind !== "string" || value.kind.length === 0 || value.kind.length > MAX_BLOCK_TYPE_LENGTH) return false;
+  return !blockSuggestionKinds.has(value.kind) && findAttrsProblem({ suggestion: value }) === null;
+}
+
+/** A block's pending suggestion, or undefined when it has none of a kind this version knows. */
+export function pendingSuggestion(block: Block): BlockSuggestion | undefined {
+  const suggestion = block.suggestion;
+  return suggestion !== undefined && blockSuggestionKinds.has(suggestion.kind) ? suggestion : undefined;
+}
+
 /** A block suggestion found in a document, with the block it is on. */
 export interface SuggestedBlock extends BlockSuggestion {
   readonly blockId: BlockId;
 }
 
-/** Every block with a pending suggestion, in document order (a container before what it holds). */
+/** Every block with a pending suggestion of a kind this version knows, in document order (a container before what it holds). */
 export function findBlockSuggestions(doc: Doc): SuggestedBlock[] {
   const found: SuggestedBlock[] = [];
   const stack: Block[] = [];
   for (let i = doc.blocks.length - 1; i >= 0; i--) stack.push(doc.blocks[i]!);
   while (stack.length > 0) {
     const block = stack.pop()!;
-    if (block.suggestion && isReviewId(block.suggestion.suggestion)) found.push({ ...block.suggestion, blockId: block.id });
+    const suggestion = pendingSuggestion(block);
+    if (suggestion && isReviewId(suggestion.suggestion)) found.push({ ...suggestion, blockId: block.id });
     const children = block.children ?? [];
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
   }
