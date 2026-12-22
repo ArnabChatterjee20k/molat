@@ -275,7 +275,15 @@ describe("a restore while editors are open (#627)", () => {
   }
 
   function expectRestored(net: Network, target: Y.Doc): void {
-    const expected = storedDoc({ ...net.replicas[0]!, ydoc: target });
+    let expected = storedDoc({ ...net.replicas[0]!, ydoc: target });
+    // A document with no block to show has a paragraph that isn't stored. It gets a new id once an
+    // edit has stored it, so only its id may differ from the snapshot's, and everyone shows the same one.
+    const [only] = expected.blocks;
+    if (only !== undefined && !target.getMap("blocks").has(only.id)) {
+      const { id } = storedDoc(net.replicas[0]!).blocks[0]!;
+      expect(net.replicas[0]!.ydoc.getMap("blocks").has(id)).toBe(false);
+      expected = { blocks: [{ ...only, id }] };
+    }
     for (const replica of net.replicas) {
       expect(storedDoc(replica), `${replica.name} Y.Doc`).toEqual(expected);
       expect(editorDoc(replica), `${replica.name} editor`).toEqual(expected);
@@ -316,6 +324,25 @@ describe("a restore while editors are open (#627)", () => {
     const target = restoreFor(net, Y.encodeStateAsUpdate(untyped));
     expectRestored(net, target);
     for (const replica of net.replicas) expect(replica.doc.blocks[1]).toEqual({ id: "h2", type: "", content: [{ text: "tle" }] });
+  });
+
+  it("a document that was empty at the snapshot is one empty paragraph again, after someone wrote in it", () => {
+    const net = new Network();
+    const a = net.add("a", 1);
+    const b = net.add("b", 2);
+    a.edit([
+      { type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [{ text: "one" }] } },
+      { type: "insert_block", parentId: null, index: 1, block: { id: "y", type: "paragraph", content: [{ text: "two" }] } },
+    ]);
+    net.settle();
+    a.edit([{ type: "remove_block", blockId: "x" }]);
+    b.edit([{ type: "remove_block", blockId: "y" }]);
+    net.settle();
+    const snapshot = Y.encodeStateAsUpdate(a.ydoc);
+    a.edit([{ type: "insert_inline", blockId: a.doc.blocks[0]!.id, offset: 0, inlines: [{ text: "new" }] }]);
+    net.settle();
+    expectRestored(net, restoreFor(net, snapshot));
+    expect(b.doc.blocks).toEqual([{ id: expect.any(String), type: "paragraph", content: [] }]);
   });
 
   it("after any edits, every open editor equals the restored document, and later edits still converge", () => {
