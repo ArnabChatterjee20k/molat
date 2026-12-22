@@ -6,6 +6,7 @@ import fc from "fast-check";
 import * as Y from "yjs";
 import { createEditor, defaultSchemaSpec, findBlock, validateDoc, type Attrs, type Block, type Doc, type Editor, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
+import { heldBackValues } from "../src/layout.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
@@ -415,6 +416,41 @@ describe("a block changed in parts that arrive one by one (#736)", () => {
     expect(timed(200, 100)).toBeLessThan(timeBudgetMs());
   });
 
+  /** A receiver that got only the second update of a peer: "a" moved from a bullet list into a task list as a task. It shows "a" as `shown`. */
+  function movedBySecondUpdate(shown: "list_item" | ""): { receiver: Replica; peer: Replica } {
+    const [receiver, peer] = createReplicas(2, [
+      { id: "L0", type: "bullet_list", children: [item("a"), item("b")] },
+      { id: "T", type: "task_list", children: [task("e")] },
+    ]) as [Replica, Replica];
+    // Stored with no type, as a block split from one whose own type waits is.
+    if (shown === "") peer.ydoc.getMap<Y.Map<unknown>>("blocks").get("a")!.delete("type");
+    for (const update of peer.sent) Y.applyUpdate(receiver.ydoc, update, fromPeer);
+    peer.sent.length = 0;
+    peer.apply([typeX]);
+    // Written to the entry, as the editor lets nobody retype a block with no type.
+    const entries = peer.ydoc.getMap<Y.Map<unknown>>("blocks");
+    peer.ydoc.transact(() => {
+      for (const [key, value] of Object.entries({ parent: "T", order: `${entries.get("e")!.get("order")}V`, type: "task_item", attrs: { checked: false } })) entries.get("a")!.set(key, value);
+    });
+    Y.applyUpdate(receiver.ydoc, peer.sent[1]!, fromPeer);
+    expect(findBlock(receiver.editor.doc, "a")).toMatchObject({ type: shown });
+    expect(findBlock(receiver.editor.doc, "L0")!.children).toHaveLength(2);
+    return { receiver, peer };
+  }
+
+  /** Once everything arrived, both show the same valid document, and so does someone who opens it. */
+  function expectSameAfterSync(...replicas: [Replica, Replica]): void {
+    const [a, b] = replicas;
+    share(b, a);
+    share(a, b);
+    const doc = readDoc(a.ydoc, schema);
+    expect(validateDoc(doc, a.editor.schema)).toMatchObject({ ok: true });
+    for (const replica of replicas) {
+      expectInStep(replica);
+      expect(replica.editor.doc).toEqual(doc);
+    }
+  }
+
   /** One peer moves "a" from a bullet list into a task list as a task, then types, then writes its place again. */
   function movedAndRetyped(): { receiver: Replica; peer: Replica } {
     const [receiver, peer] = createReplicas(2, [
@@ -444,6 +480,137 @@ describe("a block changed in parts that arrive one by one (#736)", () => {
     expectInStep(receiver);
     expect(receiver.editor.doc).toEqual(peer.editor.doc);
   });
+
+  it("brings back a block moved and retyped at once as it showed, under its old parent, when both wait", () => {
+    const { receiver, peer } = movedBySecondUpdate("list_item");
+    expect(receiver.apply([{ type: "remove_block", blockId: "a" }])).toBe(true);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    expect(storedType(receiver, "a")).toBe("list_item");
+    expectInStep(receiver);
+    expectSameAfterSync(receiver, peer);
+  });
+
+  it("gives a block shown with no type one that fits, when the type on its way does not", () => {
+    const { receiver, peer } = movedBySecondUpdate("");
+    expect(receiver.apply([{ type: "remove_block", blockId: "a" }])).toBe(true);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    expect(storedType(receiver, "a")).toBe("list_item");
+    expectInStep(receiver);
+    expectSameAfterSync(receiver, peer);
+  });
+
+  it("brings back a list retyped with its items as it showed, when an item shown there doesn't fit the type on its way", () => {
+    const [receiver, peer] = createReplicas(2, [{ id: "L0", type: "bullet_list", children: [item("a"), item("b")] }, { id: "L", type: "bullet_list", children: [item("e")] }]) as [Replica, Replica];
+    peer.apply([typeX]);
+    peer.apply([{ type: "set_block", blockId: "L0", blockType: "task_list", attrs: {} }, ...["a", "b"].map((id): Operation => ({ type: "set_block", blockId: id, blockType: "task_item", attrs: { checked: true } }))]);
+    Y.applyUpdate(receiver.ydoc, peer.sent[1]!, fromPeer);
+    // Whole, all of it fits: the list and both items come back as tasks.
+    receiver.apply([{ type: "remove_block", blockId: "L0" }]);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    expect(["L0", "a", "b"].map((id) => storedType(receiver, id))).toEqual(["task_list", "task_item", "task_item"]);
+    expectInStep(receiver);
+
+    // An item added here, a list item, while the same change waits.
+    const [other, retyper] = createReplicas(2, [{ id: "L0", type: "bullet_list", children: [item("a")] }, { id: "L", type: "bullet_list", children: [item("e")] }]) as [Replica, Replica];
+    retyper.apply([typeX]);
+    retyper.apply([{ type: "set_block", blockId: "L0", blockType: "task_list", attrs: {} }, { type: "set_block", blockId: "a", blockType: "task_item", attrs: {} }]);
+    Y.applyUpdate(other.ydoc, retyper.sent[1]!, fromPeer);
+    expect(other.apply([{ type: "insert_block", parentId: "L0", index: 1, block: item("n") }])).toBe(true);
+    other.apply([{ type: "remove_block", blockId: "L0" }]);
+    expect(other.editor.run("undo").ok).toBe(true);
+    expect(["L0", "a", "n"].map((id) => storedType(other, id))).toEqual(["bullet_list", "list_item", "list_item"]);
+    expectInStep(other);
+    expectSameAfterSync(other, retyper);
+  });
+
+  it("finds a block's first type while it waits", () => {
+    const [receiver, peer] = createReplicas(2, [paragraph("h", "title"), { id: "L", type: "bullet_list", children: [item("e")] }]) as [Replica, Replica];
+    const entryOf = (replica: Replica): Y.Map<unknown> => replica.ydoc.getMap<Y.Map<unknown>>("blocks").get("h")!;
+    // Stored with no type, as a block split from one whose own type waits is.
+    const bare = new Y.Map<unknown>();
+    for (const [key, value] of entryOf(peer).entries()) if (key !== "type" && key !== "attrs") bare.set(key, value);
+    peer.ydoc.getMap("blocks").set("h", bare);
+    Y.applyUpdate(receiver.ydoc, peer.sent[0]!, fromPeer);
+    expect(findBlock(receiver.editor.doc, "h")).toMatchObject({ type: "" });
+    peer.apply([typeX]);
+    peer.ydoc.transact(() => {
+      entryOf(peer).set("attrs", { level: 2 });
+      entryOf(peer).set("type", "heading");
+    });
+    Y.applyUpdate(receiver.ydoc, peer.sent[2]!, fromPeer);
+    expect(storedType(receiver, "h")).toBeUndefined();
+    expect(receiver.apply([{ type: "remove_block", blockId: "h" }])).toBe(true);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    expect(findBlock(receiver.editor.doc, "h")).toMatchObject({ type: "heading", attrs: { level: 2 }, content: [{ text: "title" }] });
+    expectInStep(receiver);
+  });
+
+  it("finds the type Yjs ends with when two people retyped the block at once", () => {
+    const [receiver, one, two, three] = createReplicas(4, [paragraph("h", "title"), { id: "L", type: "bullet_list", children: [item("e")] }]) as [Replica, Replica, Replica, Replica];
+    const heading = (level: number): Operation => ({ type: "set_block", blockId: "h", blockType: "heading", attrs: { level } });
+    one.apply([heading(1)]);
+    // Two builds on the first change, three didn't see it: three's comes last in Yjs's order.
+    share(one, two);
+    two.apply([typeX]);
+    two.apply([heading(2)]);
+    three.apply([typeX]);
+    three.apply([heading(3)]);
+    for (const update of [one.sent[0]!, two.sent[1]!, three.sent[1]!]) Y.applyUpdate(receiver.ydoc, update, fromPeer);
+    expect(storedType(receiver, "h")).toBeUndefined();
+    receiver.apply([{ type: "remove_block", blockId: "h" }]);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    expect(findBlock(receiver.editor.doc, "h")).toMatchObject({ type: "heading", attrs: { level: 3 } });
+    expectInStep(receiver);
+  });
+
+  it("finds the value Yjs ends with, whoever set it on top of whichever (property)", () => {
+    let found = 0;
+    // Each step: a client sets the key, writes something else (often still missing, so that what it writes next waits), or takes over all another has.
+    const step = fc.record({ by: fc.nat(3), from: fc.nat(3), does: fc.constantFrom("set", "set", "write", "share"), arrives: fc.nat(9) });
+    fc.assert(
+      fc.property(fc.array(step, { minLength: 3, maxLength: 14 }), fc.boolean(), (steps, startsStored) => {
+        const seed = new Y.Doc();
+        seed.clientID = 50;
+        const entry = new Y.Map<unknown>();
+        seed.getMap("blocks").set("h", entry);
+        if (startsStored) entry.set("type", "start");
+        // Client ids in no order of age.
+        const clients = [70, 20, 90, 40].map((clientID) => {
+          const ydoc = new Y.Doc();
+          Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(seed));
+          ydoc.clientID = clientID;
+          return ydoc;
+        });
+        const receiver = new Y.Doc();
+        Y.applyUpdate(receiver, Y.encodeStateAsUpdate(seed));
+        const entryOf = (ydoc: Y.Doc): Y.Map<unknown> => ydoc.getMap<Y.Map<unknown>>("blocks").get("h")!;
+        const updates: Uint8Array[] = [];
+        const arriving: Uint8Array[] = [];
+        for (const ydoc of clients) ydoc.on("update", (update: Uint8Array, _origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => transaction.local && updates.push(update));
+        steps.forEach(({ by, from, does, arrives }, i) => {
+          if (does === "set") entryOf(clients[by]!).set("type", `v${i}`);
+          if (does === "write") clients[by]!.getMap("other").set(`${i}`, i);
+          if (does !== "share") return void (arrives < (does === "set" ? 9 : 4) && arriving.push(updates.at(-1)!));
+          Y.applyUpdate(clients[by]!, Y.encodeStateAsUpdate(clients[from]!));
+        });
+        for (const update of arriving) Y.applyUpdate(receiver, update);
+        if (entryOf(receiver).has("type") || receiver.store.pendingStructs === null) return;
+        const value = heldBackValues(receiver)(entryOf(receiver), "type");
+        const landed = new Y.Doc();
+        for (const update of [Y.encodeStateAsUpdate(receiver), ...updates]) Y.applyUpdate(landed, update);
+        const isReceived = ({ client, clock }: Y.ID): boolean => clock < Y.getState(receiver.store, client) || held.has(`${client}:${clock}`);
+        const itemsOf = (structs: readonly unknown[]): Y.Item[] => structs.filter((struct) => struct instanceof Y.Item);
+        const held = new Set(itemsOf(Y.decodeUpdateV2(receiver.store.pendingStructs.update).structs).map(({ id }) => `${id.client}:${id.clock}`));
+        const origins = new Map(updates.flatMap((update) => itemsOf(Y.decodeUpdate(update).structs).map(({ id, origin }) => [`${id.client}:${id.clock}`, origin])));
+        // A value it never got can come last, or be one the last was set on: no lookup can know then.
+        for (let id: Y.ID | null | undefined = entryOf(landed)._map.get("type")?.lastId; id; id = origins.get(`${id.client}:${id.clock}`)) if (!isReceived(id)) return;
+        expect(value).toBe(entryOf(landed).get("type"));
+        found++;
+      }),
+      { numRuns: propertyRuns() * 5 },
+    );
+    expect(found).toBeGreaterThan(propertyRuns() / 10);
+  }, 60_000);
 
   it("checks a quote left empty by a paragraph that comes back elsewhere with other text", () => {
     const [receiver, one, two, three] = createReplicas(4, [
@@ -548,7 +715,13 @@ describe("several peers' updates delivered in any order (property)", () => {
       if (removed === undefined) return;
       const onItsWay = typeOnItsWay(replica, queue, removed.id);
       if (!replica.apply([{ type: "remove_block", blockId: removed.id }]) || each.to % 2 === 1) return;
-      if (replica.editor.run("undo").ok && onItsWay !== undefined) expect(entries.get(removed.id)?.get("type")).toBe(onItsWay);
+      if (!replica.editor.run("undo").ok || typeof onItsWay !== "string") return;
+      // The type on its way is stored, unless the block's parent or a child doesn't allow it.
+      const entry = entries.get(removed.id)!;
+      const allows = (parentType: unknown, type: unknown): boolean => (parentType === null ? schema.topLevel : schema.blocks[parentType as string]?.children)?.includes(type as string) ?? true;
+      const parent = entry.get("parent") as string | null;
+      const isFitting = allows(parent === null ? null : entries.get(parent)!.get("type"), onItsWay) && (removed.children ?? []).every((child) => allows(onItsWay, entries.get(child.id)!.get("type")));
+      if (isFitting) expect(entry.get("type")).toBe(onItsWay);
     } else if (each.edit === "rewrite") {
       const container = pickFrom([...lists, ...items], each.pick);
       if (container) replica.apply([{ type: "set_block", blockId: container.id, blockType: container.type, attrs: container.attrs ?? {} }]);
@@ -614,7 +787,7 @@ describe("several peers' updates delivered in any order (property)", () => {
     expect(compared).toBeGreaterThan(deliveries / 2);
   }, 60_000);
 
-  it("does so too with retypes, moves between kinds of list, and local removals and undo, while the shared document is valid (#736)", () => {
+  it("does so too with retypes, moves between kinds of list, and local removals and undo, which leave a valid shared document valid (#736)", () => {
     let deliveries = 0;
     let compared = 0;
     fc.assert(
@@ -647,7 +820,10 @@ describe("several peers' updates delivered in any order (property)", () => {
           const replica = replicas[each.replica]!;
           if (broken.has(replica)) return;
           run(replica, each, `n${i}`, waiting[each.replica]!);
-          if (isValid(replica)) expectInStep(replica);
+          // It was valid, so a local edit must leave it valid: only updates that clash may not.
+          const edited = validateDoc(readDoc(replica.ydoc, schema), replica.editor.schema);
+          expect(edited.ok ? "valid" : edited.error.message).toBe("valid");
+          expectInStep(replica);
           for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
         });
         waiting.forEach((queue, to) => {

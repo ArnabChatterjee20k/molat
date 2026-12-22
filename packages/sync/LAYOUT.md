@@ -361,7 +361,12 @@ gets `set_block` plus a full text replace for that block.
   the type landed first), it is not shown, as `readDoc` has it, until its parent lands (#736).
   Removing a block locally while its `type` waits would lose that type: it lands in the removed
   entry. So the binding looks up the waiting type and attrs among the updates Yjs holds back
-  (`heldBackValues`), and undoing the removal stores those instead of the ones the block showed.
+  (`heldBackValues`), and undoing the removal stores those instead of the ones the block showed, if
+  the block's parent and children allow that type where it comes back. They may not: of a block moved
+  and retyped at once, both wait, and undo puts it back under its old parent. Then the type it showed
+  is stored, or, when it showed none, the first type of its kind that fits there. The lookup finds
+  the value Yjs will end with, also when several people set it at once, as far as the updates it
+  depends on were received.
 
 ## Values from peers
 
