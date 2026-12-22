@@ -104,7 +104,11 @@ describe("linear undo and redo (property)", () => {
           const fast = linear(state, mode, time);
           if (fast && step) {
             seen.compared++;
-            expect(fast.ok ? "ok" : fast.error.code).toBe(mapped.ok ? "ok" : mapped.error.code);
+            // Mapping refuses to swap lines. Here a list had moved a line above an empty one it skipped,
+            // and there is text in both by now. `replay` checks what the linear path gives the same way.
+            const cause = mapped.ok ? undefined : (mapped.error.details as { cause?: { code: string } } | undefined)?.cause?.code;
+            const isRefusedSwap = fast.ok && cause === "target_moved";
+            if (!isRefusedSwap) expect(fast.ok ? "ok" : fast.error.code).toBe(mapped.ok ? "ok" : mapped.error.code);
             if (fast.ok && mapped.ok) {
               const [before, after] = [docs.get(step.start)!, docs.get(step.end)!];
               const stepBlocks = blocksNamed(logRange(state.history, step.start, step.end).map((link) => link.applied.op));
@@ -185,6 +189,7 @@ describe("linear undo and redo (property)", () => {
           [483233787, 16],
           [814952453, 23],
           [1379245753, 25],
+          [-754973703, 15], // a list that moved a line above an empty one, typed in since (#741)
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
           [1251397349, 14], // text put back where a later edit typed, after a merge's join point moved it (#647)
         ],

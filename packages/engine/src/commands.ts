@@ -24,6 +24,7 @@ import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState, SuggestionMode } from "./state.ts";
+import { TextOrigin } from "./text-origin.ts";
 
 /** Arguments of every built-in command. */
 export interface CommandArgs {
@@ -2091,12 +2092,16 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   if (replayed?.ok && !keepsLineOrder(state.doc, own, replayed.value, false)) return swapped;
   // Nor may what others put in the step's blocks go with them.
   if (replayed?.ok && insertionsAddedTo(own, later).size > 0) {
-    let letters: Map<string, number> | null = null;
-    const isOwnText = ownTextIn(own, later, () => (letters ??= lettersOf(own)));
     const inserted = new Set<BlockId>();
     for (const { applied: { op } } of own) if (op.type === "insert_block") subtreeIds(op.block, inserted);
-    const holdsOthers = (root: Block) => [...leavesOf([root])].some(({ id, content }) => (content ? content.length > 0 && !isOwnText(contentText(content)) : !inserted.has(id)));
-    const takesOthers = ({ transaction }: AppliedTransaction) => transaction.ops.some((op) => op.type === "remove_block" && op.removed && holdsOthers(op.removed.block));
+    const takesOthers = ({ transaction }: AppliedTransaction) => {
+      const origin = new TextOrigin(own, later);
+      for (const op of transaction.ops) {
+        if (op.type === "remove_block" && op.removed && [...leavesOf([op.removed.block])].some((leaf) => (leaf.content ? !origin.isStepText(leaf) : !inserted.has(leaf.id)))) return true;
+        origin.add(op);
+      }
+      return false;
+    };
     const { value } = replayed;
     if (withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => takesOthers(value), loggedIn(history)) !== false) return swapped;
   }
@@ -2230,11 +2235,10 @@ export function replayAroundLater(
   if (!edits) return null;
   const addedTo = insertionsAddedTo(own, later);
   let isBlockKept = false;
-  let moved: string[] | null = null;
-  const movedTexts = () => (moved ??= textsMovedBy(own));
   let letters: Map<string, number> | null = null;
   const stepLetters = () => (letters ??= lettersOf(own));
-  const isOwnText = ownTextIn(own, later, stepLetters);
+  let followed: TextOrigin | null = null;
+  const origin = () => (followed ??= new TextOrigin(own, later)).follow(undone);
   const draft = startDraft(state, actor);
   draft.origin = "restore";
   const mirrors: number[] = [];
@@ -2255,7 +2259,7 @@ export function replayAroundLater(
         // The text goes first, then the block, so that only text others added is left in between.
         const removals = textRemovals(reverted.block);
         const text = new Rebase(removals).through(edits.links(removals)).result();
-        ops = ops.flatMap((op) => keepOthersText(draft, op, reverted, text, movedTexts(), isOwnText));
+        ops = ops.flatMap((op) => keepOthersText(draft, op, reverted, text, origin));
         if (ops.every((op) => op.type !== "remove_block")) {
           // What the step moved into a container that stays would have to stay there too.
           if (reverted.block.children) return "unsupported";
@@ -2322,7 +2326,7 @@ function textRemovals(root: Block): Operation[] {
  * `text` are the ops that take out the text `brought`, an inserted block, came with, where others
  * added to it: when it holds more than that by now, only that text goes and the block stays.
  */
-function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined, moved: readonly string[], isOwnText: (text: string) => boolean): readonly Operation[] {
+function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined, origin: () => TextOrigin): readonly Operation[] {
   const root = op.type === "remove_block" && brought.type === "insert_block" && text ? peekBlock(view(draft), op.blockId) : undefined;
   if (!root || brought.type !== "insert_block") return [op];
   const ids = subtreeIds(root, new Set());
@@ -2339,7 +2343,7 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
   });
   if (!holdsMore(root, ownLength, subtreeIds(brought.block, new Set()))) return [op];
   // Text the step moved here can come back after others removed it. It is still the step's.
-  if (holdsOnlyOwn(root, own, (left) => isOwnText(left) || isEndOf(left, moved))) return [op];
+  if (holdsOnlyStepText(root, own, origin())) return [op];
   // Each of these edits copies its parent's list of children.
   for (const removal of own) if (removal.type === "remove_inline") spendWork(1 + (peekSiblings(view(draft), parentOf(draft, removal.blockId)).length >> 6));
   return own;
@@ -2486,134 +2490,32 @@ function takesText(op: Operation): boolean {
   return op.type === "remove_inline" || (op.type === "remove_block" && op.removed !== undefined && !isBlank(op.removed.block));
 }
 
-/** The texts a step took out. When it put one in somewhere else too, as pasting into a line does with the rest of the line, it moved it. */
-function textsMovedBy(own: readonly ChainLink[]): string[] {
-  const takenOut: string[] = [];
-  const putIn = new Set<string>();
-  for (const { applied: { op } } of own) {
-    if (op.type === "remove_inline" && op.removed) takenOut.push(contentText(op.removed));
-    for (const text of textsIn(op).values()) putIn.add(text);
-  }
-  return takenOut.filter((text) => text !== "" && putIn.has(text));
-}
-
-/** Whether all that an inserted block still holds, once the ops in `own` take their text out, is the step's too. */
-function holdsOnlyOwn(root: Block, own: readonly Operation[], isOwn: (text: string) => boolean): boolean {
-  const removals = new Map<BlockId, Extract<Operation, { type: "remove_inline" }>[]>();
-  for (const op of own) if (op.type === "remove_inline") removals.set(op.blockId, [...(removals.get(op.blockId) ?? []), op]);
-  const stack = [root];
-  for (let next = stack.pop(); next; next = stack.pop()) {
+/** Whether all the text a block still holds, once the ops in `removals` take theirs out, is the step's too. */
+function holdsOnlyStepText(root: Block, removals: readonly Operation[], origin: TextOrigin): boolean {
+  const byLine = new Map<BlockId, Extract<Operation, { type: "remove_inline" }>[]>();
+  for (const op of removals) if (op.type === "remove_inline") byLine.set(op.blockId, [...(byLine.get(op.blockId) ?? []), op]);
+  for (const leaf of leavesOf([root])) {
     spendWork(1);
-    if (!next.content && !next.children) return false;
-    let left = contentText(next.content ?? []);
-    for (const { offset, length } of removals.get(next.id) ?? []) left = left.slice(0, offset) + left.slice(offset + length);
-    if (left !== "" && !isOwn(left)) return false;
-    for (const child of next.children ?? []) stack.push(child);
+    if (!leaf.content || !origin.isStepText(leaf, byLine.get(leaf.id))) return false;
   }
   return true;
 }
 
 /** Whether one of the step's own texts is still in the document as it was. */
-function isStillThere(doc: Doc, texts: readonly string[], isOwnText: (text: string) => boolean): boolean {
-  const own = texts.filter(isOwnText);
-  if (own.length === 0) return false;
-  for (const { content } of textBlocks(doc)) {
-    const now = contentText(content ?? []);
-    spendWork(1 + own.length * (now.length >> 6));
-    if (own.some((text) => now.includes(text))) return true;
+function isStillThere(doc: Doc, texts: readonly string[], origin: TextOrigin): boolean {
+  for (const block of textBlocks(doc)) {
+    for (const piece of origin.stepTexts(block)) {
+      spendWork(1 + texts.length * (piece.length >> 6));
+      if (texts.some((text) => piece.includes(text))) return true;
+    }
   }
   return false;
-}
-
-/** Whether a text is the start, the end or a longer part of one of `texts`. A letter or two in the middle could as well be typed anew. */
-function isEndOf(left: string, texts: readonly string[]): boolean {
-  return texts.some((text) => text.startsWith(left) || text.endsWith(left) || (left.length > 2 && text.includes(left)));
 }
 
 /** Whether one of the texts ends with `end`. */
 function endsOneOf(texts: readonly string[], end: string): boolean {
   spendWork(texts.length);
   return texts.some((text) => text.endsWith(end));
-}
-
-interface TakenOut {
-  readonly blockId: BlockId;
-  readonly text: string;
-}
-
-/** How many of the texts one change took out are looked for in what it put in. */
-const MOVED_TEXT_LIMIT = 8;
-
-/** The texts each change took out, by change, with the block they were in. */
-function takenOutIn(links: readonly ChainLink[]): Map<number | undefined, TakenOut[]> {
-  const taken = new Map<number | undefined, TakenOut[]>();
-  for (const { applied: { op }, change } of links) {
-    const texts = op.type === "remove_inline" && op.removed ? new Map([[op.blockId, contentText(op.removed)]]) : op.type === "remove_block" && op.removed ? textsIn({ type: "insert_block", parentId: null, index: 0, block: op.removed.block }) : null;
-    if (!texts) continue;
-    const known = taken.get(change) ?? [];
-    taken.set(change, known);
-    for (const [blockId, text] of texts) if (text !== "" && known.length < MOVED_TEXT_LIMIT) known.push({ blockId, text });
-  }
-  return taken;
-}
-
-/**
- * What is new in a text that a change put in a block. Sync tells of a paste, a join and their undo
- * by putting text in one block and taking it out of another: that text moved.
- */
-function withoutMoved(text: string, blockId: BlockId, taken: readonly TakenOut[]): string {
-  for (const from of taken) {
-    if (from.blockId === blockId) continue;
-    spendWork(1 + ((text.length + from.text.length) >> 6));
-    // Only the ends are compared: looking for one text anywhere in another can take far longer than reading both.
-    if (from.text.endsWith(text) || from.text.startsWith(text)) return "";
-    if (text.endsWith(from.text)) text = text.slice(0, text.length - from.text.length);
-    else if (text.startsWith(from.text)) text = text.slice(from.text.length);
-  }
-  return text;
-}
-
-/**
- * Tells what is left of a step's text where mapping didn't find it: text of letters the step put
- * in, none of which anyone put in since. None can be told once a line of others was joined to
- * another, as that can say the same.
- */
-function ownTextIn(own: readonly ChainLink[], later: readonly ChainLink[], stepLetters: () => ReadonlyMap<string, number>): (text: string) => boolean {
-  let since: Set<string> | null | undefined;
-  const lettersSince = (): Set<string> | null => {
-    const inserted = new Set<BlockId>();
-    const splitFrom = new Map<BlockId, BlockId>();
-    const takenBack = new Set(later.map((link) => link.mirror));
-    for (const { applied: { op } } of own) {
-      if (op.type === "insert_block") subtreeIds(op.block, inserted);
-      else if (op.type === "split_block") inserted.add(op.newBlockId);
-    }
-    const letters = new Set<string>();
-    const takenOut = takenOutIn(later);
-    for (const { id, applied: { op }, mirror, change } of later) {
-      spendWork(1);
-      if (op.type === "split_block") splitFrom.set(op.newBlockId, op.blockId);
-      if (op.type === "merge_block" && !takenBack.has(id) && !inserted.has(op.blockId) && splitFrom.get(op.blockId) !== op.intoBlockId) return null;
-      if (mirror !== undefined) continue;
-      for (const [blockId, text] of textsIn(op)) {
-        spendWork(text.length >> 6);
-        for (const letter of withoutMoved(text, blockId, takenOut.get(change) ?? [])) letters.add(letter);
-      }
-    }
-    return letters;
-  };
-  return (text) => {
-    if (since === undefined) since = lettersSince();
-    if (!since) return false;
-    spendWork(1 + (text.length >> 6));
-    const used = new Map<string, number>();
-    for (const letter of text) {
-      const count = (used.get(letter) ?? 0) + 1;
-      if (since.has(letter) || count > (stepLetters().get(letter) ?? 0)) return false;
-      used.set(letter, count);
-    }
-    return true;
-  };
 }
 
 /** What an op put in, as text, by block. */
@@ -2766,11 +2668,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   let known: Set<BlockId> | null = null;
   const added = () => (known ??= blocksAddedIn(later, step.start));
   let lines: LineOrder | null = null;
-  let moved: string[] | null = null;
-  const movedTexts = () => (moved ??= textsMovedBy(own));
   let letters: Map<string, number> | null = null;
   const stepLetters = () => (letters ??= lettersOf(own));
-  const isOwnText = ownTextIn(own, later, stepLetters);
+  let followed: TextOrigin | null = null;
+  const origin = () => (followed ??= new TextOrigin(own, later)).follow(undone);
   const wraps = wrapsOf(own);
   let movedLines: Set<BlockId> | null = null;
   const movedSince = () => (movedLines ??= new Set(later.flatMap(({ applied: { op } }, i) => {
@@ -2799,7 +2700,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       if (isPlain) return [op];
       if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
-      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, movedTexts(), isOwnText);
+      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, origin);
       return joinInOrder(view(draft), (lines ??= new LineOrder(state.doc, added())), op, reverted.blockId);
     });
     if (rebase.isGuess) found.isGuess = true;
@@ -2850,7 +2751,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const [anchor, head] = selected.map((point) => point.through(undone).result());
   const selection: Selection | null = step.selection.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : step.selection;
   const finished = finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
-  if (lost.length > 0 && finished.ok && isStillThere(finished.value.state.doc, lost, isOwnText)) return conflict({ code: "text_moved", message: "The text the step put in was lost track of." });
+  if (lost.length > 0 && finished.ok && isStillThere(finished.value.state.doc, lost, origin())) return conflict({ code: "text_moved", message: "The text the step put in was lost track of." });
   // What is left of the step makes no valid document: it no longer applies.
   return finished.ok || finished.error.code !== "schema_violation" ? finished : conflict(finished.error);
 }
