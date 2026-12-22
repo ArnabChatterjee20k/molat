@@ -1,9 +1,10 @@
 import type { Schema } from "./create-schema.ts";
 import { addToIndex, commitView, depthOf, editableChildren, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, nextTextBlock, peekBlock, peekSiblings, placeOf, previousTextBlock, removeFromIndex, replaceBlock, setParent, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
-import { contentLength, insertContent, mapMarks, markSpans, normalizeContent, removeContent, sliceContent } from "./inline.ts";
+import { contentBetween, cutContent, joinContent, lengthOf, markSpansBetween, replaceContent } from "./edit-content.ts";
+import { contentLength, normalizeContent, withMarks } from "./inline.ts";
 import { isTextRun } from "./model.ts";
-import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, InlineAtom, Mark, Point } from "./model.ts";
+import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
 import { attrsEqual, MAX_NESTING, nestingProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
@@ -124,8 +125,10 @@ function textBlock(view: DocView, id: unknown): Result<Block> {
   return ok(block);
 }
 
-function withContent(block: Block, content: readonly Inline[]): Block {
-  return { ...block, content };
+/** Replaces the marks of every inline in [from, to). */
+function changeMarks(view: DocView, block: Block, from: number, to: number, change: (marks: readonly Mark[]) => readonly Mark[]): void {
+  if (from === to) return;
+  replaceContent(view, block.id, from, to, contentBetween(view, block, from, to).map((inline) => withMarks(inline, change(inline.marks ?? []))));
 }
 
 /** The block with `suggestion` as its pending suggestion; null or undefined: none. */
@@ -163,10 +166,10 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const found = textBlock(view, op.blockId);
       if (!found.ok) return found;
       const block = found.value;
-      const length = contentLength(block.content!);
+      const length = lengthOf(view, block);
       if (!isOffset(op.offset, length)) return offsetOutOfRange(block.id, op.offset, length);
       if (!Array.isArray(op.inlines) || !op.inlines.every(isInline)) return invalidOp("insert_inline needs a list of inlines.", "Use { text, marks? } runs and { type, attrs? } atoms.");
-      replaceBlock(view, withContent(block, insertContent(block.content!, op.offset, op.inlines)));
+      replaceContent(view, block.id, op.offset, op.offset, op.inlines);
       touched.blocks.add(block.id);
       applied = ({ op: { type: "insert_inline", blockId: block.id, offset: op.offset, inlines: normalizeContent(op.inlines) } });
       break;
@@ -175,11 +178,11 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const found = textBlock(view, op.blockId);
       if (!found.ok) return found;
       const block = found.value;
-      const length = contentLength(block.content!);
+      const length = lengthOf(view, block);
       if (!isOffset(op.offset, length)) return offsetOutOfRange(block.id, op.offset, length);
       if (!isOffset(op.length, length - op.offset)) return offsetOutOfRange(block.id, op.offset + (op.length as number), length);
-      const removed = normalizeContent(sliceContent(block.content!, op.offset, op.offset + op.length));
-      replaceBlock(view, withContent(block, removeContent(block.content!, op.offset, op.offset + op.length)));
+      const removed = normalizeContent(contentBetween(view, block, op.offset, op.offset + op.length));
+      replaceContent(view, block.id, op.offset, op.offset + op.length, []);
       touched.blocks.add(block.id);
       applied = ({ op: { type: "remove_inline", blockId: block.id, offset: op.offset, length: op.length, removed } });
       break;
@@ -188,20 +191,19 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const found = textBlock(view, op.blockId);
       if (!found.ok) return found;
       const block = found.value;
-      const length = contentLength(block.content!);
+      const length = lengthOf(view, block);
       if (!isOffset(op.from, length)) return offsetOutOfRange(block.id, op.from, length);
       if (!isOffset(op.to, length) || op.to < op.from) return offsetOutOfRange(block.id, op.to, length);
       if (!isMark(op.mark)) return invalidOp("add_mark needs a mark { type, attrs? }.", "Pass mark: { type: \"bold\" }.");
       const mark = op.mark;
       const conflicts = conflictsWith(schema, mark.type);
       const overlaps = schema.marks.get(mark.type)?.allowsOverlap === true;
-      const previous = markSpans(block.content!, op.from, op.to, (m) => m.type === mark.type || conflicts.has(m.type));
+      const previous = markSpansBetween(view, block, op.from, op.to, (m) => m.type === mark.type || conflicts.has(m.type));
       // A run that already has this mark (same type and attrs) keeps it, with its extra.
-      const content = mapMarks(block.content!, op.from, op.to, (marks) => {
+      changeMarks(view, block, op.from, op.to, (marks) => {
         const same = marks.find((m) => m.type === mark.type && attrsEqual(m.attrs, mark.attrs));
         return [...marks.filter((m) => !conflicts.has(m.type) && m !== same && (m.type !== mark.type || (overlaps && !attrsEqual(m.attrs, mark.attrs)))), same ?? mark];
       });
-      replaceBlock(view, withContent(block, content));
       touched.blocks.add(block.id);
       applied = ({ op: { type: "add_mark", blockId: block.id, from: op.from, to: op.to, mark, previous } });
       break;
@@ -210,15 +212,15 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const found = textBlock(view, op.blockId);
       if (!found.ok) return found;
       const block = found.value;
-      const length = contentLength(block.content!);
+      const length = lengthOf(view, block);
       if (!isOffset(op.from, length)) return offsetOutOfRange(block.id, op.from, length);
       if (!isOffset(op.to, length) || op.to < op.from) return offsetOutOfRange(block.id, op.to, length);
       if (typeof op.markType !== "string") return invalidOp("remove_mark needs markType.", "Pass markType: \"bold\".");
       const target: Mark = op.attrs === undefined ? { type: op.markType } : { type: op.markType, attrs: op.attrs };
       // By type and attrs: a mark's extra (fields this client doesn't know) doesn't stop it matching.
       const matches = (m: Mark) => m.type === op.markType && (op.attrs === undefined || attrsEqual(m.attrs, target.attrs));
-      const removed = markSpans(block.content!, op.from, op.to, matches);
-      replaceBlock(view, withContent(block, mapMarks(block.content!, op.from, op.to, (marks) => marks.filter((m) => !matches(m)))));
+      const removed = markSpansBetween(view, block, op.from, op.to, matches);
+      changeMarks(view, block, op.from, op.to, (marks) => marks.filter((m) => !matches(m)));
       touched.blocks.add(block.id);
       const filled: Operation = { type: "remove_mark", blockId: block.id, from: op.from, to: op.to, markType: op.markType, ...(op.attrs !== undefined ? { attrs: op.attrs } : {}), removed };
       applied = ({ op: filled });
@@ -250,7 +252,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const place = placeOf(view, block.id)!;
       const before = previousTextBlock(view, block.id);
       const after = before ? undefined : nextTextBlock(view, block.id);
-      const relocation: Point | null = before ? { blockId: before.id, offset: contentLength(before.content!) } : after ? { blockId: after.id, offset: 0 } : null;
+      const relocation: Point | null = before ? { blockId: before.id, offset: lengthOf(view, before) } : after ? { blockId: after.id, offset: 0 } : null;
       editableChildren(view, place.parentId).splice(place.index, 1);
       const removedIds = removeFromIndex(view, block);
       touched.parents.add(place.parentId);
@@ -310,7 +312,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const found = textBlock(view, op.blockId);
       if (!found.ok) return found;
       const block = found.value;
-      const length = contentLength(block.content!);
+      const length = lengthOf(view, block);
       if (!isOffset(op.offset, length)) return offsetOutOfRange(block.id, op.offset, length);
       if (!isValidBlockId(op.newBlockId)) return invalidOp(`New block id ${JSON.stringify(op.newBlockId)} is not valid.`, 'Use a non-empty string that does not start with "$" (see createBlockId).');
       if (entryOf(view, op.newBlockId)) return fail("duplicate_block_id", `Block id "${op.newBlockId}" is already in use.`, "Generate a new id with createBlockId.", { blockId: op.newBlockId });
@@ -320,9 +322,8 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const type = op.newBlockType ?? block.type;
       const attrs = op.newBlockAttrs !== undefined ? op.newBlockAttrs : type === block.type ? block.attrs : undefined;
       const place = placeOf(view, block.id)!;
-      replaceBlock(view, withContent(block, normalizeContent(sliceContent(block.content!, 0, op.offset))));
       const extra = op.newBlockExtra !== undefined && Object.keys(op.newBlockExtra).length > 0 ? { extra: op.newBlockExtra } : {};
-      const newBlock = setAttrs({ id: op.newBlockId, type, content: normalizeContent(sliceContent(block.content!, op.offset, length)), ...extra }, type, attrs);
+      const newBlock = setAttrs({ id: op.newBlockId, type, content: cutContent(view, block.id, op.offset), ...extra }, type, attrs);
       editableChildren(view, place.parentId).splice(place.index + 1, 0, newBlock);
       addToIndex(view, newBlock, place.parentId, place.index + 1);
       touched.blocks.add(newBlock.id);
@@ -347,9 +348,9 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const block = foundFrom.value;
       const into = foundInto.value;
       if (block.id === into.id) return invalidOp(`Cannot merge block "${block.id}" into itself.`, "Pass two different text blocks.");
-      const joinOffset = contentLength(into.content!);
+      const joinOffset = lengthOf(view, into);
       const place = placeOf(view, block.id)!;
-      replaceBlock(view, withContent(into, normalizeContent([...into.content!, ...block.content!])));
+      joinContent(view, into.id, block);
       editableChildren(view, place.parentId).splice(place.index, 1);
       const removedIds = removeFromIndex(view, block);
       touched.blocks.add(into.id);
@@ -363,36 +364,6 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
   }
   run.applied.push(applied);
   return ok(applied);
-}
-
-/**
- * Takes inline atoms out of a block, or puts text in their place. The operations are the same as
- * removing and inserting one by one, last atom first, but the block is rebuilt once: one by one,
- * each operation goes through all of a long block. `textFor`: null keeps the atom, "" removes it.
- */
-export function replaceAtoms(run: OperationRun, block: Block, textFor: (atom: InlineAtom) => string | null): readonly AppliedOperation[] {
-  const content: Inline[] = [];
-  const replaced: { offset: number; atom: InlineAtom; text: string }[] = [];
-  let offset = 0;
-  for (const inline of block.content ?? []) {
-    const text = isTextRun(inline) ? null : textFor(inline);
-    if (text === null) content.push(inline);
-    else {
-      replaced.push({ offset, atom: inline as InlineAtom, text });
-      content.push({ text });
-    }
-    offset += isTextRun(inline) ? inline.text.length : 1;
-  }
-  if (replaced.length === 0) return [];
-  replaceBlock(run.view, withContent(block, normalizeContent(content)));
-  run.touched.blocks.add(block.id);
-  const applied: AppliedOperation[] = [];
-  for (const { offset, atom, text } of replaced.reverse()) {
-    applied.push({ op: { type: "remove_inline", blockId: block.id, offset, length: 1, removed: [atom] } });
-    if (text) applied.push({ op: { type: "insert_inline", blockId: block.id, offset, inlines: [{ text }] } });
-  }
-  for (const one of applied) run.applied.push(one);
-  return applied;
 }
 
 /**

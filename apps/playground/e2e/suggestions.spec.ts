@@ -314,6 +314,7 @@ test("a task, part of a task list, of code and of a line pastes the same after a
     expect(await pastedFrom(key, ["cut-code", 1], ["cut-code", 6])).toEqual([{ type: "paragraph", content: [{ type: "hard_break" }, { text: "  b" }, { type: "hard_break" }] }]);
     expect(await pastedFrom(key, ["cut-task-0-text", 0], ["cut-task-0-text", 5], true)).toEqual([{ type: "paragraph", content: [{ text: "leftdo itright" }] }]);
     expect(await pastedFrom(key, ["cut-code", 1], ["cut-code", 2], true)).toEqual([{ type: "paragraph", content: [{ text: "left" }, { type: "hard_break" }, { text: "right" }] }]);
+    expect(await pastedFrom(key, ["cut-code", 0], ["cut-code", 2], true)).toEqual([{ type: "paragraph", content: [{ text: "lefta" }, { type: "hard_break" }, { text: "right" }] }]);
     expect(await pastedFrom(key, ["cut-line", 3], ["cut-line", 10])).toEqual([{ type: "paragraph", content: [{ text: " brown " }] }]);
   }
 });

@@ -64,10 +64,10 @@ function coversAllOf(range: Range, item: Element): boolean {
   });
 }
 
-/** Whether a range is only line breaks from code: the browser's own copy of those reads as an empty paragraph. */
-export function isLineBreaksOfCode(range: Range): boolean {
+/** Whether a range is code that ends in a line break: read back, the browser's own copy loses that break. */
+export function isCodeEndingInLineBreak(range: Range): boolean {
   const { commonAncestorContainer: common } = range;
-  return !!(common instanceof Element ? common : common.parentElement)?.closest("pre") && /^\n+$/.test(range.toString());
+  return !!(common instanceof Element ? common : common.parentElement)?.closest("pre") && /\n$/.test(range.toString());
 }
 
 /** Whether a range covers an image that has a description. */

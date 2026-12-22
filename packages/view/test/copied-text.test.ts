@@ -138,11 +138,13 @@ describe("copying text under review", () => {
     expect(dispatch(el, "copy").html).toMatch(/^<ul [^>]*data-type="task_list"/);
   });
 
-  it("keeps only line breaks from code as line breaks", () => {
+  it("keeps the line breaks that code ends in", () => {
     const { el, select } = mount();
     select(block("lines"), 1, block("lines"), 3);
     expect(dispatch(el, "copy")).toMatchObject({ html: expect.stringMatching(/^<pre [^>]*><code[^>]*>\n\n<\/code><\/pre>$/), isPrevented: true });
-    select(block("lines"), 0, block("lines"), 3);
+    select(block("lines"), 0, block("lines"), 2);
+    expect(dispatch(el, "copy").html).toMatch(/^<pre [^>]*><code[^>]*>a\n<\/code><\/pre>$/);
+    select(block("lines"), 0, block("lines"), 4);
     expect(dispatch(el, "copy").isPrevented).toBe(false);
   });
 
