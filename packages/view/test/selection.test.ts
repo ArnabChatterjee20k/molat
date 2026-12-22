@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { Doc, Point, Selection } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { createTestEditor, paragraphs } from "./editor.ts";
 
@@ -55,6 +55,31 @@ describe("selection mapping", () => {
       expect(dom, `offset ${offset}`).not.toBeNull();
       expect(view.pointFromDOM(dom.node, dom.offset), `offset ${offset}`).toEqual(point);
     }
+  });
+
+  it("counts what comes before every place in a block, without comparing the position of each leaf (#782)", () => {
+    const { view, el } = mount(doc);
+    const compare = vi.spyOn(Node.prototype, "compareDocumentPosition");
+    const root = el.querySelector('[data-block-id="p"]')!;
+    const range = document.createRange();
+    range.setStart(root, 0);
+    const walker = document.createTreeWalker(root);
+    let places = 0;
+    for (let node: Node | null = root; node; node = walker.nextNode()) {
+      if ((node instanceof Element ? node : node.parentElement!).closest("[data-atom]")) continue;
+      for (let offset = 0; offset <= (node instanceof Text ? node.length : node.childNodes.length); offset++) {
+        range.setEnd(node, offset);
+        const before = range.cloneContents();
+        const atoms = before.querySelectorAll("[data-atom]");
+        for (const atom of atoms) atom.textContent = "x";
+        compare.mockClear();
+        expect(view.pointFromDOM(node, offset), `${node.nodeName} ${offset}`).toEqual({ blockId: "p", offset: before.textContent!.length });
+        expect(compare).not.toHaveBeenCalled();
+        places++;
+      }
+    }
+    compare.mockRestore();
+    expect(places).toBeGreaterThan(15);
   });
 
   it("round-trips empty blocks, a block starting with an atom, nested and code blocks", () => {
