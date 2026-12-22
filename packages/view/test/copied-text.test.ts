@@ -25,6 +25,15 @@ const blocks: Block[] = [
   { id: "head", type: "heading", attrs: { level: 2 }, content: [{ text: "The plan" }], suggestion: { kind: "remove", suggestion: "s2", author: ada } },
   { id: "list", type: "bullet_list", children: [item("i1", "one"), item("i2", "two")], suggestion: { kind: "remove", suggestion: "s3", author: ada } },
   { id: "picture", type: "image", attrs: { src: "/assets/a.png", alt: "" }, suggestion: { kind: "remove", suggestion: "s4", author: ada } },
+  {
+    id: "table",
+    type: "table",
+    children: [
+      { id: "c1", type: "table_column" },
+      { id: "c2", type: "table_column" },
+      { id: "row", type: "table_row", suggestion: { kind: "remove", suggestion: "s5", author: ada }, children: ["c1", "c2"].map((column): Block => ({ id: `cell-${column}`, type: "table_cell", attrs: { column }, children: [{ id: `text-${column}`, type: "paragraph", content: [{ text: `in ${column}` }] }] })) },
+    ],
+  },
   { id: "end", type: "paragraph", content: [{ text: "end" }] },
 ];
 
@@ -76,6 +85,14 @@ describe("copying text under review", () => {
     const { html } = dispatch(el, "copy");
     expect(html).toMatch(/^<ul [^>]*><li [^>]*><p [^>]*>ne<\/p><\/li><li [^>]*><p [^>]*>tw<\/p><\/li><\/ul>$/);
     expect(html).not.toMatch(/suggest/i);
+  });
+
+  it("keeps the table around cells selected in one row", () => {
+    const { el, select } = mount();
+    select(block("text-c1"), 0, block("text-c2"), 5);
+    const holder = document.createElement("template");
+    holder.innerHTML = dispatch(el, "copy").html!;
+    expect([...holder.content.querySelectorAll("table tr td")].map((cell) => cell.textContent)).toEqual(["in c1", "in c2"]);
   });
 
   it("copies an image's full address, so it loads where it is pasted", () => {
