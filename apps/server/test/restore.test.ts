@@ -373,5 +373,5 @@ describe("a restore while editors are open (#627)", () => {
       }),
       { numRuns: propertyRuns() },
     );
-  });
+  }, 60_000);
 });

@@ -750,9 +750,13 @@ describe("several peers' updates delivered in any order (property)", () => {
     return undefined;
   }
 
-  const isStoredAsShown = ({ ydoc }: Replica): boolean => {
+  /** The blocks shown as another type than they are stored with, with that stored type. */
+  const storedOtherwise = ({ ydoc }: Replica): string[] => {
     const entries = ydoc.getMap<Y.Map<unknown>>("blocks");
-    return blocksIn(readDoc(ydoc, schema)).every((block) => (entries.get(block.id)!.get("type") ?? "") === block.type);
+    return blocksIn(readDoc(ydoc, schema)).flatMap(({ id, type }) => {
+      const stored = entries.get(id)!.get("type") ?? "";
+      return stored === type ? [] : [`${id} ${String(stored)}`];
+    });
   };
 
   /** One edit by a replica, on what its editor shows now. An edit its editor refuses (emptying a list) is left out. */
@@ -869,6 +873,7 @@ describe("several peers' updates delivered in any order (property)", () => {
           { id: "L1", type: "task_list", children: ["b", "c"].map((id) => ({ ...item(id), type: "task_item", attrs: { checked: false } })) },
           { id: "L2", type: "ordered_list", attrs: { start: 1 }, children: [item("e")] },
         ]);
+        const clashed = replicas.map(() => new Set<string>());
         const waiting: Uint8Array[][] = replicas.map(() => []);
         const deliver = (to: number, pick: number): void => {
           const queue = waiting[to]!;
@@ -883,10 +888,12 @@ describe("several peers' updates delivered in any order (property)", () => {
         all.forEach((each, i) => {
           if (each.kind === "deliver") return deliver(each.to, each.pick);
           const replica = replicas[each.replica]!;
-          const wasStoredAsShown = isStoredAsShown(replica);
+          const before = storedOtherwise(replica);
+          for (const block of before) clashed[each.replica]!.add(block);
           run(replica, each, `n${i}`, waiting[each.replica]!);
           // Only edits that clash leave a block stored as the schema doesn't allow: one alone never does.
-          if (wasStoredAsShown) expect(isStoredAsShown(replica)).toBe(true);
+          // Undo can bring back a block that was stored so when this person removed it.
+          if (before.length === 0) expect(storedOtherwise(replica).filter((block) => !clashed[each.replica]!.has(block))).toEqual([]);
           expectInStep(replica);
           for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
         });
