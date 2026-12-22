@@ -22,29 +22,33 @@ function isAtom(node: Node): node is HTMLElement {
 
 /**
  * Visits the inline units of a text block's DOM in order: text nodes (their length) and atoms (1).
- * Stops when `visit` returns true. Line fillers count as nothing.
+ * Stops when `visit` returns true, and at `stop`. Line fillers count as nothing.
  */
-function forEachLeaf(root: Node, visit: (leaf: Node, size: number) => boolean | void): boolean {
+function forEachLeaf(root: Node, visit: (leaf: Node, size: number) => boolean | void, stop?: Node): boolean {
   for (let child = root.firstChild; child; child = child.nextSibling) {
+    if (child === stop) return true;
     if (child.nodeType === TEXT_NODE) {
       if (visit(child, (child as Text).length)) return true;
     } else if (isElement(child)) {
       if (child.hasAttribute(FILLER_ATTR)) continue;
       if (isAtom(child)) {
         if (visit(child, 1)) return true;
-      } else if (forEachLeaf(child, visit)) return true;
+      } else if (forEachLeaf(child, visit, stop)) return true;
     }
   }
   return false;
 }
 
-/** Units in `contentDOM` that come before `stop` (a node inside it). */
+/** Units in `contentDOM` that come before `stop` (a node inside it). Comparing positions would go through all the siblings for each leaf. */
 function unitsBefore(contentDOM: Node, stop: Node): number {
   let units = 0;
-  forEachLeaf(contentDOM, (leaf, size) => {
-    if (leaf === stop || stop.contains(leaf) || stop.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING) return true;
-    units += size;
-  });
+  forEachLeaf(
+    contentDOM,
+    (_leaf, size) => {
+      units += size;
+    },
+    stop,
+  );
   return units;
 }
 
