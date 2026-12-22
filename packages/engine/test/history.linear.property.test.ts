@@ -177,6 +177,8 @@ describe("linear undo and redo (property)", () => {
         // Counterexamples found by the property, kept as fixed cases: text put back at a merge's
         // join point, where undoing the merge splits (#594).
         examples: [
+          // The step's own added block stays for what the agent typed in it, next to blocks that come back (#741).
+          [-2147483648, 24],
           [814952453, 23],
           [1379245753, 25],
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)

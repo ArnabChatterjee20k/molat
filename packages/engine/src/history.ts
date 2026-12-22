@@ -70,7 +70,7 @@ export function logRange(history: History, from: number, to: number = history.le
   return history.log.entries.slice(from - history.log.base, to - history.log.base);
 }
 
-function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly number[] | undefined): OperationLog {
+function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined): OperationLog {
   let log = history.log;
   // Another state built on the same log already appended past this one: branch off a copy.
   if (log.base + log.entries.length !== history.length) log = { entries: log.entries.slice(0, history.length - log.base), base: log.base };
@@ -137,7 +137,7 @@ export type HistoryMode = "record" | "skip" | "undo" | "redo";
  * actor's undo step. "skip" only logs them (remote changes); "undo" and "redo" move the step across.
  * `mirrors[i]` is the id of the log entry that `applied[i]` reverts, for undo and redo.
  */
-export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly number[], joinsPreviousStep = false): History {
+export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly (number | undefined)[], joinsPreviousStep = false): History {
   // Undo and redo always pop their step, even when it applied nothing, so a step can never get stuck on top.
   if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
   const start = history.length;
