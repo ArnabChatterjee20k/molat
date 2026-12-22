@@ -33,6 +33,8 @@ interface TextPos {
   recoveries: Recovery[];
   /** Set on an anchor: the removal whose text its undo puts back here. */
   readonly anchorOf?: number;
+  /** Set on the insertion point of an undone removal: that removal. */
+  readonly restores?: number;
   /** Removals it was past, whose text goes back before it when undone. Unset for a later edit's position, which is moved past plain inverses only. */
   readonly removedBefore?: Set<number>;
   /**
@@ -136,11 +138,6 @@ function takeRecovery(recoveries: Recovery[], link: ChainLink, kind: Recovery["k
   return index < 0 ? undefined : recoveries.splice(index, 1)[0];
 }
 
-/**
- * Whether a position waits, right at this point, for removed text to come back. It then stays
- * with the anchor instead of moving past what others insert there, since the text comes back
- * before that.
- */
 /** Whether a range's start sits where removed text from inside the range comes back: it stays before what is inserted there (#230). */
 function waitsAfter(pos: TextPos, blockId: BlockId, offset: number): boolean {
   if (!pos.removedAfter || pos.blockId !== blockId || pos.offset !== offset) return false;
@@ -148,6 +145,11 @@ function waitsAfter(pos: TextPos, blockId: BlockId, offset: number): boolean {
   return false;
 }
 
+/**
+ * Whether a position waits, right at this point, for removed text to come back. It then stays
+ * with the anchor instead of moving past what others insert there, since the text comes back
+ * before that.
+ */
 function isPinned(pos: TextPos, blockId: BlockId, offset: number): boolean {
   return pos.blockId === blockId && pos.offset === offset && pos.recoveries.some((r) => r.kind === "inline" && r.at !== null && !r.at.gone && r.at.blockId === blockId && r.at.offset === offset);
 }
@@ -175,14 +177,47 @@ function isRemovedBeforeJoin(pos: TextPos, mirror: number): boolean {
  * join point. Text that moved out of that block first (a split, later undone by this merge) does not.
  */
 function satBeforeJoin(removalId: number, join: Join): boolean {
+  const probe = removalProbe(removalId);
+  return probe !== null && answerAt(probe, join.link);
+}
+
+/**
+ * Whether the text that `mirror` puts back sat before the text this position waits to put back.
+ * That was removed later, when the first text was already gone, so the position was never past it:
+ * the first removal's anchor is followed to the second removal, to see which side it was on (#682).
+ * That anchor meets restored text on its way too, and asks the same of it. Each question is about
+ * an older removal than the last, and past `MAX_PROBE_DEPTH` of them the answer is no.
+ */
+function isRestoredBefore(pos: TextPos, mirror: number): boolean {
+  const removalId = pos.restores ?? pos.anchorOf;
+  const log = logged ?? probedLog;
+  if (removalId === undefined || !log || mirror >= removalId || probeDepth >= MAX_PROBE_DEPTH) return false;
+  const outer = logged;
+  logged = log;
+  try {
+    const probe = removalProbe(mirror);
+    return probe !== null && answerAt(probe, removalId);
+  } finally {
+    logged = outer;
+  }
+}
+
+/**
+ * A removal's anchor, followed through the log. Just before a merge, it answers whether it is in
+ * the block merged into; just before another removal in its block, whether it is at or before
+ * the text that one takes. Null when the link is no removal of text.
+ */
+function removalProbe(removalId: number): LogProbe | null {
   const key = `removed:${removalId}`;
   let probe = probes.get(key);
   if (probe === undefined) {
     const removal = logged?.(removalId)?.applied.op;
-    probe = removal?.type === "remove_inline" ? logProbe({ ...followedPos(removal.blockId, removal.offset, -1), anchorOf: removalId }, removalId, (anchor, merge) => !anchor.gone && anchor.blockId === merge.intoBlockId) : null;
+    probe = removal?.type === "remove_inline"
+      ? logProbe({ ...followedPos(removal.blockId, removal.offset, -1), anchorOf: removalId }, removalId, (anchor, op) => !anchor.gone && (op.type === "merge_block" ? anchor.blockId === op.intoBlockId : anchor.blockId === op.blockId && anchor.offset <= op.offset))
+      : null;
     probes.set(key, probe);
   }
-  return probe !== null && answerAt(probe, join.link);
+  return probe;
 }
 
 /**
@@ -206,18 +241,19 @@ function joinsAtOrPast(earlierId: number, join: Join): boolean {
   if (probe === undefined) {
     const earlier = logged?.(earlierId)?.applied.op;
     probe = earlier?.type === "merge_block" && earlier.joinOffset !== undefined
-      ? logProbe(followedPos(earlier.intoBlockId, earlier.joinOffset, -1), earlierId, (seam, merge) => !seam.gone && merge.joinOffset !== undefined && seam.blockId === merge.intoBlockId && seam.offset <= merge.joinOffset)
+      ? logProbe(followedPos(earlier.intoBlockId, earlier.joinOffset, -1), earlierId, (seam, merge) => merge.type === "merge_block" && !seam.gone && merge.joinOffset !== undefined && seam.blockId === merge.intoBlockId && seam.offset <= merge.joinOffset)
       : null;
     probes.set(key, probe);
   }
   return probe !== null && answerAt(probe, join.link);
 }
 
-type MergeOp = Extract<Operation, { type: "merge_block" }>;
+/** The ops a probe is asked about: merges, and removals of text. */
+type AskedOp = Extract<Operation, { type: "merge_block" | "remove_inline" }>;
 
 /**
  * A position followed through the log from one link on, asked a question just before each merge
- * it reaches. Asking about a later merge follows it further from where it stopped. It visits only
+ * or removal it reaches. Asking about a later one follows it further from where it stopped. It visits only
  * the links that can move it, found through the replay's index of the log (#666).
  */
 interface LogProbe {
@@ -225,7 +261,7 @@ interface LogProbe {
   /** The next link to follow; Infinity once part of the log is gone. */
   next: number;
   readonly answers: Map<number, boolean>;
-  readonly ask: (pos: TextPos, merge: MergeOp) => boolean;
+  readonly ask: (pos: TextPos, op: AskedOp) => boolean;
   /** The blocks and links whose ops can move it, as `follow` watches them. */
   readonly ids: Set<string>;
   readonly mirrors: Set<number>;
@@ -241,10 +277,10 @@ function logProbe(pos: TextPos, from: number, ask: LogProbe["ask"]): LogProbe {
   return probe;
 }
 
-/** The probe's answer just before a merge, following it there first. False when the log there is gone. */
-function answerAt(probe: LogProbe, mergeId: number): boolean {
-  if (mergeId >= probe.next) followLog(probe, mergeId + 1);
-  return probe.answers.get(mergeId) ?? false;
+/** The probe's answer just before a merge or removal, following it there first. False when the log there is gone. */
+function answerAt(probe: LogProbe, linkId: number): boolean {
+  if (linkId >= probe.next) followLog(probe, linkId + 1);
+  return probe.answers.get(linkId) ?? false;
 }
 
 /**
@@ -285,6 +321,15 @@ interface LogIndex {
 }
 
 let logIndex: LogIndex | null = null;
+
+/** The log while a probe is followed through it, for what a followed anchor asks about older removals. */
+let probedLog: LogIndex["log"] | null = null;
+
+/** How many probes are being followed, each for a question the one before it met. */
+let probeDepth = 0;
+
+/** Deep enough for real histories, and shallow enough to never run out of stack. */
+const MAX_PROBE_DEPTH = 100;
 
 /** Indexes the links from `from` up to `to`, or down from `to - 1` to `from` with `isDown`, at one unit of work for each link and each block it removed. */
 function indexLinks(index: LogIndex, from: number, to: number, isDown: boolean): { end: number; isEnd: boolean } {
@@ -429,7 +474,8 @@ function followLog(probe: LogProbe, to: number): void {
       if (!isNew) continue;
       const link = log(id)!;
       // The position has followed every link before this one that could move it.
-      if (link.applied.op.type === "merge_block") probe.answers.set(id, probe.ask(probe.pos, link.applied.op));
+      const op = link.applied.op;
+      if (op.type === "merge_block" || op.type === "remove_inline") probe.answers.set(id, probe.ask(probe.pos, op));
       probe.next = id + 1;
       yield link;
       // As in `follow`: what the link touches, and the link itself as a mirror, are watched from here on.
@@ -444,14 +490,18 @@ function followLog(probe: LogProbe, to: number): void {
       }
     }
   };
-  const outer = { mirrored, logged };
+  const outer = { mirrored, logged, probedLog };
   mirrored = null;
   logged = null;
+  probedLog = log;
+  probeDepth++;
   try {
     follow([], [probe.pos], between());
   } finally {
     mirrored = outer.mirrored;
     logged = outer.logged;
+    probedLog = outer.probedLog;
+    probeDepth--;
   }
   probe.next = to > index.hi && index.isEnd ? Infinity : Math.max(probe.next, stop);
 }
@@ -562,6 +612,9 @@ function mapText(pos: TextPos, link: ChainLink): void {
         // A position at the far edge of the removed text that has since moved past text inserted
         // at that point stays after that text, which now follows the restored text.
         const movedOn = recovery.delta > 0 && recovery.delta >= length && !(pos.blockId === op.blockId && pos.offset === op.offset);
+        // One at the near edge stays before text that came back between them (#682).
+        const staysBefore = recovery.delta === 0 && pos.blockId === op.blockId && pos.offset < op.offset;
+        if (staysBefore) return;
         if (!movedOn) {
           pos.blockId = op.blockId;
           pos.offset = op.offset + Math.min(recovery.delta, length);
@@ -573,8 +626,9 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (link.mirror !== undefined && pos.removedAfter?.delete(link.mirror) === true && pos.offset === op.offset) return;
       if (waitsAfter(pos, op.blockId, op.offset)) return;
       // Text removed from before the point comes back before it, even where later removals brought
-      // the point to it. So does text removed from a block before the point was merged into it.
-      const isTextBefore = link.mirror !== undefined && (pos.removedBefore?.delete(link.mirror) === true || (pos.offset === op.offset && isRemovedBeforeJoin(pos, link.mirror)));
+      // the point to it. So does text removed from a block before the point was merged into it, and
+      // text that sat before the text this point puts back.
+      const isTextBefore = link.mirror !== undefined && (pos.removedBefore?.delete(link.mirror) === true || (pos.offset === op.offset && (isRemovedBeforeJoin(pos, link.mirror) || isRestoredBefore(pos, link.mirror))));
       if (isTextBefore && pos.offset === op.offset) {
         pos.offset += length;
         return;
@@ -901,6 +955,8 @@ function waitingBeforeRedone(range: Range, link: ChainLink): Recovery | undefine
   const startAfter = followed(start);
   if (startAfter.gone || startAfter.blockId !== op.blockId || startAfter.offset < op.offset + contentLength(op.inlines)) return undefined;
   return start.recoveries.find((r) => {
+    // A start past all of that text stays past both once it is back (#682).
+    if (r.kind === "inline" && r.delta > 0 && r.delta >= r.length) return false;
     if (r.kind !== "inline" || r.link === link.mirror || r.at === null || r.at.gone || r.at.blockId !== op.blockId || r.at.offset !== op.offset) return false;
     const anchor = followed(r.at);
     return !anchor.gone && anchor.blockId === op.blockId && anchor.offset === op.offset;
@@ -983,7 +1039,7 @@ class Tracked {
     this.moved = op.type === "move_block" && op.from ? { parentId: op.from.parentId, index: op.from.index, isGone: false } : null;
     switch (op.type) {
       case "insert_inline":
-        this.texts.push(followedPos(op.blockId, op.offset, -1));
+        this.texts.push({ ...followedPos(op.blockId, op.offset, -1), ...(reverts?.applied.op.type === "remove_inline" ? { restores: reverts.id } : {}) });
         break;
       case "split_block": {
         const pos = followedPos(op.blockId, op.offset, -1);
@@ -1262,6 +1318,9 @@ export class LaterTextEdits {
    */
   private readonly lastMergeBeforeJoinSplit: number;
 
+  /** The step's own insertions that undo a removal, latest first. */
+  private readonly putBack: readonly { readonly id: number; readonly undone: number }[];
+
   private constructor(edits: LaterEdit[], step: readonly ChainLink[]) {
     this.step = step;
     let lastMerge = -1;
@@ -1272,6 +1331,7 @@ export class LaterTextEdits {
       else if (type === "split_block" && link.mirror !== undefined && link.mirror < lastMerge) found = lastMerge;
     }
     this.lastMergeBeforeJoinSplit = found;
+    this.putBack = step.flatMap((link) => (link.mirror !== undefined && link.applied.op.type === "insert_inline" ? [{ id: link.id, undone: link.mirror }] : [])).reverse();
     for (const edit of edits) this.add(edit);
     this.mirrors = new Set(edits.flatMap((edit) => (edit.mirror === undefined ? [] : [edit.mirror])));
   }
@@ -1370,6 +1430,21 @@ export class LaterTextEdits {
     });
   }
 
+  /**
+   * Whether the step, after this removal, put back text that sat before what the removal took.
+   * The undo has already taken that text out again, so a later edit made next to it no longer
+   * shows which side of it, and so of the removed text, it is on (#682).
+   */
+  private putsBackBefore(removalId: number): boolean {
+    const point = { ...textPos("", 0, -1), restores: removalId };
+    for (const { id, undone } of this.putBack) {
+      if (id < removalId) return false;
+      if (--workLeft < 0) throw new WorkExhausted();
+      if (isRestoredBefore(point, undone)) return true;
+    }
+    return false;
+  }
+
   private moveBeforeOp(op: Operation, reverts: ChainLink | undefined): boolean {
     const outer = mirrored;
     try {
@@ -1401,6 +1476,9 @@ export class LaterTextEdits {
         // took it along (#610). The seam rule (#594) is only for text removed from the block merged
         // into, so mapping decides (#647).
         if (isTie && op.type === "insert_inline" && reverts?.applied.op.type === "remove_inline" && reverts.id < this.lastMergeBeforeJoinSplit && isMovedAtJoin(reverts.id, this.step[this.step.length - 1]!.id + 1)) return false;
+        // Text put back where a later edit inserted, after the step put other text back before it: the
+        // edit may belong before both, so mapping decides (#682).
+        if (isTie && op.type === "insert_inline" && reverts?.applied.op.type === "remove_inline" && this.putsBackBefore(reverts.id)) return false;
         // Text inserted where the op waits for another edit to bring removed text back: which side
         // it lands on depends on text that is not there yet, so mapping decides.
         if (edit.inlines && waitsAt(follower, edit.at.blockId, edit.at.offset, edit.mirror)) return false;

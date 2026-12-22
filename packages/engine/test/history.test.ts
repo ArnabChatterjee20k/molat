@@ -523,7 +523,7 @@ describe("undo per actor", () => {
       state = edit(state, ann, { type: "remove_inline", blockId: "b1", offset: 1, length: 2 }, 5000);
       state = must(redo(state, agent, { time: 6000 })).state;
       expect(render(state.doc)).toBe("<p>xZbcy</p>");
-      expect(undoAll(state, path)).toEqual(["<p>xwaZbcy</p>", "<p>xwZy</p>"]);
+      expect(undoAll(state, path)).toEqual(["<p>xZwabcy</p>", "<p>xZwy</p>"]);
     });
   });
 
@@ -667,21 +667,21 @@ describe("text restored just before a range the undo removes (#214)", () => {
     state = remove(state, agent2, 4, 2000);
     state = must(undo(state, agent, { time: 3000 })).state;
     state = must(undo(state, agent2, { time: 4000 })).state;
-    expect(render(state.doc)).toBe("<p>0123CbQ</p>");
+    expect(render(state.doc)).toBe("<p>0123bCQ</p>");
     state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
-    expect(show(state)).toBe("<p>0123Cb|</p>");
+    expect(show(state)).toBe("<p>0123bC|</p>");
   });
 
-  it.each(["auto", "mapped"] as const)("undo keeps the text other actors put back in a different order (ab: a and b removed and put back) (%s)", (path) => {
+  it.each(["auto", "mapped"] as const)("undo keeps the text other actors removed and put back at the start (ab) (%s)", (path) => {
     let state = stateOf("<p>ab|</p>");
     state = type(state, "Q", 0);
     state = remove(state, agent, 0, 1000);
     state = remove(state, agent2, 0, 2000);
     state = must(undo(state, agent, { time: 3000 })).state;
     state = must(undo(state, agent2, { time: 4000 })).state;
-    expect(render(state.doc)).toBe("<p>baQ</p>");
+    expect(render(state.doc)).toBe("<p>abQ</p>");
     state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
-    expect(show(state)).toBe("<p>ba|</p>");
+    expect(show(state)).toBe("<p>ab|</p>");
   });
 
   // From review of #229: the user types abcd, the agent removes a (at the range start), another
@@ -764,6 +764,35 @@ describe("text put back at a merge's join point (#594)", () => {
   });
 });
 
+// Two removals can end up at one point once the text between them is gone too. Whichever is undone
+// first, each text goes back on the side it was on (#682).
+describe("removals restored at one point come back in their original order (#682)", () => {
+  const permutations = (letters: string): string[] => (letters.length <= 1 ? [letters] : [...letters].flatMap((letter, i) => permutations(letters.slice(0, i) + letters.slice(i + 1)).map((rest) => letter + rest)));
+  const removerOf = (letter: string): Actor => ({ kind: "agent", id: letter, model: "m", runId: "r1" });
+  const textOf = (state: EditorState) => render(state.doc).replace(/<\/?p>/g, "");
+
+  it.each(["auto", "mapped"] as const)("whatever the order of the removals and the undos (%s)", (path) => {
+    const wrong: string[] = [];
+    for (const removals of permutations("abcd")) {
+      for (const undos of permutations("abcd")) {
+        let state = type(stateOf("<p>|</p>"), "abcd", 0);
+        let time = 5000;
+        for (const letter of removals) state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "b1", offset: textOf(state).indexOf(letter), length: 1 }], actor: removerOf(letter) }, { time: (time += 1000) })).state;
+        const seen: string[] = [];
+        for (const letter of undos) {
+          state = must(replay(state, removerOf(letter), "undo", { time: (time += 1000) }, path)).state;
+          seen.push(textOf(state));
+        }
+        const inOrder = seen.every((text) => text === [...text].sort().join(""));
+        const undone = replay(state, ann, "undo", { time: (time += 1000) }, path);
+        const left = undone.ok ? textOf(undone.value.state) : undone.error.code;
+        if (!inOrder || left !== "") wrong.push(`remove ${removals}, undo ${undos}: ${seen.join(" ")} -> "${left}"`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+});
+
 // A removal inside the user's text splits the range her undo removes. When later removals bring
 // the first piece's start up to that removed text and someone puts the text back, it lands after
 // the start, inside her range, so her undo removes it too (#230).
@@ -805,18 +834,10 @@ describe("text put back where removals collapsed the first piece of a split rang
     });
   }
 
-  // a1's undo, then a2's, both after the last removal, puts "c" back before "a" and ann's undo
-  // then conflicts: a separate bug, #682.
-  const isRestoreOrderBug = (order: readonly Event[]) => {
-    const at = (event: Event) => order.indexOf(event);
-    return order.includes("undoA") && at("removeB") < at("undoA") && at("undoA") < at("undoC") && !(at("typeX") > at("removeB") && at("typeX") < at("undoA"));
-  };
-
   it.each(["auto", "mapped"] as const)("undoes all of ann's text in every order of the removals, undos and another actor's typing at the start (%s)", (path) => {
     const wrong: string[] = [];
     for (const events of [["removeA", "removeC", "removeB", "undoC", "typeX"], ["removeA", "removeC", "removeB", "undoC", "undoA"], ["removeA", "removeC", "removeB", "undoC", "undoA", "typeX"]] as Event[][]) {
       for (const order of orders(events)) {
-        if (isRestoreOrderBug(order)) continue;
         const left = annUndoesAfter(order, path);
         if (left !== (order.includes("typeX") ? "X" : "")) wrong.push(`${order.join(",")} -> ${left}`);
       }
