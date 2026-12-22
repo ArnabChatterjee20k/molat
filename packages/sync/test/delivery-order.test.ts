@@ -563,12 +563,33 @@ describe("a block changed in parts that arrive one by one (#736)", () => {
     expectInStep(receiver);
   });
 
+  it("finds a value set on top of one that its writer replaced several times, when those arrive as one item", () => {
+    const [receiver, one, two] = createReplicas(3, [paragraph("h", "title"), { id: "L", type: "bullet_list", children: [item("e")] }]) as [Replica, Replica, Replica];
+    const type = ({ ydoc }: Replica): Y.Map<unknown> => ydoc.getMap<Y.Map<unknown>>("blocks").get("h")!;
+    one.apply([typeX]);
+    const from = Y.encodeStateVector(one.ydoc);
+    type(one).set("type", "heading");
+    share(one, two);
+    for (const next of ["code_block", "heading"]) type(one).set("type", next);
+    const replaced = Y.encodeStateAsUpdate(one.ydoc, from);
+    expect(Y.decodeUpdate(replaced).structs.map((struct) => struct.length)).toEqual([2, 1]);
+    // Two has the higher client id, so its value beats the second and third of one's.
+    const before = Y.encodeStateVector(two.ydoc);
+    type(two).set("type", "code_block");
+    for (const update of [replaced, Y.encodeStateAsUpdate(two.ydoc, before)]) Y.applyUpdate(receiver.ydoc, update, fromPeer);
+    expect(storedType(receiver, "h")).toBeUndefined();
+    receiver.apply([{ type: "remove_block", blockId: "h" }]);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    share(two, one);
+    expect([storedType(receiver, "h"), storedType(one, "h")]).toEqual(["code_block", "code_block"]);
+  });
+
   it("finds the value Yjs ends with, whoever set it on top of whichever (property)", () => {
     let found = 0;
     // Each step: a client sets the key, writes something else (often still missing, so that what it writes next waits), or takes over all another has.
-    const step = fc.record({ by: fc.nat(3), from: fc.nat(3), does: fc.constantFrom("set", "set", "write", "share"), arrives: fc.nat(9) });
+    const step = fc.record({ by: fc.nat(3), from: fc.nat(3), does: fc.constantFrom("set", "set", "set", "write", "share", "resend"), arrives: fc.nat(9) });
     fc.assert(
-      fc.property(fc.array(step, { minLength: 3, maxLength: 14 }), fc.boolean(), (steps, startsStored) => {
+      fc.property(fc.array(step, { minLength: 3, maxLength: 20 }), fc.boolean(), fc.boolean(), (steps, startsStored, isJoined) => {
         const seed = new Y.Doc();
         seed.clientID = 50;
         const entry = new Y.Map<unknown>();
@@ -586,11 +607,22 @@ describe("a block changed in parts that arrive one by one (#736)", () => {
         const entryOf = (ydoc: Y.Doc): Y.Map<unknown> => ydoc.getMap<Y.Map<unknown>>("blocks").get("h")!;
         const updates: Uint8Array[] = [];
         const arriving: Uint8Array[] = [];
+        const written = new Map<number, number>();
         for (const ydoc of clients) ydoc.on("update", (update: Uint8Array, _origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => transaction.local && updates.push(update));
         steps.forEach(({ by, from, does, arrives }, i) => {
           if (does === "set") entryOf(clients[by]!).set("type", `v${i}`);
-          if (does === "write") clients[by]!.getMap("other").set(`${i}`, i);
-          if (does !== "share") return void (arrives < (does === "set" ? 9 : 4) && arriving.push(updates.at(-1)!));
+          if (does === "write") {
+            clients[by]!.getMap("other").set(`${i}`, i);
+            written.set(clients[by]!.clientID, Y.getState(clients[by]!.store, clients[by]!.clientID));
+          }
+          if (does === "resend") {
+            // All it wrote itself since its last other write, as one update: Yjs joins values it replaced one after the other into one item.
+            const { clientID } = clients[by]!;
+            const known = Y.decodeStateVector(Y.encodeStateVector(clients[by]!));
+            known.set(clientID, written.get(clientID) ?? 0);
+            return void (arrives < 7 && arriving.push(Y.encodeStateAsUpdate(clients[by]!, Y.encodeStateVector(known))));
+          }
+          if (does !== "share") return void (arrives < (does === "write" ? 4 : isJoined ? 1 : 9) && arriving.push(updates.at(-1)!));
           Y.applyUpdate(clients[by]!, Y.encodeStateAsUpdate(clients[from]!));
         });
         for (const update of arriving) Y.applyUpdate(receiver, update);
@@ -600,7 +632,7 @@ describe("a block changed in parts that arrive one by one (#736)", () => {
         for (const update of [Y.encodeStateAsUpdate(receiver), ...updates]) Y.applyUpdate(landed, update);
         const isReceived = ({ client, clock }: Y.ID): boolean => clock < Y.getState(receiver.store, client) || held.has(`${client}:${clock}`);
         const itemsOf = (structs: readonly unknown[]): Y.Item[] => structs.filter((struct) => struct instanceof Y.Item);
-        const held = new Set(itemsOf(Y.decodeUpdateV2(receiver.store.pendingStructs.update).structs).map(({ id }) => `${id.client}:${id.clock}`));
+        const held = new Set(itemsOf(Y.decodeUpdateV2(receiver.store.pendingStructs.update).structs).flatMap(({ id, length }) => Array.from({ length }, (_, i) => `${id.client}:${id.clock + i}`)));
         const origins = new Map(updates.flatMap((update) => itemsOf(Y.decodeUpdate(update).structs).map(({ id, origin }) => [`${id.client}:${id.clock}`, origin])));
         // A value it never got can come last, or be one the last was set on: no lookup can know then.
         for (let id: Y.ID | null | undefined = entryOf(landed)._map.get("type")?.lastId; id; id = origins.get(`${id.client}:${id.clock}`)) if (!isReceived(id)) return;
