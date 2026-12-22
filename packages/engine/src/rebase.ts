@@ -948,19 +948,22 @@ export function isAffectedByLater(step: readonly ChainLink[], later: readonly Ch
 const addsContent = new Set<Operation["type"]>(["insert_inline", "insert_block", "move_block", "split_block", "merge_block"]);
 
 /**
- * The step's insertions of blocks that a later change may have put something else in. Undoing one
- * must not take that along, so what is left in it has to be looked at first (#741).
+ * The step's insertions of blocks that a later change, or a later op of the step, may have put
+ * something else in. Undoing one must not take that along, so what is left in it has to be looked
+ * at first (#741).
  */
 export function insertionsAddedTo(step: readonly ChainLink[], later: readonly ChainLink[]): Set<number> {
   const insertionOf = new Map<string, number>();
   for (const { id, applied } of step) if (applied.op.type === "insert_block") for (const blockId of subtreeIds(applied.op.block, new Set())) insertionOf.set(blockId, id);
   const found = new Set<number>();
   if (insertionOf.size === 0) return found;
-  for (const { applied } of later) {
-    if (!addsContent.has(applied.op.type)) continue;
-    for (const id of touchedBy(applied)) {
-      const insertion = insertionOf.get(id);
-      if (insertion !== undefined) found.add(insertion);
+  for (const links of [step, later]) {
+    for (const { applied } of links) {
+      if (!addsContent.has(applied.op.type)) continue;
+      for (const id of touchedBy(applied)) {
+        const insertion = insertionOf.get(id);
+        if (insertion !== undefined) found.add(insertion);
+      }
     }
   }
   return found;

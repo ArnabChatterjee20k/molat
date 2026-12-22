@@ -2106,7 +2106,7 @@ export function replayAroundLater(
 ): Result<AppliedTransaction> | null {
   const edits = LaterTextEdits.of(own, later);
   if (!edits) return null;
-  const addedTo = insertionsAddedTo(own, [...own, ...later]);
+  const addedTo = insertionsAddedTo(own, later);
   let isBlockKept = false;
   const draft = startDraft(state, actor);
   draft.origin = "restore";
@@ -2267,6 +2267,11 @@ function blocksAddedIn(links: readonly ChainLink[], start: number): Set<BlockId>
   return added;
 }
 
+/** A redo can log a move to where the block already was: taking it back leaves the block where it is by then. */
+function isMoveToSamePlace(op: Operation): boolean {
+  return op.type === "move_block" && op.from?.parentId === op.parentId && op.from.index === op.index;
+}
+
 /**
  * The move that puts a line back where it was before it was joined to the one above it, `origin`.
  * Blocks around them may have come and gone since, so it stays right after `origin` unless empty
@@ -2319,7 +2324,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const later = logRange(history, step.end);
   const own = logRange(history, step.start, step.end);
   // The step's own later ops count too: they may have moved text in that can't go back now.
-  const addedTo = insertionsAddedTo(own, [...own, ...later]);
+  const addedTo = insertionsAddedTo(own, later);
   // The inverse of the step's k-th op applies right after that op. It is mapped through
   // everything since: the step's later ops, the log after the step (one pass shared by all of
   // the step's inverses), then the inverses already applied here. Those mirror the step's later
@@ -2351,7 +2356,9 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (staying.has(op.blockId)) stayingIn.add(op.parentId);
     if (ownLines.has(op.blockId)) holdsOwnLine.add(op.parentId);
   }
-  const added = blocksAddedIn(later, step.start);
+  // Read only when a line is joined or a block stays: most steps do neither.
+  let known: Set<BlockId> | null = null;
+  const added = () => (known ??= blocksAddedIn(later, step.start));
   let lines: LineOrder | null = null;
   const undone: ChainLink[] = [];
   const mirrors: (number | undefined)[] = [];
@@ -2359,17 +2366,16 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const k = step.end - 1 - i;
     const text = ownText.get(k)?.through(undone).result();
     const { op: reverted, emptyBetween } = logEntry(history, k).applied;
-    // A redo can log a move to where the block already was: nothing to take back.
-    if (reverted.type === "move_block" && reverted.from?.parentId === reverted.parentId && reverted.from.index === reverted.index) continue;
     if (reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
     const ops = rebase.through(undone).result().flatMap((op) => {
+      if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
       if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, text);
-      return joinInOrder((lines ??= new LineOrder(state.doc, added)), op, reverted.blockId);
+      return joinInOrder((lines ??= new LineOrder(state.doc, added())), op, reverted.blockId);
     });
     if (reverted.type === "split_block" && !ops.some((op) => op.type === "merge_block")) staying.add(reverted.newBlockId);
     if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block")) {
       // The step's own block stays for what others put in it: from here on it is one of theirs.
-      for (const id of subtreeIds(reverted.block, new Set())) added.add(id);
+      for (const id of subtreeIds(reverted.block, new Set())) added().add(id);
       lines = null;
       // A list the step split off stays with the items it moved there: theirs come after those.
       if (reverted.block.children && !holdsOwnLine.has(reverted.block.id)) staying.add(reverted.block.id);

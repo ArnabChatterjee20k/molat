@@ -179,6 +179,10 @@ describe("linear undo and redo (property)", () => {
         examples: [
           // The step's own added block stays for what the agent typed in it, next to blocks that come back (#741).
           [-2147483648, 24],
+          // A redo that moved a block to where it was, which undoing it must not send elsewhere (#741).
+          [958381242, 9],
+          [1026194278, 12],
+          [483233787, 16],
           [814952453, 23],
           [1379245753, 25],
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
