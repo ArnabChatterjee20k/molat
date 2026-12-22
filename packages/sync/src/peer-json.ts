@@ -6,7 +6,7 @@
 // local values go through the same reader before they are stored.
 
 import * as Y from "yjs";
-import { isBlockSuggestion, type Attrs, type Block, type BlockSuggestion, type Inline, type Mark, type Operation } from "@molat/engine";
+import { isBlockSuggestion, isUnknownBlockSuggestion, type Attrs, type Block, type BlockSuggestion, type Inline, type Mark, type Operation } from "@molat/engine";
 
 /**
  * Caps: nesting depth of any attrs value, values counted over one attrs object, and the size of
@@ -232,10 +232,18 @@ function definedFields(value: unknown): Record<string, unknown> | undefined | nu
  * `isBlockSuggestion`. Keys whose value is undefined count as absent in the suggestion, its
  * author, its `previous` and the attrs there, as they do in attrs. Used for local values before
  * they are stored too. Never changes `value`.
+ *
+ * A kind from a newer client (`isUnknownBlockSuggestion`) is read as it is, within the same budget, so
+ * it is still there when the document is saved.
  */
 export function readPeerSuggestion(value: unknown): BlockSuggestion | undefined {
   // Checked before anything is copied, so a huge object costs no more than reading its keys.
-  if (!isPlainObject(value) || Object.keys(value).length > suggestionFieldCount) return undefined;
+  if (!isPlainObject(value)) return undefined;
+  if (isUnknownBlockSuggestion(value)) {
+    const read = readPeerAttrs({ value })?.value;
+    return isUnknownBlockSuggestion(read) ? (read as unknown as BlockSuggestion) : undefined;
+  }
+  if (Object.keys(value).length > suggestionFieldCount) return undefined;
   const fields = definedFields(value)!;
   const author = definedFields(fields.author);
   const previous = definedFields(fields.previous);
