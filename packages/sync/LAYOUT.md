@@ -303,12 +303,14 @@ gets `set_block` plus a full text replace for that block.
 - **Remote:** for every Yjs transaction the binding did not make, it emits a `Transaction` with
   `addToHistory: false`. It works from the Yjs events only and an index of where every block sits,
   so a remote keystroke costs one Y.Text delta, not a re-read of the document. Remote structural
-  changes come out as `insert_block` (a new subtree in one op), `move_block` (with `from`),
+  changes come out as `insert_block` (a new subtree in one op), `split_block`, `move_block` (with `from`),
   `remove_block` and `set_block` (with `previous`); text changes as `insert_inline`,
-  `remove_inline`, `add_mark` and `remove_mark`. A remote `split_block` or `merge_block` arrives as
-  the equivalent insert/remove plus text ops. Each shared text's delta is mapped onto its
-  segments; text that a boundary change hands from one block to another comes out as a removal
-  from one and an insertion into the other. A shown text block whose segment itself changed (its
+  `remove_inline`, `add_mark` and `remove_mark`. A new block that takes over text of a
+  shown block comes out as a `split_block` (then a `move_block` when it belongs somewhere else, as
+  after Enter in a list item), so carets, selections and undo steps follow the text (at most 100 splits of one block per change; past that, new blocks arrive with their text).
+  A remote `merge_block` arrives as the equivalent remove plus text ops. Each shared text's delta
+  is mapped onto its segments; other text that a boundary change hands from one block to another
+  comes out as a removal from one and an insertion into the other. A shown text block whose segment itself changed (its
   entry names a new boundary, after two replicas re-inserted the same id) is removed and
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new

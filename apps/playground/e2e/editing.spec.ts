@@ -124,3 +124,32 @@ test("pastes from the real clipboard (Chromium)", async ({ page, context, browse
   await page.keyboard.press("ControlOrMeta+v");
   await expect.poll(() => docText(page)).toBe("one\ntwo pasted");
 });
+
+test("a caret move isn't lost when someone else's edit arrives before selectionchange", async ({ page }) => {
+  await select(page, ["p1", 3]);
+  // In one task: the browser moves the caret, then a remote edit comes in; selectionchange fires only afterwards.
+  const caret = await page.evaluate(() => {
+    const { controller, view } = window.molat;
+    getSelection()!.modify("move", "backward", "lineboundary");
+    const before = controller.selection;
+    controller.applyRemote({ ops: [{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "> " }] }], actor: { kind: "system", id: "sync" }, addToHistory: false });
+    return { before, dom: view.selectionFromDOM() };
+  });
+  expect(caret.before).toMatchObject({ head: { blockId: "p1", offset: 3 } });
+  expect(caret.dom).toMatchObject({ head: { blockId: "p1", offset: 0 } });
+  await page.keyboard.type("Hi ");
+  expect(await docText(page)).toBe("Hi one\n> two");
+});
+
+test("a selection extended just before someone else's Enter still covers the same text", async ({ page }) => {
+  await select(page, ["p1", 1]);
+  await page.evaluate(() => {
+    getSelection()!.modify("extend", "forward", "lineboundary");
+    window.molat.controller.applyRemote({ ops: [{ type: "split_block", blockId: "p1", offset: 2, newBlockId: "new" }], actor: { kind: "system", id: "sync" }, addToHistory: false });
+  });
+  const expected = { kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "new", offset: 1 } };
+  await expect.poll(() => modelSelection(page)).toEqual(expected);
+  expect(await domSelection(page)).toEqual(expected);
+  await page.keyboard.press("Backspace");
+  expect(await docText(page)).toBe("o\ntwo");
+});
