@@ -422,6 +422,8 @@ export class MolatEditor extends ElementBase {
     let editor: Editor;
     try {
       editor = createEditor({ ...(doc !== undefined ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
+      // This doc isn't shared, so a table left with hidden cells can be repaired right here.
+      editor.repairTables();
     } catch (error) {
       let code: unknown;
       let message: unknown;

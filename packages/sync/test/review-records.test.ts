@@ -53,7 +53,7 @@ function seededYDoc(blocks: readonly Block[], textCapacity?: number): Y.Doc {
 
 /** Ann and Ben, each an editor bound to a copy of `seed`, with the given Yjs client ids. */
 function pair(seed: Y.Doc, clients: readonly [number, number]): [Peer, Peer] {
-  return ([ann, ben] as const).map((actor, i) => {
+  return ([ann, ben] as const).map((actor, i): Peer => {
     const ydoc = new Y.Doc();
     ydoc.clientID = clients[i]!;
     Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(seed), network);
