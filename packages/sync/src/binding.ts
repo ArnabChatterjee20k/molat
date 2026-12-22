@@ -44,11 +44,13 @@ import {
   type TextPlace,
 } from "./layout.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
+import { mayMoveFormatEnds, ownFormatEnds } from "./format-ends.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
+import { deltaOf } from "./text-delta.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -252,6 +254,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const remoteActor = options.remoteActor ?? defaultRemoteActor;
   const textCapacity = options.textCapacity ?? defaultTextCapacity;
   const ownTransactions = new WeakSet<Y.Transaction>();
+  /** What each text event changed, worked out while its transaction's observers ran. */
+  const textDeltas = new WeakMap<Y.YTextEvent, DeltaOp[]>();
   // Review marks are records by character id (review-records.ts); the index is rebuilt after they change.
   const reviewRecords = reviewMarksOf(ydoc);
   let reviewIndex: ReviewIndex | null = null;
@@ -941,6 +945,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         } else if ("retain" in op) at += op.retain;
       }
     }
+    if (mayMoveFormatEnds(text, changes, Y.getState(ydoc.store, ydoc.clientID) - clockBefore)) ydoc.transact((transaction) => ownFormatEnds(transaction, text, changes, clockBefore));
     writeReviewMarks(text, writes, clockBefore);
     const change = segments.apply(delta);
     let runs = editedRuns.get(key);
@@ -1809,7 +1814,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Without records (and none just removed from it), the text shows its formatting: Yjs's delta
       // is already what it shows, unless a pair was cut without it saying so.
       const isAsItsEventSays = reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared) && !cutTexts.has(shared);
-      const delta = isAsItsEventSays ? (event.delta as DeltaOp[]) : effectiveDelta(event.delta as DeltaOp[], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
+      const delta = isAsItsEventSays ? textDeltas.get(event)! : effectiveDelta(textDeltas.get(event)!, cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
       record(key, shared.segments.apply(delta));
     }
     const marked = reviewTexts === "all" ? sharedTexts.values() : reviewTexts;
@@ -2219,7 +2224,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const collect = (into: Y.YEvent<any>[]) => (events: Y.YEvent<any>[], transaction: Y.Transaction): void => {
     if (ownTransactions.has(transaction)) return;
     // Yjs computes changes lazily, and only while the transaction is being cleaned up.
-    for (const event of events) void (event instanceof Y.YTextEvent ? event.delta : event.changes);
+    for (const event of events) {
+      if (event instanceof Y.YTextEvent) textDeltas.set(event, deltaOf(event));
+      else void event.changes;
+    }
     into.push(...events);
   };
   const entriesObserver = (events: Y.YEvent<any>[], transaction: Y.Transaction): void => collect(pendingEntryEvents)(events, transaction);
