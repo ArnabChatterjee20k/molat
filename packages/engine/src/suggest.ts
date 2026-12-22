@@ -369,6 +369,8 @@ function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     }
   }
   if (keptTextNear(view, source.id, "before")?.id !== into.id) return suggestionUnsupported("joining blocks that are not next to each other");
+  // Suggested to join that block already, by anyone, as with a block already suggested for removal.
+  if (pending?.kind === "join") return ok();
   // Accepting the join moves the text into the block before. Into a suggested new block itself that
   // is safe (see mergeText in commands.ts); inside a suggested new container it is not.
   const intoInserted = insertedAround(view, into.id);
