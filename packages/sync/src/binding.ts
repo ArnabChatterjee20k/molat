@@ -14,6 +14,7 @@ import {
   markKey,
   marksToAttributes,
   markTypeOfKey,
+  isContainerType,
   needsChild,
   readAttrs,
   readKind,
@@ -456,13 +457,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return allowed === undefined || allowed.includes(childType);
   };
 
+  const hasShownChild = (id: BlockId): boolean => (childrenOf.get(id)?.length ?? 0) > 0;
+
   /**
    * A shown block whose stored type is missing (a peer's newer type waits for an earlier update,
-   * see readStored) keeps its last type only while that type fits its shown parent and children.
-   * Otherwise it shows as stored, with no type, which the editor takes anywhere. Checks the blocks
-   * among `changed`, their parents and their children; returns the type each one showed before.
+   * see readStored) keeps its last type only while that type fits its shown parent and children, and
+   * a container type while it has a shown child. Otherwise it shows as stored, with no type, which the
+   * editor takes anywhere and with no children. Checks the blocks among `changed`, their parents and
+   * their children, and the blocks in `left` (parents a block left) that have no child any more;
+   * returns the type each one showed before.
    */
-  const settleUntyped = (changed: Iterable<BlockId>): Map<BlockId, TypeAndAttrs> => {
+  const settleUntyped = (changed: Iterable<BlockId>, left: Iterable<BlockId>): Map<BlockId, TypeAndAttrs> => {
     const candidates = new Set<BlockId>();
     const consider = (id: BlockId): void => {
       if (shownParent.has(id) && entries.get(id)?.has(field.type) === false) candidates.add(id);
@@ -474,6 +479,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (parent !== null) consider(parent);
       for (const child of childrenOf.get(id) ?? []) consider(child.id);
     }
+    for (const id of left) if (!hasShownChild(id)) consider(id);
     const depths = new Map<BlockId, number>();
     for (const id of candidates) {
       let depth = 0;
@@ -486,6 +492,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const kept = typeAndAttrsOf(id);
       const parent = shownParent.get(id) ?? null;
       const fits =
+        (hasShownChild(id) || !isContainerType(kept.type, options.schema)) &&
         allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, kept.type) &&
         (childrenOf.get(id) ?? []).every((child) => allowsChild(kept.type, typeAndAttrsOf(child.id).type));
       if (fits) continue;
@@ -1671,6 +1678,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // or its boundary appeared or went) leaves and comes back as a new block. The others whose
     // segment changed get text ops at the end.
     const textChanges = new Map<BlockId, { before: Segment; after: Segment }>();
+    // Shown parents that blocks left in this transaction: each may have no shown child now.
+    const left = new Set<BlockId>();
+    const leaves = (id: BlockId): void => {
+      const parent = shownParent.get(id) ?? null;
+      if (parent !== null) left.add(parent);
+    };
     const retexted: BlockId[] = [];
     for (const [id, placeBefore] of previousPlaces) {
       if (!shownParent.has(id)) continue;
@@ -1681,6 +1694,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     for (const id of retexted) {
       if (!shownParent.has(id)) continue;
+      leaves(id);
       ops.push({ type: "remove_block", blockId: id });
       for (const gone of shownSubtree(id).reverse()) {
         // By identity: its place among equal keys may have changed with its text.
@@ -1694,11 +1708,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
 
     // 4. Placement. Which blocks may now sit somewhere else: changed ones, anything near a cycle,
-    // and the stored children of every block that appears or disappears.
+    // the stored children of every block that appears or disappears, and childless blocks whose type
+    // came or went: whether a block with no stored child is shown depends on its type (see needsChild).
     // Stored positions and the shown tree do not change in this loop, so levels are worked out
     // once per block from its parent's (see createPlacer).
     const next = new Map<BlockId, Placement>();
-    const queue = [...structural, ...hoisted, ...affectedParents];
+    const childless = [...retyped].filter((id) => (storedChildren.get(id)?.size ?? 0) === 0 && !places.has(id));
+    const queue = [...structural, ...hoisted, ...affectedParents, ...childless];
     const placer = placerOfStored();
     // A cycle's members are queued once, not once for every block below the cycle.
     const queuedCycles = new Set<readonly BlockId[]>();
@@ -1776,6 +1792,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         if (shownParent.get(id) !== placement.parent || shownSibling.get(id)?.order !== sortKeyOf(id)) moved.push(id);
       }
     }
+    for (const id of [...moved, ...removed]) leaves(id);
     const finalParent = (id: BlockId): BlockId | null => {
       const placement = next.get(id);
       return placement?.isShown ? placement.parent : (shownParent.get(id) ?? null);
@@ -1890,7 +1907,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
     // 5. Type and attrs, then text, for blocks that were shown before and still are. A block
     // whose kept type no longer fits also changes type, new blocks included (after their insert).
-    const settled = settleUntyped([...retyped, ...inserted, ...moved]);
+    const settled = settleUntyped([...retyped, ...inserted, ...moved], left);
     const setBlock = (id: BlockId, before: TypeAndAttrs | undefined): void => {
       const after = typesAndAttrs.get(id);
       if (before === undefined || after === undefined) return;

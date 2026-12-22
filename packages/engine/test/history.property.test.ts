@@ -223,6 +223,7 @@ describe("undo per actor (property)", () => {
     [-1282794740, 62], // undo_conflict: text put back where a later merge joined at the same point stayed before an undone merge's split (#610)
     [-1122019253, 60], // undo_conflict: the same, with the later merge undoing an agent's split (#610)
     [-901118030, 26], // user text left behind: the same, after an agent's split moved both merges' text to another block (#610)
+    [-348158022, 45], // undo_conflict: a split and a merge put the pieces of the user's text in one block in another order (#697)
   ])("seed %i, %i steps, the agent undoes and redoes after the user edited around its text (#512)", (seed, steps) => checkUndoPerActor(seed, steps));
 });
 

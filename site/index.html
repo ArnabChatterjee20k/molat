@@ -76,9 +76,9 @@ If you are working in the Molat repository, read AGENTS.md first and follow it: 
 <button type="button" class="tab" data-demo-control disabled data-view="log" aria-pressed="false">Transactions</button>
 </div>
 <span class="nav-spacer"></span>
-<span class="status-chip"><span class="dot dot-blue"></span>ana (you)</span>
-<span class="status-chip"><span class="dot dot-orange"></span>agent · <span data-agent-status>thinking</span></span>
-<span class="status-chip"><span class="dot dot-green" data-sync-dot></span><span data-sync-label>Synced</span></span>
+<span class="status-chip" data-js-only hidden><span class="dot dot-blue"></span>ana (you)</span>
+<span class="status-chip" data-js-only hidden><span class="dot dot-orange"></span>agent · <span data-agent-status>thinking</span></span>
+<span class="status-chip" data-js-only hidden><span class="dot dot-green" data-sync-dot></span><span data-sync-label>Synced</span></span>
 </div>
 <div class="demo-body">
 <div class="demo-doc" data-panel="doc">
@@ -113,6 +113,7 @@ If you are working in the Molat repository, read AGENTS.md first and follow it: 
 <p><strong>Offline.</strong> Go offline and keep editing. The agent works on in its own copy, and the two merge when you're back.</p>
 </div>
 <p class="hero-note" data-demo-note data-js-only hidden>This is the real editor: click in and type. The agent's words are scripted, its edits are real transactions, and nothing leaves this page.</p>
+<p class="hero-note"><a href="playground/">Open the playground</a> for two people in one document, comments, tables, charts and more.</p>
 </div>
 </section>
 
@@ -382,7 +383,7 @@ import { bindEditor, readDoc } from &quot;@molat/sync&quot;;
 const ydoc = new Y.Doc(); <span class="c">// filled by your provider, such as @molat/offline</span>
 const editor = createEditor({ doc: readDoc(ydoc) });
 <span class="c">// Local edits go to Yjs; remote ones come back through editor.applyRemote.</span>
-const binding = bindEditor(ydoc, editor);</pre>
+const binding = bindEditor(ydoc, editor, { canWrite: true }); <span class="c">// false for a user who may only read</span></pre>
 </div>
 <div class="code-tabs-foot"><a href="https://github.com/ArnabChatterjee20k/molat">View on GitHub</a><span>Runs from a clone today; not on npm yet.</span></div>
 </div>

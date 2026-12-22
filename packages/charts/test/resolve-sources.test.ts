@@ -2,7 +2,7 @@ import { MAX_NESTING } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { MAX_RESOLVED_CSV_LENGTH, resolveChartSources } from "../src/index.ts";
+import { keptChartData, MAX_RESOLVED_CSV_LENGTH, resolveChartSources } from "../src/index.ts";
 
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
 const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
@@ -79,5 +79,41 @@ describe("resolveChartSources", () => {
     expect(resolved.length).toBeGreaterThan(0);
     expect(resolved.length).toBeLessThan(charts.length);
     expect(written).toBeLessThanOrEqual(MAX_RESOLVED_CSV_LENGTH);
+  });
+});
+
+describe("keptChartData", () => {
+  it("gives the charts of a removed table its last data, and leaves charts of a table that is still there", () => {
+    const other = table("u", [["Region", "Sales"], ["East", "7"]]);
+    const kept = linked("b", { source: { tableId: "u" } });
+    const before: Doc = { blocks: [sales, other, linked("a"), kept] };
+    expect(keptChartData(before, { blocks: [other, linked("a"), kept] })).toEqual({ notRefreshed: 0, ops: [{ type: "set_block", blockId: "a", attrs: { ...linked("a").attrs, csv: "Region,Sales\nNorth,10\nSouth,25\n" } }] });
+    expect(keptChartData(before, before)).toEqual({ ops: [], notRefreshed: 0 });
+  });
+
+  it("gives nothing for a chart whose data is already the table's, or whose columns the table lacks", () => {
+    const same = linked("a", { csv: "Region,Sales\nNorth,10\nSouth,25\n" });
+    const unknown = linked("b", { source: { tableId: "t", columns: ["Profit"] } });
+    expect(keptChartData({ blocks: [sales, same, unknown] }, { blocks: [same, unknown] })).toEqual({ ops: [], notRefreshed: 1 });
+  });
+
+  it("updates at most maxCharts charts and counts the others, without counting those already up to date", () => {
+    const charts = [linked("a"), linked("b"), linked("c"), linked("d", { csv: "Region,Sales\nNorth,10\nSouth,25\n" }), linked("e", { source: { tableId: "never" } })];
+    const capped = keptChartData({ blocks: [sales, ...charts] }, { blocks: charts }, { maxCharts: 2 });
+    expect(capped.ops).toHaveLength(2);
+    expect(capped.notRefreshed).toBe(1);
+    expect(keptChartData({ blocks: [sales, ...charts] }, { blocks: charts }).ops).toHaveLength(3);
+  });
+
+  it("looks up long column lists of a wide table within the time budget", () => {
+    const names = Array.from({ length: 2_000 }, (_, c) => `c${c}`);
+    const wide = table("w", [names, names.map(() => "1")]);
+    const last = names.slice(-63);
+    const charts = Array.from({ length: 5_000 }, (_, i) => linked(`k${i}`, { source: { tableId: "w", columns: [...last, `missing${i}`] } }));
+    const run = () => keptChartData({ blocks: [wide, ...charts] }, { blocks: charts });
+    run();
+    const { ms, value } = timeFastest(run);
+    expect(value).toEqual({ ops: [], notRefreshed: 5_000 });
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });

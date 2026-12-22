@@ -281,6 +281,13 @@ molat-toolbar .molat-bar {
   text-underline-offset: 2px;
 }
 
+/* What a suggestion does to blocks, a line each. */
+.molat-suggestion-block-change {
+  display: block;
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
 .molat-suggestion-alternatives {
   padding: 0;
   list-style: none;
@@ -1226,10 +1233,15 @@ molat-sync-status {
   font: 600 12px/1 var(--molat-font);
 }
 
+/* Shown only while nothing matches: otherwise its padding would leave a gap above the first item. */
 .molat-slash-menu-empty {
-  display: block;
+  display: none;
   padding: 8px;
   color: var(--molat-text-muted);
+}
+
+.molat-slash-menu-empty[data-empty] {
+  display: block;
 }
 
 /* The field a slash menu entry asks with (an embed's URL): it follows the menu, so it doesn't animate either. */

@@ -26,7 +26,7 @@ interface Copy {
 /** `peer` is the only other participant, so every change that arrives is theirs. */
 function createCopy(ydoc: Y.Doc, actor: Actor, peer: Actor): Copy {
   const editor = createEditor({ doc: readDoc(ydoc), actor });
-  const binding: YDocBinding = bindEditor(ydoc, editor, { remoteActor: peer });
+  const binding: YDocBinding = bindEditor(ydoc, editor, { remoteActor: peer, canWrite: true });
   const awareness = new Awareness(ydoc);
   return { ydoc, editor, awareness, presence: createPresence(awareness, { actor, binding }) };
 }

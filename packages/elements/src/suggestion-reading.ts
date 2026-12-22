@@ -1,5 +1,25 @@
 // Reads what the suggestion UI needs from a Doc: the suggestions, who made them, what they change.
-import { findBlock, findSuggestions, isTextRun, textBlocks, type Actor, type BlockId, type Doc, type Mark, type Operation, type Point, type Selection, type Suggestion, type TextRange } from "@molat/engine";
+import {
+  DELETION_MARK,
+  findBlock,
+  findBlockSuggestions,
+  findPlace,
+  findSuggestions,
+  INSERTION_MARK,
+  isTextRun,
+  type Actor,
+  type Block,
+  type BlockId,
+  type Doc,
+  type Mark,
+  type Operation,
+  type Point,
+  type Selection,
+  type SuggestedBlock,
+  type Suggestion,
+  type TextRange,
+} from "@molat/engine";
+import { blockTypeName, previousTypeName, textPreview } from "@molat/view";
 import { blockText } from "./doc-reading.ts";
 
 /** The most characters of a change or a block shown in a card or the panel; longer text ends in an ellipsis. */
@@ -15,16 +35,88 @@ export interface SuggestionDetailsView {
 /** Finds the details of a suggestion by its id; null or undefined when it has none. `@molat/backend`'s `SuggestionDetailsStore.get` fits, bound to a document. */
 export type SuggestionDetailsLookup = (suggestionId: string) => SuggestionDetailsView | null | undefined | Promise<SuggestionDetailsView | null | undefined>;
 
-const suggestionsByDoc = new WeakMap<Doc, readonly Suggestion[]>();
+/** Everything one suggestion id covers: its inserted and struck text, and the blocks it would add, remove or change. */
+export interface PendingSuggestion extends Suggestion {
+  /** The blocks with a block suggestion of this id, in document order. */
+  readonly blocks: readonly SuggestedBlock[];
+  /** Where it starts: its first text, or its first block (`text` is null) when that comes earlier. */
+  readonly start: { readonly blockId: BlockId; readonly text: TextRange | null };
+}
 
-/** Every suggestion in the doc, in document order. Remembered per document object, so every reader on one change shares one scan. */
-export function suggestionsIn(doc: Doc): readonly Suggestion[] {
+const NONE: readonly PendingSuggestion[] = [];
+const suggestionsByDoc = new WeakMap<Doc, readonly PendingSuggestion[]>();
+/** The blocks with a suggestion in a top-level block, itself included, in document order. */
+const markedInside = new WeakMap<Block, readonly Block[]>();
+/** What was last read from a run of marked blocks, by the first of them. */
+const readings = new WeakMap<Block, { readonly marked: readonly Block[]; readonly suggestions: readonly PendingSuggestion[] }>();
+
+function hasSuggestion(block: Block): boolean {
+  if (block.suggestion) return true;
+  return block.content?.some((inline) => inline.marks?.some((mark) => mark.type === INSERTION_MARK || mark.type === DELETION_MARK)) ?? false;
+}
+
+function markedBlocks(top: Block): readonly Block[] {
+  let marked = markedInside.get(top);
+  if (!marked) {
+    const found: Block[] = [];
+    const pending: Block[] = [top];
+    while (pending.length > 0) {
+      const block = pending.pop()!;
+      if (hasSuggestion(block)) found.push(block);
+      const children = block.children ?? [];
+      for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!);
+    }
+    marked = found;
+    markedInside.set(top, marked);
+  }
+  return marked;
+}
+
+/**
+ * Every suggestion in the doc, text and block parts of one id together, in document order. An edit
+ * reads only the top-level block it changed; when no block with a suggestion changed, the same array
+ * comes back, so a reader can tell there is nothing new to show.
+ */
+export function suggestionsIn(doc: Doc): readonly PendingSuggestion[] {
   let found = suggestionsByDoc.get(doc);
   if (!found) {
-    found = findSuggestions(doc);
+    const marked: Block[] = [];
+    for (const top of doc.blocks) for (const block of markedBlocks(top)) marked.push(block);
+    found = readSuggestions(marked);
     suggestionsByDoc.set(doc, found);
   }
   return found;
+}
+
+function readSuggestions(marked: readonly Block[]): readonly PendingSuggestion[] {
+  const first = marked[0];
+  if (!first) return NONE;
+  const last = readings.get(first);
+  if (last && last.marked.length === marked.length && last.marked.every((block, index) => block === marked[index])) return last.suggestions;
+  // Only the marked blocks, side by side: each is read for its own suggestions, so what it holds is left out.
+  const doc: Doc = { blocks: marked.map(({ children: _, ...block }) => block) };
+  const order = new Map<BlockId, number>(marked.map((block, index) => [block.id, index]));
+  const blocksById = new Map<string, SuggestedBlock[]>();
+  for (const change of findBlockSuggestions(doc)) {
+    const known = blocksById.get(change.suggestion);
+    if (known) known.push(change);
+    else blocksById.set(change.suggestion, [change]);
+  }
+  const placeOf = (blockId: BlockId) => order.get(blockId) ?? 0;
+  const suggestions: PendingSuggestion[] = [];
+  for (const suggestion of findSuggestions(doc)) {
+    const blocks = blocksById.get(suggestion.id) ?? [];
+    blocksById.delete(suggestion.id);
+    const text = [suggestion.insertions[0], suggestion.deletions[0]]
+      .filter((range): range is TextRange => range !== undefined)
+      .sort((a, b) => placeOf(a.blockId) - placeOf(b.blockId) || a.from - b.from)[0]!;
+    const isBlockFirst = blocks.length > 0 && placeOf(blocks[0]!.blockId) < placeOf(text.blockId);
+    suggestions.push({ ...suggestion, author: isBlockFirst ? blocks[0]!.author : suggestion.author, blocks, start: isBlockFirst ? { blockId: blocks[0]!.blockId, text: null } : { blockId: text.blockId, text } });
+  }
+  for (const [id, blocks] of blocksById) suggestions.push({ id, author: blocks[0]!.author, insertions: [], deletions: [], blocks, start: { blockId: blocks[0]!.blockId, text: null } });
+  suggestions.sort((a, b) => placeOf(a.start.blockId) - placeOf(b.start.blockId) || (a.start.text?.from ?? 0) - (b.start.text?.from ?? 0));
+  readings.set(first, { marked, suggestions });
+  return suggestions;
 }
 
 /** The text cut to MAX_SHOWN_CHARACTERS, ending in an ellipsis when it was longer. */
@@ -54,6 +146,40 @@ export function changeOf(doc: Doc, suggestion: Suggestion): { readonly inserted:
   return { inserted: textOfRanges(doc, suggestion.insertions), deleted: textOfRanges(doc, suggestion.deletions) };
 }
 
+/** One line about a block a suggestion changes: what happens to it, and the start of its text when that says which block. */
+export interface BlockChangeLine {
+  readonly kind: SuggestedBlock["kind"];
+  readonly label: string;
+  readonly text: string;
+}
+
+/** The most lines about blocks a card or a row shows; the rest are counted. */
+const MAX_BLOCK_LINES = 3;
+
+/** What a suggestion does to blocks, in words: the first few, and how many more there are. */
+export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { readonly lines: readonly BlockChangeLine[]; readonly more: number } {
+  const lines = suggestion.blocks.slice(0, MAX_BLOCK_LINES).map((change): BlockChangeLine => {
+    const block = findBlock(doc, change.blockId);
+    const name = block ? blockTypeName(block.type, block.attrs) : "Block";
+    switch (change.kind) {
+      case "insert":
+        // Its text is already shown when the same suggestion wrote it.
+        return { kind: change.kind, label: `New block: ${name}`, text: block && suggestion.insertions.length === 0 ? textPreview(block, 80) : "" };
+      case "remove":
+        return { kind: change.kind, label: `Remove block: ${name}`, text: block ? textPreview(block, 80) : "" };
+      case "split":
+        return { kind: change.kind, label: "New paragraph break", text: "" };
+      case "join":
+        return { kind: change.kind, label: "Remove paragraph break", text: "" };
+      case "set": {
+        const before = block && change.previous ? previousTypeName(block, change.previous) : "";
+        return { kind: change.kind, label: before === "other settings" ? `Change settings: ${name}` : `Change ${before} to ${before === "checked" ? "unchecked" : before === "unchecked" ? "checked" : name}`, text: "" };
+      }
+    }
+  });
+  return { lines, more: suggestion.blocks.length - lines.length };
+}
+
 /** The point a selection's caret is at: its head, for a text selection. */
 function caretOf(selection: Selection): Point | null {
   return selection.kind === "text" ? selection.head : null;
@@ -67,41 +193,43 @@ function endsAt(range: TextRange, point: Point): boolean {
   return range.blockId === point.blockId && range.to === point.offset;
 }
 
+/** The suggestion of the innermost block suggestion `blockId` is in. A suggested break counts only at the start of its block, where its mark is. */
+function suggestionAround(doc: Doc, blockId: BlockId, isAtStart: boolean): PendingSuggestion | null {
+  for (let id: BlockId | null = blockId; id !== null; id = findPlace(doc, id)?.parentId ?? null) {
+    const change = findBlock(doc, id)?.suggestion;
+    if (!change) continue;
+    if ((change.kind === "split" || change.kind === "join") && !(isAtStart && id === blockId)) continue;
+    const found = suggestionsIn(doc).find((suggestion) => suggestion.id === change.suggestion);
+    if (found) return found;
+  }
+  return null;
+}
+
 /**
- * The suggestion whose text the caret is in, else the first one it is right at the end of. Where one
- * suggestion ends and the next begins, the caret belongs to the one that starts there. Null for a range selection or no caret.
+ * The suggestion whose text the caret is in, else the first one it is right at the end of, else the
+ * one suggesting a change to the block it is in. Where one suggestion ends and the next begins, the
+ * caret belongs to the one that starts there. A single selected block counts as a caret in it. Null
+ * for a range selection or no caret.
  */
-export function suggestionAtCaret(doc: Doc, selection: Selection): Suggestion | null {
-  const caret = caretOf(selection);
-  if (!caret || selection.kind !== "text" || selection.anchor.blockId !== caret.blockId || selection.anchor.offset !== caret.offset) return null;
+export function suggestionAtCaret(doc: Doc, selection: Selection): PendingSuggestion | null {
   const all = suggestionsIn(doc);
+  if (all.length === 0) return null;
+  if (selection.kind === "blocks") return selection.blockIds.length === 1 ? suggestionAround(doc, selection.blockIds[0]!, true) : null;
+  const caret = caretOf(selection);
+  if (!caret || selection.anchor.blockId !== caret.blockId || selection.anchor.offset !== caret.offset) return null;
   const ranges = (suggestion: Suggestion) => [...suggestion.insertions, ...suggestion.deletions];
   return (
     all.find((suggestion) => ranges(suggestion).some((range) => covers(range, caret))) ??
     all.find((suggestion) => ranges(suggestion).some((range) => endsAt(range, caret))) ??
-    null
+    suggestionAround(doc, caret.blockId, caret.offset === 0)
   );
 }
 
-/** The first range of a suggestion in document order: its insertions and deletions share blocks, so the earlier of the two firsts. */
-export function firstRange(suggestion: Suggestion, order: ReadonlyMap<BlockId, number>): TextRange {
-  const candidates = [suggestion.insertions[0], suggestion.deletions[0]].filter((range): range is TextRange => range !== undefined);
-  return candidates.sort((a, b) => (order.get(a.blockId) ?? 0) - (order.get(b.blockId) ?? 0) || a.from - b.from)[0]!;
-}
-
-/** Each text block's place in the document. */
-export function blockOrder(doc: Doc): Map<BlockId, number> {
-  const order = new Map<BlockId, number>();
-  for (const block of textBlocks(doc)) order.set(block.id, order.size);
-  return order;
-}
-
-/** Suggestions grouped by the text block they start in, in document order. */
-export function groupedByBlock(doc: Doc, suggestions: readonly Suggestion[]): { readonly blockId: BlockId; readonly suggestions: readonly Suggestion[] }[] {
-  const order = blockOrder(doc);
-  const groups = new Map<BlockId, Suggestion[]>();
+/** Suggestions grouped by the block they start in, in document order. */
+export function groupedByBlock(suggestions: readonly PendingSuggestion[]): { readonly blockId: BlockId; readonly suggestions: readonly PendingSuggestion[] }[] {
+  const groups = new Map<BlockId, PendingSuggestion[]>();
   for (const suggestion of suggestions) {
-    const blockId = firstRange(suggestion, order).blockId;
+    const { blockId } = suggestion.start;
     const group = groups.get(blockId);
     if (group) group.push(suggestion);
     else groups.set(blockId, [suggestion]);
@@ -109,17 +237,23 @@ export function groupedByBlock(doc: Doc, suggestions: readonly Suggestion[]): { 
   return [...groups].map(([blockId, grouped]) => ({ blockId, suggestions: grouped }));
 }
 
-/** The caret selection at the start of a suggestion, for "show me this one". */
-export function startOf(suggestion: Suggestion, doc: Doc): Selection {
-  const range = firstRange(suggestion, blockOrder(doc));
-  const point = { blockId: range.blockId, offset: range.from };
-  return { kind: "text", anchor: point, head: point };
+function caretAt(blockId: BlockId, offset: number): Selection {
+  return { kind: "text", anchor: { blockId, offset }, head: { blockId, offset } };
 }
 
-/** The selection over a suggestion's text in its first block (its first range), for placing a card. */
-export function rangeSelectionOf(suggestion: Suggestion, doc: Doc): Selection {
-  const range = firstRange(suggestion, blockOrder(doc));
-  return { kind: "text", anchor: { blockId: range.blockId, offset: range.from }, head: { blockId: range.blockId, offset: range.to } };
+/** The selection for "show me this one": the caret at its start, or the whole block when it starts at one that holds no text itself. */
+export function startOf(suggestion: PendingSuggestion, doc: Doc): Selection {
+  const { blockId, text } = suggestion.start;
+  if (text) return caretAt(blockId, text.from);
+  return findBlock(doc, blockId)?.content ? caretAt(blockId, 0) : { kind: "blocks", blockIds: [blockId] };
+}
+
+/** What to place a card beside: the suggestion's first text, the mark of a suggested break, or the block it starts at. */
+export function placeOf(suggestion: PendingSuggestion): Selection | BlockId {
+  const { blockId, text } = suggestion.start;
+  if (text) return { kind: "text", anchor: { blockId, offset: text.from }, head: { blockId, offset: text.to } };
+  const kind = suggestion.blocks[0]?.kind;
+  return kind === "split" || kind === "join" ? caretAt(blockId, 0) : blockId;
 }
 
 /** The marks of the inserted run at the start of `range`, its insertion mark included: a replacement wording is written in the same marks, then accepted with the suggestion. */

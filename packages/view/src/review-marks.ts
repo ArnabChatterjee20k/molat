@@ -6,7 +6,7 @@ const MAX_NAME_LENGTH = 80;
 const unknownAuthor = "unknown author";
 
 /** A short, single-line name for an author, read from document data and so cut and cleaned. */
-function authorName(value: unknown): string {
+export function authorName(value: unknown): string {
   if (!isAuthor(value)) return unknownAuthor;
   const full = value.model && value.kind === "agent" ? `${value.id} (${value.model})` : value.id;
   // Cut before cleaning so the work stays linear in the cap, not in the input.
