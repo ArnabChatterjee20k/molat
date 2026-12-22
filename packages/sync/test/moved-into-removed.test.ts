@@ -360,6 +360,6 @@ describe("text nobody removed (census)", () => {
         { numRuns: runs, seed: 775 },
       );
       if (process.env.CENSUS) console.log(count, "people", runs, "runs; editors differing or refusing:", differing, Object.fromEntries(tally), process.env.CENSUS === "examples" ? Object.fromEntries(examples) : "");
-    }, 600_000);
+    });
   }
 });
