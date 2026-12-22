@@ -376,5 +376,5 @@ describe("a restore while editors are open (#627)", () => {
       }),
       { numRuns: Math.ceil(propertyRuns() / textCapacities.length) },
     );
-  }, 60_000);
+  });
 });

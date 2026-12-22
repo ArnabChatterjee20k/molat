@@ -647,7 +647,7 @@ describe("a block changed in parts that arrive one by one (#736)", () => {
     );
     // About one in 35 has such a value; too few runs to tell say nothing.
     if (propertyRuns() >= 1000) expect(found).toBeGreaterThan(propertyRuns() / 15);
-  }, 60_000);
+  });
 
   for (const [name, value] of [["a string", () => "x"], ["a text", () => new Y.Text("x")], ["nothing", undefined]] as const) {
     it(`takes an update when a peer put ${name} in the place of a waiting block's parent`, () => {
@@ -736,22 +736,20 @@ describe("several peers' updates delivered in any order (property)", () => {
   };
 
   /**
-   * The type a replica holds back for a block: the first one to show in a copy that gets the updates
-   * still on their way, oldest first. Undefined when that type comes from one of those updates instead.
+   * The type a replica holds back for a block: the one a copy ends with once it gets the updates still
+   * on their way. Undefined when that type comes from one of those updates instead.
    */
   function typeOnItsWay(replica: Replica, queue: readonly Uint8Array[], id: string): unknown {
     const copy = new Y.Doc();
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(replica.ydoc));
     const entry = copy.getMap<Y.Map<unknown>>("blocks").get(id);
-    for (const update of queue) {
-      Y.applyUpdate(copy, update);
-      const stored = entry?._map.get("type");
-      if (stored === undefined || stored.deleted) continue;
-      const { client, clock } = stored.id;
-      const isFromQueue = Y.decodeUpdate(update).structs.some((struct) => struct.id.client === client && struct.id.clock <= clock && clock < struct.id.clock + struct.length);
-      return isFromQueue ? undefined : entry!.get("type");
-    }
-    return undefined;
+    // All of the queue: when two people gave it a type, the first to show needn't be the last.
+    for (const update of queue) Y.applyUpdate(copy, update);
+    const stored = entry?._map.get("type");
+    if (stored === undefined || stored.deleted) return undefined;
+    const { client, clock } = stored.id;
+    const isFromQueue = queue.some((update) => Y.decodeUpdate(update).structs.some((struct) => struct.id.client === client && struct.id.clock <= clock && clock < struct.id.clock + struct.length));
+    return isFromQueue ? undefined : entry!.get("type");
   }
 
   /** The blocks shown as another type than they are stored with, with that stored type. */
@@ -867,7 +865,9 @@ describe("several peers' updates delivered in any order (property)", () => {
     expect(compared).toBeGreaterThan(deliveries / 2);
   }, 60_000);
 
-  it("does so too with retypes, moves between kinds of list, and local removals and undo (#736, #748)", () => {
+  // Four tests that share the runs, so each has a time limit of its own: a run takes 10 to 20 ms in CI, spread over its steps.
+  const parts = [1, 2, 3, 4];
+  it.each(parts)("does so too with retypes, moves between kinds of list, and local removals and undo (#736, #748), part %s", () => {
     let deliveries = 0;
     let compared = 0;
     fc.assert(
@@ -896,8 +896,9 @@ describe("several peers' updates delivered in any order (property)", () => {
           for (const block of before) clashed[each.replica]!.add(block);
           run(replica, each, `n${i}`, waiting[each.replica]!);
           // Only edits that clash leave a block stored as the schema doesn't allow: one alone never does.
-          // Undo can bring back a block that was stored so when this person removed it.
-          if (before.length === 0) expect(storedOtherwise(replica).filter((block) => !clashed[each.replica]!.has(block))).toEqual([]);
+          // Only undo and redo can bring back a block that was stored so when this person removed it.
+          const isUndoing = each.edit === "undo" || each.edit === "redo" || each.edit === "remove waiting";
+          if (before.length === 0) expect(storedOtherwise(replica).filter((block) => !isUndoing || !clashed[each.replica]!.has(block))).toEqual([]);
           expectInStep(replica);
           for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
         });
@@ -914,9 +915,9 @@ describe("several peers' updates delivered in any order (property)", () => {
           expect(blocksIn(expected).filter((block) => block.type === "")).toEqual([]);
         }
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / parts.length) },
     );
     // The rest had a place waiting.
     expect(compared).toBeGreaterThan(deliveries / 2);
-  }, 60_000);
+  });
 });
