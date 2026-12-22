@@ -46,7 +46,7 @@ import {
 import { atomSpans, isHidingAny, shownContent, shownFormsOf, type AtomSpan, type ContentLimits, type TypeAndAttrs } from "./shown-form.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
-import { placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
+import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
@@ -396,7 +396,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const readStored = (id: BlockId): void => {
     const entry = entries.get(id);
     readWhileWaiting.delete(id);
-    if (entry === undefined) return setStored(id, undefined);
+    // A peer can put anything in the map; only Y.Maps are blocks.
+    if (!(entry instanceof Y.Map)) return setStored(id, undefined);
     // An update that arrives before one it depends on can delete a key's old value while its new
     // value waits, so a key can be missing for a while. Keep the last value seen until it lands.
     // With nothing held back the key was deleted (a server restore does that): read as it is (#627).
@@ -538,8 +539,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ops: Operation[] = [];
     for (const [id, { source, attrs }] of [...awaitingType]) {
       const entry = entries.get(id);
-      const from = entries.get(source);
-      if (entry === undefined || entry.has(field.type)) {
+      const stored: unknown = entries.get(source);
+      const from = stored instanceof Y.Map ? (stored as Y.Map<unknown>) : undefined;
+      if (!(entry instanceof Y.Map) || entry.has(field.type)) {
         awaitingType.delete(id);
         continue;
       }
@@ -1142,7 +1144,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const typeToStore = (block: Block, parent: BlockId | null): TypeAndAttrs | undefined => {
     if (waitingTypes.get(block.id)?.shown !== block.type) return undefined;
     const waiting = waitingTypeOf(block);
-    const holder = parent === null ? undefined : entries.get(parent);
+    // Undo puts it under a block the editor shows, so the parent is stored as one.
+    const holder = parent === null ? undefined : entryOf(parent);
     // A parent whose own type waits is judged by that one.
     const holderType = holder === undefined ? null : holder.has(field.type) ? readType(holder) : (heldBack ??= heldBackValues(ydoc))(holder, field.type);
     const allowsHere = (type: string): boolean => typeof holderType === "string" || holderType === null ? allowsChild(holderType, type) : true;
@@ -1833,9 +1836,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const sizeBefore = atom === undefined ? contentSize([inline]) : (old?.length ?? 1);
       const sizeAfter = atom === undefined ? sizeBefore : (now?.length ?? 1);
       if (old !== now) {
-        // The new form goes before the old one leaves, so a caret after it stays after it.
+        // The new form goes in right after the old one, before that leaves: a caret on either side stays there.
         const inlines = to === undefined ? [inline] : [...shownContent([inline], to)];
-        atomOps.unshift({ type: "insert_inline", blockId: id, offset: before, inlines }, { type: "remove_inline", blockId: id, offset: before + sizeAfter, length: sizeBefore });
+        atomOps.unshift({ type: "insert_inline", blockId: id, offset: before + sizeBefore, inlines }, { type: "remove_inline", blockId: id, offset: before, length: sizeBefore });
       }
       for (const mark of inline.marks ?? []) {
         const [wasHidden, isHidden] = [from?.limits?.hidesMark(mark.type) === true, to?.hidesMark(mark.type) === true];
@@ -1951,15 +1954,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     storedOtherwise.clear();
     const renamed = new Set<BlockId>();
     const changed = noChanges();
+    let hasHeldUpdates = false;
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       if (placeholder !== undefined && ops.some((op) => blockIdsNamedBy(op).includes(placeholder!.block.id))) {
-        const { block, textKey } = placeholder;
-        storePlaceholder(ydoc, placeholder);
-        placeholder = undefined;
-        const text = textsMap.get(textKey)!;
-        register(textKey, text, SegmentedText.from(readContent(text, currentReviewIndex())));
-        readStored(block.id);
+        const { block, textKey, order } = placeholder;
+        if (isUsed(ydoc, placeholder)) {
+          // A peer's change this binding hasn't heard of yet took its names: stored like any new block.
+          takePlaceholder();
+          writeBlock(block, null, 0, order);
+        } else {
+          hasHeldUpdates = storePlaceholder(transaction, placeholder);
+          placeholder = undefined;
+          const text = textsMap.get(textKey)!;
+          register(textKey, text, SegmentedText.from(readContent(text, currentReviewIndex())));
+          readStored(block.id);
+        }
       }
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
       for (const op of ops) {
@@ -1992,6 +2002,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const corrections = storedOtherwise.size === 0 ? [] : operationsFromYEvents([], [], new Set(), new Set());
     const changes = withPlaceholder(corrections, taken, rootsBefore);
     sendStored(changes, origin ?? null);
+    // They may have waited for the placeholder. The editor gets them as a peer's change, after its own.
+    if (hasHeldUpdates) applyHeldUpdates(ydoc);
   };
 
   /**
@@ -2270,9 +2282,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const entry = entries.get(id);
       const parent = positions.get(id)?.parent;
       if (!readWhileWaiting.has(id) || entry === undefined || parent === undefined || entry.has(field.parent) || !entry.has(field.type)) return;
-      const holder = parent === null ? null : entries.get(parent);
-      if (holder === undefined || holder?.has(field.type) === false) return;
-      if (allowsChild(holder === null ? null : readType(holder), readType(entry))) return;
+      const holder: unknown = parent === null ? null : entries.get(parent);
+      // A peer can put anything in the map; only Y.Maps are blocks.
+      if (holder !== null && !(holder instanceof Y.Map && holder.has(field.type))) return;
+      if (allowsChild(holder === null ? null : readType(holder as Y.Map<unknown>), readType(entry))) return;
       if (parent !== null) affectedParents.add(parent);
       if (!previousPlaces.has(id)) previousPlaces.set(id, places.get(id));
       structural.add(id);
@@ -2671,7 +2684,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const afterTransaction = (transaction: Y.Transaction): void => {
     const hasReviewChanges = pendingReviewTexts === "all" || pendingReviewTexts.size > 0;
     const hasReadsToRepeat = readWhileWaiting.size > 0 && !isHoldingUpdates();
-    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges && !hasReadsToRepeat)) return;
+    // A peer can write under the placeholder's client without touching a block; another is shown then, as in readDoc.
+    const isPlaceholderUsed = placeholder !== undefined && isUsed(ydoc, placeholder);
+    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges && !hasReadsToRepeat && !isPlaceholderUsed)) return;
     const events = pendingEntryEvents;
     const textEvents = pendingTextEvents;
     const reviewTexts = pendingReviewTexts;

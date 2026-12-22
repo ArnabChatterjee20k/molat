@@ -239,7 +239,7 @@ function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
     return true;
   }
   const entries = ydoc.getMap<Y.Map<unknown>>("blocks");
-  for (const entry of entries.values()) if (!entry.has("parent") || !entry.has("order")) return false;
+  for (const entry of entries.values()) if (entry instanceof Y.Map && (!entry.has("parent") || !entry.has("order"))) return false;
   const withoutWaiting = (blocks: readonly Block[]): unknown[] =>
     blocks.map(({ type, attrs, children, ...rest }) => ({
       ...rest,
@@ -611,6 +611,40 @@ describe("a block changed in parts that arrive one by one (#736)", () => {
     );
     expect(found).toBeGreaterThan(propertyRuns() / 10);
   }, 60_000);
+
+  for (const [name, value] of [["a string", () => "x"], ["a text", () => new Y.Text("x")], ["nothing", undefined]] as const) {
+    it(`takes an update when a peer put ${name} in the place of a waiting block's parent`, () => {
+      const { receiver, peer } = movedAndRetyped();
+      const [move, typing, again] = peer.sent;
+      Y.applyUpdate(receiver.ydoc, again!, fromPeer);
+      const other = new Y.Doc();
+      Y.applyUpdate(other, Y.encodeStateAsUpdate(receiver.ydoc));
+      const before = Y.encodeStateVector(other);
+      if (value === undefined) other.getMap("blocks").delete("L0");
+      else other.getMap("blocks").set("L0", value());
+      Y.applyUpdate(receiver.ydoc, Y.encodeStateAsUpdate(other, before), fromPeer);
+      expectInStep(receiver);
+      for (const update of [move!, typing!]) {
+        Y.applyUpdate(receiver.ydoc, update, fromPeer);
+        expectInStep(receiver);
+      }
+      expect(receiver.editor.doc).toEqual(readDoc(receiver.ydoc, schema));
+      expect(findBlock(receiver.editor.doc, "T")!.children!.map((child) => child.id)).toEqual(["a", "e", "f"]);
+    });
+
+    it(`undoes a removal when a peer put ${name} in the place of the block's parent`, () => {
+      const { receiver } = movedBySecondUpdate("list_item");
+      receiver.apply([{ type: "remove_block", blockId: "a" }]);
+      const other = new Y.Doc();
+      Y.applyUpdate(other, Y.encodeStateAsUpdate(receiver.ydoc));
+      const before = Y.encodeStateVector(other);
+      if (value === undefined) other.getMap("blocks").delete("L0");
+      else other.getMap("blocks").set("L0", value());
+      Y.applyUpdate(receiver.ydoc, Y.encodeStateAsUpdate(other, before), fromPeer);
+      receiver.editor.run("undo");
+      expectInStep(receiver);
+    });
+  }
 
   it("checks a quote left empty by a paragraph that comes back elsewhere with other text", () => {
     const [receiver, one, two, three] = createReplicas(4, [

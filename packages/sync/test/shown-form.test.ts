@@ -231,4 +231,116 @@ describe("text a code block can't have (#753)", () => {
     expect(storedContent(b, "x")).toEqual([{ text: "one two" }]);
     sync(both);
   });
+
+  it("someone who added a line break can't undo that once it shows as text, and nobody's text changes; the steps around it still undo", () => {
+    const both = sides([paragraph("x", { text: "one two" }), paragraph("y", { text: "end" })]);
+    const [a, b] = both;
+    b.apply({ type: "insert_inline", blockId: "y", offset: 3, inlines: [{ text: " earlier" }] });
+    b.editor.run("closeHistoryGroup" as "undo");
+    b.apply(lineBreak);
+    a.apply(code("x"));
+    sync(both);
+    a.apply({ type: "insert_inline", blockId: "x", offset: 4, inlines: [{ text: "A" }] });
+    sync(both);
+    b.apply({ type: "insert_inline", blockId: "x", offset: 9, inlines: [{ text: " later" }] });
+    expect(textOf(sync(both)[0])).toBe("one\nA two later");
+    expect(b.run("undo")).toBe(true);
+    expect(textOf(sync(both)[0])).toBe("one\nA two");
+    // The line break's own step.
+    b.run("undo");
+    expect(textOf(sync(both)[0])).toBe("one\nA two");
+    // The one before it.
+    while (textOf(findBlock(b.editor.doc, "y")) !== "end" && b.run("undo"));
+    expect(sync(both).map(textOf)).toEqual(["one\nA two", "end"]);
+    expect(storedContent(b, "x").some((inline) => "type" in inline && inline.type === "hard_break")).toBe(true);
+  });
+
+  it("keeps a caret beside a line break or a mention in place as it becomes text and back", () => {
+    for (const [atom, text] of [[{ type: "hard_break" }, "\n"], [mention("Ada"), "@Ada"]] as const) {
+      // Before the atom, after it, and at the end of "one|atom|two".
+      for (const [offset, shown] of [[3, 3], [4, 3 + text.length], [7, 6 + text.length]] as const) {
+        const both = sides([paragraph("x", { text: "one" }, atom, { text: "two" })]);
+        const [a, b] = both;
+        const caretOf = (): unknown => (b.editor.selection as Extract<Selection, { kind: "text" }>).head;
+        b.editor.apply({ ops: [], actor: b.editor.actor, selectionAfter: caret("x", offset) });
+        blocksOf(a.ydoc).get("x")!.set("type", "code_block");
+        expect(textOf(sync(both)[0])).toBe(`one${text}two`);
+        expect(caretOf(), `${text} from ${offset}`).toEqual({ blockId: "x", offset: shown });
+        blocksOf(a.ydoc).get("x")!.set("type", "paragraph");
+        expect(sync(both)[0]).toEqual(paragraph("x", { text: "one" }, atom, { text: "two" }));
+        expect(caretOf(), `back from ${offset}`).toEqual({ blockId: "x", offset });
+      }
+    }
+  });
+
+  it("presence finds the same place in both editors, whatever form each side of it is stored in", () => {
+    const both = clash({ type: "insert_inline", blockId: "x", offset: 3, inlines: [mention("Ada")] });
+    const bindings = both.map(({ ydoc }) => bindYDoc(ydoc, { onRemoteTransaction: () => {} }));
+    // "one@Ada two": outside the mention every place maps to itself, inside it to one of its ends.
+    for (let offset = 0; offset <= 11; offset++) {
+      const found = bindings[1]!.resolveAnchor(bindings[0]!.anchorPoint({ blockId: "x", offset }) as never) as { offset: number } | null;
+      expect(found).not.toBeNull();
+      if (offset <= 3 || offset >= 7) expect(found!.offset).toBe(offset);
+      else expect([3, 7]).toContain(found!.offset);
+    }
+    for (const binding of bindings) binding.destroy();
+  });
+});
+
+describe("blocks the schema doesn't allow, from any peer", () => {
+  const stored = (ydoc: Y.Doc, id: string): Y.Map<unknown> => blocksOf(ydoc).get(id)!;
+
+  it("opening and watching writes nothing", () => {
+    const [a, b] = sides([{ id: "L", type: "bullet_list", children: [item("a")] }, paragraph("x", { text: "one", marks: [{ type: "bold" }] }, { type: "hard_break" })]);
+    a.ydoc.transact(() => {
+      stored(a.ydoc, "L").set("type", "task_list");
+      stored(a.ydoc, "x").set("type", "code_block");
+    });
+    let written = 0;
+    b.ydoc.on("update", (_update: Uint8Array, origin: unknown) => void (origin === fromPeer || written++));
+    sync([a, b]);
+    const fresh = new Y.Doc();
+    Y.applyUpdate(fresh, Y.encodeStateAsUpdate(a.ydoc));
+    fresh.on("update", () => void written++);
+    const editor = createEditor({ doc: readDoc(fresh) });
+    bindEditor(fresh, editor);
+    expect(editor.doc).toEqual(b.editor.doc);
+    expect(written).toBe(0);
+    expect(Y.encodeStateVector(b.ydoc)).toEqual(Y.encodeStateVector(a.ydoc));
+  });
+
+  it("shows a block nothing can stand in for, or invalid by itself, with no type", () => {
+    const both = sides([
+      paragraph("p", { text: "text" }),
+      { id: "i", type: "image", attrs: { src: "a.png" } },
+      { id: "k", type: "blockquote", children: [paragraph("q", { text: "in" })] },
+      { id: "h", type: "heading", attrs: { level: 2 }, content: [{ text: "title" }] },
+    ]);
+    const { ydoc } = both[0];
+    ydoc.transact(() => {
+      stored(ydoc, "i").set("attrs", { alt: "no source" });
+      stored(ydoc, "k").set("type", "table_row");
+      // A paragraph that comes with no kind.
+      const bare = new Y.Map<unknown>();
+      for (const [key, value] of stored(ydoc, "p").entries()) if (key !== "kind" && key !== "text" && key !== "boundary") bare.set(key, value);
+      blocksOf(ydoc).set("n", bare);
+      stored(ydoc, "h").set("attrs", { level: "big" });
+    });
+    const blocks = sync(both);
+    expect(blocks.filter(({ id }) => id !== "p").map(({ id, type }) => [id, type])).toEqual([["n", ""], ["i", ""], ["k", ""], ["h", "heading"]]);
+    expect(findBlock({ blocks }, "i")!.attrs).toEqual({ alt: "no source" });
+    expect(findBlock({ blocks }, "k")!.children).toMatchObject([{ content: [{ text: "in" }] }]);
+    // Whole again once it is valid.
+    stored(ydoc, "i").set("attrs", { src: "b.png" });
+    expect(findBlock({ blocks: sync(both) }, "i")).toMatchObject({ type: "image", attrs: { src: "b.png" } });
+  });
+
+  it("shows a custom inline item as its name, and leaves one this schema doesn't know as it is", () => {
+    const schema: SchemaSpec = { ...defaultSchemaSpec, atoms: { ...defaultSchemaSpec.atoms, sticker: {} } };
+    const both = sides([paragraph("x", { text: "a" }, { type: "sticker", attrs: { name: "star" } } as Inline, { text: "b" })], schema);
+    stored(both[0].ydoc, "x").set("type", "code_block");
+    expect(sync(both, schema)[0]!.content).toEqual([{ text: "a[sticker]b" }]);
+    // For a schema that doesn't know it, it isn't refused, so nothing stands in for it.
+    expect(readDoc(both[0].ydoc).blocks[0]!.content).toEqual([{ text: "a" }, { type: "sticker", attrs: { name: "star" } }, { text: "b" }]);
+  });
 });

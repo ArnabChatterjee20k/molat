@@ -80,6 +80,15 @@ describe("GET /export/<documentId>/slides.pptx", () => {
     expect(Object.keys(unzipSync(bytes)).some((name) => name.startsWith("ppt/notesSlides/"))).toBe(true);
   });
 
+  it("shows a block the schema doesn't allow where it is as editors do", async () => {
+    // A paragraph with a line break and a mention became code in the stored document.
+    const mixed: Block = { id: "x", type: "paragraph", content: [{ text: "run", marks: [{ type: "bold" }] }, { type: "mention", attrs: { id: "u", label: "Ada" } }] };
+    const base = await start({ d1: [heading("h1", "Intro"), mixed] }, {}, (ydoc) => ydoc.getMap<Y.Map<unknown>>("blocks").get("x")!.set("type", "code_block"));
+    const response = await download(base, "d1");
+    expect(response.status).toBe(200);
+    expect(slideTexts(new Uint8Array(await response.arrayBuffer())).join(" ")).toContain("run@Ada");
+  });
+
   it("splits as the headingLevel and notesType options say", async () => {
     const base = await start({ d1: [heading("h1", "One"), { id: "h2", type: "heading", attrs: { level: 2 }, content: [{ text: "Two" }] }, paragraph("p", "x")] });
     expect(slideTexts(new Uint8Array(await (await download(base, "d1")).arrayBuffer()))).toHaveLength(1);
