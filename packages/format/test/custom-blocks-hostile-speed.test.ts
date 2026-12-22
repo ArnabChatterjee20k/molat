@@ -63,7 +63,7 @@ describe("the writers with custom blocks", () => {
   const many: Doc = { blocks: Array.from({ length: 3000 }, (_, i): Block => ({ id: `e${i}`, type: "embed", attrs: { url: `https://example.com/${i}` } })) };
 
   test("toMarkdown of thousands of blocks", () => {
-    const write = (): string => toMarkdown(many, { ids: true, blocks: [card] });
+    const write = (): string => toMarkdown(many, { blocks: [card] });
     write();
     expect(timeFastest(write).ms).toBeLessThan(budget);
   });
@@ -71,7 +71,7 @@ describe("the writers with custom blocks", () => {
   test("toMarkdown with a line over the limit uses the fallback syntax", () => {
     const long: Doc = { blocks: [{ id: "e1", type: "embed", attrs: { url: `https://${sized("a", 2000)}` } }] };
     const huge = defineBlock({ ...cardInput, toMarkdown: () => sized("a", 200_000) });
-    const write = (): string => toMarkdown(long, { ids: true, blocks: [huge] });
+    const write = (): string => toMarkdown(long, { blocks: [huge] });
     write();
     const { ms, value } = timeFastest(write);
     expect(ms).toBeLessThan(budget);

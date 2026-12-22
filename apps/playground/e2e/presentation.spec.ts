@@ -13,8 +13,20 @@ async function present(page: Page): Promise<void> {
 
 const slide = (page: Page) => page.locator(".molat-slide");
 const label = (page: Page) => slide(page).getAttribute("aria-label");
-/** Animations running on the slide right now: none after a key, a fade after a click. */
-const animations = (page: Page) => slide(page).evaluate((el) => el.getAnimations().map((a) => (a as CSSAnimation).animationName ?? "transition"));
+/** From here on, notes every animation and transition that starts on the slide, so one that is over before the test looks still counts. */
+const recordAnimations = (page: Page) =>
+  slide(page).evaluate((el) => {
+    const started: string[] = [];
+    el.addEventListener("animationstart", (event) => event.target === el && started.push((event as AnimationEvent).animationName));
+    el.addEventListener("transitionrun", (event) => event.target === el && started.push("transition"));
+    (window as unknown as { startedOnSlide: string[] }).startedOnSlide = started;
+  });
+/** The animations started since the last call. A frame is drawn first: the browser reports a start when it draws. */
+const animations = (page: Page) =>
+  page.evaluate(async () => {
+    await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+    return (window as unknown as { startedOnSlide: string[] }).startedOnSlide.splice(0);
+  });
 
 test.beforeEach(async ({ page }) => {
   await openDeck(page);
@@ -35,6 +47,7 @@ test("Present opens the deck full screen on the first slide, at 16:9", async ({ 
 
 test("keys move between slides instantly, with no animation", async ({ page }) => {
   await present(page);
+  await recordAnimations(page);
   await page.keyboard.press("ArrowRight");
   expect(await label(page)).toBe("Slide 2 of 4: Plan");
   expect(await animations(page)).toEqual([]);
@@ -55,12 +68,14 @@ test("keys move between slides instantly, with no animation", async ({ page }) =
 
 test("a click goes forward with a crossfade, and none with reduced motion", async ({ page }) => {
   await present(page);
+  await recordAnimations(page);
   const box = (await page.locator(".molat-stage").boundingBox())!;
   await page.mouse.click(box.x + box.width * 0.8, box.y + box.height / 2);
   expect(await label(page)).toBe("Slide 2 of 4: Plan");
   expect(await animations(page)).toEqual(["molat-slide-in"]);
   await page.mouse.click(box.x + box.width * 0.1, box.y + box.height / 2);
   expect(await label(page)).toBe("Slide 1 of 4: Molat");
+  expect(await animations(page)).toEqual(["molat-slide-in"]);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.mouse.click(box.x + box.width * 0.8, box.y + box.height / 2);
@@ -137,9 +152,11 @@ test("the dark theme sets the slide colours through CSS variables", async ({ pag
 
 test("a click then O and O again doesn't replay the crossfade", async ({ page }) => {
   await present(page);
+  await recordAnimations(page);
   const box = (await page.locator(".molat-stage").boundingBox())!;
   await page.mouse.click(box.x + box.width * 0.8, box.y + box.height / 2);
   expect(await label(page)).toBe("Slide 2 of 4: Plan");
+  expect(await animations(page)).toEqual(["molat-slide-in"]);
   await page.keyboard.press("o");
   await expect(page.locator(".molat-overview")).toBeVisible();
   await page.keyboard.press("o");

@@ -8,7 +8,8 @@
 //   merge_block    -> a "join" block suggestion on the block that would join (nothing moves)
 //   set_block      -> the change, and a "set" block suggestion holding the type and attrs before
 //                     (one that sets or clears `suggestion` itself is refused)
-//   insert_block   -> the block, with an "insert" block suggestion
+//   insert_block   -> the block, with an "insert" block suggestion (a table as a whole; rows, cells and
+//                     columns of a table that is there already are refused)
 //   remove_block   -> a "remove" block suggestion on the block (nothing goes); an own suggested split is
 //                     joined back with its text struck, and rows, cells and columns are refused
 //   move_block     -> refused: `suggestion_unsupported`
@@ -24,8 +25,8 @@
 // transaction that changes it, a peer's included, ends the run), and text typed between two pieces
 // of one of the actor's own pending insertions. Anything else starts a new suggestion.
 import { createBlockId } from "./block-id.ts";
-import { blockOf, isWithin, nextTextBlock, placeOf, previousTextBlock } from "./doc-index.ts";
-import type { DocView } from "./doc-index.ts";
+import { blockOf, isWithin, nextTextBlock, placeOf, previousTextBlock, shellOf } from "./doc-index.ts";
+import type { BlockShell, DocView } from "./doc-index.ts";
 import { contentLength, inlineAt, inlineLength, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
@@ -210,7 +211,7 @@ export function isOwnSuggestion(suggestion: BlockSuggestion, actor: Actor): bool
 }
 
 /** The actor's own pending inserted block that is `id` or holds it, if any: everything in it is the actor's new content. */
-function ownInsertedAround(view: DocView, id: BlockId, actor: Actor): Block | undefined {
+function ownInsertedAround(view: DocView, id: BlockId, actor: Actor): BlockShell | undefined {
   const inserted = insertedAround(view, id);
   return inserted && isOwnSuggestion(inserted.suggestion!, actor) ? inserted : undefined;
 }
@@ -219,10 +220,10 @@ function ownInsertedAround(view: DocView, id: BlockId, actor: Actor): Block | un
  * The pending inserted block (by anyone) that is `id` or holds it, if any. Rejecting it removes
  * everything in it, so text from outside must never move into it unmarked.
  */
-export function insertedAround(view: DocView, id: BlockId): Block | undefined {
+export function insertedAround(view: DocView, id: BlockId): BlockShell | undefined {
   let current: BlockId | null = id;
   while (current !== null) {
-    const block = blockOf(view, current);
+    const block = shellOf(view, current);
     if (!block) return undefined;
     if (block.suggestion?.kind === "insert") return block;
     current = placeOf(view, current)?.parentId ?? null;
@@ -231,11 +232,11 @@ export function insertedAround(view: DocView, id: BlockId): Block | undefined {
 }
 
 /** The outermost block suggested for removal (by anyone) that is `id` or holds it, if any. Accepting it removes everything in it. */
-export function removedAround(view: DocView, id: BlockId): Block | undefined {
-  let found: Block | undefined;
+export function removedAround(view: DocView, id: BlockId): BlockShell | undefined {
+  let found: BlockShell | undefined;
   let current: BlockId | null = id;
   while (current !== null) {
-    const block = blockOf(view, current);
+    const block = shellOf(view, current);
     if (!block) break;
     if (block.suggestion?.kind === "remove") found = block;
     current = placeOf(view, current)?.parentId ?? null;
@@ -247,7 +248,7 @@ export function removedAround(view: DocView, id: BlockId): Block | undefined {
 function isRemovedBy(view: DocView, id: BlockId, actor: Actor): boolean {
   let current: BlockId | null = id;
   while (current !== null) {
-    const block = blockOf(view, current);
+    const block = shellOf(view, current);
     if (!block) return false;
     if (block.suggestion?.kind === "remove" && isOwnSuggestion(block.suggestion, actor)) return true;
     current = placeOf(view, current)?.parentId ?? null;
@@ -550,7 +551,7 @@ function suggestInsertedBlock(d: Draft, mode: SuggestionMode, op: Extract<Operat
   const removed = typeof parentId === "string" ? removedAround(d.run.view, parentId) : undefined;
   if (removed) return goingAway(removed.id);
   if (typeof parentId === "string" && ownInsertedAround(d.run.view, parentId, mode.actor)) return plain(d, op);
-  if (typeof block.type === "string" && isTableStructureType(block.type)) return suggestionUnsupported("changing the structure of a table");
+  if (typeof block.type === "string" && isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
   return plain(d, { ...op, block: { ...(block as unknown as Block), suggestion: blockSuggestionOf(mode, "insert") } });
 }
 

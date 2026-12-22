@@ -269,3 +269,52 @@ test("blocks with an image, tasks, code, a table and a mention copied from the e
     { type: "paragraph", attrs: {}, content: [{ text: "see " }, { text: "it", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }] },
   ]);
 });
+
+test("a task, part of a task list, of code and of a line pastes the same after a cut as after a copy", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => {
+    const editor = window.molatSuggestions.controller;
+    const blocks: Block[] = [
+      { id: "cut-tasks", type: "task_list", children: [true, false].map((checked, i) => ({ id: `cut-task-${i}`, type: "task_item", attrs: { checked }, children: [{ id: `cut-task-${i}-text`, type: "paragraph", content: [{ text: "do it" }] }] })) },
+      { id: "cut-code", type: "code_block", content: [{ text: "a\n  b\nc" }] },
+      { id: "cut-line", type: "paragraph", content: [{ text: "the brown fox" }] },
+      { id: "cut-target", type: "paragraph", content: [] },
+      { id: "cut-middle", type: "paragraph", content: [{ text: "leftright" }] },
+      { id: "cut-end", type: "paragraph", content: [] },
+    ];
+    const from = editor.doc.blocks.length;
+    editor.apply({ ops: blocks.map((block, i) => ({ type: "insert_block", parentId: null, index: from + i, block })), actor: editor.actor });
+  });
+  const pastedFrom = async (key: "c" | "x", from: readonly [string, number], to: readonly [string, number], isMidSentence = false) => {
+    const undoable = await page.evaluate(
+      ([start, end]) => {
+        const editor = window.molatSuggestions.controller;
+        document.querySelector<HTMLElement>(".molat-editor-surface")!.focus();
+        editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: start[0], offset: start[1] }, head: { blockId: end[0], offset: end[1] } }, addToHistory: false });
+        return JSON.stringify(editor.doc);
+      },
+      [from, to] as const,
+    );
+    await page.keyboard.press(`ControlOrMeta+${key}`);
+    if (key === "x") await page.keyboard.press("ControlOrMeta+z");
+    await (isMidSentence ? select(page, "cut-middle", 4, 4) : select(page, "cut-target", 0, 0));
+    await page.keyboard.press("ControlOrMeta+v");
+    const pasted = await page.evaluate(([before, after]) => {
+      const { blocks } = window.molatSuggestions.controller.doc;
+      const read = ({ type, attrs, content, children }: Pick<Block, "type" | "attrs" | "content" | "children">): object => ({ type, ...(attrs?.checked ? { checked: true } : {}), content, children: children?.map(read) });
+      return blocks.slice(blocks.findIndex((block) => block.id === before) + 1, blocks.findIndex((block) => block.id === after)).map(read);
+    }, isMidSentence ? ["cut-target", "cut-end"] : ["cut-line", "cut-middle"]);
+    await page.keyboard.press("ControlOrMeta+z");
+    expect(await page.evaluate(() => JSON.stringify(window.molatSuggestions.controller.doc))).toBe(undoable);
+    return pasted;
+  };
+  const item = (text: string, checked: boolean) => ({ type: "task_item", ...(checked ? { checked } : {}), children: [{ type: "paragraph", content: [{ text }] }] });
+  for (const key of ["c", "x"] as const) {
+    expect(await pastedFrom(key, ["cut-task-0-text", 3], ["cut-task-1-text", 2])).toEqual([{ type: "task_list", children: [item("it", true), item("do", false)] }]);
+    expect(await pastedFrom(key, ["cut-code", 1], ["cut-code", 6])).toEqual([{ type: "paragraph", content: [{ type: "hard_break" }, { text: "  b" }, { type: "hard_break" }] }]);
+    expect(await pastedFrom(key, ["cut-task-0-text", 0], ["cut-task-0-text", 5], true)).toEqual([{ type: "paragraph", content: [{ text: "leftdo itright" }] }]);
+    expect(await pastedFrom(key, ["cut-code", 1], ["cut-code", 2], true)).toEqual([{ type: "paragraph", content: [{ text: "left" }, { type: "hard_break" }, { text: "right" }] }]);
+    expect(await pastedFrom(key, ["cut-code", 0], ["cut-code", 2], true)).toEqual([{ type: "paragraph", content: [{ text: "lefta" }, { type: "hard_break" }, { text: "right" }] }]);
+    expect(await pastedFrom(key, ["cut-line", 3], ["cut-line", 10])).toEqual([{ type: "paragraph", content: [{ text: " brown " }] }]);
+  }
+});

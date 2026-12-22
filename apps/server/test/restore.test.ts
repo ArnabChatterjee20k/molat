@@ -275,7 +275,15 @@ describe("a restore while editors are open (#627)", () => {
   }
 
   function expectRestored(net: Network, target: Y.Doc): void {
-    const expected = storedDoc({ ...net.replicas[0]!, ydoc: target });
+    let expected = storedDoc({ ...net.replicas[0]!, ydoc: target });
+    // A document with no block to show has a paragraph that isn't stored. It gets a new id once an
+    // edit has stored it, so only its id may differ from the snapshot's, and everyone shows the same one.
+    const [only] = expected.blocks;
+    if (only !== undefined && !target.getMap("blocks").has(only.id)) {
+      const { id } = storedDoc(net.replicas[0]!).blocks[0]!;
+      expect(net.replicas[0]!.ydoc.getMap("blocks").has(id)).toBe(false);
+      expected = { blocks: [{ ...only, id }] };
+    }
     for (const replica of net.replicas) {
       expect(storedDoc(replica), `${replica.name} Y.Doc`).toEqual(expected);
       expect(editorDoc(replica), `${replica.name} editor`).toEqual(expected);
@@ -318,10 +326,32 @@ describe("a restore while editors are open (#627)", () => {
     for (const replica of net.replicas) expect(replica.doc.blocks[1]).toEqual({ id: "h2", type: "", content: [{ text: "tle" }] });
   });
 
-  it("after any edits, every open editor equals the restored document, and later edits still converge", () => {
+  it("a document that was empty at the snapshot is one empty paragraph again, after someone wrote in it", () => {
+    const net = new Network();
+    const a = net.add("a", 1);
+    const b = net.add("b", 2);
+    a.edit([
+      { type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [{ text: "one" }] } },
+      { type: "insert_block", parentId: null, index: 1, block: { id: "y", type: "paragraph", content: [{ text: "two" }] } },
+    ]);
+    net.settle();
+    a.edit([{ type: "remove_block", blockId: "x" }]);
+    b.edit([{ type: "remove_block", blockId: "y" }]);
+    net.settle();
+    const snapshot = Y.encodeStateAsUpdate(a.ydoc);
+    a.edit([{ type: "insert_inline", blockId: a.doc.blocks[0]!.id, offset: 0, inlines: [{ text: "new" }] }]);
+    net.settle();
+    expectRestored(net, restoreFor(net, snapshot));
+    expect(b.doc.blocks).toEqual([{ id: expect.any(String), type: "paragraph", content: [] }]);
+  });
+
+  // One test per capacity, sharing the runs, so each has a time limit of its own: a run takes about 10 ms, spread over
+  // the edits, their delivery and the comparisons. Small capacities put blocks in many shared texts.
+  const textCapacities = [undefined, 2, 3, 4];
+  it.each(textCapacities)("after any edits, every open editor equals the restored document, and later edits still converge (text capacity %s)", (textCapacity) => {
     const edits = fc.array(fc.record({ replica: fc.nat(1), seed: fc.nat() }), { maxLength: 15 });
     fc.assert(
-      fc.property(edits, edits, edits, fc.option(fc.integer({ min: 2, max: 4 }), { nil: undefined }), (before, since, after, textCapacity) => {
+      fc.property(edits, edits, edits, (before, since, after) => {
         const net = new Network(textCapacity);
         const replicas = [net.add("a", 1), net.add("b", 2)];
         const ids = new IdSource();
@@ -344,7 +374,7 @@ describe("a restore while editors are open (#627)", () => {
         const expected = storedDoc(replicas[0]!);
         for (const replica of replicas) expect([storedDoc(replica), editorDoc(replica)]).toEqual([expected, expected]);
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / textCapacities.length) },
     );
   });
 });

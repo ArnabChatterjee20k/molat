@@ -14,6 +14,8 @@ export interface ChainLink {
   readonly id: number;
   readonly applied: AppliedOperation;
   readonly mirror?: number;
+  /** Whether `mirror` was worked out from what the op brings back: someone else's undo doesn't say it. */
+  readonly isInferred?: boolean;
 }
 
 type Recovery =
@@ -31,6 +33,10 @@ interface TextPos {
   readonly bias: -1 | 1;
   gone: boolean;
   recoveries: Recovery[];
+  /** Set on a place an op puts something at. Only a change that says what it reverts brings one back: around text or a block that merely looks to be back, places aren't certain. */
+  isPlace?: true;
+  /** Set on a place past the start of text that looks to be back since: it may belong further on in it. */
+  isGuess?: true;
   /** Set on an anchor: the removal whose text its undo puts back here. */
   readonly anchorOf?: number;
   /** Removals it was past, whose text goes back before it when undone. Unset for a later edit's position, which is moved past plain inverses only. */
@@ -59,6 +65,8 @@ interface Join {
 
 interface BlockPos {
   readonly id: BlockId;
+  /** Whether it is only there to say what a place is in. */
+  readonly isParent: boolean;
   gone: boolean;
   recoveries: Recovery[];
 }
@@ -544,7 +552,16 @@ function followAnchor(pos: TextPos, from: number, to: number, withJoins: boolean
   return isWhole;
 }
 
+/** A link with only the mirror that it came with. */
+export function stated(link: ChainLink): ChainLink {
+  return link.isInferred ? { id: link.id, applied: link.applied } : link;
+}
+
 function mapText(pos: TextPos, link: ChainLink): void {
+  if (link.isInferred && pos.isPlace && link.applied.op.type !== "split_block") {
+    if (pos.recoveries.some((r) => r.link === link.mirror && r.kind === "inline" && r.delta > 0)) pos.isGuess = true;
+    link = stated(link);
+  }
   if ((workLeft -= 1 + pos.recoveries.length) < 0) throw new WorkExhausted();
   const op = link.applied.op;
   for (const r of pos.recoveries) if (r.kind === "inline" && r.at) mapText(r.at, link);
@@ -639,7 +656,7 @@ function mapBlock(pos: BlockPos, link: ChainLink): void {
   const op = link.applied.op;
   if (pos.gone) {
     const back = op.type === "insert_block" || (op.type === "split_block" && op.newBlockId === pos.id);
-    if (back && takeRecovery(pos.recoveries, link, "block")) pos.gone = false;
+    if (back && !(pos.isParent && link.isInferred && op.type === "insert_block") && takeRecovery(pos.recoveries, link, "block")) pos.gone = false;
     return;
   }
   if ((op.type === "remove_block" && link.applied.removedIds?.has(pos.id)) || (op.type === "merge_block" && op.blockId === pos.id)) {
@@ -801,6 +818,8 @@ function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): 
     gone: pos.gone,
     recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)),
     ...(pos.anchorOf !== undefined ? { anchorOf: pos.anchorOf } : {}),
+    ...(pos.isPlace ? { isPlace: pos.isPlace } : {}),
+    ...(pos.isGuess ? { isGuess: pos.isGuess } : {}),
     ...(pos.removedBefore ? { removedBefore: new Set(pos.removedBefore) } : {}),
     ...(pos.joins ? { joins: pos.joins } : {}),
   };
@@ -1030,13 +1049,13 @@ class Tracked {
     this.moved = op.type === "move_block" && op.from ? { parentId: op.from.parentId, index: op.from.index, isGone: false } : null;
     switch (op.type) {
       case "insert_inline":
-        this.texts.push(followedPos(op.blockId, op.offset, -1));
+        this.texts.push({ ...followedPos(op.blockId, op.offset, -1), isPlace: true });
         break;
       case "split_block": {
         const pos = followedPos(op.blockId, op.offset, -1);
         // It splits at the merge's join point, so it goes past text put back there that the into-block lost before the merge.
         if (reverts?.applied.op.type === "merge_block" && reverts.applied.op.intoBlockId === op.blockId) pos.joins = { link: reverts.id, intoBlockId: op.blockId, earlier: null };
-        this.texts.push(pos);
+        this.texts.push({ ...pos, isPlace: true });
         break;
       }
       case "remove_inline":
@@ -1047,7 +1066,7 @@ class Tracked {
         this.ranges.push({ start: followedPos(op.blockId, op.from, 1), end: followedPos(op.blockId, op.to, -1) });
         break;
       case "insert_block":
-        this.places.push({ parent: op.parentId === null ? null : this.block(op.parentId), index: op.index, recoveries: [] });
+        this.places.push({ parent: op.parentId === null ? null : this.block(op.parentId, true), index: op.index, recoveries: [] });
         break;
       case "remove_block":
       case "set_block":
@@ -1055,18 +1074,19 @@ class Tracked {
         break;
       case "move_block":
         this.block(op.blockId);
-        this.places.push({ parent: op.parentId === null ? null : this.block(op.parentId), index: op.index, recoveries: [] });
+        this.places.push({ parent: op.parentId === null ? null : this.block(op.parentId, true), index: op.index, recoveries: [] });
         break;
       case "merge_block":
         this.block(op.blockId);
+        this.block(op.intoBlockId);
         // Where the two blocks met. A split before it takes it along, so they join there again (#741).
         this.texts.push(followedPos(op.intoBlockId, op.joinOffset ?? 0, 1));
         break;
     }
   }
 
-  private block(id: BlockId): BlockPos {
-    const pos: BlockPos = { id, gone: false, recoveries: [] };
+  private block(id: BlockId, isParent = false): BlockPos {
+    const pos: BlockPos = { id, isParent, gone: false, recoveries: [] };
     this.blocks.push(pos);
     return pos;
   }
@@ -1124,6 +1144,11 @@ class Tracked {
     if (op.type === "merge_block" && link.mirror !== undefined && this.joinsBeforeSplit.has(link.mirror) && point.joins?.link === link.id) point.joins = this.joinsBeforeSplit.get(link.mirror);
   }
 
+  /** Whether text goes back to a place that is only believed to be right. */
+  get isGuess(): boolean {
+    return this.op.type === "insert_inline" && this.texts.some((pos) => pos.isGuess);
+  }
+
   /** The operations at the mapped positions; none when what they target is gone. */
   result(): Operation[] {
     const op = this.op;
@@ -1175,8 +1200,10 @@ class Tracked {
       }
       case "merge_block": {
         const into = this.texts[0]!;
-        if (blockGone || into.gone || into.blockId === op.blockId) return [];
-        return [{ type: "merge_block", blockId: op.blockId, intoBlockId: into.blockId }];
+        // Where they met can be on a line that is gone while the first block is still there.
+        const intoBlockId = into.gone && !this.blocks[1]!.gone ? op.intoBlockId : into.blockId;
+        if (this.blocks[0]!.gone || (into.gone && this.blocks[1]!.gone) || intoBlockId === op.blockId) return [];
+        return [{ type: "merge_block", blockId: op.blockId, intoBlockId }];
       }
     }
   }
@@ -1238,6 +1265,11 @@ export class Rebase {
   through(chain: Iterable<ChainLink>): this {
     follow(this.items, [], chain);
     return this;
+  }
+
+  /** Whether text goes back to a place that is only believed to be right. */
+  get isGuess(): boolean {
+    return this.items.some((item) => item.isGuess);
   }
 
   /** The operations at the positions followed so far. */

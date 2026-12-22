@@ -2,13 +2,16 @@ import * as Y from "yjs";
 import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
+  attrsFromStored,
   blocksOf,
   canonicalJson,
   createEntry,
   embedToAtom,
   field,
+  heldBackValues,
   inlinesToDelta,
   isMarkKey,
+  kindOf,
   markEncodingFor,
   markFromAttribute,
   markKey,
@@ -41,11 +44,13 @@ import {
   type TextPlace,
 } from "./layout.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
+import { mayMoveFormatEnds, ownFormatEnds } from "./format-ends.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
+import { deltaOf } from "./text-delta.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -249,6 +254,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const remoteActor = options.remoteActor ?? defaultRemoteActor;
   const textCapacity = options.textCapacity ?? defaultTextCapacity;
   const ownTransactions = new WeakSet<Y.Transaction>();
+  /** What each text event changed, worked out while its transaction's observers ran. */
+  const textDeltas = new WeakMap<Y.YTextEvent, DeltaOp[]>();
   // Review marks are records by character id (review-records.ts); the index is rebuilt after they change.
   const reviewRecords = reviewMarksOf(ydoc);
   let reviewIndex: ReviewIndex | null = null;
@@ -425,6 +432,35 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** Split-off blocks stored with no type, by the block they were split from (see split_block). */
   const awaitingType = new Map<BlockId, { source: BlockId; attrs: Attrs | undefined }>();
+
+  /**
+   * Blocks removed locally while their type waited for an earlier update, with the type they showed
+   * and the one that was on its way: it would land in the removed entry and be lost. Undo inserts
+   * such a block with the type it showed; `writeEntry` stores the waiting one instead (#736), if
+   * it fits where the block comes back (see `typeToStore`).
+   */
+  const waitingTypes = new Map<BlockId, { readonly shown: string; readonly waiting: TypeAndAttrs }>();
+  /** What the Y.Doc holds back, read at most once in a local batch, and only when it removes such a block. */
+  let heldBack: ReturnType<typeof heldBackValues> | undefined;
+  /** Blocks stored with another type than the editor's in the current local batch: read again after it. */
+  const storedOtherwise = new Set<BlockId>();
+
+  const noteWaitingType = (id: BlockId): void => {
+    const entry = entries.get(id)!;
+    if (entry.has(field.type)) {
+      // Removed again (redo). An undo may still insert it with no type: that then means its latest one.
+      const stored = typeAndAttrsOf(id);
+      if (waitingTypes.get(id)?.shown !== "") waitingTypes.delete(id);
+      else if (stored.type !== "") waitingTypes.set(id, { shown: "", waiting: stored });
+      return;
+    }
+    if (!isHoldingUpdates()) return;
+    heldBack ??= heldBackValues(ydoc);
+    const type = heldBack(entry, field.type);
+    if (typeof type !== "string" || type === "") return;
+    const attrs = entry.has(field.attrs) ? readAttrs(entry) : attrsFromStored(heldBack(entry, field.attrs));
+    waitingTypes.set(id, { shown: typeAndAttrsOf(id).type, waiting: { type, attrs } });
+  };
 
   /** The attrs a block of `type` starts with: the schema's defaults. */
   const defaultAttrsOf = (type: string): Attrs => {
@@ -909,6 +945,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         } else if ("retain" in op) at += op.retain;
       }
     }
+    if (mayMoveFormatEnds(text, changes, Y.getState(ydoc.store, ydoc.clientID) - clockBefore)) ydoc.transact((transaction) => ownFormatEnds(transaction, text, changes, clockBefore));
     writeReviewMarks(text, writes, clockBefore);
     const change = segments.apply(delta);
     let runs = editedRuns.get(key);
@@ -1044,6 +1081,40 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
+  /** The type on its way for a block undo brings back, if its children allow it: they come back with theirs. */
+  const waitingTypeOf = (block: Block): TypeAndAttrs | undefined => {
+    const noted = waitingTypes.get(block.id);
+    if (noted?.shown !== block.type) return undefined;
+    if (!fitting.has(block)) fitting.set(block, takesChildren(noted.waiting.type, block));
+    return fitting.get(block)! ? noted.waiting : undefined;
+  };
+  /** The answers of `waitingTypeOf` in the current local batch, so each block of a subtree is judged once. */
+  let fitting = new WeakMap<Block, boolean>();
+  const takesChildren = (type: string, block: Block): boolean => (block.children ?? []).every((child) => allowsChild(type, waitingTypeOf(child)?.type ?? child.type));
+
+  /**
+   * What to store for a block that undo brings back with the type it showed, when another one was on
+   * its way: that one, if the block's parent and children allow it. They need not: a block moved and
+   * retyped at once comes back under its old parent. Then undefined: the type it showed is stored,
+   * or, when it showed none, the first of its kind that fits, since no type is on its way any more.
+   */
+  const typeToStore = (block: Block, parent: BlockId | null): TypeAndAttrs | undefined => {
+    if (waitingTypes.get(block.id)?.shown !== block.type) return undefined;
+    const waiting = waitingTypeOf(block);
+    // Undo puts it under a block the editor shows, so the parent is stored as one.
+    const holder = parent === null ? undefined : entryOf(parent);
+    // A parent whose own type waits is judged by that one.
+    const holderType = holder === undefined ? null : holder.has(field.type) ? readType(holder) : (heldBack ??= heldBackValues(ydoc))(holder, field.type);
+    const allowsHere = (type: string): boolean => typeof holderType === "string" || holderType === null ? allowsChild(holderType, type) : true;
+    if (waiting !== undefined && allowsHere(waiting.type)) return waiting;
+    const schema = options.schema;
+    if (block.type !== "" || schema === undefined) return undefined;
+    const kind = kindOf(block);
+    const known = typeof holderType === "string" && Object.hasOwn(schema.blocks, holderType) ? schema.blocks[holderType]!.children : schema.topLevel;
+    const type = known?.find((name) => Object.hasOwn(schema.blocks, name) && schema.blocks[name]!.kind === kind && takesChildren(name, block));
+    return type === undefined ? undefined : { type, attrs: nonEmpty(defaultAttrsOf(type)) };
+  };
+
   /** Writes a block's entry, and its children. A text block's segment must already exist at `textPlace`. */
   const writeEntry = (block: Block, parent: BlockId | null, order: string, textPlace: TextPlace | undefined, storesType = true): void => {
     if (entries.has(block.id)) {
@@ -1051,11 +1122,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
     }
-    const entry = createEntry(block, parent, order, textPlace, storesType);
+    const waiting = storesType ? typeToStore(block, parent) : undefined;
+    const entry = createEntry(waiting === undefined ? block : { ...block, type: waiting.type, attrs: waiting.attrs ?? {} }, parent, order, textPlace, storesType);
     entries.set(block.id, entry);
     setStored(block.id, { parent, order });
     storeSuggestion(block.id, entry, block.suggestion);
-    if (storesType) storeTypeAndAttrs(block.id, block.type, block.attrs);
+    if (waiting !== undefined) storedOtherwise.add(block.id);
+    if (storesType && waiting === undefined) storeTypeAndAttrs(block.id, block.type, block.attrs);
     else typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
     if (textPlace !== undefined) {
       places.set(block.id, textPlace);
@@ -1111,6 +1184,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const removed of shownSubtree(id).reverse()) {
       for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
       clearText(removed);
+      noteWaitingType(removed);
       entries.delete(removed);
       unplace(removed);
       setStored(removed, undefined);
@@ -1457,6 +1531,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     placedLocally = [];
     editorTypesAndAttrs.clear();
     editorSuggestions.clear();
+    heldBack = undefined;
+    fitting = new WeakMap();
+    storedOtherwise.clear();
     const renamed = new Set<BlockId>();
     let hasHeldUpdates = false;
     ydoc.transact((transaction) => {
@@ -1495,9 +1572,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       editorTypesAndAttrs.delete(id);
       editorSuggestions.delete(id);
     }
+    heldBack = undefined;
     giveStoredAttrs(origin ?? null);
     revealBelow(moved, origin ?? null);
-    const changes = withPlaceholder([], takePlaceholder(), 0);
+    const taken = takePlaceholder();
+    const rootsBefore = siblingsOf(null).length;
+    // As for a peer's change of their types: they can also be hidden now, or no longer fit.
+    const corrections = storedOtherwise.size === 0 ? [] : operationsFromYEvents([], [], new Set(), new Set());
+    const changes = withPlaceholder(corrections, taken, rootsBefore);
     if (changes.length > 0) options.onRemoteTransaction({ ops: changes, actor: remoteActor, addToHistory: false }, origin ?? null);
     // They may have waited for the placeholder. The editor gets them as a peer's change, after its own.
     if (hasHeldUpdates) applyHeldUpdates(ydoc);
@@ -1672,6 +1754,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (event.keysChanged.has(field.boundary) || event.keysChanged.has(field.text)) touched.add(id);
     }
 
+    for (const id of storedOtherwise) {
+      structural.add(id);
+      retyped.add(id);
+    }
+    storedOtherwise.clear();
+
     // Keys that were missing while the Y.Doc held updates back and still are were deleted.
     if (!isHoldingUpdates()) {
       for (const id of readWhileWaiting) {
@@ -1726,7 +1814,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Without records (and none just removed from it), the text shows its formatting: Yjs's delta
       // is already what it shows, unless a pair was cut without it saying so.
       const isAsItsEventSays = reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared) && !cutTexts.has(shared);
-      const delta = isAsItsEventSays ? (event.delta as DeltaOp[]) : effectiveDelta(event.delta as DeltaOp[], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
+      const delta = isAsItsEventSays ? textDeltas.get(event)! : effectiveDelta(textDeltas.get(event)!, cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
       record(key, shared.segments.apply(delta));
     }
     const marked = reviewTexts === "all" ? sharedTexts.values() : reviewTexts;
@@ -1766,6 +1854,28 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (parent !== undefined && parent !== null) affectedParents.add(parent);
     }
     for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
+    // A block whose new parent waits keeps its last place only while its type may be there: its new
+    // type, or its last parent's, can land first. Otherwise it is not placed, as `readDoc` has it,
+    // until its parent lands (#736). A type that waits itself gives way instead (see settleUntyped).
+    const dropMisfit = (id: BlockId): void => {
+      const entry = entries.get(id);
+      const parent = positions.get(id)?.parent;
+      if (!readWhileWaiting.has(id) || entry === undefined || parent === undefined || entry.has(field.parent) || !entry.has(field.type)) return;
+      const holder: unknown = parent === null ? null : entries.get(parent);
+      // A peer can put anything in the map; only Y.Maps are blocks.
+      if (holder !== null && !(holder instanceof Y.Map && holder.has(field.type))) return;
+      if (allowsChild(holder === null ? null : readType(holder as Y.Map<unknown>), readType(entry))) return;
+      if (parent !== null) affectedParents.add(parent);
+      if (!previousPlaces.has(id)) previousPlaces.set(id, places.get(id));
+      structural.add(id);
+      setStored(id, undefined);
+    };
+    if (readWhileWaiting.size > 0) {
+      for (const id of new Set([...structural, ...retyped])) {
+        dropMisfit(id);
+        for (const child of [...(storedChildren.get(id) ?? [])]) dropMisfit(child);
+      }
+    }
     // A new child, even one that is hidden, can keep a parent from being left without shown children, or the reverse.
     for (const id of previousPlaces.keys()) {
       const parent = positions.get(id)?.parent;
@@ -2114,7 +2224,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const collect = (into: Y.YEvent<any>[]) => (events: Y.YEvent<any>[], transaction: Y.Transaction): void => {
     if (ownTransactions.has(transaction)) return;
     // Yjs computes changes lazily, and only while the transaction is being cleaned up.
-    for (const event of events) void (event instanceof Y.YTextEvent ? event.delta : event.changes);
+    for (const event of events) {
+      if (event instanceof Y.YTextEvent) textDeltas.set(event, deltaOf(event));
+      else void event.changes;
+    }
     into.push(...events);
   };
   const entriesObserver = (events: Y.YEvent<any>[], transaction: Y.Transaction): void => collect(pendingEntryEvents)(events, transaction);

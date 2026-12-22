@@ -24,7 +24,7 @@
     "@molat/present": "*",
     "@molat/sync": "*",
     "@molat/view": "*",
-    "yjs": "^13.6.0"
+    "yjs": "~13.6.9"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
