@@ -259,6 +259,23 @@ it("takes in edits from elsewhere that put the same text back somewhere else, in
   expect(performance.now() - began).toBeLessThan(5 * timeBudgetMs());
 }, 60_000);
 
+it("undoes a deletion in time after someone put in a very large quote and took the end of the line out bit by bit", () => {
+  let state = createState({ doc: { blocks: [paragraph("a", "one" + "z".repeat(5000)), paragraph("b", "bye")] } });
+  state = must(runCommand({ ...state, selection: { kind: "text", anchor: { blockId: "a", offset: 5003 }, head: { blockId: "b", offset: 3 } } }, "deleteBackward", undefined, actors[ann]!)).state;
+  // Each removal could be the text that one of the new lines ends with.
+  const ops: Operation[] = [{ type: "insert_block", parentId: null, index: 1, block: { id: "quote", type: "blockquote", children: Array.from({ length: 150_000 }, (_, i) => paragraph(`y${i}`, "y")) } }];
+  for (let i = 0; i < 2000; i++) ops.push({ type: "remove_inline", blockId: "a", offset: 5002 - i, length: 1 });
+  state = must(applyTransaction(state, { ops, actor: actors[ben]!, addToHistory: false }, { origin: "remote" })).state;
+  const run = () => {
+    const began = performance.now();
+    const undone = replay(state, actors[ann]!, "undo", { time: 1e6 });
+    if (!undone.ok) expect(undone.error.code).toBe("undo_conflict");
+    return performance.now() - began;
+  };
+  run();
+  expect(run()).toBeLessThan(4 * timeBudgetMs());
+}, 60_000);
+
 const commands = ["deleteBackward", "insertText", "splitBlock", "insertContent", "toggleList", "toggleContainer", "outdent"] as const;
 const keepsText: ReadonlySet<string> = new Set(["splitBlock", "toggleList", "toggleContainer", "outdent"]);
 const starts = [
