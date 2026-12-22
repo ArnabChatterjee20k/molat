@@ -80,17 +80,33 @@ describe("where the reader follows the spec and micromark did not", () => {
   });
 });
 
-describe("hostile Markdown at 1 MB reads within budget", () => {
+describe("hostile Markdown up to 1 MB reads in linear time", () => {
   const budget = timeBudgetMs();
   const megabyte = (unit: string): string => unit.repeat(Math.ceil(1_048_576 / unit.length)).slice(0, 1_048_576);
+  const halfMegabyte = (unit: string): string => unit.repeat(Math.ceil(524_288 / unit.length)).slice(0, 524_288);
+
+  // Openers with no closer, each of which would search the rest of the text. That search is a native
+  // `indexOf`, so fast that at 512 KB a rescan per opener could pass; at 1 MB these read in about
+  // 30 ms, far below the budget.
+  test.each(["a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ "])("one paragraph of %j, 1 MB", (unit) => {
+    const markdown = megabyte(unit);
+    const read = () => parseMarkdown(markdown, { maxDelimiters });
+    read();
+    expect(timeFastest(read).ms).toBeLessThan(budget);
+  });
 
   // Repeated openers and unmatched delimiters, one paragraph each; the shapes PR #10's reviews found
-  // quadratic in micromark or in the reader around it, and the constructs that scan ahead.
+  // quadratic in micromark or in the reader around it, and the constructs that scan ahead. Read at
+  // 512 KB: at 1 MB the slowest took over 500 ms on a slow runner (#687), and a character-by-character
+  // rescan per opener at 512 KB would still take far more than the budget. They are not growth checks because no one
+  // pair of sizes suits them all: the time per KB of each steps up once at its own size (between
+  // 64 KB and 512 KB for brackets, between 512 KB and 1 MB for `a!\n`), and a pair that straddles
+  // the step measures the step.
   test.each([
-    "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
+    "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "<a ", "</a ", '<a b="', "<a b='",
     "<a b=c ", "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "[a](<", '[a](b "', "](", "[", "a]", "![", "![[[a]", "[![a](b)", "[x]: <", "``a`", "&#", "&amp;",
-  ])("one paragraph of %j", (unit) => {
-    const markdown = megabyte(unit);
+  ])("one paragraph of %j, 512 KB", (unit) => {
+    const markdown = halfMegabyte(unit);
     const read = () => parseMarkdown(markdown, { maxDelimiters });
     read();
     expect(timeFastest(read).ms).toBeLessThan(budget);
@@ -139,8 +155,12 @@ describe("hostile Markdown at 1 MB reads within budget", () => {
 
   // A closer that finds no opener remembers where its search stopped, by position, so the next
   // closer of its kind stops there too, even after the delimiter there was paired and removed.
+  // About 457 KB: at 937 KB this took 517 ms of the 500 ms budget on a slow runner (#687). It is
+  // not a growth check: its 150k delimiters stay linked and live, so its time per KB keeps rising
+  // with size from the collector alone. Without the stop point, each of the 2500 closers rescans
+  // the 150k `~` before it: hundreds of millions of steps.
   test("emphasis closers whose stop point was paired away, with no delimiter cap", () => {
-    const markdown = "~a ".repeat(300_000) + "_a* b_ ".repeat(5_000);
+    const markdown = "~a ".repeat(150_000) + "_a* b_ ".repeat(2_500);
     const read = () => parseMarkdown(markdown);
     read();
     expect(timeFastest(read).ms).toBeLessThan(budget);
