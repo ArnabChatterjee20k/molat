@@ -9,6 +9,7 @@ import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./mode
 type Extra = { readonly [key: string]: JsonValue };
 import type { MolatError } from "./operation.ts";
 import type { AttrSpec } from "./schema.ts";
+import { isUnknownBlockSuggestion } from "./review.ts";
 import { contentLength, markKey, sliceContent } from "./inline.ts";
 
 // Content the schema doesn't know (a block type, mark, atom or attr from a newer client or a
@@ -18,9 +19,9 @@ import { contentLength, markKey, sliceContent } from "./inline.ts";
 
 /** One place where a document holds something the schema doesn't know. */
 export interface UnknownContent {
-  /** "block": a block of unknown type (its content and children are left alone). "extra": a field of `extra`. */
-  readonly kind: "block" | "mark" | "atom" | "attr" | "extra";
-  /** The unknown type, attr name or extra field name. */
+  /** "block": a block of unknown type (its content and children are left alone). "extra": a field of `extra`. "suggestion": a kind of block suggestion. */
+  readonly kind: "block" | "mark" | "atom" | "attr" | "extra" | "suggestion";
+  /** The unknown type, attr name, extra field name or suggestion kind. */
   readonly name: string;
   /** The block it is in (for "block", the block itself). */
   readonly blockId: BlockId;
@@ -36,6 +37,10 @@ function attrNames(specs: Readonly<Record<string, AttrSpec>> | undefined, attrs:
 function extraNames(extra: Extra | undefined, owner: string, blockId: BlockId, out: UnknownContent[]): void {
   if (typeof extra !== "object" || extra === null) return;
   for (const name of Object.keys(extra)) out.push({ kind: "extra", name, blockId, owner });
+}
+
+function unknownSuggestion(suggestion: Block["suggestion"] | null, blockId: BlockId, out: UnknownContent[]): void {
+  if (suggestion && isUnknownBlockSuggestion(suggestion)) out.push({ kind: "suggestion", name: suggestion.kind, blockId });
 }
 
 function unknownInMarks(schema: Schema, marks: readonly Mark[] | undefined, blockId: BlockId, out: UnknownContent[]): void {
@@ -75,6 +80,7 @@ function unknownInBlocks(schema: Schema, blocks: readonly Block[], out: UnknownC
     }
     for (const name of attrNames(spec?.attrs, block.attrs)) out.push({ kind: "attr", name, blockId: block.id, owner: block.type });
     extraNames(block.extra, block.type, block.id, out);
+    unknownSuggestion(block.suggestion, block.id, out);
     if (Array.isArray(block.content)) unknownInInlines(schema, block.content, block.id, out);
     if (Array.isArray(block.children)) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
   }
@@ -141,7 +147,7 @@ function readOnly(blockId: BlockId): MolatError {
 
 function unknownNames(found: readonly UnknownContent[]): MolatError {
   const first = found[0]!;
-  const what = first.kind === "attr" ? `attr "${first.name}" on ${first.owner}` : `${first.kind} type "${first.name}"`;
+  const what = first.kind === "attr" ? `attr "${first.name}" on ${first.owner}` : first.kind === "suggestion" ? `block suggestion kind "${first.name}"` : `${first.kind} type "${first.name}"`;
   return {
     code: "schema_violation",
     message: `Unknown ${what}: only remote changes may carry content this schema doesn't know.`,
@@ -216,6 +222,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       const spec = type === undefined ? undefined : schema.blocks.get(type);
       if (type !== undefined && !spec) found.push({ kind: "block", name: type, blockId: op.blockId });
       else for (const name of attrNames(spec?.attrs, op.attrs)) if (!kept.has(name)) found.push({ kind: "attr", name, blockId: op.blockId, owner: type });
+      unknownSuggestion(op.suggestion, op.blockId, found);
       break;
     }
     case "split_block": {
