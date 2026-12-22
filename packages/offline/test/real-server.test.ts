@@ -1,6 +1,8 @@
 import "fake-indexeddb/auto";
 import { createServer } from "node:net";
+import { createEditor, findBlock, tableGrid, type Block } from "@molat/engine";
 import { createCollabServer, createTokenAuthorizer, signToken, type CollabServer, type DocumentStore } from "@molat/server";
+import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { OfflineProvider, type OfflineProviderOptions } from "../src/index.ts";
@@ -167,6 +169,36 @@ describe("against the real molat-server", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(viewer.error).toBeNull();
     expect(viewer.status).toBe("synced");
+  });
+
+  it("a viewer of a table with a hidden cell stays connected, and gets the repair from an editor", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    await startServer(memoryStore(), port);
+    const url = `ws://127.0.0.1:${port}`;
+    const cell = (id: string, column: string): Block => ({ id, type: "table_cell", attrs: { column }, children: [{ id: `p${id}`, type: "paragraph", content: [{ text: id }] }] });
+    const isShown = (doc: Y.Doc): boolean => {
+      const table = findBlock(readDoc(doc), "t");
+      const grid = table && tableGrid(table);
+      return grid?.ok === true && grid.value.placeOfCell("hidden") !== undefined;
+    };
+    const writer = open({ ...setup, url });
+    await waitFor(() => writer.status === "synced", "the writer synced");
+    const seed = bindYDoc(writer.doc, { onRemoteTransaction: () => {} });
+    seed.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "t", type: "table", children: [{ id: "c0", type: "table_column" }, { id: "r0", type: "table_row", children: [cell("a", "c0"), cell("hidden", "gone")] }] } }]);
+    seed.destroy();
+    await waitFor(() => writer.status === "synced", "the table synced");
+
+    const viewer = open({ databaseName: `${setup.databaseName}-viewer`, documentId: setup.documentId, url, token: () => token("read") });
+    await waitFor(() => readDoc(viewer.doc).blocks.length === 1, "the viewer to load the document");
+    const viewerEditor = createEditor({ doc: readDoc(viewer.doc) });
+    bindEditor(viewer.doc, viewerEditor, { canWrite: false });
+    bindEditor(writer.doc, createEditor({ doc: readDoc(writer.doc) }), { canWrite: true });
+    expect(isShown(writer.doc)).toBe(true);
+    await waitFor(() => isShown(viewer.doc), "the viewer to get the repair");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(viewerEditor.doc).toEqual(readDoc(writer.doc));
+    expect([viewer.isReadOnly, viewer.error, viewer.status, viewer.pendingChanges]).toEqual([false, null, "synced", 0]);
   });
 
   it("does not confirm an edit until the server has stored it", async () => {

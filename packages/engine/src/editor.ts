@@ -16,6 +16,7 @@ import { INSERTION_MARK, DELETION_MARK } from "./review.ts";
 import { addEdit, applyTransaction, createState, finishDraft, startDraft } from "./state.ts";
 import type { AppliedTransaction, Draft, EditorState, SuggestionMode, SuggestionRun } from "./state.ts";
 import { createSuggestionMode, directCommands, isSameActor, runAfter } from "./suggest.ts";
+import { repairTables } from "./table-commands.ts";
 
 export interface EditorOptions {
   readonly schema?: Schema;
@@ -40,6 +41,13 @@ export interface Editor extends EditorController {
    * any other change.
    */
   applyRemote(transaction: Transaction): Result<Transaction>;
+  /**
+   * Repairs the tables whose cells concurrent edits or an outside merge left hidden, so their text can
+   * be reached, as a change by `system:table-repair` that undo leaves alone. Changes nothing, and tells
+   * no listener, when no table needs it. Call it after loading a doc that isn't shared; `bindEditor`
+   * calls it for a shared one, on the clients that can write to it.
+   */
+  repairTables(): Result;
   /** Typed form of `run`. */
   command<N extends CommandName>(name: N, ...args: CommandArgs[N] extends undefined ? [] : [CommandArgs[N]]): Result;
 }
@@ -265,6 +273,13 @@ export function createEditor(options: EditorOptions = {}): Editor {
     },
     applyRemote(transaction: Transaction): Result<Transaction> {
       return applyFrom("remote", transaction);
+    },
+    repairTables(): Result {
+      const previous = state;
+      const repaired = repairTables(previous);
+      if (!repaired.ok) return repaired;
+      if (repaired.value.transaction.ops.length > 0) commit(previous, repaired.value);
+      return ok();
     },
     subscribe(listener) {
       listeners.add(listener);

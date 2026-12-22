@@ -26,7 +26,10 @@ async function open(): Promise<void> {
   }
 
   const editor = createEditor({ doc: readDoc(ydoc) });
-  bindEditor(ydoc, editor);
+  const binding = bindEditor(ydoc, editor, { canWrite: true });
+  provider.onChange(() => {
+    if (provider.isReadOnly) binding.setCanWrite(false);
+  });
   const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
   // The headless editor can't measure or focus, so the view does.
   const controller = Object.assign(editor, { rectOf: (target: Parameters<Editor["rectOf"]>[0]) => view.rectOf(target), focus: () => view.focus() });

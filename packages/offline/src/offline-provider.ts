@@ -249,9 +249,20 @@ export class OfflineProvider {
     if (state === "too-large") {
       return { code: "document-too-large", message: "the server refused an edit that would make the document too large" };
     }
-    if (this.isServerReadOnly) return { code: "read-only", message: "the server does not accept edits from this client" };
+    if (this.isReadOnly) return { code: "read-only", message: "the server does not accept edits from this client" };
     if (state === "refused") return { code: "refused", message: "the server refused this client and asked it not to retry" };
     return null;
+  }
+
+  /**
+   * True once the server refused an edit because this user may only read (4403): edits are no longer sent.
+   * Then call `setCanWrite(false)` on the editor's binding. A new connection (a reload, or another tab taking
+   * over) starts at false again, so false doesn't say the user may edit; take that from the role the host knows.
+   */
+  get isReadOnly(): boolean {
+    if (this.isLeading) return this.connection?.isReadOnly ?? false;
+    if (this.leadership.isLeader) return false;
+    return this.sharedState?.isReadOnly ?? false;
   }
 
   /** True when this tab owns the server connection for the document. */
@@ -318,13 +329,6 @@ export class OfflineProvider {
     this.channel?.close();
     if (this.ownsAwareness) this.awareness.destroy();
     this.listeners.clear();
-  }
-
-  /** The connection is read-only (the server lowered this user's role), as the leader knows it. */
-  private get isServerReadOnly(): boolean {
-    if (this.isLeading) return this.connection?.isReadOnly ?? false;
-    if (this.leadership.isLeader) return false;
-    return this.sharedState?.isReadOnly ?? false;
   }
 
   private get connectionState(): ConnectionState | null {

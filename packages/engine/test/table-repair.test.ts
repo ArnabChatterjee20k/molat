@@ -181,6 +181,16 @@ describe("repairTables", () => {
     expect(layout(state.doc)).toEqual(["x y q z .", "v u _ z w"]);
   });
 
+  it("keeps an orphan holding text in each of 100 rows, all in one new column (#678)", () => {
+    const rows = Array.from({ length: 100 }, (_, r) => [`a${r}`, `b${r}`]);
+    const table = edit(anchoredTable(rows), (block) => (block.type === "table_row" ? { ...block, children: [...block.children!, cell(`o${block.id.slice(2)}`, "gone")] } : block));
+    const state = repaired(docWith(table));
+    const repairedTable = findBlock(state.doc, "t")!;
+    expectWellFormed(repairedTable);
+    expect(repairedTable.children!.filter((child) => child.type === "table_column").map((column) => column.id)).toEqual(["c0", "c1", "o0.column"]);
+    expect(layout(state.doc)).toEqual(rows.map(([a, b], r) => `${a} ${b} o${r}`));
+  });
+
   it("anchors a table written without columns, and leaves well-formed tables alone", () => {
     const state = repaired(docWith(positionalTable([["a/r2", "b"], ["c"]])));
     expectWellFormed(findBlock(state.doc, "t")!);
@@ -284,6 +294,23 @@ describe("repairTables on hostile documents", () => {
     const past = [cell("a", "c0"), cell("b", "c1"), ...Array.from({ length: 60_000 }, (_, i) => cell(`o${i}`, "gone", ""))];
     const skipped = timed(rowOf(past));
     expect(skipped.ok && skipped.value.transaction.ops).toEqual([]);
+  });
+
+  it("leaves a table with tens of thousands of orphans holding text alone, within budget (#688 review)", () => {
+    const orphan = (id: string) => cell(id, "gone", "x");
+    const unchanged = (doc: Doc) => {
+      const result = timed(doc);
+      expect(result.ok && result.value.transaction.ops).toEqual([]);
+    };
+    // One row, where each orphan needs a new column of its own.
+    unchanged(rowOf([cell("a", "c0"), cell("b", "c1"), ...Array.from({ length: 32_000 }, (_, i) => orphan(`o${i}`))]));
+    // Many rows, one orphan each.
+    const rows = (count: number, cells: (r: number) => Block[]): Block[] => Array.from({ length: count }, (_, r) => ({ id: `r${r}`, type: "table_row", children: cells(r) }));
+    const tableOf = (id: string, children: Block[]): Block => ({ id, type: "table", children: [{ id: `${id}c`, type: "table_column" }, ...children] });
+    unchanged({ blocks: [tableOf("t", rows(16_000, (r) => [cell(`a${r}`, "tc"), orphan(`o${r}`)])), paragraph("after")] });
+    // Many tables, each just under the cap on kept cells, whose orphans all reach the last row: no two share a new column.
+    const reaching = (t: number): Block => tableOf(`t${t}`, rows(1, () => []).concat(Array.from({ length: 1_200 }, (_, r) => ({ id: `t${t}r${r}`, type: "table_row", children: [0, 1].map((i) => cell(`t${t}o${r}_${i}`, "gone", "x", { rowspan: 1_200 })) }))));
+    unchanged({ blocks: [...Array.from({ length: 10 }, (_, t) => reaching(t)), paragraph("after")].map((block, t) => (block.type === "table" ? { ...block, children: block.children!.filter((child) => child.id !== "r0") } : { ...block, id: `after${t}` })) });
   });
 
   it("folds a few dozen captions, and leaves a table with many more as it is, within budget", () => {
