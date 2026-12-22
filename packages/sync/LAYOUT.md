@@ -97,7 +97,11 @@ block always stays in its text. Moving a block never touches its text.
   touch such marks are sent as `remove_mark` + `add_mark` for the range, from what the text shows,
   and a local `remove_mark`, or an `add_mark` that clears a conflicting mark, also clears hidden
   marks on its range so they never reappear.
-  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
+  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both. With none,
+  the engine's default schema gives the mark rules, as it does for an editor created without one
+  (#729). Before that, clients with no schema stored `comment`, `insertion` and `deletion` by type
+  alone, so a second one replaced the first. Such keys are still read, and removing the mark clears
+  them; a mark stored under both keys shows once.
 
 ## Review marks
 
@@ -279,7 +283,7 @@ children at once, such as the cells of a table row deleted by two column deletes
 either, and the same goes for the blocks above it; it shows again once a child is stored in it.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
 engine's default schema does (the one an editor created without a schema uses). This differs
-from the binding's other uses of the schema, where "no schema" means every type is allowed
+(like the mark rules above) from the binding's other uses of the schema, where "no schema" means every type is allowed
 anywhere. Other blocks with no stored child (atoms, text blocks, containers of types the schema
 doesn't know, which the editor accepts empty) are not affected, and neither is the smallest block
 of a parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).
@@ -303,12 +307,14 @@ gets `set_block` plus a full text replace for that block.
 - **Remote:** for every Yjs transaction the binding did not make, it emits a `Transaction` with
   `addToHistory: false`. It works from the Yjs events only and an index of where every block sits,
   so a remote keystroke costs one Y.Text delta, not a re-read of the document. Remote structural
-  changes come out as `insert_block` (a new subtree in one op), `move_block` (with `from`),
+  changes come out as `insert_block` (a new subtree in one op), `split_block`, `move_block` (with `from`),
   `remove_block` and `set_block` (with `previous`); text changes as `insert_inline`,
-  `remove_inline`, `add_mark` and `remove_mark`. A remote `split_block` or `merge_block` arrives as
-  the equivalent insert/remove plus text ops. Each shared text's delta is mapped onto its
-  segments; text that a boundary change hands from one block to another comes out as a removal
-  from one and an insertion into the other. A shown text block whose segment itself changed (its
+  `remove_inline`, `add_mark` and `remove_mark`. A new block that takes over text of a
+  shown block comes out as a `split_block` (then a `move_block` when it belongs somewhere else, as
+  after Enter in a list item), so carets, selections and undo steps follow the text (at most 100 splits of one block per change; past that, new blocks arrive with their text).
+  A remote `merge_block` arrives as the equivalent remove plus text ops. Each shared text's delta
+  is mapped onto its segments; other text that a boundary change hands from one block to another
+  comes out as a removal from one and an insertion into the other. A shown text block whose segment itself changed (its
   entry names a new boundary, after two replicas re-inserted the same id) is removed and
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new

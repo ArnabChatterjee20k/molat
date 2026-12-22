@@ -185,3 +185,55 @@ describe("selection mapping", () => {
     expect(controller.selection).toEqual(before);
   });
 });
+
+describe("someone else's edit before selectionchange", () => {
+  const sync = { kind: "system", id: "sync" } as const;
+  const caretAt = (blockId: string, offset: number): Selection => ({ kind: "text", anchor: { blockId, offset }, head: { blockId, offset } });
+
+  /** Focused, with the model's caret at the end of p1 and the DOM's moved to the start of p2 by the browser. */
+  function moved() {
+    const mounted = mount(paragraphs("one", "two", "three"));
+    // happy-dom fires selectionchange at once; a browser fires it later.
+    document.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), { capture: true, signal: quiet.signal });
+    mounted.view.focus();
+    mounted.controller.select(caretAt("p1", 3));
+    const to = mounted.view.domFromPoint({ blockId: "p2", offset: 0 })!;
+    document.getSelection()!.setBaseAndExtent(to.node, to.offset, to.node, to.offset);
+    expect(mounted.controller.selection).toEqual(caretAt("p1", 3));
+    return mounted;
+  }
+  let quiet = new AbortController();
+  afterEach(() => {
+    quiet.abort();
+    quiet = new AbortController();
+  });
+
+  it("keeps the move, carried through the edit", () => {
+    const { controller, view } = moved();
+    controller.applyRemote({ ops: [{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "> " }] }], actor: sync, addToHistory: false });
+    expect(controller.selection).toEqual(caretAt("p2", 2));
+    expect(view.selectionFromDOM()).toEqual(caretAt("p2", 2));
+  });
+
+  it("falls back to the model's caret when the edit removes the block the caret moved to", () => {
+    const { controller, view } = moved();
+    controller.applyRemote({ ops: [{ type: "remove_block", blockId: "p2" }], actor: sync, addToHistory: false });
+    expect(controller.selection).toEqual(caretAt("p1", 3));
+    expect(view.selectionFromDOM()).toEqual(caretAt("p1", 3));
+  });
+
+  it("leaves the caret where this person's own edit puts it", () => {
+    const { controller, view } = moved();
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "x" }] }], actor: controller.actor, selectionAfter: caretAt("p3", 1) });
+    expect(controller.selection).toEqual(caretAt("p3", 1));
+    expect(view.selectionFromDOM()).toEqual(caretAt("p3", 1));
+  });
+
+  it("doesn't take a selection the model already moved on from", () => {
+    const { controller, view } = moved();
+    view.readDOMSelection();
+    controller.select(caretAt("p3", 2));
+    controller.applyRemote({ ops: [{ type: "insert_inline", blockId: "p3", offset: 0, inlines: [{ text: "x" }] }], actor: sync, addToHistory: false });
+    expect(controller.selection).toEqual(caretAt("p3", 3));
+  });
+});

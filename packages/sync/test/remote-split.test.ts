@@ -1,0 +1,273 @@
+// Someone else's Enter reaches an editor as a split, so what points into the text follows it (#720).
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
+import { createEditor, findBlock, type Actor, type Block, type Doc, type Editor, type Point, type Selection, type Transaction } from "@molat/engine";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { bindEditor, bindYDoc, createPresence, readDoc, type YDocBinding } from "../src/index.ts";
+
+interface Person {
+  readonly editor: Editor;
+  readonly ydoc: Y.Doc;
+  readonly binding: YDocBinding;
+  readonly heard: Transaction[];
+}
+
+/** People on one document. `deliver` brings everyone up to date: each gets what they miss as one update. */
+function together(blocks: readonly Block[], ...names: string[]): { people: Person[]; deliver(): void } {
+  const first = new Y.Doc();
+  first.clientID = 100;
+  bindYDoc(first, { onRemoteTransaction: () => {} }).applyOperations(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
+  const people = names.map((id, i) => {
+    const ydoc = new Y.Doc();
+    ydoc.clientID = i + 1;
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(first));
+    const editor = createEditor({ doc: readDoc(ydoc), actor: { kind: "user", id } });
+    const heard: Transaction[] = [];
+    // Without onRemoteRefused, a transaction the engine refuses throws.
+    const binding = bindEditor(ydoc, editor);
+    editor.subscribe((change) => change.actor.id !== id && heard.push(change.transaction));
+    return { editor, ydoc, binding, heard };
+  });
+  return {
+    people,
+    deliver() {
+      for (const from of people) for (const to of people) if (from !== to) Y.applyUpdate(to.ydoc, Y.encodeStateAsUpdate(from.ydoc, Y.encodeStateVector(to.ydoc)));
+    },
+  };
+}
+
+const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: text === "" ? [] : [{ text }] });
+const at = (blockId: string, offset: number): Point => ({ blockId, offset });
+const range = (anchor: Point, head: Point): Selection => ({ kind: "text", anchor, head });
+const caret = (blockId: string, offset: number): Selection => range(at(blockId, offset), at(blockId, offset));
+
+function select(person: Person, selection: Selection): void {
+  expect(person.editor.apply({ ops: [], actor: person.editor.actor, selectionAfter: selection, addToHistory: false }).ok).toBe(true);
+}
+
+function type(person: Person, text: string): void {
+  expect(person.editor.command("insertText", { text }).ok).toBe(true);
+}
+
+/** Text of every text block, in document order. */
+function lines(doc: Doc): string[] {
+  const textOf = (block: Block): string[] => (block.content ? [block.content.map((inline) => ("text" in inline ? inline.text : "*")).join("")] : (block.children ?? []).flatMap(textOf));
+  return doc.blocks.flatMap(textOf);
+}
+
+/** The text on each side of a point in its block. */
+function around(doc: Doc, point: Point): string {
+  const text = lines({ blocks: [findBlock(doc, point.blockId)!] })[0]!;
+  return `${text.slice(0, point.offset)}|${text.slice(point.offset)}`;
+}
+
+function shown(person: Person): string[] {
+  const { doc, selection } = person.editor;
+  return selection.kind === "text" ? [around(doc, selection.anchor), around(doc, selection.head)] : ["blocks"];
+}
+
+describe("someone else's Enter", () => {
+  it.each([
+    { where: "before the caret", caretAt: 8, expected: "wo|rld" },
+    { where: "right at the caret", caretAt: 6, expected: "|world" },
+    { where: "after the caret", caretAt: 3, expected: "hel|lo " },
+  ])("$where", ({ caretAt, expected }) => {
+    const { people, deliver } = together([paragraph("p", "hello world")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("p", caretAt));
+    select(ben, caret("p", 6));
+    ben.editor.command("splitBlock");
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["hello ", "world"]);
+    expect(shown(ana)).toEqual([expected, expected]);
+  });
+
+  it("at the end of the line leaves the caret there", () => {
+    const { people, deliver } = together([paragraph("p", "hello")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("p", 5));
+    select(ben, caret("p", 5));
+    ben.editor.command("splitBlock");
+    deliver();
+    expect(ana.editor.selection).toEqual(caret("p", 5));
+  });
+
+  it("inside a selection leaves the same text selected, in either direction", () => {
+    for (const isBackward of [false, true]) {
+      const { people, deliver } = together([paragraph("p", "hello world")], "ana", "ben");
+      const [ana, ben] = people as [Person, Person];
+      select(ana, isBackward ? range(at("p", 8), at("p", 2)) : range(at("p", 2), at("p", 8)));
+      select(ben, caret("p", 6));
+      ben.editor.command("splitBlock");
+      deliver();
+      expect(shown(ana)).toEqual(isBackward ? ["wo|rld", "he|llo "] : ["he|llo ", "wo|rld"]);
+    }
+  });
+
+  it("in a list item takes the caret into the new item", () => {
+    const item: Block = { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("p", "hello world")] }, { id: "j", type: "list_item", children: [paragraph("q", "next")] }] };
+    const { people, deliver } = together([item], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("p", 8));
+    select(ben, caret("p", 6));
+    ben.editor.command("splitBlock");
+    deliver();
+    expect(findBlock(ana.editor.doc, "l")!.children).toHaveLength(3);
+    expect(ana.editor.doc).toEqual(ben.editor.doc);
+    expect(shown(ana)[1]).toBe("wo|rld");
+  });
+
+  it("twice, with typing and formatting around it, in one update", () => {
+    const { people, deliver } = together([paragraph("p", "one two three")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, range(at("p", 5), at("p", 10)));
+    select(ben, range(at("p", 9), at("p", 13)));
+    ben.editor.command("toggleMark", { type: "bold" });
+    select(ben, caret("p", 4));
+    ben.editor.command("splitBlock");
+    type(ben, "> ");
+    select(ben, caret((ben.editor.selection as { head: Point }).head.blockId, 6));
+    ben.editor.command("splitBlock");
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["one ", "> two ", "three"]);
+    expect(ana.editor.doc).toEqual(ben.editor.doc);
+    expect(shown(ana)).toEqual(["> t|wo ", "th|ree"]);
+  });
+
+  it("before text just typed: undo takes that text back out of the new block", () => {
+    const { people, deliver } = together([paragraph("p", "hello world")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("p", 11));
+    type(ana, "!!");
+    deliver();
+    select(ben, caret("p", 6));
+    ben.editor.command("splitBlock");
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["hello ", "world!!"]);
+    expect(ana.editor.command("undo").ok).toBe(true);
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["hello ", "world"]);
+    expect(ben.editor.doc).toEqual(ana.editor.doc);
+    expect(ana.editor.command("redo").ok).toBe(true);
+    expect(lines(ana.editor.doc)).toEqual(["hello ", "world!!"]);
+    // And the Enter itself can be undone by who pressed it, with the caret going back too.
+    deliver();
+    expect(ben.editor.command("undo").ok).toBe(true);
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["hello world!!"]);
+  });
+
+  it("keeps the new block's type, attrs and suggestion", () => {
+    const heading: Block = { id: "h", type: "heading", attrs: { level: 2 }, content: [{ text: "Title text" }] };
+    const { people, deliver } = together([heading], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    ben.editor.command("setSuggesting", { on: true });
+    select(ana, caret("h", 8));
+    select(ben, caret("h", 6));
+    ben.editor.command("splitBlock");
+    deliver();
+    expect(ana.editor.doc).toEqual(ben.editor.doc);
+    expect(readDoc(ana.ydoc)).toEqual(ana.editor.doc);
+    expect(shown(ana)[0]).toBe("te|xt");
+  });
+
+  it("moves the caret shown for someone else", () => {
+    const actors: Actor[] = ["ana", "ben", "cy"].map((id) => ({ kind: "user", id }));
+    const { people, deliver } = together([paragraph("p", "hello world")], "ana", "ben", "cy");
+    const [ana, ben, cy] = people as [Person, Person, Person];
+    const rooms = [ana, cy].map(({ ydoc, binding }, i) => {
+      const awareness = new Awareness(ydoc);
+      return { awareness, presence: createPresence(awareness, { actor: actors[i * 2]!, binding }) };
+    });
+    const share = (): void => applyAwarenessUpdate(rooms[1]!.awareness, encodeAwarenessUpdate(rooms[0]!.awareness, [ana.ydoc.clientID]), "net");
+    select(ana, caret("p", 8));
+    rooms[0]!.presence.setSelection(ana.editor.selection);
+    share();
+    select(ben, caret("p", 6));
+    ben.editor.command("splitBlock");
+    deliver();
+    const seen = (): string => around(cy.editor.doc, (rooms[1]!.presence.peers()[0]!.selection as { head: Point }).head);
+    // Where the caret was shared before the Enter, and as ana's editor shares it afterwards.
+    expect(seen()).toBe("wo|rld");
+    rooms[0]!.presence.setSelection(ana.editor.selection);
+    share();
+    expect(seen()).toBe("wo|rld");
+    for (const { awareness } of rooms) awareness.destroy();
+  });
+});
+
+describe("any edits", () => {
+  const step = fc.record({ who: fc.nat(1), what: fc.constantFrom("split", "split", "type", "delete", "bold", "undo", "deliver", "indent", "list"), from: fc.nat(60), to: fc.nat(60) });
+
+  /** A selection between two places counted over the document's text. */
+  const between = (doc: Doc, from: number, to: number): Selection | null => {
+    const points: Point[] = [];
+    const visit = (block: Block): void => {
+      if (block.content) for (let i = 0; i <= lines({ blocks: [block] })[0]!.length; i++) points.push(at(block.id, i));
+      block.children?.forEach(visit);
+    };
+    doc.blocks.forEach(visit);
+    return points.length === 0 ? null : range(points[from % points.length]!, points[to % points.length]!);
+  };
+
+  it("the engine takes every remote change, and the editors end up equal to the Y.Docs", () => {
+    fc.assert(
+      fc.property(fc.array(step, { maxLength: 25 }), (steps) => {
+        const { people, deliver } = together(
+          [paragraph("p", "hello world"), { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("q", "first item")] }] }, { id: "b", type: "blockquote", children: [paragraph("r", "quoted text")] }],
+          "ana",
+          "ben",
+        );
+        for (const { who, what, from, to } of steps) {
+          const { editor } = people[who]!;
+          if (what === "deliver") {
+            deliver();
+            continue;
+          }
+          const selection = between(editor.doc, from, what === "delete" || what === "bold" ? to : from);
+          if (selection) select(people[who]!, selection);
+          // A command that doesn't apply here is refused, which is fine.
+          if (what === "split") editor.command("splitBlock");
+          else if (what === "type") editor.command("insertText", { text: "xy" });
+          else if (what === "delete") editor.command("deleteBackward");
+          else if (what === "bold") editor.command("toggleMark", { type: "bold" });
+          else if (what === "undo") editor.command("undo");
+          else if (what === "indent") editor.command("indent");
+          else editor.run("toggleList", { type: "bullet_list" });
+        }
+        deliver();
+        deliver();
+        const [ana, ben] = people as [Person, Person];
+        expect(ana.editor.doc).toEqual(readDoc(ana.ydoc));
+        expect(ben.editor.doc).toEqual(readDoc(ben.ydoc));
+        expect(ana.editor.doc).toEqual(ben.editor.doc);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+describe("many Enters in one block at once", () => {
+  it("are written within the time budget", () => {
+    const build = (count: number): (() => void) => {
+      const content = Array.from({ length: count * 2 }, (_, i) => ({ text: "ab", ...(i % 2 === 0 ? { marks: [{ type: "bold" }] } : {}) }));
+      const { people, deliver } = together([{ id: "p", type: "paragraph", content }], "ana", "ben");
+      const [ana, ben] = people as [Person, Person];
+      const ops = Array.from({ length: count - 1 }, (_, i) => ({ type: "split_block" as const, blockId: "p", offset: (count - 1 - i) * 4, newBlockId: `n${count - 1 - i}` }));
+      expect(ben.editor.apply({ ops, actor: ben.editor.actor }).ok).toBe(true);
+      return () => {
+        deliver();
+        expect(lines(ana.editor.doc)).toHaveLength(count);
+        expect(ana.editor.doc).toEqual(ben.editor.doc);
+      };
+    };
+    build(50)();
+    const deliverMany = build(2000);
+    const start = performance.now();
+    deliverMany();
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+});
