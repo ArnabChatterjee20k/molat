@@ -1,6 +1,7 @@
 import { ATTRS_CHANGE_EVENT, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
+import { contentOf, isUnderReview, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -263,6 +264,7 @@ class View implements EditorView, InputHost {
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
+    this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
@@ -949,33 +951,53 @@ class View implements EditorView, InputHost {
   }
 
   /**
-   * The browser copies the DOM selection itself, unless it runs across placeholders: then what it
-   * covers is put on the clipboard here, with the blocks behind each placeholder drawn outside the document.
+   * The browser copies the DOM selection itself, unless it runs across placeholders or text shown as
+   * suggested or commented on: then `#ownCopyOf` is put on the clipboard.
    */
   #onCopy(event: ClipboardEvent): void {
-    if (this.isComposing || this.#isFromCustomElement(event) || !this.tree.hasDeferred || !event.clipboardData) return;
-    const sel = this.root.ownerDocument.getSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
-    const copied = this.#copyAcrossPlaceholders(sel.getRangeAt(0));
-    if (!copied) return;
-    event.preventDefault();
-    event.clipboardData.setData("text/plain", copied.text);
-    event.clipboardData.setData("text/html", copied.html);
+    if (this.isComposing || this.#isFromCustomElement(event) || !event.clipboardData) return;
+    const range = this.#selectedRange();
+    if (range && this.#putOwnCopy(range, event.clipboardData)) event.preventDefault();
   }
 
-  /** What a DOM range covers, with the blocks behind its placeholders drawn outside the document; null when it covers no placeholder. */
-  #copyAcrossPlaceholders(range: Range): { html: string; text: string } | null {
+  /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
+  #onDragStart(event: DragEvent): void {
+    if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
+    const range = this.#selectedRange();
+    if (range && event.target instanceof Node && event.target.nodeType === Node.TEXT_NODE && range.intersectsNode(event.target)) this.#putOwnCopy(range, event.dataTransfer);
+  }
+
+  #selectedRange(): Range | null {
+    const sel = this.root.ownerDocument.getSelection();
+    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+  }
+
+  /** Puts `#ownCopyOf` a range in `data`. False, with `data` untouched, when the browser's copy is right. */
+  #putOwnCopy(range: Range, data: DataTransfer): boolean {
+    const copied = this.#ownCopyOf(range);
+    if (!copied) return false;
+    resolveAddresses(copied.content, this.root.ownerDocument.baseURI);
+    data.setData("text/plain", copied.text);
+    data.setData("text/html", copied.content.innerHTML);
+    return true;
+  }
+
+  /**
+   * What a DOM range covers, with the blocks behind its placeholders drawn outside the document and
+   * without the marking of suggestions and comments. Null when it covers neither, so nothing needs changing.
+   */
+  #ownCopyOf(range: Range): { content: HTMLElement; text: string } | null {
+    const coversPlaceholder = this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
+    if (!coversPlaceholder && !isUnderReview(range, this.root)) return null;
     // Built in a document with no window, so undrawn images don't start loading and custom elements don't upgrade.
     const doc = (this.#clipboardDocument ??= this.root.ownerDocument.implementation.createHTMLDocument(""));
-    const holder = doc.createElement("div");
-    holder.append(doc.importNode(range.cloneContents(), true));
-    const placeholders = holder.querySelectorAll(`[${DEFERRED_ATTR}]`);
-    if (placeholders.length === 0) return null;
-    for (const placeholder of placeholders) {
+    const content = contentOf(range, this.root, doc);
+    for (const placeholder of content.querySelectorAll(`[${DEFERRED_ATTR}]`)) {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
       placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
     }
-    return { html: holder.innerHTML, text: plainTextOf(holder) };
+    removeReviewMarking(content);
+    return { content, text: coversPlaceholder ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString() };
   }
 
   #onCut(event: ClipboardEvent): void {
@@ -984,16 +1006,11 @@ class View implements EditorView, InputHost {
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
     this.readDOMSelection();
-    const copied = this.tree.hasDeferred ? this.#copyAcrossPlaceholders(sel.getRangeAt(0)) : null;
-    if (copied) {
-      event.clipboardData.setData("text/plain", copied.text);
-      event.clipboardData.setData("text/html", copied.html);
-      this.run("deleteSelection");
-      return;
-    }
-    const holder = this.root.ownerDocument.createElement("div");
-    holder.append(sel.getRangeAt(0).cloneContents());
-    event.clipboardData.setData("text/plain", sel.toString());
+    const range = sel.getRangeAt(0);
+    const copied = this.#ownCopyOf(range);
+    const holder = copied?.content ?? this.root.ownerDocument.createElement("div");
+    if (!copied) holder.append(range.cloneContents());
+    event.clipboardData.setData("text/plain", copied?.text ?? sel.toString());
     event.clipboardData.setData("text/html", holder.innerHTML);
     // Same deletion as Backspace: unknown blocks and atoms inside a range stay, an exact single-atom
     // or whole-block selection is removed. The copy above is what the clipboard holds.

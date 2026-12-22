@@ -12,20 +12,25 @@ const links = [
   "https://en.wikipedia.org/wiki/Hypertext",
 ];
 
-/** Whether molat-server answers here. It says in JSON what is wrong with a request for no image; a static host or a proxy with no server doesn't. */
-async function hasMolatServer(): Promise<boolean> {
-  const response = await fetch("/image").catch(() => null);
+/**
+ * Whether molat-server serves this route. It says in JSON what is wrong with a request that names no page or image. A
+ * static host, a proxy with no server, or a server with the route turned off doesn't.
+ */
+async function isServed(route: "/image" | "/unfurl"): Promise<boolean> {
+  const response = await fetch(route).catch(() => null);
   return response?.headers.get("content-type")?.startsWith("application/json") ?? false;
 }
 
-const isServed = await hasMolatServer();
-document.getElementById("no-server")!.hidden = isServed;
+const hasImages = await isServed("/image");
+const hasServer = hasImages || (await isServed("/unfurl"));
+document.getElementById("no-server")!.hidden = hasServer;
+document.getElementById("images-off")!.hidden = hasImages || !hasServer;
 const list = document.getElementById("embeds")!;
 for (const link of links) {
   const element = document.createElement("molat-embed") as MolatEmbed;
-  if (isServed) element.imageSource = (url) => `/image?url=${encodeURIComponent(url)}`;
+  if (hasImages) element.imageSource = (url) => `/image?url=${encodeURIComponent(url)}`;
   else element.setAttribute("thumbnails", "none");
-  if (isServed && token !== null) {
+  if (hasServer && token !== null) {
     element.setAttribute("unfurl", "/unfurl?doc=doc-1");
     element.unfurlHeaders = () => ({ authorization: `Bearer ${token}` });
   }

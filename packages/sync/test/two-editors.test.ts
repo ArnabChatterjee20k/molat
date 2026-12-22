@@ -188,16 +188,12 @@ describe("marks stored by their type alone, by an older client with no schema (#
 const kinds = ["type", "remove", "split", "removeBlock", "retype", "move", "undo", "redo", "accept", "reject", "comment", "format"] as const;
 const edit = fc.record({ side: fc.nat(1), kind: fc.constantFrom(...kinds), at: fc.nat(), size: fc.integer({ min: 1, max: 4 }), target: fc.nat(), delivers: fc.array(fc.nat(), { maxLength: 3 }) });
 
-/** A block no edit removes or moves, so the document never loses its last block: the engine refuses an empty one. */
-const keptBlock = "kept";
-
 /** Makes one edit in an editor, as its user would; one the editor refuses changes nothing. */
 function makeEdit(editor: Editor, { kind, at, size, target }: { kind: (typeof kinds)[number]; at: number; size: number; target: number }, newId: () => string): void {
   const placed = placedBlocks(editor.doc);
   const block = placed[at % Math.max(1, placed.length)];
   if (block === undefined) return;
   const { id: blockId, content } = block.block;
-  if (blockId === keptBlock && (kind === "removeBlock" || kind === "move")) return;
   const length = (content ?? []).reduce((sum, inline) => sum + ("text" in inline && typeof inline.text === "string" ? inline.text.length : 1), 0);
   const offset = target % (length + 1);
   const to = Math.min(length, offset + size);
@@ -241,7 +237,7 @@ describe("two editors in suggestion mode", () => {
   ])("%s: each editor equals its Y.Doc after every edit and delivery, and both end the same", (_, schema) => {
     fc.assert(
       fc.property(fc.array(edit, { maxLength: 30 }), (edits) => {
-        const pair = new Pair([p("a", "hello a"), p("b", "hello b"), { id: "q", type: "blockquote", children: [p("q1", "quote")] }, p(keptBlock, "kept")], schema);
+        const pair = new Pair([p("a", "hello a"), p("b", "hello b"), { id: "q", type: "blockquote", children: [p("q1", "quote")] }], schema);
         for (const { editor } of pair.sides) editor.run("setSuggesting", { on: true });
         let ids = 0;
         for (const { side, delivers, ...step } of edits) {

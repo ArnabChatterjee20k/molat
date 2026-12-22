@@ -66,13 +66,17 @@ function describe(block: Block, suggestion: BlockSuggestion): string {
   }
 }
 
+/** Takes the marking of a block suggestion off a block's element. */
+export function unmarkSuggestedBlock(dom: HTMLElement): void {
+  for (const name of [BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR, SUGGESTED_FROM_ATTR, "aria-description"]) dom.removeAttribute(name);
+}
+
 /** Puts the block's suggestion on its element, or takes the marking off when it has none. */
 export function markSuggestedBlock(dom: HTMLElement, block: Block): void {
   // A view can be handed blocks from anywhere; one that isn't a block suggestion shows as none.
   const suggestion = isBlockSuggestion(block.suggestion) ? block.suggestion : null;
   if (!suggestion) {
-    if (!dom.hasAttribute(BLOCK_SUGGESTION_ATTR)) return;
-    for (const name of [BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR, SUGGESTED_FROM_ATTR, "aria-description"]) dom.removeAttribute(name);
+    if (dom.hasAttribute(BLOCK_SUGGESTION_ATTR)) unmarkSuggestedBlock(dom);
     return;
   }
   dom.setAttribute(BLOCK_SUGGESTION_ATTR, suggestion.suggestion);
