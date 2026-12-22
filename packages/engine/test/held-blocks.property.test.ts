@@ -1,4 +1,4 @@
-// A run of operations edits the children lists it made itself in place (#643). Anyone outside the run
+// A run of operations edits the children (#643) and content (#776) lists it made itself in place. Anyone outside the run
 // may keep a document, block or list they were given, so none of those may ever change. Everything
 // given out here is frozen, which makes a stray write throw, and compared with a deep copy at the end.
 import fc from "fast-check";
@@ -7,7 +7,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { applyOperation, commandNames, createEditor, createState, defaultSchema, defineBlock, fail, findBlock, findBlockSuggestions, findPlace, invertOperations, ok, runCommand } from "../src/index.ts";
 import type { Actor, Block, BlockCommandContext, BlockId, Doc, Editor, EditorState, Operation, Selection } from "../src/index.ts";
 import { runOperation, startRun } from "../src/apply-operation.ts";
-import { blockOf, nextBlock, peekBlock, peekSiblings, previousBlock, siblingsOf } from "../src/doc-index.ts";
+import { blockOf, nextBlock, nextTextBlock, peekBlock, peekSiblings, previousBlock, previousTextBlock, shellOf, siblingsOf } from "../src/doc-index.ts";
 import type { DocView } from "../src/doc-index.ts";
 import { contentLength } from "../src/inline.ts";
 import { createSuggestionMode } from "../src/suggest.ts";
@@ -100,7 +100,7 @@ function randomOperation(blocks: readonly Block[], choose: Chooser, newId: Block
   const texts = blocks.filter((block) => block.content);
   const textId = texts.length > 0 ? choose.of(texts).id : "none";
   const parentId = choose.of([null, ...blocks.filter((block) => block.children).map((block) => block.id)]);
-  switch (choose.number() % 8) {
+  switch (choose.number() % 10) {
     case 0:
       return { type: "remove_block", blockId };
     case 1:
@@ -114,9 +114,13 @@ function randomOperation(blocks: readonly Block[], choose: Chooser, newId: Block
     case 5:
       return { type: "set_block", blockId, attrs: {} };
     case 6:
-      return { type: "remove_inline", blockId: textId, offset: 0, length: 1 };
+      return { type: "remove_inline", blockId: textId, offset: choose.number() % 4, length: choose.number() % 3 };
+    case 7:
+      return { type: "add_mark", blockId: textId, from: choose.number() % 3, to: 3, mark: { type: "bold" } };
+    case 8:
+      return { type: "remove_mark", blockId: textId, from: choose.number() % 3, to: 3, markType: "bold" };
     default:
-      return { type: "insert_inline", blockId: textId, offset: 0, inlines: [{ text: "x" }] };
+      return { type: "insert_inline", blockId: textId, offset: choose.number() % 4, inlines: [{ text: "x" }, { type: "hard_break" }] };
   }
 }
 
@@ -155,7 +159,7 @@ function editorKeeping(doc: Doc, keeper: Keeper, choose: Chooser): Editor {
 
 /**
  * What a command does from a state, or the error it throws, with new ids counted up. With `isCopying`
- * every operation copies the lists it changes, as all did before #643: a run sees none as its own.
+ * every operation copies the lists it changes, as all did before #643 and #776: a run sees none as its own.
  */
 function outcomeOf(state: EditorState, name: string, args: Record<string, unknown> | undefined, isSuggesting: boolean, isCopying: boolean): unknown {
   let count = 0;
@@ -289,7 +293,7 @@ describe("documents, blocks and lists given out", () => {
         const choose = chooser(picks);
         const run = startRun(keeper.keep(createState({ doc }).doc), defaultSchema);
         let alone: Doc = structuredClone(run.view.doc);
-        const readers: ((view: DocView, id: BlockId) => unknown)[] = [(view) => view.doc, blockOf, siblingsOf, nextBlock, previousBlock, (view) => siblingsOf(view, null)];
+        const readers: ((view: DocView, id: BlockId) => unknown)[] = [(view) => view.doc, blockOf, contentOf, siblingsOf, nextBlock, previousBlock, nextTextBlock, previousTextBlock, (view) => siblingsOf(view, null)];
         const done: Operation[] = [];
         const apply = (op: Operation): void => {
           const applied = runOperation(run, op);
@@ -330,6 +334,11 @@ describe("documents, blocks and lists given out", () => {
     );
   });
 });
+
+/** What `shellOf` lets a reader keep: not the children. */
+function contentOf(view: DocView, id: BlockId): unknown {
+  return shellOf(view, id)?.content;
+}
 
 /** The blocks of a run's doc, without counting as a read that keeps them. */
 function blocksInRun(view: DocView): Block[] {
