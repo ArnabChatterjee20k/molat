@@ -13,17 +13,25 @@ const authors: readonly Actor[] = [
 ];
 const reviewer: Actor = { kind: "user", id: "reviewer" };
 
-type Shape = "text" | "empty" | "rule" | { readonly quote: readonly Shape[] };
+type Shape = "text" | "empty" | "rule" | { readonly quote: readonly Shape[] } | { readonly list: readonly (readonly Shape[])[] };
 
 const textArb = fc.constantFrom<Shape>("text", "text", "text", "empty");
 // Rules only at the top: Backspace joins past one at the end of a quote, and then a range from there covers it only in the document with suggestions.
 const leafArb = fc.oneof({ weight: 4, arbitrary: textArb }, { weight: 1, arbitrary: fc.constant<Shape>("rule") });
 const quoteArb = (inner: fc.Arbitrary<Shape>): fc.Arbitrary<Shape> => fc.record({ quote: fc.array(inner, { minLength: 1, maxLength: 3 }) });
-const shapeArb = fc.oneof({ weight: 3, arbitrary: leafArb }, { weight: 2, arbitrary: quoteArb(fc.oneof({ weight: 3, arbitrary: textArb }, { weight: 1, arbitrary: quoteArb(textArb) })) });
+const listArb: fc.Arbitrary<Shape> = fc.record({
+  list: fc.array(fc.array(fc.oneof({ weight: 4, arbitrary: textArb }, { weight: 1, arbitrary: quoteArb(textArb) }), { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 3 }),
+});
+const shapeArb = fc.oneof(
+  { weight: 3, arbitrary: leafArb },
+  { weight: 2, arbitrary: quoteArb(fc.oneof({ weight: 3, arbitrary: textArb }, { weight: 1, arbitrary: quoteArb(textArb) })) },
+  { weight: 2, arbitrary: listArb },
+);
 const docArb = fc.array(shapeArb, { minLength: 1, maxLength: 4 }).map((shapes): Doc => {
   let count = 0;
   const build = (shape: Shape): Block => {
     const id = `b${++count}`;
+    if (typeof shape === "object" && "list" in shape) return { id, type: "bullet_list", children: shape.list.map((item) => ({ id: `b${++count}`, type: "list_item", children: item.map(build) })) };
     if (typeof shape === "object") return { id, type: "blockquote", children: shape.quote.map(build) };
     if (shape === "rule") return { id, type: "horizontal_rule" };
     return { id, type: "paragraph", content: shape === "text" ? [{ text: `t${id.slice(1)}` }] : [] };
@@ -39,7 +47,7 @@ interface Edit {
   readonly at: number;
   readonly to: number;
   readonly offset: number;
-  readonly command: "deleteBackward" | "splitBlock" | "insertText" | "toggleContainer" | "deleteSelection" | "setBlockType" | "move" | "removeBlock";
+  readonly command: "toggleList" | "deleteBackward" | "splitBlock" | "insertText" | "toggleContainer" | "deleteSelection" | "setBlockType" | "move" | "removeBlock";
 }
 
 const editArb: fc.Arbitrary<Edit> = fc.record({
@@ -47,7 +55,7 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
   at: fc.nat(30),
   to: fc.nat(30),
   offset: fc.nat(3),
-  command: fc.constantFrom<Edit["command"]>("deleteBackward", "deleteBackward", "splitBlock", "insertText", "toggleContainer", "toggleContainer", "deleteSelection", "setBlockType", "move", "move", "removeBlock"),
+  command: fc.constantFrom<Edit["command"]>("deleteBackward", "deleteBackward", "splitBlock", "insertText", "toggleList", "toggleContainer", "deleteSelection", "setBlockType", "move", "move", "removeBlock"),
 });
 
 const idsOf = (doc: Doc): string[] => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
@@ -141,7 +149,7 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
   const anchor = point(first);
   // Enter in a line that another block is suggested to join puts the new block between the two (#702).
   if (edit.command === "splitBlock" && isSuggesting && joinedFrom(doc, texts[first]!.id).length > 1) return null;
-  const isRange = edit.command === "toggleContainer" || edit.command === "deleteSelection";
+  const isRange = edit.command === "toggleContainer" || edit.command === "toggleList" || edit.command === "deleteSelection";
   const head = isRange ? point(Math.min(first + (edit.to % 3), texts.length - 1)) : anchor;
   const editor = createEditor({ doc, actor, now: () => 0, selection: { kind: "text", anchor, head } });
   if (isSuggesting) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
@@ -157,7 +165,7 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
       case "removeBlock": {
         const targets = all(accepted.blocks).filter((block) => childrenOf(accepted, null).length > 1 || !accepted.blocks.includes(block));
         const target = targets[edit.at % targets.length];
-        const parent = all(accepted.blocks).find((block) => block.children?.some((child) => child.id === target.id));
+        const parent = all(accepted.blocks).find((block) => block.children?.some((child) => child.id === target!.id));
         if (!target) return null;
         // With all text gone, accepting adds an empty line for the caret, where depends on the order.
         if ([...textBlocks({ blocks: [target] })].length === texts.length) return null;
@@ -184,6 +192,8 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
         const here = childrenOf(doc, parentId).filter((block) => block.id !== moving.id);
         return apply([{ type: "move_block", blockId: moving.id, parentId, index: before ? here.findIndex((block) => block.id === before.id) : here.length }]);
       }
+      case "toggleList":
+        return editor.run("toggleList", { type: "bullet_list" });
       default:
         return editor.run(edit.command);
     }

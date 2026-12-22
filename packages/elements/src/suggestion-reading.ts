@@ -38,7 +38,10 @@ export type SuggestionDetailsLookup = (suggestionId: string) => SuggestionDetail
 
 /** Everything one suggestion id covers: its inserted and struck text, and the blocks it would add, remove or change. */
 export interface PendingSuggestion extends Suggestion {
-  /** The blocks with a block suggestion of this id, in document order. */
+  /**
+   * The blocks with a block suggestion of this id, in document order. A moved block stands for its
+   * move, so the empty block that keeps its former place is listed only when it is all there is.
+   */
   readonly blocks: readonly SuggestedBlock[];
   /** Where it starts: its first text, or its first block (`text` is null) when that comes earlier. */
   readonly start: { readonly blockId: BlockId; readonly text: TextRange | null };
@@ -102,6 +105,10 @@ function readSuggestions(marked: readonly Block[]): readonly PendingSuggestion[]
     const known = blocksById.get(change.suggestion);
     if (known) known.push(change);
     else blocksById.set(change.suggestion, [change]);
+  }
+  for (const [id, blocks] of blocksById) {
+    const shown = blocks.filter((block) => block.moved === undefined);
+    if (shown.length > 0) blocksById.set(id, shown);
   }
   const placeOf = (blockId: BlockId) => order.get(blockId) ?? 0;
   const suggestions: PendingSuggestion[] = [];
@@ -167,7 +174,13 @@ export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { reado
         // Its text is already shown when the same suggestion wrote it.
         return { kind: change.kind, label: `New block: ${name}`, text: block && suggestion.insertions.length === 0 ? textPreview(block, 80) : "" };
       case "remove":
+        // The moved block is gone: only its former place is left.
+        if (change.moved !== undefined) return { kind: change.kind, label: "Moved block no longer here", text: "" };
         return { kind: change.kind, label: `Remove block: ${name}`, text: block ? textPreview(block, 80) : "" };
+      case "move": {
+        const was = block && change.previous ? `, was ${previousTypeName(block, change.previous)}` : "";
+        return { kind: change.kind, label: `Move block: ${name}${was}`, text: block ? textPreview(block, 80) : "" };
+      }
       case "split":
         return { kind: change.kind, label: "New paragraph break", text: "" };
       case "join":

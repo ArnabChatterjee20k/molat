@@ -378,6 +378,11 @@ function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   }
   if (isOwn && pending.kind === "move") {
     // Joined to the block it would join in its former place too: the move is taken back, and the join suggested there.
+    // Back in a container suggested for removal, its text would go with it.
+    const spot = formerPlaceOf(view, source);
+    const spotParent = spot ? placeOf(view, spot.id)!.parentId : null;
+    const removedHome = spotParent === null ? undefined : removedAround(view, spotParent);
+    if (removedHome) return pendingChange(removedHome);
     const back = putBack(d, source);
     if (!back.ok) return back;
     return keptTextNear(view, source.id, "before")?.id === into.id ? suggestJoin(d, mode, op) : pendingChange(source);
@@ -647,6 +652,11 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   // A suggested join is to the block before it, which must stay the same one.
   const joined = joinAcrossEdge(view, block);
   if (joined) return pendingChange(joined);
+  // A block whose former place is in this one could not be put back there from inside it.
+  for (let current = target; current !== null; current = placeOf(view, current)!.parentId) {
+    const spot = formerPlaceOf(view, blockOf(view, current)!);
+    if (spot && isWithin(view, spot.id, block.id)) return pendingChange(blockOf(view, current)!);
+  }
   if (ownInsertedAround(view, block.id, mode.actor)) {
     // New content moves with its suggestion, or, out of the new block it came with, gets one of its own.
     const isMarked = block.suggestion?.kind === "insert" || (target !== null && ownInsertedAround(view, target, mode.actor) !== undefined);
@@ -654,15 +664,11 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     return !moved.ok || isMarked ? moved : plain(d, { type: "set_block", blockId: block.id, suggestion: blockSuggestionOf(mode, "insert") });
   }
   if (isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
+  if ([...d.state.schema.listItems.values()].includes(block.type)) return suggestionUnsupported("moving a list item");
   const inserted = insertedAround(view, block.id);
   if (inserted) return pendingChange(inserted);
   const pending = pendingSuggestion(block);
   if (block.suggestion !== undefined && (pending === undefined || !isOwnSuggestion(pending, mode.actor) || pending.kind === "join")) return pendingChange(block);
-  // A block whose former place is in this one could not be put back there from inside it.
-  for (let current = target; current !== null; current = placeOf(view, current)!.parentId) {
-    const spot = formerPlaceOf(view, blockOf(view, current)!);
-    if (spot && isWithin(view, spot.id, block.id)) return pendingChange(blockOf(view, current)!);
-  }
   let index = op.index;
   let suggestion: BlockSuggestion | undefined;
   if (pending === undefined || pending.kind === "set") {

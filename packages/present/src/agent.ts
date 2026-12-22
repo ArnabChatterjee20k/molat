@@ -13,6 +13,7 @@ import {
   ok,
   readDoc,
   topLevelHash,
+  withoutFormerPlaces,
   type AgentBlock,
   type Block,
   type BlockId,
@@ -268,7 +269,8 @@ export function planSlideUpdate(doc: Doc, request: Readonly<Record<string, unkno
     }
   }
 
-  const topLevel = new Map(doc.blocks.map((block, index) => [block.id, index]));
+  // Indexes count what a read shows, as every index an agent sends does.
+  const topLevel = new Map(withoutFormerPlaces(doc).blocks.map((block, index) => [block.id, index]));
   const indexOf = (block: Block) => topLevel.get(block.id)!;
   const anchor = slide.body[0] ? indexOf(slide.body[0]) : slide.title ? indexOf(slide.title) + 1 : topLevel.get(slide.blockIds[0]!)!;
   const ops: Operation[] = [];

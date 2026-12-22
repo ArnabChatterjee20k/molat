@@ -1371,7 +1371,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const itemId = place.parentId!;
     const item = block(d, itemId);
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
-    if (exitsEmptyItem && isEmptyLine && keptChildren(d, item).length === 1) return liftItem(d, itemId);
+    if (exitsEmptyItem && isEmptyLine && keptChildren(d, item).every((child) => child.id === target.id || isJoinedOut(d, child, itemId))) return liftItem(d, itemId);
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const listId = parentOf(d, itemId)!;

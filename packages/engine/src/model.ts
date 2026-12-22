@@ -66,8 +66,8 @@ export interface Block {
  * - "set": its type and attrs are a suggested change from `previous`. Reject sets `previous` back.
  *
  * A document can hold a kind from a newer client. It stays on the block as it is, but counts as no
- * suggestion: `findBlockSuggestions` leaves it out, accepting and rejecting never touch it, and a new
- * suggestion on the block takes its place.
+ * suggestion: `findBlockSuggestions` leaves it out, accepting and rejecting never touch it, and
+ * suggestion mode refuses an edit that would put another suggestion in its place.
  */
 export interface BlockSuggestion {
   readonly kind: "insert" | "split" | "join" | "remove" | "move" | "set";

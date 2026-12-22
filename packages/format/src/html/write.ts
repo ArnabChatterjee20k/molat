@@ -1,5 +1,5 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun } from "@molat/engine";
+import { isTextRun, withoutFormerPlaces } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline } from "@molat/engine";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
@@ -18,7 +18,7 @@ export interface HtmlWriteOptions {
 /** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. A chart that follows a table is written with the table's data as it is now. */
 export function toHTML(doc: Doc, options: HtmlWriteOptions = {}): string {
   const customBlocks = new Map((options.blocks ?? []).filter((definition) => definition.toHTML !== undefined && definition.spec.kind === "atom").map((definition) => [definition.type, definition]));
-  return withSafeUrls(resolveChartSources(doc).blocks).map((block) => writeBlock(block, undefined, undefined, customBlocks)).join("");
+  return withSafeUrls(resolveChartSources(withoutFormerPlaces(doc)).blocks).map((block) => writeBlock(block, undefined, undefined, customBlocks)).join("");
 }
 
 /** What a custom block's `toHTML` gives for the block, or null when it gives nothing the writer may keep. */

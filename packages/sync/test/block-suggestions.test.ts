@@ -518,12 +518,14 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
   if (blocks.length === 0) return undefined;
   const block = blocks[pick(blocks.length)]!;
   const id = ledger.freshId();
-  const kinds = block.content !== undefined ? ["insert", "split", "join", "remove", "set"] : ["insert", "remove"];
+  const kinds = block.content !== undefined ? ["insert", "split", "join", "remove", "set", "move", "moved"] : ["insert", "remove", "move"];
   const kind = kinds[pick(kinds.length)]!;
   const suggestion: BlockSuggestion =
     kind === "split" ? splitFrom(id, blocks[pick(blocks.length)]!.id)
     : kind === "join" ? joined(id)
     : kind === "remove" ? removed(id)
+    : kind === "move" ? { ...removed(id), kind: "move", from: blocks[pick(blocks.length)]!.id }
+    : kind === "moved" ? { ...removed(id), moved: blocks[pick(blocks.length)]!.id }
     : kind === "set" ? { kind: "set", suggestion: id, author: { kind: "agent", id: "helper", model: "m1" }, previous: { blockType: "paragraph" } }
     : inserted(id);
   return { type: "set_block", blockId: block.id, suggestion };
@@ -532,6 +534,7 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
 /**
  * Accepting or rejecting the suggestion of `block` (whose previous sibling is `before`), as plain ops:
  * - insert: accept clears it; reject removes the block (or clears it when it is the only block).
+ * - move: either way clears it; where it goes back to is the engine's work.
  * - remove: accept removes the block (or clears it, as above); reject clears it.
  * - split: accept clears it; reject joins the block into the text block before it (or clears it when there is none).
  * - join: accept joins the block into the text block before it (or clears it); reject clears it.
@@ -548,6 +551,8 @@ function resolution(doc: Doc, block: Block, before: Block | undefined, accepts: 
       return accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
     case "remove":
       return !accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
+    case "move":
+      return clear;
     case "split":
       return accepts ? clear : join;
     case "join":
