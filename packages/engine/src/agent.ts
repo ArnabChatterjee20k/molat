@@ -11,7 +11,7 @@ import type { Operation, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { runOperation, startRun } from "./apply-operation.ts";
 import { quotedId } from "./quoted-id.ts";
-import { withoutSuggestionMarks } from "./review.ts";
+import { pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
 import { applyTransaction, checkExpectedBlocks } from "./state.ts";
 import type { EditorState } from "./state.ts";
 
@@ -187,6 +187,7 @@ function checkRequest(request: unknown, name: string): Result<Record<string, unk
 }
 
 function viewOfBlock(block: Block, parentId: BlockId | null, index: number): AgentBlock {
+  const suggestion = pendingSuggestion(block);
   return {
     id: block.id,
     type: block.type,
@@ -197,7 +198,7 @@ function viewOfBlock(block: Block, parentId: BlockId | null, index: number): Age
     ...(block.content !== undefined ? { content: block.content, text: contentText(block.content) } : {}),
     ...(block.children !== undefined ? { children: block.children.map((child) => child.id) } : {}),
     ...(block.extra !== undefined ? { extra: block.extra } : {}),
-    ...(block.suggestion !== undefined ? { suggestion: viewOfSuggestion(block.suggestion) } : {}),
+    ...(suggestion !== undefined ? { suggestion: viewOfSuggestion(suggestion) } : {}),
   };
 }
 

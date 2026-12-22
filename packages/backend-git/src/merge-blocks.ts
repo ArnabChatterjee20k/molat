@@ -53,10 +53,18 @@ function idsInTree(blocks: readonly Block[], into: Set<BlockId> = new Set()): Se
 function keyOf(value: unknown): string {
   return JSON.stringify(value, (_name, part: unknown) => {
     if (typeof part !== "object" || part === null || Array.isArray(part)) return part;
+    const names = Object.keys(part);
+    // Most objects (text runs, marks) already list their keys in order: they are written as they are.
+    if (isSorted(names)) return part;
     const sorted: Record<string, unknown> = Object.create(null);
-    for (const name of Object.keys(part).sort()) sorted[name] = (part as Record<string, unknown>)[name];
+    for (const name of names.sort()) sorted[name] = (part as Record<string, unknown>)[name];
     return sorted;
   });
+}
+
+function isSorted(names: readonly string[]): boolean {
+  for (let i = 1; i < names.length; i++) if (names[i - 1]! > names[i]!) return false;
+  return true;
 }
 
 /**

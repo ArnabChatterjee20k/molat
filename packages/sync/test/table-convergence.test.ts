@@ -214,6 +214,18 @@ describe("concurrent table edits (property)", () => {
     );
     // CI's 1000 runs take several seconds; the same allowance as the engine's history properties.
   }, 60_000);
+
+  const step = (replica: number, command: (typeof commands)[number], pick = 0): Step => ({ kind: "edit", replica, command: commands.indexOf(command), pick });
+  const deliver = (pick: number): Step => ({ kind: "deliver", pick });
+
+  it("recorded: a row left with only a cell whose update hasn't arrived, while the row's type waits (#337)", () => {
+    // r0 gets r1's first, third and last update. The merge leaves the new row one cell, which is in the second.
+    runReplicas(2, [step(1, "insertRowBefore"), step(1, "insertColumnBefore"), step(1, "toggleHeaderRow"), deliver(0), deliver(582525669), step(1, "mergeCells", 178130928), deliver(173574535)], 0);
+  });
+
+  it("recorded: captions added at once, with a column inserted between them (#684)", () => {
+    runReplicas(2, [step(1, "toggleCaption"), step(0, "deleteColumn"), step(1, "insertColumnBefore"), step(0, "toggleCaption")], 0);
+  });
 });
 
 describe("repair racing a merge keeps every cell's text (#619)", () => {

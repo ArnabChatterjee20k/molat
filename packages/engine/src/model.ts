@@ -62,6 +62,10 @@ export interface Block {
  * - "join": suggested join of this text block into the text block before it. Accept joins them.
  * - "remove": the block, with all it holds, is suggested for removal. Accept removes it.
  * - "set": its type and attrs are a suggested change from `previous`. Reject sets `previous` back.
+ *
+ * A document can hold a kind from a newer client. It stays on the block as it is, but counts as no
+ * suggestion: `findBlockSuggestions` leaves it out, accepting and rejecting never touch it, and a new
+ * suggestion on the block takes its place.
  */
 export interface BlockSuggestion {
   readonly kind: "insert" | "split" | "join" | "remove" | "set";

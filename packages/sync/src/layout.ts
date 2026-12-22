@@ -64,14 +64,17 @@ export function readType(entry: Y.Map<unknown>): string {
  * editor created without a schema uses). Types the schema doesn't know hold whatever they hold, none included.
  */
 export function needsChild(entry: unknown, schema: SchemaSpec | undefined): boolean {
-  if (!(entry instanceof Y.Map) || readKind(entry) !== "container") return false;
+  return entry instanceof Y.Map && readKind(entry) === "container" && isContainerType(readType(entry), schema);
+}
+
+/** Whether the schema (with none, the engine's default one) knows `type` as a container, which the editor refuses with no children. */
+export function isContainerType(type: string, schema: SchemaSpec | undefined): boolean {
   const blocks = (schema ?? defaultSchemaSpec).blocks;
-  const type = readType(entry);
   return Object.hasOwn(blocks, type) && blocks[type]!.kind === "container";
 }
 
 /**
- * Attrs and extra are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
+ * Attrs, extra and suggestions are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
  * of an object it stores in a Y.Map, so an own key called "constructor" would make it throw.
  * The names of the object's own keys (top level only) therefore get a "\u001e" in front when they
  * are "constructor" or already start with one; readers take it off again.
@@ -106,7 +109,7 @@ export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
 
 /** A block's pending suggestion, or undefined when it has none or a peer wrote one that isn't valid. */
 export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefined {
-  return readPeerSuggestion(entry.get(field.suggestion));
+  return readPeerSuggestion(fromStoredFields(entry.get(field.suggestion)));
 }
 
 /**
@@ -118,7 +121,8 @@ export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefin
  * type change, and a type change never brings back a suggestion a peer cleared at the same time.
  */
 export function writeSuggestion(entry: Y.Map<unknown>, suggestion: BlockSuggestion | null | undefined): void {
-  entry.set(field.suggestion, readPeerSuggestion(suggestion) ?? null);
+  const read = readPeerSuggestion(suggestion);
+  entry.set(field.suggestion, read === undefined ? null : toStoredFields(read as unknown as Attrs));
 }
 
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
@@ -174,7 +178,7 @@ export function createEntry(block: Block, parent: BlockId | null, order: string,
   if (extra !== undefined) entry.set(field.extra, toStoredFields(extra));
   // Only set, never read: the entry is not in a document yet (Yjs warns on a read), and it has no key yet.
   const suggestion = readPeerSuggestion(block.suggestion);
-  if (suggestion !== undefined) entry.set(field.suggestion, suggestion);
+  if (suggestion !== undefined) entry.set(field.suggestion, toStoredFields(suggestion as unknown as Attrs));
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);
@@ -234,6 +238,10 @@ export function readMarkAttrs(attrs: unknown): Attrs | undefined {
   return readPeerAttrs(attrs, undefined, extraKey);
 }
 
+/**
+ * How marks are stored under a schema. With none, the engine's default schema decides, as for an
+ * editor created without one: its editor stacks suggestions and comments, so they must stack here too (#729).
+ */
 export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
   const overlapping = new Set<string>();
   const conflicts = new Map<string, Set<string>>();
@@ -243,7 +251,7 @@ export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
     if (set === undefined) conflicts.set(a, (set = new Set()));
     set.add(b);
   };
-  for (const [type, spec] of Object.entries(schema?.marks ?? {})) {
+  for (const [type, spec] of Object.entries((schema ?? defaultSchemaSpec).marks)) {
     if (spec.allowsOverlap) overlapping.add(type);
     excludes.set(type, new Set(spec.excludes ?? []));
     for (const excluded of spec.excludes ?? []) {
@@ -298,9 +306,9 @@ export function attributesToMarks(attributes: Record<string, unknown> | undefine
     if (value === null || value === undefined || !isMarkKey(key)) continue;
     marks.push(markFromAttribute(key, value));
   }
-  if (encoding.conflicts.size === 0) return marks.sort(compareMarks);
-  const shown = marks.filter((mark) => !marks.some((other) => beats(other.type, mark.type, encoding)));
-  return shown.sort(compareMarks);
+  const shown = encoding.conflicts.size === 0 ? marks : marks.filter((mark) => !marks.some((other) => beats(other.type, mark.type, encoding)));
+  // One mark can be stored under two keys: with its attrs, and by its type alone from a client that had no rule for it.
+  return shown.sort(compareMarks).filter((mark, i, sorted) => i === 0 || compareMarks(sorted[i - 1]!, mark) !== 0);
 }
 
 /** Whether a mark of type `a` hides a mark of type `b` on the same text. */

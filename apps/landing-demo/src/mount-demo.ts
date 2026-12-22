@@ -166,11 +166,6 @@ export function mountDemo(box: HTMLElement): void {
     );
   };
 
-  /** Tells the editor about a caret move it hasn't heard of yet: a change from the agent would undo the move (#712). */
-  const keepCaretMove = (): void => {
-    if (editorElement.contains(document.activeElement)) editorElement.view?.readDOMSelection();
-  };
-
   // ---- Controls.
 
   const addTask = (): void => {
@@ -191,7 +186,6 @@ export function mountDemo(box: HTMLElement): void {
   });
   undoButton.addEventListener("click", () => void session.editor.command("undo"));
   offlineButton.addEventListener("click", () => {
-    keepCaretMove();
     if (session.isOnline) session.goOffline();
     else session.goOnline();
   });
@@ -213,7 +207,6 @@ export function mountDemo(box: HTMLElement): void {
   new IntersectionObserver((entries) => (isWatched = entries.at(-1)!.isIntersecting), { threshold: WATCHED_SHARE }).observe(box);
   setInterval(() => {
     if (!isWatched || session.agentStatus === "done") return;
-    keepCaretMove();
     session.runAgent(reducedMotion.matches);
   }, TICK_MS);
 }

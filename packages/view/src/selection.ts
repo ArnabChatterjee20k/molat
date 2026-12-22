@@ -133,6 +133,8 @@ export class SelectionMapping {
    * apart from a text range by shape, so this range reads back as that selection.
    */
   #blockRange: { selection: Selection; start: DOMPosition; end: DOMPosition } | null = null;
+  /** Where the DOM selection was when the model last had it. */
+  #read: Pick<globalThis.Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset"> | null = null;
   /**
    * The cell a cell selection started from and the one it reaches, which a blocks selection can't
    * say: as last read from the DOM, and as last set by the view. Reading the DOM to compare it with
@@ -436,8 +438,27 @@ export class SelectionMapping {
     return { anchor: selection.blockIds[0]!, head: selection.blockIds[selection.blockIds.length - 1]! };
   }
 
+  /** Remembers where the DOM selection is: the model has it, whether it was read from there or put there. */
+  markDOMSelectionRead(): void {
+    const sel = this.#root.ownerDocument.getSelection();
+    this.#read = sel && { anchorNode: sel.anchorNode, anchorOffset: sel.anchorOffset, focusNode: sel.focusNode, focusOffset: sel.focusOffset };
+  }
+
+  /** Whether the browser moved the DOM selection since the model last had it (selectionchange fires late). */
+  hasUnreadDOMSelection(): boolean {
+    const sel = this.#root.ownerDocument.getSelection();
+    const read = this.#read;
+    if (!sel) return false;
+    return !read || sel.anchorNode !== read.anchorNode || sel.anchorOffset !== read.anchorOffset || sel.focusNode !== read.focusNode || sel.focusOffset !== read.focusOffset;
+  }
+
   /** Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. */
   setDOMSelection(selection: Selection): void {
+    this.#moveDOMSelection(selection);
+    this.markDOMSelectionRead();
+  }
+
+  #moveDOMSelection(selection: Selection): void {
     const current = this.selectionFromDOM();
     if (current && sameSelection(current, selection)) return;
     const sel = this.#root.ownerDocument.getSelection();
