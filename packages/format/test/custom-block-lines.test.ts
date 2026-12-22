@@ -39,10 +39,13 @@ const anyLine = lineBlock("any_line", (text) => text, (line) => line);
 
 const atom = (id: string, type: string, value: string): Block => ({ id, type, attrs: { value } });
 const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
+const withoutIds = (blocks: readonly Block[]): unknown[] => blocks.map(({ id: _id, children, ...rest }) => ({ ...rest, ...(children ? { children: withoutIds(children) } : {}) }));
 const list = (...children: Block[]): Block => ({ id: "l1", type: "bullet_list", children: [{ id: "i1", type: "list_item", children }] });
 
-/** `doc` written with `writers` and read with `readers`. */
+/** `doc` written with `writers` and read with `readers`, after checking that without ids it reads back the same but for the ids. */
 function through(doc: Doc, writers: readonly BlockDefinition[], readers: readonly BlockDefinition[] = writers, schema = schemaWith([...new Map([...writers, ...readers].map((definition) => [definition.type, definition])).values()])): Doc {
+  const plain = toMarkdown(doc, { blocks: writers });
+  expect(withoutIds(unwrap(fromMarkdown(plain, schema, { blocks: readers })).blocks), plain).toEqual(withoutIds(doc.blocks));
   return unwrap(fromMarkdown(toMarkdown(doc, { ids: true, blocks: writers }), schema, { blocks: readers }));
 }
 
@@ -108,7 +111,7 @@ describe("a custom block's line read back", () => {
   test("the text of a block the reader's schema has as a container is not offered to blocks", () => {
     const doc: Doc = { blocks: [{ id: "n1", type: "note", content: [{ text: "https://example.com/a" }] }] };
     const container: SchemaSpec = { ...schemaWith([linkCard]), blocks: { ...schemaWith([linkCard]).blocks, note: { kind: "container", children: ["paragraph", "link_card"] } }, topLevel: [...baseSchema.topLevel, "note"] };
-    const read = through(doc, [linkCard], [linkCard], container);
+    const read = unwrap(fromMarkdown(toMarkdown(doc, { ids: true, blocks: [linkCard] }), container, { blocks: [linkCard] }));
     expect(read.blocks[0]!.children).toEqual([{ id: expect.any(String), type: "paragraph", content: [{ text: "https://example.com/a" }] }]);
   });
 });
@@ -144,6 +147,9 @@ const leafArb: fc.Arbitrary<Shape> = fc.oneof(
   fc.record({ kind: fc.constant("text" as const), text: fc.array(fc.constantFrom(...affixes, "a", "https://a.b/c", ")", "]", "![x](y)", "<!-- b:p9 -->", "\\"), { minLength: 1, maxLength: 4 }).map((parts) => parts.join("")).filter((text) => text !== "") }),
 );
 const containerArb: fc.Arbitrary<Shape> = fc.record({ kind: fc.constantFrom("quote" as const, "list" as const), children: fc.array(leafArb, { minLength: 1, maxLength: 3 }) });
+/** Custom blocks alone and in containers: text and images are written as Markdown, which a block the writer didn't know may still take. */
+const customArb: fc.Arbitrary<Shape> = fc.record({ kind: fc.constant("custom" as const), index: fc.nat(5), value: valueArb });
+const customShapesArb = fc.array(fc.oneof(customArb, fc.record({ kind: fc.constantFrom("quote" as const, "list" as const), children: fc.array(customArb, { minLength: 1, maxLength: 3 }) })), { minLength: 1, maxLength: 5 });
 const shapesArb = fc.array(fc.oneof({ weight: 3, arbitrary: leafArb }, { weight: 1, arbitrary: containerArb }), { minLength: 1, maxLength: 5 });
 
 function docOf(shapes: readonly Shape[], definitions: readonly BlockDefinition[]): Doc {
@@ -169,7 +175,6 @@ function docOf(shapes: readonly Shape[], definitions: readonly BlockDefinition[]
 }
 
 const definitionsArb = fc.uniqueArray(fc.constantFrom(...typeNames), { minLength: 1, maxLength: 4 }).chain((types) => fc.tuple(...types.map((type) => formArb.map((form) => definitionOf(type, form)))));
-const withoutIds = (blocks: readonly Block[]): unknown[] => blocks.map(({ id: _id, children, ...rest }) => ({ ...rest, ...(children ? { children: withoutIds(children) } : {}) }));
 const flat = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...flat(block.children ?? [])]);
 
 describe("random custom blocks (property)", () => {
@@ -187,22 +192,36 @@ describe("random custom blocks (property)", () => {
     );
   });
 
-  test("a reader that has only some of the blocks reads each as itself or as text, never as another block", () => {
+  test("without ids, a reader that has only some of the blocks never reads one as another", () => {
     fc.assert(
       fc.property(definitionsArb, shapesArb, fc.nat(15), (definitions, shapes, kept) => {
         const doc = docOf(shapes, definitions);
+        const types = new Set(definitions.map((definition) => definition.type));
+        const customIn = (blocks: readonly Block[]): Block[] => flat(blocks).filter((block) => types.has(block.type));
         const readers = definitions.filter((_, index) => kept & (1 << index));
-        const written = toMarkdown(doc, { ids: true, blocks: definitions });
-        const read = new Map(flat(unwrap(fromMarkdown(written, schemaWith(definitions), { blocks: readers })).blocks).map((block) => [block.id, block]));
-        for (const block of flat(doc.blocks)) {
-          const back = read.get(block.id);
-          if (back?.type !== block.type) {
-            // The line a reader without the block sees: it has no reader for it, and gives its text.
-            expect(readers.some((definition) => definition.type === block.type), written).toBe(false);
-            expect(definitions.some((definition) => definition.type === block.type), written).toBe(true);
-            expect(back === undefined || back.type === "paragraph" || back.type === "image", written).toBe(true);
-          } else if (!block.children) expect(back, written).toEqual(block);
+        const written = toMarkdown(doc, { blocks: definitions });
+        const read = customIn(unwrap(fromMarkdown(written, schemaWith(definitions), { blocks: readers })).blocks);
+        // The ones read as text or as an image are missing; the others are the document's own, in order.
+        const readerTypes = new Set(readers.map((definition) => definition.type));
+        let next = 0;
+        for (const block of customIn(doc.blocks)) {
+          const isRead = next < read.length && JSON.stringify(withoutIds([read[next]!])) === JSON.stringify(withoutIds([block]));
+          if (isRead) next++;
+          else expect(readerTypes.has(block.type), written).toBe(false);
         }
+        expect(next, written).toBe(read.length);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  test("with ids, every custom block reads back as itself whatever blocks and types the reader has", () => {
+    fc.assert(
+      fc.property(definitionsArb, definitionsArb, customShapesArb, fc.nat(15), (definitions, readers, shapes, passed) => {
+        const doc = docOf(shapes, definitions);
+        // The writer may not have been given every block of the document either.
+        const written = toMarkdown(doc, { ids: true, blocks: definitions.filter((_, index) => passed & (1 << index)) });
+        expect(unwrap(fromMarkdown(written, schemaWith(readers), { blocks: readers })), written).toEqual(doc);
       }),
       { numRuns: propertyRuns() },
     );

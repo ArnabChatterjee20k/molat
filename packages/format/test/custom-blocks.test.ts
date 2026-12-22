@@ -54,12 +54,18 @@ describe("custom blocks in Markdown", () => {
     expect(unwrap(fromMarkdown(text, customSchema, { blocks })).blocks.map((block) => block.type)).toEqual(["paragraph", "paragraph"]);
   });
 
-  test("an embed is written as its line, with ids as a comment, and round-trips with its id", () => {
+  test("an embed is written as its line without ids, and by its type with them, and round-trips with its id", () => {
     const doc: Doc = { blocks: [paragraph("p1", "Before"), embed("e1", "https://example.com/a?x=1&y=2"), paragraph("p2", "After")] };
     expect(toMarkdown(doc, { blocks })).toBe("Before\n\nhttps://example.com/a?x=1&y=2\n\nAfter\n");
     const withIds = toMarkdown(doc, { ids: true, blocks });
-    expect(withIds).toContain("https://example.com/a?x=1&y=2 <!-- b:e1 -->");
+    expect(withIds).toContain('<!-- block:embed b:e1 {"url":"https://example.com/a?x=1&y=2"} /-->');
     expect(unwrap(fromMarkdown(withIds, customSchema, { blocks }))).toEqual(doc);
+  });
+
+  test("a file that has the line with an id comment after it still reads as the block, with its id", () => {
+    const written = "Before <!-- b:p1 -->\n\nhttps://example.com/a <!-- b:e1 -->\n\n- https://example.com/i <!-- b:l1/i1/e2 -->\n";
+    const list: Block = { id: "l1", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [embed("e2", "https://example.com/i")] }] };
+    expect(unwrap(fromMarkdown(written, customSchema, { blocks }))).toEqual({ blocks: [paragraph("p1", "Before"), embed("e1", "https://example.com/a"), list] });
   });
 
   test("an embed inside a quote and a list item round-trips", () => {
@@ -99,9 +105,9 @@ describe("custom blocks in Markdown", () => {
     for (const line of lines) {
       const odd = defineBlock({ ...cardInput, toMarkdown: () => line, fromMarkdown: (text) => ({ url: text.replace(/^# /, "").split(" ")[0]! }) });
       const doc: Doc = { blocks: [embed("e1", "https://example.com/a")] };
-      const written = toMarkdown(doc, { ids: true, blocks: [odd] });
+      const written = toMarkdown(doc, { blocks: [odd] });
       expect(written).toContain("<!-- block:embed");
-      expect(unwrap(fromMarkdown(written, customSchema, { blocks: [odd] }))).toEqual(doc);
+      expect(unwrap(fromMarkdown(written, customSchema, { blocks: [odd], createId: () => "e1" }))).toEqual(doc);
     }
   });
 
@@ -117,8 +123,8 @@ describe("custom blocks in Markdown", () => {
       },
     });
     const doc: Doc = { blocks: [embed("e1", "https://example.com/a")] };
-    const written = toMarkdown(doc, { ids: true, blocks: [throwing] });
-    expect(unwrap(fromMarkdown(written, customSchema, { blocks: [throwing] }))).toEqual(doc);
+    const written = toMarkdown(doc, { blocks: [throwing] });
+    expect(unwrap(fromMarkdown(written, customSchema, { blocks: [throwing], createId: () => "e1" }))).toEqual(doc);
     expect(unwrap(fromMarkdown("https://example.com/a\n", customSchema, { blocks: [throwing] })).blocks[0]!.type).toBe("paragraph");
   });
 

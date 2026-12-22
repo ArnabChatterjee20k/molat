@@ -61,12 +61,9 @@ function lineBlocksOf(blocks: readonly BlockDefinition[], schema: SchemaSpec | u
   return blocks.filter((definition) => canReadLine(definition) && own(schema?.blocks, definition.type)?.kind === "atom");
 }
 
-/**
- * Whether `text` (what the writer is about to write for a custom block) reads as one paragraph of exactly
- * `line`, with or without a trailing id comment. Used to check the writer.
- */
-export function readsAsParagraphLine(text: string, line: string): boolean {
-  const { root, tags } = parse(text);
+/** Whether `line` (what the writer is about to write for a custom block) reads as one paragraph of exactly that line. */
+export function readsAsParagraphLine(line: string): boolean {
+  const { root, tags } = parse(line);
   const children = root.children;
   const [only] = children;
   return children.length === 1 && only!.type === "paragraph" && new MarkdownReader(undefined, tags).paragraphLine(only!)?.line === line;
