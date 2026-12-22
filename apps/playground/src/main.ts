@@ -5,7 +5,7 @@ import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
 import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
-import { BackendError, type CommentStore } from "@molat/backend";
+import type { CommentStore } from "@molat/backend";
 import { createMolatAssetStore } from "@molat/backend-molat";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource } from "@molat/elements";
@@ -14,6 +14,7 @@ import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
+import { OfflineComments } from "./offline-comments.ts";
 
 declare global {
   interface Window {
@@ -74,23 +75,8 @@ const assets = serverToken === null ? null : createMolatAssetStore({ url: locati
 
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
-/** Ana's way to the comments, which are kept on the server: out of reach while she is offline. */
-function whileOnline(store: CommentStore): CommentStore {
-  const reach = async (): Promise<CommentStore> => {
-    if (!connection.isOnline) throw new BackendError("offline", "Ana's pane is offline");
-    return store;
-  };
-  return {
-    list: async (document) => (await reach()).list(document),
-    get: async (thread) => (await reach()).get(thread),
-    create: async (document, anchor, body) => (await reach()).create(document, anchor, body),
-    reply: async (thread, body) => (await reach()).reply(thread, body),
-    resolve: async (thread, isResolved) => (await reach()).resolve(thread, isResolved),
-  };
-}
-
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
-function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
+function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): Editor {
   const element = document.getElementById(id) as MolatEditor;
   const editor = createEditor({ doc: readDoc(ydoc), actor, blocks: [chartBlock] });
   bindEditor(ydoc, editor, { canWrite: true });
@@ -104,8 +90,6 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   }
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).
   pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
-  const store = memoryBackend.backend({ actor }).comments!;
-  const comments = ydoc === ydocA ? whileOnline(store) : store;
   for (const control of pane.querySelectorAll<MolatCommentPopover | MolatCommentPanel>("molat-comment-popover, molat-comment-panel")) {
     control.controller = editor;
     control.store = comments;
@@ -119,9 +103,13 @@ const ydocB = new Y.Doc();
 seed(ydocA, welcome);
 const connection = new CopyConnection(ydocA, ydocB);
 
+const ana: Actor = { kind: "user", id: "ana" };
+const ben: Actor = { kind: "user", id: "ben" };
+const anaComments = new OfflineComments(memoryBackend.backend({ actor: ana }).comments!, documentId, ana, connection);
+
 window.molatDemo = {
-  a: mountPane("pane-a", ydocA, { kind: "user", id: "ana" }),
-  b: mountPane("pane-b", ydocB, { kind: "user", id: "ben" }),
+  a: mountPane("pane-a", ydocA, ana, anaComments),
+  b: mountPane("pane-b", ydocB, ben, memoryBackend.backend({ actor: ben }).comments!),
 };
 document.getElementById("mode")!.textContent = document.querySelector<MolatEditor>("#pane-a")!.view?.inputMode ?? "";
 
@@ -131,20 +119,23 @@ const syncSource: SyncStatusSource & { lastSyncedAt: number } = {
     return connection.isOnline ? "synced" : "offline";
   },
   get pendingChanges() {
-    return connection.waitingIn(ydocA);
+    return connection.waitingIn(ydocA) + anaComments.waitingCount;
   },
   lastSyncedAt: Date.now(),
   error: null,
-  onChange: (listener) => connection.onChange(listener),
+  onChange: (listener) => {
+    const stops = [connection.onChange(listener), anaComments.onWaitingChange(listener)];
+    return () => stops.forEach((stop) => stop());
+  },
 };
 const syncToggle = document.getElementById("sync-toggle") as HTMLButtonElement;
-const waiting = document.getElementById("waiting-edits")!;
-connection.onChange(() => {
+const waiting = document.getElementById("waiting-changes")!;
+syncSource.onChange(() => {
   const { status, pendingChanges } = syncSource;
   if (status === "synced") syncSource.lastSyncedAt = Date.now();
   syncToggle.textContent = status === "synced" ? "Go offline" : "Go online";
   waiting.hidden = status === "synced";
-  waiting.textContent = `${pendingChanges} ${pendingChanges === 1 ? "edit" : "edits"} waiting`;
+  waiting.textContent = `${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} waiting`;
 });
 (document.getElementById("sync-status") as MolatSyncStatus).provider = syncSource;
 syncToggle.addEventListener("click", () => {
