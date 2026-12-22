@@ -4,6 +4,7 @@ import type { Actor, BlockSuggestion, Doc, Editor } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
 import { outline } from "./suggest-doc.ts";
+import { anchoredTable, docWith } from "./table-doc.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
 const agent: Actor = { kind: "agent", id: "writer", model: "m1" };
@@ -76,6 +77,17 @@ describe("block suggestions: reject all gives the original, accept all gives the
     ["<p>a[b</p><p>c]d</p>", [["deleteSelection"]]],
     ["<p>a[b</p><p>c]d</p>", [["insertText", { text: "X" }]]],
     ["<bq><p>ab</p></bq><p>|cd</p>", [["deleteBackward"]]],
+    ["<p>a[b</p><p>c</p><p>d]e</p>", [["deleteSelection"]]],
+    ["<p>a[b</p><p>c</p><p>d]e</p>", [["insertText", { text: "X" }]]],
+    ["<p>a[b</p><h2>c</h2><ul><li><p>i</p></li><li><p>j</p></li></ul><hr/><p>d]e</p>", [["insertText", { text: "X" }]]],
+    ["<p>a[b</p><ul><li><p>i</p></li><li><p>j]k</p></li></ul>", [["deleteSelection"]]],
+    ["<p>[ab</p><p>cd</p><p>ef]</p>", [["deleteSelection"]]],
+    ["<p>ab</p><hr/><p>|cd</p>", [["deleteBackward"]]],
+    ["<p>ab</p><hr/><p>|cd</p>", [["deleteBackward"], ["deleteBackward"]]],
+    ["<p>ab|</p><hr/><p>cd</p>", [["deleteForward"]]],
+    ["<p>ab|</p><hr/><p>cd</p>", [["deleteForward"], ["deleteForward"]]],
+    ["<bq><p>ab</p><hr/></bq><p>|cd</p>", [["deleteBackward"]]],
+    ["<p>|</p><p>ab</p>", [["insertAtom", { type: "horizontal_rule" }]]],
   ];
   for (const [text, steps] of cases) {
     it(`${steps.map(([command]) => command).join(", ")} on ${text}`, () => {
@@ -96,6 +108,230 @@ describe("block suggestions: reject all gives the original, accept all gives the
     const { original, suggested, direct } = runBoth("<p>a|b</p>", [["insertContent", { blocks }]]);
     expect(resolveAll(suggested.doc, false)).toEqual(original);
     expect(render(resolveAll(suggested.doc, true))).toBe(render(direct.doc));
+  });
+});
+
+/** Selects whole blocks, with a caret elsewhere before. */
+function selectBlocks(editor: Editor, blockIds: string[]): void {
+  expectOk(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "blocks", blockIds } }));
+}
+
+const removedIds = (doc: Doc) => findBlockSuggestions(doc).filter((found) => found.kind === "remove").map((found) => found.blockId);
+
+describe("suggested removal of whole blocks (#543)", () => {
+  const three = "<p>ab</p><h2>cd</h2><p>ef</p>";
+
+  /** Runs `command` over the selected blocks, suggested and directly, and checks accept all, reject all and one undo. */
+  function overBlocks(doc: Doc, blockIds: string[], command: string, args?: Record<string, unknown>): Editor {
+    const suggested = createEditor({ doc, actor: user, now: () => 0 });
+    expectOk(suggested.run("setSuggesting", { on: true }));
+    const direct = createEditor({ doc, actor: user, now: () => 0 });
+    const original = suggested.doc;
+    for (const editor of [suggested, direct]) {
+      selectBlocks(editor, blockIds);
+      expectOk(editor.run(command, args));
+    }
+    expect(validateDoc(suggested.doc, suggested.schema).ok).toBe(true);
+    expect(render(resolveAll(suggested.doc, true))).toBe(render(direct.doc));
+    expect(resolveAll(suggested.doc, false)).toEqual(original);
+    const suggestedDoc = suggested.doc;
+    expectOk(suggested.run("undo"));
+    expect(suggested.doc).toEqual(original);
+    expectOk(suggested.run("redo"));
+    expect(suggested.doc).toEqual(suggestedDoc);
+    return suggested;
+  }
+
+  it("deleting a selected block marks it and keeps it, with the caret in the text still there", () => {
+    const editor = overBlocks(parse(three).doc, ["b2"], "deleteBackward");
+    expect(outline(editor.doc)).toEqual(["ab", "cd", "ef"]);
+    expect(findBlockSuggestions(editor.doc)).toEqual([{ kind: "remove", suggestion: expect.any(String), author: user, blockId: "b2" }]);
+    expect(findSuggestions(editor.doc)).toEqual([]);
+    const forward = overBlocks(parse(three).doc, ["b2"], "deleteForward");
+    expect(removedIds(forward.doc)).toEqual(["b2"]);
+  });
+
+  it("leaves the caret beside the removed blocks, never inside one", () => {
+    const editor = editorOn(three);
+    selectBlocks(editor, ["b2"]);
+    expectOk(editor.run("deleteBackward"));
+    expect(editor.selection).toEqual(caretAt("b3", 0));
+    selectBlocks(editor, ["b3"]);
+    expectOk(editor.run("deleteBackward"));
+    expect(editor.selection).toEqual(caretAt("b1", 2));
+  });
+
+  it("removing every block suggests an empty line to type in, as a direct edit leaves one", () => {
+    const editor = overBlocks(parse("<p>ab</p><p>cd</p>").doc, ["b1", "b2"], "deleteSelection");
+    expect(kinds(editor.doc).sort()).toEqual(["insert", "remove", "remove"]);
+    expect(new Set(findBlockSuggestions(editor.doc).map((found) => found.suggestion)).size).toBe(1);
+  });
+
+  it("typing over selected blocks suggests the new text in their place, under one id", () => {
+    const editor = overBlocks(parse(three).doc, ["b1", "b2"], "insertText", { text: "new" });
+    expect(outline(editor.doc)).toEqual(["new", "ab", "cd", "ef"]);
+    expect(new Set(suggestionIds(editor.doc)).size).toBe(1);
+  });
+
+  it("a container goes with all it holds, and a table too; its rows and cells can't be removed on their own", () => {
+    overBlocks(parse("<p>a</p><ul><li><p>i</p></li><li><p>j</p></li></ul>").doc, ["b2"], "deleteSelection");
+    const doc = docWith(anchoredTable([["x", "y"], ["z", "w"]]));
+    expect(removedIds(overBlocks(doc, ["t"], "deleteSelection").doc)).toEqual(["t"]);
+    const editor = createEditor({ doc, selection: caretAt("px", 0), actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    const before = editor.doc;
+    for (const command of ["deleteRow", "deleteColumn"]) expect(codeOf(editor.run(command)), command).toBe("suggestion_unsupported");
+    expect(editor.doc).toBe(before);
+    expectOk(editor.run("deleteTable"));
+    expect(removedIds(editor.doc)).toEqual(["t"]);
+    expect(resolveAll(editor.doc, false)).toEqual(before);
+  });
+
+  it("removing all of a cell's blocks leaves it a suggested empty line", () => {
+    const table = anchoredTable([["x", "y"]]);
+    const doc = docWith(table);
+    const editor = overBlocks(doc, ["px"], "deleteSelection");
+    expect(kinds(editor.doc).sort()).toEqual(["insert", "remove"]);
+    const caret = editor.selection;
+    expect(caret?.kind).toBe("text");
+  });
+
+  it("a removed block's own suggested type change goes with it, and its own new blocks go for real", () => {
+    const editor = editorOn("<p>a|b</p><p>cd</p>");
+    const original = editor.doc;
+    expectOk(editor.run("setBlockType", { type: "heading", attrs: { level: 1 } }));
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "n", type: "paragraph", content: [{ text: "new" }] } }], actor: user }));
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b1" }, { type: "remove_block", blockId: "n" }], actor: user }));
+    expect(findBlockSuggestions(editor.doc).map(({ kind, blockId }) => ({ kind, blockId }))).toEqual([{ kind: "remove", blockId: "b1" }]);
+    expect(editor.doc.blocks[0]!.type).toBe("paragraph");
+    expect(resolveAll(editor.doc, false)).toEqual(original);
+  });
+
+  it("removing the actor's own suggested split takes the split back and strikes its text", () => {
+    const editor = editorOn("<p>ab|cd</p><p>ef</p>");
+    const original = editor.doc;
+    expectOk(editor.run("splitBlock"));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: editor.doc.blocks[1]!.id }], actor: user }));
+    expect(outline(editor.doc)).toEqual(["ab{-1:cd}", "ef"]);
+    expect(findBlockSuggestions(editor.doc)).toEqual([]);
+    expect(resolveAll(editor.doc, false)).toEqual(original);
+    expect(outline(resolveAll(editor.doc, true))).toEqual(["ab", "ef"]);
+  });
+
+  it("Backspace joins past a removed block, also when that was the first half of the actor's own split", () => {
+    const editor = editorOn("<p>ab</p><p>cd|ef</p>");
+    const original = editor.doc;
+    expectOk(editor.run("splitBlock"));
+    const half = editor.doc.blocks[2]!.id;
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b2" }], actor: user, selectionAfter: caretAt(half, 0) }));
+    expectOk(editor.run("deleteBackward"));
+    expect(editor.selection).toEqual(caretAt("b1", 2));
+    expect(outline(resolveAll(editor.doc, true))).toEqual(["abef"]);
+    expect(resolveAll(editor.doc, false)).toEqual(original);
+  });
+
+  it("nothing new goes into a removed block; more deleting or a type change there does nothing", () => {
+    const editor = editorOn("<p>ab</p><bq><p>cd</p></bq><p>ef</p>");
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b2" }], actor: user }));
+    const removed = editor.doc;
+    for (const op of [
+      { type: "insert_inline", blockId: "b3", offset: 0, inlines: [{ text: "x" }] },
+      { type: "split_block", blockId: "b3", offset: 1, newBlockId: "n1" },
+      { type: "insert_block", parentId: "b2", index: 0, block: { id: "n1", type: "paragraph", content: [] } },
+      { type: "merge_block", blockId: "b4", intoBlockId: "b3" },
+    ] as const) {
+      expect(codeOf(editor.apply({ ops: [op], actor: user })), op.type).toBe("suggestion_unsupported");
+    }
+    for (const op of [
+      { type: "remove_block", blockId: "b2" },
+      { type: "remove_block", blockId: "b3" },
+      { type: "remove_inline", blockId: "b3", offset: 0, length: 1 },
+      { type: "set_block", blockId: "b3", blockType: "heading", attrs: { level: 1 } },
+    ] as const) {
+      expectOk(editor.apply({ ops: [op], actor: user }));
+      expect(editor.doc, op.type).toEqual(removed);
+    }
+  });
+
+  it("a range that starts or ends in removed blocks deletes the text still there", () => {
+    const editor = editorOn("<p>ab</p><p>cd</p><p>ef</p><p>gh</p>");
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b1" }, { type: "remove_block", blockId: "b4" }], actor: user, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset: 1 }, head: { blockId: "b4", offset: 1 } } }));
+    expectOk(editor.run("deleteSelection"));
+    expect(removedIds(editor.doc)).toEqual(["b1", "b4"]);
+    expect(outline(resolveAll(editor.doc, true))).toEqual([""]);
+    expect(outline(resolveAll(editor.doc, false))).toEqual(["ab", "cd", "ef", "gh"]);
+  });
+
+  it("refuses to remove a block with someone else's pending change, or one another author suggested joining into", () => {
+    const joined = editorOn("<p>ab</p><p>|cd</p>", agent);
+    expectOk(joined.run("deleteBackward"));
+    const retyped = editorOn("<p>a|b</p><p>cd</p>", agent);
+    expectOk(retyped.run("setBlockType", { type: "heading", attrs: { level: 1 } }));
+    for (const doc of [joined.doc, retyped.doc]) {
+      const editor = createEditor({ doc, actor: user, now: () => 0 });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expect(codeOf(editor.apply({ ops: [{ type: "remove_block", blockId: "b1" }], actor: user }))).toBe("suggestion_unsupported");
+      expect(editor.doc).toEqual(doc);
+    }
+  });
+
+  it("text joined for real into or out of a removed block is never lost with it, nor kept with it", () => {
+    const suggesting = editorOn("<p>ab</p><p>cd</p><p>ef</p>");
+    expectOk(suggesting.apply({ ops: [{ type: "remove_block", blockId: "b2" }], actor: user }));
+    // Into it: the block's own text is struck instead.
+    const into = createEditor({ doc: suggesting.doc, selection: caretAt("b3", 0), actor: agent, now: () => 0 });
+    expectOk(into.run("deleteBackward"));
+    expect(outline(into.doc)).toEqual(["ab", "{-1:cd}ef"]);
+    expect(outline(resolveAll(into.doc, true))).toEqual(["ab", "ef"]);
+    expect(outline(resolveAll(into.doc, false))).toEqual(["ab", "cdef"]);
+    // Out of it: the text goes on being suggested for removal.
+    const out = createEditor({ doc: suggesting.doc, selection: caretAt("b2", 0), actor: agent, now: () => 0 });
+    expectOk(out.run("deleteBackward"));
+    expect(outline(out.doc)).toEqual(["ab{-1:cd}", "ef"]);
+    expect(outline(resolveAll(out.doc, true))).toEqual(["ab", "ef"]);
+  });
+
+  it("a join accepted while the block between is still suggested for removal passes over it", () => {
+    const editor = editorOn("<p>ab</p><p>cd</p><p>ef</p>");
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b2" }], actor: user, selectionAfter: caretAt("b3", 0) }));
+    expectOk(editor.run("deleteBackward"));
+    const join = findBlockSuggestions(editor.doc).find((found) => found.kind === "join")!.suggestion;
+    const remove = findBlockSuggestions(editor.doc).find((found) => found.kind === "remove")!.suggestion;
+    const joined = reviewOne(editor.doc, join, true);
+    expect(outline(joined)).toEqual(["abef", "cd"]);
+    expect(outline(reviewOne(joined, remove, true))).toEqual(["abef"]);
+  });
+
+  it("deleting a range over thousands of blocks, and accepting it, stays within the time budget", () => {
+    const doc: Doc = { blocks: Array.from({ length: 5000 }, (_, i) => ({ id: `b${i}`, type: "paragraph", content: [{ text: "xy" }] })) };
+    const run = () => {
+      const editor = createEditor({ doc, selection: { kind: "text", anchor: { blockId: "b0", offset: 1 }, head: { blockId: "b4999", offset: 1 } }, actor: user, now: () => 0 });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.run("deleteSelection"));
+      return editor.doc;
+    };
+    run(); // warm-up
+    const removal = timeFastest(run);
+    expect(removal.ms).toBeLessThan(timeBudgetMs());
+    const accept = () => resolveAll(removal.value, true);
+    accept();
+    const accepted = timeFastest(accept);
+    expect(accepted.ms).toBeLessThan(timeBudgetMs());
+    expect(outline(accepted.value)).toEqual(["xy"]);
+  });
+
+  it("a range over thousands of the actor's own splits is refused quickly, with its own error", () => {
+    const blocks = [{ id: "b0", type: "paragraph", content: [{ text: "x" }] }, ...Array.from({ length: 3000 }, (_, i) => ({ id: `b${i + 1}`, type: "paragraph", content: [{ text: "y" }], suggestion: { kind: "split" as const, suggestion: "s1", author: user, from: `b${i}` } }))];
+    const run = () => {
+      const editor = createEditor({ doc: { blocks }, selection: { kind: "text", anchor: { blockId: "b0", offset: 0 }, head: { blockId: "b3000", offset: 1 } }, actor: user, now: () => 0 });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      return codeOf(editor.run("deleteSelection"));
+    };
+    run(); // warm-up
+    const { ms, value } = timeFastest(run);
+    expect(value).toBe("suggestion_unsupported");
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
 
@@ -415,9 +651,10 @@ describe("text joined into a suggested new block is never removed with it", () =
 
 describe("the block suggestion field", () => {
   const author = { kind: "user", id: "u" };
-  it("isBlockSuggestion accepts the four kinds with exactly their fields", () => {
+  it("isBlockSuggestion accepts the five kinds with exactly their fields", () => {
     expect(isBlockSuggestion({ kind: "insert", suggestion: "s", author })).toBe(true);
     expect(isBlockSuggestion({ kind: "join", suggestion: "s", author })).toBe(true);
+    expect(isBlockSuggestion({ kind: "remove", suggestion: "s", author })).toBe(true);
     expect(isBlockSuggestion({ kind: "split", suggestion: "s", author, from: "b1" })).toBe(true);
     expect(isBlockSuggestion({ kind: "set", suggestion: "s", author, previous: { blockType: "heading", attrs: { level: 1 } } })).toBe(true);
     for (const bad of [
@@ -430,6 +667,8 @@ describe("the block suggestion field", () => {
       { kind: "split", suggestion: "s", author },
       { kind: "split", suggestion: "s", author, from: "$root" },
       { kind: "join", suggestion: "s", author, from: "b1" },
+      { kind: "remove", suggestion: "s", author, from: "b1" },
+      { kind: "remove", suggestion: "s", author, previous: { blockType: "p" } },
       { kind: "set", suggestion: "s", author },
       { kind: "set", suggestion: "s", author, previous: { blockType: "" } },
       { kind: "set", suggestion: "s", author, previous: { blockType: "p", attrs: [] } },

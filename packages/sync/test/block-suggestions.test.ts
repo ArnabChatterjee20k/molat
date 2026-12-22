@@ -23,6 +23,7 @@ const p = (id: string, text = "", suggestion?: BlockSuggestion): Block => ({ id,
 const inserted = (id: string): BlockSuggestion => ({ kind: "insert", suggestion: id, author: ann });
 const splitFrom = (id: string, from: BlockId): BlockSuggestion => ({ kind: "split", suggestion: id, author: ann, from });
 const joined = (id: string): BlockSuggestion => ({ kind: "join", suggestion: id, author: ann });
+const removed = (id: string): BlockSuggestion => ({ kind: "remove", suggestion: id, author: ann });
 const typeChange = (id: string): BlockSuggestion => ({ kind: "set", suggestion: id, author: ann, previous: { blockType: "paragraph" } });
 
 /** Two replicas, the first seeded with `blocks`, synced. */
@@ -270,6 +271,20 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
     expectInStep(a, b);
   });
 
+  it("a kind from a newer client reads as none and stays stored, whatever this client does to the block (#543)", () => {
+    const { net, a, b } = pair([p("x", "hi")]);
+    const newer = { kind: "move", suggestion: "s1", author: ann, parent: null, after: "y" };
+    b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.suggestion, newer));
+    net.settle();
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    a.edit([{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "!" }] }]);
+    a.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 1 } }]);
+    net.settle();
+    expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toEqual(newer);
+    expect(blocksOf(b.ydoc).get("x")!.get(field.suggestion)).toEqual(newer);
+    expectInStep(a, b);
+  });
+
   it("a local suggestion in an inserted block that isn't valid is stored as none, and the editor gets none back", () => {
     const { net, a, b } = pair([]);
     a.edit([{ type: "insert_block", parentId: null, index: 0, block: { ...p("x", "hi"), suggestion: { kind: "insert" } as unknown as BlockSuggestion } }]);
@@ -449,11 +464,12 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
   if (blocks.length === 0) return undefined;
   const block = blocks[pick(blocks.length)]!;
   const id = ledger.freshId();
-  const kinds = block.content !== undefined ? ["insert", "split", "join", "set"] : ["insert"];
+  const kinds = block.content !== undefined ? ["insert", "split", "join", "remove", "set"] : ["insert", "remove"];
   const kind = kinds[pick(kinds.length)]!;
   const suggestion: BlockSuggestion =
     kind === "split" ? splitFrom(id, blocks[pick(blocks.length)]!.id)
     : kind === "join" ? joined(id)
+    : kind === "remove" ? removed(id)
     : kind === "set" ? { kind: "set", suggestion: id, author: { kind: "agent", id: "helper", model: "m1" }, previous: { blockType: "paragraph" } }
     : inserted(id);
   return { type: "set_block", blockId: block.id, suggestion };
@@ -462,6 +478,7 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
 /**
  * Accepting or rejecting the suggestion of `block` (whose previous sibling is `before`), as plain ops:
  * - insert: accept clears it; reject removes the block (or clears it when it is the only block).
+ * - remove: accept removes the block (or clears it, as above); reject clears it.
  * - split: accept clears it; reject joins the block into the text block before it (or clears it when there is none).
  * - join: accept joins the block into the text block before it (or clears it); reject clears it.
  * - set: accept clears it; reject sets `previous` back and clears it. Only text types are
@@ -475,6 +492,8 @@ function resolution(doc: Doc, block: Block, before: Block | undefined, accepts: 
     case "insert":
       // Rejecting removes the block; the engine refuses that when it would leave a container with no children.
       return accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
+    case "remove":
+      return !accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
     case "split":
       return accepts ? clear : join;
     case "join":

@@ -60,10 +60,11 @@ export interface Block {
  * - "insert": the block, with all it holds, is suggested new. Reject removes it.
  * - "split": suggested Enter: the block was split off the text block `from`. Reject joins it back into `from`.
  * - "join": suggested join of this text block into the text block before it. Accept joins them.
+ * - "remove": the block, with all it holds, is suggested for removal. Accept removes it.
  * - "set": its type and attrs are a suggested change from `previous`. Reject sets `previous` back.
  */
 export interface BlockSuggestion {
-  readonly kind: "insert" | "split" | "join" | "set";
+  readonly kind: "insert" | "split" | "join" | "remove" | "set";
   /** The suggestion id, shared with the `insertion` and `deletion` marks of the same suggestion. */
   readonly suggestion: string;
   readonly author: Actor;

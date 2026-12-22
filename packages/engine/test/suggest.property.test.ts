@@ -157,6 +157,7 @@ type BlockEdit =
   | Edit
   | { readonly kind: "split"; readonly block: number; readonly at: number }
   | { readonly kind: "join"; readonly block: number }
+  | { readonly kind: "remove"; readonly block: number }
   | { readonly kind: "retype"; readonly block: number; readonly to: { readonly type: string; readonly attrs?: Attrs } }
   | { readonly kind: "insertBlock"; readonly block: number; readonly inlines: readonly Inline[] };
 
@@ -164,6 +165,7 @@ const blockEditArb: fc.Arbitrary<BlockEdit> = fc.oneof(
   editArb,
   fc.record({ kind: fc.constant("split" as const), block: fc.nat(9), at: fc.nat(99) }),
   fc.record({ kind: fc.constant("join" as const), block: fc.nat(9) }),
+  fc.record({ kind: fc.constant("remove" as const), block: fc.nat(9) }),
   fc.record({
     kind: fc.constant("retype" as const),
     block: fc.nat(9),
@@ -178,10 +180,11 @@ interface UnitPlace {
   readonly offset: number;
 }
 
-/** Top-level blocks grouped into logical blocks: each block, followed by the blocks suggested to join it. */
+/** Top-level blocks grouped into logical blocks: each block, followed by the blocks suggested to join it. One suggested for removal is in none. */
 function logicalBlocks(doc: Doc): Block[][] {
   const runs: Block[][] = [];
   for (const block of doc.blocks) {
+    if (block.suggestion?.kind === "remove") continue;
     if (block.suggestion?.kind === "join" && runs.length > 0) runs[runs.length - 1]!.push(block);
     else runs.push([block]);
   }
@@ -250,6 +253,10 @@ function blockOpsFor(edit: BlockEdit, suggested: Doc, direct: Doc, newId: () => 
         direct: [{ type: "merge_block", blockId: plain.id, intoBlockId: direct.blocks[index - 1]!.id }],
       };
     }
+    case "remove":
+      // The direct document keeps one block, as every command leaves it.
+      if (runs.length === 1) return null;
+      return { suggested: run.map((block) => ({ type: "remove_block", blockId: block.id })), direct: [{ type: "remove_block", blockId: plain.id }] };
     case "retype":
       return {
         suggested: [{ type: "set_block", blockId: run[0]!.id, blockType: edit.to.type, attrs: edit.to.attrs ?? {} }],
@@ -385,6 +392,46 @@ describe("suggestion mode with block edits (property)", () => {
         expect(plain.run("insertContent", { blocks: pasted }).ok).toBe(true);
         expect(resolveOneByOne(editor.doc, [], () => false)).toEqual(original);
         expect(withoutIds(resolveOneByOne(editor.doc, [], () => true))).toEqual(withoutIds(plain.doc));
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("deleting or typing over a range across blocks after them holds to the same, whatever the range covers (#543)", () => {
+    fc.assert(
+      fc.property(docArb, fc.array(blockEditArb, { maxLength: 10 }), fc.array(fc.boolean(), { maxLength: 10 }), fc.tuple(fc.nat(9), fc.nat(99)), fc.tuple(fc.nat(9), fc.nat(99)), fc.boolean(), fc.array(fc.nat(), { maxLength: 20 }), (blocks, edits, bySecond, a, b, isTyping, picks) => {
+        const { original, suggested, direct } = suggestBlockEdits(blocks, edits, bySecond);
+        const runs = logicalBlocks(suggested);
+        const ends = [a, b].map(([blockPick, atPick]) => {
+          const index = blockPick % runs.length;
+          const units = unitsOf(runs[index]!);
+          return { index, units, at: atPick % (units.length + 1) };
+        });
+        ends.sort((x, y) => x.index - y.index || x.at - y.at);
+        const [from, to] = ends as [(typeof ends)[number], (typeof ends)[number]];
+        if (from.index === to.index) return;
+        const pointOf = ({ index, units, at }: (typeof ends)[number]) => (at === 0 ? { blockId: runs[index]![0]!.id, offset: 0 } : { blockId: units[at - 1]!.blockId, offset: units[at - 1]!.offset + 1 });
+        const run = (doc: Doc, anchor: UnitPlace, head: UnitPlace, isSuggesting: boolean) => {
+          const editor = createEditor({ doc, selection: { kind: "text", anchor, head }, actor: user, now: () => 0 });
+          if (isSuggesting) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+          return { editor, result: isTyping ? editor.run("insertText", { text: "Z" }) : editor.run("deleteSelection") };
+        };
+        const { editor, result } = run(suggested, pointOf(from), pointOf(to), true);
+        if (!result.ok) {
+          expect(result.error.code).toBe("suggestion_unsupported");
+          return;
+        }
+        expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+        const plain = run(direct, { blockId: direct.blocks[from.index]!.id, offset: from.at }, { blockId: direct.blocks[to.index]!.id, offset: to.at }, false);
+        expect(plain.result.ok).toBe(true);
+        expect(resolveOneByOne(editor.doc, picks, () => false)).toEqual(original);
+        const accepted = resolveOneByOne(editor.doc, picks, () => true);
+        // Text only: typed text takes its formatting from the text beside it, and struck text is still beside it.
+        // The actor's own suggested new block, emptied by the range, is taken back, so the block it ends in keeps its own type.
+        const start = runs[from.index]![0]!.suggestion;
+        const takesBack = from.at === 0 && start?.kind === "insert" && isBy(start.author, user);
+        const contentOf = (doc: Doc) => doc.blocks.map(({ type, attrs, content }) => ({ ...(takesBack ? {} : { type, attrs: attrs ?? {} }), text: content!.map((inline) => (isTextRun(inline) ? inline.text : "@")).join("") }));
+        expect(contentOf(accepted)).toEqual(contentOf(plain.editor.doc));
       }),
       { numRuns: propertyRuns() },
     );
