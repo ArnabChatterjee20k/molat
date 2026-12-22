@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, textBlocks, validateDoc } from "../src/index.ts";
+import { applyOperation, blockHash, contentText, createEditor, createState, defaultSchema, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Block, BlockSuggestion, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -704,9 +704,10 @@ describe("text joined into a suggested new block is never removed with it", () =
     for (const [command, args] of [["deleteSelection", undefined], ["insertText", { text: "z" }]] as const) {
       const direct = createEditor({ doc: editor.doc, selection: range, actor: user, now: () => 0 });
       expectOk(direct.run(command, args));
+      // What is typed directly is no part of the suggested quote, so it stays when that is rejected.
       expect(kinds(direct.doc)).toEqual(["insert"]);
       expect(validateDoc(direct.doc, direct.schema).ok).toBe(true);
-      resolveAll(direct.doc, false);
+      expect([...textBlocks(resolveAll(direct.doc, false))].map((block) => contentText(block.content!)).join("")).toBe(command === "insertText" ? "z" : "");
     }
   });
 
@@ -729,18 +730,21 @@ describe("the block suggestion field", () => {
     expect(isBlockSuggestion({ kind: "insert", suggestion: "s", author })).toBe(true);
     expect(isBlockSuggestion({ kind: "join", suggestion: "s", author })).toBe(true);
     expect(isBlockSuggestion({ kind: "remove", suggestion: "s", author })).toBe(true);
+    expect(isBlockSuggestion({ kind: "insert", suggestion: "s", author, holdsKept: true })).toBe(true);
     expect(isBlockSuggestion({ kind: "split", suggestion: "s", author, from: "b1" })).toBe(true);
     expect(isBlockSuggestion({ kind: "set", suggestion: "s", author, previous: { blockType: "heading", attrs: { level: 1 } } })).toBe(true);
     for (const bad of [
       null,
       "insert",
-      { kind: "move", suggestion: "s", author },
       { kind: "insert", suggestion: "bad id", author },
       { kind: "insert", suggestion: "s", author: { kind: "robot", id: "x" } },
       { kind: "insert", suggestion: "s", author, extra: 1 },
       { kind: "split", suggestion: "s", author },
       { kind: "split", suggestion: "s", author, from: "$root" },
       { kind: "join", suggestion: "s", author, from: "b1" },
+      { kind: "move", suggestion: "s", author },
+      { kind: "insert", suggestion: "s", author, holdsKept: false },
+      { kind: "move", suggestion: "s", author, from: "b1", holdsKept: true },
       { kind: "remove", suggestion: "s", author, from: "b1" },
       { kind: "remove", suggestion: "s", author, previous: { blockType: "p" } },
       { kind: "set", suggestion: "s", author },

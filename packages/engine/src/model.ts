@@ -58,6 +58,7 @@ export interface Block {
 /**
  * A suggested change to a block's structure, waiting to be accepted or rejected (see the engine's review.ts).
  * - "insert": the block, with all it holds, is suggested new. Reject removes it.
+ *   With `holdsKept`, it holds blocks that are not new with it: only those in it with an "insert" too are. Reject keeps the others.
  * - "split": suggested Enter: the block was split off the text block `from`. Reject joins it back into `from`.
  * - "join": suggested join of this text block into the text block before it. Accept joins them.
  * - "remove": the block, with all it holds, is suggested for removal. Accept removes it.
@@ -78,6 +79,8 @@ export interface BlockSuggestion {
   readonly from?: BlockId;
   /** For "remove", on a block that only keeps a former place: the block that was moved away from it. */
   readonly moved?: BlockId;
+  /** For "insert": it holds blocks that were there before or were put in it directly, which carry no "insert". */
+  readonly holdsKept?: true;
   /** For "set", and for a "move" of a block whose type changed too: the type and attrs before the change. */
   readonly previous?: { readonly blockType: string; readonly attrs?: Attrs };
 }

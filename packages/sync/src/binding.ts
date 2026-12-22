@@ -1104,14 +1104,32 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     edit(found.shared, delta);
   };
 
+  /** Whether a container holds nothing, or only containers that hold nothing (shown or not). */
+  const isStoredEmpty = (id: BlockId): boolean => {
+    const within = new Set([id]);
+    for (const current of within) {
+      if (!needsStoredChild(current)) return false;
+      for (const child of storedChildren.get(current) ?? []) within.add(child);
+    }
+    return true;
+  };
+
+  /**
+   * A container left with nothing in it before it is removed (its blocks were moved out, or removed
+   * one by one) stays stored. With no stored child it shows nowhere (see LAYOUT.md, "Containers left
+   * empty"), and a block that a peer puts in it at the same time brings it back instead of going with it.
+   */
   const removeBlock = (id: BlockId): void => {
     entryOf(id);
+    const staysStored = isStoredEmpty(id);
     for (const removed of shownSubtree(id).reverse()) {
-      for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
-      clearText(removed);
-      entries.delete(removed);
+      if (!staysStored) {
+        for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
+        clearText(removed);
+        entries.delete(removed);
+      }
       unplace(removed);
-      setStored(removed, undefined);
+      if (!staysStored) setStored(removed, undefined);
       childrenOf.delete(removed);
     }
   };

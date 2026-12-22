@@ -4,20 +4,23 @@
 import type { Block, Doc } from "./model.ts";
 import { pendingSuggestion } from "./review.ts";
 
-/** Whether a block only keeps the former place of a block suggested to move. With text in it (someone else typed there), it is content like any other. */
+/**
+ * Whether a block only keeps the former place of a block suggested to move: an empty line, or a container
+ * around one where no line can stand. With anything else in it (text typed there, an image), it is content like any other.
+ */
 export function isFormerPlace(block: Block): boolean {
   const pending = pendingSuggestion(block);
-  return pending?.kind === "remove" && pending.moved !== undefined && !holdsText(block);
+  return pending?.kind === "remove" && pending.moved !== undefined && isEmptyLine(block);
 }
 
-function holdsText(block: Block): boolean {
+function isEmptyLine(block: Block): boolean {
   const stack: Block[] = [block];
   while (stack.length > 0) {
     const current = stack.pop()!;
-    if (current.content && current.content.length > 0) return true;
+    if (current.children ? current.children.length === 0 : current.content?.length !== 0) return false;
     for (const child of current.children ?? []) stack.push(child);
   }
-  return false;
+  return true;
 }
 
 /** Whether a block keeps a former place, or is a container left with nothing but such blocks, which goes once the moves are accepted. */

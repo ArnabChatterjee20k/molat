@@ -6,6 +6,7 @@ import { createBlockId } from "./block-id.ts";
 import type { Schema } from "./create-schema.ts";
 import { defaultSchema } from "./default-schema.ts";
 import { blockOf, entryOf, findBlock, firstTextIn, nextTextBlock, previousTextBlock } from "./doc-index.ts";
+import { addDirectEdit } from "./direct-edit.ts";
 import { createHistory, recordHistory } from "./history.ts";
 import type { History, HistoryMode } from "./history.ts";
 import { contentLength, normalizeContent } from "./inline.ts";
@@ -201,6 +202,8 @@ export interface Draft {
   unrecordedOps?: number;
   /** Set to turn the edits added with `addEdit` into suggestions. */
   suggest?: SuggestionMode;
+  /** Set while accepting or rejecting suggestions: its edits put nothing new in a suggested new block. */
+  isResolving?: boolean;
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
@@ -231,6 +234,7 @@ export function startDraft(state: EditorState, actor: Actor): Draft {
  */
 export function addEdit(draft: Draft, op: Operation): Result {
   if (draft.suggest) return draft.suggest.rewrite(draft, op);
+  if (draft.isResolving !== true && (draft.origin ?? "local") === "local") return addDirectEdit(draft, op);
   const result = addOperation(draft, op);
   return result.ok ? ok() : result;
 }

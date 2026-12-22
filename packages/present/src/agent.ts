@@ -147,8 +147,9 @@ function slideAt(doc: Doc, request: Readonly<Record<string, unknown>>): Result<{
 }
 
 /** Hashes of the blocks and of everything nested in them, in document order, up to `max` of them. */
-function hashesOf(blocks: readonly Block[], into: Record<string, string>, max: number): void {
-  const stack: Block[] = [...blocks].reverse();
+/** Hashes of the stored blocks with these ids, and of all they hold: a slide's copies leave out what isn't shown on it. */
+function hashesOf(doc: Doc, blocks: readonly Block[], into: Record<string, string>, max: number): void {
+  const stack: Block[] = blocks.map((block) => findBlock(doc, block.id) ?? block).reverse();
   let count = 0;
   while (stack.length > 0 && count < max) {
     const block = stack.pop()!;
@@ -183,7 +184,7 @@ export function readSlide(doc: Doc, request: Readonly<Record<string, unknown>>):
   const viewsOf = (blocks: readonly Block[]) => blocks.flatMap((block) => views.get(block.id) ?? []);
   const expectedBlocks: Record<string, string> = { $root: topLevelHash(doc) };
   // The title comes first, so a title update always has its hash; `$root` takes one of the entries an edit may give.
-  hashesOf([...(slide.title ? [slide.title] : []), ...slide.body], expectedBlocks, agentLimits.expectedBlocks - 1);
+  hashesOf(doc, [...(slide.title ? [slide.title] : []), ...slide.body], expectedBlocks, agentLimits.expectedBlocks - 1);
   return ok({
     slide: entryOf(slide, options.notesType),
     title: slide.title ? (views.get(slide.title.id) ?? null) : null,
