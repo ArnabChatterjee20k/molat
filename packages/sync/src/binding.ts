@@ -1104,14 +1104,15 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /**
    * Removes, on [from, to) of a block, every mark whose formatting key and value `matches` accepts.
-   * `shown` holds the keys of marks the text shows there (see `attributesToMarks`).
+   * `isShown` says whether the text shows the mark there (see `attributesToMarks`), under whichever
+   * key it is stored: an older client may have stored it by its type alone.
    */
-  const clearMarks = (id: BlockId, from: number, to: number, matches: (key: string, value: unknown, shown: ReadonlySet<string>) => boolean): void => {
+  const clearMarks = (id: BlockId, from: number, to: number, matches: (key: string, value: unknown, isShown: boolean) => boolean): void => {
     const found = textSegment(id);
     const ranges = contentRanges(found, from, to).map((range) => {
       const shown = new Set(attributesToMarks(range.attributes, encoding).map((mark) => markKey(mark, encoding)));
       const cleared: Record<string, null> = {};
-      for (const [key, value] of Object.entries(range.attributes)) if (value !== null && isMarkKey(key) && matches(key, value, shown)) cleared[key] = null;
+      for (const [key, value] of Object.entries(range.attributes)) if (value !== null && isMarkKey(key) && matches(key, value, shown.has(markKey(markFromAttribute(key, value), encoding)))) cleared[key] = null;
       return { ...range, attributes: cleared };
     });
     formatRanges(found.shared, ranges);
@@ -1147,26 +1148,24 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         // It also removes conflicting marks, and with them any marks those were hiding (see remove_mark).
         const conflicting = encoding.conflicts.get(op.mark.type);
         if (conflicting !== undefined) {
-          clearMarks(op.blockId, op.from, op.to, (key, _value, shown) => !shown.has(key) || conflicting.has(markTypeOfKey(key)));
+          clearMarks(op.blockId, op.from, op.to, (key, _value, isShown) => !isShown || conflicting.has(markTypeOfKey(key)));
         }
         const attributes = marksToAttributes([op.mark], encoding);
-        const key = markKey(op.mark, encoding);
         const wanted = canonicalJson(readMarkAttrs(op.mark.attrs) ?? {});
         const found = textSegment(op.blockId);
         // Like the engine: text that already has this mark with equal attrs keeps what is stored,
         // its extra included. Only text without it, or with other attrs, gets the new value.
-        const lacking = contentRanges(found, op.from, op.to).filter((range) => {
-          const stored = range.attributes[key];
-          return stored === undefined || stored === null || canonicalJson(markFromAttribute(key, stored).attrs ?? {}) !== wanted;
-        });
+        const isStored = ([key, value]: [string, unknown]): boolean =>
+          value !== null && value !== undefined && isMarkKey(key) && markTypeOfKey(key) === op.mark.type && canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
+        const lacking = contentRanges(found, op.from, op.to).filter((range) => !Object.entries(range.attributes).some(isStored));
         formatRanges(found.shared, lacking.map((range) => ({ ...range, attributes })));
         return;
       }
       case "remove_mark": {
         const wanted = op.attrs === undefined ? undefined : canonicalJson(readMarkAttrs(op.attrs) ?? {});
         // Also drop marks hidden by a conflicting mark, so removing that mark cannot reveal them.
-        return clearMarks(op.blockId, op.from, op.to, (key, value, shown) => {
-          if (!shown.has(key)) return true;
+        return clearMarks(op.blockId, op.from, op.to, (key, value, isShown) => {
+          if (!isShown) return true;
           if (markTypeOfKey(key) !== op.markType) return false;
           return wanted === undefined || canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
         });

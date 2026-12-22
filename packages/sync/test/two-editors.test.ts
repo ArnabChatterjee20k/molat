@@ -136,7 +136,7 @@ describe("marks that stack in an editor created without a schema (#729)", () => 
     const editor = createEditor({ doc: readDoc(ydoc) });
     bindEditor(ydoc, editor);
     const apply = (op: Operation): void => {
-      expect(editor.apply({ ops: [op], actor: editor.actor }).ok).toBe(true);
+      expect(editor.apply({ ops: [op], actor: editor.actor })).toMatchObject({ ok: true });
       expect(readDoc(ydoc)).toEqual(editor.doc);
     };
     apply({ type: "add_mark", blockId: "x", from: 0, to: 2, mark: deletion("s2", "u1") });
@@ -146,6 +146,42 @@ describe("marks that stack in an editor created without a schema (#729)", () => 
     apply({ type: "remove_mark", blockId: "x", from: 0, to: 2, markType: "deletion", attrs: deletion("s1", "u0").attrs! });
     expect(marksIn(readDoc(ydoc))).toEqual([[deletion("s2", "u1")]]);
     expect(blocksOf(ydoc).size).toBe(1);
+  });
+});
+
+describe("marks stored by their type alone, by an older client with no schema (#729)", () => {
+  const bold: Mark = { type: "bold" };
+  const comment: Mark = { type: "comment", attrs: { thread: "t1" } };
+  const openStoredByOlderClient = (content: NonNullable<Block["content"]>) => {
+    const ydoc = new Y.Doc();
+    const older = bindYDoc(ydoc, { schema: { ...defaultSchemaSpec, marks: {} }, onRemoteTransaction: () => {} });
+    older.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content } }]);
+    older.destroy();
+    const editor = createEditor({ doc: readDoc(ydoc) });
+    return { ydoc, editor, binding: bindEditor(ydoc, editor) };
+  };
+  const cases: [string, Mark[], Operation, Mark[]][] = [
+    ["bold is removed", [bold, comment, deletion("s1", "u0")], { type: "remove_mark", blockId: "x", from: 0, to: 2, markType: "bold" }, [comment, deletion("s1", "u0")]],
+    ["code replaces bold", [bold, comment, deletion("s1", "u0")], { type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type: "code" } }, [{ type: "code" }, comment, deletion("s1", "u0")]],
+    ["another comment is removed", [comment], { type: "remove_mark", blockId: "x", from: 0, to: 2, markType: "comment", attrs: { thread: "t2" } }, [comment]],
+  ];
+  it.each(cases)("stay when %s", (_, marks, op, expected) => {
+    const { ydoc, editor, binding } = openStoredByOlderClient([{ text: "hi", marks }]);
+    // Written straight to the Y.Doc when it changes nothing, as the engine leaves such an op out.
+    const before = editor.doc;
+    editor.apply({ ops: [op], actor: editor.actor });
+    if (editor.doc === before) binding.applyOperations([op]);
+    expect(marksIn(editor.doc)).toEqual([expected]);
+    expect(readDoc(ydoc)).toEqual(editor.doc);
+  });
+
+  it("stay as they are where the same comment is added over more text", () => {
+    // Its extra comes from a newer client; a second copy without it would show as another comment.
+    const stored: Mark = { ...comment, extra: { note: 1 } };
+    const { ydoc, editor } = openStoredByOlderClient([{ text: "h", marks: [stored] }, { text: "i" }]);
+    expect(editor.apply({ ops: [{ type: "add_mark", blockId: "x", from: 0, to: 2, mark: comment }], actor: editor.actor }).ok).toBe(true);
+    expect(marksIn(editor.doc)).toEqual([[stored], [comment]]);
+    expect(readDoc(ydoc)).toEqual(editor.doc);
   });
 });
 
