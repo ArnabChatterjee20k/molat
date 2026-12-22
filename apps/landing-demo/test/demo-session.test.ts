@@ -47,6 +47,18 @@ describe("DemoSession", () => {
     expect(textOf(session.editor, "p3")).toBe("Two people can edit the same paragraph");
   });
 
+  it("keeps typing after its own words when the visitor presses Enter inside them", () => {
+    runUntil(() => textOf(session.editor, "p3") === "Two people");
+    session.editor.apply({ ops: [], actor: session.editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "p3", offset: 4 }, head: { blockId: "p3", offset: 4 } } });
+    expect(session.editor.command("splitBlock").ok).toBe(true);
+    const { selection } = session.editor;
+    const newBlock = selection.kind === "text" ? selection.head.blockId : "";
+    expect(session.agentCaret).toEqual({ blockId: newBlock, offset: 6 });
+    runUntil(() => session.agentStatus !== "typing");
+    expect(textOf(session.editor, "p3")).toBe("Two ");
+    expect(textOf(session.editor, newBlock)).toBe("people can edit the same paragraph");
+  });
+
   it("skips a step whose place the visitor deleted, and writes nowhere else", () => {
     runUntil(() => textOf(session.editor, "p3") === "Two");
     session.editor.apply({ actor: session.editor.actor, ops: [{ type: "remove_block", blockId: "l1" }, { type: "remove_block", blockId: "p1" }] });
