@@ -1,7 +1,7 @@
 // Keeps the charts of an editor drawn from the tables they follow: when a document change touches a
 // chart's source table, the chart gets the table as it is now.
 
-import { type ChartSource, type ChartSourceState, findTableBlock, isChartSource, keptChartDataOps, parseChartSource, readChartSource } from "@molat/charts";
+import { type ChartSource, type ChartSourceState, findTableBlock, isChartSource, keptChartData, parseChartSource, readChartSource } from "@molat/charts";
 import { findBlock } from "@molat/engine";
 import type { Actor, Block, EditorChange, EditorController, JsonValue } from "@molat/engine";
 import type { MolatChart } from "./chart.ts";
@@ -62,7 +62,7 @@ export function followChartSources(surface: HTMLElement, controller: EditorContr
     }
     // Any change applied by this editor writes the data down (a person, an agent, a stream or the table repair); one from sync is written by the editor that made it.
     if (change?.docChanged && !isSyncActor(change.actor) && change.transaction.ops.some((op) => op.type === "remove_block")) {
-      const ops = keptChartDataOps(before, doc);
+      const { ops } = keptChartData(before, doc);
       if (ops.length > 0) controller.apply({ ops, actor: CHART_SOURCE_ACTOR, addToHistory: false });
     }
   }

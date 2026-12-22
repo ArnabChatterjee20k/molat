@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { defineBlock, fail, MAX_NESTING, ok, type Operation } from "@molat/engine";
 import { readCsv, writeCsv } from "@molat/charts";
 import { bindYDoc, readDoc } from "@molat/sync";
@@ -649,19 +650,23 @@ describe("MCP chart tools", () => {
     // The table goes with the block that holds it.
     const request = { ops: [{ type: "remove_block", blockId: "box" }], expectedBlocks: await hashesOf(base) };
     const preview = await tool(base, "d1", "patch_document", { ...request, dryRun: true });
-    expect(preview.value.ops.map((op: Operation) => op.type)).toEqual(["remove_block", "set_block"]);
+    expect(preview.value.ops.map((op: Operation) => op.type)).toEqual(["remove_block"]);
+    expect(preview.value.blocks.map((block: { id: string }) => block.id)).toEqual(["k1"]);
     expect(chartsOf(editor)[0]!.attrs!.csv).toBe("Region,Sales\nStale,1\n");
 
     const done = await tool(base, "d1", "patch_document", request);
     expect(done.isError).toBe(false);
-    expect(done.value.opCount).toBe(2);
+    expect(done.value.opCount).toBe(1);
+    expect(done.value.blocks).toEqual(preview.value.blocks);
+    expect(done.value).not.toHaveProperty("chartsNotRefreshed");
     await waitFor(() => chartsOf(editor)[0]!.attrs!.csv === salesCsv);
     expect(chartsOf(editor)[0]!.attrs!.source).toEqual({ tableId: "t1" });
     // A chart that followed another table keeps its data.
     expect(chartsOf(editor)[1]!.attrs!.csv).toBe("Region,Sales\nStale,1\n");
-    // The reply shows the chart as stored, with the hash a next edit needs.
+    // The reply names the chart with the hash a next edit needs, and leaves its data out.
     const now = await tool(base, "d1", "read_document", {});
-    expect(done.value.blocks).toEqual(now.value.blocks.filter((block: { id: string }) => block.id === "k1"));
+    const { attrs: _attrs, ...shown } = now.value.blocks.find((block: { id: string }) => block.id === "k1");
+    expect(done.value.blocks).toEqual([shown]);
     expect(done.value.rootHash).toBe(now.value.rootHash);
     expect(edits.at(-1)!.blockIds).toEqual(["k1"]);
   });
@@ -679,13 +684,81 @@ describe("MCP chart tools", () => {
     expect(chartsOf(editor)[1]!.attrs!.csv).toBe("Region,Sales\nStale,1\n");
   });
 
-  it("refuses the removal when the document has no room for the data its charts would keep", async () => {
-    const { base } = await start({}, { maxDocumentBytes: 40_000 });
-    const wide = { ...salesTable, children: [...salesTable.children.slice(0, 4), { id: "r3", type: "table_row", children: [{ ...cell("b1", "S".repeat(8_000)), attrs: { column: "c1" } }, { ...cell("b2", "25"), attrs: { column: "c2" } }] }] };
-    const editor = await editorWith(base, "d1", [wide, ...Array.from({ length: 5 }, (_, i) => followed(`k${i}`))]);
-    const refused = await tool(base, "d1", "patch_document", { ops: [{ type: "remove_block", blockId: "t1" }], expectedBlocks: await hashesOf(base) });
-    expect(refused.value.error.code).toBe("document_too_large");
-    expect(readDoc(editor.doc).blocks[0]!.id).toBe("t1");
+  /** A server that holds `blocks` as document d1 already, for documents too large to send through an editor. */
+  async function startHolding(blocks: object[], extra: Partial<CollabServerOptions> = {}) {
+    const store = createMemoryStore();
+    const ydoc = new Y.Doc();
+    const binding = bindYDoc(ydoc, { onRemoteTransaction: () => {} });
+    binding.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "all", type: "blockquote", children: blocks } as never }]);
+    binding.destroy();
+    const state = Y.encodeStateAsUpdate(ydoc);
+    ydoc.destroy();
+    store.documents.set("d1", { snapshot: state, snapshotVersion: 1, updates: [] });
+    return { ...(await start({}, { store, ...extra })), bytes: state.byteLength };
+  }
+  const tableIds = (table: object): string[] => {
+    const { id, children } = table as { id: string; children?: object[] };
+    return [id, ...(children ?? []).flatMap(tableIds)];
+  };
+  async function removalOf(base: string, table: { id: string }) {
+    const read = await tool(base, "d1", "read_document", { blockIds: tableIds(table) });
+    const expectedBlocks = Object.fromEntries(read.value.blocks.map((block: { id: string; hash: string }) => [block.id, block.hash]));
+    return { ops: [{ type: "remove_block", blockId: table.id }], expectedBlocks };
+  }
+
+  it("updates at most 1,000 of the many charts of a small table within the time budget, and says how many it left", async () => {
+    const charts = Array.from({ length: 2_500 }, (_, i) => followed(`k${i}`));
+    const times: number[] = [];
+    // A real edit removes the table, so each run gets its own server; the first one warms up.
+    for (let run = 0; run < 3; run++) {
+      const { base } = await startHolding([salesTable, ...charts]);
+      const request = await removalOf(base, salesTable);
+      const preview = await timeFastestAsync(() => tool(base, "d1", "patch_document", { ...request, dryRun: true }), 1);
+      const done = await timeFastestAsync(() => tool(base, "d1", "patch_document", request), 1);
+      for (const { value } of [preview, done]) {
+        expect(value.isError).toBe(false);
+        expect(value.value.chartsNotRefreshed).toBe(1_500);
+        expect(value.value.blocks.filter((block: { type: string }) => block.type === "chart")).toHaveLength(1_000);
+        expect(value.text.length).toBeLessThan(300_000);
+      }
+      if (run > 0) times.push(preview.ms, done.ms);
+      // One chart it updated and one it left.
+      const updated = done.value.value.blocks.find((block: { type: string }) => block.type === "chart");
+      const ids = new Set(done.value.value.blocks.map((block: { id: string }) => block.id));
+      const left = charts.find((chart) => !ids.has(chart.id))!;
+      const read = await tool(base, "d1", "read_document", { blockIds: [updated.id, left.id] });
+      expect(read.value.blocks.map((block: { attrs: { csv: string } }) => block.attrs.csv)).toEqual([salesCsv, left.attrs.csv]);
+      expect(read.value.blocks[0].hash).toBe(updated.hash);
+    }
+    expect(Math.min(times[0]!, times[2]!), "dry run").toBeLessThan(timeBudgetMs());
+    expect(Math.min(times[1]!, times[3]!), "edit").toBeLessThan(timeBudgetMs());
+  });
+
+  const wideTable = { ...salesTable, children: [...salesTable.children.slice(0, 4), { id: "r3", type: "table_row", children: [{ ...cell("b1", "S".repeat(20_000)), attrs: { column: "c1" } }, { ...cell("b2", "25"), attrs: { column: "c2" } }] }] };
+
+  it("counts the removed table's text, so a removal whose chart keeps the data fits in a nearly full document", async () => {
+    const blocks = [wideTable, followed("k1"), paragraph("p1", "x")];
+    const { bytes } = await startHolding(blocks);
+    // Room for the request itself but not for 20,000 characters more.
+    const { base } = await startHolding(blocks, { maxDocumentBytes: bytes + 8_000 });
+    const done = await tool(base, "d1", "patch_document", await removalOf(base, wideTable));
+    expect(done.isError).toBe(false);
+    const read = await tool(base, "d1", "read_document", { blockIds: ["k1"] });
+    expect(read.value.blocks[0].attrs.csv).toContain("S".repeat(20_000));
+  });
+
+  it("refuses the removal when the document has no room for its charts' data, and says how to go on", async () => {
+    const { base } = await startHolding([wideTable, followed("k1"), followed("k2"), followed("k3")], { maxDocumentBytes: 50_000 });
+    const refused = await tool(base, "d1", "patch_document", await removalOf(base, wideTable));
+    expect(refused.value.error).toMatchObject({ code: "document_too_large", details: { chartCount: 3 } });
+    expect(refused.value.error.fix).toContain("source: null");
+    // The way out it names works.
+    for (const id of ["k1", "k2", "k3"]) {
+      expect(refused.value.error.details.chartIds).toContain(id);
+      const hash = (await tool(base, "d1", "read_document", { blockIds: [id] })).value.blocks[0].hash;
+      expect((await tool(base, "d1", "update_chart", { blockId: id, source: null, expectedBlocks: { [id]: hash } })).isError).toBe(false);
+    }
+    expect((await tool(base, "d1", "patch_document", await removalOf(base, wideTable))).isError).toBe(false);
   });
 
   it("updates a chart's source: links it, keeps the link on a spec change, and unlinks it with csv, tableId or null", async () => {

@@ -1,7 +1,7 @@
 // The stored CSV of charts that follow a table, brought up to date: for a writer, with each table's current data; for an
 // edit that removes a table, with the table's last data. Nothing here touches the DOM.
 
-import type { Block, Doc, Operation } from "@molat/engine";
+import type { Attrs, Block, Doc, Operation } from "@molat/engine";
 import { MAX_INLINE_CSV_LENGTH } from "./chart-block.ts";
 import { writeCsv } from "./csv.ts";
 import { type ChartSource, type ChartSourceState, isChartSource, parseChartSource, readChartSourceTable, selectChartSourceColumns } from "./source.ts";
@@ -149,19 +149,30 @@ function linkedCharts(doc: Doc): { block: Block; source: ChartSource }[] {
   return found;
 }
 
+/** What an edit that removed tables leaves to do for the charts that followed them. */
+export interface KeptChartData {
+  /** One `set_block` for each chart to update, with its table's last data. */
+  readonly ops: readonly (Extract<Operation, { type: "set_block" }> & { readonly attrs: Attrs })[];
+  /** Charts of a removed table left with the data they already store: past `maxCharts` or the character budget, or of a table that cannot be drawn from. */
+  readonly notRefreshed: number;
+}
+
 /**
- * Operations that give the charts of `now` that followed a table `before` held and `now` no longer has that table's
- * last data, for whoever applied the edit that removed it. Bounded as `createLinkedCsvReader` says; charts past the
- * budget keep their stored data.
+ * The last data of the tables `before` held and `now` no longer has, for the charts of `now` that followed them. For
+ * whoever applied the edit that removed the tables. Linear in the documents: each table is read once and the CSV written
+ * is bounded as `createLinkedCsvReader` says. `maxCharts` caps the charts updated (default: no cap).
  */
-export function keptChartDataOps(before: Doc, now: Doc): Operation[] {
-  const ops: Operation[] = [];
+export function keptChartData(before: Doc, now: Doc, options: { readonly maxCharts?: number } = {}): KeptChartData {
+  const maxCharts = options.maxCharts ?? Number.POSITIVE_INFINITY;
+  const ops: KeptChartData["ops"][number][] = [];
+  let notRefreshed = 0;
   const read = createLinkedCsvReader((id) => findTableBlock(before, id));
   for (const { block, source } of linkedCharts(now)) {
-    if (findTableBlock(now, source.tableId)) continue;
+    if (findTableBlock(now, source.tableId) || !findTableBlock(before, source.tableId)) continue;
     const csv = read(source);
-    if (csv === null || csv === block.attrs?.csv) continue;
-    ops.push({ type: "set_block", blockId: block.id, attrs: { ...block.attrs, csv } });
+    if (csv !== null && csv === block.attrs?.csv) continue;
+    if (csv === null || ops.length >= maxCharts) notRefreshed++;
+    else ops.push({ type: "set_block", blockId: block.id, attrs: { ...block.attrs, csv } });
   }
-  return ops;
+  return { ops, notRefreshed };
 }
