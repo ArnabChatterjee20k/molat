@@ -439,6 +439,32 @@ describe("MCP tools", () => {
     expect((await tool(base, "d1", "read_document", {})).value.blocks).toHaveLength(1);
   });
 
+  it("refuses an offset inside an emoji with the offsets around it, and changes nothing (#719)", async () => {
+    const shout = defineBlock({
+      type: "shout",
+      spec: { kind: "atom", attrs: {} },
+      commands: { shoutAt: (_, args) => ok({ ops: [{ type: "insert_inline", blockId: "p1", offset: args.offset as number, inlines: [{ text: "!" }] }] }) },
+    });
+    const { base } = await start({ blocks: [shout] }, { roomIdleMs: 60_000 });
+    const editor = await editorWith(base, "d1", [paragraph("p1", "a\u{1F600}b")]);
+    const expectedBlocks = { p1: (await tool(base, "d1", "read_document", {})).value.blocks[0].hash };
+    const edits: [string, object][] = [
+      ["replace_text", { blockId: "p1", from: 2, to: 4, text: "x", expectedBlocks }],
+      ["patch_document", { ops: [{ type: "insert_inline", blockId: "p1", offset: 2, inlines: [{ text: "x" }] }], expectedBlocks }],
+      ["block_shoutAt", { args: { offset: 2 }, expectedBlocks }],
+    ];
+    for (const [name, args] of edits) {
+      for (const dryRun of [true, false]) {
+        const refused = await tool(base, "d1", name, { ...args, dryRun });
+        expect(refused.isError, name).toBe(true);
+        expect(refused.value.error, name).toMatchObject({ code: "offset_inside_character", details: { blockId: "p1", offset: 2, before: 1, after: 3 } });
+      }
+    }
+    expect(textOf(editor)).toEqual(["a\u{1F600}b"]);
+    expect((await tool(base, "d1", "replace_text", { blockId: "p1", from: 1, to: 3, text: "x", expectedBlocks })).isError).toBe(false);
+    await waitFor(() => textOf(editor)[0] === "axb");
+  });
+
   it("changes nothing on a dry run, and returns the operations it would make", async () => {
     const edits: McpEdit[] = [];
     const { base } = await start({ onEdit: (edit) => edits.push(edit) });

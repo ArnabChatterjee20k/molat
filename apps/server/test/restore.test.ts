@@ -345,10 +345,13 @@ describe("a restore while editors are open (#627)", () => {
     expect(b.doc.blocks).toEqual([{ id: expect.any(String), type: "paragraph", content: [] }]);
   });
 
-  it("after any edits, every open editor equals the restored document, and later edits still converge", () => {
+  // One test per capacity, sharing the runs, so each has a time limit of its own: a run takes about 10 ms, spread over
+  // the edits, their delivery and the comparisons. Small capacities put blocks in many shared texts.
+  const textCapacities = [undefined, 2, 3, 4];
+  it.each(textCapacities)("after any edits, every open editor equals the restored document, and later edits still converge (text capacity %s)", (textCapacity) => {
     const edits = fc.array(fc.record({ replica: fc.nat(1), seed: fc.nat() }), { maxLength: 15 });
     fc.assert(
-      fc.property(edits, edits, edits, fc.option(fc.integer({ min: 2, max: 4 }), { nil: undefined }), (before, since, after, textCapacity) => {
+      fc.property(edits, edits, edits, (before, since, after) => {
         const net = new Network(textCapacity);
         const replicas = [net.add("a", 1), net.add("b", 2)];
         const ids = new IdSource();
@@ -371,7 +374,7 @@ describe("a restore while editors are open (#627)", () => {
         const expected = storedDoc(replicas[0]!);
         for (const replica of replicas) expect([storedDoc(replica), editorDoc(replica)]).toEqual([expected, expected]);
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / textCapacities.length) },
     );
   }, 60_000);
 });

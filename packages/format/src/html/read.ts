@@ -98,7 +98,7 @@ class HtmlReader {
   /** True inside an inline element whose style keeps white space (`white-space: pre-wrap`), as browsers copy part of a line. */
   private isExact = false;
   private readonly exactRuns = new WeakSet<Inline>();
-  private readonly wordLists = new WeakMap<Draft, WordListParagraph>();
+  private readonly wordLists = new Map<Draft, WordListParagraph>();
 
   private readonly keepsWhitespace: boolean;
   private readonly holdsBlocks: WeakSet<Element>;
@@ -115,7 +115,7 @@ class HtmlReader {
   }
 
   blocks(nodes: readonly ChildNode[], marks: readonly Mark[]): Draft[] {
-    const drafts: Draft[] = [];
+    let drafts: Draft[] = [];
     let pieces: Piece[] = [];
     const flush = (): void => {
       // Whitespace between block elements is layout, not text.
@@ -127,7 +127,10 @@ class HtmlReader {
       if (this.isMarkerComment(node)) continue;
       if (isTag(node) && !ignored.has(node.name) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
         flush();
-        drafts.push(...(isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks))));
+        const inner = isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks));
+        // Taken over, not copied: nested elements would copy all their blocks once per level.
+        if (drafts.length === 0) drafts = inner;
+        else drafts.push(...inner);
       } else {
         this.inline(node, marks, pieces);
       }
@@ -490,6 +493,7 @@ class HtmlReader {
 
   /** Turns runs of Word list paragraphs (`mso-list:l0 level2`) into nested lists. */
   private groupWordLists(drafts: Draft[]): Draft[] {
+    if (this.wordLists.size === 0) return drafts;
     const result: Draft[] = [];
     let open: { info: WordListParagraph; list: Draft }[] = [];
     for (const draft of drafts) {

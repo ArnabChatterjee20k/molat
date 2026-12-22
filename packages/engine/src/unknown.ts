@@ -1,6 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import type { Schema } from "./create-schema.ts";
-import { entryOf, shellOf } from "./doc-index.ts";
+import { entryOf, peekBlock, shellOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
@@ -11,6 +11,8 @@ import type { MolatError } from "./operation.ts";
 import type { AttrSpec } from "./schema.ts";
 import { isUnknownBlockSuggestion } from "./review.ts";
 import { contentLength, markKey, sliceContent } from "./inline.ts";
+import { quotedId } from "./quoted-id.ts";
+import { wellFormed } from "./well-formed.ts";
 
 // Content the schema doesn't know (a block type, mark, atom or attr from a newer client or a
 // plugin this one lacks) is kept exactly as it is and never removed. The editor shows blocks of
@@ -118,7 +120,7 @@ export function unknownNamesOf(doc: Doc, schema: Schema): ReadonlySet<string> {
 /** Whether a block, or any block it sits in, is of a type the schema doesn't know. */
 function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean {
   for (let current = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
-    const block = shellOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) return false;
     if (!schema.blocks.has(block.type)) return true;
   }
@@ -129,11 +131,21 @@ function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean 
 export function outermostUnknownBlock(view: DocView, schema: Schema, id: BlockId): BlockId | null {
   let found: BlockId | null = null;
   for (let current: BlockId | null = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
-    const block = shellOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) break;
     if (!schema.blocks.has(block.type)) found = current;
   }
   return found;
+}
+
+/** The first id in a block tree that can't be stored as it is, because it holds half of a surrogate pair. */
+function illFormedIdIn(root: Block): BlockId | undefined {
+  const stack = [root];
+  for (let block = stack.pop(); block; block = stack.pop()) {
+    if (wellFormed(block.id) !== block.id) return block.id;
+    for (const child of block.children ?? []) stack.push(child);
+  }
+  return undefined;
 }
 
 function readOnly(blockId: BlockId): MolatError {
@@ -192,6 +204,10 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
   }
   for (const id of targets) if (id !== null && isReadOnly(view, schema, id)) return readOnly(id);
   if (restores) return null;
+  const illFormedId = op.type === "insert_block" ? illFormedIdIn(op.block) : op.type === "split_block" && wellFormed(op.newBlockId) !== op.newBlockId ? op.newBlockId : undefined;
+  if (illFormedId !== undefined) {
+    return { code: "invalid_operation", message: `Block id ${quotedId(illFormedId)} holds half of a character (a lone surrogate).`, fix: "Use whole characters in ids, or make one with createBlockId.", details: { blockId: illFormedId } };
+  }
 
   const found: UnknownContent[] = [];
   switch (op.type) {
