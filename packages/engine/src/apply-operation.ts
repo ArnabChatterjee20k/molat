@@ -3,7 +3,7 @@ import { addToIndex, blockOf, commitView, depthOf, entryOf, MAX_BLOCK_DEPTH, tre
 import type { DocView } from "./doc-index.ts";
 import { contentLength, insertContent, mapMarks, markSpans, normalizeContent, removeContent, sliceContent } from "./inline.ts";
 import { isTextRun } from "./model.ts";
-import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point } from "./model.ts";
+import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, InlineAtom, Mark, Point } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
 import { attrsEqual, MAX_NESTING, nestingProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
@@ -375,6 +375,36 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
   }
   run.applied.push(applied);
   return ok(applied);
+}
+
+/**
+ * Takes inline atoms out of a block, or puts text in their place. The operations are the same as
+ * removing and inserting one by one, last atom first, but the block is rebuilt once: one by one,
+ * each operation goes through all of a long block. `textFor`: null keeps the atom, "" removes it.
+ */
+export function replaceAtoms(run: OperationRun, block: Block, textFor: (atom: InlineAtom) => string | null): readonly AppliedOperation[] {
+  const content: Inline[] = [];
+  const replaced: { offset: number; atom: InlineAtom; text: string }[] = [];
+  let offset = 0;
+  for (const inline of block.content ?? []) {
+    const text = isTextRun(inline) ? null : textFor(inline);
+    if (text === null) content.push(inline);
+    else {
+      replaced.push({ offset, atom: inline as InlineAtom, text });
+      content.push({ text });
+    }
+    offset += isTextRun(inline) ? inline.text.length : 1;
+  }
+  if (replaced.length === 0) return [];
+  replaceBlock(run.view, withContent(block, normalizeContent(content)));
+  run.touched.blocks.add(block.id);
+  const applied: AppliedOperation[] = [];
+  for (const { offset, atom, text } of replaced.reverse()) {
+    applied.push({ op: { type: "remove_inline", blockId: block.id, offset, length: 1, removed: [atom] } });
+    if (text) applied.push({ op: { type: "insert_inline", blockId: block.id, offset, inlines: [{ text }] } });
+  }
+  for (const one of applied) run.applied.push(one);
+  return applied;
 }
 
 /**

@@ -34,6 +34,8 @@ const blocks: Block[] = [
       { id: "row", type: "table_row", suggestion: { kind: "remove", suggestion: "s5", author: ada }, children: ["c1", "c2"].map((column): Block => ({ id: `cell-${column}`, type: "table_cell", attrs: { column }, children: [{ id: `text-${column}`, type: "paragraph", content: [{ text: `in ${column}` }] }] })) },
     ],
   },
+  { id: "points", type: "bullet_list", children: [item("p1", "noted"), { id: "p2", type: "list_item", children: [{ id: "p2-a", type: "paragraph", content: [{ text: "first", marks: [comment] }] }, { id: "p2-b", type: "paragraph", content: [{ text: "second" }] }] }, { id: "p3", type: "list_item", children: [{ id: "p3-head", type: "heading", content: [{ text: "Head", marks: [comment] }] }] }] },
+  { id: "lines", type: "code_block", content: [{ text: "a\n\nb" }] },
   { id: "notes", type: "task_list", children: [{ id: "n1", type: "task_item", attrs: { checked: true }, children: [{ id: "n1-text", type: "paragraph", content: [{ text: "noted", marks: [comment] }] }] }, { id: "n2", type: "task_item", children: [{ id: "n2-a", type: "paragraph", content: [{ text: "first", marks: [comment] }] }, { id: "n2-b", type: "paragraph", content: [{ text: "second" }] }] }, { id: "n3", type: "task_item", children: [{ id: "n3-head", type: "heading", content: [{ text: "Head", marks: [comment] }] }] }] },
   { id: "map", type: "image", attrs: { src: "/assets/map.png", alt: "A map" } },
   { id: "end", type: "paragraph", content: [{ text: "end" }] },
@@ -107,17 +109,41 @@ describe("copying text under review", () => {
 
   it("keeps the list around all the text of one item, and only then", () => {
     const { el, select } = mount();
-    select(block("n1"), 0, block("n1"), 5);
-    expect(dispatch(el, "copy").html).toMatch(/^<ul [^>]*data-type="task_list"[^>]*><li [^>]*data-checked="true"[^>]*><div><p [^>]*>noted<\/p><\/div><\/li><\/ul>$/);
-    select(block("n2-a"), 0, block("n2-b"), 6);
+    select(block("p1"), 0, block("p1"), 5);
+    expect(dispatch(el, "cut").html).toMatch(/^<ul [^>]*><li [^>]*><p [^>]*>noted<\/p><\/li><\/ul>$/);
+    select(block("p2-a"), 0, block("p2-b"), 6);
     expect(dispatch(el, "copy").html).toMatch(/^<ul [^>]*><li [^>]*><p [^>]*>first<\/p><p [^>]*>second<\/p><\/li><\/ul>$/);
-    select(block("n3"), 0, block("n3"), 4);
-    expect(dispatch(el, "copy").html).toMatch(/^<ul [^>]*><li [^>]*><div><h1 [^>]*>Head<\/h1><\/div><\/li><\/ul>$/);
-    select(block("n1"), 0, block("n1"), 4);
-    expect(dispatch(el, "copy").html).toBe("note");
+    select(block("p3"), 0, block("p3"), 4);
+    expect(dispatch(el, "copy").html).toMatch(/^<ul [^>]*><li [^>]*><h1 [^>]*>Head<\/h1><\/li><\/ul>$/);
     // One of the item's two paragraphs is not all of it.
-    select(block("n2-a"), 0, block("n2-a"), 5);
+    select(block("p2-a"), 0, block("p2-a"), 5);
     expect(dispatch(el, "copy").html).toBe("first");
+  });
+
+  it("leaves the list out for the text of one task, as the browser's own copy does", () => {
+    for (const type of ["copy", "cut"] as const) {
+      const { el, select } = mount();
+      select(block("n1"), 0, block("n1"), 5);
+      expect(dispatch(el, type).html).toBe("noted");
+      view!.destroy();
+      document.body.replaceChildren();
+    }
+    const { el, select } = mount();
+    select(block("n2-a"), 0, block("n2-b"), 6);
+    expect(dispatch(el, "copy").html).toMatch(/^<p [^>]*>first<\/p><p [^>]*>second<\/p>$/);
+    select(block("n3"), 0, block("n3"), 4);
+    expect(dispatch(el, "copy").html).toMatch(/^<h1 [^>]*>Head<\/h1>$/);
+    // Two tasks are a list.
+    select(block("n1"), 0, block("n2-b"), 6);
+    expect(dispatch(el, "copy").html).toMatch(/^<ul [^>]*data-type="task_list"/);
+  });
+
+  it("keeps only line breaks from code as line breaks", () => {
+    const { el, select } = mount();
+    select(block("lines"), 1, block("lines"), 3);
+    expect(dispatch(el, "copy")).toMatchObject({ html: expect.stringMatching(/^<pre [^>]*><code[^>]*>\n\n<\/code><\/pre>$/), isPrevented: true });
+    select(block("lines"), 0, block("lines"), 3);
+    expect(dispatch(el, "copy").isPrevented).toBe(false);
   });
 
   it("puts an image's description in the plain text of a copy and a cut", () => {

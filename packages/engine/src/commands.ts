@@ -3,7 +3,7 @@ import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, n
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
-import { invertOperation } from "./apply-operation.ts";
+import { invertOperation, replaceAtoms } from "./apply-operation.ts";
 import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, inlineLength, markEqual, sliceContent } from "./inline.ts";
@@ -22,6 +22,7 @@ import { insertContentAt, readSlice } from "./insert-content.ts";
 import { checkReviewedTextEdit, directCommands, endRangeDeletion, insertedAround, isOwnSuggestion, keptTextNear, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
+import { checkLocalOperation } from "./unknown.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState, SuggestionMode } from "./state.ts";
 
@@ -461,17 +462,13 @@ function conformContent(d: Draft, blockId: BlockId, targetType: string): void {
   }
   if (spec.atoms) {
     const allowed = new Set(spec.atoms);
-    const atoms: { offset: number; type: string }[] = [];
-    let offset = 0;
-    for (const inline of block(d, blockId).content!) {
-      if (!isTextRun(inline) && !allowed.has(inline.type) && d.state.schema.atoms.has(inline.type)) atoms.push({ offset, type: inline.type });
-      offset += isTextRun(inline) ? inline.text.length : 1;
-    }
-    for (let i = atoms.length - 1; i >= 0; i--) {
-      const atom = atoms[i]!;
-      step(d, { type: "remove_inline", blockId, offset: atom.offset, length: 1 });
-      if (spec.code && atom.type === "hard_break") step(d, { type: "insert_inline", blockId, offset: atom.offset, inlines: [{ text: "\n" }] });
-    }
+    const [first] = replaceAtoms(d.run, block(d, blockId), ({ type }) => {
+      if (allowed.has(type) || !d.state.schema.atoms.has(type)) return null;
+      return spec.code && type === "hard_break" ? "\n" : "";
+    });
+    // Whether the block may be edited is the same for each of these operations.
+    const error = first && checkLocalOperation(view(d), d.state.schema, first, false, () => new Set());
+    if (error) throw new Abort(error);
   }
 }
 
