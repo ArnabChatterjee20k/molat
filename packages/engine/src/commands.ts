@@ -2105,6 +2105,8 @@ export function replayAroundLater(
   const edits = LaterTextEdits.of(own, later);
   if (!edits) return null;
   const addedTo = insertionsAddedTo(own, later);
+  let moved: Set<BlockId> | null = null;
+  const movedIn = () => (moved ??= blocksMovedIn(later, step.start));
   let isBlockKept = false;
   const draft = startDraft(state, actor);
   draft.origin = "restore";
@@ -2126,7 +2128,7 @@ export function replayAroundLater(
         // The text goes first, then the block, so that only text others added is left in between.
         const removals = textRemovals(reverted.block);
         const text = new Rebase(removals).through(edits.links(removals)).result();
-        ops = ops.flatMap((op) => keepOthersText(draft, op, reverted, text));
+        ops = ops.flatMap((op) => keepOthersText(draft, op, reverted, text, movedIn));
         if (ops.every((op) => op.type !== "remove_block")) {
           // What the step moved into a container that stays would have to stay there too.
           if (reverted.block.children) return "unsupported";
@@ -2189,9 +2191,10 @@ function textRemovals(root: Block): Operation[] {
 /**
  * An op of an undo or redo, changed so that it takes nothing along that the step didn't bring (#741).
  * `text` are the ops that take out the text `brought`, an inserted block, came with, where others
- * added to it: when it holds more than that by now, only that text goes and the block stays.
+ * added to it: when it holds more than that by now, only that text goes and the block stays. So it
+ * does when it holds one of the blocks `movedIn` by others, even an empty one (#780).
  */
-function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined): readonly Operation[] {
+function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined, movedIn: () => ReadonlySet<BlockId>): readonly Operation[] {
   const root = op.type === "remove_block" && brought.type === "insert_block" && text ? blockOf(view(draft), op.blockId) : undefined;
   if (!root || brought.type !== "insert_block") return [op];
   const ids = subtreeIds(root, new Set());
@@ -2201,7 +2204,11 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
     ownLength += removal.length;
     return true;
   });
-  return holdsMore(root, ownLength, subtreeIds(brought.block, new Set())) ? own : [op];
+  const holdsMoved = () => {
+    for (const id of movedIn()) if (ids.has(id)) return true;
+    return false;
+  };
+  return holdsMore(root, ownLength, subtreeIds(brought.block, new Set())) || holdsMoved() ? own : [op];
 }
 
 /** Whether a block holds more text than `length`, or an image, rule or the like that isn't one of `own`. */
@@ -2308,6 +2315,14 @@ function moveBelow(draft: Draft, op: Extract<Operation, { type: "move_block" }>,
   return op;
 }
 
+/** The blocks that others moved since `start` and that were there before, not counting moves an undo or redo made. */
+function blocksMovedIn(links: readonly ChainLink[], start: number): Set<BlockId> {
+  const moved = new Set<BlockId>();
+  for (const { applied, mirror } of links) if (applied.op.type === "move_block" && mirror === undefined) moved.add(applied.op.blockId);
+  if (moved.size > 0) for (const id of blocksAddedIn(links, start)) moved.delete(id);
+  return moved;
+}
+
 /** The container an op took a block out of, or put back empty. */
 function emptiedBy(op: Operation): BlockId | null {
   if (op.type === "insert_block") return op.block.id;
@@ -2361,6 +2376,8 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   // Read only when a line is joined or a block stays: most steps do neither.
   let known: Set<BlockId> | null = null;
   const added = () => (known ??= blocksAddedIn(later, step.start));
+  let moved: Set<BlockId> | null = null;
+  const movedIn = () => (moved ??= blocksMovedIn(later, step.start));
   let lines: LineOrder | null = null;
   const undone: ChainLink[] = [];
   const mirrors: (number | undefined)[] = [];
@@ -2371,7 +2388,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
     const ops = rebase.through(undone).result().flatMap((op) => {
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
-      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text);
+      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, movedIn);
       return joinInOrder((lines ??= new LineOrder(state.doc, added())), op, reverted.blockId);
     });
     if (reverted.type === "split_block" && !ops.some((op) => op.type === "merge_block")) staying.add(reverted.newBlockId);
