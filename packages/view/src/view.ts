@@ -1,4 +1,4 @@
-import { ATTRS_CHANGE_EVENT, isTableCellType } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -394,9 +394,25 @@ class View implements EditorView, InputHost {
       if (this.isComposing) this.#editContext?.refreshComposition();
       return;
     }
+    this.#keepUnreadSelection(change);
     this.render();
     this.syncDOMSelection();
     this.#editContext?.sync();
+  }
+
+  /**
+   * Someone else's edit can arrive after the browser moved the caret and before its selectionchange. Rendering would
+   * put the caret back where the model has it, so the model takes the move first, carried through the edit. Called
+   * before rendering: the DOM still shows the document as it was when the caret moved.
+   */
+  #keepUnreadSelection(change: EditorChange): void {
+    // This person's own edits start from the selection they read, and say where it ends up.
+    const isOwn = change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
+    if (!change.docChanged || isOwn || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
+    let moved = this.mapping.selectionFromDOM();
+    for (const op of change.transaction.ops) moved = moved && mapSelection(moved, { op });
+    // Refused when the edit removed the block it was in; the model's own selection then stands.
+    if (moved && !sameSelection(moved, this.controller.selection)) this.setSelection(moved);
   }
 
   #markSelectedBlocks(): void {
@@ -430,7 +446,9 @@ class View implements EditorView, InputHost {
   readDOMSelection(): void {
     if (this.isComposing) return;
     const sel = this.mapping.selectionFromDOM();
-    if (sel && !sameSelection(sel, this.controller.selection)) this.setSelection(sel);
+    if (!sel) return;
+    this.mapping.markDOMSelectionRead();
+    if (!sameSelection(sel, this.controller.selection)) this.setSelection(sel);
   }
 
   setSelection(selection: Selection): void {
