@@ -9,6 +9,7 @@ import { TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, type Metrics } from "./metrics.ts";
 import { restoreContent } from "./restore.ts";
+import { isStorable } from "./storable-update.ts";
 
 /** Message types on the wire: a varUint tag, then the y-protocols payload. */
 /**
@@ -22,6 +23,8 @@ export const savedSubprotocol = "molat.saved";
 
 /** WebSocket close codes the server uses, besides the standard ones. */
 export const closeCode = {
+  /** The room can't go on: it starts again from what is stored, so reconnect and send again what isn't. */
+  internalError: 1011,
   malformedMessage: 4400,
   authorizationExpired: 4401,
   readOnly: 4403,
@@ -125,6 +128,14 @@ export interface RoomOptions {
   maxHeldReplies?: number;
 }
 
+/** Thrown for work on a room that stopped because its document could not be kept in step with its store. */
+export class RoomFailedError extends Error {
+  constructor(documentId: string, cause?: unknown) {
+    super(`room ${documentId} failed`, { cause });
+    this.name = "RoomFailedError";
+  }
+}
+
 /** The live, in-memory copy of one document, shared by every client connected to it. */
 export class Room {
   readonly documentId: string;
@@ -161,6 +172,11 @@ export class Room {
   /** When the last snapshot was written, or the document loaded. */
   private snapshotAt = Date.now();
   private isClosed = false;
+  private hasFailed = false;
+  /** False while a change is being applied, and for good once Yjs couldn't finish one: it reports no change after that. */
+  private isSettled = true;
+  /** Called when the room fails. Its owner closes it, and loads the document again for whoever comes next. */
+  onFailed: (() => void) | undefined;
   private closing: Promise<void> | undefined;
   private closeDeadline = Number.POSITIVE_INFINITY;
   private compactFailures = 0;
@@ -234,6 +250,8 @@ export class Room {
     this.newerFrom = this.recentFrom;
     this.awareness = new awarenessProtocol.Awareness(doc);
     this.awareness.setLocalState(null);
+    doc.on("beforeAllTransactions", () => (this.isSettled = false));
+    doc.on("afterAllTransactions", () => (this.isSettled = true));
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
     this.awareness.on("update", (change: AwarenessChange) => this.onAwarenessUpdate(change));
   }
@@ -247,8 +265,14 @@ export class Room {
     return this.peers.size;
   }
 
+  /** True once the room stopped taking changes because one could not be stored or sent. */
+  get isFailed(): boolean {
+    return this.hasFailed;
+  }
+
   /** Adds a peer and starts the sync handshake: our state vector, then everyone's presence. */
   join(peer: Peer): void {
+    if (this.hasFailed) throw new RoomFailedError(this.documentId);
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     this.peers.set(peer, new Set());
     this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, counts: [] });
@@ -283,7 +307,8 @@ export class Room {
       else if (type === messageType.queryAwareness) this.reply(peer, this.awarenessMessage([...this.awareness.getStates().keys()]));
       else this.refuse(peer, "unknown-message-type", closeCode.malformedMessage);
     } catch {
-      this.refuse(peer, "malformed-message", closeCode.malformedMessage);
+      // A room that failed has already closed its peers.
+      if (this.peers.has(peer)) this.refuse(peer, "malformed-message", closeCode.malformedMessage);
     }
   }
 
@@ -294,15 +319,18 @@ export class Room {
     if (this.pendingUpdates.length === 0) return this.storeQueue;
     const updates = this.pendingUpdates;
     this.pendingUpdates = [];
-    const batch = updates.length === 1 ? updates[0]!.update : Y.mergeUpdates(updates.map((pending) => pending.update));
+    /** What goes back to be written again if this fails. */
+    let unsaved = updates;
     const seq = Math.min(...updates.map((pending) => pending.seq));
     this.writing.add(seq);
     try {
+      const batch = updates.length === 1 ? updates[0]!.update : Y.mergeUpdates(updates.map((pending) => pending.update));
+      unsaved = [{ update: batch, seq }];
       await this.enqueue(() => this.store.appendUpdate(this.documentId, batch));
     } catch (error) {
       // Keep the batch so the next flush retries it; clients still hold the edits too.
       this.writing.delete(seq);
-      this.pendingUpdates.unshift({ update: batch, seq });
+      this.pendingUpdates.unshift(...unsaved);
       this.metrics.persistFailures += 1;
       logEvent("error", "update.persist_failed", { documentId: this.documentId, error });
       if (!this.isClosed) this.scheduleFlush();
@@ -323,11 +351,12 @@ export class Room {
    * any edit, and it is saved like one. Resolves once it is stored.
    */
   async restore(state: Uint8Array): Promise<void> {
+    if (this.hasFailed) throw new RoomFailedError(this.documentId);
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     const target = new Y.Doc();
     try {
       Y.applyUpdate(target, state);
-      restoreContent(this.doc, target, restoreOrigin);
+      this.change(() => restoreContent(this.doc, target, restoreOrigin));
     } finally {
       target.destroy();
     }
@@ -336,27 +365,31 @@ export class Room {
 
   /**
    * Runs `change` on the document as an edit that comes from no peer, so every peer receives it, and saves it.
-   * Returns false, running nothing, when the document may not have room for about `growth` more bytes.
+   * `isApplied` is false, with nothing run, when the document may not have room for about `growth` more bytes. `isSaved` is
+   * false when the edit is in the room but not stored yet: it is kept and written later. Throws `RoomFailedError` when the
+   * room fails on the edit.
    * `change` runs at once, with nothing awaited between the caller reading the document and writing it.
    */
   async edit(origin: unknown, growth: number, change: (doc: Y.Doc) => void): Promise<{ isApplied: boolean; isSaved: boolean }> {
+    if (this.hasFailed) throw new RoomFailedError(this.documentId);
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     const max = this.options.maxDocumentBytes;
     if (max !== undefined && this.documentBytes + growth > max) {
-      if (!this.isDocumentBytesExact) this.measureDocument(Y.encodeStateAsUpdate(this.doc));
+      if (!this.isDocumentBytesExact) this.measureDocument(this.encodeDocument());
       if (this.documentBytes + growth > max) {
         countLimitHit(this.metrics, "document-size");
         return { isApplied: false, isSaved: false };
       }
     }
-    change(this.doc);
+    this.change(() => change(this.doc));
+    const seq = this.updateSeq;
     try {
       await this.flush();
-      return { isApplied: true, isSaved: true };
     } catch {
       // The edit is in the room and kept for the next flush; the failure is already logged and counted.
-      return { isApplied: true, isSaved: false };
     }
+    // Not just this write: an earlier one still failing may hold what the edit builds on.
+    return { isApplied: true, isSaved: this.savedSeq >= seq };
   }
 
   /**
@@ -376,7 +409,7 @@ export class Room {
   private async finishClose(): Promise<void> {
     try {
       await this.flushUntilSaved();
-      if (this.updatesSinceSnapshot > 0) await this.compact();
+      if (this.updatesSinceSnapshot > 0 && !this.hasFailed) await this.compact();
     } finally {
       clearTimeout(this.flushTimer);
       clearTimeout(this.encodeTimer);
@@ -442,7 +475,10 @@ export class Room {
     }
   }
 
-  /** Applies a peer's update, or refuses it when the peer may only read and it would change the document. */
+  /**
+   * Applies a peer's update, or refuses it when the peer may only read and it would change the document, or when it holds
+   * something that could not be stored.
+   */
   private applyFrom(peer: Peer, update: Uint8Array): void {
     if (!canEdit(peer.authorization.access)) {
       // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
@@ -450,12 +486,64 @@ export class Room {
       if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
       return;
     }
-    if (this.wouldExceedSizeLimit(update, peer)) {
+    const decoded = Y.decodeUpdate(update);
+    if (!isStorable(decoded.structs)) {
+      logEvent("warn", "update.unstorable", { documentId: this.documentId, actor: peer.authorization.actor });
+      this.refuse(peer, "unstorable-update", closeCode.malformedMessage, "change can't be stored");
+      return;
+    }
+    if (this.wouldExceedSizeLimit(update, decoded, peer)) {
       countLimitHit(this.metrics, "document-size");
       this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
       return;
     }
-    Y.applyUpdate(this.doc, update, peer);
+    this.change(() => Y.applyUpdate(this.doc, update, peer), peer);
+  }
+
+  /**
+   * Runs `change` on the document, and stops the room when Yjs could not finish it: the document is then ahead of what is
+   * stored and sent, and stays so. A change that throws and still finishes reported whatever it did, like any other.
+   */
+  private change(change: () => void, sender?: Peer): void {
+    try {
+      change();
+    } catch (error) {
+      if (this.isSettled) throw error;
+      throw this.fail(error, sender);
+    }
+    if (!this.isSettled) throw this.fail(new Error("a change was not finished"), sender);
+  }
+
+  /**
+   * Stops the room: every peer is closed and its owner is told, so the document is loaded again from its store. Updates
+   * already waiting to be written still are. Peers hold what they sent and send it again when they reconnect; `sender`, whose
+   * update the room could not take, is told not to.
+   */
+  private fail(error: unknown, sender?: Peer): RoomFailedError {
+    if (!this.hasFailed) {
+      this.hasFailed = true;
+      this.metrics.roomsFailed += 1;
+      logEvent("error", "room.failed", { documentId: this.documentId, ...(sender ? { actor: sender.authorization.actor } : {}), error });
+      if (sender) this.refuse(sender, "failed-update", closeCode.malformedMessage, "change can't be stored");
+      for (const peer of [...this.peers.keys()]) this.drop(peer);
+      this.onFailed?.();
+    }
+    return new RoomFailedError(this.documentId, error);
+  }
+
+  /** Closes a peer that missed something, so it reconnects and gets it. */
+  private drop(peer: Peer): void {
+    this.leave(peer);
+    peer.close(closeCode.internalError, "document reloading");
+  }
+
+  /** The whole document, or what `stateVector` lacks of it. A document that can't be encoded can't be stored or sent either. */
+  private encodeDocument(stateVector?: Uint8Array): Uint8Array {
+    try {
+      return Y.encodeStateAsUpdate(this.doc, stateVector);
+    } catch (error) {
+      throw this.fail(error);
+    }
   }
 
   private receiveAwareness(peer: Peer, update: Uint8Array): void {
@@ -540,20 +628,19 @@ export class Room {
    * so users can always shrink a document. Before refusing (4413 says retrying won't help) it measures once more,
    * at most once a second per connection, so recent deletions can't cause a false refusal.
    */
-  private wouldExceedSizeLimit(update: Uint8Array, peer: Peer): boolean {
+  private wouldExceedSizeLimit(update: Uint8Array, decoded: DecodedUpdate, peer: Peer): boolean {
     const max = this.options.maxDocumentBytes;
     if (max === undefined) return false;
-    const decoded = Y.decodeUpdate(update);
     if (this.documentBytes + growthBound(update, decoded) <= max) return false;
     const now = performance.now();
     if (!this.isDocumentBytesExact && now - this.documentBytesMeasuredAt >= minMeasureIntervalMs) {
-      this.measureDocument(Y.encodeStateAsUpdate(this.doc), now);
+      this.measureDocument(this.encodeDocument(), now);
     }
     const growth = estimatedGrowth(this.doc, update, decoded);
     if (this.documentBytes + growth <= max) return false;
     if (!this.isDocumentBytesExact && now - this.refusalMeasuredAt >= minMeasureIntervalMs) {
       this.refusalMeasuredAt = now;
-      this.measureDocument(Y.encodeStateAsUpdate(this.doc), now);
+      this.measureDocument(this.encodeDocument(), now);
       return this.documentBytes + growth > max;
     }
     return true;
@@ -676,7 +763,11 @@ export class Room {
     const delay = Math.max(0, this.encodedAt + (this.options.encodeIntervalMs ?? defaultEncodeIntervalMs) - performance.now());
     this.encodeTimer = setTimeout(() => {
       this.encodeTimer = undefined;
-      this.serveWaiters();
+      try {
+        this.serveWaiters();
+      } catch (error) {
+        this.fail(error);
+      }
     }, delay);
   }
 
@@ -711,7 +802,7 @@ export class Room {
 
   private encode(stateVector?: Uint8Array): Uint8Array {
     this.metrics.syncReplyEncodes += 1;
-    return Y.encodeStateAsUpdate(this.doc, stateVector);
+    return this.encodeDocument(stateVector);
   }
 
   /** Sends the answer to a peer's request, charged to the peer: a small request can ask for a large reply. */
@@ -730,6 +821,22 @@ export class Room {
   }
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
+    // Queued before anything else that could fail, so a change in the document is always stored. Edits taken in from a
+    // snapshot already are.
+    if (origin !== fromStore) {
+      this.metrics.updatesReceived += 1;
+      this.metrics.updateBytesReceived += update.byteLength;
+      this.queueForStorage(update);
+    }
+    try {
+      this.shareUpdate(update, origin);
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  /** Sends an update to every peer but the one it came from, and remembers it for those who ask later. */
+  private shareUpdate(update: Uint8Array, origin: unknown): void {
     const decoded = Y.decodeUpdate(update);
     // The up-to-date reply carries no structs, only the delete set, so an update that deletes nothing (typing) keeps it.
     if (decoded.ds.clients.size > 0) this.inSyncFrame = undefined;
@@ -758,12 +865,20 @@ export class Room {
       this.documentBytes += growthBound(update, decoded);
       this.isDocumentBytesExact = false;
     }
-    for (const peer of this.peers.keys()) if (peer !== origin) peer.send(message);
-    // Edits taken in from a snapshot are already saved.
-    if (origin === fromStore) return;
-    this.metrics.updatesReceived += 1;
-    this.metrics.updateBytesReceived += update.byteLength;
-    this.queueForStorage(update);
+    this.sendToPeers(message, origin);
+  }
+
+  /** Sends to every peer but `except`. One that can't be sent to is closed, and the others still get the message. */
+  private sendToPeers(message: Uint8Array, except?: unknown): void {
+    for (const peer of [...this.peers.keys()]) {
+      if (peer === except || !this.peers.has(peer)) continue;
+      try {
+        peer.send(message);
+      } catch (error) {
+        logEvent("warn", "peer.send_failed", { documentId: this.documentId, error });
+        this.drop(peer);
+      }
+    }
   }
 
   /** Numbers an update and queues it for the next write. */
@@ -825,8 +940,7 @@ export class Room {
   private onAwarenessUpdate({ added, updated, removed }: AwarenessChange): void {
     const changed = added.concat(updated, removed);
     if (changed.length === 0) return;
-    const message = this.awarenessMessage(changed);
-    for (const peer of this.peers.keys()) peer.send(message);
+    this.sendToPeers(this.awarenessMessage(changed));
   }
 
   private awarenessMessage(clientIds: number[]): Uint8Array {
@@ -853,7 +967,9 @@ export class Room {
   private async compact(): Promise<void> {
     try {
       await this.enqueue(async () => {
-        const state = Y.encodeStateAsUpdate(this.doc);
+        // A snapshot of a document that is ahead of its updates would store what the room could not take.
+        if (this.hasFailed) throw new RoomFailedError(this.documentId);
+        const state = this.encodeDocument();
         // Compaction encodes the whole document anyway, so the size limit gets an exact measure for free.
         this.measureDocument(state);
         const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion);
@@ -861,7 +977,7 @@ export class Room {
         this.updatesSinceSnapshot = 0;
         this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
-        Y.applyUpdate(this.doc, snapshot.state, fromStore);
+        if (!this.hasFailed) this.change(() => Y.applyUpdate(this.doc, snapshot.state, fromStore));
       });
       this.metrics.snapshotsWritten += 1;
       this.compactFailures = 0;

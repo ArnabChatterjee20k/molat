@@ -1,0 +1,47 @@
+// Whether a peer's update can be written out again once it is part of a room's document.
+//
+// Yjs changes the document first and encodes the change afterwards. When that encoding throws, the change stays in memory,
+// no `update` event is sent for it or for any later change, and nothing is stored or sent to peers from then on. So a value
+// Yjs could read but not write must be refused before it is applied, even one that Yjs would set aside for now. How the
+// update fits in the document is not checked here: a room that fails to apply one starts again from its store.
+import * as Y from "yjs";
+
+/**
+ * Deepest nesting of objects and lists in one value. Yjs writes marks, embeds and attributes with recursion, which runs out
+ * of stack somewhere past 4,000 levels, sooner when the stack is already in use. Molat's own values reach 67.
+ */
+export const maxValueDepth = 100;
+
+/** Whether every value in `structs` (a decoded update) can be encoded again. Linear in the update. */
+export function isStorable(structs: ReturnType<typeof Y.decodeUpdate>["structs"]): boolean {
+  for (const struct of structs) {
+    if (struct instanceof Y.Skip) continue;
+    // Yjs never writes an empty struct, and stops partway when it applies some kinds of one.
+    if (struct.length <= 0) return false;
+    if (!(struct instanceof Y.Item)) continue;
+    const content: unknown = struct.content;
+    if (content instanceof Y.ContentFormat) {
+      if (!isNestedWithin(content.value)) return false;
+    } else if (content instanceof Y.ContentEmbed) {
+      if (!isNestedWithin(content.embed)) return false;
+    } else if (content instanceof Y.ContentAny || content instanceof Y.ContentJSON) {
+      if (!isNestedWithin(content.arr, maxValueDepth + 1)) return false;
+    } else if (content instanceof Y.ContentDoc) {
+      // The sender's options can replace the guid with a value that isn't text.
+      if (typeof content.doc.guid !== "string" || !isNestedWithin(content.doc.meta)) return false;
+    }
+  }
+  return true;
+}
+
+/** Walks with a stack of its own, so a value of any depth can be checked. */
+function isNestedWithin(root: unknown, max = maxValueDepth): boolean {
+  const stack: { value: unknown; depth: number }[] = [{ value: root, depth: 1 }];
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!;
+    if (typeof value !== "object" || value === null || value instanceof Uint8Array) continue;
+    if (depth > max) return false;
+    for (const child of Object.values(value)) if (typeof child === "object" && child !== null) stack.push({ value: child, depth: depth + 1 });
+  }
+  return true;
+}

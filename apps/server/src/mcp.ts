@@ -42,7 +42,7 @@ import { createDocumentReads } from "./document-reads.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import { readBody } from "./read-body.ts";
-import type { Room } from "./room.ts";
+import { RoomFailedError, type Room } from "./room.ts";
 
 /** An edit an agent made through MCP, reported to `McpOptions.onEdit`. */
 export interface McpEdit {
@@ -64,7 +64,7 @@ export interface McpOptions {
   rate?: Rate;
   /**
    * Documents kept between calls so an unchanged one is not read again, in bytes of their encoded size across rooms.
-   * Memory use is about four times that. Default `defaultLimits.keptDocumentBytes`.
+   * Memory use is about four times that. The last document read is always kept, so 0 doesn't turn this off. Default `defaultLimits.keptDocumentBytes`.
    */
   maxKeptDocumentBytes?: number;
   /** Called after each applied edit (not a dry run), for audit logs. A throw is logged and ignored. */
@@ -403,14 +403,20 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     if (dryRun) return success({ ...view, ops: transaction.ops });
     const ops = [...(seed === undefined ? [] : [seed]), ...transaction.ops, ...charts.ops];
     const origin = { mcp: context.actor };
-    const applied = await context.room.edit(origin, 2 * context.bodyBytes + charts.growth, (ydoc) => {
-      const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
-      try {
-        binding.applyOperations(ops, origin);
-      } finally {
-        binding.destroy();
-      }
-    });
+    let applied: { isApplied: boolean; isSaved: boolean };
+    try {
+      applied = await context.room.edit(origin, 2 * context.bodyBytes + charts.growth, (ydoc) => {
+        const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
+        try {
+          binding.applyOperations(ops, origin);
+        } finally {
+          binding.destroy();
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof RoomFailedError)) throw error;
+      return failure({ code: "document_unavailable", message: "The document could not take this edit.", fix: "Read the document again before you retry: part of the edit may be in it." });
+    }
     if (!applied.isApplied) {
       if (charts.growth > 0) {
         return failure({
@@ -429,7 +435,15 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     } catch (error) {
       logEvent("warn", "mcp.on_edit_failed", { documentId: context.documentId, error });
     }
-    return success({ ...view, opCount: transaction.ops.length, saved: applied.isSaved });
+    if (!applied.isSaved) {
+      return failure({
+        code: "not_saved",
+        message: "The edit is in the open document, but it could not be stored.",
+        fix: "Do not repeat it: the server keeps it and writes it when storage works again. Read the document later to check that it is there.",
+        details: { ...view, opCount: transaction.ops.length },
+      });
+    }
+    return success({ ...view, opCount: transaction.ops.length, saved: true });
   }
 
   /** The edit as a request of the engine, with the state it is made against. */
@@ -704,7 +718,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
               made = command({ doc, selection, schema, createBlockId: () => createBlockId((candidate) => findBlock(doc, candidate) !== undefined) }, commandArgs);
             } catch (error) {
               logEvent("warn", "mcp.command_threw", { documentId: context.documentId, command: commandName, error });
-              return { ok: false, error: { code: "command_failed", message: `The command ${commandName} failed.`, fix: "Check its arguments." } };
+              return { ok: false, error: { code: "command_failed", message: `The command ${commandName} failed.`, fix: "Check its arguments. If they are right, tell the operator: a command returns operations and must not change context.doc." } };
             }
             if (!made.ok) return made;
             const ops: unknown = made.value?.ops;

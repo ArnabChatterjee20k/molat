@@ -5,6 +5,8 @@ export interface Metrics {
   updatesPersisted: number;
   persistFailures: number;
   snapshotsWritten: number;
+  /** Rooms stopped because their document could not be kept in step with its store; the next client loads it again. */
+  roomsFailed: number;
   connectionsRefused: number;
   messagesRejected: Map<string, number>;
   /** Times each limit closed a client: document-size, messages, bytes, connections-per-actor, held-replies. */
@@ -30,6 +32,7 @@ export function createMetrics(): Metrics {
     updatesPersisted: 0,
     persistFailures: 0,
     snapshotsWritten: 0,
+    roomsFailed: 0,
     connectionsRefused: 0,
     messagesRejected: new Map(),
     limitsHit: new Map(),
@@ -63,6 +66,7 @@ export function renderMetrics(metrics: Metrics, live: { rooms: number; connectio
   add("molat_updates_persisted_total", "counter", "Update batches written to Postgres.", metrics.updatesPersisted);
   add("molat_persist_failures_total", "counter", "Failed update or snapshot writes.", metrics.persistFailures);
   add("molat_snapshots_written_total", "counter", "Snapshots written to object storage.", metrics.snapshotsWritten);
+  add("molat_rooms_failed_total", "counter", "Rooms stopped because a change could not be stored or sent.", metrics.roomsFailed);
   add("molat_connections_refused_total", "counter", "WebSocket upgrades refused (auth, bad path, shutdown).", metrics.connectionsRefused);
   add("molat_sync_reply_encodes_total", "counter", "Sync step 2 replies encoded from a document rather than a room's cache.", metrics.syncReplyEncodes);
   add("molat_document_reads_total", "counter", "Whole documents read for agents rather than kept from an earlier call.", metrics.documentReads);
