@@ -111,3 +111,32 @@ function longSession(removeAt: (i: number) => number, { letterAfterEach = false,
   expect(texts(state)[0]).toBe(`${letters}Q`);
   return state;
 }
+
+describe("the order of text restored at one point stays bounded (#682)", () => {
+  it("undoes a long chain of removals, each restored after the next one was made", () => {
+    // Each removal is undone just after the next: where one text goes back depends on the text
+    // before it, whose place depends on the text before that, all the way down.
+    const count = 1000;
+    const text = Array.from({ length: count }, (_, i) => String.fromCodePoint(0x4e00 + i)).join("");
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [] }] } });
+    state = apply(state, ann, [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text }] }], 0);
+    const actorOf = (i: number): Actor => ({ kind: "agent", id: `a${i}`, model: "m", runId: "r" });
+    const removeAt = (i: number, offset: number) => (state = apply(state, actorOf(i), [{ type: "remove_inline", blockId: "p", offset, length: 1 }], 1000 * i));
+    removeAt(0, 0);
+    for (let i = 1; i < count; i++) {
+      // The text before it is out, so the next removal meets it at one point.
+      removeAt(i, i - 1);
+      if (i < count - 1) state = must(undo(state, actorOf(i - 1), { time: 1000 * i + 500 })).state;
+    }
+    const last = timed(() => {
+      let after = must(undo(state, actorOf(count - 2), { time: 9_000_000 })).state;
+      after = must(undo(after, actorOf(count - 1), { time: 9_000_001 })).state;
+      return after;
+    });
+    expect(texts(last.value)[0]).toBe(text);
+    expect(last.ms).toBeLessThan(timeBudgetMs());
+    const all = timed(() => must(undo(last.value, ann, { time: 9_000_002 })).state);
+    expect(texts(all.value)[0]).toBe("");
+    expect(all.ms).toBeLessThan(timeBudgetMs());
+  });
+});
