@@ -1,12 +1,32 @@
 // Custom blocks as one line of Markdown. A block's `toMarkdown` writes the line and its `fromMarkdown` reads it
-// back; the writer keeps the line only when it reads back as the same block, else it uses the fallback syntax.
+// back; the writer keeps the line only when it reads back as the same block whatever order the blocks are
+// registered in, else it uses the fallback syntax.
 import type { Attrs, Block, BlockDefinition } from "@molat/engine";
 import { hasAttrs, stableJson } from "../inline.ts";
 import { isJson } from "../draft.ts";
 import { own } from "../own.ts";
+import { readIdComment } from "../ids.ts";
+import { withoutInlineTags } from "./dense.ts";
 
 /** The longest line offered to a custom block, in characters. The writer never writes a longer one. */
 export const maxCustomBlockLine = 4096;
+
+/** The longest paragraph source a line is looked for in: the longest line, and room for an id comment after it. */
+const maxLineSource = maxCustomBlockLine + 128;
+
+/**
+ * The line a paragraph of one source line offers to custom blocks, without its trailing id comment, and that id
+ * path; null when it is longer than a custom block reads, or has inline tags or autolinks in it. The reader offers
+ * this line, and the writer checks with it what it is about to write.
+ */
+export function offeredLine(source: string): { line: string; idPath?: string[] } | null {
+  if (source.length > maxLineSource) return null;
+  const open = source.endsWith("-->") ? source.lastIndexOf("<!--") : -1;
+  const idPath = open === -1 ? null : readIdComment(source.slice(open));
+  const line = (idPath ? source.slice(0, open) : source).trim();
+  if (line === "" || withoutInlineTags(line) !== line) return null;
+  return { line, ...(idPath ? { idPath } : {}) };
+}
 
 /** Whether a line can be read as this block: an atom block with a `fromMarkdown`. */
 export function canReadLine(definition: BlockDefinition): boolean {
@@ -36,9 +56,11 @@ export function readBlockLine(definition: BlockDefinition, line: string): Attrs 
 
 /**
  * The line a block is written as, or null when it has no line form that reads back as the same block:
- * the definition's `toMarkdown` must give one line that its own `fromMarkdown` reads as the block's attrs.
+ * the definition's `toMarkdown` must give one line that its own `fromMarkdown` reads as the block's attrs, and
+ * that none of `definitions` reads as another block. All of them are asked, not only the ones before this one:
+ * the reader may have them in another order.
  */
-export function blockLine(definition: BlockDefinition, block: Block): string | null {
+export function blockLine(definition: BlockDefinition, block: Block, definitions: readonly BlockDefinition[]): string | null {
   if (!canWriteLine(definition) || block.content || block.children || hasAttrs(block.extra)) return null;
   let line: unknown;
   try {
@@ -47,8 +69,14 @@ export function blockLine(definition: BlockDefinition, block: Block): string | n
     return null;
   }
   if (typeof line !== "string" || line === "" || line.length > maxCustomBlockLine || line !== line.trim() || /[\r\n\u2028\u2029]/.test(line) || line.includes("<!--")) return null;
-  const attrs = readBlockLine(definition, line);
-  if (!attrs || stableJson(withoutDefaults(definition, attrs)) !== stableJson(withoutDefaults(definition, block.attrs ?? {}))) return null;
+  const written = stableJson(withoutDefaults(definition, block.attrs ?? {}));
+  const readsAsBlock = (attrs: Attrs | null): boolean => attrs !== null && stableJson(withoutDefaults(definition, attrs)) === written;
+  if (!readsAsBlock(readBlockLine(definition, line))) return null;
+  for (const other of definitions) {
+    if (other === definition || !canReadLine(other)) continue;
+    const attrs = readBlockLine(other, line);
+    if (attrs !== null && !(other.type === definition.type && readsAsBlock(attrs))) return null;
+  }
   return line;
 }
 
@@ -60,16 +88,23 @@ function withoutDefaults(definition: BlockDefinition, attrs: Attrs): Attrs {
   })) as Attrs;
 }
 
+/** Whether a custom block takes `source`, a paragraph's one line as it is written, id comment included. */
+export function isTakenLine(definitions: readonly BlockDefinition[], source: string): boolean {
+  if (definitions.length === 0) return false;
+  // The reader reads a NUL character as U+FFFD.
+  const offered = offeredLine(source.replace(/\0/g, "\uFFFD"));
+  return offered !== null && definitions.some((definition) => canReadLine(definition) && readBlockLine(definition, offered.line) !== null);
+}
+
 /**
  * A paragraph's one written line, changed so no custom block reads it as itself: a leading ASCII punctuation
  * character backslash-escaped, any other first character as a numeric character reference. The line itself when
- * no block takes it; null when a block still takes the changed line. The caller checks that the changed line
- * reads back as the same inline content.
+ * no block takes it; null when a block still takes the changed line. `idComment` is what is written after it.
+ * The caller checks that the changed line reads back as the same inline content.
  */
-export function lineForText(definitions: Iterable<BlockDefinition>, line: string): string | null {
-  const readers = [...definitions].filter(canReadLine);
-  const isTaken = (text: string): boolean => readers.some((definition) => readBlockLine(definition, text) !== null);
-  if (readers.length === 0 || line.length > maxCustomBlockLine || !isTaken(line)) return line;
+export function lineForText(definitions: readonly BlockDefinition[], line: string, idComment: string): string | null {
+  const isTaken = (text: string): boolean => isTakenLine(definitions, idComment ? `${text} ${idComment}` : text);
+  if (!isTaken(line)) return line;
   // A backslash escape stands for the character after it: that one becomes the reference.
   const isEscape = /^\\[!-/:-@[-`{-~]/.test(line);
   const first = String.fromCodePoint(line.codePointAt(isEscape ? 1 : 0)!);
