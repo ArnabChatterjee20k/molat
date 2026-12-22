@@ -247,6 +247,26 @@ describe("keys deleted from a block's entry, as a server restore does (#627)", (
     expect(suggestionOf(a.doc, "x")).toBeUndefined();
     expectInStep(a, b);
   });
+
+  it("the block reads as stored once an update that has nothing to do with the document closes the gap (#719)", () => {
+    const { a, b } = pair([p("w", "before"), { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }], suggestion: joined("s1") }]);
+    const update = deleteKeys(a, "x", field.suggestion, field.type, field.attrs);
+    // Two updates of another client to a map the binding doesn't read.
+    const other = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    other.on("update", (each: Uint8Array) => updates.push(each));
+    other.getMap("elsewhere").set("a", 1);
+    other.getMap("elsewhere").set("b", 2);
+    Y.applyUpdate(a.ydoc, updates[1]!);
+    expect(isHoldingPeerUpdates(a)).toBe(true);
+    Y.applyUpdate(a.ydoc, update);
+    expect(suggestionOf(a.doc, "x")).toEqual(joined("s1"));
+    Y.applyUpdate(a.ydoc, updates[0]!);
+    expect(isHoldingPeerUpdates(a)).toBe(false);
+    for (const each of [...updates, update]) Y.applyUpdate(b.ydoc, each);
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    expectInStep(a, b);
+  });
 });
 
 describe("a suggestion that isn't valid, or is stored otherwise", () => {

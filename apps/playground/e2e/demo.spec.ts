@@ -379,6 +379,8 @@ for (const width of [1280, 375]) {
 
     await page.getByRole("button", { name: "Go online" }).click();
     await expect(waiting).toBeHidden();
+    // Everything is sent: Ben's popover shows the thread as it is when he opens it.
+    await expect(page.locator("#sync-status")).toContainText("Synced");
     await b.select("start");
     await b.select("title");
     await page.keyboard.press("ArrowLeft");
@@ -388,6 +390,45 @@ for (const width of [1280, 375]) {
     await expect(b.block("title")).toHaveText("Welcome to Molat");
   });
 }
+
+test("Ana's waiting replies stay in view when the connection drops again before they are sent", async ({ page }) => {
+  const a = pane(page, "a");
+  const bodies = page.locator(".molat-comment-popover-content:visible .molat-comment-body");
+  await a.select("title", 0);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await page.keyboard.type("Rename?");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator("#pane-b-panel .molat-comment-item")).toContainText(["Rename?"]);
+  await page.getByRole("button", { name: "Go offline" }).click();
+  await a.select("title");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  for (const [index, body] of ["One", "Two", "Three"].entries()) {
+    await page.keyboard.type(body);
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(bodies).toHaveCount(index + 2);
+  }
+  await page.keyboard.press("Escape");
+  // Online and offline again at once, before anything could be sent.
+  await page.evaluate(() => {
+    const toggle = document.getElementById("sync-toggle")!;
+    toggle.click();
+    toggle.click();
+  });
+  await expect(page.locator("#waiting-changes")).toHaveText("3 changes waiting");
+  await expect(page.locator("#pane-a-panel .molat-comment-replies")).toHaveText("3 replies");
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await expect(bodies).toHaveText(["Rename?", "One", "Two", "Three"]);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Go online" }).click();
+  // Everything is sent: Ben's popover shows the thread as it is when he opens it.
+  await expect(page.locator("#sync-status")).toContainText("Synced");
+  const b = pane(page, "b");
+  await b.select("title");
+  await page.keyboard.press("ArrowLeft");
+  await expect(bodies).toHaveText(["Rename?", "One", "Two", "Three"]);
+});
 
 test("a heading in the document is larger than its text, and not in the pane title's grey", async ({ page }) => {
   await pane(page, "a").select("start");

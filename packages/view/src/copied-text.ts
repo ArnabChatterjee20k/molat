@@ -11,7 +11,7 @@ const STRUCTURE = "h1, h2, h3, h4, h5, h6, pre, ul, ol, tr, .molat-table";
 /**
  * The content of a range inside `root`, in a <div> of `doc`. Marks around the whole range are kept, and
  * so is a heading, code block, list or table the range is inside of, and the list of an item the
- * range covers all of.
+ * range covers all of. A task's text comes without its list, as in the browser's own copy.
  */
 export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLElement {
   let content: Node = doc.importNode(range.cloneContents(), true);
@@ -36,7 +36,8 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
   }
   if (isInRoot && !block.matches("tr")) {
     const item = block.closest("li");
-    const list = item && root.contains(item) && coversAllOf(range, item) ? item.parentElement : null;
+    const isTask = item?.parentElement?.matches("[data-task-list]");
+    const list = item && !isTask && root.contains(item) && coversAllOf(range, item) ? item.parentElement : null;
     for (let around: Element | null = isStructure ? block.parentElement : block; list && around; around = around === list ? null : around.parentElement) wrapIn(around);
   }
   const holder = doc.createElement("div");
@@ -61,6 +62,12 @@ function coversAllOf(range: Range, item: Element): boolean {
     const left = rest.cloneContents();
     return left.textContent === "" && !left.querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}][contenteditable="false"]`);
   });
+}
+
+/** Whether a range is code that ends in a line break: read back, the browser's own copy loses that break. */
+export function isCodeEndingInLineBreak(range: Range): boolean {
+  const { commonAncestorContainer: common } = range;
+  return !!(common instanceof Element ? common : common.parentElement)?.closest("pre") && /\n$/.test(range.toString());
 }
 
 /** Whether a range covers an image that has a description. */

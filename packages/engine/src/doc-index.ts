@@ -1,4 +1,5 @@
-import type { Block, BlockId, Doc } from "./model.ts";
+import type { ContentPlace } from "./edit-content.ts";
+import type { Block, BlockId, Doc, Inline } from "./model.ts";
 import type { BlockPlace } from "./operation.ts";
 
 // Block id → block lookup. Each doc gets its index lazily; applying operations moves the
@@ -38,11 +39,12 @@ function baseIndexOf(doc: Doc): BaseIndex {
  * A view over a doc's index with pending changes. Operations write to `changes`;
  * `commit` folds them into the base and hands the index to the final doc.
  *
- * A run of operations copies a children list once and then edits its own copy in place. Whoever reads
- * a block, a list or the doc from the view may keep it, and it must never change under them: so
- * reading one that is still edited in place ends that, and the next operation copies again.
+ * A run of operations copies a children or content list once and then edits its own copy in place
+ * (content: see edit-content.ts). Whoever reads a block, a list or the doc from the view may keep it,
+ * and it must never change under them: so reading one that is still edited in place ends that, and
+ * the next operation copies again.
  * `peekBlock` and `peekSiblings` don't, so what they return must be dropped before the next operation;
- * `shellOf` and `childIdsOf` don't either, and what they return can be kept.
+ * `childIdsOf` doesn't either, and what it returns can be kept.
  */
 export interface DocView {
   /** The doc as it is now. It never changes: later operations make a new one. */
@@ -53,10 +55,12 @@ export interface DocView {
   readonly base: BaseIndex;
   readonly changes: Map<BlockId, IndexEntry | null>;
   /**
-   * Children lists made by this run that nobody outside has read: the only ones edited in place.
-   * The lists above one of these are in here too.
+   * Children and content lists made by this run that nobody outside has read: the only ones edited
+   * in place. The lists above one of these are in here too.
    */
-  readonly unread: Set<readonly Block[]>;
+  readonly unread: Set<readonly Block[] | readonly Inline[]>;
+  /** The length and the place of the last edit of content lists this run worked on. Only for edit-content.ts. */
+  readonly contentPlaces: Map<readonly Inline[], ContentPlace>;
 }
 
 export function viewOf(doc: Doc): DocView {
@@ -70,11 +74,13 @@ export function viewOf(doc: Doc): DocView {
     base: baseIndexOf(doc),
     changes: new Map(),
     unread: new Set(),
+    contentPlaces: new Map(),
   };
 }
 
-/** `block`, for a reader who may keep it: its children no longer change in place. */
+/** `block`, for a reader who may keep it: its content and children no longer change in place. */
 function keepable<T extends Block | undefined>(view: DocView, block: T): T {
+  if (block?.content) view.unread.delete(block.content);
   // A list is only ever edited in place while the lists above it are, so all of them stop at once.
   if (block?.children && view.unread.has(block.children)) view.unread.clear();
   return block;
@@ -118,7 +124,7 @@ export function blockOf(view: DocView, id: BlockId): Block | undefined {
   return keepable(view, peekBlock(view, id));
 }
 
-/** The block, to look at before the next operation only: its children may change in place after that. */
+/** The block, to look at before the next operation only: its content and children may change in place after that. */
 export function peekBlock(view: DocView, id: BlockId): Block | undefined {
   return entryOf(view, id)?.block;
 }
@@ -126,9 +132,14 @@ export function peekBlock(view: DocView, id: BlockId): Block | undefined {
 /** A block apart from its children. */
 export type BlockShell = Omit<Block, "children">;
 
-/** The block apart from its children, for a reader that only needs its type, attrs, content or suggestion. */
+/**
+ * The block apart from its children, for a reader that only needs its type, attrs, content or
+ * suggestion, and may keep them. Unlike `blockOf`, it leaves the children list open to edits in place.
+ */
 export function shellOf(view: DocView, id: BlockId): BlockShell | undefined {
-  return peekBlock(view, id);
+  const block = peekBlock(view, id);
+  if (block?.content) view.unread.delete(block.content);
+  return block;
 }
 
 /** The ids of a block's children, in order; undefined when it holds none by nature (a text block, an atom), which is not the same as an empty container. */
@@ -219,6 +230,8 @@ export function setParent(view: DocView, id: BlockId, parentId: BlockId | null, 
 export function removeFromIndex(view: DocView, block: Block, removed: Set<BlockId> = new Set()): Set<BlockId> {
   view.changes.set(block.id, null);
   removed.add(block.id);
+  // The operation keeps the block as it was removed.
+  if (block.content) view.unread.delete(block.content);
   for (const child of block.children ?? []) removeFromIndex(view, child, removed);
   return removed;
 }
@@ -307,7 +320,7 @@ export function previousTextBlock(view: DocView, id: BlockId): Block | undefined
     const siblings = peekSiblings(view, place.parentId);
     for (let i = place.index - 1; i >= 0; i--) {
       const text = lastTextIn(siblings[i]!);
-      if (text) return text;
+      if (text) return keepable(view, text);
     }
     current = place.parentId;
   }

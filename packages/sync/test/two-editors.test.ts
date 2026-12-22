@@ -350,4 +350,24 @@ describe("two people act on one block at the same time, and its text stays (#543
       });
     }
   }
+
+  it("an undo refused because someone put a block in the emptied quote leaves each person's earlier undo working", () => {
+    for (const undoer of [0, 1] as const) {
+      const pair = new Pair([p("x", "x"), { id: "q", type: "blockquote", children: [p("b", "b")] }, p("y", "y")]);
+      const [first, second] = pair.sides.map((side) => side.editor) as [Editor, Editor];
+      for (const [editor, text] of [[second, "2"], [first, "1"]] as const) {
+        caretIn(editor, "x");
+        expect(editor.run("insertText", { text }).ok).toBe(true);
+        pair.settle();
+      }
+      caretIn(second, "b");
+      expect(second.run("toggleContainer", { type: "blockquote" }).ok).toBe(true);
+      expect(first.apply({ ops: [{ type: "move_block", blockId: "y", parentId: "q", index: 1 }], actor: first.actor }).ok).toBe(true);
+      expect(textOf(settled(pair))).toBe("12x|y|b");
+      const { editor } = pair.sides[undoer];
+      expect(editor.run("undo").ok).toBe(false);
+      expect(editor.run("undo").ok).toBe(true);
+      expect(textOf(settled(pair))).toBe(undoer === 0 ? "2x|y|b" : "1x|y|b");
+    }
+  });
 });

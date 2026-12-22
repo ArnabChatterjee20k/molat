@@ -242,6 +242,21 @@ describe("suggested removal of whole blocks (#543)", () => {
     }
   });
 
+  it("merging cells is refused in terms of the table, with text in them and without, and works in the author's own new table", () => {
+    const filled = docWith(anchoredTable([["x", "y"]]));
+    const empty = JSON.parse(JSON.stringify(filled).replaceAll(/\{"text":"[xy]"\}/g, "")) as Doc;
+    for (const doc of [filled, empty]) {
+      const editor = createEditor({ doc, actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      const refused = editor.run("mergeCells", { cellIds: ["x", "y"] });
+      expect(refused.ok ? "" : refused.error.message).toContain("changing the structure of a table");
+      expect(editor.doc).toEqual(doc);
+      expectOk(editor.run("insertTable", { rows: 1, columns: 2 }));
+      const table = editor.doc.blocks.find((block) => block.suggestion?.kind === "insert")!;
+      expectOk(editor.run("mergeCells", { cellIds: table.children!.flatMap((row) => row.children ?? []).map((cell) => cell.id) }));
+    }
+  });
+
   it("removing all of a cell's blocks leaves it a suggested empty line", () => {
     const table = anchoredTable([["x", "y"]]);
     const doc = docWith(table);

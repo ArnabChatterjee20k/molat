@@ -7,7 +7,7 @@ import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "..
 import { blockTypeToken } from "./block-comment.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
-import { blockLine, lineForText } from "./custom-block.ts";
+import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withReviewMarksResolved, type SuggestionsMode } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
@@ -28,8 +28,10 @@ export interface MarkdownWriteOptions {
   /** Write comment anchors with their thread ids, as `{==anchored==}{>>t:ID<<}`. Default false without `ids`, true with it: the commented text is written plain when false. `fromMarkdown` reads them back with `keepReviewMarks`. */
   readonly commentAnchors?: boolean;
   /**
-   * The custom blocks of the document. An atom block with `toMarkdown` and `fromMarkdown` is written as the line
-   * `toMarkdown` gives, when `fromMarkdown` reads that line back as the same attrs and it reads as a paragraph of its own;
+   * The custom blocks of the document. With `ids`, each is written with the fallback syntax, which names its type, so any
+   * reader knows which block it is. Without, an atom block with `toMarkdown` and `fromMarkdown` is written as the line
+   * `toMarkdown` gives, when `fromMarkdown` reads that line back as the same attrs, no other block listed here reads it as
+   * something else and it reads as a paragraph of its own;
    * any other custom block is written with the fallback syntax, which keeps every attr, as for a block of unknown type.
    */
   readonly blocks?: readonly BlockDefinition[];
@@ -44,7 +46,7 @@ export function toMarkdown(doc: Doc, options: MarkdownWriteOptions = {}): string
   const withIds = options.ids ?? false;
   const reviewOptions = { suggestions: options.suggestions ?? (withIds ? "markup" : "original"), commentAnchors: options.commentAnchors ?? withIds };
   const writesReviewMarkup = reviewOptions.suggestions === "markup" || reviewOptions.commentAnchors;
-  const lines = new MarkdownWriter(withIds, writesReviewMarkup, new Map((options.blocks ?? []).map((definition) => [definition.type, definition]))).blocks(withReviewMarksResolved(withSafeUrls(resolveChartSources(withoutFormerPlaces(doc)).blocks), reviewOptions), null, []);
+  const lines = new MarkdownWriter(withIds, writesReviewMarkup, options.blocks ?? []).blocks(withReviewMarksResolved(withSafeUrls(resolveChartSources(withoutFormerPlaces(doc)).blocks), reviewOptions), null, []);
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
 
@@ -73,11 +75,13 @@ class MarkdownWriter {
   /** Whether review markup may be written, so a `{` that could start or end a span in text is escaped. */
   private readonly writesReviewMarkup: boolean;
 
-  /** The custom blocks by type. */
-  private readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
+  /** Every custom block a reader may offer a line to. */
+  private readonly customBlocks: readonly BlockDefinition[];
+  private readonly customBlocksByType: ReadonlyMap<string, BlockDefinition>;
 
-  constructor(withIds: boolean, writesReviewMarkup: boolean, customBlocks: ReadonlyMap<string, BlockDefinition>) {
+  constructor(withIds: boolean, writesReviewMarkup: boolean, customBlocks: readonly BlockDefinition[]) {
     this.customBlocks = customBlocks;
+    this.customBlocksByType = new Map(customBlocks.map((definition) => [definition.type, definition]));
     this.withIds = withIds;
     this.writesReviewMarkup = writesReviewMarkup;
   }
@@ -121,11 +125,13 @@ class MarkdownWriter {
       const fence = "`".repeat(Math.max(3, longestRun + 1));
       return [joinSpace(`${fence}${chartFenceLanguage}`, this.idComment(path)), ...body, fence];
     }
-    const definition = this.customBlocks.get(block.type);
+    // A line doesn't name the block's type, so with ids, where a document reads back exactly, it isn't used.
+    const definition = this.withIds ? undefined : this.customBlocksByType.get(block.type);
     if (definition) {
-      const line = blockLine(definition, block);
-      const text = line === null ? null : joinSpace(line, this.idComment(path));
-      if (line !== null && text !== null && (isPlainLine(line) || readsAsParagraphLine(text, line))) return [text];
+      const line = blockLine(definition, block, this.customBlocks);
+      // A list item's first line that starts with a checkbox makes it a task item.
+      const isCheckbox = line !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(line);
+      if (line !== null && !isCheckbox && (isPlainLine(line) || readsAsParagraphLine(line))) return [line];
     }
     if (!isNative(block, parentType)) return this.fallback(block, path);
     const id = this.idComment(path);
@@ -134,8 +140,8 @@ class MarkdownWriter {
         if (!block.content!.length) return [joinSpace("<p></p>", id)];
         const lines = writeInline(block.content!, "block", false, this.writesReviewMarkup).split("\n");
         // A line a custom block would read as itself is written so it reads back as this text.
-        if (lines.length === 1 && this.customBlocks.size > 0) {
-          const text = lineForText(this.customBlocks.values(), lines[0]!);
+        if (lines.length === 1 && this.customBlocks.length > 0) {
+          const text = lineForText(this.customBlocks, lines[0]!, id);
           // Written as text only when it reads back as the same inline content; else the fallback syntax, whose lines are never offered.
           if (text === null || (text !== lines[0] && stableJson(readInlineMarkdown(text)) !== stableJson(readInlineMarkdown(lines[0]!)))) return this.fallback(block, path);
           lines[0] = text;
@@ -155,8 +161,11 @@ class MarkdownWriter {
       }
       case "horizontal_rule":
         return id ? [id, "---"] : ["---"];
-      case "image":
-        return [joinSpace(writeImage(block.attrs ?? {}), id)];
+      case "image": {
+        const line = joinSpace(writeImage(block.attrs ?? {}), id);
+        // An `<img>` tag is never offered to a custom block.
+        return [isTakenLine(this.customBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
+      }
       case "blockquote":
         return this.blocks(block.children!, block.type, path).map((line) => (line ? `> ${line}` : ">"));
       case "bullet_list":
@@ -373,10 +382,11 @@ function asParagraph(lines: string[]): string[] {
 
 /**
  * Whether a line is certainly a paragraph of its own that the reader hands over unchanged: it starts with a letter (so no
- * block syntax), has no tag, review markup or stand-in character, and is too short for the reader's escapes of dense text.
+ * block syntax), has no tag, review markup, stand-in or NUL character (read as U+FFFD), and is too short for the reader's
+ * escapes of dense text.
  */
 function isPlainLine(line: string): boolean {
-  return line.length <= maxDelimiters && /^[A-Za-z][^<{\u2E2E]*$/.test(line);
+  return line.length <= maxDelimiters && /^[A-Za-z][^<{\u2E2E\0]*$/.test(line);
 }
 
 function joinSpace(text: string, id: string): string {
@@ -388,11 +398,12 @@ function appendToLast(lines: string[], id: string): string[] {
   return [...lines.slice(0, -1), joinSpace(lines[lines.length - 1]!, id)];
 }
 
-function writeImage(attrs: Attrs): string {
+/** An image as `![alt](src "title")` when that holds it, or as an `<img>` tag, always with `asTag`. */
+function writeImage(attrs: Attrs, asTag = false): string {
   const { src, alt, title, width, height, ...rest } = attrs;
   const isText = (value: unknown): value is string => typeof value === "string" && value !== "" && !/[\n\r]/.test(value);
   const isPlain = isText(src) && width === undefined && height === undefined && !hasAttrs(rest);
-  if (isPlain && (alt === undefined || isText(alt)) && (title === undefined || isText(title))) {
+  if (!asTag && isPlain && (alt === undefined || isText(alt)) && (title === undefined || isText(title))) {
     const altText = isText(alt) ? escapeText(alt, false, false) : "";
     const titlePart = isText(title) ? ` "${escapeReferences(title.replace(/["\\]/g, "\\$&"))}"` : "";
     return `![${altText}](${writeDestination(src as string)}${titlePart})`;

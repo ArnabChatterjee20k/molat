@@ -342,6 +342,38 @@ describe("MCP tools", () => {
     }
   });
 
+  it("reads and edits a block the schema doesn't allow where it is as editors show it, and leaves the rest of it stored", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [
+      { id: "x", type: "paragraph", content: [{ text: "run", marks: [{ type: "bold" }] }, { type: "hard_break" }, { text: "now" }] },
+      { id: "L", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("p", "item")] }] },
+    ]);
+    const entries = editor.doc.getMap<Y.Map<unknown>>("blocks");
+    editor.doc.transact(() => {
+      entries.get("x")!.set("type", "code_block");
+      entries.get("L")!.set("type", "task_list");
+    });
+    const shown = readDoc(editor.doc).blocks;
+    expect(shown).toMatchObject([{ type: "code_block", content: [{ text: "run\nnow" }] }, { type: "task_list", children: [{ type: "task_item" }] }]);
+    let read = await tool(base, "d1", "read_document", { blockIds: ["x", "L", "i"] });
+    for (const deadline = Date.now() + 5000; read.value.blocks[1].type !== "task_list" && Date.now() < deadline; ) read = await tool(base, "d1", "read_document", { blockIds: ["x", "L", "i"] });
+    expect(read.value.blocks[0].content).toEqual(shown[0]!.content);
+    expect(read.value.blocks.map((block: { type: string }) => block.type)).toEqual(["code_block", "task_list", "task_item"]);
+
+    const edited = await tool(base, "d1", "patch_document", {
+      ops: [
+        { type: "insert_inline", blockId: "x", offset: 7, inlines: [{ text: "!" }] },
+        { type: "set_block", blockId: "i", attrs: { checked: true } },
+      ],
+      expectedBlocks: { x: read.value.blocks[0].hash, i: read.value.blocks[2].hash },
+    });
+    expect(edited.value.error).toBeUndefined();
+    await waitFor(() => textOf(editor)[0] === "run\nnow!");
+    expect(entries.get("i")!.toJSON()).toMatchObject({ type: "list_item", attrs: { checked: true } });
+    entries.get("x")!.set("type", "paragraph");
+    expect(readDoc(editor.doc).blocks[0]!.content).toEqual([{ text: "run", marks: [{ type: "bold" }] }, { type: "hard_break" }, { text: "now!" }]);
+  });
+
   it("reports the principal's own kind, so a token cannot make a client an agent, and takes no model or run it was not given", async () => {
     const edits: McpEdit[] = [];
     const { base } = await start({ onEdit: (edit) => edits.push(edit) });
@@ -405,6 +437,32 @@ describe("MCP tools", () => {
     const result = await tool(base, "d1", "block_meddle", { expectedBlocks: {} });
     expect(result.value.error.code).toBe("command_failed");
     expect((await tool(base, "d1", "read_document", {})).value.blocks).toHaveLength(1);
+  });
+
+  it("refuses an offset inside an emoji with the offsets around it, and changes nothing (#719)", async () => {
+    const shout = defineBlock({
+      type: "shout",
+      spec: { kind: "atom", attrs: {} },
+      commands: { shoutAt: (_, args) => ok({ ops: [{ type: "insert_inline", blockId: "p1", offset: args.offset as number, inlines: [{ text: "!" }] }] }) },
+    });
+    const { base } = await start({ blocks: [shout] }, { roomIdleMs: 60_000 });
+    const editor = await editorWith(base, "d1", [paragraph("p1", "a\u{1F600}b")]);
+    const expectedBlocks = { p1: (await tool(base, "d1", "read_document", {})).value.blocks[0].hash };
+    const edits: [string, object][] = [
+      ["replace_text", { blockId: "p1", from: 2, to: 4, text: "x", expectedBlocks }],
+      ["patch_document", { ops: [{ type: "insert_inline", blockId: "p1", offset: 2, inlines: [{ text: "x" }] }], expectedBlocks }],
+      ["block_shoutAt", { args: { offset: 2 }, expectedBlocks }],
+    ];
+    for (const [name, args] of edits) {
+      for (const dryRun of [true, false]) {
+        const refused = await tool(base, "d1", name, { ...args, dryRun });
+        expect(refused.isError, name).toBe(true);
+        expect(refused.value.error, name).toMatchObject({ code: "offset_inside_character", details: { blockId: "p1", offset: 2, before: 1, after: 3 } });
+      }
+    }
+    expect(textOf(editor)).toEqual(["a\u{1F600}b"]);
+    expect((await tool(base, "d1", "replace_text", { blockId: "p1", from: 1, to: 3, text: "x", expectedBlocks })).isError).toBe(false);
+    await waitFor(() => textOf(editor)[0] === "axb");
   });
 
   it("changes nothing on a dry run, and returns the operations it would make", async () => {

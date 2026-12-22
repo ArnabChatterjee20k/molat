@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { defaultSchemaSpec, type Block, type Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "@molat/sync";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { createDocumentReads, deepFreeze } from "../src/document-reads.ts";
+import { createDocumentReads, freezeAndMeasure } from "../src/document-reads.ts";
 import { createMetrics } from "../src/metrics.ts";
 import { Room } from "../src/room.ts";
 import { createMemoryStore } from "./collab-client.ts";
@@ -74,7 +74,7 @@ describe("documents kept for agents", () => {
     // Nesting far past the call stack is frozen too.
     let nested: unknown = [];
     for (let i = 0; i < 200_000; i++) nested = [nested];
-    expect(Object.isFrozen(deepFreeze(nested))).toBe(true);
+    expect(Object.isFrozen(freezeAndMeasure(nested).value)).toBe(true);
     await room.close();
   });
 
@@ -100,9 +100,44 @@ describe("documents kept for agents", () => {
     await Promise.all(rooms.map((room) => room.close()));
   });
 
+  it("is current after a change Yjs applies but can't encode", async () => {
+    const room = await roomWith("d", [paragraph("a", "one")]);
+    const reads = readsCounted();
+    expect(reads.read(room).blocks).toHaveLength(1);
+    let value: unknown = [];
+    for (let level = 0; level < 20_000; level++) value = [value];
+    expect(() =>
+      room.doc.transact(() => {
+        write(room.doc, [insert(paragraph("b", "two"))]);
+        room.doc.getText("other").insertEmbed(0, { value });
+      }),
+    ).toThrow(RangeError);
+    expect(reads.read(room).blocks).toHaveLength(2);
+    await room.close();
+  });
+
+  it("counts a document of many small values for more than its encoded size", async () => {
+    const withValues = (value: unknown) => [{ ...paragraph("a", "x"), extra: { values: Array.from({ length: 9000 }, () => value) } } as Block];
+    const prose = await roomWith("prose", [paragraph("a", "x".repeat(20_000))]);
+    // Encoded these take 2 bytes a value, and in memory about 39 and 63.
+    for (const value of [[], {}]) {
+      const room = await roomWith("values", withValues(value));
+      expect(room.documentSizeBound).toBeLessThan(40_000);
+      const { size } = freezeAndMeasure(readDoc(room.doc, defaultSchemaSpec));
+      expect(size).toBeGreaterThan((9000 * 60) / 4);
+      const reads = readsCounted(100_000);
+      reads.read(prose);
+      reads.read(room); // Drops the prose, though the two take under 100,000 bytes encoded.
+      reads.read(prose);
+      expect(reads.count()).toBe(3);
+      await room.close();
+    }
+    await prose.close();
+  });
+
   it("drops a document with its room, and leaves no listener behind", async () => {
     const [closed, open] = [await roomWith("closed", [paragraph("a", "x".repeat(1000))]), await roomWith("open", [paragraph("a", "x".repeat(1000))])];
-    const listeners = () => open.doc._observers.get("update")?.size;
+    const listeners = () => open.doc._observers.get("beforeTransaction")?.size;
     const before = listeners();
     // Room for one and a half: the open document stays only if the closed one gave its room back.
     const reads = readsCounted(1.5 * open.documentSizeBound);

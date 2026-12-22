@@ -116,7 +116,8 @@ document.getElementById("mode")!.textContent = document.querySelector<MolatEdito
 /** What Ana's badge shows: the connection between the two copies, as an OfflineProvider would report it. */
 const syncSource: SyncStatusSource & { lastSyncedAt: number } = {
   get status() {
-    return connection.isOnline ? "synced" : "offline";
+    if (!connection.isOnline) return "offline";
+    return anaComments.waitingCount > 0 ? "syncing" : "synced";
   },
   get pendingChanges() {
     return connection.waitingIn(ydocA) + anaComments.waitingCount;
@@ -133,8 +134,8 @@ const waiting = document.getElementById("waiting-changes")!;
 syncSource.onChange(() => {
   const { status, pendingChanges } = syncSource;
   if (status === "synced") syncSource.lastSyncedAt = Date.now();
-  syncToggle.textContent = status === "synced" ? "Go offline" : "Go online";
-  waiting.hidden = status === "synced";
+  syncToggle.textContent = connection.isOnline ? "Go offline" : "Go online";
+  waiting.hidden = connection.isOnline;
   waiting.textContent = `${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} waiting`;
 });
 (document.getElementById("sync-status") as MolatSyncStatus).provider = syncSource;

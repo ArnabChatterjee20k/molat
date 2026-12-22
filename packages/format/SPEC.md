@@ -199,16 +199,24 @@ plus `&#32;` for a leading or trailing space.
 **Custom blocks** (`defineBlock`, passed as `blocks` to `toMarkdown` and `fromMarkdown`). Every custom
 block, defined or not, can be written with the syntax above, which keeps its declared attrs and
 `extra`; a block the reader's `blocks` doesn't list reads the same way, so it is never dropped.
-An atom block with `toMarkdown` and `fromMarkdown` has a second form: one line (at most 4096
-characters) that is a paragraph of its own, e.g. a bare URL for an embed, with the id comment after
-it. The writer uses the line only when `toMarkdown` gives one line that `fromMarkdown` reads back as
-the block's attrs (defaults aside), that reads as a paragraph of exactly that line, and the block has
-no content, children or `extra`; otherwise it uses the syntax above. The reader offers each
-single-line paragraph, in order, to the `fromMarkdown` of those blocks the schema has as atoms; a
+With ids, a custom block is always written with it: it names the block's type, so a reader knows
+which block it is whatever blocks it has, and keeps one it doesn't know as a block of unknown type.
+
+Without ids, for people and other tools, an atom block with `toMarkdown` and `fromMarkdown` has a
+second form: one line (at most 4096 characters) that is a paragraph of its own, e.g. a bare URL for
+an embed. The writer uses the line only when `toMarkdown` gives one line that `fromMarkdown` reads back as
+the block's attrs (defaults aside), that no other block in `blocks` reads as something else, that reads
+as a paragraph of exactly that line where it stands, and the block has no content, children or
+`extra`; otherwise it uses the syntax above. So a reader with the same blocks, in any order, or with
+only some of them, never reads the line as another custom block. One with a block the writer didn't
+have can: a line doesn't say which block wrote it.
+
+The reader offers each single-line paragraph, with or without an id comment after it (files written
+before ids meant the syntax above have one), in order, to the `fromMarkdown` of those blocks the schema has as atoms; a
 throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
 returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
 or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
-as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or with the fallback syntax when that doesn't. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
+as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or with the fallback syntax when that doesn't. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
 don't offer lines.
 
 ## 5. Schema

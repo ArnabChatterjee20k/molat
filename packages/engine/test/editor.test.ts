@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEditor, createSchema, createState, defaultSchemaSpec, findBlock } from "../src/index.ts";
-import type { Block, Doc, EditorChange } from "../src/index.ts";
+import type { Block, Doc, Editor, EditorChange, Inline, Operation } from "../src/index.ts";
 import { parse, render } from "./doc-text.ts";
 
 describe("createEditor", () => {
@@ -326,5 +326,36 @@ describe("run with ops before the command", () => {
     expect(ben.ok ? "undone" : ben.error.code).toBe("nothing_to_undo");
     editor.run("undo");
     expect(editor.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: "Plan /h2" }] });
+  });
+});
+
+describe("an undo or redo step the document can't take any more", () => {
+  const user = { kind: "user", id: "ann" } as const;
+  const peer = { kind: "user", id: "bo" } as const;
+  const start = (content: Inline[]): Editor => createEditor({ doc: { blocks: [{ id: "x", type: "paragraph", content }, { id: "y", type: "paragraph", content: [{ text: "end" }] }] }, actor: user });
+  const textOf = (editor: Editor, id: string): string => (findBlock(editor.doc, id)!.content ?? []).map((inline) => ("text" in inline ? inline.text : "?")).join("");
+  const run = (editor: Editor, ...ops: Operation[]): void => expect(editor.apply({ ops, actor: user })).toMatchObject({ ok: true });
+  const toCode: Operation = { type: "set_block", blockId: "x", blockType: "code_block", attrs: {} };
+
+  it("is dropped when undone, so the steps before it still undo", () => {
+    const editor = start([{ text: "one", marks: [{ type: "bold" }] }]);
+    run(editor, { type: "insert_inline", blockId: "y", offset: 3, inlines: [{ text: "!" }] });
+    run(editor, { type: "remove_mark", blockId: "x", from: 0, to: 3, markType: "bold" });
+    expect(editor.applyRemote({ ops: [toCode], actor: peer, addToHistory: false })).toMatchObject({ ok: true });
+    expect(editor.run("undo")).toMatchObject({ ok: false, error: { code: "schema_violation" } });
+    expect(editor.run("undo")).toMatchObject({ ok: true });
+    expect([textOf(editor, "x"), textOf(editor, "y")]).toEqual(["one", "end"]);
+    expect(editor.can("undo")).toBe(false);
+  });
+
+  it("is dropped when redone, so the steps after it still redo", () => {
+    const editor = start([{ text: "one" }]);
+    run(editor, { type: "add_mark", blockId: "x", from: 0, to: 3, mark: { type: "bold" } });
+    run(editor, { type: "insert_inline", blockId: "y", offset: 3, inlines: [{ text: "!" }] });
+    expect([editor.run("undo").ok, editor.run("undo").ok]).toEqual([true, true]);
+    expect(editor.applyRemote({ ops: [toCode], actor: peer, addToHistory: false })).toMatchObject({ ok: true });
+    expect(editor.run("redo")).toMatchObject({ ok: false, error: { code: "schema_violation" } });
+    expect(editor.run("redo")).toMatchObject({ ok: true });
+    expect(textOf(editor, "y")).toBe("end!");
   });
 });

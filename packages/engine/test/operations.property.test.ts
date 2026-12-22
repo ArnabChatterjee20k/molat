@@ -5,6 +5,7 @@ import {
   applyTransaction,
   canRunCommand,
   commandNames,
+  contentText,
   createState,
   defaultSchema,
   findBlock,
@@ -49,6 +50,16 @@ function allBlocks(doc: Doc): Block[] {
 }
 
 const length = (block: Block) => (block.content ?? []).reduce((sum, inline) => sum + ("text" in inline ? inline.text.length : 1), 0);
+
+/**
+ * A random offset in a text block, not inside an emoji: cutting one replaces its halves for good, so
+ * such an operation can't be inverted exactly (see text-boundaries.test.ts).
+ */
+function randomOffset(block: Block, r: Random, from = 0): number {
+  const text = contentText(block.content!);
+  const offset = from + r.int(text.length - from);
+  return offset > 0 && offset < text.length && /^[\uDC00-\uDFFF]/.test(text.slice(offset)) ? offset + 1 : offset;
+}
 
 let idCounter = 0;
 const freshId = () => `n${++idCounter}`;
@@ -96,17 +107,17 @@ function randomOperation(doc: Doc, r: Random): Operation | null {
   const kind = r.int(9);
   if (kind <= 1 && texts.length) {
     const block = r.pick(texts);
-    return { type: "insert_inline", blockId: block.id, offset: r.int(length(block)), inlines: randomInlines(r) };
+    return { type: "insert_inline", blockId: block.id, offset: randomOffset(block, r), inlines: randomInlines(r) };
   }
   if (kind === 2 && texts.length) {
     const block = r.pick(texts);
-    const offset = r.int(length(block));
-    return { type: "remove_inline", blockId: block.id, offset, length: r.int(length(block) - offset) };
+    const offset = randomOffset(block, r);
+    return { type: "remove_inline", blockId: block.id, offset, length: randomOffset(block, r, offset) - offset };
   }
   if ((kind === 3 || kind === 4) && texts.length) {
     const block = r.pick(texts);
-    const from = r.int(length(block));
-    const to = from + r.int(length(block) - from);
+    const from = randomOffset(block, r);
+    const to = randomOffset(block, r, from);
     const mark = r.pick(markChoices);
     if (kind === 3) return { type: "add_mark", blockId: block.id, from, to, mark };
     return { type: "remove_mark", blockId: block.id, from, to, markType: mark.type, ...(r.chance(0.3) && mark.attrs ? { attrs: mark.attrs } : {}) };
@@ -140,7 +151,7 @@ function randomOperation(doc: Doc, r: Random): Operation | null {
       return { type: "merge_block", blockId: source.id, intoBlockId: target.id };
     }
     const block = r.pick(texts);
-    return { type: "split_block", blockId: block.id, offset: r.int(length(block)), newBlockId: freshId(), ...(r.chance(0.3) ? { newBlockType: "paragraph" } : {}), ...(r.chance(0.2) ? { newBlockAttrs: {} } : {}) };
+    return { type: "split_block", blockId: block.id, offset: randomOffset(block, r), newBlockId: freshId(), ...(r.chance(0.3) ? { newBlockType: "paragraph" } : {}), ...(r.chance(0.2) ? { newBlockAttrs: {} } : {}) };
   }
   return null;
 }
