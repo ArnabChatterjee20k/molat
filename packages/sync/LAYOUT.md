@@ -147,7 +147,7 @@ getArray("reviewMarks"): one record per element
 
 ## Block suggestions
 
-`Block.suggestion` (a pending suggested split, join, type change, inserted or removed block, #352) is stored
+`Block.suggestion` (a pending suggested split, join, type change, move, inserted or removed block, #352) is stored
 as its JSON under the entry's `suggestion` key, so peers and a reload see it as pending, not as
 accepted (#540). `null` means none; so does no key on a block that never had one.
 
@@ -263,7 +263,7 @@ stored state into the same tree on every replica:
 
 | Stored state | Shown as | Why |
 |---|---|---|
-| Parent chain reaches a block that no longer exists | Not shown | A delete of a container wins over a concurrent insert or move into it. |
+| Parent chain reaches a block that no longer exists | Not shown | A delete of a container wins over a concurrent insert or move into it (#775), unless it was empty by then (see "Containers left empty"). |
 | Block first seen without its `parent` key | Not shown until the key lands | An update that arrives before one it depends on can delete the old value while the new one waits. A block is always stored with a parent (`null` at the top), so a missing key is a value on its way, not the top level (where, for example, a table cell would be refused). A block already placed keeps its last position meanwhile. |
 | Parent pointers form a cycle (A moved into B while B moved into A) | The cycle's smallest id is shown at the top level; the rest hang below it | No block is lost, and every replica breaks the cycle at the same block. The next local edit writes `parent: null` for that block so storage matches what is shown. |
 | Deeper than `MAX_BLOCK_DEPTH` (the engine's limit; level 1 is the top) | Not shown | A block the local editor accepts shows on every replica, and a peer can store chains of any length without making the shown tree deeper. |
@@ -282,6 +282,13 @@ added) the container and its subtree are inserted again, like any block that pla
 A container of a type the schema knows that has no stored child left (peers removed its last
 children at once, such as the cells of a table row deleted by two column deletes) is not shown
 either, and the same goes for the blocks above it; it shows again once a child is stored in it.
+
+The binding uses the same rule when it removes a container: one that already holds nothing (its blocks
+were moved out or removed one by one, or it holds only such containers) keeps its entry, about 100 bytes, and shows nowhere. A
+block that a peer puts back into it at that moment brings it back instead of being lost with it: one person accepting
+and another rejecting the move of a quote's only block does exactly that (#543). A container that
+still holds something when it is removed goes with all of it, as in the table above. Undoing the removal
+writes the same id again; once a peer's block has brought the container back, that undo is refused as a conflict.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
 engine's default schema does (the one an editor created without a schema uses). This differs
 (like the mark rules above) from the binding's other uses of the schema, where "no schema" means every type is allowed
@@ -471,6 +478,11 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - Replicas running a version from before #540 ignore the `suggestion` key: they show suggested
   blocks as accepted, and a block they re-insert (undo) comes back without it. Deploy
   server and clients together.
+- Replicas running a version from before suggested moves (#543) read `move`, a removal with `moved` and an
+  insertion with `holdsKept` as no suggestion they can resolve. They show the moved block in its new
+  place, an ordinary empty paragraph in its former place, and a new quote or list as an ordinary one.
+  They can't reject such a quote or list, so they can't remove the original text in it that way. If
+  someone there removes the empty paragraph, rejecting the move later leaves the block where it is.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.
