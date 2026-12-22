@@ -6,7 +6,7 @@ import { shownText } from "./shown-text.ts";
 
 /** The suggestion id a block's element carries while the block has a pending block suggestion. */
 export const BLOCK_SUGGESTION_ATTR = "data-block-suggestion";
-/** What is suggested for the block: "insert", "split", "join", "remove" or "set". */
+/** What is suggested for the block: "insert", "split", "join", "remove", "move" or "set"; "moved" on the block that keeps a moved block's former place. */
 export const SUGGESTED_CHANGE_ATTR = "data-suggested-change";
 /** For "set": the label shown after the block, such as "was: Heading 1". */
 export const SUGGESTED_FROM_ATTR = "data-suggested-from";
@@ -56,7 +56,11 @@ function describe(block: Block, suggestion: BlockSuggestion): string {
     case "join":
       return `Suggested joining to the paragraph before ${by}`;
     case "remove":
-      return `Suggested removal ${by}`;
+      return suggestion.moved === undefined ? `Suggested removal ${by}` : `A block was here before a suggested move ${by}`;
+    case "move": {
+      const was = suggestion.previous ? `, was ${previousTypeName(block, suggestion.previous)},` : "";
+      return `Suggested move to here${was} ${by}`;
+    }
     case "set":
       return `Suggested change, was ${previousTypeName(block, suggestion.previous!)}, ${by}`;
   }
@@ -72,8 +76,8 @@ export function markSuggestedBlock(dom: HTMLElement, block: Block): void {
     return;
   }
   dom.setAttribute(BLOCK_SUGGESTION_ATTR, suggestion.suggestion);
-  dom.setAttribute(SUGGESTED_CHANGE_ATTR, suggestion.kind);
+  dom.setAttribute(SUGGESTED_CHANGE_ATTR, suggestion.moved === undefined ? suggestion.kind : "moved");
   dom.setAttribute("aria-description", describe(block, suggestion));
-  if (suggestion.kind === "set") dom.setAttribute(SUGGESTED_FROM_ATTR, `was: ${previousTypeName(block, suggestion.previous!)}`);
+  if (suggestion.previous) dom.setAttribute(SUGGESTED_FROM_ATTR, `was: ${previousTypeName(block, suggestion.previous)}`);
   else dom.removeAttribute(SUGGESTED_FROM_ATTR);
 }

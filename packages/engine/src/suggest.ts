@@ -26,7 +26,7 @@
 // transaction that changes it, a peer's included, ends the run), and text typed between two pieces
 // of one of the actor's own pending insertions. Anything else starts a new suggestion.
 import { createBlockId } from "./block-id.ts";
-import { blockOf, firstTextIn, isWithin, nextTextBlock, placeOf, previousTextBlock } from "./doc-index.ts";
+import { blockOf, isWithin, nextTextBlock, placeOf, previousTextBlock } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { contentLength, inlineAt, inlineLength, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
@@ -288,7 +288,7 @@ function pendingChange(block: Block) {
 }
 
 /** The block `block` would be part of once every join is accepted: the text block before a run of suggested joins. */
-function joinHost(view: DocView, block: Block): Block | undefined {
+export function joinHost(view: DocView, block: Block): Block | undefined {
   let current: Block | undefined = block;
   while (current && current.suggestion?.kind === "join") current = keptTextNear(view, current.id, "before");
   return current;
@@ -305,9 +305,11 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   const inserted = insertedAround(view, target.id);
   let split = op;
   // Text that joins the block before once accepted splits off as that block's type, as it would there.
-  if (!inserted && op.newBlockType === undefined && target.suggestion?.kind === "join") {
+  if (!inserted && target.suggestion?.kind === "join") {
     const host = joinHost(view, target);
-    if (host && (host.type !== target.type || !attrsEqual(host.attrs, target.attrs))) split = { ...op, newBlockType: host.type, newBlockAttrs: host.attrs ?? {} };
+    // Once joined, the new block would be in that block's container, which it can't be put in from here.
+    if (host && placeOf(view, host.id)?.parentId !== placeOf(view, target.id)?.parentId) return suggestionUnsupported("splitting text that is suggested to join a block in another container");
+    if (host && op.newBlockType === undefined && (host.type !== target.type || !attrsEqual(host.attrs, target.attrs))) split = { ...op, newBlockType: host.type, newBlockAttrs: host.attrs ?? {} };
   }
   const result = plain(d, split);
   if (!result.ok) return result;
@@ -470,6 +472,9 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
       } else if (!isNew) return pendingChange(after);
     }
   }
+  // Text in it that is suggested to join a block before it is no longer in it; a range that covers both takes it all.
+  const first = !isNew && block.children && mode.rangeDeletion === undefined ? firstKeptText(block) : undefined;
+  if (first?.suggestion?.kind === "join") return pendingChange(first);
   if (isNew) {
     for (const carried of notNewIn(block)) {
       if (!isOwnSuggestion(carried.suggestion!, mode.actor)) return pendingChange(carried);
@@ -477,6 +482,14 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
       if (!removed.ok) return removed;
     }
     return blockOf(view, block.id) ? plain(d, op) : ok();
+  }
+  if (block.type !== "table" && pending?.kind !== "move" && keepsFormerPlace(block)) {
+    // A block moved out of it may still go back in: what is left in it is removed piece by piece, and it goes with the last.
+    for (const child of block.children!) {
+      const removed = suggestBlockRemoval(d, mode, { type: "remove_block", blockId: child.id });
+      if (!removed.ok) return removed;
+    }
+    return ok();
   }
   // Removing a block suggested to move removes it where it was.
   if (pending?.kind === "move") return putBack(d, block, { suggestion: blockSuggestionOf(mode, "remove") });
@@ -542,6 +555,30 @@ export function isGone(block: Block): boolean {
   return block.suggestion?.kind === "remove" || (block.children !== undefined && holdsOnlyRemoved(block));
 }
 
+/** Whether a block somewhere in `container` keeps the former place of a block suggested to move. */
+function keepsFormerPlace(container: Block): boolean {
+  const stack: Block[] = [...(container.children ?? [])];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.suggestion?.kind === "remove" && current.suggestion.moved !== undefined) return true;
+    for (const child of current.children ?? []) stack.push(child);
+  }
+  return false;
+}
+
+/** The first text block in `block` that isn't suggested for removal. */
+function firstKeptText(block: Block): Block | undefined {
+  const stack: Block[] = [block];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.suggestion?.kind === "remove") continue;
+    if (current.content) return current;
+    const children = current.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+  }
+  return undefined;
+}
+
 /**
  * The blocks in `container` that rejecting its suggested insert must not remove: those suggested to
  * move into it, and those split off a block that was there before. What they hold goes with them.
@@ -603,10 +640,13 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   const place = placeOf(view, block.id)!;
   if (place.parentId === target && place.index === op.index) return ok();
   mode.hasMoves = true;
+  // A suggested join is to the block before it, which must stay the same one.
+  const joined = joinAcrossEdge(view, block);
+  if (joined) return pendingChange(joined);
   if (ownInsertedAround(view, block.id, mode.actor)) {
     // New content moves with its suggestion, or, out of the new block it came with, gets one of its own.
     const isMarked = block.suggestion?.kind === "insert" || (target !== null && ownInsertedAround(view, target, mode.actor) !== undefined);
-    const moved = plain(d, op);
+    const moved = moveApart(d, op, block);
     return !moved.ok || isMarked ? moved : plain(d, { type: "set_block", blockId: block.id, suggestion: blockSuggestionOf(mode, "insert") });
   }
   if (isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
@@ -619,9 +659,6 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     const spot = formerPlaceOf(view, blockOf(view, current)!);
     if (spot && isWithin(view, spot.id, block.id)) return pendingChange(blockOf(view, current)!);
   }
-  // A suggested join is to the block before it, which must stay the same one.
-  const joined = joinAcrossEdge(view, block);
-  if (joined) return pendingChange(joined);
   let index = op.index;
   let suggestion: BlockSuggestion | undefined;
   if (pending === undefined || pending.kind === "set") {
@@ -631,16 +668,22 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     if (place.parentId === target && index > place.index) index++;
     suggestion = blockSuggestionOf(mode, "move", { from: spot.id, ...(pending?.previous ? { previous: pending.previous } : {}) });
   }
-  const moved = plain(d, { ...op, index });
+  const moved = moveApart(d, { ...op, index }, block);
   if (!moved.ok) return moved;
-  const separated = joinAcrossEdge(view, block);
-  if (separated) return pendingChange(separated);
   return suggestion ? plain(d, { type: "set_block", blockId: block.id, suggestion }) : ok();
+}
+
+/** Makes a move, unless it puts the block between a block suggested to join and the one it joins. */
+function moveApart(d: Draft, op: Extract<Operation, { type: "move_block" }>, block: Block): Result {
+  const moved = plain(d, op);
+  if (!moved.ok) return moved;
+  const separated = joinAcrossEdge(d.run.view, block);
+  return separated ? pendingChange(separated) : ok();
 }
 
 /** The block suggested to join across an edge of `block`, if any: its first text to what is before it, or the text after it to its last. */
 function joinAcrossEdge(view: DocView, block: Block): Block | undefined {
-  const first = firstTextIn(block);
+  const first = firstKeptText(block);
   if (!first) return undefined;
   if (first.suggestion?.kind === "join") return first;
   const after = keptTextNear(view, block.id, "after");

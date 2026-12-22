@@ -1,0 +1,234 @@
+// Suggested moves (#543): commands that move blocks into and out of quotes and lists, and raw moves,
+// mixed with typing, Enter and Backspace, by two authors. After each edit, accepting everything must
+// give what the same edit makes directly, and rejecting everything must give back the original.
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { createEditor, findBlockSuggestions, findSuggestions, normalizeDoc, textBlocks, validateDoc } from "../src/index.ts";
+import type { Actor, Block, Doc, Editor, Operation } from "../src/index.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+
+const authors: readonly Actor[] = [
+  { kind: "user", id: "u1" },
+  { kind: "user", id: "u2" },
+];
+const reviewer: Actor = { kind: "user", id: "reviewer" };
+
+type Shape = "text" | "empty" | "rule" | { readonly quote: readonly Shape[] };
+
+const textArb = fc.constantFrom<Shape>("text", "text", "text", "empty");
+// Rules only at the top: Backspace joins past one at the end of a quote, and then a range from there covers it only in the document with suggestions.
+const leafArb = fc.oneof({ weight: 4, arbitrary: textArb }, { weight: 1, arbitrary: fc.constant<Shape>("rule") });
+const quoteArb = (inner: fc.Arbitrary<Shape>): fc.Arbitrary<Shape> => fc.record({ quote: fc.array(inner, { minLength: 1, maxLength: 3 }) });
+const shapeArb = fc.oneof({ weight: 3, arbitrary: leafArb }, { weight: 2, arbitrary: quoteArb(fc.oneof({ weight: 3, arbitrary: textArb }, { weight: 1, arbitrary: quoteArb(textArb) })) });
+const docArb = fc.array(shapeArb, { minLength: 1, maxLength: 4 }).map((shapes): Doc => {
+  let count = 0;
+  const build = (shape: Shape): Block => {
+    const id = `b${++count}`;
+    if (typeof shape === "object") return { id, type: "blockquote", children: shape.quote.map(build) };
+    if (shape === "rule") return { id, type: "horizontal_rule" };
+    return { id, type: "paragraph", content: shape === "text" ? [{ text: `t${id.slice(1)}` }] : [] };
+  };
+  const blocks = shapes.map(build);
+  // A caret needs text somewhere.
+  return normalizeDoc({ blocks: [...blocks, { id: "last", type: "paragraph", content: [{ text: "z" }] }] });
+});
+
+/** An edit at the `at`-th text block as the document reads once accepted (to the `to`-th, for a range). */
+interface Edit {
+  readonly author: number;
+  readonly at: number;
+  readonly to: number;
+  readonly offset: number;
+  readonly command: "deleteBackward" | "splitBlock" | "insertText" | "toggleContainer" | "deleteSelection" | "setBlockType" | "move" | "removeBlock";
+}
+
+const editArb: fc.Arbitrary<Edit> = fc.record({
+  author: fc.nat(1),
+  at: fc.nat(30),
+  to: fc.nat(30),
+  offset: fc.nat(3),
+  command: fc.constantFrom<Edit["command"]>("deleteBackward", "deleteBackward", "splitBlock", "insertText", "toggleContainer", "toggleContainer", "deleteSelection", "setBlockType", "move", "move", "removeBlock"),
+});
+
+const idsOf = (doc: Doc): string[] => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
+
+function resolveAll(doc: Doc, accept: boolean): Doc {
+  const editor = createEditor({ doc, actor: reviewer });
+  const suggestions = idsOf(doc);
+  if (suggestions.length === 0) return editor.doc;
+  const result = editor.run(accept ? "acceptSuggestions" : "rejectSuggestions", { suggestions });
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  expect(idsOf(editor.doc)).toEqual([]);
+  return editor.doc;
+}
+
+/** One id at a time, in the order `picks` gives. What must wait for a new container it is in is tried again after the others. */
+function resolveOneByOne(doc: Doc, picks: readonly number[], accepts: (step: number) => boolean): Doc {
+  const editor = createEditor({ doc, actor: reviewer });
+  let refused = new Set<string>();
+  for (let step = 0; step < 500; step++) {
+    const ids = idsOf(editor.doc);
+    if (ids.length === 0) return editor.doc;
+    const open = ids.filter((id) => !refused.has(id));
+    if (open.length === 0) throw new Error("Nothing left can be resolved on its own.");
+    const id = open[(picks[step % Math.max(picks.length, 1)] ?? 0) % open.length]!;
+    const result = editor.run(accepts(step) ? "acceptSuggestion" : "rejectSuggestion", { suggestion: id });
+    if (!result.ok) {
+      expect(result.error).toMatchObject({ code: "command_not_applicable", message: expect.stringContaining("inside a suggested new block") });
+      refused.add(id);
+      continue;
+    }
+    refused = new Set();
+    expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+  }
+  throw new Error("Resolving one suggestion at a time did not end.");
+}
+
+const withoutIds = (doc: Doc): unknown => JSON.parse(JSON.stringify(doc.blocks, (key, value: unknown) => (key === "id" ? undefined : value)));
+
+/** The text blocks of a document with suggestions that read as one once accepted: a block, and those suggested to join it. */
+function joinedFrom(doc: Doc, id: string): Block[] {
+  const kept: Block[] = [];
+  const visit = (blocks: readonly Block[]) => {
+    for (const block of blocks) {
+      if (block.suggestion?.kind === "remove") continue;
+      if (block.content) kept.push(block);
+      else visit(block.children ?? []);
+    }
+  };
+  visit(doc.blocks);
+  const start = kept.findIndex((block) => block.id === id);
+  let end = start + 1;
+  while (kept[end]?.suggestion?.kind === "join") end++;
+  return kept.slice(start, end);
+}
+
+/** Where `count` characters that stay once accepted end, in a block with suggestions and those that join it. */
+function pointAfter(run: readonly Block[], count: number): { blockId: string; offset: number } {
+  let seen = 0;
+  if (count === 0) return { blockId: run[0]!.id, offset: 0 };
+  for (const block of run) {
+    let offset = 0;
+    for (const inline of block.content!) {
+      const length = "text" in inline ? inline.text!.length : 1;
+      if (!(inline.marks ?? []).some((mark) => mark.type === "deletion")) {
+        if (seen + length >= count) return { blockId: block.id, offset: offset + (count - seen) };
+        seen += length;
+      }
+      offset += length;
+    }
+  }
+  throw new Error("The text is shorter than that.");
+}
+
+const all = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...all(block.children ?? [])]);
+
+function childrenOf(doc: Doc, parentId: string | null): readonly Block[] {
+  return parentId === null ? doc.blocks : (all(doc.blocks).find((block) => block.id === parentId)!.children ?? []);
+}
+
+function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: boolean): Editor | null {
+  // Blocks are picked by how the document reads once accepted.
+  const texts = [...textBlocks(accepted)];
+  if (texts.length === 0) return null;
+  const point = (index: number) => {
+    const block = texts[index]!;
+    const length = (block.content ?? []).reduce((sum, inline) => sum + ("text" in inline ? inline.text!.length : 1), 0);
+    const count = Math.min(edit.offset, length);
+    return isSuggesting ? pointAfter(joinedFrom(doc, block.id), count) : { blockId: block.id, offset: count };
+  };
+  const first = edit.at % texts.length;
+  const anchor = point(first);
+  // Enter in a line that another block is suggested to join puts the new block between the two (#702).
+  if (edit.command === "splitBlock" && isSuggesting && joinedFrom(doc, texts[first]!.id).length > 1) return null;
+  const isRange = edit.command === "toggleContainer" || edit.command === "deleteSelection";
+  const head = isRange ? point(Math.min(first + (edit.to % 3), texts.length - 1)) : anchor;
+  const editor = createEditor({ doc, actor, now: () => 0, selection: { kind: "text", anchor, head } });
+  if (isSuggesting) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+  const apply = (ops: Operation[]) => editor.apply({ ops, actor });
+  const result = (() => {
+    switch (edit.command) {
+      case "insertText":
+        return editor.run("insertText", { text: "X" });
+      case "toggleContainer":
+        return editor.run("toggleContainer", { type: "blockquote" });
+      case "setBlockType":
+        return editor.run("setBlockType", edit.to % 2 === 0 ? { type: "heading", attrs: { level: 1 } } : { type: "paragraph" });
+      case "removeBlock": {
+        const targets = all(accepted.blocks).filter((block) => childrenOf(accepted, null).length > 1 || !accepted.blocks.includes(block));
+        const target = targets[edit.at % targets.length]!;
+        const parent = all(accepted.blocks).find((block) => block.children?.some((child) => child.id === target.id));
+        // A raw removal must leave its parent a child.
+        if (parent ? parent.children!.length === 1 : accepted.blocks.length === 1) return null;
+        // Text suggested to join the last block of a container isn't removed with the container.
+        const last = [...textBlocks({ blocks: [target] })].at(-1);
+        if (target.children && last && joinedFrom(isSuggesting ? doc : accepted, last.id).length > 1) return null;
+        // What reads as one block once accepted is removed block by block.
+        const parts = isSuggesting && target.content ? joinedFrom(doc, target.id) : [target];
+        return apply(parts.map((block) => ({ type: "remove_block", blockId: block.id })));
+      }
+      case "move": {
+        const blocks = all(accepted.blocks);
+        const moving = blocks[edit.at % blocks.length]!;
+        const from = blocks.find((block) => block.children?.some((child) => child.id === moving.id));
+        if ((from ? from.children! : accepted.blocks).length === 1) return null;
+        const inside = new Set(all([moving]).map((block) => block.id));
+        const parents = [null, ...blocks.filter((block) => block.children && !inside.has(block.id)).map((block) => block.id)];
+        const parentId = parents[edit.to % parents.length]!;
+        // Before the block that follows there once accepted, or at the end.
+        const siblings = childrenOf(accepted, parentId).filter((block) => block.id !== moving.id);
+        const before = siblings[(edit.offset * 7 + edit.to) % (siblings.length + 1)];
+        const here = childrenOf(doc, parentId).filter((block) => block.id !== moving.id);
+        return apply([{ type: "move_block", blockId: moving.id, parentId, index: before ? here.findIndex((block) => block.id === before.id) : here.length }]);
+      }
+      default:
+        return editor.run(edit.command);
+    }
+  })();
+  if (result === null) return null;
+  if (!result.ok) {
+    if (isSuggesting) expect(["suggestion_unsupported", "command_not_applicable"]).toContain(result.error.code);
+    return null;
+  }
+  return editor;
+}
+
+const counts = { made: 0, refused: 0 };
+
+function suggestEdits(original: Doc, edits: readonly Edit[]): Doc {
+  let doc = original;
+  for (const edit of edits) {
+    const accepted = resolveAll(doc, true);
+    // With no text left, accepting adds an empty line for the caret, which the document with suggestions doesn't have.
+    const known = new Set(all(doc.blocks).map((block) => block.id));
+    if (!all(accepted.blocks).every((block) => known.has(block.id))) break;
+    const actor = authors[edit.author]!;
+    const direct = run(accepted, edit, accepted, actor, false);
+    if (!direct) continue;
+    const suggesting = run(doc, edit, accepted, actor, true);
+    if (!suggesting) {
+      counts.refused++;
+      continue;
+    }
+    counts.made++;
+    expect(validateDoc(suggesting.doc, suggesting.schema).ok).toBe(true);
+    expect(withoutIds(resolveAll(suggesting.doc, true)), `accepted after ${edit.command}`).toEqual(withoutIds(direct.doc));
+    expect(resolveAll(suggesting.doc, false), `rejected after ${edit.command}`).toEqual(original);
+    doc = suggesting.doc;
+  }
+  return doc;
+}
+
+describe("suggested moves (property)", () => {
+  it("accepting everything gives the edits made directly, and rejecting everything the original, at once or one by one, in any order", () => {
+    fc.assert(
+      fc.property(docArb, fc.array(editArb, { maxLength: 8 }), fc.array(fc.nat(), { maxLength: 20 }), fc.array(fc.boolean(), { minLength: 1, maxLength: 20 }), (original, edits, picks, decisions) => {
+        const suggested = suggestEdits(original, edits);
+        expect(resolveOneByOne(suggested, picks, () => false)).toEqual(original);
+        expect(withoutIds(resolveOneByOne(suggested, picks, () => true))).toEqual(withoutIds(resolveAll(suggested, true)));
+        resolveOneByOne(suggested, picks, (step) => decisions[step % decisions.length]!);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});

@@ -19,7 +19,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, keptTextNear, notNewIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, keptTextNear, notNewIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -358,6 +358,12 @@ function isKept(d: Draft, id: BlockId): boolean {
   return blockOf(view(d), id) !== undefined && !(d.suggest && removedAround(view(d), id));
 }
 
+/** The children of a container that are there to edit: while suggesting, without those that are gone once the removals suggested are accepted. */
+function keptChildren(d: Draft, container: Block): readonly Block[] {
+  const children = container.children ?? [];
+  return d.suggest ? children.filter((child) => !isGone(child)) : children;
+}
+
 /** Leaves a cell holding one empty text block, or a caption empty. */
 function clearRegion(d: Draft, id: BlockId): void {
   const region = block(d, id);
@@ -481,7 +487,9 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
     const target = block(d, targetId);
     // Text already suggested to join stays on the line it joins: without the line it would join the block before that.
     const joinsAlready = block(d, sourceId).suggestion?.kind === "join";
-    if (!joinsAlready && target.suggestion?.kind === "insert" && isOwnSuggestion(target.suggestion, d.suggest.actor) && lengthOf(d, targetId) === 0) {
+    // Text from another container, or of another type, would keep that without the line.
+    const isAlike = parentOf(d, targetId) === parentId && block(d, sourceId).type === target.type && attrsEqual(block(d, sourceId).attrs, target.attrs);
+    if (!joinsAlready && isAlike && target.suggestion?.kind === "insert" && isOwnSuggestion(target.suggestion, d.suggest.actor) && lengthOf(d, targetId) === 0) {
       // Joining onto the actor's own suggested empty line takes that line back.
       const targetParent = parentOf(d, targetId);
       step(d, { type: "remove_block", blockId: targetId });
@@ -1250,6 +1258,9 @@ function joinBackwardCommand(d: Draft): void {
     // nothing left before the caret's block, does what it does in the first block.
     const siblings = siblingsOf(view(d), place.parentId);
     while (before >= 0 && isGone(siblings[before]!)) before--;
+    // So is text suggested to join a block outside this container, when nothing else is before the caret's block.
+    const host = before >= 0 && place.parentId !== null && siblings[before]!.suggestion?.kind === "join" ? joinHost(view(d), siblings[before]!) : undefined;
+    if (host && !isWithin(view(d), host.id, place.parentId!)) before = -1;
   }
   const isFirst = before < 0;
   if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
@@ -1336,13 +1347,16 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     return;
   }
   const place = placeOf(view(d), target.id)!;
-  const newType = offset === text.length ? spec?.next ?? target.type : target.type;
+  // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
+  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length : offset === text.length;
+  const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
+  const newType = isAtEnd ? spec?.next ?? target.type : target.type;
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
     const item = block(d, itemId);
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
-    if (exitsEmptyItem && text.length === 0 && item.children!.length === 1) return liftItem(d, itemId);
+    if (exitsEmptyItem && isEmptyLine && keptChildren(d, item).length === 1) return liftItem(d, itemId);
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const listId = parentOf(d, itemId)!;
@@ -1353,18 +1367,18 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
   }
-  if (exitsEmptyItem && text.length === 0 && place.parentId !== null) {
+  if (exitsEmptyItem && isEmptyLine && place.parentId !== null) {
     // Enter in the empty last block of a quote leaves it, as in an empty list item.
     const parent = block(d, place.parentId);
     const parentPlace = placeOf(view(d), parent.id)!;
-    if (parent.children![parent.children!.length - 1]!.id === target.id && wrapperTypes(d).includes(parent.type) && canHold(d, parentPlace.parentId, target.type)) {
+    if (keptChildren(d, parent).at(-1)?.id === target.id && wrapperTypes(d).includes(parent.type) && canHold(d, parentPlace.parentId, target.type)) {
       step(d, { type: "move_block", blockId: target.id, parentId: parentPlace.parentId, index: parentPlace.index + 1 });
       removeEmptyAncestors(d, parent.id);
       setCaret(d, { blockId: target.id, offset: 0 });
       return;
     }
   }
-  if (offset === 0 && text.length > 0) {
+  if (offset === 0 && !isEmptyLine) {
     // Enter at the start keeps the block (and its id) and opens an empty one above it.
     const id = newBlockId(d);
     step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: { id, type: target.type, ...(target.attrs ? { attrs: target.attrs } : {}), content: [] } });
@@ -1405,6 +1419,7 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
   if (typeof type !== "string" || !itemType) return badArgs("toggleList", `${JSON.stringify(type)} is not a list type.`, `Use one of: ${[...d.state.schema.listItems.keys()].join(", ")}.`);
   const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
+  refuseJoinedElsewhere(d, ids);
   const owners = ids.map((id) => itemOf(d, id));
   if (owners.every((owner) => owner && owner.list.type === type)) {
     liftItems(d, [...new Set(owners.map((owner) => owner!.item.id))]);
@@ -1470,6 +1485,17 @@ function wrapperTypes(d: Draft): string[] {
     .map(([name]) => name);
 }
 
+/** While suggesting: refuses a structure command on text suggested to join a block in another container, where it will be once accepted. */
+function refuseJoinedElsewhere(d: Draft, ids: readonly BlockId[]): void {
+  if (!d.suggest) return;
+  for (const id of ids) {
+    const joining = block(d, id);
+    if (joining.suggestion?.kind !== "join") continue;
+    const host = joinHost(view(d), joining);
+    if (host && parentOf(d, host.id) !== parentOf(d, id)) refuseWhileSuggesting("a change around text that is suggested to join a block in another container");
+  }
+}
+
 /** The blocks a structure command acts on: the selected blocks, or the text blocks a text selection touches. */
 function selectedBlocks(d: Draft): BlockId[] {
   const selection = d.selection;
@@ -1512,8 +1538,13 @@ function childRange(d: Draft, containerId: BlockId | null, ids: readonly BlockId
  */
 function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[], replaced: Map<BlockId, BlockId[]>): void {
   const container = block(d, containerId);
-  const children = container.children!.map((child) => child.id);
-  const { start, end } = childRange(d, containerId, ids);
+  // What is gone stays behind.
+  const children = keptChildren(d, container).map((child) => child.id);
+  const inRange = childRange(d, containerId, ids);
+  const kept = new Set(children);
+  const range = container.children!.slice(inRange.start, inRange.end + 1).filter((child) => kept.has(child.id));
+  const start = children.indexOf(range[0]!.id);
+  const end = start + range.length - 1;
   const parentId = parentOf(d, containerId);
   if (end < children.length - 1) {
     const tailId = newBlockId(d);
@@ -1547,6 +1578,7 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const ids = selectedBlocks(d);
   if (ids.length === 0) return notApplicable("No block is selected.");
+  refuseJoinedElsewhere(d, ids);
   const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
   const replaced = new Map<BlockId, BlockId[]>();
   const owners = ids.map((id) => nearestOfType(d, id, type));
@@ -1583,7 +1615,7 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
     while (container !== null && !canHold(d, container, type)) container = parentOf(d, container);
     if (!canHold(d, container, type)) return notApplicable(`A ${type} can't go here.`);
     const { start, end } = childRange(d, container, ids);
-    const wrapped = siblingsOf(view(d), container).slice(start, end + 1);
+    const wrapped = siblingsOf(view(d), container).slice(start, end + 1).filter((child) => !(d.suggest && isGone(child)));
     const wrapperId = newBlockId(d);
     step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, children: [] } });
     let index = 0;
@@ -1594,7 +1626,7 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
         step(d, { type: "move_block", blockId: child.id, parentId: wrapperId, index: index++ });
         continue;
       }
-      const grandchildren = block(d, child.id).children!.map((grandchild) => grandchild.id);
+      const grandchildren = keptChildren(d, block(d, child.id)).map((grandchild) => grandchild.id);
       for (const id of grandchildren) step(d, { type: "move_block", blockId: id, parentId: wrapperId, index: index++ });
       step(d, { type: "remove_block", blockId: child.id });
       replaced.set(child.id, grandchildren);
