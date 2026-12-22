@@ -980,6 +980,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** The last (or first) shown text block with a segment in a block's subtree, in reading order. */
   const edgeText = (id: BlockId, last: boolean): Located | undefined => {
+    // Its text is kept apart (see formerPlaceText): nothing else goes beside it.
+    if (suggestionOf(id)?.moved !== undefined) return undefined;
     const own = segmentOf(id);
     if (own !== undefined) return own;
     const children = childrenOf.get(id) ?? [];
@@ -1076,12 +1078,32 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) dropHidden(stored);
   };
 
+  /** The shared text this client last wrote former places in. */
+  let formerPlaces: SharedText | undefined;
+
+  /**
+   * Where the segment of a moved block's former place goes: in a shared text apart from its neighbours'.
+   * Between their segments it would take in the text of the block after it when a peer who hasn't
+   * heard of the move joins that block to the one before, and that text would go when the move is resolved.
+   */
+  const formerPlaceText = (): { shared: SharedText; at: number } => {
+    if (formerPlaces === undefined || sharedTexts.get(formerPlaces.key) !== formerPlaces || !hasRoom(formerPlaces)) formerPlaces = newText();
+    return { shared: formerPlaces, at: formerPlaces.segments.size };
+  };
+
+  /** Whether a block about to be written keeps the former place of a moved block, itself or as part of the container that does. */
+  const keepsFormerPlace = (block: Block, parent: BlockId | null): boolean => {
+    if (block.suggestion?.moved !== undefined) return true;
+    for (let around = parent; around !== null; around = shownParent.get(around) ?? null) if (suggestionOf(around)?.moved !== undefined) return true;
+    return false;
+  };
+
   /** Writes a new block at `index` among `parent`'s children, with its content and children. */
   const writeBlock = (block: Block, parent: BlockId | null, index: number, order: string): void => {
     let textPlace: TextPlace | undefined;
     if (block.content !== undefined) {
       // Text first: a replica then never integrates the entry before the boundary it names.
-      const { shared, at } = textPlaceFor(parent, index);
+      const { shared, at } = keepsFormerPlace(block, parent) ? formerPlaceText() : textPlaceFor(parent, index);
       const token = newToken();
       edit(shared, [{ retain: at }, { insert: boundaryEmbed({ block: block.id, token }) }, ...inlinesToDelta(block.content, encoding), { insert: endEmbed }]);
       textPlace = { text: shared.key, token };

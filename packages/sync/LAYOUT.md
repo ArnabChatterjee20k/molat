@@ -72,7 +72,7 @@ no text moves, so concurrent typing ends up where its author put it.
 | `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
 | `merge_block` of blocks in different texts, or with a shown block between their segments | copies the text (as before) and clears the merged block's content |
 | `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
-| `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion |
+| `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
 
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text
@@ -284,7 +284,7 @@ children at once, such as the cells of a table row deleted by two column deletes
 either, and the same goes for the blocks above it; it shows again once a child is stored in it.
 
 The binding uses the same rule when it removes a container: one that already holds nothing (its blocks
-were moved out or removed one by one, or it holds only such containers) keeps its entry, about 100 bytes, and shows nowhere. A
+were moved out or removed one by one, or it holds only such containers) keeps its entries, about 100 bytes for each block that held only blocks, and shows nowhere (putting a quote around two paragraphs and taking it off again adds 150 to 200 bytes to the document each time, a two-item list 390 to 490). A
 block that a peer puts back into it at that moment brings it back instead of being lost with it: one person accepting
 and another rejecting the move of a quote's only block does exactly that (#543). A container that
 still holds something when it is removed goes with all of it, as in the table above. Undoing the removal

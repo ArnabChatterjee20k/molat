@@ -20,7 +20,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -661,6 +661,7 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
   }
   if (sourceInserted && sourceInserted.suggestion!.suggestion !== targetInserted?.suggestion!.suggestion) markAsInserted(d, sourceId, sourceInserted.suggestion!);
   if (movesText && targetRemoved && targetRemoved.id !== sourceRemoved?.id) {
+    if (targetRemoved.suggestion!.moved !== undefined && !d.isResolving) throw new Abort(joinsFormerPlace(targetRemoved.id).error);
     if (targetRemoved.id !== targetId) {
       return abort(
         "command_not_applicable",
@@ -1915,7 +1916,7 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
     for (const { blockId, kind } of found) {
       if (kind !== "insert") continue;
       let last: BlockId | undefined;
-      for (const { id } of notNewIn(d, block(d, blockId), resolving)) {
+      for (const id of keptOf(d, block(d, blockId), resolving)) {
         if (last !== undefined) rejecting.before.set(id, last);
         last = id;
       }
@@ -1972,13 +1973,21 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
     if (!current) continue;
     const parentId = parentOf(d, current.id);
     if (suggestion.kind === "insert") {
-      if (keepOthersText(d, current, resolving)) continue;
-      takeOut(d, notNewIn(d, current, resolving).map(({ id }) => id), rejecting);
+      // Goes with the new block around it, once that has been looked through as a whole.
+      if (goingContainer(d, current.id, resolving)) continue;
+      if (leaveToOtherAuthor(d, current, resolving)) continue;
+      takeOut(d, keptOf(d, current, resolving), rejecting);
       const emptied = blockOf(view(d), current.id);
       if (!emptied) continue;
-      if (notNewIn(d, emptied, resolving).length > 0) {
-        // Nowhere else to put what isn't new with it: it stays for that block's sake.
+      if (keptOf(d, emptied, resolving).length > 0) {
+        // Nowhere else to put what isn't new with it: it stays for that block's sake, without what is new in it.
         step(d, { type: "set_block", blockId: current.id, suggestion: null });
+        for (const { blockId, kind } of found) {
+          if (kind !== "insert" || !blockOf(view(d), blockId) || !isWithin(view(d), blockId, current.id) || blockId === current.id) continue;
+          const around = parentOf(d, blockId);
+          step(d, { type: "remove_block", blockId });
+          removeEmptyAncestors(d, around);
+        }
         continue;
       }
       // What it still holds goes first when a block came out of it: someone who is typing in that block may be
@@ -2028,6 +2037,25 @@ function goingContainer(d: Draft, id: BlockId, resolving: ReadonlySet<string>): 
   return around && resolving.has(around.suggestion!.suggestion) ? around : undefined;
 }
 
+/**
+ * The blocks to take out of a suggested new container before it goes: what is not new with it, but no empty
+ * line someone made in it directly, which would be left behind without anything around it.
+ */
+function keptOf(d: Draft, container: Block, resolving: ReadonlySet<string>): BlockId[] {
+  return notNewIn(d, container, resolving).filter((kept) => !isBlank(kept)).map(({ id }) => id);
+}
+
+/** Whether a block and all in it hold no text, no atom and no suggestion. */
+function isBlank(block: Block): boolean {
+  const stack: Block[] = [block];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.suggestion !== undefined || (current.children ? false : current.content?.length !== 0)) return false;
+    for (const child of current.children ?? []) stack.push(child);
+  }
+  return true;
+}
+
 /** The blocks in `container` that hold no other blocks. */
 function leavesIn(container: Block): BlockId[] {
   const found: BlockId[] = [];
@@ -2044,7 +2072,7 @@ function leavesIn(container: Block): BlockId[] {
  * A suggested new text block that someone else has suggested text in is theirs once its own suggestion is
  * rejected: the rest of its text goes, and it stays as part of their suggestion. False when it has no such text.
  */
-function keepOthersText(d: Draft, current: Block, resolving: ReadonlySet<string>): boolean {
+function leaveToOtherAuthor(d: Draft, current: Block, resolving: ReadonlySet<string>): boolean {
   const isOther = (id: unknown) => typeof id === "string" && !resolving.has(id);
   const mark = otherInsertionIn(current, isOther);
   if (!mark) return false;
@@ -2131,7 +2159,7 @@ function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
       if (!lifted.value) break;
       removeEmptyAncestors(d, from);
     }
-    if (isOthersText) keepOthersText(d, block(d, id), resolving);
+    if (isOthersText) leaveToOtherAuthor(d, block(d, id), resolving);
     // What it was split off is gone, so there is nothing left to join it to.
     else if (current.suggestion?.kind === "split") step(d, { type: "set_block", blockId: id, suggestion: null });
   }

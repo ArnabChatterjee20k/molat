@@ -300,4 +300,59 @@ describe("rejecting keeps the text a suggestion did not add", () => {
     expect(withoutFormerPlaces(doc)).toBe(doc);
     for (const command of ["acceptSuggestions", "rejectSuggestions"] as const) expect(resolve(doc, command).blocks.map((block) => block.id)).toEqual(["a", "i", "z"]);
   });
+
+  it("what someone typed directly in a suggested new table comes out as paragraphs in reading order, and nothing else is left", () => {
+    const { doc } = parsed();
+    const cells = [...textBlocks(doc)].slice(1, -1).map((block) => block.id);
+    expect(cells).toHaveLength(4);
+    const typed = direct(direct(doc, cells[2]!, 0, "insertText", { text: "third" }), cells[0]!, 0, "insertText", { text: "first" });
+    expect(shape(resolve(typed, "rejectSuggestions"))).toEqual(["a", "first", "third", "z"]);
+    expect(resolve(typed, "rejectSuggestions").blocks.map((block) => block.type)).toEqual(["paragraph", "paragraph", "paragraph", "paragraph"]);
+    // An empty line made there directly has nothing to keep.
+    expect(resolve(direct(doc, cells[0]!, 0, "splitBlock"), "rejectSuggestions")).toEqual({ blocks: [p("a"), p("z")] });
+    expect(resolve(doc, "rejectSuggestions")).toEqual({ blocks: [p("a"), p("z")] });
+  });
+
+  it("text someone inserted with an op in a suggested new table stays when that suggestion is rejected on its own", () => {
+    const { doc, suggestion } = parsed();
+    const cell = [...textBlocks(doc)][1]!.id;
+    const left = resolve(edit(doc, [{ type: "insert_inline", blockId: cell, offset: 0, inlines: [{ text: "Bob's words" }] }]), "rejectSuggestion", [suggestion]);
+    expect(shape(left)).toEqual(["a", "Bob's words", "z"]);
+  });
+
+  /** "a" and "z" with a 2x2 table suggested between them. */
+  function parsed(): { doc: Doc; suggestion: string } {
+    const editor = createEditor({ doc: { blocks: [p("a"), p("z")] }, actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId: "a", offset: 1 }, head: { blockId: "a", offset: 1 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertTable", { rows: 2, columns: 2 }));
+    return { doc: valid(editor.doc), suggestion: editor.doc.blocks.find((block) => block.type === "table")!.suggestion!.suggestion };
+  }
+
+  it("a paragraph put directly in a new list inside a new quote stays when both are rejected", () => {
+    const inner: Block = { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [p("n", "new")] }] };
+    const doc = suggest({ blocks: [p("a")] }, [{ type: "insert_block", parentId: null, index: 1, block: quote("new", inner) }]);
+    const typed = edit(doc, [{ type: "insert_block", parentId: "i", index: 0, block: p("k", "kept") }]);
+    expect(resolve(typed, "rejectSuggestions")).toEqual({ blocks: [p("a"), p("k", "kept")] });
+  });
+
+  it("no text is joined into a former place, by a key, a range delete or an op; an empty line is", () => {
+    const doc = suggest({ blocks: [p("a", "ab"), p("tail"), p("z")] }, [{ type: "insert_block", parentId: null, index: 0, block: quote("new", p("n", "new")) }, move("a", "new", 1)]);
+    const spot = placeOf(doc, "a");
+    const refused = (from: string, offset: number, to: string, toOffset: number, command: string) => {
+      const editor = createEditor({ doc, actor: other, selection: { kind: "text", anchor: { blockId: from, offset }, head: { blockId: to, offset: toOffset } } });
+      expect(editor.run(command), command).toMatchObject({ ok: false, error: { code: "suggestion_unsupported", message: expect.stringContaining("former place") } });
+      expect(editor.doc).toEqual(doc);
+    };
+    refused("tail", 0, "tail", 0, "joinBackward");
+    refused("tail", 0, "tail", 0, "deleteBackward");
+    refused(spot, 0, spot, 0, "joinForward");
+    refused(spot, 0, spot, 0, "deleteForward");
+    refused(spot, 0, "tail", 2, "deleteSelection");
+    const editor = createEditor({ doc, actor: other });
+    expect(editor.apply({ ops: [{ type: "merge_block", blockId: "tail", intoBlockId: spot }], actor: other })).toMatchObject({ ok: false, error: { code: "suggestion_unsupported" } });
+    // Deleting across it is no join into it.
+    expect(texts(direct(doc, "z", 0, "joinBackward"))).toContain("tailz");
+    const split = edit(doc, [{ type: "split_block", blockId: spot, offset: 0, newBlockId: "line" }]);
+    expect(findBlock(direct(split, "line", 0, "joinBackward"), "line")).toBeUndefined();
+  });
 });

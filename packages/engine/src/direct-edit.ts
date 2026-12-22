@@ -10,7 +10,7 @@ import { ok } from "./result.ts";
 import { INSERTION_MARK } from "./review.ts";
 import { addOperation } from "./state.ts";
 import type { Draft } from "./state.ts";
-import { holdKept, insertedAround, keepText } from "./suggest.ts";
+import { holdKept, insertedAround, joinsFormerPlace, keepText, removedAround } from "./suggest.ts";
 
 /** Applies an edit made directly, and keeps what it puts in a suggested new block apart from that block's suggestion. */
 export function addDirectEdit(d: Draft, op: Operation): Result {
@@ -27,6 +27,8 @@ export function addDirectEdit(d: Draft, op: Operation): Result {
       return keepText(d, op.blockId, inserted, op.offset, op.offset + contentLength(op.inlines));
     }
     case "merge_block": {
+      const removed = known(op.intoBlockId) ? removedAround(view, op.intoBlockId) : undefined;
+      if (removed?.suggestion!.moved !== undefined && contentLength(known(op.blockId)?.content ?? []) > 0) return joinsFormerPlace(removed.id);
       const from = around(op.blockId);
       const inserted = around(op.intoBlockId);
       const start = contentLength(known(op.intoBlockId)?.content ?? []);
@@ -42,14 +44,13 @@ export function addDirectEdit(d: Draft, op: Operation): Result {
       return applied.ok && own?.kind === "insert" ? plain(d, { type: "set_block", blockId: op.newBlockId, suggestion: own }) : applied;
     }
     case "insert_block": {
-      const inserted = around(op.parentId);
-      const held = inserted ? holdKept(d, inserted) : ok();
+      const held = around(op.parentId) ? holdKept(d, op.parentId) : ok();
       return held.ok ? plain(d, op) : held;
     }
     case "move_block": {
       const from = around(op.blockId);
       const to = around(op.parentId);
-      const held = to && (!from || from.suggestion!.holdsKept) ? holdKept(d, to) : ok();
+      const held = to && (!from || from.suggestion!.holdsKept) ? holdKept(d, op.parentId) : ok();
       if (!held.ok) return held;
       const isMarked = known(op.blockId)?.suggestion !== undefined;
       const applied = plain(d, op);

@@ -327,4 +327,27 @@ describe("two people act on one block at the same time, and its text stays (#543
     const doc = settled(pair);
     expect(textOf(doc).split("|").sort()).toEqual(["a", "b", "d"]);
   });
+
+  for (const command of ["acceptSuggestion", "rejectSuggestion"]) {
+    for (const wasHeard of [true, false]) {
+      it(`${command} of a quote, while someone ${wasHeard ? "who sees it" : "who hasn't heard of it"} joins the paragraph below to the one before: that text stays, and undo works`, () => {
+        for (const [wrap, type] of [["toggleContainer", "blockquote"], ["toggleList", "bullet_list"]] as const) {
+          const pair = new Pair([p("a", "ab"), p("l", "tail")]);
+          const [first, second] = pair.sides.map((side) => side.editor) as [Editor, Editor];
+          expect(first.run("setSuggesting", { on: true }).ok).toBe(true);
+          caretIn(first, "a");
+          expect(first.run(wrap, { type }).ok).toBe(true);
+          if (wasHeard) pair.settle();
+          expect(first.run(command, { suggestion: suggestionIds(first.doc)[0]! }).ok).toBe(true);
+          caretIn(second, "l");
+          // Refused where the former place is in between: the text never goes in there.
+          expect(second.run("joinBackward").ok).toBe(!wasHeard);
+          expect(textOf(settled(pair)).replace("|", "")).toBe("abtail");
+          if (wasHeard) continue;
+          expect(second.run("undo").ok).toBe(true);
+          expect(textOf(settled(pair))).toBe("ab|tail");
+        }
+      });
+    }
+  }
 });

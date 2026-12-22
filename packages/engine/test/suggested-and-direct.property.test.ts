@@ -16,7 +16,7 @@ interface Edit {
   readonly at: number;
   readonly to: number;
   readonly offset: number;
-  readonly command: "insertText" | "splitBlock" | "joinBackward" | "toggleContainer" | "toggleList" | "setBlockType" | "move" | "insert" | "deleteSelection";
+  readonly command: "insertText" | "splitBlock" | "joinBackward" | "toggleContainer" | "toggleList" | "setBlockType" | "move" | "insert" | "insertTable" | "deleteSelection";
 }
 
 const editArb: fc.Arbitrary<Edit> = fc.record({
@@ -24,7 +24,7 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
   at: fc.nat(30),
   to: fc.nat(30),
   offset: fc.nat(3),
-  command: fc.constantFrom<Edit["command"]>("insertText", "insertText", "splitBlock", "splitBlock", "joinBackward", "toggleContainer", "toggleContainer", "toggleList", "setBlockType", "move", "insert", "deleteSelection"),
+  command: fc.constantFrom<Edit["command"]>("insertText", "insertText", "splitBlock", "splitBlock", "joinBackward", "toggleContainer", "toggleContainer", "toggleList", "setBlockType", "move", "insert", "insertTable", "deleteSelection"),
 });
 
 const edit = (isDirect: boolean, command: Edit["command"], at: number, to = 0, offset = 0): Edit => ({ isDirect, command, at, to, offset });
@@ -96,6 +96,11 @@ function make(editor: Editor, edit: Edit, characters: Characters): string {
     case "deleteSelection":
       editor.run(edit.command);
       return "";
+    case "insertTable":
+      // Only as a suggestion, so none may be left once all are rejected. On an empty line it also suggests removing
+      // that line, and accepting a removal takes what was typed there since (#722).
+      if (!edit.isDirect && contentText(texts[first]!.content!) !== "") editor.run("insertTable", { rows: 2, columns: 2 });
+      return "";
     case "insert": {
       const containers = [null, ...all(editor.doc.blocks).filter((block) => block.type === "blockquote" || block.type === "list_item")];
       const parent = containers[edit.to % containers.length]!;
@@ -149,6 +154,7 @@ function check(shapes: readonly Shape[], edits: readonly Edit[], picks: readonly
     if (suggestions.length > 0) succeed(editor.run(accepts ? "acceptSuggestions" : "rejectSuggestions", { suggestions }));
     expect(idsOf(editor.doc)).toEqual([]);
     expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+    if (!accepts) expect(all(editor.doc.blocks).filter((block) => block.type === "table")).toEqual([]);
     return textOf(editor.doc);
   };
   const sorted = (text: string) => [...text].sort().join("");
@@ -180,6 +186,8 @@ describe("suggestions and direct edits in the same blocks (property)", () => {
           [["text", { list: ["text"] }], [edit(false, "insert", 0), edit(false, "splitBlock", 5, 0, 1), edit(true, "deleteSelection", 0, 22, 1)], [], [false]],
           // An item made directly in a suggested list, moved out of it by the list's author.
           [["text", "text"], [edit(false, "toggleList", 0, 23), edit(true, "splitBlock", 2), edit(false, "splitBlock", 2)], [], [false]],
+          // A paragraph put directly in a suggested list inside a suggested table.
+          [["text"], [edit(false, "insertTable", 0), edit(false, "toggleList", 6, 10), edit(true, "insert", 0, 11)], [], [false]],
           // Text typed directly after a suggested Enter that is taken back into a suggested new block.
           [[{ quote: ["text"] }], [edit(false, "splitBlock", 9, 0, 1), edit(true, "insertText", 2), edit(false, "insert", 0), edit(true, "deleteSelection", 0, 26, 1), edit(false, "deleteSelection", 0, 1, 1)], [], [false]],
         ],

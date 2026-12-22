@@ -237,13 +237,22 @@ function standsAlone(d: Draft, block: BlockShell): boolean {
 }
 
 /**
- * Before something that was there already, or is put there directly, goes into the pending inserted
- * block `around`: from here on, only the blocks in it that carry its suggestion are new, so the ones in it now
- * get that suggestion. What carries none (also when a concurrent edit took it away) is kept when `around` is rejected.
+ * Before something that was there already, or is put there directly, goes into `parentId`, for each pending
+ * inserted block that is or holds it: from here on, only the blocks in it that carry its suggestion are new, so the ones in it now
+ * get that suggestion. What carries none (also when a concurrent edit took it away) is kept when that block is rejected.
  */
-export function holdKept(d: Draft, around: BlockShell): Result {
+export function holdKept(d: Draft, parentId: BlockId | null): Result {
+  if (parentId === null) return ok();
+  // Marking what is new in one gives the containers in it that suggestion too, down to the innermost.
+  for (let around = insertedAround(d, parentId); around && !around.suggestion!.holdsKept; around = insertedAround(d, parentId)) {
+    const held = holdKeptIn(d, around);
+    if (!held.ok) return held;
+  }
+  return ok();
+}
+
+function holdKeptIn(d: Draft, around: BlockShell): Result {
   const insert = around.suggestion!;
-  if (insert.holdsKept) return ok();
   const marked = markAsNew(d, peekBlock(d.run.view, around.id)!.children ?? [], insert);
   if (!marked.ok) return marked;
   return plain(d, { type: "set_block", blockId: around.id, suggestion: { ...insert, holdsKept: true } });
@@ -294,8 +303,7 @@ export function keepText(d: Draft, id: BlockId, inserted: BlockShell, from: numb
     }
   }
   const parentId = placeOf(d.run.view, id)!.parentId;
-  const outer = inserted.id !== id ? inserted : parentId === null ? undefined : insertedAround(d, parentId);
-  const held = outer ? holdKept(d, outer) : ok();
+  const held = holdKept(d, parentId);
   if (!held.ok) return held;
   // Someone else's suggestion on it says that it isn't new.
   return shellOf(d.run.view, id)!.suggestion?.kind === "insert" ? plain(d, { type: "set_block", blockId: id, suggestion: null }) : ok();
@@ -372,6 +380,11 @@ function keptTextIn(block: Block, end: "first" | "last"): Block | undefined {
 
 function goingAway(blockId: BlockId) {
   return fail("suggestion_unsupported", `Block "${blockId}" is suggested for removal: accepting that would remove what is added to it.`, "Reject that suggestion first (findBlockSuggestions lists it), or add the content outside the block.", { blockId });
+}
+
+/** Refuses to join text into a block that only keeps a former place: it goes when the move is resolved, maybe at this moment by someone else, with all that is in it. */
+export function joinsFormerPlace(blockId: BlockId) {
+  return fail("suggestion_unsupported", `Block "${blockId}" only keeps the former place of a block suggested to move: text joined into it would go with it.`, "Accept or reject the move first (findBlockSuggestions lists it), or remove the line itself.", { blockId });
 }
 
 /** A new block suggestion by the mode's actor, under the id shared by this transaction's block suggestions. */
@@ -735,8 +748,7 @@ export function liftOut(d: Draft, id: BlockId, containerId: BlockId, after?: Blo
   while (to.parentId !== null && !mayHold(d, to.parentId, type)) to = placeOf(view, to.parentId)!;
   if (!mayHold(d, to.parentId, type)) return ok(false);
   // What holds it now may be suggested new too, by a suggestion that is still pending.
-  const around = to.parentId === null ? undefined : insertedAround(d, to.parentId);
-  const held = around ? holdKept(d, around) : ok();
+  const held = holdKept(d, to.parentId);
   if (!held.ok) return held;
   const moved = addOperation(d, { type: "move_block", blockId: id, parentId: to.parentId, index: to.index });
   return moved.ok ? ok(true) : moved;
@@ -798,7 +810,7 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   if (own) {
     // New content moves with its suggestion, or becomes part of the new block it moves to, or, outside one, gets a suggestion of its own.
     const isPart = around !== undefined && isOwnSuggestion(around.suggestion!, mode.actor);
-    const held = around && own.suggestion!.holdsKept ? holdKept(d, around) : ok();
+    const held = own.suggestion!.holdsKept ? holdKept(d, target) : ok();
     if (!held.ok) return held;
     const moved = moveApart(d, op, block);
     if (!moved.ok || block.suggestion?.kind === "insert") return moved;
@@ -812,7 +824,7 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   if (inserted) return pendingChange(inserted);
   const pending = pendingSuggestion(block);
   if (block.suggestion !== undefined && (pending === undefined || !isOwnSuggestion(pending, mode.actor) || pending.kind === "join")) return pendingChange(block);
-  const held = around ? holdKept(d, around) : ok();
+  const held = holdKept(d, target);
   if (!held.ok) return held;
   let index = op.index;
   let suggestion: BlockSuggestion | undefined;
