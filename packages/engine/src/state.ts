@@ -14,7 +14,7 @@ import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
-import { caret, checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
+import { caret, checkSelectionIn, mapSelectionThrough, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateReadableDoc } from "./validate.ts";
 import { checkLocalOperation, outermostUnknownBlock, unknownNamesOf } from "./unknown.ts";
 
@@ -180,7 +180,7 @@ export interface Draft {
   readonly state: EditorState;
   readonly actor: Actor;
   readonly run: OperationRun;
-  /** The selection so far: mapped through each op, or set by the builder. */
+  /** The selection so far: mapped through the ops, or set by the builder. */
   selection: Selection | null;
   /** Set to change the stored marks; leave undefined to reset them when the doc or selection changes. */
   storedMarks?: readonly Mark[] | null;
@@ -200,7 +200,25 @@ export interface Draft {
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
-  return { state, actor, run: startRun(state.doc, state.schema), selection: state.selection };
+  const run = startRun(state.doc, state.schema);
+  // Mapped only when read, through all the ops since: a command that makes one op per selected block
+  // would otherwise go over the whole selection for each.
+  let selection: Selection | null = state.selection;
+  let mappedOps = 0;
+  return {
+    state,
+    actor,
+    run,
+    get selection() {
+      if (selection && mappedOps < run.applied.length) selection = mapSelectionThrough(selection, run.applied.slice(mappedOps));
+      mappedOps = run.applied.length;
+      return selection;
+    },
+    set selection(next) {
+      selection = next;
+      mappedOps = run.applied.length;
+    },
+  };
 }
 
 /**
@@ -213,7 +231,7 @@ export function addEdit(draft: Draft, op: Operation): Result {
   return result.ok ? ok() : result;
 }
 
-/** Applies an op to the draft and maps its selection. */
+/** Applies an op to the draft. Its selection follows. */
 export function addOperation(draft: Draft, op: Operation): Result<AppliedOperation> {
   const result = runOperation(draft.run, op);
   if (!result.ok) return result;
@@ -221,7 +239,6 @@ export function addOperation(draft: Draft, op: Operation): Result<AppliedOperati
     const error = checkLocalOperation(draft.run.view, draft.state.schema, result.value, draft.origin === "restore", () => unknownNamesOf(draft.state.doc, draft.state.schema));
     if (error) return { ok: false, error };
   }
-  if (draft.selection) draft.selection = mapSelection(draft.selection, result.value);
   return result;
 }
 
