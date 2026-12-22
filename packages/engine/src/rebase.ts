@@ -229,10 +229,14 @@ interface LogProbe {
   /** The blocks and links whose ops can move it, as `follow` watches them. */
   readonly ids: Set<string>;
   readonly mirrors: Set<number>;
+  /** The next link of each watched list, smallest first. Kept between calls, so a later call goes on from where the last stopped (#690). */
+  readonly heap: ListCursor[];
+  /** Whether its watched lists are in the heap yet. */
+  isStarted: boolean;
 }
 
 function logProbe(pos: TextPos, from: number, ask: LogProbe["ask"]): LogProbe {
-  const probe: LogProbe = { pos, next: from + 1, answers: new Map(), ask, ids: new Set(), mirrors: new Set() };
+  const probe: LogProbe = { pos, next: from + 1, answers: new Map(), ask, ids: new Set(), mirrors: new Set(), heap: [], isStarted: false };
   watchText(pos, probe.ids, probe.mirrors);
   return probe;
 }
@@ -244,9 +248,30 @@ function answerAt(probe: LogProbe, mergeId: number): boolean {
 }
 
 /**
+ * The ids of the indexed links with one key, in two runs so that indexing more of the log never
+ * copies one: `before` holds the links indexed below where indexing started, newest first, and
+ * `after` the rest, oldest first. Undo asks about removals newest first, so the index grows down
+ * as often as up (#690).
+ */
+interface LinkList {
+  readonly before: number[];
+  readonly after: number[];
+  /** Probes that have followed every link in it, told when indexing adds one past them. */
+  waiting: LogProbe[];
+}
+
+/** A place in a link list: `at` counts down through `before`, then up through `after`. */
+interface ListCursor {
+  id: number;
+  readonly list: LinkList;
+  isBefore: boolean;
+  at: number;
+}
+
+/**
  * The logged links of one replay by the ids they touch or remove and by the link they mirror, so
  * a probe goes straight to the links that can move it. Each logged link is read once per replay,
- * at one unit of work, however many probes follow it (#666).
+ * however many probes follow it (#666).
  */
 interface LogIndex {
   readonly log: (id: number) => ChainLink | undefined;
@@ -255,28 +280,39 @@ interface LogIndex {
   hi: number;
   /** Whether the log stops at `hi`. */
   isEnd: boolean;
-  readonly byId: Map<string, number[]>;
-  readonly byMirror: Map<number, number[]>;
+  readonly byId: Map<string, LinkList>;
+  readonly byMirror: Map<number, LinkList>;
 }
 
 let logIndex: LogIndex | null = null;
 
-function indexLinks(log: LogIndex["log"], from: number, to: number, byId: Map<string, number[]>, byMirror: Map<number, number[]>): { end: number; isEnd: boolean } {
-  let id = from;
-  for (; id < to; id++) {
-    const link = log(id);
+/** Indexes the links from `from` up to `to`, or down from `to - 1` to `from` with `isDown`, at one unit of work for each link and each block it removed. */
+function indexLinks(index: LogIndex, from: number, to: number, isDown: boolean): { end: number; isEnd: boolean } {
+  const add = <K>(map: Map<K, LinkList>, key: K, id: number) => {
+    const list = listOf(map, key);
+    const run = isDown ? list.before : list.after;
+    if (run[run.length - 1] === id) return;
+    run.push(id);
+    if (isDown || list.waiting.length === 0) return;
+    // A probe that ran out of this list goes on with the new link.
+    const probes = list.waiting;
+    list.waiting = [];
+    for (const probe of probes) {
+      if (--workLeft < 0) throw new WorkExhausted();
+      heapPush(probe.heap, { id, list, isBefore: false, at: list.after.length - 1 });
+    }
+  };
+  const ids = isDown ? { first: to - 1, step: -1 } : { first: from, step: 1 };
+  for (let id = ids.first; isDown ? id >= from : id < to; id += ids.step) {
+    const link = index.log(id);
     if (!link) return { end: id, isEnd: true };
-    if (--workLeft < 0) throw new WorkExhausted();
-    const add = <K>(map: Map<K, number[]>, key: K) => {
-      const list = map.get(key);
-      if (!list) map.set(key, [id]);
-      else if (list[list.length - 1] !== id) list.push(id);
-    };
-    for (const touched of touchedBy(link.applied)) add(byId, touched);
-    for (const removed of link.applied.removedIds ?? []) add(byId, removed);
-    if (link.mirror !== undefined) add(byMirror, link.mirror);
+    const removedIds = link.applied.removedIds;
+    if ((workLeft -= 1 + (removedIds?.size ?? 0)) < 0) throw new WorkExhausted();
+    for (const touched of touchedBy(link.applied)) add(index.byId, touched, id);
+    for (const removed of removedIds ?? []) add(index.byId, removed, id);
+    if (link.mirror !== undefined) add(index.byMirror, link.mirror, id);
   }
-  return { end: id, isEnd: false };
+  return { end: isDown ? from : to, isEnd: false };
 }
 
 /** The replay's index of the log, covering the links from `from` up to `to` or the log's end. */
@@ -287,41 +323,85 @@ function indexedLog(log: LogIndex["log"], from: number, to: number): LogIndex {
     logIndex = index;
   }
   if (from < index.lo) {
-    // Links before the indexed ones go in front of every list.
-    const byId = new Map<string, number[]>();
-    const byMirror = new Map<number, number[]>();
-    const { end } = indexLinks(log, from, index.lo, byId, byMirror);
-    if (end === index.lo) {
-      for (const [key, ids] of byId) index.byId.set(key, [...ids, ...(index.byId.get(key) ?? [])]);
-      for (const [key, ids] of byMirror) index.byMirror.set(key, [...ids, ...(index.byMirror.get(key) ?? [])]);
-      index.lo = from;
-    }
+    // The log below `lo` is whole wherever a probe starts: it starts at a logged link.
+    indexLinks(index, from, index.lo, true);
+    index.lo = from;
   }
   if (to > index.hi && !index.isEnd) {
-    const { end, isEnd } = indexLinks(log, index.hi, to, index.byId, index.byMirror);
+    const { end, isEnd } = indexLinks(index, index.hi, to, false);
     index.hi = end;
     index.isEnd = isEnd;
   }
   return index;
 }
 
-/** The position of the first id at or past `id` in a sorted list. */
-function firstAtOrPast(list: readonly number[], id: number): number {
+/** The cursor at the first link at or past `id` in a list, or null when there is none yet. */
+function cursorAt(list: LinkList, id: number): ListCursor | null {
+  // `before` runs newest first: the oldest link at or past `id` is the last such one.
+  const { before, after } = list;
+  if (before.length > 0 && before[0]! >= id) {
+    let low = 0;
+    let high = before.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (before[mid]! >= id) low = mid;
+      else high = mid - 1;
+    }
+    return { id: before[low]!, list, isBefore: true, at: low };
+  }
   let low = 0;
-  let high = list.length;
+  let high = after.length;
   while (low < high) {
     const mid = (low + high) >> 1;
-    if (list[mid]! < id) low = mid + 1;
+    if (after[mid]! < id) low = mid + 1;
     else high = mid;
   }
-  return low;
+  return low < after.length ? { id: after[low]!, list, isBefore: false, at: low } : null;
+}
+
+/** Moves a cursor to the list's next link; false when the list has none yet. */
+function advance(cursor: ListCursor): boolean {
+  const { before, after } = cursor.list;
+  if (cursor.isBefore) {
+    if (cursor.at > 0) {
+      cursor.at--;
+      cursor.id = before[cursor.at]!;
+      return true;
+    }
+    cursor.isBefore = false;
+    cursor.at = -1;
+  }
+  if (cursor.at + 1 < after.length) {
+    cursor.at++;
+    cursor.id = after[cursor.at]!;
+    return true;
+  }
+  return false;
+}
+
+function listOf<K>(map: Map<K, LinkList>, key: K): LinkList {
+  let list = map.get(key);
+  if (!list) {
+    list = { before: [], after: [], waiting: [] };
+    map.set(key, list);
+  }
+  return list;
+}
+
+/** Puts a watched list's next link in the probe's heap, or has the index tell the probe when there is one. One unit of work. */
+function watchList<K>(probe: LogProbe, map: Map<K, LinkList>, key: K): void {
+  if (--workLeft < 0) throw new WorkExhausted();
+  const list = listOf(map, key);
+  const cursor = cursorAt(list, probe.next);
+  if (cursor) heapPush(probe.heap, cursor);
+  else list.waiting.push(probe);
 }
 
 /**
  * Follows a probe through the logged links up to `to`, visiting only those that touch what it
- * watches, as `follow` would map them. Each link visited costs one unit of work. Every recovery
- * counts, and the position's own merges are not asked about. A merge it does not visit joins no
- * block it is in, so the answer there is false.
+ * watches, as `follow` would map them. Each link visited, and each list it starts watching, costs
+ * one unit of work. Every recovery counts, and the position's own merges are not asked about. A
+ * merge it does not visit joins no block it is in, so the answer there is false.
  */
 function followLog(probe: LogProbe, to: number): void {
   const log = logged;
@@ -330,30 +410,24 @@ function followLog(probe: LogProbe, to: number): void {
     return;
   }
   const index = indexedLog(log, probe.next, to);
-  if (probe.next < index.lo) {
-    // The log before the indexed links is gone.
-    probe.next = Infinity;
-    return;
+  if (!probe.isStarted) {
+    probe.isStarted = true;
+    for (const id of probe.ids) watchList(probe, index.byId, id);
+    for (const mirror of probe.mirrors) watchList(probe, index.byMirror, mirror);
   }
   const stop = Math.min(to, index.hi);
-  // The next link of each watched list, smallest first.
-  const heap: { id: number; list: readonly number[]; at: number }[] = [];
-  const push = (list: readonly number[] | undefined) => {
-    if (!list) return;
-    const at = firstAtOrPast(list, probe.next);
-    if (at < list.length && list[at]! < stop) heapPush(heap, { id: list[at]!, list, at });
-  };
-  for (const id of probe.ids) push(index.byId.get(id));
-  for (const mirror of probe.mirrors) push(index.byMirror.get(mirror));
+  const heap = probe.heap;
   const between = function* () {
-    while (heap.length > 0) {
-      const entry = heapPop(heap);
-      const id = entry.id;
-      if (entry.at + 1 < entry.list.length && entry.list[entry.at + 1]! < stop) heapPush(heap, { id: entry.list[entry.at + 1]!, list: entry.list, at: entry.at + 1 });
-      // Several watched lists can hold the same link.
-      if (id < probe.next) continue;
-      const link = log(id)!;
+    while (heap.length > 0 && heap[0]!.id < stop) {
       if (--workLeft < 0) throw new WorkExhausted();
+      const cursor = heapPop(heap);
+      const id = cursor.id;
+      // Several watched lists can hold the same link.
+      const isNew = id >= probe.next;
+      if (advance(cursor)) heapPush(heap, cursor);
+      else cursor.list.waiting.push(probe);
+      if (!isNew) continue;
+      const link = log(id)!;
       // The position has followed every link before this one that could move it.
       if (link.applied.op.type === "merge_block") probe.answers.set(id, probe.ask(probe.pos, link.applied.op));
       probe.next = id + 1;
@@ -362,11 +436,11 @@ function followLog(probe: LogProbe, to: number): void {
       for (const touched of touchedBy(link.applied)) {
         if (probe.ids.has(touched)) continue;
         probe.ids.add(touched);
-        push(index.byId.get(touched));
+        watchList(probe, index.byId, touched);
       }
       if (!probe.mirrors.has(id)) {
         probe.mirrors.add(id);
-        push(index.byMirror.get(id));
+        watchList(probe, index.byMirror, id);
       }
     }
   };
