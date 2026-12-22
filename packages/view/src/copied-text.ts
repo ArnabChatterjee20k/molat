@@ -44,6 +44,12 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
   return holder;
 }
 
+/** Copied content as HTML. Part of a line whose spaces HTML would collapse says that they stay, as the browser's own copy does. */
+export function htmlOf(content: HTMLElement): string {
+  const isPartOfLine = !content.querySelector(`[${BLOCK_ATTR}]`);
+  return isPartOfLine && /^\s|\s$|\s\s/.test(content.textContent) ? `<span style="white-space: pre-wrap">${content.innerHTML}</span>` : content.innerHTML;
+}
+
 /** Whether a range inside `item` leaves out nothing of what the item says. */
 function coversAllOf(range: Range, item: Element): boolean {
   const rest = range.cloneRange();

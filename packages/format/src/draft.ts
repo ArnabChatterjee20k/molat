@@ -41,6 +41,12 @@ export interface ReadOptions {
    */
   readonly keepReviewMarks?: boolean;
   /**
+   * HTML only: read blocks and inline atoms of types the schema doesn't know as what their tags and
+   * text say. Default false: they are kept as unknown content. Pass true where unknown content can't
+   * stay (a paste), so what they show isn't lost with them.
+   */
+  readonly readsUnknownByTag?: boolean;
+  /**
    * Markdown only: the custom blocks of the schema. A paragraph of one line (at most 4096 characters) is offered to the
    * `fromMarkdown` of each atom block that has one, in order, before it becomes a paragraph; a block that returns
    * attrs takes the line. A block that throws or returns something that isn't a JSON object doesn't. HTML needs no
