@@ -105,9 +105,9 @@ export class MolatSuggestionsPanel extends EditorElement {
       else authors.push({ author: suggestion.author, count: 1 });
     }
     const byAuthor = make("ul", "molat-suggestions-authors");
-    for (const [index, entry] of authors.entries()) {
+    for (const entry of authors) {
       const row = make("li", "molat-suggestions-author-row");
-      row.setAttribute("data-author", String(index));
+      row.setAttribute("data-author", authorKey(entry.author));
       row.append(make("span", "molat-suggestions-author-name", `${authorLabel(entry.author)} (${entry.count})`), button("Accept", "accept-author", { "aria-label": `Accept all from ${authorLabel(entry.author)}` }), button("Reject", "reject-author", { "aria-label": `Reject all from ${authorLabel(entry.author)}` }));
       byAuthor.append(row);
     }
@@ -183,8 +183,8 @@ export class MolatSuggestionsPanel extends EditorElement {
   #moveFocus(focused: HTMLElement, before: readonly HTMLElement[], keys: readonly string[]): void {
     const now = new Map([...this.#list.querySelectorAll<HTMLElement>("button[data-action]")].map((button) => [keyOf(button), button]));
     const at = before.indexOf(focused);
-    // When someone else resolved the suggestion, the next press must not resolve another one unasked.
-    const action = this.#isResolving || !focused.closest("[data-suggestion]") ? focused.getAttribute("data-action") : "show";
+    // When someone else resolved the suggestions, the next press must not resolve others unasked.
+    const action = this.#isResolving || !focused.closest("[data-suggestion], [data-author]") ? focused.getAttribute("data-action") : "show";
     const inOrder = [...before.keys()].slice(at + 1).concat([...before.keys()].slice(0, at).reverse());
     let next = now.get(keys[at]!);
     for (const index of inOrder) {
@@ -213,10 +213,8 @@ export class MolatSuggestionsPanel extends EditorElement {
     else if (action === "accept-all" || action === "reject-all") ids = suggestions.map((suggestion) => suggestion.id);
     else {
       const row = button.closest("[data-author]");
-      const authors: Suggestion["author"][] = [];
-      for (const suggestion of suggestions) if (!authors.some((author) => isSameAuthor(author, suggestion.author))) authors.push(suggestion.author);
-      const author = authors[Number(row?.getAttribute("data-author"))];
-      ids = suggestions.filter((suggestion) => isSameAuthor(suggestion.author, author ?? null)).map((suggestion) => suggestion.id);
+      const author = row?.getAttribute("data-author");
+      ids = suggestions.filter((suggestion) => authorKey(suggestion.author) === author).map((suggestion) => suggestion.id);
     }
     if (ids.length === 0) return;
     this.#isResolving = true;
@@ -261,6 +259,11 @@ function placeChildren(parent: HTMLElement, children: readonly HTMLElement[]): v
     if (child === at) at = at.nextElementSibling;
     else parent.insertBefore(child, at);
   }
+}
+
+/** Names an author the same way wherever their row is. */
+function authorKey(author: Suggestion["author"]): string {
+  return author ? JSON.stringify([author.kind, author.id]) : "";
 }
 
 /** What a button does and to which suggestion or author: the same in a redrawn list. */

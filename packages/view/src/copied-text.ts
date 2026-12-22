@@ -1,7 +1,7 @@
 // What a copy, cut or drag puts on the clipboard: the text and its own formatting, without how the view
 // shows what is pending on it (suggestions and comments).
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK } from "@molat/engine";
-import { BLOCK_ATTR } from "./render.ts";
+import { ATOM_ATTR, BLOCK_ATTR, FILLER_ATTR } from "./render.ts";
 import { SUGGESTED_CHANGE_ATTR, unmarkSuggestedBlock } from "./suggested-blocks.ts";
 
 const REVIEW_MARKS = [COMMENT_MARK, INSERTION_MARK, DELETION_MARK].map((type) => `[data-mark="${type}"]`).join(", ");
@@ -10,7 +10,8 @@ const STRUCTURE = "h1, h2, h3, h4, h5, h6, pre, ul, ol, tr, .molat-table";
 
 /**
  * The content of a range inside `root`, in a <div> of `doc`. Marks around the whole range are kept, and
- * so is a heading, code block, list or table the range is inside of.
+ * so is a heading, code block, list or table the range is inside of, and the list of an item the
+ * range covers all of.
  */
 export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLElement {
   let content: Node = doc.importNode(range.cloneContents(), true);
@@ -33,9 +34,53 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
       if (around.hasAttribute(BLOCK_ATTR)) break;
     }
   }
+  if (isInRoot && !block.matches("tr")) {
+    const item = block.closest("li");
+    const list = item && root.contains(item) && coversAllOf(range, item) ? item.parentElement : null;
+    for (let around: Element | null = isStructure ? block.parentElement : block; list && around; around = around === list ? null : around.parentElement) wrapIn(around);
+  }
   const holder = doc.createElement("div");
   holder.append(content);
   return holder;
+}
+
+/** Whether a range inside `item` leaves out nothing of what the item says. */
+function coversAllOf(range: Range, item: Element): boolean {
+  const rest = range.cloneRange();
+  return [
+    () => (rest.selectNodeContents(item), rest.setEnd(range.startContainer, range.startOffset)),
+    () => (rest.selectNodeContents(item), rest.setStart(range.endContainer, range.endOffset)),
+  ].every((setRest) => {
+    setRest();
+    const left = rest.cloneContents();
+    return left.textContent === "" && !left.querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}][contenteditable="false"]`);
+  });
+}
+
+/** Whether a range covers an image that has a description. */
+export function coversDescribedImage(range: Range, root: HTMLElement): boolean {
+  return [...root.querySelectorAll("img[alt]:not([alt=''])")].some((image) => range.intersectsNode(image));
+}
+
+/**
+ * The plain text of copied blocks: the text of each innermost block on its own line, line breaks as
+ * newlines, images as their description. Reads the DOM only (no layout), so it works on elements
+ * outside the document.
+ */
+export function plainTextOf(holder: HTMLElement): string {
+  const lines: string[] = [];
+  for (const block of holder.querySelectorAll(`[${BLOCK_ATTR}]`)) {
+    if (block.querySelector(`[${BLOCK_ATTR}]`)) continue;
+    let line = "";
+    const walker = holder.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
+      else if ((node as Element).tagName === "IMG") line += (node as Element).getAttribute("alt") ?? "";
+      else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
+    }
+    lines.push(line);
+  }
+  return lines.join("\n");
 }
 
 /** Whether any of a range inside `root` is shown as suggested or commented on. */

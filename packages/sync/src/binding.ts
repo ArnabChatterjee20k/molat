@@ -11,6 +11,7 @@ import {
   heldBackValues,
   inlinesToDelta,
   isMarkKey,
+  kindOf,
   markEncodingFor,
   markFromAttribute,
   markKey,
@@ -478,7 +479,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /**
    * Blocks removed locally while their type waited for an earlier update, with the type they showed
    * and the one that was on its way: it would land in the removed entry and be lost. Undo inserts
-   * such a block with the type it showed; `writeEntry` stores the waiting one instead (#736).
+   * such a block with the type it showed; `writeEntry` stores the waiting one instead (#736), if
+   * it fits where the block comes back (see `typeToStore`).
    */
   const waitingTypes = new Map<BlockId, { readonly shown: string; readonly waiting: TypeAndAttrs }>();
   /** What the Y.Doc holds back, read at most once in a local batch, and only when it removes such a block. */
@@ -1120,6 +1122,39 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
+  /** The type on its way for a block undo brings back, if its children allow it: they come back with theirs. */
+  const waitingTypeOf = (block: Block): TypeAndAttrs | undefined => {
+    const noted = waitingTypes.get(block.id);
+    if (noted?.shown !== block.type) return undefined;
+    if (!fitting.has(block)) fitting.set(block, takesChildren(noted.waiting.type, block));
+    return fitting.get(block)! ? noted.waiting : undefined;
+  };
+  /** The answers of `waitingTypeOf` in the current local batch, so each block of a subtree is judged once. */
+  let fitting = new WeakMap<Block, boolean>();
+  const takesChildren = (type: string, block: Block): boolean => (block.children ?? []).every((child) => allowsChild(type, waitingTypeOf(child)?.type ?? child.type));
+
+  /**
+   * What to store for a block that undo brings back with the type it showed, when another one was on
+   * its way: that one, if the block's parent and children allow it. They need not: a block moved and
+   * retyped at once comes back under its old parent. Then undefined: the type it showed is stored,
+   * or, when it showed none, the first of its kind that fits, since no type is on its way any more.
+   */
+  const typeToStore = (block: Block, parent: BlockId | null): TypeAndAttrs | undefined => {
+    if (waitingTypes.get(block.id)?.shown !== block.type) return undefined;
+    const waiting = waitingTypeOf(block);
+    const holder = parent === null ? undefined : entries.get(parent);
+    // A parent whose own type waits is judged by that one.
+    const holderType = holder === undefined ? null : holder.has(field.type) ? readType(holder) : (heldBack ??= heldBackValues(ydoc))(holder, field.type);
+    const allowsHere = (type: string): boolean => typeof holderType === "string" || holderType === null ? allowsChild(holderType, type) : true;
+    if (waiting !== undefined && allowsHere(waiting.type)) return waiting;
+    const schema = options.schema;
+    if (block.type !== "" || schema === undefined) return undefined;
+    const kind = kindOf(block);
+    const known = typeof holderType === "string" && Object.hasOwn(schema.blocks, holderType) ? schema.blocks[holderType]!.children : schema.topLevel;
+    const type = known?.find((name) => Object.hasOwn(schema.blocks, name) && schema.blocks[name]!.kind === kind && takesChildren(name, block));
+    return type === undefined ? undefined : { type, attrs: nonEmpty(defaultAttrsOf(type)) };
+  };
+
   /** Writes a block's entry, and its children. A text block's segment must already exist at `textPlace`. */
   const writeEntry = (block: Block, parent: BlockId | null, order: string, textPlace: TextPlace | undefined, storesType = true): void => {
     if (entries.has(block.id)) {
@@ -1127,8 +1162,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
     }
-    const noted = storesType ? waitingTypes.get(block.id) : undefined;
-    const waiting = noted?.shown === block.type ? noted.waiting : undefined;
+    const waiting = storesType ? typeToStore(block, parent) : undefined;
     const entry = createEntry(waiting === undefined ? block : { ...block, type: waiting.type, attrs: waiting.attrs ?? {} }, parent, order, textPlace, storesType);
     entries.set(block.id, entry);
     setStored(block.id, { parent, order });
@@ -1913,6 +1947,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     editorTypesAndAttrs.clear();
     editorSuggestions.clear();
     heldBack = undefined;
+    fitting = new WeakMap();
     storedOtherwise.clear();
     const renamed = new Set<BlockId>();
     const changed = noChanges();

@@ -171,32 +171,48 @@ export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: At
 
 /**
  * The values Yjs holds back for keys of block entries, because they arrived before an update they
- * depend on: for a key of an entry, the value that will be there once they land, or undefined
- * when none waits. Linear in what is held back; make a new one after the Y.Doc changes.
+ * depend on: for a key of an entry whose own value is gone, the value that will be there once they
+ * land, or undefined when none waits. Linear in what is held back and in the values the key ever
+ * had; make a new one after the Y.Doc changes.
+ *
+ * Yjs keeps a key's values in a list and shows the last one. Each names the value it replaced as its
+ * origin, or none when it is the key's first; of two that replaced the same one, the one of the
+ * higher client id comes last, with everything that replaced it.
  */
 export function heldBackValues(ydoc: Y.Doc): (entry: Y.Map<unknown>, key: string) => unknown {
-  // Each value of a Y.Map key names the one it replaced as its origin.
+  const nameOf = ({ client, clock }: Y.ID): string => `${client}:${clock}`;
+  const firstOf = (map: Y.ID, key: string): string => `${nameOf(map)}:${key}`;
+  // By the value each replaced, or by its map and key when it is the first.
   const replacing = new Map<string, Y.Item>();
   const held = ydoc.store.pendingStructs;
   for (const struct of held === null ? [] : Y.decodeUpdateV2(held.update).structs) {
-    if (!(struct instanceof Y.Item) || struct.origin === null) continue;
-    const replaced = `${struct.origin.client}:${struct.origin.clock}`;
-    // Of two peers' values for one key, Yjs keeps the one of the higher client id.
+    if (!(struct instanceof Y.Item)) continue;
+    const map: unknown = struct.parent;
+    const replaced = struct.origin !== null ? nameOf(struct.origin) : map instanceof Y.ID && struct.parentSub !== null ? firstOf(map, struct.parentSub) : undefined;
+    if (replaced === undefined) continue;
     const other = replacing.get(replaced);
     if (other === undefined || other.id.client < struct.id.client) replacing.set(replaced, struct);
   }
   return (entry, key) => {
-    let last = entry._map.get(key)?.lastId;
+    if (replacing.size === 0 || entry._item === null) return undefined;
+    // The values the last stored one came from, itself included, latest first.
+    const stored: Y.ID[] = [];
+    for (let id: Y.ID | null | undefined = entry._map.get(key)?.lastId; id; ) {
+      const item: Y.Item | Y.GC = Y.getItem(ydoc.store, id);
+      // Yjs joins values that were replaced one after the other into one item.
+      for (let clock = id.clock; clock >= item.id.clock; clock--) stored.push(Y.createID(id.client, clock));
+      id = item instanceof Y.Item ? item.origin : null;
+    }
+    let next = replacing.get(firstOf(entry._item.id, key));
+    for (let i = stored.length - 1; i >= 0 && !(next !== undefined && next.id.client > stored[i]!.client); i--) next = replacing.get(nameOf(stored[i]!));
     let value: unknown;
     // A broken peer can close the chain into a loop.
     const seen = new Set<Y.Item>();
-    while (last !== undefined) {
-      const next = replacing.get(`${last.client}:${last.clock}`);
-      if (next === undefined || seen.has(next)) break;
+    while (next !== undefined && !seen.has(next)) {
       seen.add(next);
       // One replaced within the same update has lost its content, and leads to the next.
       value = next.content instanceof Y.ContentAny ? next.content.getContent().at(-1) : undefined;
-      last = next.lastId;
+      next = replacing.get(nameOf(next.lastId));
     }
     return value;
   };
