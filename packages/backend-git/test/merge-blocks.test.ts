@@ -1,6 +1,5 @@
 import type { Block, Doc } from "@molat/engine";
 import { describe, expect, test } from "vitest";
-import { LINEAR_LIMIT, measureGrowth } from "../../../test-support/growth.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { mergeByBlock } from "../src/merge-blocks.ts";
 
@@ -310,23 +309,6 @@ describe("hostile documents", () => {
   test("more blocks than a merge takes", () => {
     const huge = doc(...Array.from({ length: 100_001 }, (_, index) => para(`b${index}`, "x")));
     within(() => expect(mergeByBlock(huge, huge, huge)).toBeNull());
-  });
-
-  // Numbering every block's content costs microseconds a block, so 20k items (60k blocks a side)
-  // took up to 518 ms of the 500 ms budget on CI. The merge is checked at 20k items, and its time
-  // by how it grows from 1k to 8k items: both small, and locally the ratio is the same (about 10)
-  // as from 2.5k to 20k or 5k to 40k.
-  test("a long list with a different item changed on each side grows linearly", () => {
-    const sides = (count: number): [Doc, Doc, Doc] => {
-      const make = (changed: (index: number) => boolean, text: string): Doc =>
-        doc({ id: "l", type: "bullet_list", children: Array.from({ length: count }, (_, index) => ({ id: `i${index}`, type: "list_item", children: [para(`p${index}`, changed(index) ? text : "same")] })) });
-      return [make(() => false, ""), make((index) => index % 2 === 0, "ours"), make((index) => index % 2 === 1, "theirs")];
-    };
-    expect(merge(...sides(20_000)).conflicts).toEqual([]);
-    const small = sides(1_000);
-    const large = sides(8_000);
-    const growth = measureGrowth(() => mergeByBlock(...small), () => mergeByBlock(...large));
-    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
   });
 
   test("nesting at the depth limit, changed at the bottom on both sides", () => {

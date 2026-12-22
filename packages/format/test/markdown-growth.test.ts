@@ -1,13 +1,19 @@
-// Linear-time checks for the Markdown reader at sizes too large for an absolute budget when
-// micromark read Markdown: they compare times, so they hold on any machine. limits.test.ts times the same shapes
-// at 8-16 KB against timeBudgetMs(). Kept in their own file so each file's synchronous run stays
-// short; each test also ends with a macrotask break, so the worker reads Vitest's RPC replies (they
-// time out after a minute of tests that never leave the microtask queue).
+// Linear-work checks for the Markdown reader. Each counts the steps the reader takes at one size and
+// at 8x that size (test-support/step-count.ts), so they hold on any machine, however loaded. They
+// used to compare times, and those kept failing on CI: a read that builds a large tree is mostly
+// allocation and garbage collection, which grow at their own pace (#687). The tests against
+// timeBudgetMs() are in markdown-reader.test.ts and limits.test.ts. Each test ends with a macrotask
+// break, so the worker reads Vitest's RPC replies (they time out after a minute of tests that never
+// leave the microtask queue).
 import { afterEach, describe, expect, test } from "vitest";
-import { type Growth, LINEAR_LIMIT, measureGrowth } from "../../../test-support/growth.ts";
-import { timeFastest } from "../../../test-support/time-budget.ts";
-import { fromMarkdown } from "../src/index.ts";
-import { schema } from "./schema.ts";
+import { countSteps, type Growth, LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
+
+const { fromMarkdown, maxDelimiters, parseMarkdown, schema } = await loadCounted(async () => ({
+  ...(await import("../src/index.ts")),
+  ...(await import("../src/markdown/dense.ts")),
+  ...(await import("../src/markdown/parse.ts")),
+  ...(await import("./schema.ts")),
+}));
 
 // These tests measure the parser and the reader themselves, so they lift the work limit (markdown/work.ts).
 const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
@@ -15,21 +21,13 @@ const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
 /** `unit` repeated to `size` characters. */
 const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 
-/** How long the fastest of three reads of `markdown` takes. */
-const readMs = (markdown: string, maxLength: number): number => timeFastest(() => void fromMarkdown(markdown, schema, { maxLength, ...noWorkLimit })).ms;
-
-/**
- * How reading `large` grows over reading `small` (see test-support/growth.ts), after checking that
- * both end in no reader bug. Assert with `expect(growth.ratio, growth.text)`, so a failure shows
- * both times and how many rounds ran.
- */
+/** How the steps of reading `large` grow over reading `small`, after checking that both end in no reader bug. */
 const growth = (small: string, large: string, limit = LINEAR_LIMIT): Growth => {
-  for (const markdown of [small, large]) {
+  const read = (markdown: string) => () => {
     const result = fromMarkdown(markdown, schema, { maxLength: large.length, ...noWorkLimit });
     expect(result.ok || result.error.code).not.toBe("unreadable");
-  }
-  const read = (markdown: string) => () => fromMarkdown(markdown, schema, { maxLength: large.length, ...noWorkLimit });
-  return measureGrowth(read(small), read(large), { limit });
+  };
+  return measureGrowth(read(small), read(large), limit);
 };
 
 /** Checks that `growth` came out under `limit`, with its numbers in the message. */
@@ -45,8 +43,7 @@ afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 describe("the Markdown reader grows linearly", () => {
   // One paragraph (or one line) of each shape, 16 KB then 128 KB: 8x the input. Linear reading
-  // takes about 8x the time; quadratic reading takes 64x. At 32 KB to 256 KB one round of the
-  // slowest shapes took up to 15 s on CI, which left no time for another round.
+  // takes about 8x the steps; quadratic reading takes 64x.
   test.each([
     "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
     "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "](", "[", "a]", "![", "[x]: <", "``a`", "&#", "prose, ",
@@ -54,12 +51,8 @@ describe("the Markdown reader grows linearly", () => {
     expectLinear(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024)));
   });
 
-  // Block shapes are measured from 64 KB to 512 KB. They make a block every few characters, and
-  // from 8 KB to 64 KB the large read's tree outgrew the garbage collector's young generation while
-  // the small one's didn't: the time per KB rose 2x between them, and `- *a` reached 20.9 of 16 on
-  // CI (#686). From 64 KB on the time per KB levels off (8 to 10.5 locally). The 99 markers open a
-  // chain of 198 blocks, then nine lines indented into its deepest item walk every open container;
-  // markdown-reader.test.ts checks that a chain on every line grows linearly from 128 KB to 1 MB.
+  // Block shapes. The 99 markers open a chain of 198 blocks, then nine lines indented into its
+  // deepest item walk every open container; the parser alone reads a chain on every line below.
   test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n${`${" ".repeat(198)}y\n`.repeat(9)}`, "- a\n  - b\n    - c\n", "- *a\n", "[a]: x\n", "> > x\n"])(
     "a document of %j blocks grows linearly from 64 KB to 512 KB",
     (unit) => {
@@ -83,10 +76,11 @@ describe("the Markdown reader grows linearly", () => {
     expect(fromMarkdown(nested(5_000), schema, noWorkLimit)).toMatchObject({ ok: false, error: { code: "too_deep" } });
   });
 
-  test("8 unclosed comments, below the count that turns on escaping, cost a 256 KB paragraph a few extra reads at most", () => {
-    // Each opener cost micromark (the reader before #108) one scan of the rest of the paragraph.
+  test("8 unclosed comments, below the count that turns on escaping, cost a 256 KB paragraph no scan each", () => {
+    // Each opener cost micromark (the reader before #108) one scan of the rest of the paragraph:
+    // eight of those would double the steps.
     const prose = "lorem ipsum dolor sit amet. ".repeat(9000);
-    expectLinear(growth("a b ".repeat(8) + prose, "a <!-- ".repeat(8) + prose, 4), 4);
+    expectLinear(growth("a b ".repeat(8) + prose, "a <!-- ".repeat(8) + prose, 1.5), 1.5);
   });
 
   test.each([
@@ -95,31 +89,43 @@ describe("the Markdown reader grows linearly", () => {
     ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size - 597), "ok"],
     ["199 distinct open inline tags, then text between unmatched closing tags", (size: number) => distinctOpens(199) + sized("a</i>", size - distinctOpens(199).length), "ok"],
   ])("%s grow linearly from 16 KB to 128 KB, and 256 KB reads", (_, shape, outcome) => {
-    // From 32 KB to 256 KB the large read's syntax tree (a node per tag and per text between)
-    // outgrew the garbage collector's young generation and the ratio reached 15 of 16.
     expectLinear(growth(shape(16 * 1024), shape(128 * 1024)));
     const result = fromMarkdown(shape(256 * 1024), schema, noWorkLimit);
     expect(result.ok ? "ok" : result.error.code).toBe(outcome);
   });
 
-  // The growth row above can't see per-run work that is constant but large (keying and sorting all
-  // 199 marks for every run is 8x the time for 8x the input), so this compares the same 256 KB read
-  // against one where the 199 tags all carry one mark. Each run sharing one marks array keeps the
-  // two about equal; giving each run its own array of 199 marks makes the distinct read ~4x slower.
-  test("256 KB of short runs under 199 distinct open inline tags reads about as fast as under 199 copies of one", () => {
-    const size = 256 * 1024;
-    const under = (opens: string) => opens + sized("a</i>", size - opens.length);
-    const sameOpens = Array.from({ length: 199 }, () => `<span data-mark="note" data-attrs='{"id":"c0"}'>`).join("");
-    const distinct = under(distinctOpens(199));
-    const same = under(sameOpens.padEnd(distinctOpens(199).length, " "));
-    fromMarkdown(distinct, schema, { maxLength: size, ...noWorkLimit }); // warm-up
-    fromMarkdown(same, schema, { maxLength: size, ...noWorkLimit });
-    const ratio = readMs(distinct, size) / Math.max(readMs(same, size), 1);
-    expect(ratio).toBeLessThan(2);
-  });
-
   test("a flat dense paragraph of 256 KB reads (it is not too_deep)", () => {
     const result = fromMarkdown(sized("*_", 256 * 1024), schema, noWorkLimit);
     expect(result.ok || result.error).toBe(true);
+  });
+});
+
+describe("the Markdown parser alone grows linearly", () => {
+  const parse = (markdown: string) => () => parseMarkdown(markdown, { maxDelimiters });
+
+  // A block, a table cell or an inline node every few characters.
+  const shapes: [string, (size: number) => string][] = [
+    ...["a\n=\n", "- - x\n", "- a\n  - b\n    - c\n", `${"- ".repeat(99)}x\n`].map(
+      (unit): [string, (size: number) => string] => [`a document of ${JSON.stringify(unit)}`, (size) => sized(unit, size)],
+    ),
+    ["table rows of `*_`", (size) => "|a|\n|-|\n" + sized(`|${"*_".repeat(20)}|\n`, size)],
+    ...["a  \n", "a\\\n", "[](", "`\n"].map((unit): [string, (size: number) => string] => [`one paragraph of ${JSON.stringify(unit)}`, (size) => sized(unit, size)]),
+  ];
+  test.each(shapes)("%s grows linearly from 128 KB to 1 MB", (_name, shape) => {
+    expectLinear(measureGrowth(parse(shape(131_072)), parse(shape(1_048_576))));
+  });
+
+  // The marker chain above has the same 99 markers on every line at both sizes, so its growth can't
+  // see a rescan of the line at every nesting level. Its steps against those of two markers a line can.
+  test("a line of 99 nested list markers takes about the steps per character of a line of two", () => {
+    const steps = (unit: string) => countSteps(parse(sized(unit, 131_072)));
+    expect(steps(`${"- ".repeat(99)}x\n`) / steps("- - x\n")).toBeLessThan(1.5);
+  });
+
+  // A closer that finds no opener remembers where its search stopped, by position, so the next
+  // closer of its kind stops there too, even after the delimiter there was paired and removed.
+  test("emphasis closers whose stop point was paired away, with no delimiter cap, grow linearly from 117 KB to 937 KB", () => {
+    const closers = (scale: number) => "~a ".repeat(37_500 * scale) + "_a* b_ ".repeat(625 * scale);
+    expectLinear(measureGrowth(() => parseMarkdown(closers(1)), () => parseMarkdown(closers(8))));
   });
 });

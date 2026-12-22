@@ -4,7 +4,6 @@
 // (CC-BY-SA 4.0, see fixtures/commonmark/NOTICE.md).
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test } from "vitest";
-import { LINEAR_LIMIT, measureGrowth } from "../../../test-support/growth.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { fromMarkdown, toMarkdown } from "../src/index.ts";
@@ -80,7 +79,7 @@ describe("where the reader follows the spec and micromark did not", () => {
   });
 });
 
-describe("hostile Markdown up to 1 MB reads in linear time", () => {
+describe("hostile Markdown up to 1 MB reads within budget", () => {
   const budget = timeBudgetMs();
   const megabyte = (unit: string): string => unit.repeat(Math.ceil(1_048_576 / unit.length)).slice(0, 1_048_576);
   const halfMegabyte = (unit: string): string => unit.repeat(Math.ceil(524_288 / unit.length)).slice(0, 524_288);
@@ -98,10 +97,9 @@ describe("hostile Markdown up to 1 MB reads in linear time", () => {
   // Repeated openers and unmatched delimiters, one paragraph each; the shapes PR #10's reviews found
   // quadratic in micromark or in the reader around it, and the constructs that scan ahead. Read at
   // 512 KB: at 1 MB the slowest took over 500 ms on a slow runner (#687), and a character-by-character
-  // rescan per opener at 512 KB would still take far more than the budget. They are not growth checks because no one
-  // pair of sizes suits them all: the time per KB of each steps up once at its own size (between
-  // 64 KB and 512 KB for brackets, between 512 KB and 1 MB for `a!\n`), and a pair that straddles
-  // the step measures the step.
+  // rescan per opener at 512 KB would still take far more than the budget. markdown-growth.test.ts
+  // counts the steps of these shapes, and of the ones that make a block or a node every few
+  // characters: a 1 MB read of those is mostly the garbage collector's time.
   test.each([
     "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "<a ", "</a ", '<a b="', "<a b='",
     "<a b=c ", "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "[a](<", '[a](b "', "](", "[", "a]", "![", "![[[a]", "[![a](b)", "[x]: <", "``a`", "&#", "&amp;",
@@ -131,39 +129,22 @@ describe("hostile Markdown up to 1 MB reads in linear time", () => {
     expect(timeFastest(read).ms).toBeLessThan(budget);
   });
 
-  // These make a block (or a table cell) every few characters, so a 1 MB read is mostly the
-  // garbage collector tracing the tree being built: on slow CI runners they took 500-680 ms of the
-  // 500 ms budget (#665). Each is read at 128 KB and at 1 MB, both past the collector's young
-  // generation, and the time may grow at most twice as fast as the input, as in
-  // markdown-growth.test.ts: a rescan per line or per block grows 64x.
-  const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-  const blockShapes: [string, (size: number) => string][] = [
-    ...["a\n=\n", "- - x\n", "- a\n  - b\n    - c\n", `${"- ".repeat(99)}x\n`].map(
-      (unit): [string, (size: number) => string] => [`a document of ${JSON.stringify(unit)}`, (size) => sized(unit, size)],
-    ),
-    ["table rows of `*_`", (size) => "|a|\n|-|\n" + sized(`|${"*_".repeat(20)}|\n`, size)],
-    // One paragraph each, of a node or a line every few characters; on a slow runner they took
-    // 530-600 ms a read at 1 MB (#687).
-    ...["a  \n", "a\\\n", "[](", "`\n"].map((unit): [string, (size: number) => string] => [`one paragraph of ${JSON.stringify(unit)}`, (size) => sized(unit, size)]),
-  ];
-  test.each(blockShapes)("%s grows linearly from 128 KB to 1 MB", (_name, shape) => {
-    const small = shape(131_072);
-    const large = shape(1_048_576);
-    const growth = measureGrowth(() => parseMarkdown(small, { maxDelimiters }), () => parseMarkdown(large, { maxDelimiters }));
-    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
-  });
-
-  // A closer that finds no opener remembers where its search stopped, by position, so the next
-  // closer of its kind stops there too, even after the delimiter there was paired and removed.
-  // About 457 KB: at 937 KB this took 517 ms of the 500 ms budget on a slow runner (#687). It is
-  // not a growth check: its 150k delimiters stay linked and live, so its time per KB keeps rising
-  // with size from the collector alone. Without the stop point, each of the 2500 closers rescans
-  // the 150k `~` before it: hundreds of millions of steps.
-  test("emphasis closers whose stop point was paired away, with no delimiter cap", () => {
-    const markdown = "~a ".repeat(150_000) + "_a* b_ ".repeat(2_500);
-    const read = () => parseMarkdown(markdown);
-    read();
-    expect(timeFastest(read).ms).toBeLessThan(budget);
+  // Work per run that is constant but large (keying and sorting all 199 marks for every run) is 8x
+  // the time for 8x the input, so growth can't show it. This compares a 256 KB read against one where
+  // the 199 tags all carry one mark. Each run sharing one marks array keeps the two about equal;
+  // giving each run its own array of 199 marks makes the distinct read about 4x slower. It is timed,
+  // not counted, because copying an array is one step however long it is.
+  test("256 KB of short runs under 199 distinct open inline tags reads about as fast as under 199 copies of one", () => {
+    const size = 256 * 1024;
+    const opens = (id: (index: number) => string) => Array.from({ length: 199 }, (_, index) => `<span data-mark="note" data-attrs='{"id":"${id(index)}"}'>`).join("");
+    const under = (tags: string) => tags + "a</i>".repeat(Math.ceil(size / 5)).slice(0, size - tags.length);
+    const distinctTags = opens((index) => `c${index}`);
+    const distinct = under(distinctTags);
+    const same = under(opens(() => "c0").padEnd(distinctTags.length, " "));
+    const read = (markdown: string) => () => void fromMarkdown(markdown, schema, { maxLength: size, maxWork: Number.POSITIVE_INFINITY });
+    read(distinct)();
+    read(same)();
+    expect(timeFastest(read(distinct)).ms / Math.max(timeFastest(read(same)).ms, 1)).toBeLessThan(2);
   });
 
   test.each(["> ", "- * ", "1. "])("%j nested on one line is too_deep, not a stack overflow", (unit) => {
