@@ -72,11 +72,14 @@ export function storePlaceholder(transaction: Y.Transaction, { block, order, tex
   const { local } = transaction;
   store.pendingStructs = null;
   store.pendingDs = null;
-  Y.applyUpdate(transaction.doc, Y.encodeStateAsUpdate(written));
-  store.pendingStructs = pendingStructs;
-  store.pendingDs = pendingDs;
-  // Yjs marks the whole transaction as a peer's. It would then take this client's own edit for another client's, and change `clientID`.
-  transaction.local = local;
+  try {
+    Y.applyUpdate(transaction.doc, Y.encodeStateAsUpdate(written));
+  } finally {
+    store.pendingStructs = pendingStructs;
+    store.pendingDs = pendingDs;
+    // Yjs marks the whole transaction as a peer's. It would then take this client's own edit for another client's, and change `clientID`.
+    transaction.local = local;
+  }
   written.destroy();
   return pendingStructs !== null || pendingDs !== null;
 }
@@ -84,8 +87,9 @@ export function storePlaceholder(transaction: Y.Transaction, { block, order, tex
 /** Applies the updates Yjs held back that can be applied now, in a transaction of their own. */
 export function applyHeldUpdates(ydoc: Y.Doc): void {
   const apply = (): void => Y.applyUpdate(ydoc, emptyUpdate);
-  // Inside a caller's transaction they would pass for part of its edit.
-  if (ydoc._transaction === null) apply();
+  // Inside a caller's transaction they would pass for part of its edit. While Yjs is still telling
+  // listeners about earlier transactions, the binding would hear of them only after the next edit.
+  if (ydoc._transaction === null && ydoc._transactionCleanups.length === 0) apply();
   else ydoc.once("afterAllTransactions", apply);
 }
 
