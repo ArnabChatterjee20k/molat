@@ -126,7 +126,9 @@ getArray("reviewMarks"): one record per element
   formatting never reaches new text.
 - Writes: inserted text or atoms with review marks get a record per mark over their new ids;
   `add_mark` / `remove_mark` (and the clearing done for a conflicting mark) get one over the ids in
-  range. A writer splits a record past 1,000 runs.
+  range. A writer splits a record past 1,000 runs. Where a range starts or ends between the halves
+  of a surrogate pair, the writer first replaces the pair in the Y.Text with two U+FFFD, as Yjs does
+  where formatting cuts one, so the text reads the same whatever later records cover (#227).
 - Text a peer types concurrently has ids no record names, so it gets no review mark it wasn't
   typed with. Text typed inside commented text keeps its comment when the text around it is
   deleted. An accepted or rejected suggestion stays resolved.
@@ -140,7 +142,7 @@ getArray("reviewMarks"): one record per element
 
 ## Block suggestions
 
-`Block.suggestion` (a pending suggested split, join, type change or inserted block, #352) is stored
+`Block.suggestion` (a pending suggested split, join, type change, inserted or removed block, #352) is stored
 as its JSON under the entry's `suggestion` key, so peers and a reload see it as pending, not as
 accepted (#540). `null` means none; so does no key on a block that never had one.
 
@@ -175,13 +177,14 @@ accepted (#540). `null` means none; so does no key on a block that never had one
 - **Remote changes** come out as a `set_block` with only `suggestion` (and `previous`), after any
   type change of the same block; a block that appears carries its suggestion in its `insert_block`.
 - **Out-of-order updates:** as for `type` and `attrs` (see "Operations in, operations out"), the
-  binding keeps the last value it saw while the key is missing on an entry it has already read: a
-  peer's update that replaces or clears a suggestion can delete the old value at once while its new
-  one waits for an earlier update. Shown as none in that gap, the block would read as accepted, and
-  a suggestion-mode type change made then would record the suggested type as `previous`, so
-  rejecting it could no longer bring back the original (#614). Clearing writes `null` so that a
-  missing key never means cleared. A new entry (a re-inserted id) is always read as it is.
-  `readDoc` reads the key as it is.
+  binding keeps the last value it saw while the key is missing on an entry it has already read and
+  Yjs holds updates back: a peer's update that replaces or clears a suggestion can delete the old
+  value at once while its new one waits for an earlier update. Shown as none in that gap, the
+  block would read as accepted, and a suggestion-mode type change made then would record the
+  suggested type as `previous`, so rejecting it could no longer bring back the original (#614).
+  Clearing writes `null`, so an edit never deletes the key; a server restore can, and then nothing
+  is held back (see below). A new entry (a re-inserted id) is always read as it is. `readDoc`
+  reads the key as it is.
 
 ## Extra fields and content the schema does not know
 
@@ -310,11 +313,17 @@ gets `set_block` plus a full text replace for that block.
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
-  the last value it saw until the new one arrives. A kept `type` stays only while it fits where the
-  block is shown (its parent allows it and it allows its children; types the schema doesn't know
-  fit anywhere). When it stops fitting, for example because the parent's new type landed first
+  the last value it saw while Yjs holds updates back (`pendingStructs` or `pendingDs`), and reads
+  such blocks again once it holds none. A key missing with nothing held back was deleted, as a server
+  restore does with keys the snapshot lacks, and reads as missing at once (#627). So a live replica
+  and a fresh load (`readDoc`, a new binding), which has no last value to keep, can show a block
+  differently only while updates are held back. A kept `type` stays only while it fits where the
+  block is shown (its parent allows it, it allows its children, and a container has at least one;
+  types the schema doesn't know fit anywhere, also with no children). When it stops fitting, for example because the parent's new type landed first
   (a `bullet_list` retyped to `task_list` while its item's new `task_item` type still waits), the
-  block shows as stored, with no type, as `readDoc` reads it, until its type arrives.
+  block shows as stored, with no type, as `readDoc` reads it, until its type arrives. A container
+  left with no stored child is therefore shown, empty, only while its type is missing: when the type
+  lands and no child has, it is hidden like any other container with no child.
   A block whose type the binding never saw shows with no type. A local split of it stores no
   `type` or `attrs` on the split-off block (the editor shows it the same), and a local attrs-only
   `set_block` on it stores only `attrs`, so the peer's type still wins. When the original's type

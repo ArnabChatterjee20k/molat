@@ -84,13 +84,14 @@ import { bindEditor, readDoc } from &quot;@molat/sync&quot;;
 const ydoc = new Y.Doc(); <span class="c">// filled by your provider, such as @molat/offline</span>
 <span class="c">// The editor's document must equal readDoc(ydoc) when you bind.</span>
 const editor = createEditor({ doc: readDoc(ydoc), actor: { kind: &quot;user&quot;, id: &quot;ana&quot; } });
-const binding = bindEditor(ydoc, editor);
+const binding = bindEditor(ydoc, editor, { canWrite: true }); <span class="c">// false for a user who may only read</span>
 
 <span class="c">// Later: binding.destroy();</span></pre>
 </div>
 <ul>
 <li>Yjs updates don't say who made them, so remote transactions arrive with the actor <code>{ kind: "system", id: "sync" }</code> unless you pass <code>remoteActor</code>. Undo stays per actor: a remote change is never on your undo stack.</li>
 <li><code>onRemoteRefused</code> is called when the editor refuses a remote transaction; read the document again with <code>readDoc</code>. Left out, the refusal is thrown.</li>
+<li>People editing a table at the same time can leave a cell hidden, for example text typed in a row while someone else deletes its column. With <code>canWrite: true</code>, the binding repairs such tables when it is made and after a peer's change, and writes the repair to the Y.Doc. Leave it false for a user who may only read: they show the document as it is shared and get the repair from the next editor. Call <code>binding.setCanWrite()</code> when the role changes.</li>
 <li>Updates from peers are untrusted: a relay checks each one with <code>isSafePeerUpdate</code> before applying or forwarding it. It refuses oversized, malformed or too deeply nested updates in time linear in their size.</li>
 </ul>
 <p class="note">How a document is stored in a Y.Doc (a flat map of blocks, shared texts, fractional order keys) is in <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/sync/LAYOUT.md">packages/sync/LAYOUT.md</a>. Anything that reads or writes the Y.Doc directly must follow it.</p>

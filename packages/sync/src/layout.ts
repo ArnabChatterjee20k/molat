@@ -64,9 +64,12 @@ export function readType(entry: Y.Map<unknown>): string {
  * editor created without a schema uses). Types the schema doesn't know hold whatever they hold, none included.
  */
 export function needsChild(entry: unknown, schema: SchemaSpec | undefined): boolean {
-  if (!(entry instanceof Y.Map) || readKind(entry) !== "container") return false;
+  return entry instanceof Y.Map && readKind(entry) === "container" && isContainerType(readType(entry), schema);
+}
+
+/** Whether the schema (with none, the engine's default one) knows `type` as a container, which the editor refuses with no children. */
+export function isContainerType(type: string, schema: SchemaSpec | undefined): boolean {
   const blocks = (schema ?? defaultSchemaSpec).blocks;
-  const type = readType(entry);
   return Object.hasOwn(blocks, type) && blocks[type]!.kind === "container";
 }
 

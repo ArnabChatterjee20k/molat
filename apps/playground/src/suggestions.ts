@@ -2,7 +2,7 @@
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { MolatEditor, MolatSuggestionCard, MolatSuggestionsPanel, MolatToolbar } from "@molat/elements";
-import { createEditor, type Actor, type Block, type Doc, type Editor, type Mark } from "@molat/engine";
+import { createEditor, type Actor, type Block, type BlockSuggestion, type Doc, type Editor, type Mark } from "@molat/engine";
 import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
 
@@ -19,6 +19,7 @@ const documentId = "playground-suggestions";
 
 const insertion = (suggestion: string, author: Actor): Mark => ({ type: "insertion", attrs: { suggestion, author: { ...author } } });
 const deletion = (suggestion: string, author: Actor): Mark => ({ type: "deletion", attrs: { suggestion, author: { ...author } } });
+const on = (kind: BlockSuggestion["kind"], suggestion: string, author: Actor, extra: Partial<BlockSuggestion> = {}): BlockSuggestion => ({ kind, suggestion, author: { ...author }, ...extra });
 
 const blocks: Block[] = [
   { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Suggestions" }] },
@@ -49,6 +50,36 @@ const blocks: Block[] = [
     type: "paragraph",
     content: [{ text: "Please review the draft " }, { text: "as soon as possible", marks: [insertion("s-you", you)] }, { text: "." }],
   },
+  { id: "plan", type: "heading", attrs: { level: 2 }, content: [{ text: "The plan" }], suggestion: on("set", "s-heading", writer, { previous: { blockType: "heading", attrs: { level: 1 } } }) },
+  {
+    id: "quote",
+    type: "blockquote",
+    children: [{ id: "quote-text", type: "paragraph", content: [{ text: "Ship small, ship often." }] }],
+    suggestion: on("insert", "s-quote", writer),
+  },
+  { id: "first-half", type: "paragraph", content: [{ text: "One thought ends here." }] },
+  { id: "second-half", type: "paragraph", content: [{ text: "Another starts here." }], suggestion: on("split", "s-break", writer, { from: "first-half" }) },
+  { id: "joined", type: "paragraph", content: [{ text: "And this belongs to the one above." }], suggestion: on("join", "s-join", writer) },
+  {
+    id: "old-list",
+    type: "bullet_list",
+    children: [
+      { id: "old-1", type: "list_item", children: [{ id: "old-1-text", type: "paragraph", content: [{ text: "An item nobody needs" }] }] },
+      { id: "old-2", type: "list_item", children: [{ id: "old-2-text", type: "paragraph", content: [{ text: "Another one" }] }] },
+    ],
+    suggestion: on("remove", "s-list", writer),
+  },
+  {
+    id: "steps",
+    type: "ordered_list",
+    children: [
+      { id: "step-1", type: "list_item", children: [{ id: "step-1-text", type: "paragraph", content: [{ text: "Write it down" }] }] },
+      { id: "step-2", type: "list_item", children: [{ id: "step-2-text", type: "paragraph", content: [{ text: "Hold a meeting" }] }], suggestion: on("remove", "s-step", writer) },
+    ],
+  },
+  { id: "rule", type: "horizontal_rule", suggestion: on("remove", "s-rule", writer) },
+  { id: "divider", type: "horizontal_rule" },
+  { id: "extra", type: "paragraph", content: [{ text: "This whole paragraph can go." }] },
   { id: "last", type: "paragraph", content: [{ text: "Add your own words here:" }] },
 ];
 const doc: Doc = { blocks };

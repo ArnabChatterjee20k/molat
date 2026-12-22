@@ -177,7 +177,7 @@ export function findCommentThreads(doc: Doc): AnchoredThread[] {
 /** Longest block type a "set" suggestion can name as the type before. */
 export const MAX_BLOCK_TYPE_LENGTH = 256;
 
-const blockSuggestionKinds = new Set(["insert", "split", "join", "set"]);
+const blockSuggestionKinds = new Set(["insert", "split", "join", "remove", "set"]);
 const blockSuggestionFields = new Set(["kind", "suggestion", "author", "from", "previous"]);
 const previousFields = new Set(["blockType", "attrs"]);
 

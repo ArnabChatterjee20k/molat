@@ -71,14 +71,14 @@ If you are working in the Molat repository, read AGENTS.md first and follow it: 
 <div class="demo" data-demo>
 <div class="demo-bar">
 <div class="tabs" role="group" aria-label="View" data-js-only hidden>
-<button type="button" class="tab" data-view="doc" aria-pressed="true">Document</button>
-<button type="button" class="tab" data-view="md" aria-pressed="false">Markdown</button>
-<button type="button" class="tab" data-view="log" aria-pressed="false">Transactions</button>
+<button type="button" class="tab" data-demo-control disabled data-view="doc" aria-pressed="true">Document</button>
+<button type="button" class="tab" data-demo-control disabled data-view="md" aria-pressed="false">Markdown</button>
+<button type="button" class="tab" data-demo-control disabled data-view="log" aria-pressed="false">Transactions</button>
 </div>
 <span class="nav-spacer"></span>
-<span class="status-chip"><span class="dot dot-blue"></span>ana (you)</span>
-<span class="status-chip"><span class="dot dot-orange"></span>agent · <span data-agent-status>thinking</span></span>
-<span class="status-chip"><span class="dot dot-green" data-sync-dot></span><span data-sync-label>Synced</span></span>
+<span class="status-chip" data-js-only hidden><span class="dot dot-blue"></span>ana (you)</span>
+<span class="status-chip" data-js-only hidden><span class="dot dot-orange"></span>agent · <span data-agent-status>thinking</span></span>
+<span class="status-chip" data-js-only hidden><span class="dot dot-green" data-sync-dot></span><span data-sync-label>Synced</span></span>
 </div>
 <div class="demo-body">
 <div class="demo-doc" data-panel="doc">
@@ -92,27 +92,28 @@ If you are working in the Molat repository, read AGENTS.md first and follow it: 
 <pre class="demo-markdown" data-markdown></pre>
 </div>
 <div data-panel="log" hidden>
-<p class="demo-hint">Every change is a transaction with an author. Newest last.</p>
+<p class="demo-hint">Every change is a transaction with an author. Newest last; typing in one place is folded into one line.</p>
 <div class="demo-log" data-log></div>
 </div>
 </div>
 <div class="demo-controls" data-js-only hidden>
 <label class="demo-input">
 <span class="visually-hidden">Add a task as ana</span>
-<input type="text" data-draft placeholder="Add a task as ana, then press Enter" autocomplete="off">
-<button type="button" class="demo-add" data-add>Add</button>
+<input type="text" data-draft data-demo-control disabled maxlength="200" placeholder="Add a task as ana, then press Enter" autocomplete="off">
+<button type="button" class="demo-add" data-demo-control disabled data-add>Add</button>
 </label>
-<button type="button" class="demo-button" data-undo>Undo my last edit</button>
-<button type="button" class="demo-button" data-offline aria-pressed="false">Go offline</button>
-<button type="button" class="demo-button ghost" data-replay>Replay</button>
+<button type="button" class="demo-button" data-demo-control disabled data-undo>Undo my last edit</button>
+<button type="button" class="demo-button" data-demo-control disabled data-offline aria-pressed="false">Go offline</button>
+<button type="button" class="demo-button ghost" data-demo-control disabled data-replay>Replay</button>
 </div>
 </div>
 <div class="demo-notes">
 <p><strong>Live cursors.</strong> The agent types into the same document you're editing; its text is marked as its own.</p>
-<p><strong>Undo per author.</strong> Add a task, then undo: your edit goes, the agent's stay.</p>
-<p><strong>Offline.</strong> Go offline and keep editing. Your edits wait and sync when you're back.</p>
+<p><strong>Undo per author.</strong> Type or add a task, then undo: your edit goes, the agent's stay.</p>
+<p><strong>Offline.</strong> Go offline and keep editing. The agent works on in its own copy, and the two merge when you're back.</p>
 </div>
-<p class="hero-note">A small script on this page acts out what the editor does; run the playground for the real thing.</p>
+<p class="hero-note" data-demo-note data-js-only hidden>This is the real editor: click in and type. The agent's words are scripted, its edits are real transactions, and nothing leaves this page.</p>
+<p class="hero-note"><a href="playground/">Open the playground</a> for two people in one document, comments, tables, charts and more.</p>
 </div>
 </section>
 
@@ -382,7 +383,7 @@ import { bindEditor, readDoc } from &quot;@molat/sync&quot;;
 const ydoc = new Y.Doc(); <span class="c">// filled by your provider, such as @molat/offline</span>
 const editor = createEditor({ doc: readDoc(ydoc) });
 <span class="c">// Local edits go to Yjs; remote ones come back through editor.applyRemote.</span>
-const binding = bindEditor(ydoc, editor);</pre>
+const binding = bindEditor(ydoc, editor, { canWrite: true }); <span class="c">// false for a user who may only read</span></pre>
 </div>
 <div class="code-tabs-foot"><a href="https://github.com/ArnabChatterjee20k/molat">View on GitHub</a><span>Runs from a clone today; not on npm yet.</span></div>
 </div>

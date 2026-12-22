@@ -214,6 +214,18 @@ describe("concurrent table edits (property)", () => {
     );
     // CI's 1000 runs take several seconds; the same allowance as the engine's history properties.
   }, 60_000);
+
+  const step = (replica: number, command: (typeof commands)[number], pick = 0): Step => ({ kind: "edit", replica, command: commands.indexOf(command), pick });
+  const deliver = (pick: number): Step => ({ kind: "deliver", pick });
+
+  it("recorded: a row left with only a cell whose update hasn't arrived, while the row's type waits (#337)", () => {
+    // r0 gets r1's first, third and last update. The merge leaves the new row one cell, which is in the second.
+    runReplicas(2, [step(1, "insertRowBefore"), step(1, "insertColumnBefore"), step(1, "toggleHeaderRow"), deliver(0), deliver(582525669), step(1, "mergeCells", 178130928), deliver(173574535)], 0);
+  });
+
+  it("recorded: captions added at once, with a column inserted between them (#684)", () => {
+    runReplicas(2, [step(1, "toggleCaption"), step(0, "deleteColumn"), step(1, "insertColumnBefore"), step(0, "toggleCaption")], 0);
+  });
 });
 
 describe("repair racing a merge keeps every cell's text (#619)", () => {
@@ -221,6 +233,12 @@ describe("repair racing a merge keeps every cell's text (#619)", () => {
     vi.restoreAllMocks();
   });
 
+  /** Each row of table t as the ids of the cells covering its slots ("_" for a gap). */
+  const shapeOf = (doc: Doc): string[] => {
+    const grid = tableGrid(findBlock(doc, "t")!);
+    if (!grid.ok) throw new Error(grid.error.message);
+    return grid.value.rows.map((_, r) => Array.from({ length: grid.value.columnCount }, (_, c) => grid.value.cellAt(r, c)?.block.id ?? "_").join(" "));
+  };
   const textOf = (doc: Doc, id: string): string | undefined => findBlock(doc, id)?.content?.map((inline) => ("text" in inline ? inline.text : "")).join("");
 
   /**
@@ -260,6 +278,8 @@ describe("repair racing a merge keeps every cell's text (#619)", () => {
     for (const replica of replicas) {
       for (const id of ["p10", "p11", "p12"]) expect(textOf(replica.state.doc, id), `${replica.name} ${id}`).toBe(id.slice(1));
       expect(findBlock(replica.state.doc, "x10")!.children!.map((child) => child.id)).toEqual(["p10", "p11", "p12"]);
+      // b's repair put x10 in a new column (its attrs win over a's colspan), so row 1 keeps two gaps for a person to fill.
+      expect(shapeOf(replica.state.doc), replica.name).toEqual(["x01 x02 r0.x10.column", "_ _ x10", "x21 x22 r2.x10.column"]);
     }
   });
 
@@ -269,6 +289,8 @@ describe("repair racing a merge keeps every cell's text (#619)", () => {
     for (const replica of replicas) {
       for (const id of ["p00", "p01", "p10", "p11"]) expect(textOf(replica.state.doc, id), `${replica.name} ${id}`).toBe(id.slice(1));
       expect(findBlock(replica.state.doc, "x00")!.children!.map((child) => child.id)).toEqual(["p00", "p01", "p10", "p11"]);
+      // x00 sits in a new column, one row high as b's repair wrote it; the slots its merge covered are gaps.
+      expect(shapeOf(replica.state.doc), replica.name).toEqual(["_ x02 x00", "_ x12 _", "x21 x22 r2.x00.column"]);
     }
   });
 });

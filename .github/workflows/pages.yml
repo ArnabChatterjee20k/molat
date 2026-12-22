@@ -7,8 +7,11 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "apps/landing-demo/**"
+      - "apps/playground/**"
       - "apps/writer/**"
-      # Every package the writer imports, directly or through another package.
+      - "deploy/pages/**"
+      # Every package the demos import, directly or through another package.
       - "packages/**"
       - "package.json"
       - "package-lock.json"
@@ -38,14 +41,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      # Molat Writer is served at /molat/writer/. Its build uses relative asset URLs, so any folder works.
-      - run: npm run build -w @molat/writer
-      - name: Assemble the site
-        run: |
-          mkdir _site
-          cp -R site/. _site/
-          mkdir _site/writer
-          cp -R apps/writer/dist/. _site/writer/
+      # The same script the browser tests use, so they run what is deployed.
+      - name: Build the site
+        run: deploy/pages/build-site.sh _site
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site

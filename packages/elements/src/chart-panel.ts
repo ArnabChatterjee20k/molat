@@ -159,6 +159,7 @@ export class MolatChartPanel extends EditorElement {
     fileRow: HTMLElement;
     fileName: HTMLElement;
     attach: HTMLButtonElement;
+    detach: HTMLButtonElement;
     fileInput: HTMLInputElement;
     settings: HTMLFieldSetElement;
     title: HTMLInputElement;
@@ -306,6 +307,7 @@ export class MolatChartPanel extends EditorElement {
       fileRow: this.querySelector(".molat-chart-file")!,
       fileName: this.querySelector(".molat-chart-file-name")!,
       attach: this.querySelector('[data-action="attach"]')!,
+      detach: this.querySelector('[data-action="detach"]')!,
       fileInput: this.querySelector(".molat-chart-file-input")!,
       settings: this.querySelector("fieldset")!,
       title: field("title") as HTMLInputElement,
@@ -322,13 +324,15 @@ export class MolatChartPanel extends EditorElement {
     });
     this.querySelector('[data-action="cancel"]')!.addEventListener("click", () => this.#close());
     csv.addEventListener("input", () => this.#onCsvInput());
-    this.#parts.attach.addEventListener("click", () => this.#parts.fileInput.click());
+    this.#parts.attach.addEventListener("click", () => {
+      if (!this.#isUploading) this.#parts.fileInput.click();
+    });
     this.#parts.fileInput.addEventListener("change", () => {
       const chosen = this.#parts.fileInput.files?.[0];
       this.#parts.fileInput.value = "";
       if (chosen) void this.#attachFile(chosen);
     });
-    this.querySelector('[data-action="detach"]')!.addEventListener("click", () => this.#detachFile());
+    this.#parts.detach.addEventListener("click", () => this.#detachFile());
     types.addEventListener("click", (event) => {
       const button = (event.target as Element).closest<HTMLButtonElement>("button[data-type]");
       if (button && !button.disabled) this.#switchType(button.dataset.type as ChartType);
@@ -563,7 +567,8 @@ export class MolatChartPanel extends EditorElement {
     fileRow.hidden = !hasFile;
     fileName.textContent = this.#file ? (this.#file.name ?? this.#file.url) : "";
     attach.hidden = hasFile || this.assets === null;
-    attach.disabled = this.#isUploading;
+    // Not `disabled`: that would drop the focus of the button the person just pressed.
+    attach.setAttribute("aria-disabled", String(this.#isUploading));
     const message = this.#csvError ?? this.#specError ?? this.#applyError;
     error.hidden = message === null;
     error.textContent = message ?? "";
@@ -823,7 +828,11 @@ export class MolatChartPanel extends EditorElement {
     this.#csv = "";
     this.#readFile();
     this.#check();
+    const { attach, detach } = this.#parts;
+    const hadFocus = attach === attach.ownerDocument.activeElement;
     this.#paint({ types: true, mapping: true, style: true });
+    // Attach a file is hidden now; focus elsewhere in the panel (the person moved on during the upload) stays.
+    if (hadFocus) detach.focus();
   }
 
   /** Takes the attached file off; the CSV box takes its place, empty. */
@@ -834,6 +843,8 @@ export class MolatChartPanel extends EditorElement {
     this.#parts.csv.value = "";
     this.#applyError = null;
     this.#afterCsvChange();
+    // The pressed button is hidden now.
+    this.#parts.csv.focus();
   }
 
   #apply(): void {

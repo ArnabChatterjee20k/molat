@@ -79,6 +79,7 @@
 <pre id="code-44">npm run dev -w @molat/playground</pre>
 </div>
 <p>It serves <code>http://localhost:5199</code>. The pages below are all on that address.</p>
+<p>The latest build is online as the <a href="../playground/">hosted playground</a>, with nothing to install. It has no molat-server behind it, so image uploads, thumbnails and link cards need the local one.</p>
 </section>
 
 <section id="demo" class="prose">
@@ -102,7 +103,7 @@
 <tbody>
 <tr><td data-label="Page"><code>editing.html</code></td><td data-label="What it shows">The bare view on the engine, with the document state printed under it. <code>?input=contenteditable</code> or <code>?input=editcontext</code> picks the input mode; the browser tests use this page.</td></tr>
 <tr><td data-label="Page"><code>suggestions.html</code></td><td data-label="What it shows">Suggestion mode. Turn on <em>Suggest changes</em> (<kbd>Ctrl/⌘ Alt S</kbd>) and what you type or delete becomes a suggestion; <kbd>Ctrl/⌘ Alt Enter</kbd> accepts and <kbd>Ctrl/⌘ Alt Backspace</kbd> rejects the one at the caret.</td></tr>
-<tr><td data-label="Page"><code>embeds.html</code></td><td data-label="What it shows">Embeds and link cards. Images load through <code>/image</code> and link cards through <code>/unfurl</code> on molat-server.</td></tr>
+<tr><td data-label="Page"><code>embeds.html</code></td><td data-label="What it shows">Embeds and link cards. Images load through <code>/image</code> and link cards through <code>/unfurl</code> on molat-server; without the server the page says so and leaves them out.</td></tr>
 <tr><td data-label="Page"><code>present.html</code></td><td data-label="What it shows">Presentation mode on a demo deck, with a PDF download and a link to the presenter view (<code>presenter.html</code>).</td></tr>
 <tr><td data-label="Page"><code>offline.html</code></td><td data-label="What it shows">A document kept in the browser by <code>@molat/offline</code>. The page itself opens without a network only in a production build, because the service worker is registered there.</td></tr>
 </tbody>
@@ -152,9 +153,10 @@ npm run preview -w @molat/playground</pre>
 <div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-48" data-js-only hidden>Copy</button></div>
 <pre id="code-48">npx playwright install chromium
 npm run e2e -w @molat/playground
-npm run e2e -w @molat/writer</pre>
+npm run e2e -w @molat/writer
+npm run e2e -w @molat/landing-demo</pre>
 </div>
-<p>The end-to-end tests run in Chromium with Playwright. Chrome is the browser Molat supports for now. See <a href="https://github.com/ArnabChatterjee20k/molat/tree/main/apps/playground/e2e">apps/playground/e2e</a>.</p>
+<p>The end-to-end tests run in Chromium with Playwright. The last command builds this website and tests its demos from a subfolder, as GitHub Pages serves them. Chrome is the browser Molat supports for now. See <a href="https://github.com/ArnabChatterjee20k/molat/tree/main/apps/playground/e2e">apps/playground/e2e</a>.</p>
 </section>
 
 <nav class="pager" aria-label="Previous and next">

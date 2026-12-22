@@ -13,7 +13,7 @@ test("the start page links to Molat Writer, and the link is reachable and activa
 
   // Tab reaches it, and focus is on the link (never on the page body).
   await page.locator("header a").first().focus();
-  for (let presses = 0; presses < 4; presses++) {
+  for (let presses = 0; presses < 8; presses++) {
     await page.keyboard.press("Tab");
     if (await link.evaluate((node) => node === document.activeElement)) break;
   }

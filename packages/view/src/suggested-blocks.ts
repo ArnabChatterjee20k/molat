@@ -1,0 +1,79 @@
+// Marks a block's element with its pending block suggestion. Only attributes: the stylesheet draws the
+// paragraph mark, bar and label from them, so nothing is added to the text the caret moves through.
+import { isBlockSuggestion, type Attrs, type Block, type BlockSuggestion } from "@molat/engine";
+import { authorName } from "./review-marks.ts";
+import { shownText } from "./shown-text.ts";
+
+/** The suggestion id a block's element carries while the block has a pending block suggestion. */
+export const BLOCK_SUGGESTION_ATTR = "data-block-suggestion";
+/** What is suggested for the block: "insert", "split", "join", "remove" or "set". */
+export const SUGGESTED_CHANGE_ATTR = "data-suggested-change";
+/** For "set": the label shown after the block, such as "was: Heading 1". */
+export const SUGGESTED_FROM_ATTR = "data-suggested-from";
+
+const MAX_TYPE_NAME_LENGTH = 40;
+
+const typeNames: ReadonlyMap<string, string> = new Map([
+  ["paragraph", "Text"],
+  ["code_block", "Code block"],
+  ["blockquote", "Quote"],
+  ["bullet_list", "Bulleted list"],
+  ["ordered_list", "Numbered list"],
+  ["task_list", "To-do list"],
+  ["list_item", "List item"],
+  ["task_item", "To-do"],
+  ["horizontal_rule", "Divider"],
+  ["image", "Image"],
+  ["table", "Table"],
+]);
+
+/** What a block type is called on screen: "Heading 1", "Quote", or a custom block's type as words. */
+export function blockTypeName(type: string, attrs?: Attrs): string {
+  if (type === "heading") {
+    const level = attrs?.level;
+    return typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? `Heading ${level}` : "Heading";
+  }
+  const known = typeNames.get(type);
+  if (known) return known;
+  const words = shownText(type, MAX_TYPE_NAME_LENGTH).replace(/[\p{Cc}\p{Cf}\s_-]+/gu, " ").trim();
+  return words === "" ? "Block" : words[0]!.toUpperCase() + words.slice(1);
+}
+
+/** What a block was before a suggested "set", in words. The same type with other settings says so. */
+export function previousTypeName(block: Block, previous: NonNullable<BlockSuggestion["previous"]>): string {
+  const before = blockTypeName(previous.blockType, previous.attrs);
+  if (previous.blockType === "task_item" && block.type === "task_item") return previous.attrs?.checked === true ? "checked" : "unchecked";
+  return before === blockTypeName(block.type, block.attrs) ? "other settings" : before;
+}
+
+function describe(block: Block, suggestion: BlockSuggestion): string {
+  const by = `by ${authorName(suggestion.author)}`;
+  switch (suggestion.kind) {
+    case "insert":
+      return `Suggested new block ${by}`;
+    case "split":
+      return `Suggested paragraph break before this ${by}`;
+    case "join":
+      return `Suggested joining to the paragraph before ${by}`;
+    case "remove":
+      return `Suggested removal ${by}`;
+    case "set":
+      return `Suggested change, was ${previousTypeName(block, suggestion.previous!)}, ${by}`;
+  }
+}
+
+/** Puts the block's suggestion on its element, or takes the marking off when it has none. */
+export function markSuggestedBlock(dom: HTMLElement, block: Block): void {
+  // A view can be handed blocks from anywhere; one that isn't a block suggestion shows as none.
+  const suggestion = isBlockSuggestion(block.suggestion) ? block.suggestion : null;
+  if (!suggestion) {
+    if (!dom.hasAttribute(BLOCK_SUGGESTION_ATTR)) return;
+    for (const name of [BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR, SUGGESTED_FROM_ATTR, "aria-description"]) dom.removeAttribute(name);
+    return;
+  }
+  dom.setAttribute(BLOCK_SUGGESTION_ATTR, suggestion.suggestion);
+  dom.setAttribute(SUGGESTED_CHANGE_ATTR, suggestion.kind);
+  dom.setAttribute("aria-description", describe(block, suggestion));
+  if (suggestion.kind === "set") dom.setAttribute(SUGGESTED_FROM_ATTR, `was: ${previousTypeName(block, suggestion.previous!)}`);
+  else dom.removeAttribute(SUGGESTED_FROM_ATTR);
+}

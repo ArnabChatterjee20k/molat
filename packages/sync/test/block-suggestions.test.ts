@@ -23,6 +23,7 @@ const p = (id: string, text = "", suggestion?: BlockSuggestion): Block => ({ id,
 const inserted = (id: string): BlockSuggestion => ({ kind: "insert", suggestion: id, author: ann });
 const splitFrom = (id: string, from: BlockId): BlockSuggestion => ({ kind: "split", suggestion: id, author: ann, from });
 const joined = (id: string): BlockSuggestion => ({ kind: "join", suggestion: id, author: ann });
+const removed = (id: string): BlockSuggestion => ({ kind: "remove", suggestion: id, author: ann });
 const typeChange = (id: string): BlockSuggestion => ({ kind: "set", suggestion: id, author: ann, previous: { blockType: "paragraph" } });
 
 /** Two replicas, the first seeded with `blocks`, synced. */
@@ -200,6 +201,54 @@ describe("writing and reading the key (#614)", () => {
   });
 });
 
+describe("keys deleted from a block's entry, as a server restore does (#627)", () => {
+  /** Deletes keys of a block's entry as another client, and returns the update. */
+  const deleteKeys = (from: Replica, id: BlockId, ...keys: string[]): Uint8Array => {
+    const server = new Y.Doc();
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(from.ydoc));
+    const before = Y.encodeStateVector(server);
+    server.transact(() => {
+      for (const key of keys) blocksOf(server).get(id)!.delete(key);
+    });
+    return Y.encodeStateAsUpdate(server, before);
+  };
+
+  it.each([[[field.suggestion]], [[field.type, field.attrs]], [[field.type]], [[field.attrs]], [[field.order]], [[field.boundary]], [[field.parent]]])("%s: open editors read the block as it is stored now", (keys) => {
+    const { a, b } = pair([p("w", "before"), { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }], suggestion: joined("s1") }, p("y", "after")]);
+    const update = deleteKeys(a, "x", ...keys);
+    for (const replica of [a, b]) Y.applyUpdate(replica.ydoc, update);
+    expectInStep(a, b);
+  });
+
+  it("accepting after the suggestion was deleted has nothing to merge: the block stays", () => {
+    const { net, a, b } = pair([p("w", "before"), p("x", "hi", joined("s1"))]);
+    const update = deleteKeys(a, "x", field.suggestion);
+    for (const replica of [a, b]) Y.applyUpdate(replica.ydoc, update);
+    expect(a.received.at(-1)!.ops).toEqual([{ type: "set_block", blockId: "x", suggestion: null, previous: { blockType: "paragraph", suggestion: joined("s1") } }]);
+    expect(suggested(a.doc)).toEqual([]);
+    a.edit([{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "!" }] }]);
+    net.settle();
+    expectInStep(a, b);
+  });
+
+  it("while other updates are held back the block keeps its values; once they land it reads as stored", () => {
+    const { net, a, b } = pair([p("w", "before"), { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }], suggestion: joined("s1") }]);
+    const update = deleteKeys(a, "x", field.suggestion, field.type, field.attrs);
+    b.edit([{ type: "insert_inline", blockId: "w", offset: 0, inlines: [{ text: "1" }] }]);
+    b.edit([{ type: "insert_inline", blockId: "w", offset: 1, inlines: [{ text: "2" }] }]);
+    const [first, second] = net.inFlight.splice(0, 2);
+    Y.applyUpdate(a.ydoc, second!.update);
+    expect(isHoldingPeerUpdates(a)).toBe(true);
+    Y.applyUpdate(a.ydoc, update);
+    expect(suggestionOf(a.doc, "x")).toEqual(joined("s1"));
+    Y.applyUpdate(a.ydoc, first!.update);
+    expect(isHoldingPeerUpdates(a)).toBe(false);
+    Y.applyUpdate(b.ydoc, update);
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    expectInStep(a, b);
+  });
+});
+
 describe("a suggestion that isn't valid, or is stored otherwise", () => {
   const bad: unknown[] = [
     { kind: "move", suggestion: "s1", author: ann },
@@ -219,6 +268,20 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
     expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toBeNull();
     expect(suggestionOf(a.doc, "x")).toBeUndefined();
     net.settle();
+    expectInStep(a, b);
+  });
+
+  it("a kind from a newer client reads as none and stays stored, whatever this client does to the block (#543)", () => {
+    const { net, a, b } = pair([p("x", "hi")]);
+    const newer = { kind: "move", suggestion: "s1", author: ann, parent: null, after: "y" };
+    b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.suggestion, newer));
+    net.settle();
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    a.edit([{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "!" }] }]);
+    a.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 1 } }]);
+    net.settle();
+    expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toEqual(newer);
+    expect(blocksOf(b.ydoc).get("x")!.get(field.suggestion)).toEqual(newer);
     expectInStep(a, b);
   });
 
@@ -401,11 +464,12 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
   if (blocks.length === 0) return undefined;
   const block = blocks[pick(blocks.length)]!;
   const id = ledger.freshId();
-  const kinds = block.content !== undefined ? ["insert", "split", "join", "set"] : ["insert"];
+  const kinds = block.content !== undefined ? ["insert", "split", "join", "remove", "set"] : ["insert", "remove"];
   const kind = kinds[pick(kinds.length)]!;
   const suggestion: BlockSuggestion =
     kind === "split" ? splitFrom(id, blocks[pick(blocks.length)]!.id)
     : kind === "join" ? joined(id)
+    : kind === "remove" ? removed(id)
     : kind === "set" ? { kind: "set", suggestion: id, author: { kind: "agent", id: "helper", model: "m1" }, previous: { blockType: "paragraph" } }
     : inserted(id);
   return { type: "set_block", blockId: block.id, suggestion };
@@ -414,6 +478,7 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
 /**
  * Accepting or rejecting the suggestion of `block` (whose previous sibling is `before`), as plain ops:
  * - insert: accept clears it; reject removes the block (or clears it when it is the only block).
+ * - remove: accept removes the block (or clears it, as above); reject clears it.
  * - split: accept clears it; reject joins the block into the text block before it (or clears it when there is none).
  * - join: accept joins the block into the text block before it (or clears it); reject clears it.
  * - set: accept clears it; reject sets `previous` back and clears it. Only text types are
@@ -427,6 +492,8 @@ function resolution(doc: Doc, block: Block, before: Block | undefined, accepts: 
     case "insert":
       // Rejecting removes the block; the engine refuses that when it would leave a container with no children.
       return accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
+    case "remove":
+      return !accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
     case "split":
       return accepts ? clear : join;
     case "join":

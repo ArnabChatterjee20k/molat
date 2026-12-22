@@ -48,8 +48,9 @@ export interface AgentBlock {
   readonly extra?: { readonly [key: string]: JsonValue };
   /**
    * A pending suggested change to the block's structure (`kind`, `suggestion` id, `author`): an
-   * inserted block, a split off `from`, a join into the text block before, or a type change from
-   * `previous`. Accepting or rejecting it is what keeps, joins, splits or restores the block.
+   * inserted block, a split off `from`, a join into the text block before, a removal, or a type
+   * change from `previous`. Accepting or rejecting it is what keeps, joins, splits, removes or
+   * restores the block.
    */
   readonly suggestion?: BlockSuggestion;
 }
