@@ -322,10 +322,12 @@ gets `set_block` plus a full text replace for that block.
   restore does with keys the snapshot lacks, and reads as missing at once (#627). So a live replica
   and a fresh load (`readDoc`, a new binding), which has no last value to keep, can show a block
   differently only while updates are held back. A kept `type` stays only while it fits where the
-  block is shown (its parent allows it and it allows its children; types the schema doesn't know
-  fit anywhere). When it stops fitting, for example because the parent's new type landed first
+  block is shown (its parent allows it, it allows its children, and a container has at least one;
+  types the schema doesn't know fit anywhere, also with no children). When it stops fitting, for example because the parent's new type landed first
   (a `bullet_list` retyped to `task_list` while its item's new `task_item` type still waits), the
-  block shows as stored, with no type, as `readDoc` reads it, until its type arrives.
+  block shows as stored, with no type, as `readDoc` reads it, until its type arrives. A container
+  left with no stored child is therefore shown, empty, only while its type is missing: when the type
+  lands and no child has, it is hidden like any other container with no child.
   A block whose type the binding never saw shows with no type. A local split of it stores no
   `type` or `attrs` on the split-off block (the editor shows it the same), and a local attrs-only
   `set_block` on it stores only `attrs`, so the peer's type still wins. When the original's type

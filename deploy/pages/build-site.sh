@@ -8,10 +8,12 @@ cd "$(dirname "$0")/../.."
 
 npm run build -w @molat/landing-demo
 npm run build -w @molat/writer
+npm run build -w @molat/playground
 
 mkdir -p "$out"
 cp -R site/. "$out"
 # The landing page's live demo: site/assets/landing.js loads demo/live-demo.js.
-mkdir "$out/demo" "$out/writer"
+mkdir "$out/demo" "$out/writer" "$out/playground"
 cp -R apps/landing-demo/dist/. "$out/demo"
 cp -R apps/writer/dist/. "$out/writer"
+cp -R apps/playground/dist/. "$out/playground"

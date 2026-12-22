@@ -37,7 +37,12 @@ function precacheServiceWorker(): Plugin {
   };
 }
 
+/** Every page of the playground that a build holds; bench.html is for the benchmarks only. */
+const pages = ["index", "editing", "suggestions", "embeds", "present", "presenter", "offline"];
+
+// `base: "./"` keeps the built pages working from any folder, such as /molat/playground/ on GitHub Pages.
 export default defineConfig({
+  base: "./",
   plugins: [precacheServiceWorker()],
   server: {
     port: 5199,
@@ -50,6 +55,6 @@ export default defineConfig({
     // Built files live under /_app/, never /assets/: that path is molat-server's image upload route, and a same-origin
     // deployment (or this preview) would send every built script to the server.
     assetsDir: "_app",
-    rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), editing: resolve(import.meta.dirname, "editing.html"), embeds: resolve(import.meta.dirname, "embeds.html"), suggestions: resolve(import.meta.dirname, "suggestions.html"), offline: resolve(import.meta.dirname, "offline.html") } },
+    rollupOptions: { input: Object.fromEntries(pages.map((page) => [page, resolve(import.meta.dirname, `${page}.html`)])) },
   },
 });

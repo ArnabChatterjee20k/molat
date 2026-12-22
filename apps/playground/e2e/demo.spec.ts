@@ -107,6 +107,19 @@ test("a block chosen from the slash menu in one pane shows up in the other", asy
   await expect(page.locator("#pane-b")).not.toContainText("/h2");
 });
 
+test("the slash menu starts with its first block, and says so when nothing matches", async ({ page }) => {
+  await pane(page, "a").select("start");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/");
+  const menu = page.locator(".molat-slash-menu-content:visible");
+  const first = menu.getByRole("option").first();
+  await expect(first).toBeVisible();
+  // The menu's own 4px padding and 1px border, and nothing else above the first item.
+  expect((await first.boundingBox())!.y - (await menu.boundingBox())!.y).toBeLessThanOrEqual(6);
+  await page.keyboard.type("zzz");
+  await expect(menu.getByText("No matching blocks")).toBeVisible();
+});
+
 test("an image link typed in the slash menu's Image field is inserted, and an unsafe one is refused", async ({ page }) => {
   await pane(page, "a").select("start");
   await page.keyboard.press("Enter");

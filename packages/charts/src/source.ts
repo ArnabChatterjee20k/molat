@@ -72,12 +72,26 @@ export function chartSourceAttr(source: ChartSource): JsonValue {
   return source.columns ? { tableId: source.tableId, columns: source.columns.slice() } : { tableId: source.tableId };
 }
 
+/** The columns of a table by name, the first of each name, made once per table: thousands of charts may choose from one. */
+const columnsByName = new WeakMap<Table, ReadonlyMap<string, Column>>();
+
+function columnsOf(table: Table): ReadonlyMap<string, Column> {
+  let byName = columnsByName.get(table);
+  if (!byName) {
+    const named = new Map<string, Column>();
+    for (const column of table.columns) if (!named.has(column.name)) named.set(column.name, column);
+    columnsByName.set(table, (byName = named));
+  }
+  return byName;
+}
+
 /** The chosen columns of a table read from a table block (all of them when `columns` is left out), or why it cannot be drawn from. */
 export function selectChartSourceColumns(whole: Table, columns?: readonly string[]): ChartSourceState {
   if (!columns) return { status: "ok", table: whole };
+  const byName = columnsOf(whole);
   const chosen: Column[] = [];
   for (const name of columns) {
-    const column = whole.columns.find((candidate) => candidate.name === name);
+    const column = byName.get(name);
     if (!column) return { status: "invalid", message: `The table has no column "${name.slice(0, 60)}".` };
     chosen.push(column);
   }

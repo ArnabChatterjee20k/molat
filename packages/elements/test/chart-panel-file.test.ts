@@ -52,6 +52,7 @@ async function choose(file: File): Promise<void> {
   fileInput().dispatchEvent(new Event("change", { bubbles: true }));
   await wait();
 }
+const detachButton = () => content().querySelector<HTMLButtonElement>('[data-action="detach"]')!;
 const csvResponse = (text: string): Response => new Response(text, { status: 200, headers: { "content-type": "text/csv" } });
 
 describe("<molat-chart-panel> attaching a data file", () => {
@@ -156,5 +157,52 @@ describe("<molat-chart-panel> attaching a data file", () => {
     submit();
     expect(attrsOf(editor).file).toBeUndefined();
     expect(attrsOf(editor).csv).toBe(small);
+  });
+
+  it("moves focus from Attach a file to Remove file once the file is attached, and from there to the CSV box", async () => {
+    let finish!: (stored: { url: string }) => void;
+    const uploader = { upload: vi.fn(() => new Promise<{ url: string }>((resolve) => (finish = resolve))) };
+    vi.stubGlobal("fetch", vi.fn(async () => csvResponse(small)));
+    const { panel } = await setup({ spec, csv: small }, uploader);
+    panel.edit("c");
+    await settle();
+    attachButton().focus();
+    await choose(new File([bigCsv()], "big.csv", { type: "text/csv" }));
+    // Uploading: the button keeps the focus and opens no second file dialog.
+    expect(attachButton().disabled).toBe(false);
+    expect(document.activeElement).toBe(attachButton());
+    const picks = vi.spyOn(fileInput(), "click");
+    attachButton().click();
+    expect(picks).not.toHaveBeenCalled();
+    finish({ url: "https://files.example/big.csv" });
+    await wait();
+    expect(attachButton().hidden).toBe(true);
+    expect(document.activeElement).toBe(detachButton());
+    detachButton().click();
+    expect(csvField().hidden).toBe(false);
+    expect(document.activeElement).toBe(csvField());
+    expect(panel.isEditing).toBe(true);
+  });
+
+  it("leaves focus where the person moved it during the upload, and on Attach a file when the upload fails", async () => {
+    const settles: { resolve: (stored: { url: string }) => void; reject: (error: Error) => void }[] = [];
+    const uploader = { upload: vi.fn(() => new Promise<{ url: string }>((resolve, reject) => settles.push({ resolve, reject }))) };
+    vi.stubGlobal("fetch", vi.fn(async () => csvResponse(small)));
+    const { panel } = await setup({ spec, csv: small }, uploader);
+    panel.edit("c");
+    await settle();
+    attachButton().focus();
+    await choose(new File([bigCsv()], "big.csv"));
+    settles[0]!.reject(new Error("offline"));
+    await wait();
+    expect(errorLine().textContent).toContain("Try again");
+    expect(document.activeElement).toBe(attachButton());
+    await choose(new File([bigCsv()], "big.csv"));
+    const cancel = content().querySelector<HTMLButtonElement>('[data-action="cancel"]')!;
+    cancel.focus();
+    settles[1]!.resolve({ url: "https://files.example/big.csv" });
+    await wait();
+    expect(detachButton().closest<HTMLElement>(".molat-chart-file")!.hidden).toBe(false);
+    expect(document.activeElement).toBe(cancel);
   });
 });

@@ -19,9 +19,10 @@
       <span>embeds</span>
     </header>
     <p class="note">
-      Images load through <code>/image</code> and link cards through <code>/unfurl</code>, both proxied by the dev server to molat-server
+      Images load through <code>/image</code> and link cards through <code>/unfurl</code>, both answered by molat-server. The dev server passes them on
       (<code>MOLAT_SERVER_URL</code>, default <code>http://127.0.0.1:8080</code>). Add <code>#token=&lt;token for doc-1&gt;</code> to unfurl links.
     </p>
+    <p class="note" id="no-server" hidden><strong>No molat-server here.</strong> Players still open on a click. Thumbnails are left out, and links without a player stay plain links.</p>
     <div id="embeds"></div>
     <script type="module" src="/src/embeds.ts"></script>
   </body>
