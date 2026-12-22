@@ -44,6 +44,8 @@ export interface SourceColumns {
   readonly span: number;
   readonly width?: number;
   readonly align?: ColumnAlign;
+  /** Says it is a header column, whatever its cells are. */
+  readonly isHeader?: boolean;
 }
 
 export function tableTooLarge(): ReadFailure {
@@ -120,11 +122,13 @@ export function tableDraft(rows: readonly SourceRow[], columns: readonly SourceC
 
   const widths: (number | undefined)[] = new Array(width).fill(undefined);
   const aligns: (ColumnAlign | undefined)[] = new Array(width).fill(undefined);
+  const saysHeader = new Array<boolean>(width).fill(false);
   let index = 0;
   for (const run of columns) {
     for (let k = 0; k < run.span && index < width; k++, index++) {
       widths[index] = run.width;
       aligns[index] = run.align;
+      saysHeader[index] = run.isHeader === true;
     }
     if (index >= width) break;
   }
@@ -139,6 +143,9 @@ export function tableDraft(rows: readonly SourceRow[], columns: readonly SourceC
   }
   const isHeaderColumn = bodyCells.map((count, column) => count > 0 && bodyHeaders[column] === count);
   if (isHeaderColumn.every(Boolean)) isHeaderColumn.fill(false);
+  saysHeader.forEach((says, column) => {
+    if (says) isHeaderColumn[column] = true;
+  });
 
   const children: Draft[] = [];
   if (caption) children.push(caption);

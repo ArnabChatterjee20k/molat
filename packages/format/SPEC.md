@@ -270,6 +270,11 @@ A `data-type` the schema doesn't know is kept as an unknown block only on an ele
 `data-block-id`, as `toHTML` writes it. Other editors use `data-type` for their own names, so
 elsewhere it is ignored and the element is read by its tag.
 
+HTML copied from the editor names its blocks and marks (`data-type`, `data-mark`) but says some attrs
+only as HTML does: a heading's level, a code block's language, the image in a `<figure>`, a link's
+`href`. `fromHTML` reads those too, takes `header` in `data-attrs` of a `<tr>` or `<col>` as that row or
+column being a header, and reads an inline atom without an attr its type requires as its text.
+
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is

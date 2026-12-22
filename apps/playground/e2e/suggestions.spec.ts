@@ -1,3 +1,4 @@
+import type { Block } from "@molat/engine";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 
@@ -248,4 +249,48 @@ test("accepting with the keyboard from the panel moves focus to the next suggest
   await expect(panel.locator('[data-suggestion="s-tone"]').getByRole("button", { name: "Accept", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(panel.locator('[data-suggestion="s-filler"]').getByRole("button", { name: "Accept", exact: true })).toBeFocused();
+});
+
+test("blocks with an image, tasks, code, a table and a mention copied from the editor paste back as themselves", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await page.evaluate((address) => {
+    const editor = window.molatSuggestions.controller;
+    const blocks: Block[] = [
+      { id: "copy-title", type: "heading", attrs: { level: 3 }, content: [{ text: "Title" }] },
+      { id: "copy-image", type: "image", attrs: { src: address, alt: "A map", width: 20, height: 10 } },
+      { id: "copy-tasks", type: "task_list", children: [true, false].map((checked, i) => ({ id: `copy-task-${i}`, type: "task_item", attrs: { checked }, children: [{ id: `copy-task-${i}-text`, type: "paragraph", content: [{ text: "do" }] }] })) },
+      { id: "copy-code", type: "code_block", attrs: { language: "ts" }, content: [{ text: "if (a)\n  b();" }] },
+      { id: "copy-table", type: "table", children: [{ id: "copy-c", type: "table_column", attrs: { width: 120, header: true } }, { id: "copy-d", type: "table_column" }, { id: "copy-r", type: "table_row", children: ["copy-c", "copy-d"].map((column) => ({ id: `${column}-cell`, type: "table_cell", attrs: { column }, children: [{ id: `${column}-text`, type: "paragraph", content: [{ text: "in" }] }] })) }] },
+      { id: "copy-mention", type: "paragraph", content: [{ text: "ask " }, { type: "mention", attrs: { id: "u1", label: "Ana" } }, { text: " now" }] },
+      { id: "copy-text", type: "paragraph", content: [{ text: "see " }, { text: "it", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }] },
+      { id: "copy-target", type: "paragraph", content: [] },
+    ];
+    const from = editor.doc.blocks.length;
+    editor.apply({ ops: blocks.map((block, i) => ({ type: "insert_block", parentId: null, index: from + i, block })), actor: editor.actor });
+    document.querySelector<HTMLElement>(".molat-editor-surface")!.focus();
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "copy-title", offset: 0 }, head: { blockId: "copy-text", offset: 6 } }, addToHistory: false });
+  }, src);
+  await page.keyboard.press("ControlOrMeta+c");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("A map");
+  await select(page, "copy-target", 0, 0);
+  await page.keyboard.press("ControlOrMeta+v");
+  const after = await page.evaluate(() => {
+    const blocks = window.molatSuggestions.controller.doc.blocks;
+    type Read = Pick<(typeof blocks)[number], "type" | "attrs" | "content" | "children">;
+    // Ids are new, and cells name their column by id.
+    const read = ({ type, attrs, content, children }: Read): object => ({ type, attrs: type === "table_cell" ? {} : (attrs ?? {}), content, children: children?.map(read) });
+    return blocks.slice(blocks.findIndex((block) => block.id === "copy-text") + 1).map(read);
+  });
+  const text = (value: string) => ({ type: "paragraph", attrs: {}, content: [{ text: value }] });
+  const cell = { type: "table_cell", attrs: {}, children: [text("in")] };
+  expect(after).toEqual([
+    { type: "heading", attrs: { level: 3 }, content: [{ text: "Title" }] },
+    { type: "image", attrs: { src, alt: "A map", width: 20, height: 10 } },
+    { type: "task_list", attrs: {}, children: [{ type: "task_item", attrs: { checked: true }, children: [text("do")] }, { type: "task_item", attrs: {}, children: [text("do")] }] },
+    { type: "code_block", attrs: { language: "ts" }, content: [{ text: "if (a)\n  b();" }] },
+    { type: "table", attrs: {}, children: [{ type: "table_column", attrs: { width: 120, header: true } }, { type: "table_column", attrs: {} }, { type: "table_row", attrs: {}, children: [cell, cell] }] },
+    { type: "paragraph", attrs: {}, content: [{ text: "ask " }, { type: "mention", attrs: { id: "u1", label: "Ana" } }, { text: " now" }] },
+    { type: "paragraph", attrs: {}, content: [{ text: "see " }, { text: "it", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }] },
+  ]);
 });
