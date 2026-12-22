@@ -1,4 +1,4 @@
-// Whether an update names content the document already has, and says it is something else.
+// Whether an update names content the document already has, and says it is something else, or somewhere else.
 //
 // Yjs trusts that a client never uses an id twice: it skips what it already knows without looking. Content under a used id
 // would then be confirmed and never be in the document. It happens when a client id is used in two places at once.
@@ -21,7 +21,7 @@ export function continuesRemovedContent(doc: Y.Doc, structs: Structs): boolean {
 }
 
 /**
- * The update has passed `isStorable`, so its values are shallow enough to compare. Linear in the update, plus a log factor. Content the document has deleted can't be compared, and passes.
+ * The update has passed `isStorable`, so its values are shallow enough to compare. Linear in the update, plus a log factor. Of content the document has deleted, only the place can be compared.
  */
 export function isConflicting(doc: Y.Doc, structs: Structs): boolean {
   for (const struct of structs) {
@@ -33,13 +33,23 @@ export function isConflicting(doc: Y.Doc, structs: Structs): boolean {
     for (let index = Y.findIndexSS(known, struct.id.clock); index < known.length; index++) {
       const stored = known[index]!;
       if (stored.id.clock >= end) break;
-      if (!(stored instanceof Y.Item) || stored.deleted || struct.deleted) continue;
+      if (!(stored instanceof Y.Item)) continue;
       const from = Math.max(stored.id.clock, struct.id.clock);
+      if (!isSamePlace(stored, struct, from)) return true;
+      if (stored.deleted || struct.deleted) continue;
       const to = Math.min(stored.id.clock + stored.length, end);
       if (!isSameContent(stored.content, from - stored.id.clock, struct.content, from - struct.id.clock, to - from)) return true;
     }
   }
   return false;
+}
+
+/** Whether two items put what they have at `clock` between the same neighbours: these never change, also when Yjs splits an item. */
+function isSamePlace(a: Y.Item, b: Y.Item, clock: number): boolean {
+  if (!Y.compareIDs(a.rightOrigin, b.rightOrigin)) return false;
+  // Inside an item, what comes before is the item itself.
+  const [left, right] = [a, b].map((item) => (item.id.clock === clock ? item.origin : Y.createID(item.id.client, clock - 1)));
+  return Y.compareIDs(left!, right!);
 }
 
 /** Whether `length` units of `a` from `aFrom` are those of `b` from `bFrom`. */

@@ -197,6 +197,7 @@ describe("a change that could not be stored", () => {
     ["it deletes past what can be read back", update([], [[7, [[5, maxClock]]]])],
     ["it builds on itself", update([[9, 1, (e) => textAfter(e, 0x44, 9, 1, "x")]])],
     ["it builds on its own later content", update([[9, 1, (e) => textAfter(e, 0x84, 9, 5, "x")]])],
+    ["it goes between one neighbour and itself", update([[9, 1, (e) => (encoding.writeUint8(e, 0xc4), [9, 0, 9, 0].forEach((value) => encoding.writeVarUint(e, value)), encoding.writeVarString(e, "x"))]])],
     ["it lists deletions out of order", update([], [[7, [[100, 5], [1, 5]]]])],
   ])("is refused, and leaves the room and the store alone, when %s", async (_, bad) => {
     const store = createMemoryStore();
@@ -229,6 +230,21 @@ describe("a change that could not be stored", () => {
     room.receive(second, updateMessage(theirs!));
     expect([first.closedWith, second.closedWith]).toEqual([null, closeCode.malformedMessage]);
     expect(room.doc.getText("body").toString()).toBe("one");
+  });
+
+  it("is refused when it puts content the document has somewhere else", async () => {
+    const room = await Room.load("d", createMemoryStore(), options, createMetrics());
+    const [first, second] = [fakePeer("first"), fakePeer("second")];
+    room.join(first);
+    room.join(second);
+    room.receive(first, updateMessage(update([[7, 0, (e) => (encoding.writeUint8(e, 4), encoding.writeVarUint(e, 1), encoding.writeVarString(e, "body"), encoding.writeVarString(e, "ab"))]])));
+    room.receive(first, updateMessage(update([[7, 2, (e) => textAfter(e, 0x84, 7, 1, "cd")]])));
+    // Split where Yjs would, it is the same.
+    room.receive(first, updateMessage(update([[7, 3, (e) => textAfter(e, 0x84, 7, 2, "d")]])));
+    expect(first.closedWith).toBeNull();
+    room.receive(second, updateMessage(update([[7, 2, (e) => textAfter(e, 0x44, 7, 0, "cd")]])));
+    expect(second.closedWith).toBe(closeCode.malformedMessage);
+    expect(room.doc.getText("body").toString()).toBe("abcd");
   });
 
   it("allows deeper values than the editor writes", () => {
@@ -307,18 +323,44 @@ describe("an update that waits for another", () => {
     let sent = 0;
     // The reverse of the order they fit in.
     for (; waiter.closedWith === null && sent < 5000; sent++) room.receive(waiter, updateMessage(typed(9, 5000 - sent, "w")));
-    expect(sent).toBe(1025);
+    expect(sent).toBe(257);
     expect(waiter.closedWith).toBe(closeCode.rateLimited);
     room.receive(editor, updateMessage(typed(8, 0, "fine")));
     expect(editor.closedWith).toBeNull();
 
-    const missing = "m".repeat(5000 - 1024 + 1);
+    const missing = "m".repeat(5000 - 256 + 1);
     const start = performance.now();
     room.receive(editor, updateMessage(typed(9, 0, missing)));
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
-    expect(room.doc.getText("body").toString().replace("fine", "")).toBe(missing + "w".repeat(1024));
+    expect(room.doc.getText("body").toString().replace("fine", "")).toBe(missing + "w".repeat(256));
     await room.close();
     expect((await storedText(store)).length).toBe(5005);
+  });
+});
+
+describe("deletions that wait for what they delete", () => {
+  it("cost an edit little, however many there are, and are applied once it is all there", async () => {
+    const room = await Room.load("d", createMemoryStore(), { ...options, flushIntervalMs: 60_000 }, createMetrics());
+    const [waiter, editor] = [fakePeer("waiter"), fakePeer("editor")];
+    room.join(waiter);
+    room.join(editor);
+    const singles = Array.from({ length: 1000 }, (_, index): [number, number] => [100 + index * 2, 1]);
+    for (let index = 0; index < 255; index++) room.receive(waiter, updateMessage(update([], [[7, [[0, 90 - (index % 50)], ...singles]]])));
+    expect(waiter.closedWith).toBeNull();
+
+    const doc = new Y.Doc();
+    doc.clientID = 7;
+    const typed: Uint8Array[] = [];
+    doc.on("update", (change: Uint8Array) => typed.push(change));
+    for (let index = 0; index < 40; index++) doc.getText("body").insert(index, "x");
+    const start = performance.now();
+    for (const change of typed.splice(0)) room.receive(editor, updateMessage(change));
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+
+    doc.getText("body").insert(40, "y".repeat(3000));
+    room.receive(editor, updateMessage(typed[0]!));
+    expect(room.doc.getText("body").length).toBe(3040 - 90 - 1000);
+    await room.close();
   });
 });
 

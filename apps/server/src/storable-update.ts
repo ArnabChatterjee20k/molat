@@ -39,6 +39,8 @@ export function isStorable({ structs, ds }: ReturnType<typeof Y.decodeUpdate>): 
     // Yjs never writes an empty struct, and stops partway when it applies some kinds of one.
     if (struct.length <= 0) return false;
     if (!(struct instanceof Y.Item)) continue;
+    // Between one neighbour and itself there is no place: where Yjs puts it depends on what else it loads.
+    if (struct.origin !== null && Y.compareIDs(struct.origin, struct.rightOrigin)) return false;
     // Yjs looks up what an item builds on without checking that it comes before the item.
     for (const id of [struct.origin, struct.rightOrigin, struct.parent]) {
       if (id instanceof Y.ID && id.client === client && id.clock >= struct.id.clock) return false;

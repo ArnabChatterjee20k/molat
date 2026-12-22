@@ -73,7 +73,10 @@ export function takeWaiting(doc: Y.Doc): { update: Uint8Array; waitsFor: Map<num
   const waitsFor = new Map(pendingStructs?.missing);
   if (pendingDs !== null) {
     for (const [client, ranges] of Y.decodeUpdateV2(pendingDs).ds.clients) {
-      for (const { clock } of ranges) waitsFor.set(client, Math.min(clock, waitsFor.get(client) ?? clock));
+      // Once the last of a client's deleted content is there, not at each edit that brings some of it.
+      let last = 0;
+      for (const { clock, len } of ranges) last = Math.max(last, clock + len - 1);
+      waitsFor.set(client, Math.min(last, waitsFor.get(client) ?? last));
     }
   }
   const parts = [pendingStructs?.update, pendingDs].filter((part) => part != null);

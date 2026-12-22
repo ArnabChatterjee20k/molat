@@ -77,7 +77,7 @@ const defaultMaxHeldReplies = 4096;
 /** Longest list of saved counts a peer may wait on; past it the newest count absorbs the last entry. */
 const maxPendingCounts = 256;
 /** Most updates a room holds that wait for others. A client sends all it has in one when it connects again. */
-const maxHeldUpdates = 1024;
+const maxHeldUpdates = 256;
 
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
 export interface Peer {
