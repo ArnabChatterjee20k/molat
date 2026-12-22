@@ -1,5 +1,5 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
+import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
@@ -693,8 +693,7 @@ function ensureDocNotEmpty(d: Draft): void {
 }
 
 function removeBlocks(d: Draft, ids: readonly BlockId[]): void {
-  const existing = ids.filter((id) => blockOf(view(d), id));
-  const roots = existing.filter((id) => !existing.some((other) => other !== id && isWithin(view(d), id, other)));
+  const roots = outermostOf(view(d), ids.filter((id) => blockOf(view(d), id)));
   let changed = 0;
   for (const id of roots) {
     const type = block(d, id).type;
@@ -743,8 +742,7 @@ function holdsUnknownAtom(d: Draft, root: Block): boolean {
  * what it holds, so it takes an explicit Backspace or Delete.
  */
 function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
-  const existing = ids.filter((id) => blockOf(view(d), id));
-  const roots = existing.filter((id) => !existing.some((other) => other !== id && isWithin(view(d), id, other)));
+  const roots = outermostOf(view(d), ids.filter((id) => blockOf(view(d), id)));
   if (roots.length === 0) return notApplicable("No selected block exists.");
   refuseUnknownSelected(d, roots);
   const first = roots.reduce((a, b) => (compareBlocks(view(d), a, b) <= 0 ? a : b));
