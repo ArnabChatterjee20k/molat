@@ -50,6 +50,13 @@ describe.each(["auto", "mapped"] as const)("undoing an insertion others moved bl
     expect(outline(must(replay(state, ann, "undo", { time: (time += 5000) }, path)).state.doc.blocks)).toBe("old(rest(q:q)) new(own(o) theirs(p:text)) z:z");
   });
 
+  it("removes the quote when others only moved its own blocks around in it", () => {
+    let state = createState({ doc: { blocks: [paragraph("y", "y"), paragraph("z", "z")] } });
+    state = edit(state, ann, insert(quote(paragraph("one", "1"), paragraph("two"))));
+    state = edit(state, bob, move("two", "quote", 0));
+    expect(outline(must(replay(state, ann, "undo", { time: (time += 5000) }, path)).state.doc.blocks)).toBe("y:y z:z");
+  });
+
   it("removes the quote when what was moved in has been moved out again", () => {
     let state = createState({ doc: { blocks: [paragraph("theirs", "text"), paragraph("z", "z")] } });
     state = edit(state, ann, insert(quote(paragraph("own", "own"))));

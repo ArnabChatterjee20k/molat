@@ -2204,11 +2204,12 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
     ownLength += removal.length;
     return true;
   });
+  const ownIds = subtreeIds(brought.block, new Set());
   const holdsMoved = () => {
-    for (const id of movedIn()) if (ids.has(id)) return true;
+    for (const id of movedIn()) if (ids.has(id) && !ownIds.has(id)) return true;
     return false;
   };
-  return holdsMore(root, ownLength, subtreeIds(brought.block, new Set())) || holdsMoved() ? own : [op];
+  return holdsMore(root, ownLength, ownIds) || holdsMoved() ? own : [op];
 }
 
 /** Whether a block holds more text than `length`, or an image, rule or the like that isn't one of `own`. */
