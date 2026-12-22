@@ -87,6 +87,17 @@ function imageAttrs(page: Page): Promise<Record<string, unknown>[]> {
   });
 }
 
+/** Pastes a PNG where the focus is. */
+function pasteImage(page: Page, image: Buffer): Promise<void> {
+  return page.evaluate((bytes) => {
+    let target = document.activeElement;
+    while (target?.shadowRoot?.activeElement) target = target.shadowRoot.activeElement;
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array(bytes)], "pasted.png", { type: "image/png" }));
+    target!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true }));
+  }, [...image]);
+}
+
 test.beforeEach(async ({ browserName }) => {
   test.skip(browserName !== "chromium", "Chrome is the only supported browser for now.");
 });
@@ -144,14 +155,7 @@ test("an image pasted into the text is uploaded and inserted at the caret with i
   await page.waitForFunction(() => !!window.molatDemo);
 
   await caretAtEndOf(page, "start");
-  const bytes = [...png(90, 120)];
-  await page.evaluate((bytes) => {
-    let target = document.activeElement;
-    while (target?.shadowRoot?.activeElement) target = target.shadowRoot.activeElement;
-    const data = new DataTransfer();
-    data.items.add(new File([new Uint8Array(bytes)], "pasted.png", { type: "image/png" }));
-    target!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true, composed: true }));
-  }, bytes);
+  await pasteImage(page, png(90, 120));
 
   await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", /\/assets\/playground-welcome\/1\.png$/);
   expect(await imageAttrs(page)).toEqual([{ src: expect.stringMatching(/\/assets\/playground-welcome\/1\.png$/), width: 90, height: 120 }]);
@@ -170,3 +174,42 @@ test("without somewhere to upload to, the Image popover takes a link only", asyn
   await expect(page.getByLabel("Paste an image link")).toBeVisible();
   await expect(page.getByRole("button", { name: "Upload an image" })).toBeHidden();
 });
+
+for (const width of [1280, 375]) {
+  test(`an entry chosen while a failed upload is reported takes what is typed next into its field (${width} px wide)`, async ({ page, inputMode: mode }) => {
+    await page.setViewportSize({ width, height: 812 });
+    let fail!: () => void;
+    const failed = new Promise<void>((resolve) => (fail = resolve));
+    await page.route((url) => url.pathname.startsWith("/assets/"), async (route) => {
+      await failed;
+      await route.fulfill({ status: 503 });
+    });
+    await page.goto(`/?input=${mode}#token=e2e-token`);
+    await page.waitForFunction(() => !!window.molatDemo);
+    await caretAtEndOf(page, "intro");
+    await page.keyboard.press("Enter");
+    await pasteImage(page, png(90, 120));
+    const popover = page.locator(".molat-slash-prompt-content:visible");
+    // Back in the text while it uploads: the failure is then reported without taking the focus.
+    await expect(popover).toContainText("Uploading");
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+    fail();
+    await expect(popover.getByRole("alert")).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+
+    await page.keyboard.type("/img");
+    await expect(page.getByRole("option", { name: "Image" })).toBeVisible();
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("https://example.com/a.png");
+    await expect(page.getByLabel("Paste an image link")).toBeFocused();
+    await expect(page.getByLabel("Paste an image link")).toHaveValue("https://example.com/a.png");
+    await expect(page.locator("#pane-a")).not.toContainText("example.com");
+    await expect(popover.getByRole("alert")).toBeHidden();
+    // Beside the line the entry was chosen on.
+    const box = (await popover.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+  });
+}

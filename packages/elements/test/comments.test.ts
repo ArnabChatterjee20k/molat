@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Comment threads: the popover, the panel, the toolbar button and Mod+Alt+M, on the real engine and the memory backend's store.
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
-import type { CommentStore } from "@molat/backend";
+import { BackendError, type CommentStore } from "@molat/backend";
 import { createEditor, findCommentThreads, type Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
@@ -63,6 +63,9 @@ const composeForm = () => content().querySelector<HTMLFormElement>("form[data-co
 const submitForm = (form: Element) => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 const replyInput = () => content().querySelector<HTMLTextAreaElement>(".molat-comment-thread textarea")!;
 const replyForm = () => replyInput().closest("form")!;
+/** The line on the first shown thread itself: loading, why that failed, or that its words are gone. Null when there is none. */
+const status = () => content().querySelector<HTMLElement>(".molat-comment-threads > :first-child .molat-comment-status:not([hidden])")?.textContent ?? null;
+const bodies = () => [...content().querySelectorAll(".molat-comment-body")].map((body) => body.textContent);
 const visibleError = (scope: Element) => [...scope.querySelectorAll<HTMLElement>(".molat-comment-error")].find((error) => !error.hidden);
 const items = (panel: Element, list: "open" | "resolved") => [...panel.querySelectorAll<HTMLElement>(`ol[data-${list}] > li button`)];
 const escape = (root: Element) =>
@@ -94,9 +97,9 @@ describe("starting a thread", () => {
     expect(findCommentThreads(controller.doc)[0]).toEqual({ thread: thread!.id, ranges: [{ blockId: "p1", from: 6, to: 11 }] });
     expect(controller.runs.at(-1)).toEqual({ command: "addComment", args: { thread: thread!.id } });
     expect(popover.isOpen).toBe(false);
-    // The person is back in the text, with the same words selected.
+    // The person is back in the text, after the words and with nothing selected: the next key adds, never replaces.
     expect(controller.focusCount).toBe(1);
-    expect(controller.selection).toEqual(range("p1", 6, 11));
+    expect(controller.selection).toEqual(caret("p1", 11));
   });
 
   test("an empty comment is refused before anything is stored", async () => {
@@ -233,7 +236,7 @@ describe("words that move while a comment is written", () => {
     expect(popover.isComposing).toBe(true);
   });
 
-  test("words changed under the comment are not marked: the thread is saved and the form says so", async () => {
+  test("words changed under the comment are not marked: the thread is saved and opens, saying so", async () => {
     const store = storeFor();
     const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
     const { popover } = await mountComments(controller, store);
@@ -248,11 +251,13 @@ describe("words that move while a comment is written", () => {
     await settle();
     submitForm(composeForm());
 
-    await until(() => expect(visibleError(composeForm())?.textContent).toContain("words it belongs to changed"));
+    await until(() => expect(status()).toContain("The commented words were removed"));
+    await until(() => expect(bodies()).toEqual(["Why?"]));
+    expect(document.activeElement).toBe(replyInput());
+    expect(replyInput().value).toBe("");
     expect(findCommentThreads(controller.doc)).toEqual([]);
     expect(controller.runs.some((run) => run.command === "addComment")).toBe(false);
     expect(await store.list(documentId)).toHaveLength(1);
-    expect(composeForm().querySelector("textarea")!.value).toBe("Why?");
   });
 });
 
@@ -666,6 +671,477 @@ describe("the panel", () => {
     await until(() => expect(panel.querySelector<HTMLElement>("[data-status]")!.hidden).toBe(false));
     expect(panel.querySelector("[data-status]")!.textContent).toBe("You don't have permission to comment on this document.");
     expect(items(panel, "open")).toEqual([]);
+  });
+});
+
+describe("asking for a thread from a slow store", () => {
+  const input = () => content().querySelector<HTMLTextAreaElement>(".molat-comment-threads > :first-child textarea")!;
+
+  /** Two threads, on "brave" and "Second", in a store whose next reads each wait for their turn: `answer` lets the oldest one through, or fails it. */
+  async function slowThreads() {
+    const store = storeFor();
+    const first = await store.create(documentId, { quote: "brave", blockId: "p1" }, "On brave");
+    const second = await store.create(documentId, { quote: "Second", blockId: "p2" }, "On second");
+    const reads: { answer(error?: Error): void }[] = [];
+    const slow: CommentStore = {
+      ...store,
+      get: async (id) => {
+        const thread = await store.get(id);
+        await new Promise<void>((resolve, reject) => reads.push({ answer: (error) => (error ? reject(error) : resolve()) }));
+        return thread;
+      },
+    };
+    const controller = createTestEditor({ doc: commentedDoc(first.id, second.id), selection: caret("p1", 0) });
+    const { root, popover } = await mountComments(controller, slow);
+    controller.select(caret("p1", 8));
+    /** Waits for a read to be asked for, then answers it. */
+    const answer = async (error?: Error) => {
+      await until(() => expect(reads.length).toBeGreaterThan(0));
+      reads.shift()!.answer(error);
+      await settle();
+    };
+    // The caret asked for the thread too; that answer is dropped once the person asks.
+    await until(() => expect(reads).toHaveLength(1));
+    return { store, first, second, controller, root, popover, reads, answer };
+  }
+
+  test("the reply box is open and focused at once, and what is typed in it stays when the thread arrives", async () => {
+    const { popover, reads, answer } = await slowThreads();
+    expect(popover.start()).toBe(true);
+    // At once: before any promise or frame.
+    expect(popover.isOpen).toBe(true);
+    const box = input();
+    expect(document.activeElement).toBe(box);
+    expect(status()).toBe("Loading comments…");
+    box.value = "Keep";
+    await until(() => expect(reads).toHaveLength(2));
+    await answer();
+    expect(bodies()).toEqual([]);
+    await answer();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    // The same box, never moved: a word being composed isn't cut off.
+    expect(input()).toBe(box);
+    expect(document.activeElement).toBe(box);
+    expect(box.value).toBe("Keep");
+    expect(status()).toBeNull();
+  });
+
+  test("a new comment's box has the focus at once too", async () => {
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, storeFor());
+    expect(popover.start()).toBe(true);
+    expect(document.activeElement).toBe(composeForm().querySelector("textarea"));
+  });
+
+  test("Escape while loading returns to the text, the thread doesn't open again, and the reply is there next time", async () => {
+    const { controller, root, popover, answer } = await slowThreads();
+    popover.start();
+    input().value = "Half a reply";
+    const focusBefore = controller.focusCount;
+    escape(root);
+    expect(controller.focusCount).toBe(focusBefore + 1);
+    await answer();
+    await answer();
+    expect(popover.isOpen).toBe(false);
+    popover.start();
+    expect(input().value).toBe("Half a reply");
+    await answer();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    expect(input().value).toBe("Half a reply");
+  });
+
+  test("a load that fails says why and keeps the box, and Reply then reads the thread and sends", async () => {
+    const { store, first, popover, answer } = await slowThreads();
+    popover.start();
+    await answer();
+    input().value = "Keep it";
+    await answer(new BackendError("offline", "no connection"));
+    await until(() => expect(status()).toContain("Can't reach the comments service."));
+    expect(document.activeElement).toBe(input());
+    // Typing on doesn't take the reason away: the comments are still missing.
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+    expect(status()).toContain("Can't reach the comments service.");
+    expect(input().value).toBe("Keep it");
+    // There is no thread to resolve yet.
+    expect(content().querySelector<HTMLElement>('button[data-action="resolve"]')!.hidden).toBe(true);
+    submitForm(replyForm());
+    await answer();
+    await until(() => expect(bodies()).toEqual(["On brave", "Keep it"]));
+    expect(input().value).toBe("");
+    expect(status()).toBeNull();
+    expect((await store.get(first.id))!.comments.map((comment) => comment.body)).toEqual(["On brave", "Keep it"]);
+  });
+
+  test("a load that ends after the popover moved to another thread changes nothing, and each reply stays with its thread", async () => {
+    const { controller, popover, reads, answer } = await slowThreads();
+    popover.start();
+    input().value = "About brave";
+    await until(() => expect(reads).toHaveLength(2));
+    controller.select(caret("p2", 3));
+    popover.start();
+    expect(input().value).toBe("");
+    expect(document.activeElement).toBe(input());
+    input().value = "About second";
+    await until(() => expect(reads).toHaveLength(3));
+    // The newest first, then the old ones.
+    reads.pop()!.answer();
+    await until(() => expect(bodies()).toEqual(["On second"]));
+    while (reads.length > 0) await answer();
+    expect(bodies()).toEqual(["On second"]);
+    expect(input().value).toBe("About second");
+    controller.select(caret("p1", 8));
+    popover.start();
+    expect(input().value).toBe("About brave");
+  });
+
+  test("a reply sent before its thread arrived is shown once, also when an older answer comes last", async () => {
+    const { store, first, popover, reads, answer } = await slowThreads();
+    popover.start();
+    await until(() => expect(reads).toHaveLength(2));
+    input().value = "Quick reply";
+    submitForm(replyForm());
+    await until(() => expect(reads).toHaveLength(3));
+    input().value = "Quick reply, and more";
+    reads.pop()!.answer();
+    await until(() => expect(bodies()).toEqual(["On brave", "Quick reply"]));
+    // Words typed while it was sent aren't cleared with it.
+    expect(input().value).toBe(", and more");
+    while (reads.length > 0) await answer();
+    await settle();
+    expect(bodies()).toEqual(["On brave", "Quick reply"]);
+    expect((await store.get(first.id))!.comments).toHaveLength(2);
+  });
+
+  test("a thread that doesn't exist says so and takes the focus, or keeps the reply typed for it", async () => {
+    const controller = createTestEditor({ doc: commentedDoc("ghost-thread"), selection: caret("p1", 8) });
+    const { popover } = await mountComments(controller, storeFor());
+    popover.start();
+    await until(() => expect(visibleError(content())?.textContent).toBe("This comment thread no longer exists."));
+    expect(document.activeElement).toBe(visibleError(content()));
+    expect(replyInput()).toBeNull();
+    popover.start();
+    input().value = "Too late";
+    await until(() => expect(status()).toBe("This comment thread no longer exists."));
+    expect(document.activeElement).toBe(input());
+    expect(input().value).toBe("Too late");
+  });
+
+  test("a reply never goes to another document's thread", async () => {
+    const store = storeFor();
+    const elsewhere = await store.create("other-doc", { quote: "brave", blockId: "p1" }, "Not for this document");
+    const controller = createTestEditor({ doc: commentedDoc(elsewhere.id), selection: caret("p1", 8) });
+    const { popover } = await mountComments(controller, store);
+    popover.start();
+    input().value = "Hello";
+    submitForm(replyForm());
+    await until(() => expect(status()).toBe("This comment thread no longer exists."));
+    expect((await store.get(elsewhere.id))!.comments).toHaveLength(1);
+    expect(bodies()).toEqual([]);
+  });
+});
+
+describe("a request that finishes changes its own form, and leaves the person where they are", () => {
+  const box = () => content().querySelector<HTMLTextAreaElement>("form:not([hidden]) textarea[data-autofocus]")!;
+  const text = (controller: TestEditor) => controller.doc.blocks.map((block) => (block.content ?? []).map((run) => ("text" in run ? run.text : "")).join(""));
+
+  /** Threads on "brave" and "Second", in a store whose writes each wait until the test finishes them, by name. */
+  async function heldWrites(selection = range("p1", 6, 11), marked: { brave?: boolean; second?: boolean } = {}) {
+    const store = storeFor();
+    const brave = await store.create(documentId, { quote: "brave", blockId: "p1" }, "On brave");
+    const second = await store.create(documentId, { quote: "Second", blockId: "p2" }, "On second");
+    const held: { readonly name: string; finish(error?: Error): void }[] = [];
+    const turn = (name: string) => new Promise<void>((resolve, reject) => held.push({ name, finish: (error) => (error ? reject(error) : resolve()) }));
+    const slow: CommentStore = {
+      ...store,
+      create: async (document, anchor, body) => (await turn("create"), store.create(document, anchor, body)),
+      reply: async (thread, body) => (await turn("reply"), store.reply(thread, body)),
+      resolve: async (thread, isResolved) => (await turn("resolve"), store.resolve(thread, isResolved)),
+    };
+    const controller = createTestEditor({ doc: commentedDoc(marked.brave ? brave.id : undefined, marked.second ? second.id : undefined), selection });
+    const { root, popover } = await mountComments(controller, slow);
+    const finish = async (name: string, error?: Error) => {
+      await until(() => expect(held.map((write) => write.name)).toContain(name));
+      held.splice(held.findIndex((write) => write.name === name), 1)[0]!.finish(error);
+      // Everything that follows from it, down to the last promise.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await settle();
+    };
+    return { store, brave, second, controller, root, popover, held, finish };
+  }
+
+  test("words typed after a new comment is sent become a reply to it, with the focus and nothing selected in the text", async () => {
+    const { controller, popover, finish } = await heldWrites();
+    popover.start();
+    box().value = "Why brave?";
+    submitForm(composeForm());
+    box().value = "Why brave? And another thing";
+    await finish("create");
+    expect(findCommentThreads(controller.doc)).toHaveLength(1);
+    expect(popover.isOpen).toBe(true);
+    expect(popover.isComposing).toBe(false);
+    await until(() => expect(bodies()).toEqual(["Why brave?"]));
+    expect(replyInput().value).toBe(" And another thing");
+    expect(document.activeElement).toBe(replyInput());
+    expect(controller.focusCount).toBe(0);
+    expect(controller.selection).toEqual(caret("p1", 11));
+    expect(text(controller)).toEqual(["Hello brave world", "Second block"]);
+  });
+
+  test("after a comment on words chosen backwards the caret is after them too", async () => {
+    const { controller, popover, finish } = await heldWrites(range("p1", 11, 6));
+    popover.start();
+    box().value = "Why?";
+    submitForm(composeForm());
+    await finish("create");
+    expect(popover.isOpen).toBe(false);
+    expect(controller.selection).toEqual(caret("p1", 11));
+  });
+
+  test("a new comment that finishes while the person is in another thread, or in another new comment, leaves both alone", async () => {
+    const { controller, root, popover, finish } = await heldWrites(range("p1", 6, 11), { second: true });
+    popover.start();
+    box().value = "First";
+    submitForm(composeForm());
+    escape(root);
+    controller.select(caret("p2", 3));
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On second"]));
+    const reply = replyInput();
+    reply.value = "Half a reply";
+    await finish("create");
+    expect(findCommentThreads(controller.doc)).toHaveLength(2);
+    expect(popover.isOpen).toBe(true);
+    expect(document.activeElement).toBe(reply);
+    expect(reply.value).toBe("Half a reply");
+    expect(bodies()).toEqual(["On second"]);
+    expect(controller.selection).toEqual(caret("p2", 3));
+    escape(root);
+
+    // The same with two new comments: the second can be sent while the first is on its way.
+    controller.select(range("p1", 0, 5));
+    popover.start();
+    box().value = "On hello";
+    submitForm(composeForm());
+    escape(root);
+    controller.select(range("p1", 12, 17));
+    popover.start();
+    const world = box();
+    expect(world.value).toBe("");
+    world.value = "On world";
+    await finish("create");
+    expect(document.activeElement).toBe(world);
+    expect(world.value).toBe("On world");
+    submitForm(composeForm());
+    await finish("create");
+    expect(findCommentThreads(controller.doc)).toHaveLength(4);
+    expect(popover.isOpen).toBe(false);
+  });
+
+  test("a new comment that fails after the person moved on is there again on the same words", async () => {
+    const { controller, root, popover, finish } = await heldWrites();
+    popover.start();
+    box().value = "Don't lose me";
+    submitForm(composeForm());
+    escape(root);
+    controller.select(range("p1", 0, 5));
+    popover.start();
+    await finish("create", new BackendError("offline", "no connection"));
+    expect(visibleError(composeForm())).toBeUndefined();
+    escape(root);
+    controller.select(range("p1", 6, 11));
+    popover.start();
+    expect(box().value).toBe("Don't lose me");
+  });
+
+  test("Resolve that finishes after the person moved to another thread leaves that one open", async () => {
+    const { store, brave, controller, popover, finish } = await heldWrites(caret("p1", 8), { brave: true, second: true });
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    content().querySelector<HTMLButtonElement>('button[data-action="resolve"]')!.click();
+    controller.select(caret("p2", 3));
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On second"]));
+    const reply = replyInput();
+    await finish("resolve");
+    expect((await store.get(brave.id))!.isResolved).toBe(true);
+    expect(popover.isOpen).toBe(true);
+    expect(document.activeElement).toBe(reply);
+    expect(controller.focusCount).toBe(0);
+  });
+
+  test("Resolve that finishes after the thread was closed and opened again, or a reply was started, leaves it open", async () => {
+    const { root, popover, controller, finish } = await heldWrites(caret("p1", 8), { brave: true });
+    const resolve = () => content().querySelector<HTMLButtonElement>('button[data-action="resolve"]')!;
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    resolve().click();
+    escape(root);
+    popover.start();
+    const focusBefore = controller.focusCount;
+    await finish("resolve");
+    expect(resolve().textContent).toBe("Reopen");
+    expect(popover.isOpen).toBe(true);
+
+    resolve().click();
+    await finish("resolve");
+    resolve().click();
+    replyInput().value = "Wait";
+    await finish("resolve");
+    expect(popover.isOpen).toBe(true);
+    expect(document.activeElement).toBe(replyInput());
+    expect(controller.focusCount).toBe(focusBefore);
+  });
+
+  test("a reply that lands while another thread loads, which turns out to be gone, says so there and keeps the focus", async () => {
+    const { store, second, controller, popover, finish } = await heldWrites(caret("p1", 8), { brave: true, second: true });
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    replyInput().value = "Sent on brave";
+    submitForm(replyForm());
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const slow = popover.store!;
+    const get = slow.get;
+    slow.get = async (id) => (id === second.id ? (await answered, null) : get(id));
+    controller.select(caret("p2", 3));
+    popover.start();
+    await finish("reply");
+    answer();
+    await until(() => expect(visibleError(content())?.textContent).toBe("This comment thread no longer exists."));
+    expect(popover.isOpen).toBe(true);
+    expect(document.activeElement).toBe(visibleError(content()));
+    expect(await store.get(second.id)).not.toBeNull();
+  });
+
+  const removeBrave = (controller: TestEditor) => editedBy(controller, [{ type: "remove_inline", blockId: "p1", offset: 6, length: 5 }]);
+
+  test("words added after a new comment is sent can still be sent when the commented words are removed meanwhile", async () => {
+    const { store, controller, popover, finish } = await heldWrites();
+    popover.start();
+    box().value = "one";
+    submitForm(composeForm());
+    box().value = "one two";
+    removeBrave(controller);
+    await finish("create");
+    await until(() => expect(bodies()).toEqual(["one"]));
+    expect(status()).toContain("The commented words were removed");
+    expect(replyInput().value).toBe(" two");
+    expect(document.activeElement).toBe(replyInput());
+    submitForm(replyForm());
+    await finish("reply");
+    const threads = await store.list(documentId);
+    expect(threads.at(-1)!.comments.map((comment) => comment.body)).toEqual(["one", "two"]);
+    expect(replyInput().value).toBe("");
+  });
+
+  test("when that form was already dismissed, choosing the thread in the panel brings the added words back", async () => {
+    const { controller, root, popover, finish } = await heldWrites();
+    const panel = root.querySelector<MolatCommentPanel>("molat-comment-panel")!;
+    popover.start();
+    box().value = "one";
+    submitForm(composeForm());
+    box().value = "one two";
+    escape(root);
+    removeBrave(controller);
+    await finish("create");
+    expect(popover.isOpen).toBe(false);
+    const item = () => items(panel, "open").find((entry) => entry.textContent!.includes("one"))!;
+    await until(() => expect(item().hasAttribute("data-detached")).toBe(true));
+    item().click();
+    expect(popover.isOpen).toBe(true);
+    expect(document.activeElement).toBe(replyInput());
+    expect(replyInput().value).toBe(" two");
+    // A thread with nothing unsent isn't opened: choosing it goes to the place it was, as before.
+    escape(root);
+    items(panel, "open").find((entry) => entry.textContent!.includes("On brave"))!.click();
+    await settle();
+    expect(popover.isOpen).toBe(false);
+  });
+
+  test("an unsent comment is there again when the same words are selected the other way", async () => {
+    const { controller, root, popover } = await heldWrites();
+    popover.start();
+    box().value = "Unsent";
+    escape(root);
+    controller.select(range("p1", 11, 6));
+    popover.start();
+    expect(box().value).toBe("Unsent");
+  });
+
+  test("Resolve leaves the caret after the commented words, and the thread closed", async () => {
+    const { controller, popover, finish } = await heldWrites(caret("p1", 8), { brave: true });
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    content().querySelector<HTMLButtonElement>('button[data-action="resolve"]')!.click();
+    await finish("resolve");
+    expect(controller.selection).toEqual(caret("p1", 11));
+    expect(popover.isOpen).toBe(false);
+  });
+
+  test("a reply that lands while an input method is composing changes the box only once that ends", async () => {
+    const { popover, finish } = await heldWrites(caret("p1", 8), { brave: true });
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    const reply = replyInput();
+    reply.value = "one";
+    submitForm(replyForm());
+    reply.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    reply.value = "oneに";
+    await finish("reply");
+    // The reply is shown at once; the box waits.
+    expect(bodies()).toEqual(["On brave", "one"]);
+    expect(reply.value).toBe("oneに");
+    reply.value = "one日本";
+    reply.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    await until(() => expect(reply.value).toBe("日本"));
+  });
+
+  test("a new comment stored while an input method is composing waits for that too", async () => {
+    const { popover, finish } = await heldWrites();
+    popover.start();
+    const input = box();
+    input.value = "one";
+    submitForm(composeForm());
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.value = "oneに";
+    await finish("create");
+    expect(popover.isComposing).toBe(true);
+    expect(input.value).toBe("oneに");
+    input.value = "one日本";
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    await until(() => expect(popover.isComposing).toBe(false));
+    expect(replyInput().value).toBe("日本");
+    expect(document.activeElement).toBe(replyInput());
+  });
+
+  test("when someone removes the commented words, the reply being typed stays, says so, and can still be sent", async () => {
+    const { store, brave, controller, popover, finish } = await heldWrites(caret("p1", 8), { brave: true });
+    popover.start();
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    replyInput().value = "Half a reply";
+    editedBy(controller, [{ type: "remove_inline", blockId: "p1", offset: 6, length: 5 }]);
+    await settle();
+    expect(popover.isOpen).toBe(true);
+    expect(document.activeElement).toBe(replyInput());
+    expect(replyInput().value).toBe("Half a reply");
+    expect(status()).toContain("The commented words were removed");
+    submitForm(replyForm());
+    await finish("reply");
+    expect((await store.get(brave.id))!.comments.map((comment) => comment.body)).toEqual(["On brave", "Half a reply"]);
+    expect(popover.isOpen).toBe(true);
+  });
+
+  test("the words can go while the thread is still being read, and the message goes when they are back", async () => {
+    const { controller, popover } = await heldWrites(caret("p1", 8), { brave: true });
+    popover.start();
+    const mark = controller.doc.blocks[0]!.content![1]!;
+    editedBy(controller, [{ type: "remove_inline", blockId: "p1", offset: 6, length: 5 }]);
+    await until(() => expect(bodies()).toEqual(["On brave"]));
+    expect(status()).toContain("The commented words were removed");
+    editedBy(controller, [{ type: "insert_inline", blockId: "p1", offset: 6, inlines: [mark] }]);
+    await settle();
+    expect(status()).toBeNull();
+    expect(popover.isOpen).toBe(true);
   });
 });
 

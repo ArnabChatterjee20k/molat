@@ -1,6 +1,6 @@
 import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
-import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
@@ -15,15 +15,15 @@ import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge,
  * elements nest more than `maxDepth` levels; never throws.
  */
 export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema), schema, options));
+  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema, undefined, options.readsUnknownByTag), schema, options));
 }
 
-export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget()): Draft[] {
+export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget(), readsUnknownByTag = false): Draft[] {
   const dom = parseShallow(html);
   const holdsBlocks = elementsHoldingBlocks(dom.children);
   // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
   const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
-  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, schema).blocks(dom.children, []);
+  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, schema, readsUnknownByTag).blocks(dom.children, []);
 }
 
 /**
@@ -95,22 +95,27 @@ class HtmlReader {
   /** True between Word's `<!--[if !supportLists]-->` and `<!--[endif]-->`: the typed list marker. */
   private inListMarker = false;
   private listMarker = "";
-  private readonly wordLists = new WeakMap<Draft, WordListParagraph>();
+  /** True inside an inline element whose style keeps white space (`white-space: pre-wrap`), as browsers copy part of a line. */
+  private isExact = false;
+  private readonly exactRuns = new WeakSet<Inline>();
+  private readonly wordLists = new Map<Draft, WordListParagraph>();
 
   private readonly keepsWhitespace: boolean;
   private readonly holdsBlocks: WeakSet<Element>;
   private readonly schema: SchemaSpec | undefined;
   private readonly budget: TableBudget;
+  private readonly readsUnknownByTag: boolean;
 
-  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec) {
+  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
     this.keepsWhitespace = keepsWhitespace;
     this.holdsBlocks = holdsBlocks;
     this.budget = budget;
     this.schema = schema;
+    this.readsUnknownByTag = readsUnknownByTag;
   }
 
   blocks(nodes: readonly ChildNode[], marks: readonly Mark[]): Draft[] {
-    const drafts: Draft[] = [];
+    let drafts: Draft[] = [];
     let pieces: Piece[] = [];
     const flush = (): void => {
       // Whitespace between block elements is layout, not text.
@@ -122,7 +127,10 @@ class HtmlReader {
       if (this.isMarkerComment(node)) continue;
       if (isTag(node) && !ignored.has(node.name) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
         flush();
-        drafts.push(...(isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks))));
+        const inner = isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks));
+        // Taken over, not copied: nested elements would copy all their blocks once per level.
+        if (drafts.length === 0) drafts = inner;
+        else drafts.push(...inner);
       } else {
         this.inline(node, marks, pieces);
       }
@@ -145,11 +153,14 @@ class HtmlReader {
   private element(element: Element, outerMarks: readonly Mark[]): Draft[] {
     const marks = this.marksOf(element, outerMarks);
     const name = element.name;
-    const type = blockTypeOf(element, this.schema);
+    const declared = this.typeOf(element);
+    // An element that says it is a block without children, but not what that block needs, is read by its tag.
+    const type = declared !== undefined && this.lacksRequired(declared, element) ? undefined : declared;
     // A cell written by toHTML says in data-type which of the two cell types it is.
     const isCell = (name === "td" || name === "th") && (type === undefined || type === "table_cell" || type === "table_header");
     let drafts: Draft[];
     if (isCell) drafts = [this.cell(element, marks)];
+    else if (type === "image" && name !== "img") return this.imageElement(element, marks);
     else if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
     else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
@@ -162,8 +173,35 @@ class HtmlReader {
     else if (name === "tr") drafts = [this.row(element, marks)];
     else if (name === "td" || name === "th") drafts = [this.cell(element, marks)];
     else drafts = this.blocks(element.children, marks);
-    if (drafts.length === 1 && (type !== undefined || !transparentBlocks.has(name))) withIdentity(drafts[0]!, element);
+    if (drafts.length === 1 && declared === type && (type !== undefined || !transparentBlocks.has(name))) withIdentity(drafts[0]!, element);
+    // Text in an element from elsewhere that names a block which can't hold it comes after the block.
+    if (type !== undefined && own(this.schema?.blocks, type)?.kind === "atom" && element.attribs["data-block-id"] === undefined && element.attribs["data-rendition"] === undefined) {
+      drafts.push(...this.blocks(element.children, marks));
+    }
     return drafts;
+  }
+
+  private typeOf(element: Element): string | undefined {
+    const type = blockTypeOf(element, this.schema);
+    return type !== undefined && this.readsUnknownByTag && !own(this.schema?.blocks, type) ? undefined : type;
+  }
+
+  /** Whether the element names a known block without children, other than an image, and lacks an attr that block requires. */
+  private lacksRequired(type: string, element: Element): boolean {
+    const spec = own(this.schema?.blocks, type);
+    return type !== "image" && spec?.kind === "atom" && lacksAttr(readJsonObject(element.attribs["data-attrs"]), spec.attrs);
+  }
+
+  /** What an element around an image holds: the image, with what the element says about it, and any other text such as a caption. */
+  private imageElement(element: Element, marks: readonly Mark[]): Draft[] {
+    const inner = this.blocks(element.children, marks).filter((draft) => draft.content === undefined || draft.content.length > 0);
+    const image = inner.find((draft) => draft.type === "image");
+    if (image) {
+      withIdentity(image, element);
+      return inner;
+    }
+    const named = withIdentity({ type: "image" }, element);
+    return lacksAttr(named.attrs, own(this.schema?.blocks, "image")?.attrs) ? inner : [named, ...inner];
   }
 
   /**
@@ -176,9 +214,10 @@ class HtmlReader {
     // A custom block written with `data-rendition` holds a rendering of its attrs, not content: that is ignored.
     if (element.attribs["data-rendition"] !== undefined && (known === undefined || known === "atom")) return { type };
     const kind = known ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
-    if (kind === "text") return { type, content: this.content(element.children, marks).inlines };
-    if (kind === "atom") return { type };
-    return { type, children: this.blocks(element.children, marks) };
+    const attrs = attrsFromTag(type, element);
+    if (kind === "text") return { type, ...attrs, content: this.content(element.children, marks).inlines };
+    if (kind === "atom") return { type, ...attrs };
+    return { type, ...attrs, children: this.blocks(element.children, marks) };
   }
 
   private textElement(element: Element, marks: readonly Mark[]): Draft[] {
@@ -201,7 +240,7 @@ class HtmlReader {
     const drafts: Draft[] = [];
     let run: Inline[] = [];
     const flush = (): void => {
-      const content = this.keepsWhitespace ? normalizeInlines(run) : collapseSpaces(run);
+      const content = this.keepsWhitespace ? normalizeInlines(run) : collapseSpaces(run, this.exactRuns);
       if (content.length) drafts.push({ type, ...(attrs ? { attrs } : {}), content });
       run = [];
     };
@@ -224,7 +263,7 @@ class HtmlReader {
     this.listMarker = "";
     for (const node of nodes) this.inline(node, marks, pieces);
     const inlines = pieces.filter((piece): piece is Inline => !("image" in piece));
-    return { pieces, inlines: this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines), marker: this.listMarker };
+    return { pieces, inlines: this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines, this.exactRuns), marker: this.listMarker };
   }
 
   private inline(node: ChildNode, marks: readonly Mark[], pieces: Piece[]): void {
@@ -232,6 +271,12 @@ class HtmlReader {
     if (node.type === "text") {
       if (this.inListMarker) {
         this.listMarker += node.data;
+        return;
+      }
+      if (this.isExact) {
+        const run = withMarks({ text: node.data }, marks);
+        this.exactRuns.add(run);
+        pieces.push(run);
         return;
       }
       const text = this.keepsWhitespace ? node.data : node.data.replace(/[\s ]+/g, " ");
@@ -245,17 +290,27 @@ class HtmlReader {
     }
     const { name, attribs } = node;
     if (name === "br") {
-      pieces.push(withMarks({ type: "hard_break" }, marks));
+      if (!isCopyArtifact(node)) pieces.push(withMarks({ type: "hard_break" }, marks));
     } else if (name === "img") {
       const image = imageDraft(node);
       if (image) pieces.push({ image });
     } else if (attribs["data-atom"]) {
       const attrs = readJsonObject(attribs["data-attrs"]);
+      const spec = own(this.schema?.atoms, attribs["data-atom"]);
+      // An atom without an attr its type requires is read as its text.
+      if (spec ? lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
+        node.children.forEach((child) => this.inline(child, marks, pieces));
+        return;
+      }
       const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
       pieces.push(withMarks(atom, marks));
     } else {
       const inner = this.marksOf(node, marks);
+      const wasExact = this.isExact;
+      const whiteSpace = parseStyle(attribs.style)["white-space"];
+      if (whiteSpace !== undefined) this.isExact = /^(pre|pre-wrap|break-spaces)$/.test(whiteSpace);
       node.children.forEach((child) => this.inline(child, inner, pieces));
+      this.isExact = wasExact;
     }
   }
 
@@ -303,7 +358,7 @@ class HtmlReader {
     const items: { draft: Draft; checked: boolean | undefined; isTyped?: boolean }[] = [];
     for (const child of element.children) {
       // A block of a type the list doesn't hold, as toHTML writes it: an `<li>` with data-type and an id.
-      const childType = isTag(child) && child.name === "li" ? blockTypeOf(child, this.schema) : undefined;
+      const childType = isTag(child) && child.name === "li" ? this.typeOf(child) : undefined;
       if (childType !== undefined && !own(this.schema?.blocks, childType)) {
         items.push({ draft: this.element(child as Element, marks)[0]!, checked: undefined, isTyped: true });
         continue;
@@ -337,9 +392,7 @@ class HtmlReader {
   }
 
   private codeBlock(element: Element): Draft {
-    const code = element.children.find((child): child is Element => isTag(child) && child.name === "code");
-    const classes = `${element.attribs.class ?? ""} ${code?.attribs.class ?? ""}`;
-    const language = element.attribs["data-language"] ?? /\b(?:language|lang)-([^\s]+)/.exec(classes)?.[1];
+    const language = codeLanguage(element);
     // A newline right after <pre> is not part of the content.
     const text = codeText(element.children).replace(/^\n/, "");
     const draft: Draft = { type: "code_block", content: text ? [{ text }] : [] };
@@ -394,7 +447,7 @@ class HtmlReader {
             if (!isTag(child) || (child.name !== "td" && child.name !== "th")) continue;
             cells.push(this.sourceCell(child, marks));
           }
-          rows.push({ isHeader: isHead, cells });
+          rows.push({ isHeader: isHead || saysHeader(node), cells });
         } else if (node.name === "caption") {
           const inlines = caption ? [] : this.content(node.children, marks).inlines;
           if (inlines.length) caption = { type: "table_caption", content: inlines };
@@ -440,6 +493,7 @@ class HtmlReader {
 
   /** Turns runs of Word list paragraphs (`mso-list:l0 level2`) into nested lists. */
   private groupWordLists(drafts: Draft[]): Draft[] {
+    if (this.wordLists.size === 0) return drafts;
     const result: Draft[] = [];
     let open: { info: WordListParagraph; list: Draft }[] = [];
     for (const draft of drafts) {
@@ -488,6 +542,46 @@ function withIdentity(draft: Draft, element: Element): Draft {
   return draft;
 }
 
+/**
+ * The attrs a block named by `data-type` has in its tags, as the editor's own copy writes them: a
+ * heading's level, a code block's language, a task's check, and an image's address.
+ */
+function attrsFromTag(type: string, element: Element): { attrs?: Record<string, JsonValue> } {
+  if (type === "heading") {
+    const level = /^h([1-6])$/.exec(element.name)?.[1];
+    return level ? { attrs: { level: Number(level) } } : {};
+  }
+  if (type === "code_block") {
+    const language = codeLanguage(element);
+    return language ? { attrs: { language } } : {};
+  }
+  if (type === "task_item") {
+    const checked = checkedState(element);
+    return checked === undefined ? {} : { attrs: { checked } };
+  }
+  const attrs = type === "image" ? imageDraft(element)?.attrs : undefined;
+  return attrs ? { attrs } : {};
+}
+
+/** Whether attrs lack a usable value for one that `specs` requires. */
+function lacksAttr(attrs: Readonly<Record<string, JsonValue>> | undefined, specs: Readonly<Record<string, AttrSpec>> = {}): boolean {
+  return Object.entries(specs).some(([name, spec]) => {
+    const value = own(attrs, name);
+    return spec.default === undefined && (value === undefined || spec.validate?.(value) === false);
+  });
+}
+
+/** Whether a `<br>` is one a browser adds to what it copies, which is no line break of the text. */
+function isCopyArtifact(br: Element): boolean {
+  return br.attribs.class === "Apple-interchange-newline";
+}
+
+function codeLanguage(pre: Element): string | undefined {
+  const code = pre.children.find((child): child is Element => isTag(child) && child.name === "code");
+  const classes = `${pre.attribs.class ?? ""} ${code?.attribs.class ?? ""}`;
+  return pre.attribs["data-language"] ?? code?.attribs["data-language"] ?? /\b(?:language|lang)-([^\s]+)/.exec(classes)?.[1];
+}
+
 function imageDraft(element: Element): Draft | null {
   const src = element.attribs.src;
   // Google Docs draws task checkboxes as images.
@@ -526,7 +620,7 @@ function codeText(nodes: readonly ChildNode[]): string {
     .map((node) => {
       if (node.type === "text") return node.data;
       if (!isTag(node)) return "";
-      if (node.name === "br") return "\n";
+      if (node.name === "br") return isCopyArtifact(node) ? "" : "\n";
       return codeText(node.children);
     })
     .join("");
@@ -544,15 +638,20 @@ function parseStyle(style: string | undefined): Record<string, string> {
   return result;
 }
 
-/** Collapses spaces as a browser would: no double spaces, none at the edges or next to a line break. */
-function collapseSpaces(inlines: readonly Inline[]): Inline[] {
+/** Collapses spaces as a browser would: no double spaces, none at the edges or next to a line break. Runs in `exact` stay as they are. */
+function collapseSpaces(inlines: readonly Inline[], exact: WeakSet<Inline>): Inline[] {
   const result: Inline[] = [];
   let afterSpace = true;
   for (const inline of inlines) {
     if (!("text" in inline)) {
-      if (inline.type === "hard_break") trimEnd(result);
+      if (inline.type === "hard_break") trimEnd(result, exact);
       result.push(inline);
       afterSpace = inline.type === "hard_break";
+      continue;
+    }
+    if (exact.has(inline)) {
+      result.push(inline);
+      afterSpace = false;
       continue;
     }
     let text = inline.text;
@@ -561,17 +660,17 @@ function collapseSpaces(inlines: readonly Inline[]): Inline[] {
     result.push({ ...inline, text });
     afterSpace = text.endsWith(" ");
   }
-  trimEnd(result);
+  trimEnd(result, exact);
   while (result.length && "type" in result[result.length - 1]! && (result[result.length - 1] as { type: string }).type === "hard_break") {
     result.pop();
-    trimEnd(result);
+    trimEnd(result, exact);
   }
   return normalizeInlines(result);
 }
 
-function trimEnd(inlines: Inline[]): void {
+function trimEnd(inlines: Inline[], exact: WeakSet<Inline>): void {
   const last = inlines[inlines.length - 1];
-  if (!last || !("text" in last)) return;
+  if (!last || !("text" in last) || exact.has(last)) return;
   const text = last.text.replace(/ $/, "");
   if (text) inlines[inlines.length - 1] = { ...last, text };
   else inlines.pop();
@@ -606,13 +705,19 @@ function columnAttrs(element: Element): { attrs?: Record<string, JsonValue> } {
   return Object.keys(attrs).length ? { attrs } : {};
 }
 
+/** Whether a `<tr>` or `<col>` says in its attrs that it is a header, as the editor's own copy does. */
+function saysHeader(element: Element): boolean {
+  return own(readJsonObject(element.attribs["data-attrs"]), "header") === true;
+}
+
 /** What a `<col>` (or a `<colgroup>` without `<col>`s) says about the columns it covers. */
 function columnRun(element: Element): SourceColumns {
   const width = widthOf(element);
   const align = alignOf(element.attribs.align ?? parseStyle(element.attribs.style)["text-align"]);
-  const run: { span: number; width?: number; align?: ColumnAlign } = { span: Math.min(spanOf(element.attribs.span), maxTableColumns) };
+  const run: { span: number; width?: number; align?: ColumnAlign; isHeader?: boolean } = { span: Math.min(spanOf(element.attribs.span), maxTableColumns) };
   if (width !== undefined) run.width = width;
   if (align) run.align = align;
+  if (saysHeader(element)) run.isHeader = true;
   return run;
 }
 

@@ -1,17 +1,20 @@
 // The demo: two <molat-editor> panes on the real engine, each with its own Y.Doc, kept in step
-// by passing every Yjs update straight to the other copy (what a server would relay).
+// by passing every Yjs update straight to the other copy (what a server would relay) until Ana goes offline.
 import "./register-service-worker.ts";
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
 import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
+import type { CommentStore } from "@molat/backend";
 import { createMolatAssetStore } from "@molat/backend-molat";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
-import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource, type SyncStatusValue } from "@molat/elements";
+import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
+import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
+import { OfflineComments } from "./offline-comments.ts";
 
 declare global {
   interface Window {
@@ -54,19 +57,6 @@ const welcome: Doc = {
   ],
 };
 
-/** Origin of updates that came from the other copy, so they aren't sent back. */
-const fromPeer = Symbol("peer");
-
-function connect(a: Y.Doc, b: Y.Doc): void {
-  Y.applyUpdate(b, Y.encodeStateAsUpdate(a), fromPeer);
-  a.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== fromPeer) Y.applyUpdate(b, update, fromPeer);
-  });
-  b.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== fromPeer) Y.applyUpdate(a, update, fromPeer);
-  });
-}
-
 /** Writes the starting document into an empty Y.Doc. */
 function seed(ydoc: Y.Doc, doc: Doc): void {
   const writer = bindYDoc(ydoc, { onRemoteTransaction: () => {} });
@@ -86,7 +76,7 @@ const assets = serverToken === null ? null : createMolatAssetStore({ url: locati
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
-function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
+function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): Editor {
   const element = document.getElementById(id) as MolatEditor;
   const editor = createEditor({ doc: readDoc(ydoc), actor, blocks: [chartBlock] });
   bindEditor(ydoc, editor, { canWrite: true });
@@ -100,7 +90,6 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   }
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).
   pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
-  const comments = memoryBackend.backend({ actor }).comments!;
   for (const control of pane.querySelectorAll<MolatCommentPopover | MolatCommentPanel>("molat-comment-popover, molat-comment-panel")) {
     control.controller = editor;
     control.store = comments;
@@ -112,52 +101,47 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
 const ydocA = new Y.Doc();
 const ydocB = new Y.Doc();
 seed(ydocA, welcome);
-connect(ydocA, ydocB);
+const connection = new CopyConnection(ydocA, ydocB);
+
+const ana: Actor = { kind: "user", id: "ana" };
+const ben: Actor = { kind: "user", id: "ben" };
+const anaComments = new OfflineComments(memoryBackend.backend({ actor: ana }).comments!, documentId, ana, connection);
 
 window.molatDemo = {
-  a: mountPane("pane-a", ydocA, { kind: "user", id: "ana" }),
-  b: mountPane("pane-b", ydocB, { kind: "user", id: "ben" }),
+  a: mountPane("pane-a", ydocA, ana, anaComments),
+  b: mountPane("pane-b", ydocB, ben, memoryBackend.backend({ actor: ben }).comments!),
 };
 document.getElementById("mode")!.textContent = document.querySelector<MolatEditor>("#pane-a")!.view?.inputMode ?? "";
 
-/** Stands in for an OfflineProvider on Ana's copy: while "offline", her edits are only counted. */
-class DemoSyncSource implements SyncStatusSource {
-  status: SyncStatusValue = "synced";
-  pendingChanges = 0;
-  lastSyncedAt: number | null = Date.now();
-  error = null;
-  #listeners = new Set<() => void>();
-
-  onChange(listener: () => void): () => void {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  }
-
-  update(patch: Partial<Pick<DemoSyncSource, "status" | "pendingChanges" | "lastSyncedAt">>): void {
-    Object.assign(this, patch);
-    for (const listener of [...this.#listeners]) listener();
-  }
-}
-
-const syncSource = new DemoSyncSource();
+/** What Ana's badge shows: the connection between the two copies, as an OfflineProvider would report it. */
+const syncSource: SyncStatusSource & { lastSyncedAt: number } = {
+  get status() {
+    if (!connection.isOnline) return "offline";
+    return anaComments.waitingCount > 0 ? "syncing" : "synced";
+  },
+  get pendingChanges() {
+    return connection.waitingIn(ydocA) + anaComments.waitingCount;
+  },
+  lastSyncedAt: Date.now(),
+  error: null,
+  onChange: (listener) => {
+    const stops = [connection.onChange(listener), anaComments.onWaitingChange(listener)];
+    return () => stops.forEach((stop) => stop());
+  },
+};
 const syncToggle = document.getElementById("sync-toggle") as HTMLButtonElement;
-(document.getElementById("sync-status") as MolatSyncStatus).provider = syncSource;
-ydocA.on("update", (_update: Uint8Array, origin: unknown) => {
-  if (origin === fromPeer) return;
-  if (syncSource.status === "offline") syncSource.update({ pendingChanges: syncSource.pendingChanges + 1 });
+const waiting = document.getElementById("waiting-changes")!;
+syncSource.onChange(() => {
+  const { status, pendingChanges } = syncSource;
+  if (status === "synced") syncSource.lastSyncedAt = Date.now();
+  syncToggle.textContent = connection.isOnline ? "Go offline" : "Go online";
+  waiting.hidden = connection.isOnline;
+  waiting.textContent = `${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} waiting`;
 });
-let syncedTimer: ReturnType<typeof setTimeout> | undefined;
+(document.getElementById("sync-status") as MolatSyncStatus).provider = syncSource;
 syncToggle.addEventListener("click", () => {
-  // A click that comes before the last "synced" has fired cancels it.
-  clearTimeout(syncedTimer);
-  if (syncSource.status === "offline") {
-    syncToggle.textContent = "Go offline";
-    syncSource.update({ status: "syncing" });
-    syncedTimer = setTimeout(() => syncSource.update({ status: "synced", pendingChanges: 0, lastSyncedAt: Date.now() }), 800);
-  } else {
-    syncToggle.textContent = "Go online";
-    syncSource.update({ status: "offline" });
-  }
+  if (connection.isOnline) connection.goOffline();
+  else connection.goOnline();
 });
 
 // "Stream sample answer": a made-up model answer arrives in small pieces and joins the document block

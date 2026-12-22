@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlockSuggestions, findSuggestions, invertOperation, isBlockSuggestion, validateDoc } from "../src/index.ts";
-import type { Actor, BlockSuggestion, Doc, Editor } from "../src/index.ts";
+import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlockSuggestions, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
+import type { Actor, Block, BlockSuggestion, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
 import { outline } from "./suggest-doc.ts";
@@ -25,6 +25,13 @@ function editorOn(text: string, actor: Actor = user, isSuggesting = true): Edito
   const editor = createEditor({ doc, ...(selection ? { selection } : {}), actor, now: () => 0 });
   if (isSuggesting) expectOk(editor.run("setSuggesting", { on: true }));
   return editor;
+}
+
+/** The text block holding exactly `text`. */
+function findText(doc: Doc, text: string): Block {
+  const found = [...textBlocks(doc)].find((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("") === text);
+  if (!found) throw new Error(`no block with text "${text}"`);
+  return found;
 }
 
 /** Every suggestion id in the doc, text and block ones. */
@@ -187,6 +194,54 @@ describe("suggested removal of whole blocks (#543)", () => {
     expect(resolveAll(editor.doc, false)).toEqual(before);
   });
 
+  it("a pasted or inserted table is one suggested new block: accepting keeps all of it, rejecting takes all of it", () => {
+    const pasted = anchoredTable([["x", "y"], ["z", "w"]]);
+    const inserts: [string, (editor: Editor) => unknown][] = [
+      ["insertContent", (editor) => expectOk(editor.run("insertContent", { blocks: [{ id: "s", type: "paragraph", content: [{ text: "S" }] }, pasted, { id: "e", type: "paragraph", content: [{ text: "E" }] }] }))],
+      ["insertTable", (editor) => expectOk(editor.run("insertTable", { rows: 2, columns: 2 }))],
+    ];
+    for (const [name, insert] of inserts) {
+      const editor = editorOn("<p>a|b</p>");
+      const original = editor.doc;
+      insert(editor);
+      const table = editor.doc.blocks.find((block) => block.type === "table")!;
+      expect(table.suggestion?.kind, name).toBe("insert");
+      expect(tableGrid(table).ok, name).toBe(true);
+      // Changes the author makes in it belong to it, its structure too.
+      const cellText = table.children!.find((child) => child.type === "table_row")!.children![0]!.children![0]!.id;
+      expectOk(editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: { blockId: cellText, offset: 0 }, head: { blockId: cellText, offset: 0 } } }));
+      expectOk(editor.run("insertText", { text: "new " }));
+      for (const command of ["insertRowAfter", "insertColumnAfter", "toggleHeaderRow", "deleteColumn"]) expectOk(editor.run(command));
+      expect(findBlockSuggestions(editor.doc).filter((found) => found.blockId !== table.id && found.blockId.startsWith(table.id)), name).toEqual([]);
+      expect(resolveAll(editor.doc, false), name).toEqual(original);
+      const accepted = resolveAll(editor.doc, true);
+      const { suggestion: _gone, ...kept } = editor.doc.blocks.find((block) => block.id === table.id)!;
+      expect(accepted.blocks.find((block) => block.id === table.id), name).toEqual(kept);
+      expect(suggestionIds(accepted), name).toEqual([]);
+      // Someone else can suggest text in it, but no rows or columns.
+      const other = createEditor({ doc: editor.doc, selection: caretAt(cellText, 0), actor: { kind: "user", id: "other" }, now: () => 0 });
+      expectOk(other.run("setSuggesting", { on: true }));
+      expect(codeOf(other.run("insertRowAfter")), name).toBe("suggestion_unsupported");
+      expectOk(other.run("insertText", { text: "o" }));
+      expect(resolveAll(other.doc, false), name).toEqual(original);
+    }
+  });
+
+  it("merging cells is refused in terms of the table, with text in them and without, and works in the author's own new table", () => {
+    const filled = docWith(anchoredTable([["x", "y"]]));
+    const empty = JSON.parse(JSON.stringify(filled).replaceAll(/\{"text":"[xy]"\}/g, "")) as Doc;
+    for (const doc of [filled, empty]) {
+      const editor = createEditor({ doc, actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      const refused = editor.run("mergeCells", { cellIds: ["x", "y"] });
+      expect(refused.ok ? "" : refused.error.message).toContain("changing the structure of a table");
+      expect(editor.doc).toEqual(doc);
+      expectOk(editor.run("insertTable", { rows: 1, columns: 2 }));
+      const table = editor.doc.blocks.find((block) => block.suggestion?.kind === "insert")!;
+      expectOk(editor.run("mergeCells", { cellIds: table.children!.flatMap((row) => row.children ?? []).map((cell) => cell.id) }));
+    }
+  });
+
   it("removing all of a cell's blocks leaves it a suggested empty line", () => {
     const table = anchoredTable([["x", "y"]]);
     const doc = docWith(table);
@@ -274,6 +329,57 @@ describe("suggested removal of whole blocks (#543)", () => {
       expect(codeOf(editor.apply({ ops: [{ type: "remove_block", blockId: "b1" }], actor: user }))).toBe("suggestion_unsupported");
       expect(editor.doc).toEqual(doc);
     }
+  });
+
+  it("refuses to remove a container that holds someone else's pending change, at any depth (#722)", () => {
+    const text = "<bq><p>|ab</p><ul><li><p>cd</p></li><li><p>ef</p><ul><li><p>gh</p></li></ul></li></ul></bq><p>ij</p>";
+    const suggest = (by: Actor, op: Operation) => {
+      const editor = editorOn(text, by);
+      const blockId = findText(editor.doc, "gh").id;
+      expectOk(editor.apply({ ops: [{ ...op, blockId } as Operation], actor: by }));
+      return { doc: editor.doc, blockId };
+    };
+    const retype: Operation = { type: "set_block", blockId: "", blockType: "heading", attrs: { level: 1 } };
+    const removal = (doc: Doc) => {
+      const editor = createEditor({ doc, actor: user, now: () => 0 });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      return { editor, result: editor.apply({ ops: [{ type: "remove_block", blockId: doc.blocks[0]!.id }], actor: user }) };
+    };
+
+    const theirs = suggest(agent, retype);
+    const refused = removal(theirs.doc);
+    expect(codeOf(refused.result)).toBe("suggestion_unsupported");
+    expect(refused.result.ok ? null : refused.result.error.details).toMatchObject({ blockId: theirs.blockId });
+    expect(refused.editor.doc).toEqual(theirs.doc);
+
+    // The actor's own change goes with it, and so does what someone else suggested removing: that goes either way.
+    expectOk(removal(suggest(user, retype).doc).result);
+    const alsoRemoved = removal(suggest(agent, { type: "remove_block", blockId: "" }).doc);
+    expectOk(alsoRemoved.result);
+    expect(outline(resolveAll(alsoRemoved.editor.doc, true))).toEqual(["ij"]);
+  });
+
+  it("with everything before it in its quote or item suggested for removal, Backspace never joins text outside (#722)", () => {
+    for (const text of ["<p>ab</p><bq><p>cd</p><p>|ef</p></bq>", "<p>ab</p><ul><li><p>cd</p><p>|ef</p></li></ul>", "<p>ab</p><bq><bq><p>cd</p></bq><p>|ef</p></bq>"]) {
+      const editor = editorOn(text);
+      expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: findText(editor.doc, "cd").id }], actor: user }));
+      const before = editor.doc;
+      // The direct edit moves the block out of the quote or item, which can't be suggested yet.
+      expect(codeOf(editor.run("deleteBackward")), text).toBe("suggestion_unsupported");
+      expect(editor.doc).toEqual(before);
+    }
+  });
+
+  it("at the top, with only removed blocks before it, Backspace turns a heading into text as in a direct edit (#722)", () => {
+    const steps = (isSuggesting: boolean) => {
+      const editor = editorOn("<p>ab</p><h2>|cd</h2><p>ef</p>", user, isSuggesting);
+      expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b1" }], actor: user }));
+      expectOk(editor.run("deleteBackward"));
+      return editor.doc;
+    };
+    const suggested = steps(true);
+    expect(render(resolveAll(suggested, true))).toBe(render(steps(false)));
+    expect(resolveAll(suggested, false)).toEqual(editorOn("<p>ab</p><h2>|cd</h2><p>ef</p>").doc);
   });
 
   it("text joined for real into or out of a removed block is never lost with it, nor kept with it", () => {
@@ -732,6 +838,95 @@ describe("the block suggestion field", () => {
     const split = applyOperation(state.doc, { type: "split_block", blockId: "b1", offset: 1, newBlockId: "n1" }, state.schema);
     if (!split.ok) throw new Error(split.error.message);
     expect(split.value.doc.blocks.map((block) => block.suggestion)).toEqual([undefined, suggestion, undefined]);
+  });
+});
+
+describe("a suggestion kind from a newer client (#722)", () => {
+  const newer = { kind: "glow", suggestion: "s-new", author: agent, where: { parent: null, after: "b1" } } as unknown as BlockSuggestion;
+  const docWithIt = (suggestion: unknown = newer): Doc => ({
+    blocks: [
+      { id: "b1", type: "paragraph", content: [{ text: "ab" }] },
+      { id: "b2", type: "paragraph", content: [{ text: "cd" }], suggestion: suggestion as BlockSuggestion },
+      { id: "b3", type: "paragraph", content: [{ text: "ef" }], suggestion: { kind: "remove", suggestion: "s1", author: agent } },
+    ],
+  });
+  const suggestionOn = (doc: Doc, id: string) => doc.blocks.find((block) => block.id === id)?.suggestion;
+
+  it("loads, counts as none, and is listed as unknown content", () => {
+    const editor = createEditor({ doc: docWithIt(), actor: user });
+    expect(editor.doc).toEqual(docWithIt());
+    expect(findBlockSuggestions(editor.doc).map((found) => found.blockId)).toEqual(["b3"]);
+    expect(findUnknownContent(editor.doc, editor.schema)).toEqual([{ kind: "suggestion", name: "glow", blockId: "b2" }]);
+    const read = readDoc(editor.doc);
+    if (!read.ok) throw new Error(read.error.message);
+    expect(read.value.blocks.map((block) => block.suggestion?.kind)).toEqual([undefined, undefined, "remove"]);
+  });
+
+  it("is still there after typing, a type change, a split, accept all, reject all and undo", () => {
+    for (const review of ["acceptSuggestions", "rejectSuggestions"]) {
+      const editor = createEditor({ doc: docWithIt(), actor: user, now: () => 0, selection: caretAt("b2", 1) });
+      expectOk(editor.run("insertText", { text: "X" }));
+      expectOk(editor.run("setBlockType", { type: "heading", attrs: { level: 1 } }));
+      expectOk(editor.run("splitBlock"));
+      expectOk(editor.run(review, { suggestions: ["s1"] }));
+      expect(suggestionOn(editor.doc, "b2")).toEqual(newer);
+      expect(codeOf(editor.run(review, { suggestions: ["s-new"] }))).toBe("suggestion_not_found");
+      while (editor.can("undo")) expectOk(editor.run("undo"));
+      expect(editor.doc).toEqual(docWithIt());
+    }
+  });
+
+  it("is not replaced by a new suggestion: a change, a join or a removal of its block, or of a quote around it, is refused with what to do", () => {
+    const inQuote: Doc = { blocks: [docWithIt().blocks[0]!, { id: "q", type: "blockquote", children: [docWithIt().blocks[1]!] }] };
+    const cases: readonly [Doc, Operation][] = [
+      [docWithIt(), { type: "set_block", blockId: "b2", blockType: "heading", attrs: { level: 1 } }],
+      [docWithIt(), { type: "merge_block", blockId: "b2", intoBlockId: "b1" }],
+      [docWithIt(), { type: "remove_block", blockId: "b2" }],
+      [inQuote, { type: "remove_block", blockId: "q" }],
+    ];
+    for (const [doc, op] of cases) {
+      const editor = createEditor({ doc, actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      const result = editor.apply({ ops: [op], actor: user });
+      expect(result.ok ? null : result.error, op.type).toMatchObject({ code: "suggestion_unsupported", message: expect.stringContaining("a suggestion this version can't read"), details: { blockId: "b2" } });
+      expect(editor.doc).toEqual(doc);
+    }
+  });
+
+  it("doesn't stop typing on its block while suggesting, nor any direct edit, which keeps it", () => {
+    const suggesting = createEditor({ doc: docWithIt(), actor: user, selection: caretAt("b2", 1) });
+    expectOk(suggesting.run("setSuggesting", { on: true }));
+    expectOk(suggesting.run("insertText", { text: "X" }));
+    expectOk(suggesting.run("splitBlock"));
+    expect(suggestionOn(suggesting.doc, "b2")).toEqual(newer);
+    const direct = createEditor({ doc: docWithIt(), actor: user });
+    expectOk(direct.apply({ ops: [{ type: "set_block", blockId: "b2", blockType: "heading", attrs: { level: 1 } }], actor: user }));
+    expect(suggestionOn(direct.doc, "b2")).toEqual(newer);
+    expectOk(direct.apply({ ops: [{ type: "remove_block", blockId: "b2" }], actor: user }));
+    expect(suggestionOn(direct.doc, "b2")).toBeUndefined();
+  });
+
+  it("a local edit can't add one the document doesn't have; a remote one can", () => {
+    const plain: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [{ text: "ab" }] }] };
+    const block: Block = { id: "n1", type: "paragraph", content: [], suggestion: newer };
+    for (const op of [{ type: "set_block", blockId: "b1", suggestion: newer }, { type: "insert_block", parentId: null, index: 0, block }] as const) {
+      const editor = createEditor({ doc: plain, actor: user });
+      expect(codeOf(editor.apply({ ops: [op], actor: user })), op.type).toBe("schema_violation");
+      const applied = applyOperation(editor.doc, op, editor.schema);
+      expect(applied.ok).toBe(true);
+    }
+  });
+
+  it("must still be an object with a kind, within the limits on size and nesting", () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 100; i++) deep = [deep];
+    for (const bad of [{ kind: "" }, { kind: 7 }, { suggestion: "s1" }, { kind: "k".repeat(300) }, { kind: "glow", deep }, { kind: "glow", wide: Array.from({ length: 10_001 }, () => 0) }, { kind: "glow", at: new Date(0) }]) {
+      expect(isUnknownBlockSuggestion(bad)).toBe(false);
+      const result = validateDoc(docWithIt(bad), defaultSchema);
+      expect(result.ok, Object.keys(bad).join()).toBe(false);
+    }
+    // A known kind with a field it doesn't take is not a newer kind.
+    expect(isUnknownBlockSuggestion({ kind: "remove", suggestion: "s1", author: agent, extra: 1 })).toBe(false);
   });
 });
 

@@ -90,6 +90,27 @@ block always stays in its text. Moving a block never touches its text.
 - **Inline atoms are embeds**: `{ type, attrs?, extra? }`, with their marks as formatting attributes.
 - Inserted text always carries an explicit attribute set, so it never picks up marks from its
   neighbours; marks are exactly what the operation said.
+- **Every edit ends formatting with its own markers** (`src/format-ends.ts`, #788). Yjs stores
+  formatting as markers between characters: a value holds until the next marker for its key. On its
+  own it leaves the end of a range to a marker that is already there, or restores the old value just before
+  one. A concurrent edit that deletes that marker then lets the value run on over text nobody
+  formatted, into the next block. So after an edit, for each key it formatted, and each key with a marker where
+  it deleted text:
+  - where its range ends, there is a marker the edit wrote itself;
+  - a value it writes that goes on after that has such an end too, where that value stopped before.
+
+  The text reads the same, and clients from before #788 read it the same way. They still write the old way, so
+  formatting can spread when one of them takes part. Text it has spread to in a stored document can't be
+  told from text someone formatted, so nothing repairs it.
+- **Our reading of a change writes nothing** (`src/text-delta.ts`). Yjs's `event.delta` deletes markers
+  that look redundant. While an update waits for one it builds on, Yjs has applied only its deletions,
+  so a marker that is needed can look so. Someone who edits in that state still stores the formatting
+  they see at that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
+  A client that only watches can still write, rarely: after a remote change, Yjs's own cleanup deletes
+  markers it finds redundant, and that deletion is sent to everyone.
+- **Only strings, embeds and shared types are content.** A peer can store other kinds of item in a
+  shared text. Nothing shows them, but Yjs counts them in its indexes, so typing in such a text can
+  land in the wrong place (#808).
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
   types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
   text at once, and both are stored. The text then shows only one, the same on every replica: the
@@ -97,7 +118,12 @@ block always stays in its text. Moving a block never touches its text.
   touch such marks are sent as `remove_mark` + `add_mark` for the range, from what the text shows,
   and a local `remove_mark`, or an `add_mark` that clears a conflicting mark, also clears hidden
   marks on its range so they never reappear.
-  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
+  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both. With none,
+  the engine's default schema gives the mark rules, as it does for an editor created without one
+  (#729). Before that, clients with no schema stored `comment`, `insertion` and `deletion` by type
+  alone, so a second one replaced the first. Such keys are still read, and removing the mark clears
+  them; a mark stored under both keys shows once. A tab still running that older code with no schema
+  deletes comments and suggestions stored the new way when it removes formatting from the same text.
 
 ## Review marks
 
@@ -279,7 +305,7 @@ children at once, such as the cells of a table row deleted by two column deletes
 either, and the same goes for the blocks above it; it shows again once a child is stored in it.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
 engine's default schema does (the one an editor created without a schema uses). This differs
-from the binding's other uses of the schema, where "no schema" means every type is allowed
+(like the mark rules above) from the binding's other uses of the schema, where "no schema" means every type is allowed
 anywhere. Other blocks with no stored child (atoms, text blocks, containers of types the schema
 doesn't know, which the editor accepts empty) are not affected, and neither is the smallest block
 of a parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).
@@ -289,6 +315,36 @@ level and its children's results (`createPlacer`), and the recursion goes only t
 within the limit.
 
 Removing a block deletes its entry and the entries of everything shown below it.
+
+**Emptied documents.** People can together remove or move away the last blocks, and the engine
+refuses a document with none. When no block is shown, `readDoc` and every binding show a
+placeholder instead (`placeholder.ts`, #737): one empty block of the schema's default type.
+- It is not stored while nobody edits it. Opening or watching the document writes nothing.
+- The first local operation that names it stores it, in the same transaction, as an ordinary block
+  entry and shared text. Those items are written as a reserved Yjs client (2^32 or above, where Yjs
+  never picks one) with fixed clocks, not as the person's client. So replicas that store it at once
+  write the very same items, Yjs merges them, and what each person types lands in one text.
+- The client and the block's id come from a hash of the block's type and attrs, the version of its
+  stored form (`storedForm`) and a round. The round is the first whose client has written nothing,
+  so a placeholder that was stored and removed is never used again, and one that was only shown is.
+  A round is also passed over when something else is stored under its client, its block id or its
+  text's key.
+  **Anything that changes the stored items has to change `storedForm`**: two different contents under
+  one client would leave replicas apart for good. The items also depend on the order in which Yjs
+  writes a new `Y.Text` and `Y.Map`. That order is the same in every Yjs 13.6 release up to 13.6.33,
+  so `@molat/sync` takes `~13.6.9`: check the pinned bytes in `emptied-doc.test.ts` before allowing
+  another minor version. Every package here that depends on Yjs takes the same range. Releases before 13.6.9 lack an export `isSafePeerUpdate` needs
+  (`Y.ContentDoc`), and Yjs 14 (pre-releases so far) does not work.
+- The reserved client can be worked out by anyone. Someone who may edit can write something else
+  under it and so make others' text in the placeholder go, as they could by deleting the text or by
+  writing as any other client; it must only never make an editor throw.
+- Updates Yjs holds back can be waiting for the placeholder's items. They stay held back while the
+  edit stores it, and are applied right after in a transaction of their own, so the editor gets
+  them as a peer's change (#754).
+- It goes when another block is shown and it was not stored: after an undo of a removal, for example.
+- A document that never had a block still reads as `{ blocks: [] }`; whoever opens it first writes its
+  starting content. The two are told apart by the keys of removed entries, which Yjs keeps.
+- Clients with different default blocks show different placeholders, and each one stored is a block.
 
 **Re-inserting a removed id** (undo of `remove_block` or `merge_block`): blocks a peer put under
 that id while it was removed are stored but hidden. The insert deletes them in the same
@@ -336,6 +392,60 @@ gets `set_block` plus a full text replace for that block.
   If the original is merged or removed first, or its type is not allowed where the split-off
   block is shown, the binding writes the schema's default block type and its default attrs
   instead (or the first text type the parent allows, when the parent refuses the default). An explicit empty type on such a block (the inverse of an operation) counts as no type.
+  A block whose new `parent` waits keeps its last place only while its type may be there. When its
+  type is stored and the last parent's stored type doesn't allow it (it was moved and retyped, and
+  the type landed first), it is not shown, as `readDoc` has it, until its parent lands (#736).
+  Removing a block locally while its `type` waits would lose that type: it lands in the removed
+  entry. So the binding looks up the waiting type and attrs among the updates Yjs holds back
+  (`heldBackValues`), and undoing the removal stores those instead of the ones the block showed, if
+  the block's parent and children allow that type where it comes back. They may not: of a block moved
+  and retyped at once, both wait, and undo puts it back under its old parent. Then the type it showed
+  is stored, or, when it showed none, the first type of its kind that fits there. The lookup finds
+  the value Yjs will end with, also when several people set it at once, as far as the updates it
+  depends on were received.
+
+## Blocks the schema doesn't allow
+
+Two edits that are each valid can combine into something the schema refuses: a list becomes a task
+list while someone adds a list item, or a paragraph becomes code while someone makes a word in it bold
+(#748, #753). Yjs keeps both. Such a block is **shown in another form and stored as it was**.
+Everyone works out the same form from what is stored (`src/shown-form.ts`), so `readDoc`, every editor, a
+fresh load and the server's REST, MCP and exports show the same, and nobody writes anything for it.
+
+| Stored | Shown |
+|---|---|
+| A type its parent (as shown) doesn't allow | The first type the parent allows of the same kind that can hold the same children. The parent comes first, so the rule runs down the tree |
+| ... and there is none, or the block is an atom | No type (`""`), which an editor shows anywhere, read-only |
+| A type of another kind than the block's, or a required attr missing or refused by its `validate` | No type |
+| Attrs the shown type can't have, or values it refuses | Left out |
+| Marks the block's type can't have | Left out |
+| A line break or a mention in a code block | A newline; `@` and the mention's label, or its id |
+| Another inline item the schema has but not in this block | Its name in brackets, such as `[sticker]` |
+| A type, mark or inline item the schema doesn't have | As it is |
+
+A block that fits where it is, which is nearly all of them, has no state for this and isn't changed.
+
+**What is stored when someone edits such a block** is what they changed, and nothing else. The rest of the binding works in
+what is stored; `applyShown` translates the editor's operations before they are applied, and
+`sendStored` those for the editor. So:
+
+- Typing in an item shown as a task stores the text. Ticking it stores `checked`. The type is stored only
+  when they choose another one. When the list's type changes back, the item is what it was.
+- Offsets are mapped past the line breaks and mentions that show as text, which are one long where they are
+  stored. An edit inside a mention's name first stores the mention as that text; an edit beside it doesn't. Other
+  editors, which show that text already, get only the difference, so carets in and beside the name stay.
+- Splitting, joining, moving, or removing and undoing keeps the hidden parts (`removedForms` holds
+  the last 1000 removed blocks that had any).
+
+While a block's type is on its way, an open editor keeps the last one it saw (see "Out-of-order updates") and shows the
+blocks inside it to match, where `readDoc` has no type for it yet and shows them as stored. They agree again when the
+type arrives.
+
+When a change gives a block another form, the operations for it follow in the same transaction, after those of
+the change: `set_block`, or removals and insertions in its text. The engine checks the schema at the end
+of a transaction, so what comes in between may break it. Past 100 such operations in one block's text, the whole text is
+replaced instead. The work is linear in the blocks and items whose form is looked at: those the change touched, and the
+children of those whose type changed.
 
 ## Values from peers
 
@@ -442,7 +552,15 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.
-- Constraints that depend on block types and two operations together (marks or atoms a block
-  type does not allow after a concurrent type change, a child type a container does not allow)
-  are not repaired here. That is schema normalization, which belongs to the engine. The same goes for a block shown at the top
-  level after a cycle when its type is not in `topLevel`.
+- The person who added a line break or a mention can't undo that one step while it shows as text
+  (see "Blocks the schema doesn't allow"): undo changes nobody's text and reports a conflict. Their
+  other steps still undo. An operation that replaces content in place would lift this (#770).
+- Two people who edit inside one mention's name at the same time, while it shows as text, both store it as
+  text: the name is there twice. Nothing is lost, and both editors show the same.
+- An agent that gives such a block another type gets a reply worked out before the stored formatting shows
+  again, so its hash doesn't match the next read. An edit with that hash is refused as a version conflict.
+- Deleting text with hidden formatting and undoing that brings the text back without the
+  formatting, since the editor never had it.
+- Undoing the retype of a list fails when someone else has added an item to it since (#755).
+- Replicas running a version from before #748 refuse a document that holds such blocks, as they
+  always did. Deploy server and clients together.

@@ -1,5 +1,5 @@
-import { defaultSchemaSpec, isTextRun } from "@molat/engine";
-import type { Attrs, Block, Inline, Mark, SchemaSpec } from "@molat/engine";
+import { defaultSchemaSpec, isTextRun, schemaWithBlocks } from "@molat/engine";
+import type { Attrs, AttrSpec, Block, BlockDefinition, Inline, Mark, SchemaSpec } from "@molat/engine";
 import { fromHTML } from "@molat/format";
 
 const MAX_LEVELS = 200;
@@ -8,12 +8,19 @@ const MAX_LEVELS = 200;
  * The blocks pasted HTML stands for, read with the default read options: links and images that
  * aren't safe are dropped, and comment and suggestion marks are dropped with their text kept (a
  * reviewed passage then reads old and new text side by side). Names `schema` doesn't know are
- * dropped too (see `withoutUnknownNames`). Null when the HTML can't be read (too long, nested too
- * deep), so the view pastes the plain text instead.
+ * dropped too, and so is what lacks an attr it needs (see `withoutUnknownNames`). Null when the
+ * HTML can't be read (too long, nested too deep), so the view pastes the plain text instead.
  */
 export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
-  const result = fromHTML(html, schema);
+  const result = fromHTML(html, schema, { readsUnknownByTag: true });
   return result.ok ? withoutUnknownNames(result.value.blocks, schema) : null;
+}
+
+/** The default schema with an app's blocks, for reading what is pasted. A block named like another one is left out rather than refused with the rest. */
+export function pasteSchema(customBlocks: readonly BlockDefinition[]): SchemaSpec {
+  const byType = new Map<string, BlockDefinition>();
+  for (const block of customBlocks) if (!has(defaultSchemaSpec.blocks, block.type) && !has(defaultSchemaSpec.atoms, block.type) && !byType.has(block.type)) byType.set(block.type, block);
+  return schemaWithBlocks(defaultSchemaSpec, [...byType.values()]);
 }
 
 const has = (record: object, name: string): boolean => Object.prototype.hasOwnProperty.call(record, name);
@@ -24,13 +31,18 @@ function knownAttrs(attrs: Attrs | undefined, spec: { readonly attrs?: Readonly<
   return Object.keys(kept).length > 0 ? { attrs: kept } : {};
 }
 
+/** Whether an attr without a default is missing: the engine refuses such a block, mark or atom. */
+function lacksAttr(attrs: Attrs | undefined, spec: { readonly attrs?: Readonly<Record<string, AttrSpec>> }): boolean {
+  return Object.entries(spec.attrs ?? {}).some(([name, attr]) => attr.default === undefined && !(attrs && has(attrs, name)));
+}
+
 function knownInlines(content: readonly Inline[], schema: SchemaSpec): Inline[] {
   const out: Inline[] = [];
   for (const inline of content) {
-    const marks: Mark[] = (inline.marks ?? []).filter((mark) => has(schema.marks, mark.type)).map((mark) => ({ type: mark.type, ...knownAttrs(mark.attrs, schema.marks[mark.type]) }));
+    const marks: Mark[] = (inline.marks ?? []).filter((mark) => has(schema.marks, mark.type) && !lacksAttr(mark.attrs, schema.marks[mark.type]!)).map((mark) => ({ type: mark.type, ...knownAttrs(mark.attrs, schema.marks[mark.type]) }));
     const withMarks = marks.length > 0 ? { marks } : {};
     if (isTextRun(inline)) out.push({ text: inline.text, ...withMarks });
-    else if (has(schema.atoms, inline.type)) out.push({ type: inline.type, ...knownAttrs(inline.attrs, schema.atoms[inline.type]), ...withMarks });
+    else if (has(schema.atoms, inline.type) && !lacksAttr(inline.attrs, schema.atoms[inline.type]!)) out.push({ type: inline.type, ...knownAttrs(inline.attrs, schema.atoms[inline.type]), ...withMarks });
   }
   return out;
 }
@@ -39,22 +51,26 @@ function knownInlines(content: readonly Inline[], schema: SchemaSpec): Inline[] 
  * The blocks with every block, mark, atom and attr name `schema` doesn't know taken out, and every
  * `extra` field: pasting is a local edit, and the engine refuses a local edit that brings in a name
  * neither the schema nor the document has. A block of unknown type becomes its text as a default
- * block, or, for a container, its known children; an unknown atom block goes.
+ * block, or, for a container, its known children; an unknown atom block goes. A block, mark or atom
+ * that lacks a required attr is treated the same way.
  */
 export function withoutUnknownNames(blocks: readonly Block[], schema: SchemaSpec): Block[] {
   // Explicit stack of lists being converted, each with how far it has got: the top list is finished
   // before the one below resumes, so blocks keep their document order.
   const root: Block[] = [];
-  const stack: { source: readonly Block[]; next: number; target: Block[]; depth: number }[] = [{ source: blocks, next: 0, target: root, depth: 0 }];
+  const stack: { source: readonly Block[]; next: number; target: Block[]; depth: number; filler?: Block }[] = [{ source: blocks, next: 0, target: root, depth: 0 }];
   while (stack.length > 0) {
     const frame = stack[stack.length - 1]!;
     if (frame.next >= frame.source.length || frame.depth > MAX_LEVELS) {
       stack.pop();
+      // A container that lost all it held keeps an empty line, as the engine takes no empty container.
+      if (frame.filler && frame.target.length === 0) frame.target.push(frame.filler);
       continue;
     }
     const block = frame.source[frame.next++]!;
     const { target, depth } = frame;
-    const spec = has(schema.blocks, block.type) ? schema.blocks[block.type] : undefined;
+    const known = has(schema.blocks, block.type) ? schema.blocks[block.type] : undefined;
+    const spec = known && !lacksAttr(block.attrs, known) ? known : undefined;
     if (!spec) {
       if (block.content) target.push({ id: block.id, type: schema.defaultBlock, content: knownInlines(block.content, schema) });
       else if (block.children) stack.push({ source: block.children, next: 0, target, depth: depth + 1 });
@@ -65,7 +81,8 @@ export function withoutUnknownNames(blocks: readonly Block[], schema: SchemaSpec
     else if (spec.kind === "container") {
       const children: Block[] = [];
       target.push({ ...base, children });
-      stack.push({ source: block.children ?? [], next: 0, target: children, depth: depth + 1 });
+      const filler = spec.children?.includes(schema.defaultBlock) ? { filler: { id: `${block.id}-text`, type: schema.defaultBlock, content: [] } } : {};
+      stack.push({ source: block.children ?? [], next: 0, target: children, depth: depth + 1, ...filler });
     } else target.push(base);
   }
   return root;

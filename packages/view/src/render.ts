@@ -46,6 +46,8 @@ export interface RenderedBlock {
 }
 
 export const ATOM_ATTR = "data-atom";
+/** The attrs of what an element shows, as JSON, where its tag can't say them: a copy pasted back is read from them. */
+export const ATTRS_ATTR = "data-attrs";
 export const FILLER_ATTR = "data-molat-filler";
 export const BLOCK_ATTR = "data-block-id";
 /** Set on a block or inline atom whose type neither the schema nor any renderer knows: it is shown read-only. */
@@ -117,6 +119,8 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   },
   task_item: (b, d) => {
     const li = element(d, "li");
+    // Copied with the item, also when the copy starts after its checkbox.
+    li.dataset.checked = String(b.attrs?.checked === true);
     const box = nonEditable(element(d, "input"));
     box.type = "checkbox";
     box.checked = b.attrs?.checked === true;
@@ -146,9 +150,14 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
     const col = element(d, "col");
     const width = b.attrs?.width;
     if (typeof width === "number" && Number.isFinite(width) && width > 0) col.style.width = `${Math.min(width, MAX_COLUMN_WIDTH)}px`;
+    if (b.attrs?.header === true) col.setAttribute(ATTRS_ATTR, '{"header":true}');
     return { dom: col };
   },
-  table_row: (_b, d) => ({ dom: element(d, "tr") }),
+  table_row: (b, d) => {
+    const tr = element(d, "tr");
+    if (b.attrs?.header === true) tr.setAttribute(ATTRS_ATTR, '{"header":true}');
+    return { dom: tr };
+  },
   table_cell: (_b, d) => ({ dom: element(d, "td") }),
   table_header: (_b, d) => ({ dom: element(d, "th") }),
   image: (b, d) => {
@@ -177,6 +186,7 @@ export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {
     const a = element(d, "a");
     // A link from a collaborator, an agent or a paste must not run script when activated.
     if (typeof m.attrs?.href === "string" && isSafeLinkUrl(m.attrs.href)) a.setAttribute("href", m.attrs.href);
+    if (typeof m.attrs?.title === "string") a.setAttribute(ATTRS_ATTR, JSON.stringify({ title: m.attrs.title }));
     return a;
   },
   highlight: (m, d) => {
@@ -218,6 +228,7 @@ function wrapInMarks(node: Node, marks: readonly Mark[] | undefined, doc: Docume
 function renderAtom(atom: InlineAtom, doc: Document, renderers: Renderers, schema: SchemaSpec | undefined): HTMLElement {
   const el = (Object.hasOwn(renderers.atoms, atom.type) ? renderers.atoms[atom.type] : undefined)?.(atom, doc) ?? unknownAtomView(atom, doc, schema);
   el.setAttribute(ATOM_ATTR, atom.type);
+  if (atom.attrs && Object.keys(atom.attrs).length > 0) el.setAttribute(ATTRS_ATTR, JSON.stringify(atom.attrs));
   if (el.tagName !== "BR") el.contentEditable = "false";
   return el;
 }

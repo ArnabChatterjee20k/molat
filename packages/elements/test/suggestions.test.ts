@@ -450,6 +450,104 @@ describe("<molat-suggestions-panel>", () => {
     expect(document.activeElement).toBe(acceptS3());
   });
 
+  test("pressing Accept or Reject with the keyboard moves focus to the next suggestion, then back, then to the panel", async () => {
+    const controller = setup();
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const press = async (suggestion: string, action: string) => {
+      const pressed = root.querySelector<HTMLButtonElement>(`[data-suggestion="${suggestion}"] [data-action="${action}"]`)!;
+      pressed.focus();
+      pressed.click();
+      await settle();
+    };
+    const focused = () => {
+      const active = document.activeElement!;
+      return [active.closest("[data-suggestion]")?.getAttribute("data-suggestion"), active.getAttribute("data-action")];
+    };
+    // s2 and s3 share a block, so its list is drawn again; s1's block goes altogether.
+    await press("s2", "reject");
+    expect(focused()).toEqual(["s3", "reject"]);
+    await press("s3", "accept");
+    expect(focused()).toEqual(["s1", "accept"]);
+    await press("s1", "accept");
+    expect(document.activeElement).toBe(root.querySelector(".molat-suggestions-panel"));
+    controller.run("undo");
+    await settle();
+    const acceptAll = root.querySelector<HTMLButtonElement>('[data-action="accept-all"]')!;
+    acceptAll.focus();
+    acceptAll.click();
+    await settle();
+    expect(document.activeElement).toBe(root.querySelector(".molat-suggestions-panel"));
+  });
+
+  test("holding Enter down on Accept presses it once", async () => {
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, setup());
+    const accept = root.querySelector('[data-suggestion="s1"] [data-action="accept"]')!;
+    const keydown = (repeat: boolean) => {
+      const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+      accept.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect([keydown(false), keydown(true)]).toEqual([false, true]);
+  });
+
+  test("when someone else resolves the focused suggestion, focus goes to the next one's text, not its Accept", async () => {
+    const controller = setup();
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    root.querySelector<HTMLButtonElement>('[data-suggestion="s1"] [data-action="accept"]')!.focus();
+    controller.run("rejectSuggestion", { suggestion: "s1" });
+    await settle();
+    expect(document.activeElement).toBe(root.querySelector('[data-suggestion="s2"] [data-action="show"]'));
+  });
+
+  test("focus on an author's row stays with that author when someone else resolves suggestions, and never goes to another author's Accept", async () => {
+    const controller = setup();
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    button(root, "Accept all from ada").focus();
+    // The writer's row comes first now.
+    controller.run("rejectSuggestion", { suggestion: "s1" });
+    await settle();
+    expect([...root.querySelectorAll(".molat-suggestions-author-name")].map((name) => name.textContent)).toEqual(["writer (m1) (1)", "ada (1)"]);
+    expect(document.activeElement).toBe(button(root, "Accept all from ada"));
+    // Ada's row is gone.
+    controller.run("rejectSuggestion", { suggestion: "s3" });
+    await settle();
+    expect(document.activeElement).toBe(root.querySelector('[data-suggestion="s2"] [data-action="show"]'));
+  });
+
+  test("typing in a block draws only that block's suggestions again, however many others there are", async () => {
+    const elementsMade = async (blockCount: number): Promise<number> => {
+      const blocks = Array.from({ length: blockCount }, (_, n): Block => ({ id: `b${n}`, type: "paragraph", content: [{ text: "Some " }, { text: "old", marks: [deletion(`r${n}`, ada)] }, { text: "new", marks: [insertion(`r${n}`, ada)] }] }));
+      const controller = createTestEditor({ doc: { blocks } });
+      const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+      const rows = [...root.querySelectorAll(".molat-suggestions-block")];
+      const made = vi.spyOn(document, "createElement");
+      controller.apply({ ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "Oh! " }] }], actor: ada, addToHistory: false });
+      await settle();
+      const count = made.mock.calls.length;
+      made.mockRestore();
+      const after = [...root.querySelectorAll(".molat-suggestions-block")];
+      expect(after[1]!.textContent).toContain("Oh! Some");
+      expect(after.map((row, n) => row === rows[n])).toEqual(rows.map((_, n) => n !== 1));
+      return count;
+    };
+    const few = await elementsMade(5);
+    expect(few).toBeGreaterThan(0);
+    expect(await elementsMade(200)).toBe(few);
+  });
+
+  test("a suggestion made or moved shows in its place, with the others' rows kept", async () => {
+    const controller = setup();
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const order = () => [...root.querySelectorAll(".molat-suggestions-block")].map((block) => block.getAttribute("data-block"));
+    const first = root.querySelector('[data-block="p1"]');
+    const added: Block = { id: "p0", type: "paragraph", content: [{ text: "now", marks: [insertion("s0", ada)] }] };
+    controller.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: added }], actor: ada, addToHistory: false });
+    expect(order()).toEqual(["p1", "p0", "p2"]);
+    controller.apply({ ops: [{ type: "move_block", blockId: "p2", parentId: null, index: 0 }], actor: ada, addToHistory: false });
+    expect(order()).toEqual(["p2", "p1", "p0"]);
+    expect(root.querySelector('[data-block="p1"]')).toBe(first);
+  });
+
   test("Accept all and Reject all resolve every suggestion in one undo step", async () => {
     const controller = setup();
     const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);

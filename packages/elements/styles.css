@@ -938,6 +938,26 @@ molat-toolbar .molat-bar {
   padding: 8px 12px 10px;
 }
 
+.molat-comment-form .molat-comment-error {
+  margin: 0;
+}
+
+/* Straight in the popover, with no form around them: inset like one. */
+.molat-comment-error[data-load] {
+  margin: 8px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.molat-comment-status {
+  margin: 10px 12px 0;
+  color: var(--molat-text-muted);
+}
+
+/* No comments read yet. */
+.molat-comment-list:empty,
+.molat-comment-status[hidden],
+.molat-comment-button[hidden],
 .molat-comment-form[hidden],
 .molat-comment-threads[hidden],
 .molat-comment-error[hidden],
@@ -960,6 +980,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-comment-input:focus-visible,
+.molat-comment-error[data-load]:focus-visible,
 .molat-comment-item:focus-visible,
 .molat-comment-button:focus-visible {
   outline: 2px solid var(--molat-accent);

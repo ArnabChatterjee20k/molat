@@ -6,6 +6,14 @@ import { escapeHtml } from "./formatting.ts";
 import { focusText } from "./shown-views.ts";
 import { authorLabel, changeOf, groupedByBlock, isSameAuthor, shortened, startOf, suggestionsIn, type PendingSuggestion } from "./suggestion-reading.ts";
 
+/** One block's suggestions as they are listed. */
+interface ListedBlock {
+  readonly element: HTMLElement;
+  readonly html: string;
+  /** What the element was drawn from; see `sourcesOf`. */
+  readonly sources: readonly unknown[];
+}
+
 /** The most characters of a block's text shown as its heading. */
 const BLOCK_HEADING_LENGTH = 48;
 
@@ -21,13 +29,15 @@ export class MolatSuggestionsPanel extends EditorElement {
   #drawnFrom: unknown = null;
   /** The document last looked at. */
   #seenDoc: unknown = null;
-  /** The markup the list was last drawn with. */
-  #drawnHtml = "";
+  /** The blocks listed, by id: only those an edit changed are drawn again, so typing stays fast in a long list (#728). */
+  #listed = new Map<string, ListedBlock>();
+  /** Whether a press on one of the list's buttons is resolving suggestions right now. */
+  #isResolving = false;
   #list!: HTMLElement;
 
   protected build(): void {
     setMarkup(this, `
-      <section class="molat-suggestions-panel" aria-label="${escapeHtml(this.getAttribute("aria-label") ?? "Suggestions")}">
+      <section class="molat-suggestions-panel" tabindex="-1" aria-label="${escapeHtml(this.getAttribute("aria-label") ?? "Suggestions")}">
         <div class="molat-suggestions-list"></div>
       </section>
     `);
@@ -37,6 +47,10 @@ export class MolatSuggestionsPanel extends EditorElement {
       if ((event.target as Element).closest("button")) event.preventDefault();
     });
     this.#list.addEventListener("click", (event) => this.#onClick(event));
+    // Focus moves on to the next suggestion after a press, so a key held down must not press that one too.
+    this.#list.addEventListener("keydown", (event) => {
+      if (event.repeat && event.key === "Enter" && (event.target as Element).closest("button")) event.preventDefault();
+    });
   }
 
   protected update(controller: EditorController): void {
@@ -52,7 +66,7 @@ export class MolatSuggestionsPanel extends EditorElement {
   protected override release(): void {
     this.#drawnFrom = null;
     this.#seenDoc = null;
-    this.#drawnHtml = "";
+    this.#listed.clear();
     this.#list?.replaceChildren();
   }
 
@@ -75,6 +89,7 @@ export class MolatSuggestionsPanel extends EditorElement {
     const header = make("div", "molat-suggestions-header");
     header.append(make("h2", "molat-suggestions-title", `Suggestions (${suggestions.length})`));
     if (suggestions.length === 0) {
+      this.#listed.clear();
       this.#show([header, make("p", "molat-suggestions-empty", "No suggestions.")]);
       return;
     }
@@ -90,21 +105,20 @@ export class MolatSuggestionsPanel extends EditorElement {
       else authors.push({ author: suggestion.author, count: 1 });
     }
     const byAuthor = make("ul", "molat-suggestions-authors");
-    for (const [index, entry] of authors.entries()) {
+    for (const entry of authors) {
       const row = make("li", "molat-suggestions-author-row");
-      row.setAttribute("data-author", String(index));
+      row.setAttribute("data-author", authorKey(entry.author));
       row.append(make("span", "molat-suggestions-author-name", `${authorLabel(entry.author)} (${entry.count})`), button("Accept", "accept-author", { "aria-label": `Accept all from ${authorLabel(entry.author)}` }), button("Reject", "reject-author", { "aria-label": `Reject all from ${authorLabel(entry.author)}` }));
       byAuthor.append(row);
     }
 
-    const blocks = make("ol", "molat-suggestions-blocks");
-    for (const group of groupedByBlock(suggestions)) {
+    const drawBlock = (blockId: string, group: readonly PendingSuggestion[]): HTMLElement => {
       const item = make("li", "molat-suggestions-block");
-      item.setAttribute("data-block", group.blockId);
-      const heading = make("h3", "molat-suggestions-block-heading", headingOf(doc, group.blockId));
-      heading.append(make("span", "molat-suggestions-count", String(group.suggestions.length)));
+      item.setAttribute("data-block", blockId);
+      const heading = make("h3", "molat-suggestions-block-heading", headingOf(doc, blockId));
+      heading.append(make("span", "molat-suggestions-count", String(group.length)));
       const rows = make("ul", "molat-suggestions-items");
-      for (const suggestion of group.suggestions) {
+      for (const suggestion of group) {
         const row = make("li", "molat-suggestions-item");
         row.setAttribute("data-suggestion", suggestion.id);
         const { inserted, deleted } = changeOf(doc, suggestion);
@@ -119,24 +133,65 @@ export class MolatSuggestionsPanel extends EditorElement {
         rows.append(row);
       }
       item.append(heading, rows);
-      blocks.append(item);
+      return item;
+    };
+    const listed = new Map<string, ListedBlock>();
+    for (const group of groupedByBlock(suggestions)) {
+      const last = this.#listed.get(group.blockId);
+      const sources = sourcesOf(doc, group.blockId, group.suggestions);
+      let element = last?.element;
+      let html = last?.html;
+      if (!last || !isSameList(last.sources, sources)) {
+        const drawn = drawBlock(group.blockId, group.suggestions);
+        // An edit that changes nothing shown keeps the element.
+        if (drawn.outerHTML !== html) {
+          element = drawn;
+          html = drawn.outerHTML;
+        }
+      }
+      listed.set(group.blockId, { element: element!, html: html!, sources });
     }
-    this.#show([header, byAuthor, blocks]);
+    this.#listed = listed;
+    this.#show([header, byAuthor], [...listed.values()].map((block) => block.element));
   }
 
   /**
-   * Puts a freshly drawn list in place. An unchanged list is left as it is, and a button that had the
-   * keyboard's focus keeps it (the same button in its new row) when an edit elsewhere redraws the list.
+   * Puts the parts above the blocks, and the blocks, in place. What is unchanged stays as it is. A
+   * button that had the keyboard's focus keeps it; when its row is gone, focus goes to the next row.
    */
-  #show(parts: readonly HTMLElement[]): void {
+  #show(parts: readonly HTMLElement[], blocks: readonly HTMLElement[] = []): void {
     const list = this.#list;
-    const html = parts.map((part) => part.outerHTML).join("");
-    if (html === this.#drawnHtml) return;
-    this.#drawnHtml = html;
     const active = this.ownerDocument.activeElement;
     const focused = active instanceof HTMLElement && list.contains(active) && active.matches("button[data-action]") ? active : null;
-    list.replaceChildren(...parts);
-    if (focused) sameButtonIn(list, focused)?.focus();
+    const buttonsBefore = focused ? [...list.querySelectorAll<HTMLElement>("button[data-action]")] : [];
+    const keysBefore = buttonsBefore.map(keyOf);
+
+    const kept = [...list.children] as HTMLElement[];
+    const shown = parts.map((part, index) => (kept[index]?.outerHTML === part.outerHTML ? kept[index] : part));
+    if (blocks.length > 0) {
+      const isList = (element: HTMLElement | undefined) => element?.classList.contains("molat-suggestions-blocks");
+      const blockList = kept.find(isList) ?? this.ownerDocument.createElement("ol");
+      blockList.className = "molat-suggestions-blocks";
+      placeChildren(blockList, blocks);
+      shown.push(blockList);
+    }
+    placeChildren(list, shown);
+    if (focused && this.ownerDocument.activeElement !== focused) this.#moveFocus(focused, buttonsBefore, keysBefore);
+  }
+
+  /** Focuses the button that took the place of `focused`: itself drawn again, else its like in the next row, else in the one before, else the panel. */
+  #moveFocus(focused: HTMLElement, before: readonly HTMLElement[], keys: readonly string[]): void {
+    const now = new Map([...this.#list.querySelectorAll<HTMLElement>("button[data-action]")].map((button) => [keyOf(button), button]));
+    const at = before.indexOf(focused);
+    // When someone else resolved the suggestions, the next press must not resolve others unasked.
+    const action = this.#isResolving || !focused.closest("[data-suggestion], [data-author]") ? focused.getAttribute("data-action") : "show";
+    const inOrder = [...before.keys()].slice(at + 1).concat([...before.keys()].slice(0, at).reverse());
+    let next = now.get(keys[at]!);
+    for (const index of inOrder) {
+      if (next) break;
+      if (before[index]!.getAttribute("data-action") === action) next = now.get(keys[index]!);
+    }
+    (next ?? this.querySelector<HTMLElement>(".molat-suggestions-panel"))?.focus();
   }
 
   #onClick(event: Event): void {
@@ -158,13 +213,16 @@ export class MolatSuggestionsPanel extends EditorElement {
     else if (action === "accept-all" || action === "reject-all") ids = suggestions.map((suggestion) => suggestion.id);
     else {
       const row = button.closest("[data-author]");
-      const authors: Suggestion["author"][] = [];
-      for (const suggestion of suggestions) if (!authors.some((author) => isSameAuthor(author, suggestion.author))) authors.push(suggestion.author);
-      const author = authors[Number(row?.getAttribute("data-author"))];
-      ids = suggestions.filter((suggestion) => isSameAuthor(suggestion.author, author ?? null)).map((suggestion) => suggestion.id);
+      const author = row?.getAttribute("data-author");
+      ids = suggestions.filter((suggestion) => authorKey(suggestion.author) === author).map((suggestion) => suggestion.id);
     }
     if (ids.length === 0) return;
-    controller.run(action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
+    this.#isResolving = true;
+    try {
+      controller.run(action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
+    } finally {
+      this.#isResolving = false;
+    }
   }
 }
 
@@ -175,15 +233,43 @@ function headingOf(doc: Doc, blockId: string): string {
   return text || (block && !block.content ? blockTypeName(block.type, block.attrs) : "(empty block)");
 }
 
-/** The same button in a redrawn list: same action, in the row of the same suggestion or author. */
-function sameButtonIn(list: HTMLElement, button: HTMLElement): HTMLElement | null {
-  const rowOf = (element: Element) => element.closest("[data-suggestion], [data-author]");
-  const keyOf = (element: Element) => {
-    const row = rowOf(element);
-    return `${element.getAttribute("data-action")}|${row?.getAttribute("data-suggestion") ?? ""}|${row?.getAttribute("data-author") ?? ""}`;
-  };
-  const key = keyOf(button);
-  return [...list.querySelectorAll<HTMLElement>("button[data-action]")].find((candidate) => keyOf(candidate) === key) ?? null;
+/**
+ * Everything a listed block shows is read from: its suggestions and the blocks they touch. A block is
+ * a new object whenever anything in it changes, so the same sources draw the same rows.
+ */
+function sourcesOf(doc: Doc, blockId: string, suggestions: readonly PendingSuggestion[]): unknown[] {
+  const sources: unknown[] = [findBlock(doc, blockId)];
+  for (const { id, insertions, deletions, blocks } of suggestions) {
+    sources.push(id);
+    for (const part of [...insertions, ...deletions, ...blocks]) sources.push(findBlock(doc, part.blockId));
+  }
+  return sources;
+}
+
+function isSameList(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/** Makes `children` the element's children, touching only those that come, go or move. */
+function placeChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const staying = new Set<Element>(children);
+  for (const child of [...parent.children]) if (!staying.has(child)) child.remove();
+  let at = parent.firstElementChild;
+  for (const child of children) {
+    if (child === at) at = at.nextElementSibling;
+    else parent.insertBefore(child, at);
+  }
+}
+
+/** Names an author the same way wherever their row is. */
+function authorKey(author: Suggestion["author"]): string {
+  return author ? JSON.stringify([author.kind, author.id]) : "";
+}
+
+/** What a button does and to which suggestion or author: the same in a redrawn list. */
+function keyOf(button: Element): string {
+  const row = button.closest("[data-suggestion], [data-author]");
+  return `${button.getAttribute("data-action")}|${row?.getAttribute("data-suggestion") ?? ""}|${row?.getAttribute("data-author") ?? ""}`;
 }
 
 define("molat-suggestions-panel", MolatSuggestionsPanel);

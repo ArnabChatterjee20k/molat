@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import { isBlockSuggestion, type Block, type BlockId, type BlockSuggestion, type Doc, type Operation } from "@molat/engine";
+import { findBlockSuggestions, isBlockSuggestion, type Block, type BlockId, type BlockSuggestion, type Doc, type Operation } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { bindYDoc, readDoc } from "../src/index.ts";
@@ -247,11 +247,31 @@ describe("keys deleted from a block's entry, as a server restore does (#627)", (
     expect(suggestionOf(a.doc, "x")).toBeUndefined();
     expectInStep(a, b);
   });
+
+  it("the block reads as stored once an update that has nothing to do with the document closes the gap (#719)", () => {
+    const { a, b } = pair([p("w", "before"), { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }], suggestion: joined("s1") }]);
+    const update = deleteKeys(a, "x", field.suggestion, field.type, field.attrs);
+    // Two updates of another client to a map the binding doesn't read.
+    const other = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    other.on("update", (each: Uint8Array) => updates.push(each));
+    other.getMap("elsewhere").set("a", 1);
+    other.getMap("elsewhere").set("b", 2);
+    Y.applyUpdate(a.ydoc, updates[1]!);
+    expect(isHoldingPeerUpdates(a)).toBe(true);
+    Y.applyUpdate(a.ydoc, update);
+    expect(suggestionOf(a.doc, "x")).toEqual(joined("s1"));
+    Y.applyUpdate(a.ydoc, updates[0]!);
+    expect(isHoldingPeerUpdates(a)).toBe(false);
+    for (const each of [...updates, update]) Y.applyUpdate(b.ydoc, each);
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    expectInStep(a, b);
+  });
 });
 
 describe("a suggestion that isn't valid, or is stored otherwise", () => {
   const bad: unknown[] = [
-    { kind: "move", suggestion: "s1", author: ann },
+    { kind: "", suggestion: "s1", author: ann },
     { kind: "split", suggestion: "s1", author: ann },
     { kind: "insert", suggestion: "not an id!", author: ann },
     { kind: "insert", suggestion: "s1", author: { kind: "user" } },
@@ -271,18 +291,72 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
     expectInStep(a, b);
   });
 
-  it("a kind from a newer client reads as none and stays stored, whatever this client does to the block (#543)", () => {
+  it("a kind from a newer client is kept as it is in the document and in store, whatever this client does to the block (#543)", () => {
     const { net, a, b } = pair([p("x", "hi")]);
     const newer = { kind: "move", suggestion: "s1", author: ann, parent: null, after: "y" };
     b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.suggestion, newer));
     net.settle();
-    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    expect(suggestionOf(a.doc, "x")).toEqual(newer);
+    expect(findBlockSuggestions(a.doc)).toEqual([]);
     a.edit([{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "!" }] }]);
     a.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 1 } }]);
     net.settle();
     expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toEqual(newer);
     expect(blocksOf(b.ydoc).get("x")!.get(field.suggestion)).toEqual(newer);
     expectInStep(a, b);
+  });
+
+  it("a document loaded with a kind from a newer client keeps it when it is shared (#722)", () => {
+    const newer = { kind: "glow", suggestion: "s1", author: ann, where: { after: "y" } } as unknown as BlockSuggestion;
+    const { net, a, b } = pair([p("x", "hi", newer)]);
+    expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toEqual(newer);
+    net.settle();
+    expect(suggestionOf(b.doc, "x")).toEqual(newer);
+    expectInStep(a, b);
+  });
+
+  // Yjs reads `value.constructor` of what it stores, so an own key of that name can't go in as it is.
+  const oddNames = ["constructor", "toString", "__proto__", "hasOwnProperty", "\u001e", "\u001econstructor"];
+  /** A newer client's suggestion with a field of this name, at the top and nested, as JSON.parse makes it. */
+  const oddlyNamed = (name: string): BlockSuggestion => JSON.parse(`{"kind":"glow","suggestion":"s1",${JSON.stringify(name)}:1,"where":{${JSON.stringify(name)}:{${JSON.stringify(name)}:[1]}}}`) as BlockSuggestion;
+  /** The same without "__proto__" keys, which sync leaves out of every value. */
+  const asStored = (name: string): BlockSuggestion => (name === "__proto__" ? ({ kind: "glow", suggestion: "s1", where: {} } as unknown as BlockSuggestion) : oddlyNamed(name));
+
+  it.each(oddNames)("a loaded document whose unknown suggestion has a field named %j is shared whole (#727)", (name) => {
+    const blocks = [p("x", "one"), p("y", "two", oddlyNamed(name)), p("z", "three")];
+    const { net, a, b } = pair(blocks);
+    expect(b.doc.blocks.map((block) => block.id)).toEqual(["x", "y", "z"]);
+    expect(suggestionOf(b.doc, "y")).toEqual(asStored(name));
+    expectInStep(a, b);
+    // Set again on its own, by the other replica.
+    b.edit([{ type: "set_block", blockId: "x", suggestion: oddlyNamed(name) }]);
+    net.settle();
+    expect(suggestionOf(a.doc, "x")).toEqual(asStored(name));
+    expectInStep(a, b);
+  });
+
+  it.each(oddNames)("a peer's unknown suggestion with a field named %j survives removing its block and undoing that (#727)", (name) => {
+    const { net, a, b } = pair([p("x", "one"), p("y", "two"), p("z", "three")]);
+    const stored = Object.fromEntries(Object.entries(asStored(name)).map(([key, value]) => [key === "constructor" || key.startsWith("\u001e") ? `\u001e${key}` : key, value]));
+    blocksOf(a.ydoc).get("y")!.set(field.suggestion, stored);
+    net.settle();
+    expect(suggestionOf(b.doc, "y")).toEqual(asStored(name));
+    const before = b.doc.blocks[1]!;
+    b.edit([{ type: "remove_block", blockId: "y" }]);
+    b.edit([{ type: "insert_block", parentId: null, index: 1, block: before }]);
+    net.settle();
+    expect(a.doc.blocks.map((block) => block.id)).toEqual(["x", "y", "z"]);
+    expect(suggestionOf(a.doc, "y")).toEqual(asStored(name));
+    expectInStep(a, b);
+  });
+
+  it("a peer's kind this version doesn't know, too large or too deep, reads as none (#722)", () => {
+    const nest = (levels: number) => JSON.parse("[".repeat(levels) + "]".repeat(levels)) as unknown;
+    const withField = (value: unknown) => readPeerSuggestion({ kind: "glow", value });
+    expect(withField(nest(jsonLimits.depth - 1))).toBeDefined();
+    expect(withField(nest(jsonLimits.depth + 1))).toBeUndefined();
+    expect(withField(Array.from({ length: jsonLimits.nodes - 10 }, () => 0))).toBeDefined();
+    expect(withField(Array.from({ length: jsonLimits.nodes + 1 }, () => 0))).toBeUndefined();
   });
 
   it("a local suggestion in an inserted block that isn't valid is stored as none, and the editor gets none back", () => {
@@ -322,7 +396,7 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
     const { net, a, b } = pair([p("x", "hi", inserted("s0"))]);
     const deep: unknown = JSON.parse("[".repeat(jsonLimits.depth + 1) + "]".repeat(jsonLimits.depth + 1));
     // The attrs are stored without "deep"; the first suggestion isn't valid, so the block keeps none.
-    a.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 1, deep } as never, suggestion: { kind: "nope" } as unknown as BlockSuggestion }]);
+    a.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 1, deep } as never, suggestion: { kind: "join" } as unknown as BlockSuggestion }]);
     expect(a.doc.blocks[0]).toEqual({ id: "x", type: "heading", attrs: { level: 1 }, content: [{ text: "hi" }] });
     // Now with a valid suggestion: the attrs correction doesn't clear it.
     a.edit([{ type: "set_block", blockId: "x", attrs: { level: 2, deep } as never, suggestion: typeChange("s1") }]);

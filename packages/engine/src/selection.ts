@@ -118,25 +118,48 @@ export function mapPoint(point: Point, applied: AppliedOperation, bias: -1 | 1 =
 
 /** Maps a selection through one applied operation. Null when nothing selected survives. */
 export function mapSelection(selection: Selection, applied: AppliedOperation): Selection | null {
-  if (selection.kind === "text") {
-    const collapsed = pointsEqual(selection.anchor, selection.head);
-    const anchor = mapPoint(selection.anchor, applied, 1);
-    const head = collapsed ? anchor : mapPoint(selection.head, applied, 1);
-    if (!anchor || !head) return null;
-    if (anchor === selection.anchor && head === selection.head) return selection;
-    return { kind: "text", anchor, head };
+  return mapSelectionThrough(selection, [applied]);
+}
+
+/**
+ * Maps a selection through a run of applied operations, in order. Null when nothing selected survives.
+ * Linear in the selection plus the run.
+ */
+export function mapSelectionThrough(selection: Selection, run: readonly AppliedOperation[]): Selection | null {
+  if (run.length === 0) return selection;
+  if (selection.kind === "text") return mapRangeThrough(selection, run);
+  // Each id with its place in the order: a merge hands the place on to the block merged into.
+  const places = new Map<BlockId, number>();
+  for (const id of selection.blockIds) if (!places.has(id)) places.set(id, places.size);
+  let isReordered = false;
+  for (let i = 0; i < run.length; i++) {
+    const { op, removedIds, relocation } = run[i]!;
+    const merged = op.type === "merge_block" ? places.get(op.blockId) : undefined;
+    if (op.type === "merge_block" && merged !== undefined) {
+      places.delete(op.blockId);
+      places.set(op.intoBlockId, Math.min(merged, places.get(op.intoBlockId) ?? merged));
+      isReordered = true;
+    }
+    if (removedIds) for (const id of removedIds) places.delete(id);
+    if (places.size === 0) return relocation ? mapSelectionThrough(caret(relocation), run.slice(i + 1)) : null;
   }
-  const op = applied.op;
-  const ids: BlockId[] = [];
-  for (const id of selection.blockIds) {
-    let mapped: BlockId | null = id;
-    if (op.type === "merge_block" && id === op.blockId) mapped = op.intoBlockId;
-    else if (applied.removedIds?.has(id)) mapped = null;
-    if (mapped !== null && !ids.includes(mapped)) ids.push(mapped);
+  const blockIds = [...places.keys()];
+  if (isReordered) blockIds.sort((a, b) => places.get(a)! - places.get(b)!);
+  if (blockIds.length === selection.blockIds.length && blockIds.every((id, i) => id === selection.blockIds[i])) return selection;
+  return { kind: "blocks", blockIds };
+}
+
+function mapRangeThrough(range: Extract<Selection, { kind: "text" }>, run: readonly AppliedOperation[]): Selection | null {
+  let { anchor, head } = range;
+  for (const applied of run) {
+    const collapsed = pointsEqual(anchor, head);
+    const mappedAnchor = mapPoint(anchor, applied, 1);
+    const mappedHead = collapsed ? mappedAnchor : mapPoint(head, applied, 1);
+    if (!mappedAnchor || !mappedHead) return null;
+    anchor = mappedAnchor;
+    head = mappedHead;
   }
-  if (ids.length === 0) return applied.relocation ? caret(applied.relocation) : null;
-  if (ids.length === selection.blockIds.length && ids.every((id, i) => id === selection.blockIds[i])) return selection;
-  return { kind: "blocks", blockIds: ids };
+  return anchor === range.anchor && head === range.head ? range : { kind: "text", anchor, head };
 }
 
 /** The start and end of a text selection in document order. */

@@ -1,6 +1,7 @@
-import { ATTRS_CHANGE_EVENT, isTableCellType, mapSelection } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
+import { contentOf, coversDescribedImage, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -14,10 +15,10 @@ import {
   type Keymap,
 } from "./keymap.ts";
 import {
+  ATTRS_ATTR,
   BLOCK_ATTR,
   BlockTree,
   DEFERRED_ATTR,
-  FILLER_ATTR,
   blockText,
   defaultAtomRenderers,
   defaultBlockRenderers,
@@ -28,6 +29,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import { installStyles } from "./style.ts";
@@ -200,6 +202,8 @@ class View implements EditorView, InputHost {
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
+  /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
+  readonly #ownDrawnBlocks: string;
   readonly #isApple: boolean;
   readonly #cleanup: (() => void)[] = [];
   readonly #editContext: EditContextInput | undefined;
@@ -236,6 +240,8 @@ class View implements EditorView, InputHost {
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
+    const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
+    this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
@@ -263,6 +269,7 @@ class View implements EditorView, InputHost {
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
+    this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
@@ -641,7 +648,10 @@ class View implements EditorView, InputHost {
     }
   }
 
-  /** Inserts the blocks pasted HTML reads as. False, with the document untouched, when there are none or they don't fit. */
+  /**
+   * Inserts the blocks pasted HTML reads as. A block refused where the caret is gives what is in it.
+   * False, with the document untouched, when there are none or nothing in them fits.
+   */
   #pasteBlocks(html: string): boolean {
     let blocks: readonly Block[] | null;
     try {
@@ -650,7 +660,12 @@ class View implements EditorView, InputHost {
       return false;
     }
     if (!blocks || blocks.length === 0) return false;
-    return this.run("insertContent", { blocks });
+    const pasted = this.controller.run("insertContent", { blocks });
+    if (pasted.ok) return true;
+    if (pasted.error.code === "too_large") return false;
+    const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some }), this.#schema?.defaultBlock ?? "paragraph");
+    const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
+    return saysSomething && this.run("insertContent", { blocks: fitting });
   }
 
   handleShortcut(event: KeyboardEvent): boolean {
@@ -949,33 +964,75 @@ class View implements EditorView, InputHost {
   }
 
   /**
-   * The browser copies the DOM selection itself, unless it runs across placeholders: then what it
-   * covers is put on the clipboard here, with the blocks behind each placeholder drawn outside the document.
+   * The browser copies the DOM selection itself, unless it runs across placeholders, blocks an app
+   * draws itself, or text shown as suggested or commented on, or is code ending in a line break: then `#ownCopyOf` is put on the clipboard.
    */
   #onCopy(event: ClipboardEvent): void {
-    if (this.isComposing || this.#isFromCustomElement(event) || !this.tree.hasDeferred || !event.clipboardData) return;
-    const sel = this.root.ownerDocument.getSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
-    const copied = this.#copyAcrossPlaceholders(sel.getRangeAt(0));
-    if (!copied) return;
-    event.preventDefault();
-    event.clipboardData.setData("text/plain", copied.text);
-    event.clipboardData.setData("text/html", copied.html);
+    if (this.isComposing || this.#isFromCustomElement(event) || !event.clipboardData) return;
+    const range = this.#selectedRange();
+    if (range && this.#putOwnCopy(range, event.clipboardData)) event.preventDefault();
   }
 
-  /** What a DOM range covers, with the blocks behind its placeholders drawn outside the document; null when it covers no placeholder. */
-  #copyAcrossPlaceholders(range: Range): { html: string; text: string } | null {
+  /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
+  #onDragStart(event: DragEvent): void {
+    if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
+    const range = this.#selectedRange();
+    if (range && event.target instanceof Node && event.target.nodeType === Node.TEXT_NODE && range.intersectsNode(event.target)) this.#putOwnCopy(range, event.dataTransfer);
+  }
+
+  #selectedRange(): Range | null {
+    const sel = this.root.ownerDocument.getSelection();
+    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+  }
+
+  /** Puts `#ownCopyOf` a range in `data`. False, with `data` untouched, when the browser's copy is right. */
+  #putOwnCopy(range: Range, data: DataTransfer): boolean {
+    if (!this.#needsOwnCopy(range)) return false;
+    this.#putCopy(range, data);
+    return true;
+  }
+
+  #putCopy(range: Range, data: DataTransfer): void {
+    const { content, text } = this.#ownCopyOf(range);
+    resolveAddresses(content, this.root.ownerDocument.baseURI);
+    data.setData("text/plain", text);
+    data.setData("text/html", htmlOf(content));
+  }
+
+  #coversPlaceholder(range: Range): boolean {
+    return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
+  }
+
+  /** Whether the browser's copy of a range would lack something: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in. */
+  #needsOwnCopy(range: Range): boolean {
+    const coversOwnDrawn = [...this.root.querySelectorAll(this.#ownDrawnBlocks)].some((block) => range.intersectsNode(block));
+    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range);
+  }
+
+  /**
+   * What a DOM range covers, with the blocks behind its placeholders drawn outside the document and
+   * without the marking of suggestions and comments, and with the attrs of blocks an app draws
+   * itself.
+   */
+  #ownCopyOf(range: Range): { content: HTMLElement; text: string } {
     // Built in a document with no window, so undrawn images don't start loading and custom elements don't upgrade.
     const doc = (this.#clipboardDocument ??= this.root.ownerDocument.implementation.createHTMLDocument(""));
-    const holder = doc.createElement("div");
-    holder.append(doc.importNode(range.cloneContents(), true));
-    const placeholders = holder.querySelectorAll(`[${DEFERRED_ATTR}]`);
-    if (placeholders.length === 0) return null;
-    for (const placeholder of placeholders) {
+    const content = contentOf(range, this.root, doc);
+    for (const placeholder of content.querySelectorAll(`[${DEFERRED_ATTR}]`)) {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
       placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
     }
-    return { html: holder.innerHTML, text: plainTextOf(holder) };
+    removeReviewMarking(content);
+    for (const drawn of content.querySelectorAll(this.#ownDrawnBlocks)) {
+      const attrs = findBlock(this.controller.doc, drawn.getAttribute(BLOCK_ATTR) ?? "")?.attrs;
+      if (attrs) drawn.setAttribute(ATTRS_ATTR, JSON.stringify(attrs));
+    }
+    return { content, text: this.#coversPlaceholder(range) ? plainTextOf(content) : this.#selectedText(range, content) };
+  }
+
+  /** The browser's text of the selection leaves images out: with one that has a description, the text is read from `content`. */
+  #selectedText(range: Range, content: HTMLElement): string {
+    return coversDescribedImage(range, this.root) ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString();
   }
 
   #onCut(event: ClipboardEvent): void {
@@ -984,17 +1041,7 @@ class View implements EditorView, InputHost {
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
     this.readDOMSelection();
-    const copied = this.tree.hasDeferred ? this.#copyAcrossPlaceholders(sel.getRangeAt(0)) : null;
-    if (copied) {
-      event.clipboardData.setData("text/plain", copied.text);
-      event.clipboardData.setData("text/html", copied.html);
-      this.run("deleteSelection");
-      return;
-    }
-    const holder = this.root.ownerDocument.createElement("div");
-    holder.append(sel.getRangeAt(0).cloneContents());
-    event.clipboardData.setData("text/plain", sel.toString());
-    event.clipboardData.setData("text/html", holder.innerHTML);
+    this.#putCopy(sel.getRangeAt(0), event.clipboardData);
     // Same deletion as Backspace: unknown blocks and atoms inside a range stay, an exact single-atom
     // or whole-block selection is removed. The copy above is what the clipboard holds.
     this.run("deleteSelection");
@@ -1241,25 +1288,6 @@ class View implements EditorView, InputHost {
 function sameRange(a: Selection & { kind: "text" }, b: Selection & { kind: "text" }): boolean {
   const same = (p: Point, q: Point) => p.blockId === q.blockId && p.offset === q.offset;
   return (same(a.anchor, b.anchor) && same(a.head, b.head)) || (same(a.anchor, b.head) && same(a.head, b.anchor));
-}
-
-/**
- * The plain text of copied blocks: the text of each innermost block on its own line, line breaks as
- * newlines. Reads the DOM only (no layout), so it works on elements outside the document.
- */
-function plainTextOf(holder: HTMLElement): string {
-  const lines: string[] = [];
-  for (const block of holder.querySelectorAll(`[${BLOCK_ATTR}]`)) {
-    if (block.querySelector(`[${BLOCK_ATTR}]`)) continue;
-    let line = "";
-    const walker = holder.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
-      else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
-    }
-    lines.push(line);
-  }
-  return lines.join("\n");
 }
 
 function toRect(r: DOMRect): Rect {

@@ -10,7 +10,7 @@ import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
-import { markInstant } from "./input-modality.ts";
+import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { isNetworkPath, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
@@ -289,7 +289,12 @@ export class MolatSlashMenu extends EditorElement {
     markInstant(content);
     this.#cancelUpload();
     this.#updateImageFile();
+    const wasOpen = popover.open;
     void popover.api.open({ anchor: this.#anchor });
+    // Whoever asks for the field gets the focus in it at once. The popover would move it a frame later, and not at all
+    // when it was already open to report a failure: what is typed until then would go into the text. Opened by touch it
+    // is left to the popover, which keeps the on-screen keyboard down.
+    if (!keepsFocus && (wasOpen || lastInputWasKeyboard())) input.focus({ preventScroll: true });
   }
 
   /** Shows the file option for Image while there is somewhere to upload to. */

@@ -67,4 +67,6 @@ export const defaultLimits = {
   roomSyncRequestRate: { perSecond: 0.2, burst: 8 },
   /** MCP calls per actor, across documents: an agent reads and edits in short bursts. */
   mcpRate: { perSecond: 20, burst: 100 },
+  /** Documents kept for agents between calls: two of the largest, up to about 110 MiB of heap. */
+  keptDocumentBytes: 16 * 1024 * 1024,
 } as const;

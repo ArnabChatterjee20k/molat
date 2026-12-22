@@ -196,8 +196,10 @@ export function createEditor(options: EditorOptions = {}): Editor {
     }
     const result = runCommand(previous, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(beforeMode ? { suggesting: beforeMode } : {}) });
     if (!result.ok) {
-      if (result.error.code === "undo_conflict" || result.error.code === "redo_conflict") {
-        state = discardHistoryStep(state, actor, result.error.code === "undo_conflict" ? "undo" : "redo");
+      // A step that no longer applies, or that would bring back what the document can't have now (bold in
+      // what became code), is dropped: kept, it would block every step before it.
+      if ((name === "undo" || name === "redo") && ["undo_conflict", "redo_conflict", "schema_violation"].includes(result.error.code)) {
+        state = discardHistoryStep(state, actor, name);
       }
       return result;
     }

@@ -74,7 +74,7 @@ export function isContainerType(type: string, schema: SchemaSpec | undefined): b
 }
 
 /**
- * Attrs and extra are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
+ * Attrs, extra and suggestions are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
  * of an object it stores in a Y.Map, so an own key called "constructor" would make it throw.
  * The names of the object's own keys (top level only) therefore get a "\u001e" in front when they
  * are "constructor" or already start with one; readers take it off again.
@@ -104,12 +104,17 @@ export function readExtra(entry: Y.Map<unknown>): Attrs | undefined {
 
 /** A block's attrs, or undefined when it has none. */
 export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
-  return readPeerAttrs(fromStoredFields(entry.get(field.attrs)));
+  return attrsFromStored(entry.get(field.attrs));
+}
+
+/** Attrs as stored under `field.attrs`, or undefined when the value holds none. */
+export function attrsFromStored(value: unknown): Attrs | undefined {
+  return readPeerAttrs(fromStoredFields(value));
 }
 
 /** A block's pending suggestion, or undefined when it has none or a peer wrote one that isn't valid. */
 export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefined {
-  return readPeerSuggestion(entry.get(field.suggestion));
+  return readPeerSuggestion(fromStoredFields(entry.get(field.suggestion)));
 }
 
 /**
@@ -121,7 +126,8 @@ export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefin
  * type change, and a type change never brings back a suggestion a peer cleared at the same time.
  */
 export function writeSuggestion(entry: Y.Map<unknown>, suggestion: BlockSuggestion | null | undefined): void {
-  entry.set(field.suggestion, readPeerSuggestion(suggestion) ?? null);
+  const read = readPeerSuggestion(suggestion);
+  entry.set(field.suggestion, read === undefined ? null : toStoredFields(read as unknown as Attrs));
 }
 
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
@@ -163,6 +169,83 @@ export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: At
   entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
 }
 
+/**
+ * The values Yjs holds back for keys of block entries, because they arrived before an update they
+ * depend on: for a key of an entry whose own value is gone, the value that will be there once they
+ * land, or undefined when none waits. Make a new one after the Y.Doc changes.
+ *
+ * Yjs keeps a key's values in a list and shows the last one. Each names the value it replaced as its
+ * origin, or none when it is the key's first; of two that replaced the same one, the one of the
+ * higher client id comes last, with everything that replaced it.
+ *
+ * Yjs joins values of one client that replaced each other into one item, a run, and a peer can
+ * claim one of any length in a few bytes. So a run is never walked: the work is linear in the
+ * items held back and the items the key ever had (plus the sort of the first).
+ */
+export function heldBackValues(ydoc: Y.Doc): (entry: Y.Map<unknown>, key: string) => unknown {
+  const firstOf = (map: Y.ID, key: string): string => `${map.client}:${map.clock}:${key}`;
+  // Of the values that are a key's first, the last in Yjs's order, by map and key.
+  const first = new Map<string, Y.Item>();
+  // The others, by the client whose value they replaced, in the order of those values.
+  const replacing = new Map<number, { readonly at: number; readonly by: Y.Item }[]>();
+  const held = ydoc.store.pendingStructs;
+  for (const struct of held === null ? [] : Y.decodeUpdateV2(held.update).structs) {
+    if (!(struct instanceof Y.Item)) continue;
+    const map: unknown = struct.parent;
+    if (struct.origin !== null) {
+      const list = replacing.get(struct.origin.client) ?? [];
+      list.push({ at: struct.origin.clock, by: struct });
+      replacing.set(struct.origin.client, list);
+    } else if (map instanceof Y.ID && struct.parentSub !== null) {
+      const name = firstOf(map, struct.parentSub);
+      const other = first.get(name);
+      if (other === undefined || other.id.client < struct.id.client) first.set(name, struct);
+    }
+  }
+  for (const list of replacing.values()) list.sort((a, b) => a.at - b.at || b.by.id.client - a.by.id.client);
+
+  /** What comes after the values `from` to `to` of a client, which replaced each other: one that beats a later of them, or one that replaced the last. */
+  const after = (client: number, from: number, to: number): { readonly at: number; readonly by: Y.Item } | undefined => {
+    const list = replacing.get(client) ?? [];
+    let low = 0;
+    for (let high = list.length; low < high; ) {
+      const middle = (low + high) >> 1;
+      if (list[middle]!.at < from) low = middle + 1;
+      else high = middle;
+    }
+    for (; low < list.length && list[low]!.at <= to; low++) if (list[low]!.at === to || list[low]!.by.id.client > client) return list[low];
+    return undefined;
+  };
+
+  return (entry, key) => {
+    if ((first.size === 0 && replacing.size === 0) || entry._item === null) return undefined;
+    // The runs the last stored value came from, up to the value the next of them replaced, latest first.
+    const stored: { readonly client: number; readonly from: number; readonly to: number }[] = [];
+    for (let id: Y.ID | null | undefined = entry._map.get(key)?.lastId; id; ) {
+      const item: Y.Item | Y.GC = Y.getItem(ydoc.store, id);
+      stored.push({ client: id.client, from: item.id.clock, to: id.clock });
+      id = item instanceof Y.Item ? item.origin : null;
+    }
+    let next = first.get(firstOf(entry._item.id, key));
+    for (const { client, from, to } of stored.reverse()) {
+      if (next !== undefined && next.id.client > client) break;
+      const found = after(client, from, to);
+      next = found?.by;
+      if (found !== undefined && found.at < to) break;
+    }
+    let value: unknown;
+    // A broken peer can close the chain into a loop.
+    const seen = new Set<Y.Item>();
+    while (next !== undefined && !seen.has(next)) {
+      seen.add(next);
+      // One replaced within the same update has lost its content, and leads to the next.
+      value = next.content instanceof Y.ContentAny ? next.content.getContent().at(-1) : undefined;
+      next = after(next.id.client, next.id.clock, next.lastId.clock)?.by;
+    }
+    return value;
+  };
+}
+
 /** Parent and order are always written together, so concurrent moves keep a matching pair. */
 export function writePosition(entry: Y.Map<unknown>, parent: BlockId | null, order: string): void {
   entry.set(field.parent, parent);
@@ -177,7 +260,7 @@ export function createEntry(block: Block, parent: BlockId | null, order: string,
   if (extra !== undefined) entry.set(field.extra, toStoredFields(extra));
   // Only set, never read: the entry is not in a document yet (Yjs warns on a read), and it has no key yet.
   const suggestion = readPeerSuggestion(block.suggestion);
-  if (suggestion !== undefined) entry.set(field.suggestion, suggestion);
+  if (suggestion !== undefined) entry.set(field.suggestion, toStoredFields(suggestion as unknown as Attrs));
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);
@@ -237,6 +320,10 @@ export function readMarkAttrs(attrs: unknown): Attrs | undefined {
   return readPeerAttrs(attrs, undefined, extraKey);
 }
 
+/**
+ * How marks are stored under a schema. With none, the engine's default schema decides, as for an
+ * editor created without one: its editor stacks suggestions and comments, so they must stack here too (#729).
+ */
 export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
   const overlapping = new Set<string>();
   const conflicts = new Map<string, Set<string>>();
@@ -246,7 +333,7 @@ export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
     if (set === undefined) conflicts.set(a, (set = new Set()));
     set.add(b);
   };
-  for (const [type, spec] of Object.entries(schema?.marks ?? {})) {
+  for (const [type, spec] of Object.entries((schema ?? defaultSchemaSpec).marks)) {
     if (spec.allowsOverlap) overlapping.add(type);
     excludes.set(type, new Set(spec.excludes ?? []));
     for (const excluded of spec.excludes ?? []) {
@@ -296,14 +383,22 @@ export function marksToAttributes(marks: readonly Mark[] | undefined, encoding: 
  * every replica: the mark whose spec excludes the other, or on a tie the smaller type name.
  */
 export function attributesToMarks(attributes: Record<string, unknown> | undefined, encoding: MarkEncoding = noMarkRules): Mark[] {
-  const marks: Mark[] = [];
+  const marks: { readonly mark: Mark; readonly fields: string }[] = [];
+  const types = new Set<string>();
   for (const [key, value] of Object.entries(attributes ?? {})) {
     if (value === null || value === undefined || !isMarkKey(key)) continue;
-    marks.push(markFromAttribute(key, value));
+    const mark = markFromAttribute(key, value);
+    types.add(mark.type);
+    marks.push({ mark, fields: fieldsOf(mark) });
   }
-  if (encoding.conflicts.size === 0) return marks.sort(compareMarks);
-  const shown = marks.filter((mark) => !marks.some((other) => beats(other.type, mark.type, encoding)));
-  return shown.sort(compareMarks);
+  // By type, not mark by mark: a peer can put thousands of marks on one text, but only the schema's types conflict.
+  const hidden = new Set<string>();
+  for (const type of types) {
+    for (const other of encoding.conflicts.get(type) ?? []) if (types.has(other) && beats(other, type, encoding)) hidden.add(type);
+  }
+  const shown = marks.filter(({ mark }) => !hidden.has(mark.type)).sort((a, b) => compareText(a.mark.type, b.mark.type) || compareText(a.fields, b.fields));
+  // One mark can be stored under two keys: with its attrs, and by its type alone from a client that had no rule for it.
+  return shown.filter(({ mark, fields }, i) => i === 0 || shown[i - 1]!.mark.type !== mark.type || shown[i - 1]!.fields !== fields).map(({ mark }) => mark);
 }
 
 /** Whether a mark of type `a` hides a mark of type `b` on the same text. */
@@ -314,11 +409,13 @@ function beats(a: string, b: string, encoding: MarkEncoding): boolean {
   return aExcludesB === bExcludesA ? a < b : aExcludesB;
 }
 
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A mark's attrs and extra as one text, the same for equal ones. */
+const fieldsOf = (mark: Mark): string => canonicalJson(mark.attrs ?? {}) + "\u0000" + canonicalJson(mark.extra ?? {});
+
 export function compareMarks(a: Mark, b: Mark): number {
-  if (a.type !== b.type) return a.type < b.type ? -1 : 1;
-  const left = canonicalJson(a.attrs ?? {}) + "\u0000" + canonicalJson(a.extra ?? {});
-  const right = canonicalJson(b.attrs ?? {}) + "\u0000" + canonicalJson(b.extra ?? {});
-  return left < right ? -1 : left > right ? 1 : 0;
+  return compareText(a.type, b.type) || compareText(fieldsOf(a), fieldsOf(b));
 }
 
 // ---- Inlines ---------------------------------------------------------------------------------
@@ -337,7 +434,7 @@ export function atomToEmbed(atom: InlineAtom): Record<string, unknown> {
 }
 
 export function embedToAtom(embed: object, marks: Mark[]): InlineAtom {
-  const { type, attrs, extra } = embed as { type?: unknown; attrs?: unknown; extra?: unknown };
+  const { type, attrs, extra } = (embed ?? {}) as { type?: unknown; attrs?: unknown; extra?: unknown };
   const atom: { type: string; attrs?: Attrs; marks?: Mark[]; extra?: Attrs } = { type: typeof type === "string" ? type : "" };
   const accepted = readPeerAttrs(attrs);
   if (accepted !== undefined) atom.attrs = accepted;

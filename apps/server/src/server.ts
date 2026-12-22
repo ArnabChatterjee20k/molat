@@ -224,6 +224,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
             return { room: entry.room, release: () => releaseRoom(entry) };
           },
           onRateLimited: () => countLimitHit(metrics, "mcp-requests"),
+          onDocumentRead: () => (metrics.documentReads += 1),
         });
   const assets =
     options.assets === undefined
@@ -280,7 +281,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         if (!response.headersSent) response.writeHead(500).end();
       });
     } else if (slidesExport !== null && slidesExportPath.test(path)) {
-      void slidesExport.handle(request, response, slidesExportPath.exec(path)![1]!).catch((error: unknown) => {
+      void slidesExport.handle(request, response, slidesExportPath.exec(path)![1]!, whenGone(response)).catch((error: unknown) => {
         logEvent("error", "slides_export.failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
@@ -550,11 +551,12 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       room = await entry.room;
     } catch (error) {
       logEvent("error", "document.load_failed", { documentId, error });
-      ws.close(1011, "document unavailable");
+      ws.close(closeCode.internalError, "document unavailable");
       return;
     }
     if (!isOpen || isClosing) return;
     if (isShuttingDown) return void ws.close(serverRestartCode, "server restarting");
+    if (room.isFailed) return void ws.close(closeCode.internalError, "document reloading");
     room.join(peer);
     for (const message of waiting.splice(0)) room.receive(peer, message);
   }
@@ -574,9 +576,21 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       holders: 1,
       room: previousClose.then(() => Room.load(documentId, store, roomOptions, metrics)),
     };
-    entry.room.catch(() => {
-      if (rooms.get(documentId) === entry) rooms.delete(documentId);
-    });
+    entry.room.then(
+      (room) => {
+        // The next connection waits for this close, which writes what is still pending, then loads what is stored.
+        room.onFailed = () => {
+          if (rooms.get(documentId) !== entry) return;
+          clearTimeout(entry.idleTimer);
+          idleRooms.delete(entry);
+          rooms.delete(documentId);
+          void closeRoom(entry);
+        };
+      },
+      () => {
+        if (rooms.get(documentId) === entry) rooms.delete(documentId);
+      },
+    );
     rooms.set(documentId, entry);
     return entry;
   }
@@ -700,6 +714,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     async close() {
       if (isShuttingDown) return;
       isShuttingDown = true;
+      const downloadsAnswered = slidesExport?.close();
       clearInterval(heartbeat);
       for (const ws of connections) ws.close(serverRestartCode, "server restarting");
       // Rooms already closing keep retrying their flush; shutdown gives them all the same deadline.
@@ -708,7 +723,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       idleRooms.clear();
       const closing = [...rooms.values(), ...[...closingRooms.values()].map(({ entry }) => entry)];
       rooms.clear();
-      await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs)]);
+      await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs), downloadsAnswered]);
       for (const ws of connections) ws.terminate();
       wss.close();
       http.closeAllConnections();
