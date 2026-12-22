@@ -260,3 +260,54 @@ describe("two editors in suggestion mode", () => {
     );
   });
 });
+
+describe("two people suggest moving the same block at the same time (#543)", () => {
+  const original = (): Block[] => [p("a", "a"), { id: "q", type: "blockquote", children: [p("b", "b"), p("c", "c")] }, p("d", "d")];
+  const moveTo = (index: number): Operation => ({ type: "move_block", blockId: "b", parentId: null, index });
+
+  /** Both suggest a move of "b" before either hears of the other's, then everything arrives. */
+  function moved(): Pair {
+    const pair = new Pair(original());
+    for (const [i, { editor }] of pair.sides.entries()) {
+      expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+      expect(editor.apply({ ops: [moveTo(i === 0 ? 0 : 3)], actor: editor.actor }).ok).toBe(true);
+    }
+    pair.settle();
+    return pair;
+  }
+
+  it("the block has one place, and one by one in any order, accepting or rejecting both leaves no trace of the other", () => {
+    for (const command of ["acceptSuggestion", "rejectSuggestion"]) {
+      for (const isReversed of [false, true]) {
+        const pair = moved();
+        const [first, second] = pair.sides;
+        expect(first.editor.doc).toEqual(second.editor.doc);
+        const ids = suggestionIds(first.editor.doc);
+        expect(ids).toHaveLength(2);
+        for (const suggestion of isReversed ? ids.reverse() : ids) expect(first.editor.run(command, { suggestion }).ok).toBe(true);
+        pair.settle();
+        pair.expectEditorsMatch();
+        expect(second.editor.doc).toEqual(first.editor.doc);
+        const after = first.editor.doc.blocks.map((block) => block.id);
+        if (command === "rejectSuggestion") expect(first.editor.doc.blocks).toEqual(original());
+        else expect([["b", "a", "q", "d"], ["a", "q", "d", "b"]]).toContainEqual(after);
+      }
+    }
+  });
+
+  it("one accepts a move while the other rejects it: the block stays, in one place", () => {
+    const pair = new Pair(original());
+    const [first, second] = pair.sides;
+    expect(first.editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    expect(first.editor.apply({ ops: [moveTo(3)], actor: first.editor.actor }).ok).toBe(true);
+    pair.settle();
+    const [suggestion] = suggestionIds(first.editor.doc);
+    expect(first.editor.run("acceptSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+    expect(second.editor.run("rejectSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(second.editor.doc).toEqual(first.editor.doc);
+    expect(suggestionIds(first.editor.doc)).toEqual([]);
+    expect(placedBlocks(first.editor.doc).map(({ block }) => block.id).sort()).toEqual(["a", "b", "c", "d", "q"]);
+  });
+});

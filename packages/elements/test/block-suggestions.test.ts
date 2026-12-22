@@ -89,6 +89,59 @@ describe("the panel", () => {
   });
 });
 
+describe("a suggested move (#543)", () => {
+  const original = (): Doc => ({ blocks: [{ id: "q", type: "blockquote", children: [para("b", "Bee."), para("c", "Sea.")] }, para("z", "Plain.")] });
+  const moved = (): Doc => ({
+    blocks: [
+      { id: "q", type: "blockquote", children: [para("spot", "", on("remove", "s-move", { moved: "b" })), para("c", "Sea.")] },
+      para("z", "Plain."),
+      para("b", "Bee.", on("move", "s-move", { from: "spot" })),
+    ],
+  });
+  const accepted = (): Doc => ({ blocks: [{ id: "q", type: "blockquote", children: [para("c", "Sea.")] }, para("z", "Plain."), para("b", "Bee.")] });
+
+  test("is one entry in the panel, at the block, and its buttons and Accept all and Reject all resolve both parts", async () => {
+    for (const [action, expected] of [["accept", accepted()], ["reject", original()], ["accept-all", accepted()], ["reject-all", original()]] as const) {
+      const controller = createTestEditor({ doc: moved(), selection: caret("z", 0) });
+      const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+      const rows = [...root.querySelectorAll('[data-suggestion="s-move"]')];
+      expect(rows.map((row) => row.closest("[data-block]")!.getAttribute("data-block"))).toEqual(["b"]);
+      expect([...rows[0]!.querySelectorAll(".molat-suggestion-block-change")].map((line) => line.textContent)).toEqual(["Move block: Text Bee."]);
+      (action.endsWith("all") ? root : rows[0]!).querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!.click();
+      await settle();
+      expect(controller.doc, action).toEqual(expected);
+      await cleanup();
+    }
+  });
+
+  test("its card opens from either part, and its buttons resolve both", async () => {
+    for (const [action, expected] of [["accept", accepted()], ["reject", original()]] as const) {
+      for (const at of ["spot", "b"]) {
+        const controller = createTestEditor({ doc: moved(), selection: caret(at, 0) });
+        expect(suggestionAtCaret(controller.doc, controller.selection)?.id, at).toBe("s-move");
+        const element = document.createElement("molat-editor") as MolatEditor;
+        const card = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+        document.body.append(element, card);
+        element.controller = card.controller = controller;
+        await settle();
+        expect(card.suggestion, at).toBe("s-move");
+        expect(document.querySelector(".molat-suggestion-card-content .molat-suggestion-change")!.textContent).toBe("Move block: Text Bee.");
+        document.querySelector<HTMLButtonElement>(`.molat-suggestion-card-content button[data-action="${action}"]`)!.click();
+        await settle();
+        expect(controller.doc, `${action} from ${at}`).toEqual(expected);
+        await cleanup();
+      }
+    }
+  });
+
+  test("a former place left over from a block that is gone says so", async () => {
+    const doc = moved();
+    const controller = createTestEditor({ doc: { blocks: doc.blocks.slice(0, 2) }, selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    expect(root.querySelector('[data-suggestion="s-move"] .molat-suggestion-block-change')!.textContent).toBe("Moved block no longer here");
+  });
+});
+
 describe("the suggestion at the caret", () => {
   test("is the block suggestion the caret's block has or is inside; a break only at its start", () => {
     const doc = everyKind();

@@ -273,7 +273,7 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
 
   it("a kind from a newer client is kept as it is in the document and in store, whatever this client does to the block (#543)", () => {
     const { net, a, b } = pair([p("x", "hi")]);
-    const newer = { kind: "move", suggestion: "s1", author: ann, parent: null, after: "y" };
+    const newer = { kind: "relocate", suggestion: "s1", author: ann, parent: null, after: "y" };
     b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.suggestion, newer));
     net.settle();
     expect(suggestionOf(a.doc, "x")).toEqual(newer);
