@@ -6,6 +6,7 @@ import { applyTransaction, createState, discardHistoryStep, runCommand, textBloc
 import type { Actor, AppliedTransaction, Block, EditorState, Operation, Result } from "../src/index.ts";
 import { replay } from "../src/commands.ts";
 import { historyOf } from "../src/history.ts";
+import { createSuggestionMode } from "../src/suggest.ts";
 
 // Undo after someone else edited around the step, with the commands people use: deleting across
 // lines, pasting into a line, making and leaving lists and quotes (#741).
@@ -196,6 +197,15 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe(before);
   });
 
+  it("puts a line with a nested list back together after someone else's Enter in it", () => {
+    const session = start({ id: "outer", type: "bullet_list", children: [{ id: "item", type: "list_item", children: [paragraph("a", "0123"), list("inner", "4567")] }] });
+    session.run(ann, "splitBlock", undefined, [0, 2]);
+    session.run(ben, "splitBlock", undefined, [0, 2]);
+    expect(session.shown).toBe("list(item(01) item(_) item(23 list(item(4567))))");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("list(item(0123 list(item(4567))) item(_))");
+  });
+
   it("removes an empty line made by Enter, whatever others put above it", () => {
     const session = start(paragraph("a", "0123"));
     session.run(ann, "splitBlock", undefined, [0, 4]);
@@ -204,6 +214,21 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.undo(ann)).toBe("done");
     expect(session.shown).toBe("01AA BB23");
   });
+});
+
+it.each(["auto", "mapped"] as const)("leaves the last copy of a line's text when a suggested paste is undone (%s)", (path) => {
+  const actor = actors[ann]!;
+  let state = createState({ doc: { blocks: [list("list", "0123", "4567")] } });
+  const caret = { blockId: "list-line0", offset: 1 };
+  state = must(applyTransaction(state, { ops: [], actor, selectionAfter: { kind: "text", anchor: caret, head: caret } })).state;
+  state = must(runCommand(state, "insertContent", { blocks: [list("l", "A", "A")] }, actor, { suggesting: createSuggestionMode(actor, null) })).state;
+  const lines = [...textBlocks(state.doc)].map((block) => block.id);
+  expect(shown(state.doc.blocks)).toBe("list(item(0123) item(A) item(A) item(123) item(4567))");
+  state = must(applyTransaction(state, { ops: [], actor: actors[ben]!, selectionAfter: { kind: "text", anchor: { blockId: lines[0]!, offset: 1 }, head: { blockId: lines[3]!, offset: 2 } } })).state;
+  state = must(runCommand(state, "deleteBackward", undefined, actors[ben]!)).state;
+  expect(shown(state.doc.blocks)).toBe("list(item(03) item(4567))");
+  const undone = replay(state, actor, "undo", {}, path);
+  if (undone.ok) expect(shown(undone.value.state.doc.blocks)).toContain("03");
 });
 
 it.each(["auto", "mapped"] as const)("undoes a list of 32,000 items someone typed in, in time (%s)", (path) => {

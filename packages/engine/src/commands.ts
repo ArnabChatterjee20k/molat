@@ -2696,6 +2696,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const before = later[i - 1]?.applied.op;
     return op.type === "move_block" && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
   })));
+  const isSuggested = own.some(({ applied: { op } }) => op.type === "add_mark" && op.mark.type === "deletion");
   // The texts the step put in that weren't found.
   const lost: string[] = [];
   // The texts the step moved that were taken out of where it put them.
@@ -2708,7 +2709,8 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const { op: reverted, emptyBetween } = logEntry(history, k).applied;
     if (!isPlain && reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
     // Text of an inserted block that was joined to other lines since goes from there.
-    const inside = text && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
+    // A suggested paste copies the rest of the line and marks the first one deleted: others may have kept only the copy.
+    const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
     const mapped = rebase.through(undone).result();
     const ops = [...elsewhere, ...mapped].flatMap((op) => {
