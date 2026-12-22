@@ -243,11 +243,11 @@ function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
   // What a block is shown as follows from the type shown for its parent, so it can differ below one that waits too.
   const withoutWaiting = (blocks: readonly Block[], parentWaits = false): unknown[] =>
     blocks.map(({ type, attrs, children, ...rest }) => {
-      const waits = parentWaits || !entries.get(rest.id)!.has("type");
+      const waits = parentWaits || entries.get(rest.id)?.has("type") === false;
       return {
         ...rest,
         ...(waits ? {} : { type }),
-        ...(waits || !entries.get(rest.id)!.has("attrs") ? {} : { attrs }),
+        ...(waits || entries.get(rest.id)?.has("attrs") === false ? {} : { attrs }),
         ...(children ? { children: withoutWaiting(children, waits) } : {}),
       };
     });
@@ -752,10 +752,17 @@ describe("several peers' updates delivered in any order (property)", () => {
     return isFromQueue ? undefined : entry!.get("type");
   }
 
-  /** The blocks shown as another type than they are stored with, with that stored type. */
+  /** The items of lists shown with no type that no one type takes together: once such a list gets a type, some show in another form. */
+  const mixedItems = ({ editor, ydoc }: Replica): string[] =>
+    blocksIn(editor.doc)
+      .filter(({ type, children }) => type === "" && new Set(children?.map((child) => child.type)).size > 1)
+      .flatMap(({ children }) => children!.map(({ id }) => `${id} ${String(ydoc.getMap<Y.Map<unknown>>("blocks").get(id)?.get("type") ?? "")}`));
+
+  /** The blocks shown as another type than they are stored with, with that stored type. An empty document's placeholder isn't stored. */
   const storedOtherwise = ({ ydoc }: Replica): string[] => {
     const entries = ydoc.getMap<Y.Map<unknown>>("blocks");
     return blocksIn(readDoc(ydoc, schema)).flatMap(({ id, type }) => {
+      if (!entries.has(id)) return [];
       const stored = entries.get(id)!.get("type") ?? "";
       return stored === type ? [] : [`${id} ${String(stored)}`];
     });
@@ -789,16 +796,18 @@ describe("several peers' updates delivered in any order (property)", () => {
       // A block whose type is on its way, one shown with no type first; undone at once half the time.
       const entries = replica.ydoc.getMap<Y.Map<unknown>>("blocks");
       const untyped = all.filter((block) => block.type === "");
-      const removed = pickFrom(untyped.length > 0 ? untyped : all.filter((block) => !entries.get(block.id)!.has("type")), each.pick);
+      const removed = pickFrom(untyped.length > 0 ? untyped : all.filter((block) => entries.get(block.id)?.has("type") === false), each.pick);
       if (removed === undefined) return;
       const onItsWay = typeOnItsWay(replica, queue, removed.id);
+      const parent = entries.get(removed.id)!.get("parent") as string | null;
+      // The parent's type can be on its way too; when that isn't known, neither is what fits.
+      const parentType = typeof parent === "string" ? entries.get(parent)!.get("type") ?? typeOnItsWay(replica, queue, parent) : null;
       if (!replica.apply([{ type: "remove_block", blockId: removed.id }]) || each.to % 2 === 1) return;
-      if (!replica.editor.run("undo").ok || typeof onItsWay !== "string") return;
+      if (!replica.editor.run("undo").ok || typeof onItsWay !== "string" || parentType === undefined) return;
       // The type on its way is stored, unless the block's parent or a child doesn't allow it.
       const entry = entries.get(removed.id)!;
       const allows = (parentType: unknown, type: unknown): boolean => (parentType === null ? schema.topLevel : schema.blocks[parentType as string]?.children)?.includes(type as string) ?? true;
-      const parent = entry.get("parent") as string | null;
-      const isFitting = allows(parent === null ? null : entries.get(parent)!.get("type"), onItsWay) && (removed.children ?? []).every((child) => allows(onItsWay, entries.get(child.id)!.get("type")));
+      const isFitting = allows(parentType, onItsWay) && (removed.children ?? []).every((child) => allows(onItsWay, entries.get(child.id)!.get("type")));
       if (isFitting) expect(entry.get("type")).toBe(onItsWay);
     } else if (each.edit === "rewrite") {
       const container = pickFrom([...lists, ...items], each.pick);
@@ -893,10 +902,10 @@ describe("several peers' updates delivered in any order (property)", () => {
           if (each.kind === "deliver") return deliver(each.to, each.pick);
           const replica = replicas[each.replica]!;
           const before = storedOtherwise(replica);
-          for (const block of before) clashed[each.replica]!.add(block);
+          for (const block of [...before, ...mixedItems(replica)]) clashed[each.replica]!.add(block);
           run(replica, each, `n${i}`, waiting[each.replica]!);
           // Only edits that clash leave a block stored as the schema doesn't allow: one alone never does.
-          // Only undo and redo can bring back a block that was stored so when this person removed it.
+          // Only undo and redo can bring back a block that was stored so when this person removed it, or an item of a mix.
           const isUndoing = each.edit === "undo" || each.edit === "redo" || each.edit === "remove waiting";
           if (before.length === 0) expect(storedOtherwise(replica).filter((block) => !isUndoing || !clashed[each.replica]!.has(block))).toEqual([]);
           expectInStep(replica);
