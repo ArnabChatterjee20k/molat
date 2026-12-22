@@ -294,7 +294,7 @@ describe.each(ways)("undoing one command after someone else's (property) (%s, %s
         if (!hasStep) return;
         if (session.undo(ann) === "refused") return void expect(session.shown).toBe(before);
         // The digits were there from the start, and the Bs are what Ben put in.
-        // Two pastes into one line move the rest of it twice, which undo can't follow yet.
+        // Two pastes into one line move the rest of it twice, which undo can't follow yet (#811).
         if (first.command === "insertContent" && second.command === "insertContent" && !isTakenBack) return;
         expect(digits()).toHaveLength(new Set(digits()).size);
         // Text a step took out, and a line it joined to a quote or list, can still come back on the
