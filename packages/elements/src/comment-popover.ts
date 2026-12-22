@@ -41,25 +41,29 @@ interface Draft {
 
 /** One thread in the popover: its comments, and the reply box that belongs to it. */
 interface ThreadSection {
+  readonly id: string;
   readonly root: HTMLElement;
   readonly list: HTMLElement;
+  readonly loading: HTMLElement;
   readonly input: HTMLTextAreaElement;
   readonly error: HTMLElement;
   readonly submit: HTMLButtonElement;
   readonly resolve: HTMLButtonElement;
-  thread: CommentThread;
+  /** Null until it is read, or when it couldn't be. */
+  thread: CommentThread | null;
   isBusy: boolean;
 }
 
 const threadMarkup = `
   <section class="molat-comment-thread">
     <ol class="molat-comment-list"></ol>
+    <p class="molat-comment-loading" role="status">Loading comments…</p>
     <form class="molat-comment-form" novalidate>
       <textarea class="molat-comment-input" aria-label="Reply" placeholder="Reply" rows="2"></textarea>
       <p class="molat-comment-error" hidden></p>
       <div class="molat-comment-actions">
         <button type="submit" class="molat-comment-button" data-primary>Reply</button>
-        <button type="button" class="molat-comment-button" data-action="resolve">Resolve</button>
+        <button type="button" class="molat-comment-button" data-action="resolve" hidden>Resolve</button>
       </div>
     </form>
   </section>
@@ -68,6 +72,7 @@ const threadMarkup = `
 const messages = {
   emptyComment: "Write a comment first.",
   emptyReply: "Write a reply first.",
+  threadGone: "This comment thread no longer exists.",
   notAnchored: "The comment is saved, but the words it belongs to changed. It is listed in the comments panel.",
 };
 
@@ -93,6 +98,8 @@ export class MolatCommentPopover extends EditorElement {
   #target: Selection | null = null;
   /** The newest request for threads; an answer to an older one is dropped. */
   #request = 0;
+  /** The threads being read; null when none are. */
+  #loading: readonly string[] | null = null;
   #isCreating = false;
   #events: AbortController | null = null;
   readonly #sections = new Map<string, ThreadSection>();
@@ -180,6 +187,7 @@ export class MolatCommentPopover extends EditorElement {
       composeInput.value = "";
     }
     this.#showError(composeError, null);
+    this.#cancelLoad();
     const composing: Composing = { kind: "compose", selection, anchor, isBackward: isBackwardSelection(controller.doc, selection) };
     this.#shown = composing;
     this.#composing = composing;
@@ -248,6 +256,8 @@ export class MolatCommentPopover extends EditorElement {
       if (value || reason === "imperative") return;
       // Dismissed: Escape, a press outside, or focus leaving.
       markInstant(content);
+      // Threads still being read don't open it again.
+      this.#cancelLoad();
       if (this.#shown?.kind === "threads") this.#dismissedFor = this.#shown.caretKey;
       this.#shown = null;
       if (reason === "escape-key" && this.controller) focusText(this.controller);
@@ -377,51 +387,101 @@ export class MolatCommentPopover extends EditorElement {
     return controller.can("addComment", { thread: PLACEHOLDER_THREAD });
   }
 
-  /** Reads the threads and opens beside their text. A thread the store doesn't have is left out; with none, nothing opens. */
+  /**
+   * Reads the threads and shows them beside their text. `isFocused`: the person asked for them, so the popover opens
+   * and takes the focus before they are read, and what is typed meanwhile is already in the reply box. Otherwise it
+   * opens once they are read. A thread the store doesn't have is left out, unless a reply to it was typed.
+   */
   async #showThreads(controller: EditorController, ids: readonly string[], isFocused: boolean): Promise<void> {
     const store = this.#store;
     const documentId = this.#documentId;
     if (!store || documentId === null || !this.#parts) return;
-    const request = ++this.#request;
+    this.#cancelLoad();
+    const request = this.#request;
     const caretKey = ids.join(" ");
-    const found = await Promise.all(
-      ids.map(async (id): Promise<{ thread: CommentThread | null; error: string | null }> => {
-        try {
-          const thread = await store.get(id);
-          // Another document's thread isn't this document's: shown as no thread.
-          return { thread: thread && thread.documentId === documentId ? thread : null, error: null };
-        } catch (error) {
-          return { thread: null, error: describeStoreError(error) };
-        }
-      }),
-    );
-    // The caret moved on, or the popover was asked for again: this answer is old.
+    this.#loading = ids;
+    if (isFocused) {
+      // The first thread takes the reply; another one is shown already when it was read before.
+      const sections = ids.filter((id, index) => index === 0 || this.#sections.get(id)?.thread).map((id) => this.#sectionFor(id));
+      for (const section of sections) {
+        this.#showError(section.error, null);
+        section.loading.hidden = section.thread !== null;
+      }
+      this.#showSections(controller, sections, caretKey, null);
+      this.#open(true);
+    }
+    const found = await Promise.all(ids.map(async (id) => ({ id, ...(await readThread(store, documentId, id)) })));
+    // The caret moved on, the popover was dismissed, or it was asked for again: this answer is old.
     if (request !== this.#request || this.controller !== controller || this.#shown?.kind === "compose") return;
+    this.#loading = null;
     if (this.#threadsAtCaret(controller).join(" ") !== caretKey) return;
-    const threads = found.flatMap(({ thread }) => (thread ? [thread] : []));
-    const error = found.find((result) => result.error !== null)?.error ?? null;
-    if (threads.length === 0 && error === null) {
+    const list = documentThreads(store, documentId);
+    for (const { thread } of found) if (thread) list.change(thread);
+    const hadFocus = this.#hasFocus();
+    const sections: ThreadSection[] = [];
+    let unread: string | null = null;
+    for (const { id, thread, error } of found) {
+      const section = thread ? this.#sectionFor(id) : this.#sections.get(id);
+      if (section && thread) {
+        section.thread = thread;
+        this.#renderThread(section);
+        sections.push(section);
+      } else if (section && (section.input.value !== "" || (error !== null && section.root.isConnected && hadFocus))) {
+        // What was typed is never taken away, and a box being typed in stays: Reply tries again.
+        section.loading.hidden = true;
+        this.#showError(section.error, error ?? messages.threadGone);
+        sections.push(section);
+      } else {
+        unread ??= error ?? (isFocused ? messages.threadGone : null);
+      }
+    }
+    if (sections.length === 0 && unread === null) {
       this.#closeThreads();
       return;
     }
-    const list = documentThreads(store, documentId);
-    for (const thread of threads) list.change(thread);
+    this.#showSections(controller, sections, caretKey, unread);
+    if (!this.isOpen) this.#open(false);
+    // The box that had the focus is gone (its thread doesn't exist): the focus stays in the popover.
+    else if (hadFocus && !this.#hasFocus()) this.#focusFirst();
+  }
+
+  /** Shows these threads' sections, and `unread`, why a thread without a section can't be shown. */
+  #showSections(controller: EditorController, sections: readonly ThreadSection[], caretKey: string, unread: string | null): void {
     const { threads: container, loadError } = this.#parts;
-    const sections = threads.map((thread) => this.#section(thread));
     // A reply that wasn't sent stays with its thread, hidden, until it is sent.
     for (const [id, section] of this.#sections) {
-      if (!threads.some((thread) => thread.id === id) && section.input.value === "") this.#sections.delete(id);
+      if (sections.includes(section)) continue;
+      section.root.remove();
+      if (section.input.value === "") this.#sections.delete(id);
     }
-    container.replaceChildren(...sections.map((section) => section.root));
-    for (const input of container.querySelectorAll("textarea")) input.toggleAttribute("data-autofocus", input === sections[0]?.input);
-    loadError.hidden = error === null;
-    loadError.textContent = error ?? "";
-    this.#shown = { kind: "threads", caretKey };
-    this.#target = threads[0] ? threadSelection(controller.doc, threads[0].id) : null;
+    // Only a section out of place is moved: moving the box being typed in would end the typing.
+    sections.forEach((section, index) => {
+      if (container.children[index] !== section.root) container.insertBefore(section.root, container.children[index] ?? null);
+      section.input.toggleAttribute("data-autofocus", index === 0);
+    });
+    this.#showError(loadError, unread);
     // With no reply box to go to, the message takes the focus: what the person types next must not land in the text.
-    loadError.toggleAttribute("data-autofocus", threads.length === 0);
+    loadError.toggleAttribute("data-autofocus", sections.length === 0);
+    this.#shown = { kind: "threads", caretKey };
+    this.#target = sections[0] ? threadSelection(controller.doc, sections[0].id) : null;
     this.#showView("threads");
-    this.#open(isFocused);
+  }
+
+  /** Whether the focus is in the popover. */
+  #hasFocus(): boolean {
+    const { content } = this.#parts;
+    return content.contains((content.getRootNode() as Document | ShadowRoot).activeElement);
+  }
+
+  #focusFirst(): void {
+    // The popover may not be beside its text yet: focusing it must not scroll the page there.
+    this.#parts.content.querySelector<HTMLElement>("[data-autofocus]")?.focus({ preventScroll: true });
+  }
+
+  /** Drops the answer of the threads being read. */
+  #cancelLoad(): void {
+    this.#request++;
+    this.#loading = null;
   }
 
   #showView(view: "compose" | "threads"): void {
@@ -444,12 +504,13 @@ export class MolatCommentPopover extends EditorElement {
     // Opened by an arrow key or a shortcut: no entrance animation.
     if (!wasOpen) markInstant(content);
     void popover.api.open({ anchor: this.#anchor });
-    // Already open, so it won't focus anything itself.
-    if (isFocused && wasOpen) content.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    // The popover would move the focus a frame later, and only when it wasn't open: keys pressed until then would go to the text.
+    if (isFocused) this.#focusFirst();
   }
 
   #close(): void {
     const { popover, content } = this.#parts;
+    this.#cancelLoad();
     this.#shown = null;
     if (!popover.open) return;
     markInstant(content);
@@ -458,32 +519,30 @@ export class MolatCommentPopover extends EditorElement {
 
   /** Closes the thread view (and only that: a new comment being written stays). */
   #closeThreads(): void {
-    this.#request++;
-    if (this.#shown?.kind === "compose") return;
-    this.#close();
+    if (this.#shown?.kind !== "compose") this.#close();
   }
 
-  #section(thread: CommentThread): ThreadSection {
-    let section = this.#sections.get(thread.id);
+  #sectionFor(id: string): ThreadSection {
+    let section = this.#sections.get(id);
     if (!section) {
       const template = this.ownerDocument.createElement("template");
       template.innerHTML = threadMarkup;
       const root = template.content.firstElementChild as HTMLElement;
-      root.dataset["thread"] = thread.id;
+      root.dataset["thread"] = id;
       section = {
+        id,
         root,
         list: root.querySelector("ol")!,
+        loading: root.querySelector(".molat-comment-loading")!,
         input: root.querySelector("textarea")!,
         error: root.querySelector(".molat-comment-error")!,
         submit: root.querySelector("button[type=submit]")!,
         resolve: root.querySelector('button[data-action="resolve"]')!,
-        thread,
+        thread: null,
         isBusy: false,
       };
-      this.#sections.set(thread.id, section);
+      this.#sections.set(id, section);
     }
-    section.thread = thread;
-    this.#renderThread(section);
     return section;
   }
 
@@ -494,6 +553,9 @@ export class MolatCommentPopover extends EditorElement {
 
   #renderThread(section: ThreadSection): void {
     const { thread } = section;
+    if (!thread) return;
+    section.loading.hidden = true;
+    section.resolve.hidden = false;
     const doc = this.ownerDocument;
     section.list.replaceChildren(
       ...thread.comments.map((comment) => {
@@ -570,8 +632,10 @@ export class MolatCommentPopover extends EditorElement {
 
   async #reply(section: ThreadSection): Promise<void> {
     const store = this.#store;
-    if (!store || section.isBusy) return;
-    const body = section.input.value.trim();
+    const documentId = this.#documentId;
+    if (!store || documentId === null || section.isBusy) return;
+    const typed = section.input.value;
+    const body = typed.trim();
     if (body === "") {
       this.#showError(section.error, messages.emptyReply);
       return;
@@ -579,13 +643,27 @@ export class MolatCommentPopover extends EditorElement {
     this.#showError(section.error, null);
     this.#setBusy(section, true);
     try {
-      const comment = await store.reply(section.thread.id, body);
+      if (!section.thread) {
+        // Sent before the thread was read, or after that failed: only a thread of this document takes a reply.
+        const { thread, error } = await readThread(store, documentId, section.id);
+        if (!thread) {
+          this.#showError(section.error, error ?? messages.threadGone);
+          return;
+        }
+        section.thread ??= thread;
+      }
+      const comment = await store.reply(section.id, body);
       if (!section.thread.comments.some((existing) => existing.id === comment.id)) {
         section.thread = { ...section.thread, comments: [...section.thread.comments, comment] };
       }
-      section.input.value = "";
+      // A read that failed meanwhile no longer matters.
+      this.#showError(section.error, null);
+      // Words typed while it was sent stay.
+      const { value } = section.input;
+      section.input.value = value.startsWith(typed) ? value.slice(typed.length) : value;
       this.#renderThread(section);
       this.#publish(section.thread);
+      this.#loadAgain();
     } catch (error) {
       // What was typed stays in the box.
       this.#showError(section.error, describeStoreError(error));
@@ -596,12 +674,12 @@ export class MolatCommentPopover extends EditorElement {
 
   async #toggleResolved(section: ThreadSection): Promise<void> {
     const store = this.#store;
-    if (!store || section.isBusy) return;
+    if (!store || section.isBusy || !section.thread) return;
     const isResolved = !section.thread.isResolved;
     this.#showError(section.error, null);
     this.#setBusy(section, true);
     try {
-      await store.resolve(section.thread.id, isResolved);
+      await store.resolve(section.id, isResolved);
       section.thread = { ...section.thread, isResolved };
       this.#renderThread(section);
       this.#publish(section.thread);
@@ -610,12 +688,19 @@ export class MolatCommentPopover extends EditorElement {
         if (this.#shown?.kind === "threads") this.#dismissedFor = this.#shown.caretKey;
         this.#close();
         focusText(this.controller);
+      } else {
+        this.#loadAgain();
       }
     } catch (error) {
       this.#showError(section.error, describeStoreError(error));
     } finally {
       this.#setBusy(section, false);
     }
+  }
+
+  /** After a write: an answer still on its way may be from before it, so the threads are read again. */
+  #loadAgain(): void {
+    if (this.#loading && this.controller && this.#shown?.kind === "threads") void this.#showThreads(this.controller, this.#loading, false);
   }
 
   #publish(thread: CommentThread): void {
@@ -639,6 +724,16 @@ define("molat-comment-popover", MolatCommentPopover);
 declare global {
   interface HTMLElementTagNameMap {
     "molat-comment-popover": MolatCommentPopover;
+  }
+}
+
+/** Reads one thread. Another document's thread isn't this document's: no thread. Never rejects: a failure is in `error`, in words for the person. */
+async function readThread(store: CommentStore, documentId: string, id: string): Promise<{ thread: CommentThread | null; error: string | null }> {
+  try {
+    const thread = await store.get(id);
+    return { thread: thread?.documentId === documentId ? thread : null, error: null };
+  } catch (error) {
+    return { thread: null, error: describeStoreError(error) };
   }
 }
 

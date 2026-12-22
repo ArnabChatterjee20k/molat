@@ -1,6 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import type { Schema } from "./create-schema.ts";
-import { blockOf, entryOf } from "./doc-index.ts";
+import { entryOf, peekBlock, shellOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
@@ -118,7 +118,7 @@ export function unknownNamesOf(doc: Doc, schema: Schema): ReadonlySet<string> {
 /** Whether a block, or any block it sits in, is of a type the schema doesn't know. */
 function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean {
   for (let current = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
-    const block = blockOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) return false;
     if (!schema.blocks.has(block.type)) return true;
   }
@@ -129,7 +129,7 @@ function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean 
 export function outermostUnknownBlock(view: DocView, schema: Schema, id: BlockId): BlockId | null {
   let found: BlockId | null = null;
   for (let current: BlockId | null = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
-    const block = blockOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) break;
     if (!schema.blocks.has(block.type)) found = current;
   }
@@ -200,7 +200,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       if (found.length === 0) break;
       // Fast path for typing: marks the block already has outside the inserted text (an unknown
       // mark, or a known one with an unknown attr) carry on without looking at the whole document.
-      const block = blockOf(view, op.blockId);
+      const block = shellOf(view, op.blockId);
       const length = contentLength(op.inlines);
       const around = block?.content ? [...sliceContent(block.content, 0, op.offset), ...sliceContent(block.content, op.offset + length, contentLength(block.content))] : [];
       const present = new Set(around.flatMap((inline) => (inline.marks ?? []).map(markKey)));
@@ -226,7 +226,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       break;
     }
     case "split_block": {
-      const type = op.newBlockType ?? blockOf(view, op.blockId)?.type;
+      const type = op.newBlockType ?? shellOf(view, op.blockId)?.type;
       const spec = type === undefined ? undefined : schema.blocks.get(type);
       if (type !== undefined && !spec) found.push({ kind: "block", name: type, blockId: op.newBlockId });
       else for (const name of attrNames(spec?.attrs, op.newBlockAttrs)) found.push({ kind: "attr", name, blockId: op.newBlockId, owner: type });
