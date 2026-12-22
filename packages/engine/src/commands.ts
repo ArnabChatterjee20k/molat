@@ -5,6 +5,7 @@ import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
+import { TextStep } from "./text-order.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, inlineLength, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
@@ -2044,6 +2045,53 @@ function replayUnmapped(
 }
 
 /**
+ * Undo or redo of a step that only changed text, by where its text is among the text removed
+ * since (text-order.ts). Null when blocks were split, joined, moved, added or removed, or when it
+ * takes too much work: then mapping decides.
+ */
+function replayInOrder(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> | null {
+  const history = state.history;
+  const base = history.log.base;
+  const draft = startDraft(state, actor);
+  draft.origin = "restore";
+  const undone: ChainLink[] = [];
+  const mirrors: number[] = [];
+  const before = step.selection;
+  const points = before.kind === "text" ? [before.anchor, before.head] : [];
+  const pointsNow: (Point | null)[] = [];
+  const done = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, (): Result<never> | "applied" | "unsupported" => {
+    const text = TextStep.of(logRange(history, base), base, step.start, step.end, points);
+    if (!text) return "unsupported";
+    for (let id = step.end - 1; id >= step.start; id--) {
+      for (const op of text.takeBack(id)) {
+        const applied = addOperation(draft, op);
+        if (!applied.ok) return conflict(applied.error);
+        undone.push({ id: history.length + undone.length, applied: applied.value, mirror: id });
+        mirrors.push(id);
+      }
+    }
+    for (const i of points.keys()) pointsNow.push(text.pointNow(i));
+    return "applied";
+  });
+  if (done === null || done === "unsupported") return null;
+  if (done !== "applied") return done;
+  if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  // A point in a block the step did not change follows the changes to that block by mapping.
+  let selection: Selection | null = before;
+  if (before.kind === "text") {
+    if (pointsNow.includes(null)) {
+      const chain = [...logRange(history, step.start), ...undone];
+      const willReturn = new Set(chain.flatMap((link) => (link.mirror === undefined ? [] : [link.mirror])));
+      const mapped = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => points.map((point) => new PointRebase(point).through(chain).result()), loggedIn(history));
+      for (const i of points.keys()) pointsNow[i] ??= mapped?.[i] ?? null;
+    }
+    const [anchor, head] = pointsNow;
+    selection = anchor && head ? { kind: "text", anchor, head } : null;
+  }
+  return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
+}
+
+/**
  * Undo or redo. `path` "mapped" always maps the step's inverses through everything logged since,
  * skipping the direct path for untouched steps; tests use it to check both give the same result.
  */
@@ -2058,6 +2106,8 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const own = logRange(history, step.start, step.end);
   const later = logRange(history, step.end);
   if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+  const inOrder = replayInOrder(state, actor, mode, options, step, conflict);
+  if (inOrder) return inOrder;
   const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
   if (linear) return linear;
 
