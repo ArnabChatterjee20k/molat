@@ -8,6 +8,7 @@ on:
     paths:
       - "site/**"
       - "apps/landing-demo/**"
+      - "apps/playground/**"
       - "apps/writer/**"
       - "deploy/pages/**"
       # Every package the demos import, directly or through another package.

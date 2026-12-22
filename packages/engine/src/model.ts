@@ -64,6 +64,10 @@ export interface Block {
  *   With `moved`, it is an empty block that keeps the former place of the block `moved`; both accept and reject remove it.
  * - "move": the block, with all it holds, was moved here; the block `from` keeps its former place. Reject moves it back there.
  * - "set": its type and attrs are a suggested change from `previous`. Reject sets `previous` back.
+ *
+ * A document can hold a kind from a newer client. It stays on the block as it is, but counts as no
+ * suggestion: `findBlockSuggestions` leaves it out, accepting and rejecting never touch it, and a new
+ * suggestion on the block takes its place.
  */
 export interface BlockSuggestion {
   readonly kind: "insert" | "split" | "join" | "remove" | "move" | "set";

@@ -51,7 +51,7 @@ npm install
 npm run dev -w @molat/playground
 ```
 
-The playground (http://localhost:5199) opens on two editors side by side, each with its toolbar, bubble menu and slash menu, editing one document through Yjs: type in one and the other follows. `editing.html` is the bare view on the engine, which the browser tests use.
+The playground (http://localhost:5199, or [hosted](https://arnabchatterjee20k.github.io/molat/playground/)) opens on two editors side by side, each with its toolbar, bubble menu and slash menu, editing one document through Yjs: type in one and the other follows. `editing.html` is the bare view on the engine, which the browser tests use.
 
 To run the collaboration server with Postgres and MinIO:
 

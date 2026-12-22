@@ -150,4 +150,5 @@ test("without the demo's script the page keeps the document and shows no dead co
   await expect(page.locator("[data-demo-note]")).toContainText("could not load");
   await expect(page.locator("[data-panel=doc]")).toContainText("We ship the editor in three steps.");
   await expect(page.locator("[data-demo] button:visible")).toHaveCount(0);
+  await expect(page.locator("[data-demo] .status-chip:visible")).toHaveCount(0);
 });

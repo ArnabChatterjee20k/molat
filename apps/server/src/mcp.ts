@@ -9,13 +9,19 @@ import {
   createState,
   defaultSchemaSpec,
   findBlock,
+  findPlace,
   MAX_NESTING,
   readDoc as readAgentDoc,
   topLevelHash,
   runAgentEdit,
   schemaWithBlocks,
   searchDoc,
+  agentLimits,
   type Actor,
+  type AgentBlock,
+  type AgentEditResult,
+  type Attrs,
+  type Block,
   type BlockDefinition,
   type BlockEdit,
   type Doc,
@@ -27,7 +33,7 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
-import { ChartError, chartBlock, isChartSource, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
+import { ChartError, chartBlock, isChartSource, keptChartData, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
 import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, type ChartAttrs } from "./mcp-charts.ts";
@@ -127,7 +133,7 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
   // The chart tools write the chart block's own attrs; another "chart" block from a deployer may not take them.
   const ownChart = customBlocks.find((block) => block.type === chartBlock.type);
   const hasChartTools = ownChart === undefined || ownChart === chartBlock;
-  const tools = makeTools(schema, options).filter((tool) => hasChartTools || (tool.name !== "create_chart" && tool.name !== "update_chart"));
+  const tools = makeTools(schema, options, hasChartTools).filter((tool) => hasChartTools || (tool.name !== "create_chart" && tool.name !== "update_chart"));
   const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
   /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
   const buckets = new Map<string, TokenBucket>();
@@ -297,8 +303,56 @@ const slideOptionsSchema = {
   notesType: { type: "string", minLength: 1, maxLength: 100, description: 'Top-level blocks of this type are speaker notes. Default "notes".' },
 } as const;
 
-function makeTools(schema: Schema, options: McpOptions): Tool[] {
+/** What an edit adds for the charts that followed the tables it removes. */
+interface ChartsKeepingData {
+  readonly ops: readonly Operation[];
+  /** The charts as they are after the edit, without their attrs: the data may be large, and an agent needs the hashes. */
+  readonly blocks: readonly AgentBlock[];
+  /** Bytes the document grows by for the charts' data, less the text the edit removes. */
+  readonly growth: number;
+  readonly notRefreshed: number;
+}
+
+const csvBytes = (attrs: Attrs | undefined): number => (typeof attrs?.csv === "string" ? Buffer.byteLength(attrs.csv) : 0);
+
+/** The size of the text in a block and the blocks inside it: less than the block takes in storage. */
+function textBytes(block: Block): number {
+  let bytes = 0;
+  const stack: Block[] = [block];
+  while (stack.length > 0) {
+    const { content, children } = stack.pop()!;
+    for (const inline of content ?? []) if ("text" in inline) bytes += Buffer.byteLength(inline.text);
+    for (const child of children ?? []) stack.push(child);
+  }
+  return bytes;
+}
+
+function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): Tool[] {
   const readState = (room: Room): Doc => readSyncedDoc(room.doc, schema.spec);
+
+  /**
+   * The charts that followed a table the edit removes, to be given its last data: at most `agentLimits.patchOps`, as
+   * many blocks as a patch may change. Their operations go straight to the binding: applying them to the state first
+   * would copy the list of sibling blocks once per chart.
+   */
+  function chartsKeepingData(before: Doc, edited: AgentEditResult): ChartsKeepingData {
+    const removals = edited.transaction.ops.filter((op) => op.type === "remove_block");
+    const none = { ops: [], blocks: [], growth: 0, notRefreshed: 0 };
+    if (!hasOwnCharts || removals.length === 0) return none;
+    const now = edited.state.doc;
+    const { ops, notRefreshed } = keptChartData(before, now, { maxCharts: agentLimits.patchOps });
+    if (ops.length === 0) return { ...none, notRefreshed };
+    // New data takes the place of the chart's old data, and the text of the removed blocks goes.
+    let growth = 0;
+    const blocks = ops.map((op): AgentBlock => {
+      const block = findBlock(now, op.blockId)!;
+      const { parentId, index } = findPlace(now, op.blockId)!;
+      growth += csvBytes(op.attrs) - csvBytes(block.attrs);
+      return { id: block.id, type: block.type, parentId, index, hash: blockHash({ ...block, attrs: op.attrs }) };
+    });
+    for (const op of removals) if (op.removed) growth -= textBytes(op.removed.block);
+    return { ops, blocks, growth: Math.max(0, growth), notRefreshed };
+  }
 
   /** Checks and applies an edit to the room's document, or only previews it for a dry run. */
   async function edit(context: CallContext, toolName: string, plan: (doc: Doc, isUnopened: boolean) => Result<Planned>): Promise<ToolReply> {
@@ -329,19 +383,31 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
     }
     const planned = runAgentEdit(state.value.state, request, context.actor);
     if (!planned.ok) return failure(planned.error);
-    const { transaction, blocks, rootHash, dryRun } = planned.value;
-    const view = { dryRun, actor: context.actor, blocks, rootHash };
+    const { transaction, rootHash, dryRun } = planned.value;
+    const charts = chartsKeepingData(state.value.state.doc, planned.value);
+    const chartIds = new Set(charts.blocks.map((block) => block.id));
+    const blocks = [...planned.value.blocks.filter((block) => !chartIds.has(block.id)), ...charts.blocks];
+    const view = { dryRun, actor: context.actor, blocks, rootHash, ...(charts.notRefreshed > 0 ? { chartsNotRefreshed: charts.notRefreshed } : {}) };
     if (dryRun) return success({ ...view, ops: transaction.ops });
+    const ops = [...(seed === undefined ? [] : [seed]), ...transaction.ops, ...charts.ops];
     const origin = { mcp: context.actor };
-    const applied = await context.room.edit(origin, 2 * context.bodyBytes, (ydoc) => {
+    const applied = await context.room.edit(origin, 2 * context.bodyBytes + charts.growth, (ydoc) => {
       const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
       try {
-        binding.applyOperations(seed === undefined ? transaction.ops : [seed, ...transaction.ops], origin);
+        binding.applyOperations(ops, origin);
       } finally {
         binding.destroy();
       }
     });
     if (!applied.isApplied) {
+      if (charts.growth > 0) {
+        return failure({
+          code: "document_too_large",
+          message: "The document has no room for the last data of the removed table in the charts that follow it.",
+          fix: "Unlink those charts first (update_chart with source: null), then remove the table.",
+          details: { chartIds: [...chartIds].slice(0, 20), chartCount: chartIds.size },
+        });
+      }
       return failure({ code: "document_too_large", message: "The document has no room for this edit.", fix: "Remove content first, or make the edit smaller." });
     }
     const blockIds = blocks.map((block) => block.id);

@@ -7,6 +7,7 @@ import {
   findSuggestions,
   INSERTION_MARK,
   isTextRun,
+  isUnknownBlockSuggestion,
   type Actor,
   type Block,
   type BlockId,
@@ -197,7 +198,8 @@ function endsAt(range: TextRange, point: Point): boolean {
 function suggestionAround(doc: Doc, blockId: BlockId, isAtStart: boolean): PendingSuggestion | null {
   for (let id: BlockId | null = blockId; id !== null; id = findPlace(doc, id)?.parentId ?? null) {
     const change = findBlock(doc, id)?.suggestion;
-    if (!change) continue;
+    // A kind this version can't read may share its id with one it can, which is not what the caret is in.
+    if (!change || isUnknownBlockSuggestion(change)) continue;
     if ((change.kind === "split" || change.kind === "join") && !(isAtStart && id === blockId)) continue;
     const found = suggestionsIn(doc).find((suggestion) => suggestion.id === change.suggestion);
     if (found) return found;

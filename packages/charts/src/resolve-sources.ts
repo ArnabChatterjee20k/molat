@@ -1,10 +1,11 @@
-// What a writer needs to show a linked chart's data as it is now: the stored CSV of every chart that follows a table is
-// replaced by that table's current data, when the table can be read. Nothing here touches the DOM.
+// The stored CSV of charts that follow a table, brought up to date: for a writer, with each table's current data; for an
+// edit that removes a table, with the table's last data. Nothing here touches the DOM.
 
-import type { Block, Doc } from "@molat/engine";
+import type { Attrs, Block, Doc, Operation } from "@molat/engine";
 import { MAX_INLINE_CSV_LENGTH } from "./chart-block.ts";
 import { writeCsv } from "./csv.ts";
 import { type ChartSource, type ChartSourceState, isChartSource, parseChartSource, readChartSourceTable, selectChartSourceColumns } from "./source.ts";
+import { findTableBlock } from "./table-block.ts";
 
 /** Most characters of CSV one call writes in all, the size of the most text a writer takes (the PDF writer's `maxTextLength`). */
 export const MAX_RESOLVED_CSV_LENGTH = 2_000_000;
@@ -133,4 +134,45 @@ export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOption
     frame.index++;
   }
   return root.isChanged ? { ...doc, blocks: root.out } : doc;
+}
+
+/** The linked charts of a document and the tables they name, from one walk with an explicit stack. */
+function linkedCharts(doc: Doc): { block: Block; source: ChartSource }[] {
+  const found: { block: Block; source: ChartSource }[] = [];
+  const stack: Block[] = [...doc.blocks];
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    const attr = block.type === "chart" ? block.attrs?.source : undefined;
+    if (attr !== undefined && isChartSource(attr)) found.push({ block, source: parseChartSource(attr) });
+    if (block.children) for (const child of block.children) stack.push(child);
+  }
+  return found;
+}
+
+/** What an edit that removed tables leaves to do for the charts that followed them. */
+export interface KeptChartData {
+  /** One `set_block` for each chart to update, with its table's last data. */
+  readonly ops: readonly (Extract<Operation, { type: "set_block" }> & { readonly attrs: Attrs })[];
+  /** Charts of a removed table left with the data they already store: past `maxCharts` or the character budget, or of a table that cannot be drawn from. */
+  readonly notRefreshed: number;
+}
+
+/**
+ * The last data of the tables `before` held and `now` no longer has, for the charts of `now` that followed them. For
+ * whoever applied the edit that removed the tables. Linear in the documents: each table is read once and the CSV written
+ * is bounded as `createLinkedCsvReader` says. `maxCharts` caps the charts updated (default: no cap).
+ */
+export function keptChartData(before: Doc, now: Doc, options: { readonly maxCharts?: number } = {}): KeptChartData {
+  const maxCharts = options.maxCharts ?? Number.POSITIVE_INFINITY;
+  const ops: KeptChartData["ops"][number][] = [];
+  let notRefreshed = 0;
+  const read = createLinkedCsvReader((id) => findTableBlock(before, id));
+  for (const { block, source } of linkedCharts(now)) {
+    if (findTableBlock(now, source.tableId) || !findTableBlock(before, source.tableId)) continue;
+    const csv = read(source);
+    if (csv !== null && csv === block.attrs?.csv) continue;
+    if (csv === null || ops.length >= maxCharts) notRefreshed++;
+    else ops.push({ type: "set_block", blockId: block.id, attrs: { ...block.attrs, csv } });
+  }
+  return { ops, notRefreshed };
 }
