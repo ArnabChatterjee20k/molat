@@ -1,5 +1,5 @@
 import type { Schema } from "./create-schema.ts";
-import { addToIndex, blockOf, commitView, depthOf, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, nextTextBlock, placeOf, previousTextBlock, removeFromIndex, replaceBlock, replaceChildren, setParent, siblingsOf, viewOf } from "./doc-index.ts";
+import { addToIndex, commitView, depthOf, editableChildren, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, nextTextBlock, peekBlock, peekSiblings, placeOf, previousTextBlock, removeFromIndex, replaceBlock, setParent, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { contentLength, insertContent, mapMarks, markSpans, normalizeContent, removeContent, sliceContent } from "./inline.ts";
 import { isTextRun } from "./model.ts";
@@ -118,7 +118,7 @@ function canonicalTree(block: unknown, view: DocView, seen: Set<string>): Result
 }
 
 function textBlock(view: DocView, id: unknown): Result<Block> {
-  const block = typeof id === "string" ? blockOf(view, id) : undefined;
+  const block = typeof id === "string" ? peekBlock(view, id) : undefined;
   if (!block) return blockNotFound(id);
   if (!block.content) return notText(block.id);
   return ok(block);
@@ -227,19 +227,17 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
     case "insert_block": {
       const parentId = op.parentId ?? null;
       if (parentId !== null) {
-        const parent = blockOf(view, parentId);
+        const parent = peekBlock(view, parentId);
         if (!parent) return blockNotFound(parentId);
         if (!parent.children) return invalidOp(`Block "${parentId}" cannot hold child blocks.`, "Insert into a container block or the top level (parentId: null).", { blockId: parentId });
       }
-      const siblings = siblingsOf(view, parentId);
+      const siblings = peekSiblings(view, parentId);
       if (!isOffset(op.index, siblings.length)) return invalidOp(`Index ${String(op.index)} is outside the parent (${siblings.length} children).`, `Use an index from 0 to ${siblings.length}.`);
       if (isObject(op.block) && depthOf(view, parentId) + treeHeight(op.block) > MAX_BLOCK_DEPTH) return tooDeep();
       const tree = canonicalTree(op.block, view, new Set());
       if (!tree.ok) return tree;
       const block = tree.value;
-      const children = siblings.slice();
-      children.splice(op.index, 0, block);
-      replaceChildren(view, parentId, children);
+      editableChildren(view, parentId).splice(op.index, 0, block);
       addToIndex(view, block, parentId, op.index);
       touched.trees.add(block.id);
       touched.parents.add(parentId);
@@ -247,40 +245,34 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       break;
     }
     case "remove_block": {
-      const block = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
+      const block = typeof op.blockId === "string" ? peekBlock(view, op.blockId) : undefined;
       if (!block) return blockNotFound(op.blockId);
       const place = placeOf(view, block.id)!;
       const before = previousTextBlock(view, block.id);
       const after = before ? undefined : nextTextBlock(view, block.id);
       const relocation: Point | null = before ? { blockId: before.id, offset: contentLength(before.content!) } : after ? { blockId: after.id, offset: 0 } : null;
-      const children = siblingsOf(view, place.parentId).slice();
-      children.splice(place.index, 1);
-      replaceChildren(view, place.parentId, children);
+      editableChildren(view, place.parentId).splice(place.index, 1);
       const removedIds = removeFromIndex(view, block);
       touched.parents.add(place.parentId);
       applied = ({ op: { type: "remove_block", blockId: block.id, removed: { parentId: place.parentId, index: place.index, block } }, removedIds, relocation });
       break;
     }
     case "move_block": {
-      const block = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
+      const block = typeof op.blockId === "string" ? peekBlock(view, op.blockId) : undefined;
       if (!block) return blockNotFound(op.blockId);
       const parentId = op.parentId ?? null;
       if (parentId !== null) {
-        const parent = blockOf(view, parentId);
+        const parent = peekBlock(view, parentId);
         if (!parent) return blockNotFound(parentId);
         if (!parent.children) return invalidOp(`Block "${parentId}" cannot hold child blocks.`, "Move into a container block or the top level (parentId: null).", { blockId: parentId });
         if (isWithin(view, parentId, block.id)) return invalidOp(`Cannot move block "${block.id}" into itself or its own descendant.`, "Pick a parent outside the moved block.", { blockId: block.id, parentId });
       }
       if (depthOf(view, parentId) + treeHeight(block) > MAX_BLOCK_DEPTH) return tooDeep();
       const from = placeOf(view, block.id)!;
-      const targetLength = siblingsOf(view, parentId).length - (from.parentId === parentId ? 1 : 0);
+      const targetLength = peekSiblings(view, parentId).length - (from.parentId === parentId ? 1 : 0);
       if (!isOffset(op.index, targetLength)) return invalidOp(`Index ${String(op.index)} is outside the target parent (${targetLength} children once the block is taken out).`, `Use an index from 0 to ${targetLength}.`);
-      const source = siblingsOf(view, from.parentId).slice();
-      source.splice(from.index, 1);
-      replaceChildren(view, from.parentId, source);
-      const target = siblingsOf(view, parentId).slice();
-      target.splice(op.index, 0, block);
-      replaceChildren(view, parentId, target);
+      editableChildren(view, from.parentId).splice(from.index, 1);
+      editableChildren(view, parentId).splice(op.index, 0, block);
       setParent(view, block.id, parentId, op.index);
       touched.parents.add(from.parentId);
       touched.parents.add(parentId);
@@ -288,7 +280,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       break;
     }
     case "set_block": {
-      const block = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
+      const block = typeof op.blockId === "string" ? peekBlock(view, op.blockId) : undefined;
       if (!block) return blockNotFound(op.blockId);
       if (op.blockType !== undefined && typeof op.blockType !== "string") return invalidOp("set_block blockType must be a string.", "Pass a block type from the schema.");
       if (op.attrs !== undefined && !isObject(op.attrs)) return invalidOp("set_block attrs must be an object.", "Pass attrs as a JSON object (it replaces all attrs).");
@@ -331,9 +323,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       replaceBlock(view, withContent(block, normalizeContent(sliceContent(block.content!, 0, op.offset))));
       const extra = op.newBlockExtra !== undefined && Object.keys(op.newBlockExtra).length > 0 ? { extra: op.newBlockExtra } : {};
       const newBlock = setAttrs({ id: op.newBlockId, type, content: normalizeContent(sliceContent(block.content!, op.offset, length)), ...extra }, type, attrs);
-      const siblings = siblingsOf(view, place.parentId).slice();
-      siblings.splice(place.index + 1, 0, newBlock);
-      replaceChildren(view, place.parentId, siblings);
+      editableChildren(view, place.parentId).splice(place.index + 1, 0, newBlock);
       addToIndex(view, newBlock, place.parentId, place.index + 1);
       touched.blocks.add(newBlock.id);
       touched.parents.add(place.parentId);
@@ -360,9 +350,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const joinOffset = contentLength(into.content!);
       const place = placeOf(view, block.id)!;
       replaceBlock(view, withContent(into, normalizeContent([...into.content!, ...block.content!])));
-      const siblings = siblingsOf(view, place.parentId).slice();
-      siblings.splice(place.index, 1);
-      replaceChildren(view, place.parentId, siblings);
+      editableChildren(view, place.parentId).splice(place.index, 1);
       const removedIds = removeFromIndex(view, block);
       touched.blocks.add(into.id);
       touched.parents.add(place.parentId);
