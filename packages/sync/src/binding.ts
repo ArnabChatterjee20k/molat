@@ -1096,7 +1096,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const typeToStore = (block: Block, parent: BlockId | null): TypeAndAttrs | undefined => {
     if (waitingTypes.get(block.id)?.shown !== block.type) return undefined;
     const waiting = waitingTypeOf(block);
-    const holder = parent === null ? undefined : entries.get(parent);
+    // Undo puts it under a block the editor shows, so the parent is stored as one.
+    const holder = parent === null ? undefined : entryOf(parent);
     // A parent whose own type waits is judged by that one.
     const holderType = holder === undefined ? null : holder.has(field.type) ? readType(holder) : (heldBack ??= heldBackValues(ydoc))(holder, field.type);
     const allowsHere = (type: string): boolean => typeof holderType === "string" || holderType === null ? allowsChild(holderType, type) : true;
@@ -1855,9 +1856,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const entry = entries.get(id);
       const parent = positions.get(id)?.parent;
       if (!readWhileWaiting.has(id) || entry === undefined || parent === undefined || entry.has(field.parent) || !entry.has(field.type)) return;
-      const holder = parent === null ? null : entries.get(parent);
-      if (holder === undefined || holder?.has(field.type) === false) return;
-      if (allowsChild(holder === null ? null : readType(holder), readType(entry))) return;
+      const holder: unknown = parent === null ? null : entries.get(parent);
+      // A peer can put anything in the map; only Y.Maps are blocks.
+      if (holder !== null && !(holder instanceof Y.Map && holder.has(field.type))) return;
+      if (allowsChild(holder === null ? null : readType(holder as Y.Map<unknown>), readType(entry))) return;
       if (parent !== null) affectedParents.add(parent);
       if (!previousPlaces.has(id)) previousPlaces.set(id, places.get(id));
       structural.add(id);
