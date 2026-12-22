@@ -66,6 +66,16 @@ describe("join-point bookkeeping stays bounded (#635)", () => {
     expect(texts(value)[0]).toBe(letters);
     expect(ms).toBeLessThan(timeBudgetMs());
   });
+
+  it("undoes removals restored at the join point in time when another block has a long history between them", () => {
+    // Someone types in another block after each removal, then edits it 60,000 times: the links
+    // the undo reads for each removal include that block's, which it never follows (#690).
+    const state = longSession((i) => letters.length - 1 - i, { letterAfterEach: true, farEdits: 60_000 });
+    const { value, ms } = timed(() => must(undo(state, ann, { time: 600_000 })).state);
+    expect(texts(value)[0]).toBe(letters);
+    // Copying that block's links for each removal took several times as long as reading them once.
+    expect(ms).toBeLessThan(timeBudgetMs() / 2);
+  });
 });
 
 const letters = "abcdefghijklmnopqrstuvwxyz".repeat(16);
@@ -75,7 +85,7 @@ const letters = "abcdefghijklmnopqrstuvwxyz".repeat(16);
  * types a lot elsewhere. Then the user types in an empty paragraph, a third person joins it to
  * the first one, and the agent undoes its removals. Returns the state before the user's undo.
  */
-function longSession(removeAt: (i: number) => number): EditorState {
+function longSession(removeAt: (i: number) => number, { letterAfterEach = false, farEdits = 30_000 } = {}): EditorState {
   const carol: Actor = { kind: "user", id: "carol" };
   let state = createState({
     doc: {
@@ -86,9 +96,13 @@ function longSession(removeAt: (i: number) => number): EditorState {
       ],
     },
   });
-  for (let i = 0; i < 200; i++) state = apply(state, agent, [{ type: "remove_inline", blockId: "p", offset: removeAt(i), length: 1 }], 1000 * i);
-  for (let batch = 0; batch < 30; batch++) {
-    state = apply(state, bob, Array.from({ length: 1000 }, () => ({ type: "insert_inline" as const, blockId: "far", offset: 0, inlines: [{ text: "x" }] })), 300_000 + batch);
+  for (let i = 0; i < 200; i++) {
+    state = apply(state, agent, [{ type: "remove_inline", blockId: "p", offset: removeAt(i), length: 1 }], 1000 * i);
+    if (letterAfterEach) state = apply(state, bob, [{ type: "insert_inline", blockId: "far", offset: 0, inlines: [{ text: "y" }] }], 1000 * i + 500);
+  }
+  // Typed and deleted again: a long history in a short paragraph.
+  for (let batch = 0; batch < farEdits / 1000; batch++) {
+    state = apply(state, bob, Array.from({ length: 1000 }, (_, i) => (i % 2 === 0 ? { type: "insert_inline" as const, blockId: "far", offset: 0, inlines: [{ text: "x" }] } : { type: "remove_inline" as const, blockId: "far", offset: 0, length: 1 })), 300_000 + batch);
   }
   state = apply(state, ann, [{ type: "insert_inline", blockId: "q", offset: 0, inlines: [{ text: "Q" }] }], 400_000);
   state = apply(state, carol, [{ type: "merge_block", blockId: "q", intoBlockId: "p" }], 401_000);
