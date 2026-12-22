@@ -1,8 +1,11 @@
 import type { AppliedOperation } from "./apply-operation.ts";
+import { invertOperation } from "./apply-operation.ts";
+import { Rebase } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
-import { contentLength } from "./inline.ts";
+import { contentLength, contentText } from "./inline.ts";
+import type { Operation } from "./operation.ts";
 import { isTextRun } from "./model.ts";
-import type { Actor, BlockId, Selection } from "./model.ts";
+import type { Actor, BlockId, Inline, Selection } from "./model.ts";
 
 // Undo history. Every applied operation goes into one append-only log, shared by all actors.
 // A history step is a range of that log. Undo inverts the step's operations and maps them past
@@ -38,8 +41,10 @@ export interface ActorHistory {
 interface OperationLog {
   readonly entries: ChainLink[];
   readonly base: number;
-  /** The entry that joined each block to another, for blocks that are still joined. */
-  readonly joins: Map<BlockId, number>;
+  /** The entry that joined each block to another or removed it, for blocks that are still gone. */
+  readonly gone: Map<BlockId, number>;
+  /** The latest entries that removed each text, by what it says, for text not known to be back. */
+  readonly removed: Map<string, readonly number[]>;
 }
 
 /** Undo and redo stacks for every actor, so undoing one actor's changes leaves the others' alone. */
@@ -51,7 +56,7 @@ export interface History {
 }
 
 export function createHistory(): History {
-  return { actors: new Map(), log: { entries: [], base: 0, joins: new Map() }, length: 0 };
+  return { actors: new Map(), log: { entries: [], base: 0, gone: new Map(), removed: new Map() }, length: 0 };
 }
 
 export function actorKey(actor: Actor): string {
@@ -72,30 +77,78 @@ export function logRange(history: History, from: number, to: number = history.le
   return history.log.entries.slice(from - history.log.base, to - history.log.base);
 }
 
-function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined): OperationLog {
+function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, isFromElsewhere: boolean): OperationLog {
   let log = history.log;
   // Another state built on the same log already appended past this one: branch off a copy.
   if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
   applied.forEach((op, i) => {
-    // Someone else's undo arrives without saying what it reverts, but only undoing a join brings
-    // the joined block back by its id. Then positions that followed its text go back with it (#741).
-    const mirror = mirrors?.[i] ?? (op.op.type === "split_block" ? log.joins.get(op.op.newBlockId) : undefined);
-    noteJoin(log.joins, op, history.length + i);
-    log.entries.push(mirror === undefined ? { id: history.length + i, applied: op } : { id: history.length + i, applied: op, mirror });
+    const known = mirrors?.[i];
+    const mirror = known ?? revertedBy(log, op.op, history.length, isFromElsewhere);
+    noteRemoval(log, op, history.length + i, mirror);
+    log.entries.push({ id: history.length + i, applied: op, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
   });
   return log;
 }
 
 function logOf(entries: ChainLink[], base: number): OperationLog {
-  const joins = new Map<BlockId, number>();
-  for (const { id, applied } of entries) noteJoin(joins, applied, id);
-  return { entries, base, joins };
+  const log: OperationLog = { entries, base, gone: new Map(), removed: new Map() };
+  for (const { id, applied, mirror } of entries) noteRemoval(log, applied, id, mirror);
+  return log;
 }
 
-function noteJoin(joins: Map<BlockId, number>, { op }: AppliedOperation, id: number): void {
-  if (op.type === "merge_block") joins.set(op.blockId, id);
-  else if (op.type === "split_block") joins.delete(op.newBlockId);
-  else if (op.type === "insert_block" && joins.size > 0) joins.delete(op.block.id);
+/** How many entries back text that comes back is looked for, all its removals together. */
+const RETURN_LIMIT = 1000;
+/** How many removals of the same text are told apart. */
+const SAME_TEXT_LIMIT = 8;
+
+/**
+ * The entry that an op without a mirror takes back, if any. Someone else's undo arrives without
+ * saying what it reverts, but only undoing a join or a removal brings a block back by its id, and
+ * the same text put back where it was removed is that text again. Then positions that were in it
+ * go back with it (#741). Text is only looked for in edits from elsewhere: an undo made here
+ * says what it reverts. The change starts at `start`.
+ */
+function revertedBy(log: OperationLog, op: Operation, start: number, isFromElsewhere: boolean): number | undefined {
+  if (op.type === "split_block" || op.type === "insert_block") {
+    const gone = log.gone.get(op.type === "split_block" ? op.newBlockId : op.block.id);
+    const type = gone === undefined ? undefined : log.entries[gone - log.base]?.applied.op.type;
+    return type === (op.type === "split_block" ? "merge_block" : "remove_block") ? gone : undefined;
+  }
+  if (!isFromElsewhere || op.type !== "insert_inline" || log.removed.size === 0) return undefined;
+  let left = RETURN_LIMIT;
+  for (const entry of [...(log.removed.get(textKey(op.inlines)) ?? [])].reverse()) {
+    // Text moved within one change is not back.
+    if (entry >= start) continue;
+    if (entry < log.base || (left -= start - entry) < 0) return undefined;
+    const link = log.entries[entry - log.base]!;
+    const inverse = invertOperation(link.applied.op);
+    if (!inverse.ok) continue;
+    const [back] = new Rebase(inverse.value, link).through(log.entries.slice(entry - log.base + 1)).result();
+    if (back?.type === "insert_inline" && back.blockId === op.blockId && back.offset === op.offset) return entry;
+  }
+  return undefined;
+}
+
+function noteRemoval({ gone, removed }: OperationLog, { op }: AppliedOperation, id: number, mirror: number | undefined): void {
+  if (op.type === "merge_block" || op.type === "remove_block") gone.set(op.blockId, id);
+  else if (op.type === "split_block") gone.delete(op.newBlockId);
+  else if (op.type === "insert_block") {
+    gone.delete(op.block.id);
+  }
+  else if (op.type === "remove_inline" && op.removed) {
+    const key = textKey(op.removed);
+    removed.set(key, [...(removed.get(key) ?? []).slice(1 - SAME_TEXT_LIMIT), id]);
+  } else if (op.type === "insert_inline" && mirror !== undefined) {
+    const key = textKey(op.inlines);
+    const left = removed.get(key)?.filter((removal) => removal !== mirror);
+    if (left?.length) removed.set(key, left);
+    else if (left) removed.delete(key);
+  }
+}
+
+/** Tells pieces of text apart by what they say, whatever their marks. */
+function textKey(inlines: readonly Inline[]): string {
+  return inlines.every(isTextRun) ? contentText(inlines) : JSON.stringify(inlines.map((inline) => (isTextRun(inline) ? inline.text : { ...inline, marks: undefined })));
 }
 
 /**
@@ -159,7 +212,7 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
   const start = history.length;
   const length = start + applied.length;
-  const log = applied.length > 0 ? append(history, applied, mirrors) : history.log;
+  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip") : history.log;
   if (mode === "skip") return { ...trim(log, history.actors, length), length };
 
   const key = actorKey(actor);

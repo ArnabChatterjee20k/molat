@@ -1,10 +1,10 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
+import { blockOf, compareBlocks, findBlock, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, placeOf, previousTextBlock, siblingsOf, textBlocks } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
-import { followTogether, insertionsAddedTo, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, blockOps, spendWork, subtreeIds, withReplayLimits } from "./rebase.ts";
+import { followTogether, insertionsAddedTo, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, blockOps, spendWork, stated, subtreeIds, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, inlineLength, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
@@ -2067,10 +2067,69 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   let replayed: Result<AppliedTransaction> | null = null;
   for (let round = 0; round < 3; round++) {
     const known = staying.size;
-    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, staying, conflict), loggedIn(history));
+    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, staying, false, conflict), loggedIn(history));
     if (staying.size === known) break;
   }
+  if (!replayed || later.length === 0) return replayed ?? tooComplex(conflict);
+  const isTextOnly = own.every((link) => !blockOps.has(link.applied.op.type));
+  if (replayed.ok ? keepsLineOrder(state.doc, own, replayed.value, true) : !isTextOnly && causeOf(replayed.error) !== "text_moved") return replayed;
+  // Where text and lines went was worked out wrong. By their places alone they may still come out right.
+  const swapped = conflict({ code: "target_moved", message: "Taking the step back would swap lines that others moved since." });
+  replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, staying, true, conflict), (id) => {
+    const link = loggedIn(history)(id);
+    return link && stated(link);
+  });
+  if (replayed?.ok && !keepsLineOrder(state.doc, own, replayed.value, false)) return swapped;
+  // Nor may what others put in the step's blocks go with them.
+  if (replayed?.ok && insertionsAddedTo(own, later).size > 0 && replayed.value.transaction.ops.some((op) => op.type === "remove_block" && op.removed && !isBlank(op.removed.block))) return swapped;
   return replayed ?? tooComplex(conflict);
+}
+
+function isInTable(doc: Doc, parentId: BlockId | null): boolean {
+  const parent = parentId === null ? undefined : findBlock(doc, parentId);
+  return parent !== undefined && isTableStructureType(parent.type);
+}
+
+/** Why a step couldn't be taken back. */
+function causeOf(error: MolatError): unknown {
+  return (error.details?.cause as MolatError | undefined)?.code;
+}
+
+/** Whether an op that takes back `reverted` takes out only text that `reverted` put in. */
+function takesOwnText(op: Operation, reverted: Operation): boolean {
+  if (op.type !== "remove_inline" || !op.removed || (reverted.type !== "insert_inline" && reverted.type !== "insert_block")) return true;
+  const taken = contentText(op.removed);
+  spendWork(1 + (taken.length >> 6));
+  return textsIn(reverted).some((text) => {
+    let at = 0;
+    for (let i = 0; i < text.length && at < taken.length; i++) if (text[i] === taken[at]) at++;
+    return at === taken.length;
+  });
+}
+
+/** Whether a block holds no text and nothing else to see. */
+function isBlank(root: Block): boolean {
+  return !holdsMore(root, 0, new Set());
+}
+
+/**
+ * Whether the lines a replay kept are still in the order they were in. Making a list or a quote,
+ * or taking lines out of one, never swaps lines, so taking that back may not either. Steps that
+ * only move blocks, or that move them between table cells, can be there to swap them. Lines without text count only with `withBlank`.
+ */
+function keepsLineOrder(before: Doc, own: readonly ChainLink[], { state, transaction }: AppliedTransaction, withBlank: boolean): boolean {
+  if (!transaction.ops.some((op) => op.type === "move_block") || own.every((link) => link.applied.op.type === "move_block")) return true;
+  if (own.some(({ applied: { op } }) => op.type === "move_block" && (isInTable(state.doc, op.parentId) || isInTable(state.doc, op.from?.parentId ?? null)))) return true;
+  const places = new Map<BlockId, number>();
+  for (const { id, content } of textBlocks(before)) if (withBlank || content?.length) places.set(id, places.size);
+  let last = -1;
+  for (const { id } of textBlocks(state.doc)) {
+    const place = places.get(id);
+    if (place === undefined) continue;
+    if (place < last) return false;
+    last = place;
+  }
+  return true;
 }
 
 /** Finds a link in the history's log by id; undefined once trimmed away or not logged yet. */
@@ -2106,6 +2165,8 @@ export function replayAroundLater(
   if (!edits) return null;
   const addedTo = insertionsAddedTo(own, later);
   let isBlockKept = false;
+  let moved: string[] | null = null;
+  const movedTexts = () => (moved ??= textsMovedBy(own));
   const draft = startDraft(state, actor);
   draft.origin = "restore";
   const mirrors: number[] = [];
@@ -2126,7 +2187,7 @@ export function replayAroundLater(
         // The text goes first, then the block, so that only text others added is left in between.
         const removals = textRemovals(reverted.block);
         const text = new Rebase(removals).through(edits.links(removals)).result();
-        ops = ops.flatMap((op) => keepOthersText(draft, op, reverted, text));
+        ops = ops.flatMap((op) => keepOthersText(draft, op, reverted, text, movedTexts()));
         if (ops.every((op) => op.type !== "remove_block")) {
           // What the step moved into a container that stays would have to stay there too.
           if (reverted.block.children) return "unsupported";
@@ -2136,6 +2197,7 @@ export function replayAroundLater(
       for (const op of ops) {
         const applied = addOperation(draft, op);
         if (!applied.ok) return conflict(applied.error);
+        if (!takesOwnText(applied.value.op, reverted)) return "unsupported";
         undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
         mirrors.push(own[i]!.id);
       }
@@ -2191,7 +2253,7 @@ function textRemovals(root: Block): Operation[] {
  * `text` are the ops that take out the text `brought`, an inserted block, came with, where others
  * added to it: when it holds more than that by now, only that text goes and the block stays.
  */
-function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined): readonly Operation[] {
+function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined, moved: readonly string[]): readonly Operation[] {
   const root = op.type === "remove_block" && brought.type === "insert_block" && text ? blockOf(view(draft), op.blockId) : undefined;
   if (!root || brought.type !== "insert_block") return [op];
   const ids = subtreeIds(root, new Set());
@@ -2201,7 +2263,12 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
     ownLength += removal.length;
     return true;
   });
-  return holdsMore(root, ownLength, subtreeIds(brought.block, new Set())) ? own : [op];
+  if (!holdsMore(root, ownLength, subtreeIds(brought.block, new Set()))) return [op];
+  // Text the step moved here can come back after others removed it. It is still the step's.
+  if (moved.length > 0 && holdsOnlyMoved(root, own, moved)) return [op];
+  // Each of these edits copies its parent's list of children.
+  for (const removal of own) if (removal.type === "remove_inline") spendWork(1 + (siblingsOf(view(draft), parentOf(draft, removal.blockId)).length >> 6));
+  return own;
 }
 
 /** Whether a block holds more text than `length`, or an image, rule or the like that isn't one of `own`. */
@@ -2238,6 +2305,11 @@ class LineOrder {
     }
   }
 
+  isEmpty(id: BlockId): boolean {
+    const place = this.places.get(id);
+    return place !== undefined && place.before.all === place.after.all;
+  }
+
   /** Whether `second` comes after `first` with no text between them. */
   isNext(first: BlockId, second: BlockId): boolean {
     return this.between("all", first, second) === 0;
@@ -2262,6 +2334,8 @@ class LineOrder {
  * before the undo, and `origin` the block that was split.
  */
 function joinInOrder(lines: LineOrder, op: Extract<Operation, { type: "merge_block" }>, origin: BlockId): readonly Operation[] {
+  // Without text, the line can go from anywhere.
+  if (lines.isEmpty(op.blockId)) return [op];
   if (op.intoBlockId === origin) return lines.isParted(origin, op.blockId) ? [] : [op];
   if (lines.isNext(op.intoBlockId, op.blockId)) return [op];
   // The line that followed the split went elsewhere, but the one it was split from may still be next to it.
@@ -2289,23 +2363,130 @@ function isMoveToSamePlace(op: Operation): boolean {
  * Blocks around them may have come and gone since, so it stays right after `origin` unless empty
  * lines were between them, and also when the place it had is past other text by now.
  */
-function moveBelow(draft: Draft, op: Extract<Operation, { type: "move_block" }>, origin: BlockId, emptyBetween: number): Operation {
+function moveBelow(draft: Draft, op: Extract<Operation, { type: "move_block" }>, origin: BlockId, emptyBetween: number, pasted: ReadonlySet<BlockId>): Operation {
   for (let id: BlockId | null = origin; id !== null; ) {
     const place: { parentId: BlockId | null; index: number } = placeOf(view(draft), id)!;
     if (place.parentId === op.parentId) {
-      if (emptyBetween === 0) return { ...op, index: place.index + 1 };
       const siblings = siblingsOf(view(draft), place.parentId);
       for (let i = place.index + 1; i <= op.index; i++) {
         spendWork(1);
         // The line itself is still among them.
         const passed = siblings[i];
-        if (passed && passed.id !== op.blockId && (passed.children || contentLength(passed.content ?? []) > 0)) return { ...op, index: place.index + 1 };
+        // What was pasted there moved the text after it down: the line goes after that too.
+        if (passed && passed.id !== op.blockId && pasted.has(passed.id)) return op;
+        if (passed && passed.id !== op.blockId && (!passed.content || contentLength(passed.content) > 0)) return { ...op, index: place.index + 1 };
       }
-      return op.index > place.index ? op : { ...op, index: place.index + 1 };
+      return op.index > place.index && emptyBetween > 0 ? op : { ...op, index: place.index + 1 };
     }
     id = place.parentId;
   }
   return op;
+}
+
+function takesText(op: Operation): boolean {
+  return op.type === "remove_inline" || (op.type === "remove_block" && op.removed !== undefined && textRemovals(op.removed.block).length > 0);
+}
+
+/** The texts a step took out. When it put one in somewhere else too, as pasting into a line does with the rest of the line, it moved it. */
+function textsMovedBy(own: readonly ChainLink[]): string[] {
+  const takenOut: string[] = [];
+  const putIn = new Set<string>();
+  for (const { applied: { op } } of own) {
+    if (op.type === "remove_inline" && op.removed) takenOut.push(contentText(op.removed));
+    for (const text of textsIn(op)) putIn.add(text);
+  }
+  return takenOut.filter((text) => text !== "" && putIn.has(text));
+}
+
+/** Whether all that an inserted block still holds, without the step's `own` text, is part of a text the step moved. */
+function holdsOnlyMoved(root: Block, own: readonly Operation[], moved: readonly string[]): boolean {
+  const removals = new Map<BlockId, Extract<Operation, { type: "remove_inline" }>[]>();
+  for (const op of own) if (op.type === "remove_inline") removals.set(op.blockId, [...(removals.get(op.blockId) ?? []), op]);
+  const stack = [root];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    spendWork(1);
+    if (!next.content && !next.children) return false;
+    let left = contentText(next.content ?? []);
+    for (const { offset, length } of removals.get(next.id) ?? []) left = left.slice(0, offset) + left.slice(offset + length);
+    // A letter or two in the middle could as well be typed anew.
+    if (left !== "" && !moved.some((text) => text.startsWith(left) || text.endsWith(left) || (left.length > 2 && text.includes(left)))) return false;
+    for (const child of next.children ?? []) stack.push(child);
+  }
+  return true;
+}
+
+/** What an op put in, as text: each block of an inserted one apart. */
+function textsIn(op: Operation): string[] {
+  if (op.type === "insert_inline") return [contentText(op.inlines)];
+  if (op.type !== "insert_block") return [];
+  const texts: string[] = [];
+  const stack = [op.block];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    spendWork(1);
+    if (next.content) texts.push(contentText(next.content));
+    for (const child of next.children ?? []) stack.push(child);
+  }
+  return texts;
+}
+
+/** The step's moves that took a block from right below a container the step had just put in, by id, with that container. */
+function wrapsOf(own: readonly ChainLink[]): ReadonlyMap<number, BlockId> {
+  const wraps = new Map<number, BlockId>();
+  // The latest container put in each parent, while nothing else has changed there.
+  const latest = new Map<BlockId | null, { readonly id: BlockId; readonly index: number }>();
+  for (const { id, applied: { op, insertedAt } } of own) {
+    if (op.type === "insert_block") {
+      if (op.block.children) latest.set(op.parentId, { id: op.block.id, index: op.index });
+      else latest.delete(op.parentId);
+    } else if (op.type === "move_block") {
+      const wrap = op.from && latest.get(op.from.parentId);
+      if (wrap && op.from?.index === wrap.index + 1 && op.parentId !== op.from.parentId) wraps.set(id, wrap.id);
+      else if (op.from) latest.delete(op.from.parentId);
+      latest.delete(op.parentId);
+    } else if (op.type === "remove_block" || op.type === "merge_block") {
+      if (op.removed) latest.delete(op.removed.parentId);
+    } else if (insertedAt) latest.delete(insertedAt.parentId);
+  }
+  return wraps;
+}
+
+/**
+ * The blocks others pasted into a line at or before `offset`. Pasting moves the rest of the line
+ * below them, so what belongs after `offset` belongs below them too.
+ */
+function pastedBefore(later: readonly ChainLink[], line: BlockId, offset: number): ReadonlySet<BlockId> {
+  const pasted = new Set<BlockId>();
+  let rest: string | null = null;
+  let put: BlockId[] = [];
+  for (const { applied: { op } } of later) {
+    if (op.type === "remove_inline") {
+      rest = op.blockId === line && op.offset <= offset && op.removed ? contentText(op.removed) : null;
+      put = [];
+    }
+    if (rest === null) continue;
+    if (op.type === "insert_block") put.push(op.block.id);
+    else if (op.type !== "insert_inline" && op.type !== "remove_inline") rest = null;
+    if (rest === null || put.length === 0 || !textsIn(op).includes(rest)) continue;
+    for (const id of put) pasted.add(id);
+    rest = null;
+  }
+  return pasted;
+}
+
+/**
+ * Where a block goes that a step wrapped: right below the new container, as it was, wherever
+ * that is now and whatever others put below it. When it isn't in there any more, it goes where it was mapped.
+ */
+function moveOutBelow(doc: DocView, op: Extract<Operation, { type: "move_block" }>, wrap: BlockId | undefined): typeof op {
+  const place = wrap === undefined ? undefined : placeOf(doc, wrap);
+  if (!place || place.parentId !== op.parentId || !isWithin(doc, op.blockId, wrap!)) return op;
+  return { ...op, index: place.index + 1 };
+}
+
+/** The ids of a block that is in the document and of all in it; none when it is gone. */
+function idsWithin(doc: DocView, id: BlockId): Set<BlockId> {
+  const block = blockOf(doc, id);
+  return block ? subtreeIds(block, new Set()) : new Set();
 }
 
 /** The container an op took a block out of, or put back empty. */
@@ -2319,14 +2500,14 @@ function emptiedBy(op: Operation): BlockId | null {
  * Replays a step by mapping the inverse of each of its ops through everything since. `staying` are
  * the lines a split of the step made that can't be joined back, and the containers it made that
  * others put something in: they are left with what the step moved there, and the ones found on the
- * way are added.
+ * way are added. With `isPlain`, every block goes by its mapped place alone.
  */
-function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, staying: Set<BlockId>, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
+function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, staying: Set<BlockId>, isPlain: boolean, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
   const history = state.history;
-  const later = logRange(history, step.end);
+  const later = isPlain ? logRange(history, step.end).map(stated) : logRange(history, step.end);
   const own = logRange(history, step.start, step.end);
   // The step's own later ops count too: they may have moved text in that can't go back now.
-  const addedTo = insertionsAddedTo(own, later);
+  const addedTo = isPlain ? new Set<number>() : insertionsAddedTo(own, later);
   // The inverse of the step's k-th op applies right after that op. It is mapped through
   // everything since: the step's later ops, the log after the step (one pass shared by all of
   // the step's inverses), then the inverses already applied here. Those mirror the step's later
@@ -2362,30 +2543,53 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   let known: Set<BlockId> | null = null;
   const added = () => (known ??= blocksAddedIn(later, step.start));
   let lines: LineOrder | null = null;
+  let moved: string[] | null = null;
+  const movedTexts = () => (moved ??= textsMovedBy(own));
+  const wraps = wrapsOf(own);
+  let movedLines: Set<BlockId> | null = null;
+  const movedSince = () => (movedLines ??= new Set(later.flatMap(({ applied: { op } }, i) => {
+    // A join taken back parts the lines and then moves the second home: that isn't moving it.
+    const before = later[i - 1]?.applied.op;
+    return op.type === "move_block" && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
+  })));
+  // The texts the step moved that were taken out of where it put them.
+  const takenOut = new Set<string>();
   const undone: ChainLink[] = [];
   const mirrors: (number | undefined)[] = [];
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
     const text = ownText.get(k)?.through(undone).result();
     const { op: reverted, emptyBetween } = logEntry(history, k).applied;
-    if (reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
-    const ops = rebase.through(undone).result().flatMap((op) => {
+    if (!isPlain && reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
+    // Text of an inserted block that was joined to other lines since goes from there.
+    const inside = text && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
+    const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
+    const ops = [...elsewhere, ...rebase.through(undone).result()].flatMap((op) => {
+      if (isPlain) return [op];
+      if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
-      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text);
+      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, movedTexts());
       return joinInOrder((lines ??= new LineOrder(state.doc, added())), op, reverted.blockId);
     });
     if (reverted.type === "split_block" && !ops.some((op) => op.type === "merge_block")) staying.add(reverted.newBlockId);
-    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block")) {
+    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block") && blockOf(view(draft), reverted.block.id)) {
       // The step's own block stays for what others put in it: from here on it is one of theirs.
       for (const id of subtreeIds(reverted.block, new Set())) added().add(id);
       lines = null;
       // A list the step split off stays with the items it moved there: theirs come after those.
       if (reverted.block.children && !holdsOwnLine.has(reverted.block.id)) staying.add(reverted.block.id);
     }
+    // Lines the step removed go back between the two lines it joined: then mapping knows the order.
+    // Nor does right below the first line do once someone moved that line.
+    const goesByMapping = reverted.type === "merge_block" && (own.some((link) => link.id < k && link.applied.op.type === "remove_block") || movedSince().has(reverted.intoBlockId));
+    // Text the step moved away can't be taken from there when the line it came from is gone.
+    if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && takenOut.has(contentText(reverted.removed))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
     for (const [n, op] of ops.entries()) {
       const split = ops[n - 1];
-      const applied = addOperation(draft, emptyBetween !== undefined && op.type === "move_block" && split?.type === "split_block" ? moveBelow(draft, op, split.blockId, emptyBetween) : op);
+      const applied = addOperation(draft, !isPlain && emptyBetween !== undefined && !goesByMapping && op.type === "move_block" && split?.type === "split_block" ? moveBelow(draft, op, split.blockId, emptyBetween, pastedBefore(later, split.blockId, split.offset)) : op);
       if (!applied.ok) return conflict(applied.error);
+      if (!takesOwnText(applied.value.op, reverted)) return conflict({ code: "text_moved", message: "The text the step put in can't be told from text around it." });
+      if (takesText(applied.value.op)) for (const moved of textsIn(reverted)) takenOut.add(moved);
       undone.push({ id: history.length + undone.length, applied: applied.value, mirror: k });
       mirrors.push(k);
     }
