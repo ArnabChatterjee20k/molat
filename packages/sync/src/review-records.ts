@@ -340,7 +340,9 @@ export function readContent(text: Y.Text, index: ReviewIndex): ContentInsert[] {
       return;
     }
     const { str } = content;
-    // A pair cut between two parts reads as two U+FFFD, as a pair cut in the Y.Text does (see SegmentedText).
+    // A pair cut between two parts reads as two U+FFFD, as a pair cut in the Y.Text does (see
+    // SegmentedText). Only records from older clients cut one: the binding now replaces it when it
+    // writes such a record.
     const isCut = (at: number): boolean => at > 0 && at < str.length && isHighSurrogate(str.charCodeAt(at - 1)) && isLowSurrogate(str.charCodeAt(at));
     let at = 0;
     for (const part of parts) {
@@ -357,9 +359,10 @@ export function readContent(text: Y.Text, index: ReviewIndex): ContentInsert[] {
   return out;
 }
 
-/** One place in a shared text: `size` units, with the attributes of its content (null for boundaries and end markers). */
+/** One place in a shared text: `size` units, with the attributes of its content (null for boundaries and end markers) and its text (null: not text). */
 export interface Cell {
   readonly size: number;
+  readonly text: string | null;
   readonly attributes: Attributes | null;
 }
 
@@ -367,10 +370,11 @@ export interface Cell {
 export function cellsOf(segments: readonly Segment[]): Cell[] {
   const cells: Cell[] = [];
   for (const segment of segments) {
-    if (segment.boundary !== null) cells.push({ size: 1, attributes: null });
+    if (segment.boundary !== null) cells.push({ size: 1, text: null, attributes: null });
     for (const unit of segment.units) {
-      if (unit.kind === "end") cells.push({ size: 1, attributes: null });
-      else cells.push({ size: unit.kind === "text" ? unit.text.length : 1, attributes: unit.attributes });
+      if (unit.kind === "end") cells.push({ size: 1, text: null, attributes: null });
+      else if (unit.kind === "text") cells.push({ size: unit.text.length, text: unit.text, attributes: unit.attributes });
+      else cells.push({ size: 1, text: null, attributes: unit.attributes });
     }
   }
   return cells;
@@ -380,7 +384,9 @@ export function cellsOf(segments: readonly Segment[]): Cell[] {
  * Rewrites a Y.Text change event's delta so its attributes are what the characters show now
  * (`after`, from `readContent`), and adds attribute changes for retained content whose review
  * marks changed (a record arriving without text). `before` describes the text as its segments
- * had it before the change. Inserted and deleted content are as the event says.
+ * had it before the change. Inserted and deleted content are as the event says. Retained text that
+ * reads otherwise now is replaced: Yjs cuts a surrogate pair where a peer's formatting starts or
+ * ends between its halves, and its event says nothing when that formatting changes no mark (#227).
  */
 export function effectiveDelta(event: readonly DeltaOp[], before: readonly Cell[], after: readonly ContentInsert[]): DeltaOp[] {
   const out: DeltaOp[] = [];
@@ -440,9 +446,22 @@ export function effectiveDelta(event: readonly DeltaOp[], before: readonly Cell[
       const now = after[newAt]!.attributes;
       // Boundaries and end markers carry no attributes in the segments.
       const changes = cell.attributes === null ? undefined : attributeChanges(cell.attributes, now);
+      const was = cell.text?.slice(oldUsed, oldUsed + step);
+      const { insert } = after[newAt]!;
+      const reads = typeof insert === "string" ? insert.slice(newUsed, newUsed + step) : undefined;
       skipOld(step);
       takeNew(step, () => {});
-      pushRetain(step, changes);
+      if (was === undefined || reads === undefined || was === reads) pushRetain(step, changes);
+      else {
+        for (let i = 0; i < step; ) {
+          const isSame = was[i] === reads[i];
+          let end = i + 1;
+          while (end < step && (was[end] === reads[end]) === isSame) end++;
+          if (isSame) pushRetain(end - i, changes);
+          else out.push({ delete: end - i }, { insert: reads.slice(i, end), attributes: now });
+          i = end;
+        }
+      }
       remaining -= step;
     }
     if (remaining > 0) pushRetain(remaining);

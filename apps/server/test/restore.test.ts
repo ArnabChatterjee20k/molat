@@ -5,6 +5,8 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { defaultSchemaSpec, type Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "@molat/sync";
+import { IdSource, editRandomly } from "../../../packages/sync/test/support/random-edits.ts";
+import { Network, editorDoc, storedDoc } from "../../../packages/sync/test/support/replicas.ts";
 import { restoreContent } from "../src/restore.ts";
 
 /** Everything a client can see in a document, with formatting: what a restore must reproduce. */
@@ -251,6 +253,96 @@ describe("restoreContent", () => {
         const replica = serverCopy(source);
         Y.applyUpdate(replica, Y.encodeStateAsUpdate(live));
         expect(contentOf(replica, molatRoots)).toEqual(expected);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+describe("a restore while editors are open (#627)", () => {
+  /** Restores `snapshot` on a server copy of the network's document and sends every editor the update, as a room does. */
+  function restoreFor(net: Network, snapshot: Uint8Array): Y.Doc {
+    const live = serverCopy(net.replicas[0]!.ydoc);
+    const updates: Uint8Array[] = [];
+    live.on("update", (update: Uint8Array) => updates.push(update));
+    const target = new Y.Doc();
+    Y.applyUpdate(target, snapshot);
+    restoreContent(live, target, "restore");
+    for (const replica of net.replicas) for (const update of updates) Y.applyUpdate(replica.ydoc, update, "restore");
+    // The network passes on what its replicas write; the room's update is already with every one of them.
+    net.inFlight.length = 0;
+    return target;
+  }
+
+  function expectRestored(net: Network, target: Y.Doc): void {
+    const expected = storedDoc({ ...net.replicas[0]!, ydoc: target });
+    for (const replica of net.replicas) {
+      expect(storedDoc(replica), `${replica.name} Y.Doc`).toEqual(expected);
+      expect(editorDoc(replica), `${replica.name} editor`).toEqual(expected);
+    }
+  }
+
+  const author = { kind: "user", id: "ann" } as const;
+
+  it("a block suggestion made after the snapshot is gone from every open editor", () => {
+    const net = new Network();
+    const a = net.add("a", 1);
+    net.add("b", 2);
+    a.edit([
+      { type: "insert_block", parentId: null, index: 0, block: { id: "w", type: "paragraph", content: [{ text: "before" }] } },
+      { type: "insert_block", parentId: null, index: 1, block: { id: "x", type: "paragraph", content: [{ text: "after" }] } },
+    ]);
+    net.settle();
+    const snapshot = Y.encodeStateAsUpdate(a.ydoc);
+    a.edit([{ type: "set_block", blockId: "x", suggestion: { kind: "join", suggestion: "s1", author } }]);
+    net.settle();
+    const target = restoreFor(net, snapshot);
+    expectRestored(net, target);
+    for (const replica of net.replicas) expect(replica.doc.blocks[1]!.suggestion).toBeUndefined();
+  });
+
+  it("a split-off block stored without a type at the snapshot loses the type and attrs it got since", () => {
+    const net = new Network();
+    const a = net.add("a", 1);
+    net.add("b", 2);
+    a.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "h", type: "heading", attrs: { level: 1 }, content: [{ text: "title" }] } }]);
+    a.edit([{ type: "split_block", blockId: "h", offset: 2, newBlockId: "h2" }]);
+    net.settle();
+    // A block split off one whose type is still on its way is stored without a type until it lands (see sync's LAYOUT.md).
+    const untyped = serverCopy(a.ydoc);
+    const entry = untyped.getMap<Y.Map<unknown>>("blocks").get("h2")!;
+    entry.delete("type");
+    entry.delete("attrs");
+    const target = restoreFor(net, Y.encodeStateAsUpdate(untyped));
+    expectRestored(net, target);
+    for (const replica of net.replicas) expect(replica.doc.blocks[1]).toEqual({ id: "h2", type: "", content: [{ text: "tle" }] });
+  });
+
+  it("after any edits, every open editor equals the restored document, and later edits still converge", () => {
+    const edits = fc.array(fc.record({ replica: fc.nat(1), seed: fc.nat() }), { maxLength: 15 });
+    fc.assert(
+      fc.property(edits, edits, edits, fc.option(fc.integer({ min: 2, max: 4 }), { nil: undefined }), (before, since, after, textCapacity) => {
+        const net = new Network(textCapacity);
+        const replicas = [net.add("a", 1), net.add("b", 2)];
+        const ids = new IdSource();
+        const run = (steps: typeof before): void => {
+          for (const { replica, seed } of steps) editRandomly(replicas[replica]!, seed, ids);
+          net.settle();
+        };
+        replicas[0]!.edit([
+          { type: "insert_block", parentId: null, index: 0, block: { id: "p0", type: "paragraph", content: [{ text: "hello world" }] } },
+          { type: "insert_block", parentId: null, index: 1, block: { id: "q0", type: "quote", children: [{ id: "p1", type: "paragraph", content: [{ text: "quoted" }], suggestion: { kind: "insert", suggestion: "s0", author } }] } },
+        ]);
+        run(before);
+        const snapshot = Y.encodeStateAsUpdate(replicas[0]!.ydoc);
+        run(since);
+        const [top] = replicas[0]!.doc.blocks;
+        if (top !== undefined) replicas[0]!.edit([{ type: "set_block", blockId: top.id, suggestion: { kind: "insert", suggestion: "s1", author } }]);
+        net.settle();
+        expectRestored(net, restoreFor(net, snapshot));
+        run(after);
+        const expected = storedDoc(replicas[0]!);
+        for (const replica of replicas) expect([storedDoc(replica), editorDoc(replica)]).toEqual([expected, expected]);
       }),
       { numRuns: propertyRuns() },
     );

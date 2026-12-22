@@ -228,7 +228,7 @@ a.card:hover { border-color: var(--text-70); }
 .demo-log { display: flex; flex-direction: column; gap: 8px; font-family: var(--mono); font-size: 13px; }
 .log-entry { display: flex; gap: 12px; align-items: baseline; }
 .log-actor { min-width: 52px; color: var(--faint); }
-.log-actor.is-ana { color: var(--blue); }
+.log-actor.is-user { color: var(--blue); }
 .log-actor.is-agent { color: var(--orange); }
 .log-text { color: var(--text-86); overflow-wrap: anywhere; }
 .demo-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border-top: 1px solid var(--line); background: var(--well); }
@@ -238,6 +238,7 @@ a.card:hover { border-color: var(--text-70); }
 .demo-input input::placeholder { color: var(--faint); }
 .demo-add { height: 32px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--text); color: var(--bg); font: 500 13px Inter, sans-serif; cursor: pointer; }
 .demo-button { height: 44px; padding: 0 14px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); font: 500 13px Inter, sans-serif; cursor: pointer; }
+.demo-button[aria-disabled="true"] { color: var(--faint); cursor: default; }
 .demo-button.ghost { background: transparent; color: var(--text-70); }
 .demo-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; text-align: left; }
 .demo-notes p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
