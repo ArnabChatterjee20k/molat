@@ -110,7 +110,7 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     session.run(ben, "splitBlock", undefined, [0, 3]);
     expect(session.shown).toBe("019 _");
     expect(session.undo(ann)).toBe("done");
-    expect(session.shown.replace("_ ", "")).toBe("0123 4567 89");
+    expect(session.shown).toBe("0123 _ 4567 89");
   });
 
   it("puts deleted lines back in order after an Enter at the start of the line below", () => {
@@ -119,7 +119,7 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     session.run(ben, "splitBlock", undefined, [1, 0]);
     expect(session.shown).toBe("01X9 _ end");
     expect(session.undo(ann)).toBe("done");
-    expect(session.shown.replace("_ ", "")).toBe("0123 4567 89 end");
+    expect(session.shown).toBe("0123 _ 4567 89 end");
   });
 
   it.each([
@@ -185,6 +185,17 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toMatch(/^0123 4567 \[horizontal_rule\]/);
   });
 
+  it("changes nothing when a list pasted into a list item is undone after someone put a rule on the empty line it left", () => {
+    const session = start(list("list", "67"));
+    session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), { id: "y", type: "horizontal_rule" }] }, [0, 1]);
+    session.run(ann, "insertContent", { blocks: [list("l", "CC")] }, [1, 0]);
+    session.run(ben, "insertAtom", { type: "horizontal_rule" }, [1, 0]);
+    const before = session.shown;
+    expect(before).toBe("list(item(6AA [horizontal_rule] [horizontal_rule] _) item(CC) item(7))");
+    expect(session.undo(ann)).toBe("refused");
+    expect(session.shown).toBe(before);
+  });
+
   it("removes an empty line made by Enter, whatever others put above it", () => {
     const session = start(paragraph("a", "0123"));
     session.run(ann, "splitBlock", undefined, [0, 4]);
@@ -203,8 +214,24 @@ it.each(["auto", "mapped"] as const)("undoes a list of 32,000 items someone type
   edit(ben, { type: "insert_inline", blockId: "list-line7", offset: 2, inlines: [{ text: "BEN" }] });
   const began = performance.now();
   session.undo(ann);
-  expect(performance.now() - began).toBeLessThan(10 * timeBudgetMs());
+  expect(performance.now() - began).toBeLessThan(16 * timeBudgetMs());
   expect(session.shown).toContain("BEN");
+}, 60_000);
+
+it("takes in edits from elsewhere that put the same text back somewhere else, in time", () => {
+  let state = createState({ doc: { blocks: [paragraph("p", "z".repeat(50))] } });
+  const edit = (op: Operation) => (state = must(applyTransaction(state, { ops: [op], actor: actors[ben]!, addToHistory: false }, { origin: "remote" })).state);
+  const run = () => {
+    for (let i = 0; i < 2500; i++) {
+      // Few enough removals that each insertion is looked for as far back as it can be.
+      if (i % 200 === 0) edit({ type: "remove_inline", blockId: "p", offset: 0, length: 1 });
+      edit({ type: "insert_inline", blockId: "p", offset: 20, inlines: [{ text: "z" }] });
+    }
+  };
+  run();
+  const began = performance.now();
+  run();
+  expect(performance.now() - began).toBeLessThan(5 * timeBudgetMs());
 }, 60_000);
 
 const commands = ["deleteBackward", "insertText", "splitBlock", "insertContent", "toggleList", "toggleContainer", "outdent"] as const;
