@@ -2,11 +2,14 @@ import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
 import { blocksOf, field, markEncodingFor, needsChild, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, createPlacer, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
+import { placeholderOf } from "./placeholder.ts";
 import { SegmentedText, type Segment } from "./segments.ts";
 import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
 
 /**
  * The Molat Doc a Y.Doc holds. Reads everything; use it to load, not on every update.
+ * A document whose blocks were all removed reads as one empty paragraph, which is not stored until
+ * someone edits it. One that never had a block reads as no blocks: write its starting content first.
  * Pass the same schema as to `bindYDoc`: it decides how marks are stored and which one shows
  * when two marks that exclude each other were added concurrently, and which containers left with
  * no stored child are hidden (with none, the engine's default schema decides all three; see LAYOUT.md).
@@ -76,5 +79,8 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
       return block.children !== undefined ? { ...block, children: build(id) } : block;
     });
   };
-  return { blocks: build(null) };
+  const blocks = build(null);
+  if (blocks.length > 0) return { blocks };
+  const placeholder = placeholderOf(ydoc, schema);
+  return { blocks: placeholder === undefined ? [] : [placeholder.block] };
 }
