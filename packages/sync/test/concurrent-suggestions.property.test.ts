@@ -95,7 +95,7 @@ function check(shapes: readonly Shape[], suggests: readonly [boolean, boolean], 
   for (const [at, step] of steps.entries()) {
     // What joins blocks (also accepting a join or rejecting Enter) is not at the same time as anything else: text joined
     // where someone else adds or removes a block at that moment can land in that block, and go with it (without any
-    // suggested move or quote too: #TBD).
+    // suggested move or quote too: #786).
     const joins = step.command === "joinBackward" || ((step.command === "accept" || step.command === "reject") && findBlockSuggestions(pair.sides[step.side].editor.doc).some(({ kind }) => kind === "split" || kind === "join"));
     if (joins) pair.settle();
     const typed = make(pair.sides[step.side].editor, step, take);

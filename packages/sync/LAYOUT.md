@@ -288,7 +288,7 @@ were moved out or removed one by one, or it holds only such containers) keeps it
 block that a peer puts back into it at that moment brings it back instead of being lost with it: one person accepting
 and another rejecting the move of a quote's only block does exactly that (#543). A container that
 still holds something when it is removed goes with all of it, as in the table above. Undoing the removal
-writes the same id again; once a peer's block has brought the container back, that undo is refused as a conflict.
+writes the same id again; once a peer's block has brought the container back, that undo is refused, and so is the peer's undo of the move that did.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
 engine's default schema does (the one an editor created without a schema uses). This differs
 (like the mark rules above) from the binding's other uses of the schema, where "no schema" means every type is allowed
