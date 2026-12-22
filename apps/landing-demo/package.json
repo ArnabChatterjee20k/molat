@@ -1,0 +1,24 @@
+{
+  "name": "@molat/landing-demo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The live demo on the landing page: the real editor, with a scripted agent writing into the same document.",
+  "scripts": {
+    "build": "vite build",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@molat/elements": "*",
+    "@molat/engine": "*",
+    "@molat/format": "*",
+    "@molat/sync": "*",
+    "@molat/view": "*",
+    "y-protocols": "^1.0.6",
+    "yjs": "^13.6.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "vite": "^7.3.8"
+  }
+}

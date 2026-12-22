@@ -39,6 +39,9 @@
       .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
       .actions .spacer { flex: 1; }
       button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+      .molat-button.primary { height: 32px; padding: 0 14px; font-size: 14px; font-weight: 600; }
+      /* Keeps the accent under the pointer: a plain button's hover colour would leave white text on grey. */
+      .molat-button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #000); }
       button[hidden] { display: none; }
       button { font: inherit; font-size: 14px; cursor: pointer; transition: transform 120ms ease-out; }
       /* The press scale is for the pointer: a button pressed with Space (focus-visible) does not animate. */

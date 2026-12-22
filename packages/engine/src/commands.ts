@@ -19,7 +19,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, insertedAround, isOwnSuggestion, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, insertedAround, isOwnSuggestion, keptTextNear, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -353,6 +353,24 @@ function regionOf(d: Draft, id: BlockId): BlockId | null {
   return null;
 }
 
+/** Whether a block is there to edit: while suggesting, one suggested for removal (or inside one) counts as gone. */
+function isKept(d: Draft, id: BlockId): boolean {
+  return blockOf(view(d), id) !== undefined && !(d.suggest && removedAround(view(d), id));
+}
+
+/** Whether nothing is left in a container once the removals suggested in it are accepted. */
+function holdsOnlyRemoved(container: Block): boolean {
+  const children = container.children ?? [];
+  // From the end: a range is removed from its start on, so the last child is the one still there.
+  for (let i = children.length - 1; i >= 0; i--) if (!isGone(children[i]!)) return false;
+  return children.length > 0;
+}
+
+/** Whether a block is suggested for removal, or holds only blocks that are. */
+function isGone(child: Block): boolean {
+  return child.suggestion?.kind === "remove" || (child.children !== undefined && holdsOnlyRemoved(child));
+}
+
 /** Leaves a cell holding one empty text block, or a caption empty. */
 function clearRegion(d: Draft, id: BlockId): void {
   const region = block(d, id);
@@ -364,7 +382,7 @@ function clearRegion(d: Draft, id: BlockId): void {
   const children = region.children!;
   const first = children[0];
   let keep: BlockId;
-  if (first?.content && specOf(d, first.type)?.kind === "text") {
+  if (first?.content && specOf(d, first.type)?.kind === "text" && isKept(d, first.id)) {
     keep = first.id;
     const length = contentLength(first.content);
     if (length > 0) step(d, { type: "remove_inline", blockId: keep, offset: 0, length });
@@ -402,6 +420,16 @@ function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
 function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
   while (parentId !== null) {
     const parent = block(d, parentId);
+    if (d.suggest && parent.children && holdsOnlyRemoved(parent)) {
+      // Accepting the removals removes the container too; a cell needs its text block now, to type in.
+      if (removedAround(view(d), parentId)) return;
+      if (isTableCellType(parent.type)) {
+        step(d, { type: "insert_block", parentId, index: 0, block: { id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] } });
+        return;
+      }
+      parentId = parentOf(d, parentId);
+      continue;
+    }
     if ((parent.children?.length ?? 1) > 0) return;
     if (isTableCellType(parent.type)) {
       // A cell always keeps a text block, so the grid has no gap.
@@ -587,6 +615,13 @@ function markAsInserted(d: Draft, blockId: BlockId, insert: BlockSuggestion): vo
   step(d, { type: "add_mark", blockId, from: 0, to: length, mark: { type: INSERTION_MARK, attrs: { suggestion: insert.suggestion, author: insert.author as unknown as Attrs } } });
 }
 
+/** Strikes all of a block's content as part of a pending removal's suggestion. */
+function markAsDeleted(d: Draft, blockId: BlockId, removal: BlockSuggestion): void {
+  const length = lengthOf(d, blockId);
+  if (length === 0) return;
+  step(d, { type: "add_mark", blockId, from: 0, to: length, mark: { type: DELETION_MARK, attrs: { suggestion: removal.suggestion, author: removal.author as unknown as Attrs } } });
+}
+
 /**
  * Merges text block `sourceId` into `targetId` for real (a direct join, an accepted join, a rejected
  * split), keeping pending block suggestions true to what they cover, since rejecting an inserted
@@ -595,6 +630,8 @@ function markAsInserted(d: Draft, blockId: BlockId, insert: BlockSuggestion): vo
  * - text joining a pending inserted block from outside stays: the block's own text is marked as the
  *   insertion instead, and its marker becomes the type change the merge makes (or goes). Into a
  *   block inside a pending inserted container the two can't be kept apart, so that merge is refused;
+ * - text leaving a block suggested for removal is struck under that suggestion, so accepting it still takes the text out;
+ * - text joining a block suggested for removal stays: the block's own text is struck instead, and its marker goes;
  * - split suggestions made off the source now point at the target.
  * An empty source moves nothing, so it needs none of the care above (select-all and Delete from
  * inside a suggested new container leaves one).
@@ -604,6 +641,8 @@ function markAsInserted(d: Draft, blockId: BlockId, insert: BlockSuggestion): vo
 function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: SplitsByOrigin, resolving?: ReadonlySet<string>): number {
   const pending = (found: Block | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
   const sourceInserted = pending(insertedAround(view(d), sourceId));
+  const sourceRemoved = pending(removedAround(view(d), sourceId));
+  const targetRemoved = pending(removedAround(view(d), targetId));
   const targetInserted = pending(insertedAround(view(d), targetId));
   const movesText = lengthOf(d, sourceId) > 0;
   if (targetInserted && targetInserted.id !== sourceInserted?.id && movesText) {
@@ -623,6 +662,19 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
     step(d, { type: "set_block", blockId: targetId, suggestion: isSameType ? null : { kind: "set", suggestion: insert.suggestion, author: insert.author, previous } });
   }
   if (sourceInserted && sourceInserted.id !== targetInserted?.id) markAsInserted(d, sourceId, sourceInserted.suggestion!);
+  if (movesText && targetRemoved && targetRemoved.id !== sourceRemoved?.id) {
+    if (targetRemoved.id !== targetId) {
+      return abort(
+        "command_not_applicable",
+        `Block "${targetId}" is inside a block suggested for removal ("${targetRemoved.id}"): text joined into it would be removed if that suggestion were accepted.`,
+        "Accept or reject that suggestion first (findBlockSuggestions lists it).",
+        { blockId: targetId, suggestion: targetRemoved.suggestion!.suggestion },
+      );
+    }
+    markAsDeleted(d, targetId, targetRemoved.suggestion!);
+    step(d, { type: "set_block", blockId: targetId, suggestion: null });
+  }
+  if (sourceRemoved && sourceRemoved.id !== targetRemoved?.id) markAsDeleted(d, sourceId, sourceRemoved.suggestion!);
   conformContent(d, sourceId, block(d, targetId).type);
   const joinOffset = lengthOf(d, targetId);
   step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
@@ -631,7 +683,8 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
 }
 
 function ensureDocNotEmpty(d: Draft): void {
-  if (view(d).doc.blocks.length > 0) return;
+  const blocks = view(d).doc.blocks;
+  if (d.suggest ? !holdsOnlyRemoved({ id: "", type: "", children: blocks }) : blocks.length > 0) return;
   const id = newBlockId(d);
   step(d, { type: "insert_block", parentId: null, index: 0, block: { id, type: d.state.schema.defaultBlock, content: [] } });
   setCaret(d, { blockId: id, offset: 0 });
@@ -787,6 +840,17 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
     setCaret(d, d.suggest && hasRange ? { blockId: from.blockId, offset: to.offset - d.suggest.removedCount } : from);
     return;
   }
+  if (d.suggest) {
+    // An end inside a block suggested for removal moves to the text still there: the rest is going already.
+    const removedAtStart = removedAround(view(d), from.blockId);
+    const removedAtEnd = removedAround(view(d), to.blockId);
+    if (removedAtStart || removedAtEnd) {
+      const first = removedAtStart ? keptTextNear(view(d), removedAtStart.id, "after") : block(d, from.blockId);
+      const last = removedAtEnd ? keptTextNear(view(d), removedAtEnd.id, "before") : block(d, to.blockId);
+      if (!first || !last || compareBlocks(view(d), first.id, last.id) > 0) return setCaret(d, from);
+      return deleteRange(d, removedAtStart ? { blockId: first.id, offset: 0 } : from, removedAtEnd ? { blockId: last.id, offset: lengthOf(d, last.id) } : to, isExplicit);
+    }
+  }
   // While suggesting, the whole range is one suggestion: one deletion id, its join, and the text typed in its place.
   const deletion = d.suggest ? startRangeDeletion(d.suggest) : undefined;
   if (to.offset > 0) removeInlineKeepingUnknownAtoms(d, to.blockId, 0, to.offset);
@@ -809,6 +873,7 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   let current = nextBlock(view(d), from.blockId);
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
+    else if (d.suggest && current.suggestion?.kind === "remove") current = nextBlock(view(d), current.id, true);
     else if (!specOf(d, current.type)) {
       keepsUnknown = true;
       current = nextBlock(view(d), current.id, true);
@@ -847,10 +912,10 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
     if (caretAt === from) {
       // A suggested deletion leaves the text in place: the caret goes after what was struck, where a
       // replacement typed next joins the same suggestion. That is the end of the first block, unless
-      // the join was made for real (an own suggested split taken back): then it is after the struck
-      // start of the joined text.
-      const isJoinedForReal = seamOffset !== null && !blockOf(view(d), to.blockId);
-      caretAt = { blockId: from.blockId, offset: isJoinedForReal ? seamOffset! + toStruck : lengthOf(d, from.blockId) };
+      // the join was made for real (an own suggested split taken back), so the block holds text past
+      // the seam: then it is after the struck start of the joined text.
+      const end = lengthOf(d, from.blockId);
+      caretAt = { blockId: from.blockId, offset: seamOffset === null ? end : Math.min(seamOffset + toStruck, end) };
       d.suggest.run = { suggestion: deletion, blockId: from.blockId, offset: caretAt.offset, isInsertion: false };
     }
   }
@@ -866,11 +931,14 @@ function unknownAround(d: Draft, id: BlockId): BlockId | null {
   return found;
 }
 
-/** The nearest text block after (or before) `id`, not inside it, that isn't inside content the schema doesn't know. */
+/**
+ * The nearest text block after (or before) `id`, not inside it, that isn't inside content the schema
+ * doesn't know nor, while suggesting, suggested for removal.
+ */
 function editableTextNear(d: Draft, id: BlockId, side: "after" | "before"): Block | undefined {
   let text = side === "after" ? nextTextBlock(view(d), id) : previousTextBlock(view(d), id);
   while (text) {
-    const unknown = unknownAround(d, text.id);
+    const unknown = unknownAround(d, text.id) ?? (d.suggest ? (removedAround(view(d), text.id)?.id ?? null) : null);
     if (unknown === null) return text;
     text = side === "after" ? nextTextBlock(view(d), unknown) : previousTextBlock(view(d), unknown);
   }
@@ -900,17 +968,17 @@ function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" |
   // Rows come first: a row of a table nested in a cell also lies in that outer cell's region.
   const region = ordered.length > 0 ? (clearedRowCell(d, side === "after" ? ordered[0]! : ordered[ordered.length - 1]!, side) ?? regionOf(d, ordered[0]!)) : null;
   removeBlocks(d, existing);
-  const isAllowed = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id) && (region === null || regionOf(d, text.id) === region);
+  const isAllowed = (text: Block | undefined): text is Block => !!text && isKept(d, text.id) && (region === null || regionOf(d, text.id) === region);
   const startOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: 0 } : null);
   const endOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
   let point = side === "after" ? startOf(after) ?? endOf(before) : endOf(before) ?? startOf(after);
   if (!point && region !== null && blockOf(view(d), region)) {
     // Nothing editable on either side within the region: its first or last text (a cell emptied of its blocks gets a new paragraph).
     const own = block(d, region);
-    point = side === "after" ? startOf(own.content ? own : firstTextIn(own)) : endOf(own.content ? own : lastTextIn(own));
+    point = side === "after" ? startOf(own.content ? own : keptEdge(d, own, "first")) : endOf(own.content ? own : keptEdge(d, own, "last"));
   }
   if (!point) {
-    const live = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id);
+    const live = (text: Block | undefined): text is Block => !!text && isKept(d, text.id);
     point = side === "after" ? (live(after) ? { blockId: after.id, offset: 0 } : null) : live(before) ? { blockId: before.id, offset: lengthOf(d, before.id) } : null;
     point ??= side === "after" ? (live(before) ? { blockId: before.id, offset: lengthOf(d, before.id) } : null) : live(after) ? { blockId: after.id, offset: 0 } : null;
   }
@@ -1161,6 +1229,8 @@ function edgeOf(d: Draft, start: Block, edge: "first" | "last"): Block | undefin
   const stack: Block[] = [start];
   while (stack.length > 0) {
     const current = stack.pop()!;
+    // While suggesting, a join passes over what is suggested for removal.
+    if (d.suggest && current.suggestion?.kind === "remove") continue;
     if (!specOf(d, current.type) || current.content) return current;
     const children = current.children ?? [];
     // Pushed so the child at the edge is visited first.
@@ -1168,6 +1238,12 @@ function edgeOf(d: Draft, start: Block, edge: "first" | "last"): Block | undefin
     else for (const child of children) stack.push(child);
   }
   return undefined;
+}
+
+/** The first or last text block in `container`; while suggesting, one that isn't suggested for removal. */
+function keptEdge(d: Draft, container: Block, edge: "first" | "last"): Block | undefined {
+  const found = d.suggest ? edgeOf(d, container, edge) : undefined;
+  return found?.content ? found : edge === "first" ? firstTextIn(container) : lastTextIn(container);
 }
 
 function selectBlock(d: Draft, id: BlockId): void {
@@ -1183,8 +1259,20 @@ function joinBackwardCommand(d: Draft): void {
     return notApplicable("The caret is at the start of a table cell.");
   }
   if (place.index === 0 && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
-  if (place.index > 0) {
-    const previous = siblingsOf(view(d), place.parentId)[place.index - 1]!;
+  let before = place.index - 1;
+  if (d.suggest) {
+    // What is suggested for removal is gone already: Backspace reaches the block before it.
+    const siblings = siblingsOf(view(d), place.parentId);
+    while (before >= 0 && isGone(siblings[before]!)) before--;
+    if (before < 0 && place.index > 0) {
+      const reached = keptTextNear(view(d), id, "before");
+      if (!reached || !specOf(d, reached.type) || regionOf(d, reached.id) !== regionOf(d, id)) return notApplicable("There is no text block before the caret to join with.");
+      setCaret(d, joinText(d, id, reached.id));
+      return;
+    }
+  }
+  if (before >= 0) {
+    const previous = siblingsOf(view(d), place.parentId)[before]!;
     if (specOf(d, previous.type)?.kind === "atom") {
       if (isTableStructureType(previous.type)) return notApplicable("The caret is at the start of a table cell.");
       step(d, { type: "remove_block", blockId: previous.id });
@@ -1218,7 +1306,9 @@ function joinBackwardCommand(d: Draft): void {
 function joinForwardCommand(d: Draft): void {
   const point = requireCaret(d);
   if (point.offset !== lengthOf(d, point.blockId)) return notApplicable("joinForward needs the caret at the end of a block.");
-  const next = nextBlock(view(d), point.blockId, true);
+  let next = nextBlock(view(d), point.blockId, true);
+  // What is suggested for removal is gone already: Delete reaches the block after it.
+  while (d.suggest && next && isGone(next)) next = nextBlock(view(d), next.id, true);
   if (!next) return notApplicable("The caret is at the end of the document.");
   const region = regionOf(d, point.blockId);
   if (specOf(d, next.type)?.kind === "atom") {
@@ -1764,20 +1854,30 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
 
 /**
  * Accepts or rejects block suggestions (found in document order). Those that only need their
- * marker cleared, and rejected type changes, go first; then joins, rejected splits and rejected
+ * marker cleared, and rejected type changes, go first; then accepted removals; then joins, rejected splits and rejected
  * inserts from the end of the document back, each against the document as it is by then. A join
  * or split whose partner block is gone or out of reach (a concurrent edit) only loses its marker.
  */
 function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], accept: boolean): void {
   const moving: SuggestedBlock[] = [];
+  const removals: SuggestedBlock[] = [];
   for (const suggestion of found) {
     const { blockId, kind } = suggestion;
-    if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);
+    if (accept && kind === "remove") removals.push(suggestion);
+    else if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);
     else if (!accept && kind === "set" && suggestion.previous) {
       // Formatting the old type can't hold (added since the change was suggested) goes, as in a direct type change.
       conformContent(d, blockId, suggestion.previous.blockType);
       step(d, { type: "set_block", blockId, blockType: suggestion.previous.blockType, attrs: suggestion.previous.attrs ?? {}, suggestion: null });
     } else step(d, { type: "set_block", blockId, suggestion: null });
+  }
+  // Accepted removals go before the joins, so a join reaches the block before what is removed.
+  for (const { blockId } of removals) {
+    // Gone with a container removed before it.
+    if (!blockOf(view(d), blockId)) continue;
+    const parentId = parentOf(d, blockId);
+    step(d, { type: "remove_block", blockId });
+    removeEmptyAncestors(d, parentId);
   }
   // Merges below re-point the splits made off the block they merge away, so a later reject still finds its origin.
   const splits = splitsByOrigin(d);
@@ -1814,10 +1914,10 @@ function splitOrigin(d: Draft, split: Block, from: BlockId | undefined): Block |
   return origin;
 }
 
-/** The text block a suggested join joins: the one before it, in the same table cell or caption. */
+/** The text block a suggested join joins: the one before it that isn't suggested for removal, in the same table cell or caption. */
 function joinTarget(d: Draft, joining: Block): Block | undefined {
   if (!joining.content || !specOf(d, joining.type)) return undefined;
-  const target = previousTextBlock(view(d), joining.id);
+  const target = keptTextNear(view(d), joining.id, "before");
   if (!target || !specOf(d, target.type) || regionOf(d, target.id) !== regionOf(d, joining.id)) return undefined;
   return target;
 }
