@@ -1,8 +1,9 @@
-import { connect } from "node:net";
+import { createServer } from "node:http";
+import { connect, type AddressInfo } from "node:net";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import * as Y from "yjs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +11,9 @@ import { fileURLToPath } from "node:url";
 import { exportPptx } from "@molat/convert";
 import { defaultSchemaSpec, type Block, type Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "@molat/sync";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
+import type { Room } from "../src/room.ts";
+import { createSlidesExportRoute } from "../src/slides-export.ts";
 import { createCollabServer, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import { createSlidesWriter, type SlidesWriterLimits } from "../src/slides-writer.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
@@ -79,9 +81,12 @@ afterEach(async () => {
 
 /** A writer whose process runs this JavaScript instead of writing a deck. */
 function writerRunning(source: string, limits: SlidesWriterLimits = {}) {
+  return createSlidesWriter(limits, writerProgram(source));
+}
+function writerProgram(source: string): string {
   const program = join(folder, `${programs++}.mjs`);
   writeFileSync(program, source);
-  return createSlidesWriter(limits, program);
+  return program;
 }
 let programs = 0;
 
@@ -101,7 +106,10 @@ function isRunning(processId: number): boolean {
   }
 }
 
-describe("GET /export/<documentId>/slides.pptx", () => {
+/** Decks are written at low priority, so a busy machine can take many times longer; no test here measures speed. */
+const patient = { timeout: 60_000 };
+
+describe("GET /export/<documentId>/slides.pptx", patient, () => {
   const deck = [heading("h1", "Intro"), paragraph("a1", "Hello"), notes("n1", "Say hi"), heading("h2", "Next"), paragraph("b1", "Bye")];
 
   it("sends the document as a deck to a caller with read access", async () => {
@@ -165,16 +173,19 @@ describe("GET /export/<documentId>/slides.pptx", () => {
     expect((await download(base, "bad.id")).status).toBe(404);
   });
 
-  it("refuses a document over the PDF export's size caps with 413 and a message that names nothing in it", async () => {
+  it("refuses a document over the PDF export's size caps with 413 before writing a deck, and names nothing in it", async () => {
     const big = [heading("h", "T"), ...Array.from({ length: 21 }, (_, i) => paragraph(`p${i}`, "secret".repeat(17_000)))];
-    const base = await start({ big });
-    await (await download(base, "big", "", { bearer: token("big", "read", "warm-up") })).arrayBuffer();
-    const started = performance.now();
+    // The real program, with a deck writer that fails if it is ever reached.
+    const failing = 'data:text/javascript,export function exportPptx() { throw new Error("reached"); }';
+    const writer = writerRunning(`
+      import { registerHooks } from "node:module";
+      registerHooks({ resolve: (name, context, next) => (name === "@molat/convert" ? { url: ${JSON.stringify(failing)}, shortCircuit: true } : next(name, context)) });
+      await import(${JSON.stringify(new URL("../src/write-slides.ts", import.meta.url).href)});`);
+    const base = await start({ big, d1: deck }, { writer });
     const response = await download(base, "big");
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
     expect(response.status).toBe(413);
-    const body = await response.json();
-    expect(body).toEqual({ error: { code: "too_large", message: "The document is too large to download as slides." } });
+    expect(await response.json()).toEqual({ error: { code: "too_large", message: "The document is too large to download as slides." } });
+    expect((await download(base, "d1")).status).toBe(500);
   });
 
   it("refuses a deck larger than the output cap with 413", async () => {
@@ -201,7 +212,7 @@ describe("GET /export/<documentId>/slides.pptx", () => {
   });
 });
 
-describe("writing decks away from the rooms", () => {
+describe("writing decks away from the rooms", patient, () => {
   const small = [heading("h", "Title"), paragraph("p", "Text")];
 
   it("sends the same file as writing the live document directly", async () => {
@@ -246,6 +257,8 @@ describe("writing decks away from the rooms", () => {
       writer.doc.getMap("test").set("edit", edit);
       while (reader.doc.getMap("test").get("edit") !== edit) await new Promise((resolve) => setTimeout(resolve, 5));
       slowest = Math.max(slowest, performance.now() - sent);
+      // Stays under the rate of messages a client may send, however long the download takes.
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
     expect(await downloaded).toBe(200);
     // Written on the server's own thread, one edit waits for nearly the whole download.
@@ -277,6 +290,64 @@ describe("writing decks away from the rooms", () => {
     }
   });
 
+  it("answers 503 when the document takes too long to load, and gives its turn to the next download", async () => {
+    const writer = createSlidesWriter({ timeoutMs: 200 }, writerProgram("process.stdout.write('deck')"));
+    const signal = new AbortController().signal;
+    const never = () => new Promise<never>(() => {});
+    const first = writer.write(never, {}, signal).catch((error: { code: string }) => error.code);
+    const second = writer.write(async () => new Uint8Array(), {}, signal, never).catch((error: { code: string }) => error.code);
+    expect(await first).toBe("stalled");
+    // The turn moved on; a stalled last check, or a slow start of the process, ends the second one too.
+    expect(["stalled", "too_slow"]).toContain(await second);
+
+    const route = createSlidesExportRoute({
+      authorize: createTokenAuthorizer(secret),
+      isDocumentId: () => true,
+      openRoom: () => ({ room: never(), release: () => {} }),
+      timeoutMs: 200,
+    });
+    const http = createServer((request, response) => void route.handle(request, response, "d1", signal));
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const response = await download(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "d1");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: { code: "unavailable", message: "The document could not be loaded; retry later." } });
+    http.close();
+  });
+
+  it("refuses with 401 when access ends while waiting for a turn or while the deck is written", async () => {
+    const granted = { actor: "reader", access: "read" } as const;
+    const expired = { ...granted, expiresAt: Date.now() - 1 };
+    // What each check answers, in order: on arrival, before the document is read, before the file is sent.
+    for (const answers of [[granted, null], [granted, expired], [granted, { ...granted, actor: "other" }], [granted, granted, null], [granted, granted, expired]]) {
+      let checks = 0;
+      let documentsRead = 0;
+      const route = createSlidesExportRoute({
+        authorize: async () => answers[checks++]!,
+        isDocumentId: () => true,
+        openRoom: () => (documentsRead++, { room: Promise.resolve({ doc: new Y.Doc() } as Room), release: () => {} }),
+        writer: writerRunning("process.stdout.write('deck')"),
+      });
+      const http = createServer((request, response) => void route.handle(request, response, "d1", new AbortController().signal));
+      await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+      const response = await download(`http://127.0.0.1:${(http.address() as AddressInfo).port}`, "d1");
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ error: { code: "unauthorized" } });
+      expect(checks).toBe(answers.length);
+      expect(documentsRead).toBe(answers.length - 2);
+      http.close();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("ends the process when the server is killed", async () => {
+    const program = fileURLToPath(new URL("../src/write-slides.ts", import.meta.url));
+    // Its input is this test's pipe, which stays open, so only the server's end can end it.
+    const server = spawn(process.execPath, ["-e", `const child = require("node:child_process").spawn(process.execPath, [${JSON.stringify(program)}, "{}", String(process.pid)], { stdio: [3, "ignore", "ignore"] }); console.log(child.pid); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "ignore", "pipe"] });
+    const writerId = Number(await new Promise<Buffer>((resolve) => server.stdout!.once("data", resolve)));
+    server.kill("SIGKILL");
+    await waitFor(() => !isRunning(writerId), 30_000);
+    server.stdio[3]!.destroy();
+  });
+
   it("answers 500 when writing crashes, without saying why, and keeps serving", async () => {
     for (const source of ['throw new Error("secret detail")', "process.exit(3)", 'process.kill(process.pid, "SIGSEGV"); setInterval(() => {}, 1000)']) {
       const base = await start({ d1: small }, { writer: writerRunning(source) });
@@ -294,17 +365,17 @@ describe("writing decks away from the rooms", () => {
     const base = await start({ d1: small }, { writer });
     const client = new AbortController();
     const first = download(base, "d1", "", { signal: client.signal }).catch(() => "gone");
-    await waitFor(() => processIds().length === 1, 10_000);
+    await waitFor(() => processIds().length === 1, 30_000);
     // Waits for the first to finish, and has no process of its own yet.
     const next = new AbortController();
     const second = download(base, "d1", "", { signal: next.signal }).catch(() => "gone");
     client.abort();
     expect(await first).toBe("gone");
-    await waitFor(() => processIds().length === 2, 10_000);
+    await waitFor(() => processIds().length === 2, 30_000);
     expect(processIds().map(isRunning)).toEqual([false, true]);
     next.abort();
     expect(await second).toBe("gone");
-    await waitFor(() => !processIds().some(isRunning), 10_000);
+    await waitFor(() => !processIds().some(isRunning), 30_000);
   });
 
   it("answers 503 to a download past the queue", async () => {
@@ -313,7 +384,7 @@ describe("writing decks away from the rooms", () => {
     const clients = new AbortController();
     const send = () => download(base, "d1", "", { signal: clients.signal });
     const first = send().catch(() => "gone");
-    await waitFor(() => processIds().length === 1, 10_000);
+    await waitFor(() => processIds().length === 1, 30_000);
     // Of the next two, one waits for its turn and the other is refused.
     const two = [send(), send()];
     const refused = await Promise.race(two);
@@ -342,7 +413,7 @@ describe("writing decks away from the rooms", () => {
     const { writer, processIds } = endless({ maxQueued: 1 });
     const base = await start({ d1: small }, { writer });
     const downloads = [download(base, "d1")];
-    await waitFor(() => processIds().length === 1, 10_000);
+    await waitFor(() => processIds().length === 1, 30_000);
     // Of these two, one is refused at once, so the other is waiting.
     const two = [0, 1].map(async (at) => ({ at, response: await download(base, "d1") }));
     const refused = await Promise.race(two);
@@ -353,14 +424,14 @@ describe("writing decks away from the rooms", () => {
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: { code: "unavailable", message: "The server is shutting down." } });
     }
-    await waitFor(() => !processIds().some(isRunning), 10_000);
+    await waitFor(() => !processIds().some(isRunning), 30_000);
     expect(processIds()).toHaveLength(1);
   });
 
   // Only an unprivileged process is refused a higher priority, so as root (some containers) this passes either way.
   it.skipIf(process.platform === "win32")("writes a deck when the server itself runs at a low priority", () => {
     const program = fileURLToPath(new URL("../src/write-slides.ts", import.meta.url));
-    const written = spawnSync("nice", ["-n", "15", process.execPath, program, "{}"], { input: stateOf(small), maxBuffer: 1024 * 1024 });
+    const written = spawnSync("nice", ["-n", "15", process.execPath, program, "{}", String(process.pid)], { input: stateOf(small), maxBuffer: 1024 * 1024 });
     expect(written.stderr.toString()).not.toContain("Error");
     expect(slideTexts(written.stdout)).toEqual(["Title Text"]);
   });

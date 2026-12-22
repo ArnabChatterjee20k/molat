@@ -2,7 +2,7 @@
 // slide per heading at the split level or horizontal rule, the same split as the presentation element.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as Y from "yjs";
-import type { Authorize } from "./auth.ts";
+import type { Authorization, Authorize } from "./auth.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import type { Room } from "./room.ts";
@@ -46,13 +46,14 @@ const failureAnswers: Record<Exclude<SlidesWriteFailure, "cancelled">, { status:
   too_deep: { status: 413, code: "too_deep", message: "The document is too large to download as slides." },
   output_too_large: { status: 413, code: "too_large", message: "The deck is too large to download." },
   too_slow: { status: 413, code: "too_large", message: "The document takes too long to write as slides." },
+  stalled: { status: 503, code: "unavailable", message: "The document could not be loaded; retry later." },
   out_of_memory: { status: 413, code: "too_large", message: "The document takes too much memory to write as slides." },
   crashed: { status: 500, code: "internal_error", message: "The slides could not be written." },
   busy: { status: 503, code: "unavailable", message: "The server is busy; retry later.", headers: { "retry-after": "1" } },
   closed: { status: 503, code: "unavailable", message: "The server is shutting down." },
 };
 /** Failures an operator should see: the rest are the caller's document or timing. */
-const loggedFailures: ReadonlySet<SlidesWriteFailure> = new Set(["too_slow", "out_of_memory", "crashed"]);
+const loggedFailures: ReadonlySet<SlidesWriteFailure> = new Set(["too_slow", "stalled", "out_of_memory", "crashed"]);
 
 export function createSlidesExportRoute(options: SlidesExportRouteOptions): SlidesExportRoute {
   const writer = options.writer ?? createSlidesWriter(options);
@@ -79,10 +80,8 @@ export function createSlidesExportRoute(options: SlidesExportRouteOptions): Slid
     }
     if (!options.isDocumentId(documentId)) return void response.writeHead(404).end();
     const given = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
-    const authorization = given === undefined ? null : await options.authorize(given, documentId);
-    if (!authorization || (authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt)) {
-      return refuse(response, 401, "unauthorized", "A valid bearer token for this document is required.", { "www-authenticate": "Bearer" });
-    }
+    const authorization = given === undefined ? null : await currentAuthorization(given, documentId);
+    if (given === undefined || !authorization) return refuseUnauthorized(response);
     const query = new URL(request.url ?? "/", "http://localhost").searchParams;
     const headingLevel = query.get("headingLevel");
     if (headingLevel !== null && !/^[1-6]$/.test(headingLevel)) return refuse(response, 400, "invalid_request", "headingLevel must be a whole number from 1 to 6.");
@@ -95,16 +94,31 @@ export function createSlidesExportRoute(options: SlidesExportRouteOptions): Slid
       return refuse(response, 429, "rate_limited", "Too many downloads; retry later.", { "retry-after": String(Math.max(1, Math.ceil(1 / rate.perSecond))) });
     }
     const slidesOptions = { ...(headingLevel !== null ? { headingLevel: Number(headingLevel) } : {}), ...(notesType !== null ? { notesType } : {}) };
-    const sent = sendDeck(response, documentId, authorization.actor, slidesOptions, gone);
+    // Waiting and writing take a while, so access is checked again before the document is read and before it is sent.
+    const confirmAccess = async () => {
+      if ((await currentAuthorization(given, documentId))?.actor !== authorization.actor) throw new AccessEnded();
+    };
+    const sent = sendDeck(response, documentId, authorization.actor, slidesOptions, gone, confirmAccess);
     downloads.add(sent);
     await sent.finally(() => downloads.delete(sent));
   }
 
-  async function sendDeck(response: ServerResponse, documentId: string, actor: string, slidesOptions: SlidesOptions, gone: AbortSignal): Promise<void> {
+  /** What the token grants now; null when it is refused or has expired. */
+  async function currentAuthorization(given: string, documentId: string): Promise<Authorization | null> {
+    const authorization = await options.authorize(given, documentId);
+    return authorization?.expiresAt !== undefined && Date.now() >= authorization.expiresAt ? null : authorization;
+  }
+
+  async function sendDeck(response: ServerResponse, documentId: string, actor: string, slidesOptions: SlidesOptions, gone: AbortSignal, confirmAccess: () => Promise<void>): Promise<void> {
+    const readDocument = async () => {
+      await confirmAccess();
+      return readState(documentId);
+    };
     let bytes: Uint8Array;
     try {
-      bytes = await writer.write(() => readState(documentId), slidesOptions, gone);
+      bytes = await writer.write(readDocument, slidesOptions, gone, confirmAccess);
     } catch (error) {
+      if (error instanceof AccessEnded) return refuseUnauthorized(response);
       if (error instanceof DocumentUnavailable) {
         logEvent("error", "slides_export.document_unavailable", { documentId, error: error.cause });
         return refuse(response, 503, "unavailable", "The document could not be loaded; retry later.");
@@ -150,6 +164,12 @@ export function createSlidesExportRoute(options: SlidesExportRouteOptions): Slid
 }
 
 class DocumentUnavailable extends Error {}
+/** The caller's token no longer grants access to the document. */
+class AccessEnded extends Error {}
+
+function refuseUnauthorized(response: ServerResponse): void {
+  refuse(response, 401, "unauthorized", "A valid bearer token for this document is required.", { "www-authenticate": "Bearer" });
+}
 
 /** Answers with a fixed message: nothing from the document or the failure is echoed. */
 function refuse(response: ServerResponse, status: number, code: string, message: string, headers: Record<string, string> = {}): void {

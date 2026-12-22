@@ -1,8 +1,9 @@
-// The program that writes one slide deck, run by slides-writer.ts: an encoded Yjs state on stdin, the options as a JSON
-// argument, the .pptx file on stdout. A document over the export caps ends it with one of `refusalExitCodes`.
+// The program that writes one slide deck, run by slides-writer.ts: an encoded Yjs state on stdin, the options as JSON
+// and the server's process id as arguments, the .pptx file on stdout. A document over the export caps ends it with one of `refusalExitCodes`.
 import { writeFileSync } from "node:fs";
 import { setPriority } from "node:os";
 import { buffer } from "node:stream/consumers";
+import { Worker } from "node:worker_threads";
 import * as Y from "yjs";
 import { exportPptx } from "@molat/convert";
 import { defaultSchemaSpec, type Doc } from "@molat/engine";
@@ -18,6 +19,9 @@ for (const yieldToRooms of [() => setPriority(10), () => writeFileSync("/proc/se
     // The server already runs at a lower priority, or this is not Linux.
   }
 }
+
+// Ends this process within a second of its server ending; from a thread, because writing a deck never yields.
+new Worker(`setInterval(() => process.ppid !== ${Number(process.argv[3])} && process.kill(process.pid, "SIGKILL"), 500);`, { eval: true }).unref();
 
 /** On its own, so the Y.Doc can be freed before the deck is written. */
 async function readDocument(): Promise<Doc> {

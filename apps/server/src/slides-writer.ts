@@ -10,7 +10,7 @@ export interface SlidesWriterLimits {
   maxConcurrent?: number;
   /** Downloads that may wait for their turn; past it a download is refused as `busy`. Default 8. */
   maxQueued?: number;
-  /** Longest one deck may take to write, in ms, not counting the wait for its turn. Default 30 s. */
+  /** Longest one download may keep its turn, in ms: loading the document, writing the deck and `confirm`. Default 30 s. */
   timeoutMs?: number;
   /** JavaScript heap of the process that writes a deck, in MiB. Default 256: a full-size text document needs about half. */
   maxHeapMb?: number;
@@ -20,8 +20,8 @@ export interface SlidesWriterLimits {
 
 export type SlidesOptions = Pick<PptxExportOptions, "headingLevel" | "notesType">;
 
-/** Why no deck was written. `cancelled`: the caller's signal aborted. `closed`: the server is shutting down. */
-export type SlidesWriteFailure = "too_large" | "too_deep" | "output_too_large" | "too_slow" | "out_of_memory" | "crashed" | "busy" | "cancelled" | "closed";
+/** Why no deck was written. `stalled`: time ran out in `readState` or `confirm`. `cancelled`: the caller's signal aborted. `closed`: the server is shutting down. */
+export type SlidesWriteFailure = "too_large" | "too_deep" | "output_too_large" | "too_slow" | "stalled" | "out_of_memory" | "crashed" | "busy" | "cancelled" | "closed";
 
 export class SlidesWriteError extends Error {
   readonly code: SlidesWriteFailure;
@@ -35,10 +35,10 @@ export class SlidesWriteError extends Error {
 export interface SlidesWriter {
   /**
    * Writes a document as a .pptx file, or rejects with a `SlidesWriteError`. `readState` gives the document as an encoded
-   * Yjs state; it is called when the download's turn comes, so waiting downloads hold no document. What it throws is
-   * passed on.
+   * Yjs state; it is called when the download's turn comes, so waiting downloads hold no document.
+   * `confirm` runs once the deck is written, before it is handed over. What either throws is passed on.
    */
-  write(readState: () => Promise<Uint8Array>, options: SlidesOptions, signal: AbortSignal): Promise<Uint8Array>;
+  write(readState: () => Promise<Uint8Array>, options: SlidesOptions, signal: AbortSignal, confirm?: () => Promise<void>): Promise<Uint8Array>;
   /** Refuses new work, and ends what is waiting and running. */
   close(): void;
 }
@@ -57,21 +57,23 @@ export function createSlidesWriter(limits: SlidesWriterLimits = {}, program: str
   const waiting = new Set<() => void>();
   let running = 0;
 
-  async function write(readState: () => Promise<Uint8Array>, options: SlidesOptions, signal: AbortSignal): Promise<Uint8Array> {
+  async function write(readState: () => Promise<Uint8Array>, options: SlidesOptions, signal: AbortSignal, confirm?: () => Promise<void>): Promise<Uint8Array> {
     const stopped = AbortSignal.any([signal, closing.signal]);
-    const failIfStopped = () => {
-      if (stopped.aborted) throw stopError();
-    };
-    failIfStopped();
+    if (stopped.aborted) throw stopError();
     if (running < maxConcurrent) running++;
     else if (waiting.size >= maxQueued) throw new SlidesWriteError("busy");
     else await turn(stopped);
+    const timeUp = new AbortController();
+    const deadline = setTimeout(() => timeUp.abort(), timeoutMs);
+    const ended = AbortSignal.any([stopped, timeUp.signal]);
+    const endedDuring = (late: "too_slow" | "stalled") => (stopped.aborted ? stopError() : new SlidesWriteError(late));
     try {
-      failIfStopped();
-      const state = await orStopped(readState(), stopped);
-      failIfStopped();
-      return await run(state, options, stopped);
+      const state = await orEnded(readState, ended, () => endedDuring("stalled"));
+      const bytes = await run(state, options, ended, () => endedDuring("too_slow"));
+      if (confirm) await orEnded(confirm, ended, () => endedDuring("stalled"));
+      return bytes;
     } finally {
+      clearTimeout(deadline);
       // The turn passes straight to the next download, so `running` counts it all along.
       const [next] = waiting;
       if (next) next();
@@ -99,20 +101,22 @@ export function createSlidesWriter(limits: SlidesWriterLimits = {}, program: str
     });
   }
 
-  /** `work`, or a rejection as soon as the download is stopped. */
-  function orStopped<T>(work: Promise<T>, stopped: AbortSignal): Promise<T> {
+  /** What `work` gives, or a rejection as soon as `ended` aborts. */
+  function orEnded<T>(work: () => Promise<T>, ended: AbortSignal, reason: () => SlidesWriteError): Promise<T> {
     return new Promise((resolve, reject) => {
-      const stop = () => reject(stopError());
-      stopped.addEventListener("abort", stop, { once: true });
-      work.then(resolve, reject).finally(() => stopped.removeEventListener("abort", stop));
+      if (ended.aborted) return reject(reason());
+      const stop = () => reject(reason());
+      ended.addEventListener("abort", stop, { once: true });
+      work().then(resolve, reject).finally(() => ended.removeEventListener("abort", stop));
     });
   }
 
-  function run(state: Uint8Array, options: SlidesOptions, stopped: AbortSignal): Promise<Uint8Array> {
+  function run(state: Uint8Array, options: SlidesOptions, ended: AbortSignal, reason: () => SlidesWriteError): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
+      if (ended.aborted) return reject(reason());
       // Flags given here win over NODE_OPTIONS. The process reads an untrusted document, so it gets none of the server's
       // environment, which holds its secrets.
-      const child = spawn(process.execPath, [`--max-old-space-size=${maxHeapMb}`, "--max-semi-space-size=16", program, JSON.stringify(options)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(process.execPath, [`--max-old-space-size=${maxHeapMb}`, "--max-semi-space-size=16", program, JSON.stringify(options), String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
       let failure: SlidesWriteError | undefined;
       child.on("error", (error) => reject(new SlidesWriteError("crashed", error.message)));
       // Out of file descriptors: there is no process and no pipes, only the error above.
@@ -121,9 +125,8 @@ export function createSlidesWriter(limits: SlidesWriterLimits = {}, program: str
         failure ??= error;
         child.kill("SIGKILL");
       };
-      const stop = () => fail(stopError());
-      stopped.addEventListener("abort", stop, { once: true });
-      const deadline = setTimeout(() => fail(new SlidesWriteError("too_slow")), timeoutMs);
+      const stop = () => fail(reason());
+      ended.addEventListener("abort", stop, { once: true });
       const chunks: Buffer[] = [];
       let length = 0;
       let errors = "";
@@ -137,8 +140,7 @@ export function createSlidesWriter(limits: SlidesWriterLimits = {}, program: str
       });
       // Fires once the process is gone and its output is read.
       child.on("close", (exitCode, endedBy) => {
-        clearTimeout(deadline);
-        stopped.removeEventListener("abort", stop);
+        ended.removeEventListener("abort", stop);
         if (failure) return reject(failure);
         if (exitCode === 0) return resolve(Buffer.concat(chunks, length));
         if (exitCode === refusalExitCodes.too_large) return reject(new SlidesWriteError("too_large"));
