@@ -331,6 +331,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const shownTypes = new Map<BlockId, TypeAndAttrs>();
   /** How the editor shows the text of the blocks that can't have all of theirs. */
   const limitedTexts = new Map<BlockId, LimitedText>();
+  /** For a remote join of blocks whose text shows in another form: where the joined text starts, as stored, and its form. */
+  const joinedTexts = new WeakMap<Operation, { readonly at: number; readonly text: LimitedText | undefined }>();
   // The pending suggestion (`Block.suggestion`) of each stored block as last seen (undefined: none),
   // with the entry it was read from: a re-inserted block's new entry is read afresh.
   const suggestions = new Map<BlockId, { readonly entry: Y.Map<unknown>; readonly suggestion: BlockSuggestion | undefined }>();
@@ -1836,6 +1838,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           changed.written.add(op.newBlockId);
           break;
         }
+        case "merge_block": {
+          shown.push(op);
+          const joining = joinedTexts.get(op);
+          if (joining !== undefined) {
+            const into = limitedTexts.get(op.intoBlockId);
+            const spans = (joining.text?.spans ?? []).map((span) => ({ ...span, at: span.at + joining.at }));
+            limitedTexts.set(op.intoBlockId, { limits: (into ?? joining.text)!.limits, spans: [...(into?.spans ?? []), ...spans] });
+          }
+          changed.placed.add(op.intoBlockId);
+          changed.written.add(op.intoBlockId);
+          break;
+        }
         case "insert_block":
           shown.push(op);
           for (const id of blockIdsNamedBy(op)) {
@@ -2360,6 +2374,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     };
 
     // 2. Entries.
+    // How the blocks that go were shown: reading their entries forgets it, and a join below needs it.
+    const goneForms = new Map<BlockId, { readonly type: string; readonly text: LimitedText | undefined }>();
     const previousTypes = new Map<BlockId, TypeAndAttrs | undefined>();
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousSuggestions = new Map<BlockId, BlockSuggestion | undefined>();
@@ -2372,7 +2388,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const parent = positions.get(id)?.parent;
       if (parent !== undefined && parent !== null) affectedParents.add(parent);
     }
-    for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
+    for (const id of previousPlaces.keys()) {
+      if (!entries.has(id) && shownParent.has(id)) goneForms.set(id, { type: shownTypeOf(id).type, text: limitedTexts.get(id) });
+      if (positions.has(id) || entries.has(id)) readStored(id);
+    }
     // A block whose new parent waits keeps its last place only while its type may be there: its new
     // type, or its last parent's, can land first. Otherwise it is not placed, as `readDoc` has it,
     // until its parent lands (#736). A type that waits itself gives way instead (see settleUntyped).
@@ -2438,6 +2457,20 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const before = segmentBefore(id, previousPlaces.get(id));
       if (before !== undefined && !entries.has(id)) vanished.set(before, id);
     }
+    // One form can't stand for text shown under different limits. So blocks with different ones join only while all of
+    // their text is shown as stored (the form is then worked out after the change); else the text is removed and inserted.
+    const groups = new Map<BlockId, { hasForm: boolean; isMixed: boolean }>();
+    const canJoin = (into: BlockId, gone: BlockId): boolean => {
+      const [text, joining] = [limitedTexts.get(into), goneForms.get(gone)];
+      const type = shownTypes.get(into)?.type ?? (previousTypes.get(into) ?? typeAndAttrsOf(into)).type;
+      const isAlike = (text?.limits ?? forms.limitsOf(type)) === (joining?.text?.limits ?? forms.limitsOf(joining?.type ?? ""));
+      const group = groups.get(into) ?? { hasForm: text !== undefined, isMixed: false };
+      const hasForm = group.hasForm || joining?.text !== undefined;
+      const isMixed = group.isMixed || !isAlike;
+      if (hasForm && isMixed) return false;
+      groups.set(into, { hasForm, isMixed });
+      return true;
+    };
     if (vanished.size > 0) {
       const joinsInto = new Map<BlockId, number>();
       for (const [segment, pieces] of rebuilt) {
@@ -2454,7 +2487,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
             continue;
           }
           const count = into === undefined ? 0 : (joinsInto.get(into) ?? 0);
-          if (into === undefined || count >= maxJoinsPerBlock) continue;
+          if (into === undefined || count >= maxJoinsPerBlock || !canJoin(into, gone)) continue;
           joinsInto.set(into, count + 1);
           joined.set(gone, { into, segment: from });
         }
@@ -2466,8 +2499,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const join = joined.get(id);
       if (join === undefined) ops.push({ type: "remove_block", blockId: id });
       else {
-        ops.push({ type: "merge_block", blockId: id, intoBlockId: join.into });
+        const merge: Operation = { type: "merge_block", blockId: id, intoBlockId: join.into };
+        ops.push(merge);
         if (!textOf.has(join.into)) trackText(join.into, textChanges.get(join.into)!.before);
+        const text = goneForms.get(id)?.text;
+        if (text !== undefined || limitedTexts.has(join.into)) {
+          joinedTexts.set(merge, { at: textOf.get(join.into)!.reduce((length, { from, to }) => length + to - from, 0), text });
+        }
         const part = trackText(id, join.segment);
         part.blockId = join.into;
         textOf.delete(id);
