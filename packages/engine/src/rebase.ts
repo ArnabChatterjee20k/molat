@@ -35,6 +35,12 @@ interface TextPos {
   readonly anchorOf?: number;
   /** Removals it was past, whose text goes back before it when undone. Unset for a later edit's position, which is moved past plain inverses only. */
   readonly removedBefore?: Set<number>;
+  /**
+   * Set on a range's start: removals inside the range after it, by id, with the anchor their text
+   * comes back at. That text goes back after the start, and while an anchor sits at the start,
+   * text inserted there by others goes after the start too (#230).
+   */
+  removedAfter?: Map<number, TextPos>;
   /** The latest merge that brought it into a block, or that the split it stands for undoes; earlier ones follow from it. */
   joins?: Join;
 }
@@ -135,6 +141,13 @@ function takeRecovery(recoveries: Recovery[], link: ChainLink, kind: Recovery["k
  * with the anchor instead of moving past what others insert there, since the text comes back
  * before that.
  */
+/** Whether a range's start sits where removed text from inside the range comes back: it stays before what is inserted there (#230). */
+function waitsAfter(pos: TextPos, blockId: BlockId, offset: number): boolean {
+  if (!pos.removedAfter || pos.blockId !== blockId || pos.offset !== offset) return false;
+  for (const anchor of pos.removedAfter.values()) if (!anchor.gone && anchor.blockId === blockId && anchor.offset === offset) return true;
+  return false;
+}
+
 function isPinned(pos: TextPos, blockId: BlockId, offset: number): boolean {
   return pos.blockId === blockId && pos.offset === offset && pos.recoveries.some((r) => r.kind === "inline" && r.at !== null && !r.at.gone && r.at.blockId === blockId && r.at.offset === offset);
 }
@@ -456,6 +469,10 @@ function mapText(pos: TextPos, link: ChainLink): void {
   if ((workLeft -= 1 + pos.recoveries.length) < 0) throw new WorkExhausted();
   const op = link.applied.op;
   for (const r of pos.recoveries) if (r.kind === "inline" && r.at) mapText(r.at, link);
+  if (pos.removedAfter) {
+    if ((workLeft -= pos.removedAfter.size) < 0) throw new WorkExhausted();
+    for (const anchor of pos.removedAfter.values()) mapText(anchor, link);
+  }
   if (pos.gone) {
     if (op.type === "insert_block" && takeRecovery(pos.recoveries, link, "block")) pos.gone = false;
     return;
@@ -478,6 +495,9 @@ function mapText(pos: TextPos, link: ChainLink): void {
         }
       }
       if (op.blockId !== pos.blockId) return;
+      // Text removed from inside a range comes back inside it, after the range's start (#230).
+      if (link.mirror !== undefined && pos.removedAfter?.delete(link.mirror) === true && pos.offset === op.offset) return;
+      if (waitsAfter(pos, op.blockId, op.offset)) return;
       // Text removed from before the point comes back before it, even where later removals brought
       // the point to it. So does text removed from a block before the point was merged into it.
       const isTextBefore = link.mirror !== undefined && (pos.removedBefore?.delete(link.mirror) === true || (pos.offset === op.offset && isRemovedBeforeJoin(pos, link.mirror)));
@@ -719,6 +739,22 @@ function seamPos(edge: TextPos, blockId: BlockId, offset: number, bias: -1 | 1):
 }
 
 /** Maps a range. Text inserted, or a split, strictly inside it splits it in two, so the operation never covers new content. */
+/**
+ * Moves the removals a range's start waits on to the start of a new piece, where `isPast` says
+ * their text comes back past the split. With `link`, the moved anchors are mapped through it,
+ * for a new start that is already past it.
+ */
+function handOver(from: TextPos, to: TextPos, isPast: (anchor: TextPos) => boolean, link?: ChainLink): void {
+  if (!from.removedAfter) return;
+  if ((workLeft -= from.removedAfter.size) < 0) throw new WorkExhausted();
+  for (const [id, anchor] of from.removedAfter) {
+    if (!isPast(anchor)) continue;
+    from.removedAfter.delete(id);
+    if (link) mapText(anchor, link);
+    (to.removedAfter ??= new Map()).set(id, anchor);
+  }
+}
+
 function mapRange(range: Range, link: ChainLink): Range[] {
   const op = link.applied.op;
   const { start, end } = range;
@@ -736,6 +772,8 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     if (link.mirror !== undefined) forget(restoredEnd, link.mirror);
     restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset ? { ...r, delta: r.length } : r));
     const afterStart = op.type === "insert_inline" ? followedPos(op.blockId, op.offset + contentLength(op.inlines), 1) : followedPos(op.newBlockId, 0, 1);
+    // Text removed from the range after the start comes back in the second piece.
+    handOver(start, afterStart, () => true, link);
     mapText(start, link);
     mapText(end, link);
     return [{ start, end: restoredEnd }, { start: afterStart, end }];
@@ -748,6 +786,11 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     const seam = op.offset + op.length;
     const before: Range = { start, end: seamPos(end, op.blockId, seam, -1) };
     const after: Range = { start: seamPos(start, op.blockId, seam, 1), end };
+    // Text removed earlier from past the seam comes back in the second piece. The start of the
+    // first piece stays before this removal's text when it comes back, wherever later removals
+    // bring the start (#230).
+    handOver(start, after.start, (anchor) => anchor.blockId !== op.blockId || anchor.offset >= seam);
+    (start.removedAfter ??= new Map()).set(link.id, { ...followedPos(op.blockId, op.offset, -1), anchorOf: link.id });
     for (const pos of [start, before.end, after.start, end]) mapText(pos, link);
     return [before, after];
   }
@@ -757,6 +800,8 @@ function mapRange(range: Range, link: ChainLink): Range[] {
   if (link.mirror === undefined && !start.gone && !end.gone && start.blockId === end.blockId && (op.type === "insert_inline" || op.type === "split_block") && op.blockId === start.blockId && op.offset > start.offset && op.offset < end.offset) {
     const before: Range = { start, end: seamPos(end, start.blockId, op.offset, -1) };
     const afterStart = op.type === "insert_inline" ? seamPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : seamPos(start, op.newBlockId, 0, 1);
+    // Text removed from past the insertion comes back in the second piece (#230).
+    handOver(start, afterStart, (anchor) => anchor.blockId !== op.blockId || anchor.offset > op.offset, link);
     mapText(end, link);
     return [before, { start: afterStart, end }];
   }

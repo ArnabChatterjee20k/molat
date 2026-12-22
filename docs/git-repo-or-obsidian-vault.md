@@ -51,7 +51,7 @@ version = result.version;
 ```
 
 - A block only one side changed takes that side; blocks added or deleted on one side are added or deleted.
-- Lists, tables and quotes are merged inside: a different item or cell changed on each side merges cleanly, and one side can add, delete or move items, rows or columns while the other edits. The same item or cell changed on both sides, or items added, deleted or moved in the same list on both sides, is a conflict of the whole list or table.
+- Lists, tables and quotes are merged inside: a different item or cell changed on each side merges cleanly, and one side can add, delete or move items, rows or columns while the other edits. The same item or cell changed on both sides, or items added, deleted or moved in the same list on both sides, is a conflict of the whole list or table. So is a rowspan or colspan changed on one side while the other adds, deletes or moves rows or columns, and any merge that would leave a table with overlapping cells or an empty slot neither side had.
 - A block both sides changed (or one changed and the other deleted) is a `conflict` and nothing is written. With `blockConflicts: "keep-both"` the save goes through: their block stays and yours follows it as a copy with a new id, and `result.merge.conflicts` lists each one.
 - The save writes a different document than the one it was given, so the caller must replace its document with `result.merge.doc`. A caller that keeps its own document would revert the outside changes with its next save. That is why merging is off by default.
 - The merge needs the text the editor loaded. The store keeps its last 32 loaded or saved files, and otherwise looks for that version in the file's latest commits. If it can't be found, or the file had no block ids, the save is a `conflict`.
@@ -111,13 +111,17 @@ panel.history = documents;      // createGitDocumentStore(...) or createGitHubSt
 panel.documentId = id;
 panel.version = version;        // the version the editor has loaded; keep it current after each save
 panel.addEventListener("molat-history-restore", async (event) => {
-  const loaded = await documents.load(event.detail.documentId);
-  editorDoc = loaded!.doc;      // continue from the restored document
-  version = loaded!.version;
+  const { documentId } = event.detail;
+  if (documentId !== id) return;  // the page shows another document now
+  const loaded = await documents.load(documentId);
+  if (documentId !== id || !loaded) return;  // it switched while the document loaded
+  editorDoc = loaded.doc;       // continue from the restored document
+  version = loaded.version;
 });
 ```
 
 - Restore asks first, then saves the old version as a new one on top of `version`, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.
+- Changing `documentId` or `history` closes the question. A restore that finishes after the change doesn't touch `version` and isn't reported, because the panel shows another document now.
 - Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.
 
 ## Not here yet

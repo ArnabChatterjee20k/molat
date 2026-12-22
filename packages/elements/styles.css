@@ -828,6 +828,25 @@ molat-toolbar .molat-bar {
   color: var(--molat-text-muted);
 }
 
+.molat-chart-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.molat-chart-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.molat-chart-attach {
+  align-self: flex-start;
+}
+
 .molat-chart-actions {
   display: flex;
   justify-content: flex-end;

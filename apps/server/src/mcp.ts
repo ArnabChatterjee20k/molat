@@ -564,6 +564,11 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
           const nextSpec = spec === undefined ? current?.spec : spec;
           // What is left out stays: the stored CSV and spec are checked against whatever changed.
           let made: Result<ChartAttrs>;
+          const replacesData = csv !== undefined || tableId !== undefined || (source !== undefined && source !== null);
+          if (!replacesData && isRecord(chart.attrs) && chart.attrs.file !== undefined && chart.attrs.file !== null) {
+            // Data in an attached file is read by the editor's own chart, not here, so the spec can't be checked against it.
+            return { ok: false, error: { code: "invalid_request", message: "This chart's data is an attached file, which this tool cannot read.", fix: "Pass csv, tableId or source to replace the file, or change the spec in the editor." } };
+          }
           if (csv !== undefined || tableId !== undefined || (source !== undefined && source !== null)) {
             made = chartFrom(doc, csv, tableId, source ?? undefined, nextSpec, rest.expectedBlocks);
           } else {
@@ -573,6 +578,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
           // Data from csv or a table without `source` unlinks the chart.
           const attrs: Record<string, JsonValue> = { ...chart.attrs, ...made.value };
           if (made.value.source === undefined) delete attrs.source;
+          if (replacesData) delete attrs.file;
           const op = { type: "set_block", blockId: chart.id, attrs };
           return { ok: true, value: { state: createState({ schema, doc }), request: { ...rest, kind: "patch", ops: [op] } } };
         }),
