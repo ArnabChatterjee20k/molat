@@ -1,0 +1,262 @@
+// Two real editors bound to their own Y.Docs, in suggestion mode: each editor's Doc must be what
+// its Y.Doc holds, whatever the two of them suggest, accept, reject and undo (#729).
+import { describe, expect, it } from "vitest";
+import fc from "fast-check";
+import * as Y from "yjs";
+import { createEditor, defaultSchemaSpec, type Block, type BlockId, type Doc, type Editor, type Mark, type Operation, type SchemaSpec } from "@molat/engine";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
+import { blocksOf } from "../src/layout.ts";
+
+const fromPeer = Symbol("peer");
+
+interface Side {
+  readonly name: string;
+  readonly ydoc: Y.Doc;
+  readonly editor: Editor;
+}
+
+/** Two editors on one document, with the updates each still has to get from the other. */
+class Pair {
+  readonly sides: readonly [Side, Side];
+  private readonly schema: SchemaSpec | undefined;
+  private readonly inFlight: { to: Y.Doc; update: Uint8Array }[] = [];
+
+  constructor(blocks: readonly Block[], schema?: SchemaSpec) {
+    this.schema = schema;
+    const withSchema = schema === undefined ? {} : { schema };
+    const ydocs = [new Y.Doc(), new Y.Doc()] as const;
+    ydocs.forEach((ydoc, i) => (ydoc.clientID = i + 1));
+    const seeding = bindYDoc(ydocs[0], { ...withSchema, onRemoteTransaction: () => {} });
+    seeding.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
+    seeding.destroy();
+    Y.applyUpdate(ydocs[1], Y.encodeStateAsUpdate(ydocs[0]), fromPeer);
+    const side = (i: 0 | 1): Side => {
+      const ydoc = ydocs[i];
+      const editor = createEditor({ doc: readDoc(ydoc, schema), actor: { kind: "user", id: `u${i}` } });
+      bindEditor(ydoc, editor, withSchema);
+      ydoc.on("update", (update: Uint8Array, origin: unknown) => {
+        if (origin !== fromPeer) this.inFlight.push({ to: ydocs[i === 0 ? 1 : 0], update });
+      });
+      return { name: `u${i}`, ydoc, editor };
+    };
+    this.sides = [side(0), side(1)];
+  }
+
+  /** Delivers one update: any of those in flight, so they can arrive out of order. */
+  deliver(pick: number): void {
+    const [message] = this.inFlight.splice(pick % Math.max(1, this.inFlight.length), 1);
+    if (message !== undefined) Y.applyUpdate(message.to, message.update, fromPeer);
+  }
+
+  settle(): void {
+    while (this.inFlight.length > 0) this.deliver(0);
+  }
+
+  /** While Yjs holds updates back an editor keeps values its Y.Doc has lost for the moment (see LAYOUT.md). */
+  expectEditorsMatch(): void {
+    for (const { name, ydoc, editor } of this.sides) {
+      if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) continue;
+      expect(editor.doc, `${name}'s editor`).toEqual(readDoc(ydoc, this.schema));
+    }
+  }
+}
+
+const p = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
+
+interface Placed {
+  readonly block: Block;
+  readonly parentId: BlockId | null;
+  readonly index: number;
+}
+
+function placedBlocks(doc: Doc): Placed[] {
+  const found: Placed[] = [];
+  const visit = (blocks: readonly Block[], parentId: BlockId | null): void =>
+    blocks.forEach((block, index) => {
+      found.push({ block, parentId, index });
+      visit(block.children ?? [], block.id);
+    });
+  visit(doc.blocks, null);
+  return found;
+}
+
+function suggestionIds(doc: Doc): string[] {
+  const ids = new Set<string>();
+  for (const { block } of placedBlocks(doc)) {
+    if (block.suggestion !== undefined) ids.add(block.suggestion.suggestion);
+    for (const inline of block.content ?? []) for (const mark of inline.marks ?? []) if (typeof mark.attrs?.suggestion === "string") ids.add(mark.attrs.suggestion);
+  }
+  return [...ids];
+}
+
+const deletion = (suggestion: string, author: string): Mark => ({ type: "deletion", attrs: { suggestion, author: { kind: "user", id: author } } });
+const marksIn = (doc: Doc): (readonly Mark[])[] => (doc.blocks[0]!.content ?? []).map((inline) => inline.marks ?? []);
+
+describe("marks that stack in an editor created without a schema (#729)", () => {
+  it("two deletion suggestions on the same text are both stored and shown on both sides", () => {
+    const pair = new Pair([p("x", "hi")]);
+    const [a, b] = pair.sides;
+    a.editor.apply({ ops: [{ type: "add_mark", blockId: "x", from: 0, to: 2, mark: deletion("s1", "u0") }], actor: a.editor.actor });
+    pair.settle();
+    b.editor.apply({ ops: [{ type: "add_mark", blockId: "x", from: 0, to: 2, mark: deletion("s2", "u1") }], actor: b.editor.actor });
+    pair.settle();
+    for (const { editor, ydoc } of pair.sides) {
+      expect(marksIn(editor.doc)).toEqual([[deletion("s1", "u0"), deletion("s2", "u1")]]);
+      expect(marksIn(readDoc(ydoc))).toEqual([[deletion("s1", "u0"), deletion("s2", "u1")]]);
+    }
+  });
+
+  it("two comments on the same text are both stored and shown on both sides", () => {
+    const pair = new Pair([p("x", "hi")]);
+    const comment = (thread: string): Mark => ({ type: "comment", attrs: { thread } });
+    pair.sides.forEach(({ editor }, i) => {
+      editor.apply({ ops: [{ type: "add_mark", blockId: "x", from: 0, to: 2, mark: comment(`t${i}`) }], actor: editor.actor });
+      pair.settle();
+    });
+    for (const { editor, ydoc } of pair.sides) expect([marksIn(editor.doc), marksIn(readDoc(ydoc))]).toEqual([[[comment("t0"), comment("t1")]], [[comment("t0"), comment("t1")]]]);
+  });
+
+  it("code added to bold text replaces the bold in the Y.Doc too, as it does in the editor", () => {
+    const pair = new Pair([p("x", "hi")]);
+    const [{ editor }] = pair.sides;
+    for (const type of ["bold", "code"]) editor.apply({ ops: [{ type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type } }], actor: editor.actor });
+    pair.settle();
+    expect(marksIn(editor.doc)).toEqual([[{ type: "code" }]]);
+    pair.expectEditorsMatch();
+  });
+
+  it("a deletion stored by its type alone, by an older client, stacks with a new one, shows once and can be removed", () => {
+    // How a binding with no mark rules stored it.
+    const withoutRules: SchemaSpec = { ...defaultSchemaSpec, marks: { deletion: {} } };
+    const ydoc = new Y.Doc();
+    const older = bindYDoc(ydoc, { schema: withoutRules, onRemoteTransaction: () => {} });
+    older.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { ...p("x", "hi"), content: [{ text: "hi", marks: [deletion("s1", "u0")] }] } }]);
+    older.destroy();
+    const editor = createEditor({ doc: readDoc(ydoc) });
+    bindEditor(ydoc, editor);
+    const apply = (op: Operation): void => {
+      expect(editor.apply({ ops: [op], actor: editor.actor })).toMatchObject({ ok: true });
+      expect(readDoc(ydoc)).toEqual(editor.doc);
+    };
+    apply({ type: "add_mark", blockId: "x", from: 0, to: 2, mark: deletion("s2", "u1") });
+    expect(marksIn(editor.doc)).toEqual([[deletion("s1", "u0"), deletion("s2", "u1")]]);
+    apply({ type: "add_mark", blockId: "x", from: 0, to: 2, mark: deletion("s1", "u0") });
+    expect(marksIn(readDoc(ydoc))).toEqual([[deletion("s1", "u0"), deletion("s2", "u1")]]);
+    apply({ type: "remove_mark", blockId: "x", from: 0, to: 2, markType: "deletion", attrs: deletion("s1", "u0").attrs! });
+    expect(marksIn(readDoc(ydoc))).toEqual([[deletion("s2", "u1")]]);
+    expect(blocksOf(ydoc).size).toBe(1);
+  });
+});
+
+describe("marks stored by their type alone, by an older client with no schema (#729)", () => {
+  const bold: Mark = { type: "bold" };
+  const comment: Mark = { type: "comment", attrs: { thread: "t1" } };
+  const openStoredByOlderClient = (content: NonNullable<Block["content"]>) => {
+    const ydoc = new Y.Doc();
+    const older = bindYDoc(ydoc, { schema: { ...defaultSchemaSpec, marks: {} }, onRemoteTransaction: () => {} });
+    older.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content } }]);
+    older.destroy();
+    const editor = createEditor({ doc: readDoc(ydoc) });
+    return { ydoc, editor, binding: bindEditor(ydoc, editor) };
+  };
+  const cases: [string, Mark[], Operation, Mark[]][] = [
+    ["bold is removed", [bold, comment, deletion("s1", "u0")], { type: "remove_mark", blockId: "x", from: 0, to: 2, markType: "bold" }, [comment, deletion("s1", "u0")]],
+    ["code replaces bold", [bold, comment, deletion("s1", "u0")], { type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type: "code" } }, [{ type: "code" }, comment, deletion("s1", "u0")]],
+    ["another comment is removed", [comment], { type: "remove_mark", blockId: "x", from: 0, to: 2, markType: "comment", attrs: { thread: "t2" } }, [comment]],
+  ];
+  it.each(cases)("stay when %s", (_, marks, op, expected) => {
+    const { ydoc, editor, binding } = openStoredByOlderClient([{ text: "hi", marks }]);
+    // Written straight to the Y.Doc when it changes nothing, as the engine leaves such an op out.
+    const before = editor.doc;
+    editor.apply({ ops: [op], actor: editor.actor });
+    if (editor.doc === before) binding.applyOperations([op]);
+    expect(marksIn(editor.doc)).toEqual([expected]);
+    expect(readDoc(ydoc)).toEqual(editor.doc);
+  });
+
+  it("stay as they are where the same comment is added over more text", () => {
+    // Its extra comes from a newer client; a second copy without it would show as another comment.
+    const stored: Mark = { ...comment, extra: { note: 1 } };
+    const { ydoc, editor } = openStoredByOlderClient([{ text: "h", marks: [stored] }, { text: "i" }]);
+    expect(editor.apply({ ops: [{ type: "add_mark", blockId: "x", from: 0, to: 2, mark: comment }], actor: editor.actor }).ok).toBe(true);
+    expect(marksIn(editor.doc)).toEqual([[stored], [comment]]);
+    expect(readDoc(ydoc)).toEqual(editor.doc);
+  });
+});
+
+const kinds = ["type", "remove", "split", "removeBlock", "retype", "move", "undo", "redo", "accept", "reject", "comment", "format"] as const;
+const edit = fc.record({ side: fc.nat(1), kind: fc.constantFrom(...kinds), at: fc.nat(), size: fc.integer({ min: 1, max: 4 }), target: fc.nat(), delivers: fc.array(fc.nat(), { maxLength: 3 }) });
+
+/** A block no edit removes or moves, so the document never loses its last block: the engine refuses an empty one. */
+const keptBlock = "kept";
+
+/** Makes one edit in an editor, as its user would; one the editor refuses changes nothing. */
+function makeEdit(editor: Editor, { kind, at, size, target }: { kind: (typeof kinds)[number]; at: number; size: number; target: number }, newId: () => string): void {
+  const placed = placedBlocks(editor.doc);
+  const block = placed[at % Math.max(1, placed.length)];
+  if (block === undefined) return;
+  const { id: blockId, content } = block.block;
+  if (blockId === keptBlock && (kind === "removeBlock" || kind === "move")) return;
+  const length = (content ?? []).reduce((sum, inline) => sum + ("text" in inline && typeof inline.text === "string" ? inline.text.length : 1), 0);
+  const offset = target % (length + 1);
+  const to = Math.min(length, offset + size);
+  const apply = (op: Operation): void => void editor.apply({ ops: [op], actor: editor.actor });
+  switch (kind) {
+    case "type":
+      return apply({ type: "insert_inline", blockId, offset, inlines: [{ text: "xyz!".slice(0, size) }] });
+    case "remove":
+      return apply({ type: "remove_inline", blockId, offset, length: to - offset });
+    case "split":
+      return apply({ type: "split_block", blockId, offset, newBlockId: newId() });
+    case "removeBlock":
+      return apply({ type: "remove_block", blockId });
+    case "retype":
+      return apply({ type: "set_block", blockId, blockType: "heading", attrs: { level: size } });
+    case "comment":
+      return apply({ type: "add_mark", blockId, from: offset, to, mark: { type: "comment", attrs: { thread: `t${size}` } } });
+    case "format":
+      return apply({ type: "add_mark", blockId, from: offset, to, mark: { type: ["bold", "code", "superscript", "subscript"][size - 1]! } });
+    case "move": {
+      const next = placed[target % placed.length]!;
+      editor.run("setSuggesting", { on: false });
+      apply({ type: "move_block", blockId, parentId: next.parentId, index: next.index });
+      return void editor.run("setSuggesting", { on: true });
+    }
+    case "accept":
+    case "reject": {
+      const ids = suggestionIds(editor.doc);
+      if (ids.length > 0) editor.run(kind === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: ids[target % ids.length] });
+      return;
+    }
+    default:
+      return void editor.run(kind);
+  }
+}
+
+describe("two editors in suggestion mode", () => {
+  it.each([
+    ["with no schema", undefined],
+    ["with the default schema", defaultSchemaSpec],
+  ])("%s: each editor equals its Y.Doc after every edit and delivery, and both end the same", (_, schema) => {
+    fc.assert(
+      fc.property(fc.array(edit, { maxLength: 30 }), (edits) => {
+        const pair = new Pair([p("a", "hello a"), p("b", "hello b"), { id: "q", type: "blockquote", children: [p("q1", "quote")] }, p(keptBlock, "kept")], schema);
+        for (const { editor } of pair.sides) editor.run("setSuggesting", { on: true });
+        let ids = 0;
+        for (const { side, delivers, ...step } of edits) {
+          makeEdit(pair.sides[side]!.editor, step, () => `n${ids++}`);
+          pair.expectEditorsMatch();
+          for (const pick of delivers) {
+            pair.deliver(pick);
+            pair.expectEditorsMatch();
+          }
+        }
+        pair.settle();
+        pair.expectEditorsMatch();
+        expect(pair.sides[1].editor.doc).toEqual(pair.sides[0].editor.doc);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
