@@ -59,9 +59,9 @@ describe("a block in a list that is not an item", () => {
         }
       });
 
-      // Only outdent reaches this one: selecting the items after the block too is refused as well.
-      if (command === "outdent" && place !== "last") {
-        it(`says what helps when it can't take the items after it along: ${place}`, () => {
+      // Selecting the items after the block too wouldn't help: that is refused as well.
+      if (place !== "last") {
+        it(`says what helps when it can't take the items after it along: ${command}, ${place}`, () => {
           const result = runCommand(inList(children, { kind: "blocks", blockIds: ["kept"] }, true), command, args, user);
           expect(result.ok ? undefined : result.error.fix).toBe("Move or remove this block first.");
         });

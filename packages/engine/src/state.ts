@@ -1,5 +1,5 @@
 import { quotedId } from "./quoted-id.ts";
-import { commitRun, invertOperation, runOperation, startRun } from "./apply-operation.ts";
+import { checkOffsets, commitRun, invertOperation, runOperation, startRun } from "./apply-operation.ts";
 import type { AppliedOperation, OperationRun } from "./apply-operation.ts";
 import { blockHash, topLevelHash } from "./block-hash.ts";
 import { createBlockId } from "./block-id.ts";
@@ -226,6 +226,10 @@ export function startDraft(state: EditorState, actor: Actor): Draft {
  * Undo and redo replay with `addOperation`, which never rewrites.
  */
 export function addEdit(draft: Draft, op: Operation): Result {
+  if (draft.origin === undefined || draft.origin === "local") {
+    const offsets = checkOffsets(draft.run.view, op);
+    if (!offsets.ok) return offsets;
+  }
   if (draft.suggest) return draft.suggest.rewrite(draft, op);
   const result = addOperation(draft, op);
   return result.ok ? ok() : result;

@@ -1,7 +1,9 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { createEditor, findBlock, type Operation } from "@molat/engine";
+import { contentText, createEditor, findBlock, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 
 const fromPeer = Symbol("peer");
 
@@ -19,6 +21,54 @@ function connected(): { a: Y.Doc; b: Y.Doc } {
   });
   return { a, b };
 }
+
+describe("text boundaries (#719, #162)", () => {
+  const emoji = "\u{1F600}";
+  const seed: Operation[] = ["one", `a${emoji}b${emoji}`].map((text, index) => ({ type: "insert_block", parentId: null, index, block: { id: `p${index}`, type: "paragraph", content: [{ text }] } }));
+  const pieceArb = fc.array(fc.constantFrom("a", "b", emoji, emoji[0]!, emoji[1]!), { minLength: 1, maxLength: 4 }).map((parts) => parts.join(""));
+  const stepArb = fc.record({ who: fc.constantFrom("editor" as const, "editor" as const, "peer" as const, "undo" as const, "redo" as const), kind: fc.nat(4), block: fc.nat(99), at: fc.nat(99), size: fc.nat(3), text: pieceArb });
+
+  it("an editor's document equals the shared one after any edits, a peer's in the middle of an emoji included", () => {
+    fc.assert(
+      fc.property(fc.array(stepArb, { minLength: 1, maxLength: 15 }), (steps) => {
+        const { a, b } = connected();
+        // The peer writes operations as they are, as a client without the engine's checks would.
+        const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
+        peer.applyOperations(seed);
+        const editor = createEditor({ doc: readDoc(b) });
+        const binding = bindEditor(b, editor, { onRemoteRefused: (error) => expect.fail(error.message) });
+        steps.forEach(({ who, kind, block, at, size, text }, i) => {
+          if (who === "undo" || who === "redo") editor.run(who);
+          else {
+            const target = editor.doc.blocks[block % editor.doc.blocks.length]!;
+            const length = contentText(target.content!).length;
+            const blockId = target.id;
+            const from = at % (length + 1);
+            const to = Math.min(length, from + size);
+            const ops: Operation[] = [
+              kind === 0
+                ? { type: "insert_inline", blockId, offset: from, inlines: [{ text }] }
+                : kind === 1
+                  ? { type: "remove_inline", blockId, offset: from, length: to - from }
+                  : kind === 2
+                    ? { type: "add_mark", blockId, from, to, mark: { type: "bold" } }
+                    : kind === 3
+                      ? { type: "remove_mark", blockId, from, to, markType: "bold" }
+                      : { type: "split_block", blockId, offset: from, newBlockId: `n${i}` },
+            ];
+            if (who === "peer") peer.applyOperations(ops);
+            else editor.apply({ ops, actor: editor.actor });
+          }
+          expect(readDoc(b)).toEqual(editor.doc);
+          expect(readDoc(a)).toEqual(editor.doc);
+        });
+        binding.destroy();
+        peer.destroy();
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
 
 describe("bindEditor", () => {
   it("applies remote edits to content the schema doesn't know, which the same local edits can't make", () => {
