@@ -2294,9 +2294,14 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
   const root = op.type === "remove_block" && brought.type === "insert_block" && text ? peekBlock(view(draft), op.blockId) : undefined;
   if (!root || brought.type !== "insert_block") return [op];
   const ids = subtreeIds(root, new Set());
+  const texts = textsIn(brought);
   let ownLength = 0;
   const own = text!.filter((removal) => {
     if (removal.type !== "remove_inline" || !ids.has(removal.blockId)) return false;
+    // Text typed over the step's own can end up where that was.
+    const { content } = peekBlock(view(draft), removal.blockId)!;
+    const found = contentText(sliceContent(content ?? [], removal.offset, removal.offset + removal.length));
+    if (!isPartOf(found, texts.get(removal.blockId) ?? "") && ![...texts.values()].some((text) => isPartOf(found, text))) return false;
     ownLength += removal.length;
     return true;
   });
