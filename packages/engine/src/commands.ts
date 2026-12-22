@@ -1101,6 +1101,8 @@ function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: numbe
   }
   if (block(d, listId).children!.length === end - start + 1) {
     // Only the emptied items are left: the list goes with them.
+    // A suggested new item is empty now, and can't stay in a list that keeps its place while the change is pending.
+    if (d.suggest) for (const itemId of items) step(d, { type: "remove_block", blockId: itemId });
     step(d, { type: "remove_block", blockId: listId });
     removeEmptyAncestors(d, parentId);
     return;
@@ -1939,7 +1941,13 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
     const parentId = parentOf(d, current.id);
     if (suggestion.kind === "insert") {
       keepWhatIsNotNew(d, current, splits, resolving);
-      if (!blockOf(view(d), current.id)) continue;
+      const emptied = blockOf(view(d), current.id);
+      if (!emptied) continue;
+      if (notNewIn(emptied).some(({ suggestion: carried }) => carried!.kind === "move")) {
+        // Nowhere else to put a block moved into it: it stays for that block's sake.
+        step(d, { type: "set_block", blockId: current.id, suggestion: null });
+        continue;
+      }
       step(d, { type: "remove_block", blockId: current.id });
       removeEmptyAncestors(d, parentId);
       continue;
@@ -2000,7 +2008,9 @@ function keepWhatIsNotNew(d: Draft, container: Block, splits: SplitsByOrigin, re
     if (origin) mergeText(d, id, origin.id, splits, resolving);
     // Its former place is gone (a concurrent edit): it stays, where the container was.
     else if (current && blockOf(view(d), container.id) && isWithin(view(d), id, container.id)) {
-      const place = placeOf(view(d), container.id)!;
+      // In the nearest block around it that can hold it: a list can't hold what was in its new item.
+      let place = placeOf(view(d), container.id)!;
+      while (place.parentId !== null && !canHold(d, place.parentId, current.type)) place = placeOf(view(d), place.parentId)!;
       if (!canHold(d, place.parentId, current.type)) continue;
       step(d, { type: "move_block", blockId: id, parentId: place.parentId, index: place.index });
       if (current.suggestion) step(d, { type: "set_block", blockId: id, suggestion: null });

@@ -117,6 +117,18 @@ describe("a suggested move with a part gone", () => {
     expect(resolve(doc, "rejectSuggestion")).toEqual(original());
   });
 
+  it("rejecting the new list item it was moved into keeps it, though its former place is gone", () => {
+    const list: Doc = { blocks: [p("a"), { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [p("x")] }] }, p("z")] };
+    const item: Block = { id: "n", type: "list_item", children: [p("new")] };
+    const inserted = suggest(list, [{ type: "insert_block", parentId: "l", index: 1, block: item }]);
+    const suggested = suggest(inserted, [move("a", "n", 0)]);
+    const doc = edit(suggested, [{ type: "remove_block", blockId: placeOf(suggested, "a") }]);
+    const id = findBlock(doc, "n")!.suggestion!.suggestion;
+    const resolved = resolve(doc, "rejectSuggestion", [id]);
+    expect(texts(resolved)).toEqual(["a", "x", "z"]);
+    expect(findPlace(resolved, "a")!.parentId).toBe(null);
+  });
+
   it("keeps text someone typed in the former place, and shows it to readers", () => {
     const suggested = suggest(original(), [move("b", null, 3)]);
     const doc = edit(suggested, [{ type: "insert_inline", blockId: placeOf(suggested, "b"), offset: 0, inlines: [{ text: "typed" }] }]);

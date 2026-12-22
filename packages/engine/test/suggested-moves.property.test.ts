@@ -58,8 +58,6 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
   command: fc.constantFrom<Edit["command"]>("deleteBackward", "deleteBackward", "splitBlock", "insertText", "toggleList", "toggleContainer", "deleteSelection", "setBlockType", "move", "move", "removeBlock"),
 });
 
-const counts = { made: 0, refused: 0, together: 0 };
-
 const idsOf = (doc: Doc): string[] => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
 
 function resolveAll(doc: Doc, accept: boolean): Doc {
@@ -83,7 +81,6 @@ function resolveOneByOne(doc: Doc, picks: readonly number[], accepts: (step: num
     if (open.length === 0) {
       // Each waits for another: accepted together, as the refusal says.
       expect(editor.run("acceptSuggestions", { suggestions: ids }).ok).toBe(true);
-      counts.together++;
       continue;
     }
     const id = open[(picks[step % Math.max(picks.length, 1)] ?? 0) % open.length]!;
@@ -227,11 +224,7 @@ function suggestEdits(original: Doc, edits: readonly Edit[]): Doc {
     const direct = run(accepted, edit, accepted, actor, false);
     if (!direct) continue;
     const suggesting = run(doc, edit, accepted, actor, true);
-    if (!suggesting) {
-      counts.refused++;
-      continue;
-    }
-    counts.made++;
+    if (!suggesting) continue;
     expect(validateDoc(suggesting.doc, suggesting.schema).ok).toBe(true);
     expect(withoutIds(resolveAll(suggesting.doc, true)), `accepted after ${edit.command}`).toEqual(withoutIds(direct.doc));
     expect(resolveAll(suggesting.doc, false), `rejected after ${edit.command}`).toEqual(original);
@@ -240,16 +233,31 @@ function suggestEdits(original: Doc, edits: readonly Edit[]): Doc {
   return doc;
 }
 
+function check(original: Doc, edits: readonly Edit[], picks: readonly number[], decisions: readonly boolean[]): void {
+  const suggested = suggestEdits(original, edits);
+  expect(resolveOneByOne(suggested, picks, () => false)).toEqual(original);
+  expect(withoutIds(resolveOneByOne(suggested, picks, () => true))).toEqual(withoutIds(resolveAll(suggested, true)));
+  resolveOneByOne(suggested, picks, (step) => decisions[step % decisions.length]!);
+}
+
 describe("suggested moves (property)", () => {
   it("accepting everything gives the edits made directly, and rejecting everything the original, at once or one by one, in any order", () => {
     fc.assert(
-      fc.property(docArb, fc.array(editArb, { maxLength: 8 }), fc.array(fc.nat(), { maxLength: 20 }), fc.array(fc.boolean(), { minLength: 1, maxLength: 20 }), (original, edits, picks, decisions) => {
-        const suggested = suggestEdits(original, edits);
-        expect(resolveOneByOne(suggested, picks, () => false)).toEqual(original);
-        expect(withoutIds(resolveOneByOne(suggested, picks, () => true))).toEqual(withoutIds(resolveAll(suggested, true)));
-        resolveOneByOne(suggested, picks, (step) => decisions[step % decisions.length]!);
-      }),
+      fc.property(docArb, fc.array(editArb, { maxLength: 8 }), fc.array(fc.nat(), { maxLength: 20 }), fc.array(fc.boolean(), { minLength: 1, maxLength: 20 }), check),
       { numRuns: propertyRuns() },
     );
   });
+
+  // Recorded from the property above.
+  const p = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+  const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+  const list = (id: string, ...items: Block[][]): Block => ({ id, type: "bullet_list", children: items.map((children, i) => ({ id: `${id}i${i}`, type: "list_item", children })) });
+  const recorded: [string, Block[], Edit[]][] = [
+    ["a list turned back into text, with an item suggested by Enter in it", [list("l", [p("a")]), p("z")], [{ author: 0, at: 0, to: 7, offset: 0, command: "move" }, { author: 0, at: 1, to: 0, offset: 0, command: "splitBlock" }, { author: 0, at: 25, to: 22, offset: 0, command: "toggleList" }]],
+    ["a block moved into the author's new list, itself in a new quote suggested with that block", [p("a"), p("b"), p("z")], [{ author: 0, at: 0, to: 0, offset: 0, command: "toggleList" }, { author: 0, at: 0, to: 22, offset: 0, command: "toggleContainer" }, { author: 0, at: 10, to: 3, offset: 0, command: "move" }]],
+    ["blocks moved into and out of another author's new list", [quote("q", quote("r", p("a"), p("b"))), p("z")], [{ author: 1, at: 0, to: 11, offset: 0, command: "toggleList" }, { author: 0, at: 12, to: 11, offset: 0, command: "move" }, { author: 1, at: 30, to: 14, offset: 0, command: "move" }, { author: 0, at: 26, to: 0, offset: 0, command: "deleteBackward" }]],
+    ["Backspace after text that joined a block outside the quote", [p("a"), quote("q", p("b"), p("c")), quote("r", p("d")), p("z")], [{ author: 0, at: 18, to: 21, offset: 0, command: "move" }, { author: 0, at: 0, to: 16, offset: 0, command: "deleteSelection" }, { author: 0, at: 29, to: 0, offset: 0, command: "deleteBackward" }]],
+    ["Enter in an item left empty, beside text that joined a block outside the list", [p("a"), list("l", [p("b"), { id: "e", type: "paragraph", content: [] }]), p("z")], [{ author: 0, at: 0, to: 4, offset: 0, command: "deleteSelection" }, { author: 0, at: 4, to: 0, offset: 0, command: "splitBlock" }]],
+  ];
+  for (const [name, blocks, edits] of recorded) it(name, () => check({ blocks }, edits, [], [false]));
 });

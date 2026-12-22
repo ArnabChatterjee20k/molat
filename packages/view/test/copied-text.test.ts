@@ -37,8 +37,8 @@ const blocks: Block[] = [
   { id: "end", type: "paragraph", content: [{ text: "end" }] },
 ];
 
-function mount() {
-  const editor = createEditor({ doc: { blocks }, actor: ada });
+function mount(content: Block[] = blocks) {
+  const editor = createEditor({ doc: { blocks: content }, actor: ada });
   const el = document.createElement("div");
   document.body.append(el);
   view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec });
@@ -85,6 +85,22 @@ describe("copying text under review", () => {
     const { html } = dispatch(el, "copy");
     expect(html).toMatch(/^<ul [^>]*><li [^>]*><p [^>]*>ne<\/p><\/li><li [^>]*><p [^>]*>tw<\/p><\/li><\/ul>$/);
     expect(html).not.toMatch(/suggest/i);
+  });
+
+  it("leaves out the empty block that keeps the former place of a moved one, and a quote with nothing else in it (#543)", () => {
+    const p = (id: string, text: string, suggestion?: Block["suggestion"]): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [], ...(suggestion ? { suggestion } : {}) });
+    const from = (id: string, moved: string) => p(id, "", { kind: "remove", suggestion: "s1", author: ada, moved });
+    const { el, select } = mount([
+      p("a", "one"),
+      from("spot1", "c"),
+      { id: "q", type: "blockquote", children: [from("spot2", "c")] },
+      p("b", "two"),
+      p("c", "three", { kind: "move", suggestion: "s1", author: ada, from: "spot1" }),
+    ]);
+    select(block("a"), 0, block("c"), 5);
+    const { html, text } = dispatch(el, "copy");
+    expect(html).toMatch(/^<p [^>]*>one<\/p><p [^>]*>two<\/p><p [^>]*>three<\/p>$/);
+    expect(text!.split(/\n+/)).toEqual(["one", "two", "three"]);
   });
 
   it("keeps the table around cells selected in one row", () => {

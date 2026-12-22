@@ -996,8 +996,8 @@ class View implements EditorView, InputHost {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
       placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
     }
-    removeReviewMarking(content);
-    return { content, text: coversPlaceholder ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString() };
+    const hasLeftOut = removeReviewMarking(content);
+    return { content, text: coversPlaceholder || hasLeftOut ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString() };
   }
 
   #onCut(event: ClipboardEvent): void {
