@@ -551,11 +551,12 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       room = await entry.room;
     } catch (error) {
       logEvent("error", "document.load_failed", { documentId, error });
-      ws.close(1011, "document unavailable");
+      ws.close(closeCode.internalError, "document unavailable");
       return;
     }
     if (!isOpen || isClosing) return;
     if (isShuttingDown) return void ws.close(serverRestartCode, "server restarting");
+    if (room.isFailed) return void ws.close(closeCode.internalError, "document reloading");
     room.join(peer);
     for (const message of waiting.splice(0)) room.receive(peer, message);
   }
@@ -575,9 +576,21 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       holders: 1,
       room: previousClose.then(() => Room.load(documentId, store, roomOptions, metrics)),
     };
-    entry.room.catch(() => {
-      if (rooms.get(documentId) === entry) rooms.delete(documentId);
-    });
+    entry.room.then(
+      (room) => {
+        // The next connection waits for this close, which writes what is still pending, then loads what is stored.
+        room.onFailed = () => {
+          if (rooms.get(documentId) !== entry) return;
+          clearTimeout(entry.idleTimer);
+          idleRooms.delete(entry);
+          rooms.delete(documentId);
+          void closeRoom(entry);
+        };
+      },
+      () => {
+        if (rooms.get(documentId) === entry) rooms.delete(documentId);
+      },
+    );
     rooms.set(documentId, entry);
     return entry;
   }

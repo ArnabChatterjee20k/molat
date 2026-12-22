@@ -15,7 +15,8 @@ export interface DocumentReadsOptions {
   schema: SchemaSpec;
   /**
    * Most kept across rooms, in bytes of the documents' encoded size; past it the one read longest ago is dropped. The last
-   * one read is always kept. A kept document may use about four times its encoded size in heap.
+   * one read is always kept. A kept document may use up to about seven times its size in heap; one of many small values, which
+   * take more than that, counts for more.
    */
   maxKeptBytes: number;
   /** Called each time a document is read out of its Yjs state. */
@@ -34,19 +35,19 @@ export function createDocumentReads({ schema, maxKeptBytes, onRead }: DocumentRe
       kept.set(room, known);
       return known.doc;
     }
-    const doc = deepFreeze(readDoc(room.doc, schema));
+    const { value: doc, size } = freezeAndMeasure(readDoc(room.doc, schema));
     onRead?.();
     // A closed room's document has no more events to say when to forget it.
     if (room.doc.isDestroyed) return doc;
-    const bytes = room.documentSizeBound;
+    const bytes = Math.max(room.documentSizeBound, size);
     const forget = () => {
-      room.doc.off("update", forget);
+      room.doc.off("beforeTransaction", forget);
       room.doc.off("destroy", forget);
       kept.delete(room);
       keptBytes -= bytes;
     };
-    // Yjs reports every change to the document as an update, before whoever made the change can go on.
-    room.doc.on("update", forget);
+    // Before a change rather than after: a change that Yjs can't encode is in the document, and no update tells of it.
+    room.doc.on("beforeTransaction", forget);
     room.doc.on("destroy", forget);
     kept.set(room, { doc, bytes, forget });
     keptBytes += bytes;
@@ -60,14 +61,26 @@ export function createDocumentReads({ schema, maxKeptBytes, onRead }: DocumentRe
   return { read };
 }
 
-/** Freezes a value of plain objects and lists, whatever its depth. */
-export function deepFreeze<T>(root: T): T {
+/**
+ * What a value adds to the size of the document that holds it, in the bytes of `maxKeptBytes`: a quarter of the heap it
+ * takes on 64-bit Node.
+ */
+const valueSize = { object: 14, listItem: 2, property: 14 } as const;
+
+/**
+ * Freezes a value of plain objects and lists, whatever its depth. `size` is about what its objects take up, without the
+ * text in them.
+ */
+export function freezeAndMeasure<T>(root: T): { value: T; size: number } {
   const stack: unknown[] = [root];
+  let size = 0;
   while (stack.length > 0) {
     const value = stack.pop();
     if (typeof value !== "object" || value === null || Object.isFrozen(value)) continue;
     Object.freeze(value);
-    for (const child of Object.values(value)) stack.push(child);
+    const children = Object.values(value);
+    size += valueSize.object + children.length * (Array.isArray(value) ? valueSize.listItem : valueSize.property);
+    for (const child of children) stack.push(child);
   }
-  return root;
+  return { value: root, size };
 }
