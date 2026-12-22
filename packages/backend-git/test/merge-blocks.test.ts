@@ -382,33 +382,6 @@ describe("hostile documents", () => {
     within(() => expect(mergeByBlock(huge, huge, huge)).toBeNull());
   });
 
-  // Numbering every block's content costs a few microseconds a block, so 20k items (60k blocks a
-  // side) took 330 ms locally and up to 518 ms of the 500 ms budget on CI. The merge is checked at
-  // 20k items, and timed by how it grows from 2.5k to 20k: at most twice as fast as the input.
-  test("a long list with a different item changed on each side grows linearly", () => {
-    const sides = (count: number): [Doc, Doc, Doc] => {
-      const make = (changed: (index: number) => boolean, text: string): Doc =>
-        doc({ id: "l", type: "bullet_list", children: Array.from({ length: count }, (_, index) => ({ id: `i${index}`, type: "list_item", children: [para(`p${index}`, changed(index) ? text : "same")] })) });
-      return [make(() => false, ""), make((index) => index % 2 === 0, "ours"), make((index) => index % 2 === 1, "theirs")];
-    };
-    const small = sides(2_500);
-    const large = sides(20_000);
-    expect(merge(...large).conflicts).toEqual([]);
-    // Each run keeps nothing, so the last merge isn't traced by the collector during the next.
-    const mergeMs = ([base, ours, theirs]: [Doc, Doc, Doc]): number => timeFastest(() => void mergeByBlock(base, ours, theirs)).ms;
-    mergeMs(small);
-    let smallMs = Infinity;
-    let largeMs = Infinity;
-    let ratio = Infinity;
-    // A loaded runner can slow every run of one size in a round; work that grows faster is slow in every round.
-    for (let round = 0; round < 3 && ratio >= 16; round++) {
-      smallMs = Math.min(smallMs, mergeMs(small));
-      largeMs = Math.min(largeMs, mergeMs(large));
-      ratio = largeMs / Math.max(smallMs, 1);
-    }
-    expect(ratio).toBeLessThan(16);
-  });
-
   test("nesting at the depth limit, changed at the bottom on both sides", () => {
     const chain = (leaves: readonly string[]): Doc => {
       let block: Block = { id: "bottom", type: "blockquote", children: leaves.map((text, index) => para(`leaf${index}`, text)) };

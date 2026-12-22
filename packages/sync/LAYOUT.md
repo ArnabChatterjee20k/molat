@@ -97,7 +97,11 @@ block always stays in its text. Moving a block never touches its text.
   touch such marks are sent as `remove_mark` + `add_mark` for the range, from what the text shows,
   and a local `remove_mark`, or an `add_mark` that clears a conflicting mark, also clears hidden
   marks on its range so they never reappear.
-  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
+  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both. With none,
+  the engine's default schema gives the mark rules, as it does for an editor created without one
+  (#729). Before that, clients with no schema stored `comment`, `insertion` and `deletion` by type
+  alone, so a second one replaced the first. Such keys are still read, and removing the mark clears
+  them; a mark stored under both keys shows once.
 
 ## Review marks
 
@@ -279,7 +283,7 @@ children at once, such as the cells of a table row deleted by two column deletes
 either, and the same goes for the blocks above it; it shows again once a child is stored in it.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
 engine's default schema does (the one an editor created without a schema uses). This differs
-from the binding's other uses of the schema, where "no schema" means every type is allowed
+(like the mark rules above) from the binding's other uses of the schema, where "no schema" means every type is allowed
 anywhere. Other blocks with no stored child (atoms, text blocks, containers of types the schema
 doesn't know, which the editor accepts empty) are not affected, and neither is the smallest block
 of a parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).

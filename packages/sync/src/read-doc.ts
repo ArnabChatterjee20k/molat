@@ -12,7 +12,7 @@ import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
  * someone edits it. One that never had a block reads as no blocks: write its starting content first.
  * Pass the same schema as to `bindYDoc`: it decides how marks are stored and which one shows
  * when two marks that exclude each other were added concurrently, and which containers left with
- * no stored child are hidden (with none, the engine's default schema decides that; see LAYOUT.md).
+ * no stored child are hidden (with none, the engine's default schema decides all three; see LAYOUT.md).
  */
 export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const entries = blocksOf(ydoc);
