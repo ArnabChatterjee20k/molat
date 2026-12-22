@@ -43,7 +43,7 @@ import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed,
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
-import { ReviewIndex, cellsOf, effectiveDelta, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
+import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -84,6 +84,9 @@ export interface YDocBinding {
   /** Stops listening to the Y.Doc. */
   destroy(): void;
 }
+
+/** The keys of a block's entry whose last value is kept while they are missing (see `readStored`). */
+const keptFields = [field.parent, field.order, field.boundary, field.type, field.attrs, field.suggestion] as const;
 
 const defaultRemoteActor: Actor = { kind: "system", id: "sync" };
 
@@ -161,6 +164,19 @@ function markerInsertAt(delta: readonly DeltaOp[]): number | undefined {
     if (!("insert" in op) || !isMarker(op.insert) || Object.keys(op.attributes ?? {}).length > 0) return undefined;
   }
   return at;
+}
+
+/** The ids of the blocks an operation inserts, splits off or changes. Written with an explicit stack, so any nesting depth works. */
+function blockIdsNamedBy(op: Operation): BlockId[] {
+  if (op.type === "split_block") return [op.blockId, op.newBlockId];
+  if (op.type !== "insert_block") return [op.blockId];
+  const ids: BlockId[] = [];
+  const stack = [op.block];
+  for (let block = stack.pop(); block !== undefined; block = stack.pop()) {
+    ids.push(block.id);
+    for (const child of block.children ?? []) stack.push(child);
+  }
+  return ids;
 }
 
 /** Whether a text change added or removed a block boundary (rather than only changing content). */
@@ -287,30 +303,39 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     siblings.add(id);
   };
 
+  /** Blocks read with a key missing while the Y.Doc held updates back: read again once it holds none. */
+  const readWhileWaiting = new Set<BlockId>();
+  /** Whether Yjs holds updates back, because they arrived before one they depend on. */
+  const isHoldingUpdates = (): boolean => ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null;
+
   const readStored = (id: BlockId): void => {
     const entry = entries.get(id);
+    readWhileWaiting.delete(id);
     if (entry === undefined) return setStored(id, undefined);
     // An update that arrives before one it depends on can delete a key's old value while its new
     // value waits, so a key can be missing for a while. Keep the last value seen until it lands.
-    const known = positions.get(id);
-    // A block first seen without its parent (always stored, null at the top) is not placed until it lands.
+    // With nothing held back the key was deleted (a server restore does that): read as it is (#627).
+    const isWaiting = isHoldingUpdates();
+    const known = isWaiting ? positions.get(id) : undefined;
+    // A block without its parent (always stored, null at the top) is not placed until it lands.
     if (known === undefined && !entry.has(field.parent)) return setStored(id, undefined);
+    if (isWaiting && keptFields.some((name) => !entry.has(name))) readWhileWaiting.add(id);
     const parent = entry.has(field.parent) || known === undefined ? readParent(entry) : known.parent;
     const order = entry.has(field.order) || known === undefined ? readOrder(entry) : known.order;
     setStored(id, { parent, order });
     if (readSortsByText(entry)) sortingByText.add(id);
     else sortingByText.delete(id);
-    const place = entry.has(field.boundary) || !places.has(id) ? readTextPlace(entry) : places.get(id);
+    const place = entry.has(field.boundary) || !isWaiting || !places.has(id) ? readTextPlace(entry) : places.get(id);
     if (place !== undefined && readKind(entry) === "text") places.set(id, place);
     else places.delete(id);
-    const typed = typesAndAttrs.get(id);
+    const typed = isWaiting ? typesAndAttrs.get(id) : undefined;
     typesAndAttrs.set(id, {
       type: entry.has(field.type) || typed === undefined ? readType(entry) : typed.type,
       attrs: entry.has(field.attrs) || typed === undefined ? readAttrs(entry) : typed.attrs,
     });
-    // Cleared is stored as null, so a missing key on an entry already seen is a value still on its
-    // way (see above): keep the last one, or a waiting suggestion would read as accepted (#614).
-    const seen = suggestions.get(id);
+    // Clearing stores null, so here too a key missing meanwhile keeps the last value: a waiting
+    // suggestion would otherwise read as accepted (#614).
+    const seen = isWaiting ? suggestions.get(id) : undefined;
     const suggestion = entry.has(field.suggestion) || seen?.entry !== entry ? readSuggestion(entry) : seen.suggestion;
     suggestions.set(id, { entry, suggestion });
   };
@@ -1028,16 +1053,45 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return ranges;
   };
 
-  /** Sets formatting on ranges of the shared text (null removes a key). */
-  const formatRanges = (shared: SharedText, ranges: readonly TextRange[]): void => {
+  /**
+   * Replaces a stored surrogate pair with two U+FFFD when a review mark starts or ends at `index`,
+   * between its halves. Yjs does that itself where formatting cuts a pair, but a review mark is a
+   * record, which cuts nothing: the pair would come back once a later record covered both halves,
+   * while the editors that had read it as cut kept U+FFFD (#227).
+   */
+  const cutPairAt = (shared: SharedText, index: number): void => {
+    const point = shared.segments.pointAt(index);
+    let offset = point?.offset ?? 0;
+    for (const unit of point?.segment.units ?? []) {
+      if (unit.kind === "end") continue;
+      const size = unit.kind === "text" ? unit.text.length : 1;
+      if (offset >= size) {
+        offset -= size;
+        continue;
+      }
+      if (unit.kind !== "text" || offset === 0 || !isHighSurrogate(unit.text.charCodeAt(offset - 1)) || !isLowSurrogate(unit.text.charCodeAt(offset))) return;
+      edit(shared, [{ retain: index - 1 }, { delete: 2 }, { insert: "\uFFFD\uFFFD", attributes: unit.attributes }]);
+      return;
+    }
+  };
+
+  /** Sets formatting on ranges of one operation in the shared text (null removes a key). */
+  const formatRanges = (shared: SharedText, allRanges: readonly TextRange[]): void => {
+    const ranges = allRanges.filter((range) => Object.keys(range.attributes).length > 0);
+    const [first, last] = [ranges[0], ranges[ranges.length - 1]];
+    if (first === undefined || last === undefined) return;
+    if (ranges.some((range) => Object.keys(range.attributes).some(isReviewKey))) {
+      // Only the outer edges can be inside a pair: the ranges between them end where units do.
+      cutPairAt(shared, first.at);
+      cutPairAt(shared, last.at + last.length);
+    }
     const delta: DeltaOp[] = [];
     let at = 0;
     for (const range of ranges) {
-      if (Object.keys(range.attributes).length === 0) continue;
       delta.push({ retain: range.at - at }, { retain: range.length, attributes: range.attributes });
       at = range.at + range.length;
     }
-    if (delta.length > 0) edit(shared, delta);
+    edit(shared, delta);
   };
 
   /**
@@ -1317,10 +1371,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     placedLocally = [];
     editorTypesAndAttrs.clear();
     editorSuggestions.clear();
+    const renamed = new Set<BlockId>();
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
       for (const op of ops) {
+        for (const id of blockIdsNamedBy(op)) if (wellFormed(id) !== id) renamed.add(wellFormed(id));
         applyOne(wellFormedOperation(op));
         // Only texts where a block was placed, moved or removed (see `restacked`); typing settles nothing.
         if (restacked.size > 0) settleSortKeys();
@@ -1333,6 +1389,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }, origin ?? null);
     const moved = placedLocally;
     placedLocally = [];
+    // The editor has these blocks under the id as given, so it would refuse a change to the stored one (#162).
+    for (const id of renamed) {
+      editorTypesAndAttrs.delete(id);
+      editorSuggestions.delete(id);
+    }
     giveStoredAttrs(origin ?? null);
     revealBelow(moved, origin ?? null);
   };
@@ -1451,7 +1512,36 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   // ---- Y.Doc events → operations ------------------------------------------------------------
 
-  const operationsFromYEvents = (events: readonly Y.YEvent<any>[], textEvents: readonly Y.YEvent<any>[], reviewTexts: ReadonlySet<SharedText> | "all"): Operation[] => {
+  /**
+   * Shared texts where an item this transaction brought in sits next to a U+FFFD: Yjs may have cut a
+   * surrogate pair there, which its event leaves out when the item shows nothing (formatting the text
+   * already has, or text deleted since). Visits only the transaction's items.
+   */
+  const textsWithCutPairs = (transaction: Y.Transaction): Set<SharedText> => {
+    const texts = new Set<SharedText>();
+    const note = (id: Y.ID | null): void => {
+      if (id === null) return;
+      const item = Y.getItem(ydoc.store, id);
+      if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !(item.parent instanceof Y.Text)) return;
+      if (item.content.str.charCodeAt(id.clock - item.id.clock) !== 0xfffd) return;
+      const shared = byYText.get(item.parent);
+      if (shared !== undefined) texts.add(shared);
+    };
+    for (const [client, end] of transaction.afterState) {
+      const start = transaction.beforeState.get(client) ?? 0;
+      if (end <= start) continue;
+      const structs = ydoc.store.clients.get(client)!;
+      for (let i = structs.length - 1; i >= 0 && structs[i]!.id.clock >= start; i--) {
+        const struct = structs[i]!;
+        if (!(struct instanceof Y.Item)) continue;
+        note(struct.origin);
+        note(struct.rightOrigin);
+      }
+    }
+    return texts;
+  };
+
+  const operationsFromYEvents = (events: readonly Y.YEvent<any>[], textEvents: readonly Y.YEvent<any>[], reviewTexts: ReadonlySet<SharedText> | "all", cutTexts: ReadonlySet<SharedText>): Operation[] => {
     const ops: Operation[] = [];
     const structural = new Set<BlockId>();
     const retyped = new Set<BlockId>();
@@ -1475,6 +1565,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (event.keysChanged.has(field.type) || event.keysChanged.has(field.attrs)) retyped.add(id);
       if (event.keysChanged.has(field.suggestion)) resuggested.add(id);
       if (event.keysChanged.has(field.boundary) || event.keysChanged.has(field.text)) touched.add(id);
+    }
+
+    // Keys that were missing while the Y.Doc held updates back and still are were deleted.
+    if (!isHoldingUpdates()) {
+      for (const id of readWhileWaiting) {
+        structural.add(id);
+        retyped.add(id);
+        resuggested.add(id);
+      }
+      readWhileWaiting.clear();
     }
 
     // 1. Text: update the segments of every shared text that changed, and note whose text changed.
@@ -1518,9 +1618,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const shared = sharedTexts.get(key);
       if (shared === undefined || shared.text !== event.target || reread.has(shared)) continue;
       reread.add(shared);
-      // Without records (and none just removed from it), the text shows its formatting: Yjs's delta is already what it shows.
-      const hasNoRecords = reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared);
-      const delta = hasNoRecords ? (event.delta as DeltaOp[]) : effectiveDelta(event.delta as DeltaOp[], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
+      // Without records (and none just removed from it), the text shows its formatting: Yjs's delta
+      // is already what it shows, unless a pair was cut without it saying so.
+      const isAsItsEventSays = reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared) && !cutTexts.has(shared);
+      const delta = isAsItsEventSays ? (event.delta as DeltaOp[]) : effectiveDelta(event.delta as DeltaOp[], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
       record(key, shared.segments.apply(delta));
     }
     const marked = reviewTexts === "all" ? sharedTexts.values() : reviewTexts;
@@ -1871,14 +1972,15 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
   const afterTransaction = (transaction: Y.Transaction): void => {
     const hasReviewChanges = pendingReviewTexts === "all" || pendingReviewTexts.size > 0;
-    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges)) return;
+    const hasReadsToRepeat = readWhileWaiting.size > 0 && !isHoldingUpdates();
+    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges && !hasReadsToRepeat)) return;
     const events = pendingEntryEvents;
     const textEvents = pendingTextEvents;
     const reviewTexts = pendingReviewTexts;
     pendingEntryEvents = [];
     pendingTextEvents = [];
     pendingReviewTexts = new Set();
-    const ops = operationsFromYEvents(events, textEvents, reviewTexts);
+    const ops = operationsFromYEvents(events, textEvents, reviewTexts, textEvents.length === 0 ? new Set() : textsWithCutPairs(transaction));
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, transaction.origin);
   };
   entries.observeDeep(entriesObserver);

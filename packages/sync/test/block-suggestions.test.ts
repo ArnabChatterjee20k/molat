@@ -200,6 +200,54 @@ describe("writing and reading the key (#614)", () => {
   });
 });
 
+describe("keys deleted from a block's entry, as a server restore does (#627)", () => {
+  /** Deletes keys of a block's entry as another client, and returns the update. */
+  const deleteKeys = (from: Replica, id: BlockId, ...keys: string[]): Uint8Array => {
+    const server = new Y.Doc();
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(from.ydoc));
+    const before = Y.encodeStateVector(server);
+    server.transact(() => {
+      for (const key of keys) blocksOf(server).get(id)!.delete(key);
+    });
+    return Y.encodeStateAsUpdate(server, before);
+  };
+
+  it.each([[[field.suggestion]], [[field.type, field.attrs]], [[field.type]], [[field.attrs]], [[field.order]], [[field.boundary]], [[field.parent]]])("%s: open editors read the block as it is stored now", (keys) => {
+    const { a, b } = pair([p("w", "before"), { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }], suggestion: joined("s1") }, p("y", "after")]);
+    const update = deleteKeys(a, "x", ...keys);
+    for (const replica of [a, b]) Y.applyUpdate(replica.ydoc, update);
+    expectInStep(a, b);
+  });
+
+  it("accepting after the suggestion was deleted has nothing to merge: the block stays", () => {
+    const { net, a, b } = pair([p("w", "before"), p("x", "hi", joined("s1"))]);
+    const update = deleteKeys(a, "x", field.suggestion);
+    for (const replica of [a, b]) Y.applyUpdate(replica.ydoc, update);
+    expect(a.received.at(-1)!.ops).toEqual([{ type: "set_block", blockId: "x", suggestion: null, previous: { blockType: "paragraph", suggestion: joined("s1") } }]);
+    expect(suggested(a.doc)).toEqual([]);
+    a.edit([{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "!" }] }]);
+    net.settle();
+    expectInStep(a, b);
+  });
+
+  it("while other updates are held back the block keeps its values; once they land it reads as stored", () => {
+    const { net, a, b } = pair([p("w", "before"), { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }], suggestion: joined("s1") }]);
+    const update = deleteKeys(a, "x", field.suggestion, field.type, field.attrs);
+    b.edit([{ type: "insert_inline", blockId: "w", offset: 0, inlines: [{ text: "1" }] }]);
+    b.edit([{ type: "insert_inline", blockId: "w", offset: 1, inlines: [{ text: "2" }] }]);
+    const [first, second] = net.inFlight.splice(0, 2);
+    Y.applyUpdate(a.ydoc, second!.update);
+    expect(isHoldingPeerUpdates(a)).toBe(true);
+    Y.applyUpdate(a.ydoc, update);
+    expect(suggestionOf(a.doc, "x")).toEqual(joined("s1"));
+    Y.applyUpdate(a.ydoc, first!.update);
+    expect(isHoldingPeerUpdates(a)).toBe(false);
+    Y.applyUpdate(b.ydoc, update);
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    expectInStep(a, b);
+  });
+});
+
 describe("a suggestion that isn't valid, or is stored otherwise", () => {
   const bad: unknown[] = [
     { kind: "move", suggestion: "s1", author: ann },
