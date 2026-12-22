@@ -18,13 +18,14 @@ const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph",
 const notes = (id: string, text: string): Block => ({ id, type: "notes", children: [paragraph(`${id}-p`, text)] });
 
 /** A server whose store already holds these documents, as if editors had written them. */
-async function start(documents: Record<string, Block[]> = {}, slidesExport: CollabServerOptions["slidesExport"] | null = {}) {
+async function start(documents: Record<string, Block[]> = {}, slidesExport: CollabServerOptions["slidesExport"] | null = {}, afterwards: (ydoc: Y.Doc) => void = () => {}) {
   const store = createMemoryStore();
   for (const [documentId, blocks] of Object.entries(documents)) {
     const ydoc = new Y.Doc();
     const binding = bindYDoc(ydoc, { onRemoteTransaction: () => {} });
     binding.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
     binding.destroy();
+    afterwards(ydoc);
     store.documents.set(documentId, { snapshot: Y.encodeStateAsUpdate(ydoc), snapshotVersion: 1, updates: [] });
   }
   const server = createCollabServer({
@@ -89,6 +90,13 @@ describe("GET /export/<documentId>/slides.pptx", () => {
   it("sends one empty slide for a document nobody has written", async () => {
     const base = await start();
     const response = await download(base, "empty");
+    expect(response.status).toBe(200);
+    expect(slideTexts(new Uint8Array(await response.arrayBuffer()))).toEqual([""]);
+  });
+
+  it("sends one empty slide for a document whose blocks were all removed", async () => {
+    const base = await start({ d1: deck }, {}, (ydoc) => ydoc.getMap("blocks").clear());
+    const response = await download(base, "d1");
     expect(response.status).toBe(200);
     expect(slideTexts(new Uint8Array(await response.arrayBuffer()))).toEqual([""]);
   });
