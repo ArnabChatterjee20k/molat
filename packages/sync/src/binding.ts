@@ -2,11 +2,13 @@ import * as Y from "yjs";
 import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
+  attrsFromStored,
   blocksOf,
   canonicalJson,
   createEntry,
   embedToAtom,
   field,
+  heldBackValues,
   inlinesToDelta,
   isMarkKey,
   markEncodingFor,
@@ -382,6 +384,34 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** Split-off blocks stored with no type, by the block they were split from (see split_block). */
   const awaitingType = new Map<BlockId, { source: BlockId; attrs: Attrs | undefined }>();
+
+  /**
+   * Blocks removed locally while their type waited for an earlier update, with the type they showed
+   * and the one that was on its way: it would land in the removed entry and be lost. Undo inserts
+   * such a block with the type it showed; `writeEntry` stores the waiting one instead (#736).
+   */
+  const waitingTypes = new Map<BlockId, { readonly shown: string; readonly waiting: TypeAndAttrs }>();
+  /** What the Y.Doc holds back, read at most once in a local batch, and only when it removes such a block. */
+  let heldBack: ReturnType<typeof heldBackValues> | undefined;
+  /** Blocks stored with another type than the editor's in the current local batch: read again after it. */
+  const storedOtherwise = new Set<BlockId>();
+
+  const noteWaitingType = (id: BlockId): void => {
+    const entry = entries.get(id)!;
+    if (entry.has(field.type)) {
+      // Removed again (redo). An undo may still insert it with no type: that then means its latest one.
+      const stored = typeAndAttrsOf(id);
+      if (waitingTypes.get(id)?.shown !== "") waitingTypes.delete(id);
+      else if (stored.type !== "") waitingTypes.set(id, { shown: "", waiting: stored });
+      return;
+    }
+    if (!isHoldingUpdates()) return;
+    heldBack ??= heldBackValues(ydoc);
+    const type = heldBack(entry, field.type);
+    if (typeof type !== "string" || type === "") return;
+    const attrs = entry.has(field.attrs) ? readAttrs(entry) : attrsFromStored(heldBack(entry, field.attrs));
+    waitingTypes.set(id, { shown: typeAndAttrsOf(id).type, waiting: { type, attrs } });
+  };
 
   /** The attrs a block of `type` starts with: the schema's defaults. */
   const defaultAttrsOf = (type: string): Attrs => {
@@ -971,11 +1001,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
     }
-    const entry = createEntry(block, parent, order, textPlace, storesType);
+    const noted = storesType ? waitingTypes.get(block.id) : undefined;
+    const waiting = noted?.shown === block.type ? noted.waiting : undefined;
+    const entry = createEntry(waiting === undefined ? block : { ...block, type: waiting.type, attrs: waiting.attrs ?? {} }, parent, order, textPlace, storesType);
     entries.set(block.id, entry);
     setStored(block.id, { parent, order });
     storeSuggestion(block.id, entry, block.suggestion);
-    if (storesType) storeTypeAndAttrs(block.id, block.type, block.attrs);
+    if (waiting !== undefined) storedOtherwise.add(block.id);
+    if (storesType && waiting === undefined) storeTypeAndAttrs(block.id, block.type, block.attrs);
     else typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
     if (textPlace !== undefined) {
       places.set(block.id, textPlace);
@@ -1031,6 +1064,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const removed of shownSubtree(id).reverse()) {
       for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
       clearText(removed);
+      noteWaitingType(removed);
       entries.delete(removed);
       unplace(removed);
       setStored(removed, undefined);
@@ -1378,6 +1412,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     placedLocally = [];
     editorTypesAndAttrs.clear();
     editorSuggestions.clear();
+    heldBack = undefined;
+    storedOtherwise.clear();
     const renamed = new Set<BlockId>();
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
@@ -1401,8 +1437,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       editorTypesAndAttrs.delete(id);
       editorSuggestions.delete(id);
     }
+    heldBack = undefined;
     giveStoredAttrs(origin ?? null);
     revealBelow(moved, origin ?? null);
+    if (storedOtherwise.size === 0) return;
+    // As for a peer's change of their types: they can also be hidden now, or no longer fit.
+    const corrections = operationsFromYEvents([], [], new Set(), new Set());
+    if (corrections.length > 0) options.onRemoteTransaction({ ops: corrections, actor: remoteActor, addToHistory: false }, origin ?? null);
   };
 
   /**
@@ -1574,6 +1615,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (event.keysChanged.has(field.boundary) || event.keysChanged.has(field.text)) touched.add(id);
     }
 
+    for (const id of storedOtherwise) {
+      structural.add(id);
+      retyped.add(id);
+    }
+    storedOtherwise.clear();
+
     // Keys that were missing while the Y.Doc held updates back and still are were deleted.
     if (!isHoldingUpdates()) {
       for (const id of readWhileWaiting) {
@@ -1668,6 +1715,27 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (parent !== undefined && parent !== null) affectedParents.add(parent);
     }
     for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
+    // A block whose new parent waits keeps its last place only while its type may be there: its new
+    // type, or its last parent's, can land first. Otherwise it is not placed, as `readDoc` has it,
+    // until its parent lands (#736). A type that waits itself gives way instead (see settleUntyped).
+    const dropMisfit = (id: BlockId): void => {
+      const entry = entries.get(id);
+      const parent = positions.get(id)?.parent;
+      if (!readWhileWaiting.has(id) || entry === undefined || parent === undefined || entry.has(field.parent) || !entry.has(field.type)) return;
+      const holder = parent === null ? null : entries.get(parent);
+      if (holder === undefined || holder?.has(field.type) === false) return;
+      if (allowsChild(holder === null ? null : readType(holder), readType(entry))) return;
+      if (parent !== null) affectedParents.add(parent);
+      if (!previousPlaces.has(id)) previousPlaces.set(id, places.get(id));
+      structural.add(id);
+      setStored(id, undefined);
+    };
+    if (readWhileWaiting.size > 0) {
+      for (const id of new Set([...structural, ...retyped])) {
+        dropMisfit(id);
+        for (const child of [...(storedChildren.get(id) ?? [])]) dropMisfit(child);
+      }
+    }
     // A new child, even one that is hidden, can keep a parent from being left without shown children, or the reverse.
     for (const id of previousPlaces.keys()) {
       const parent = positions.get(id)?.parent;

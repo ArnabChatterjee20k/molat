@@ -331,6 +331,12 @@ gets `set_block` plus a full text replace for that block.
   If the original is merged or removed first, or its type is not allowed where the split-off
   block is shown, the binding writes the schema's default block type and its default attrs
   instead (or the first text type the parent allows, when the parent refuses the default). An explicit empty type on such a block (the inverse of an operation) counts as no type.
+  A block whose new `parent` waits keeps its last place only while its type may be there. When its
+  type is stored and the last parent's stored type doesn't allow it (it was moved and retyped, and
+  the type landed first), it is not shown, as `readDoc` has it, until its parent lands (#736).
+  Removing a block locally while its `type` waits would lose that type: it lands in the removed
+  entry. So the binding looks up the waiting type and attrs among the updates Yjs holds back
+  (`heldBackValues`), and undoing the removal stores those instead of the ones the block showed.
 
 ## Values from peers
 

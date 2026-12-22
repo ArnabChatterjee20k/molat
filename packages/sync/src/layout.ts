@@ -104,7 +104,12 @@ export function readExtra(entry: Y.Map<unknown>): Attrs | undefined {
 
 /** A block's attrs, or undefined when it has none. */
 export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
-  return readPeerAttrs(fromStoredFields(entry.get(field.attrs)));
+  return attrsFromStored(entry.get(field.attrs));
+}
+
+/** Attrs as stored under `field.attrs`, or undefined when the value holds none. */
+export function attrsFromStored(value: unknown): Attrs | undefined {
+  return readPeerAttrs(fromStoredFields(value));
 }
 
 /** A block's pending suggestion, or undefined when it has none or a peer wrote one that isn't valid. */
@@ -161,6 +166,39 @@ export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: At
   entry.set(field.type, type);
   // Stored as every reader reads it (see peer-json.ts), so the writer and its peers agree.
   entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
+}
+
+/**
+ * The values Yjs holds back for keys of block entries, because they arrived before an update they
+ * depend on: for a key of an entry, the value that will be there once they land, or undefined
+ * when none waits. Linear in what is held back; make a new one after the Y.Doc changes.
+ */
+export function heldBackValues(ydoc: Y.Doc): (entry: Y.Map<unknown>, key: string) => unknown {
+  // Each value of a Y.Map key names the one it replaced as its origin.
+  const replacing = new Map<string, Y.Item>();
+  const held = ydoc.store.pendingStructs;
+  for (const struct of held === null ? [] : Y.decodeUpdateV2(held.update).structs) {
+    if (!(struct instanceof Y.Item) || struct.origin === null) continue;
+    const replaced = `${struct.origin.client}:${struct.origin.clock}`;
+    // Of two peers' values for one key, Yjs keeps the one of the higher client id.
+    const other = replacing.get(replaced);
+    if (other === undefined || other.id.client < struct.id.client) replacing.set(replaced, struct);
+  }
+  return (entry, key) => {
+    let last = entry._map.get(key)?.lastId;
+    let value: unknown;
+    // A broken peer can close the chain into a loop.
+    const seen = new Set<Y.Item>();
+    while (last !== undefined) {
+      const next = replacing.get(`${last.client}:${last.clock}`);
+      if (next === undefined || seen.has(next)) break;
+      seen.add(next);
+      // One replaced within the same update has lost its content, and leads to the next.
+      value = next.content instanceof Y.ContentAny ? next.content.getContent().at(-1) : undefined;
+      last = next.lastId;
+    }
+    return value;
+  };
 }
 
 /** Parent and order are always written together, so concurrent moves keep a matching pair. */

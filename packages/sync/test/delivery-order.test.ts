@@ -7,6 +7,7 @@ import * as Y from "yjs";
 import { createEditor, defaultSchemaSpec, findBlock, validateDoc, type Attrs, type Block, type Doc, type Editor, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 const schema = defaultSchemaSpec;
 
@@ -320,12 +321,169 @@ describe("a container left with no children while its type waits (#337)", () => 
   });
 });
 
+describe("a block changed in parts that arrive one by one (#736)", () => {
+  const share = (from: Replica, to: Replica): void => Y.applyUpdate(to.ydoc, Y.encodeStateAsUpdate(from.ydoc, Y.encodeStateVector(to.ydoc)), fromPeer);
+  const task = (id: string): Block => ({ id, type: "task_item", attrs: { checked: false }, children: [paragraph(`p${id}`, id)] });
+  const storedType = (replica: Replica, id: string): unknown => replica.ydoc.getMap<Y.Map<unknown>>("blocks").get(id)?.get("type");
+  const typeX: Operation = { type: "insert_inline", blockId: "pe", offset: 0, inlines: [{ text: "x" }] };
+
+  for (const landsBeforeUndo of [false, true]) {
+    it(`removing a list shown with no type and undoing it keeps the type on its way (${landsBeforeUndo ? "landed before" : "waiting during"} the undo)`, () => {
+      const [receiver, one, two, three] = createReplicas(4, [
+        { id: "L0", type: "bullet_list", children: [item("a")] },
+        { id: "L2", type: "ordered_list", attrs: { start: 1 }, children: [item("e")] },
+      ]) as [Replica, Replica, Replica, Replica];
+      one.apply([typeX]);
+      one.apply([{ type: "set_block", blockId: "L0", blockType: "ordered_list", attrs: { start: 7 } }]);
+      share(one, two);
+      two.apply([{ type: "insert_block", parentId: "L0", index: 1, block: item("n") }]);
+      share(two, three);
+      three.apply([{ type: "move_block", blockId: "a", parentId: "L2", index: 1 }]);
+      // The list's new type waits for the typing, and its last item left: it shows with no type.
+      for (const update of [one.sent[1]!, three.sent[0]!]) Y.applyUpdate(receiver.ydoc, update, fromPeer);
+      expect(findBlock(receiver.editor.doc, "L0")).toMatchObject({ type: "", children: [] });
+
+      expect(receiver.apply([{ type: "remove_block", blockId: "L0" }])).toBe(true);
+      if (landsBeforeUndo) Y.applyUpdate(receiver.ydoc, one.sent[0]!, fromPeer);
+      expect(receiver.editor.run("undo").ok).toBe(true);
+      expect(storedType(receiver, "L0")).toBe("ordered_list");
+      expectInStep(receiver);
+      // Undone again and again, the type stays.
+      expect(receiver.editor.run("redo").ok).toBe(receiver.editor.run("undo").ok);
+      expectInStep(receiver);
+      for (const from of [one, two, three]) share(from, receiver);
+      for (const to of [one, two, three]) share(receiver, to);
+      for (const replica of [receiver, one, two, three]) {
+        expectInStep(replica);
+        expect(replica.editor.doc).toEqual(readDoc(receiver.ydoc, schema));
+      }
+    });
+  }
+
+  it("removing a paragraph whose new type waits, and undoing it, brings it back with that type", () => {
+    const [receiver, one] = createReplicas(2, [paragraph("h", "title"), item("e")].map((block) => (block.type === "list_item" ? { id: "L", type: "bullet_list", children: [block] } : block))) as [Replica, Replica];
+    one.apply([{ type: "set_block", blockId: "h", blockType: "heading", attrs: { level: 1 } }]);
+    one.apply([typeX]);
+    one.apply([{ type: "set_block", blockId: "h", blockType: "heading", attrs: { level: 2 } }]);
+    // The last heading deletes the first one's type before that arrives.
+    Y.applyUpdate(receiver.ydoc, one.sent[2]!, fromPeer);
+    Y.applyUpdate(receiver.ydoc, one.sent[0]!, fromPeer);
+    receiver.apply([{ type: "remove_block", blockId: "h" }]);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    expect(findBlock(receiver.editor.doc, "h")).toMatchObject({ type: "heading", attrs: { level: 2 }, content: [{ text: "title" }] });
+    expectInStep(receiver);
+  });
+
+  it("finds the type on its way when the update that brings it set the type twice", () => {
+    const [receiver, one] = createReplicas(2, [paragraph("h", "title"), { id: "L", type: "bullet_list", children: [item("e")] }]) as [Replica, Replica];
+    one.apply([typeX]);
+    one.apply([
+      { type: "set_block", blockId: "h", blockType: "heading", attrs: { level: 1 } },
+      { type: "set_block", blockId: "h", blockType: "heading", attrs: { level: 2 } },
+    ]);
+    Y.applyUpdate(receiver.ydoc, one.sent[1]!, fromPeer);
+    receiver.apply([{ type: "remove_block", blockId: "h" }]);
+    expect(receiver.editor.run("undo").ok).toBe(true);
+    expect(findBlock(receiver.editor.doc, "h")).toMatchObject({ type: "heading", attrs: { level: 2 } });
+    expectInStep(receiver);
+  });
+
+  it("removes and brings back many blocks whose types wait, each replaced many times, in linear time", () => {
+    const timed = (count: number, rewrites: number): number => {
+      const [receiver, one] = createReplicas(2, [
+        { id: "Q", type: "blockquote", children: Array.from({ length: count }, (_, i) => paragraph(`b${i}`, "t")) },
+        { id: "L", type: "bullet_list", children: [item("e")] },
+      ]) as [Replica, Replica];
+      one.apply([typeX]);
+      const blocks = one.ydoc.getMap<Y.Map<unknown>>("blocks");
+      // An update per round, all held back: they keep the values a single update would drop.
+      for (let round = 0; round < rewrites; round++) {
+        one.ydoc.transact(() => {
+          for (let i = 0; i < count; i++) blocks.get(`b${i}`)!.set("type", round % 2 === 0 ? "paragraph" : "heading");
+        });
+      }
+      Y.applyUpdate(receiver.ydoc, Y.mergeUpdates(one.sent.slice(1)), fromPeer);
+      expect(storedType(receiver, "b0")).toBeUndefined();
+      const start = performance.now();
+      expect(receiver.apply([{ type: "remove_block", blockId: "Q" }])).toBe(true);
+      expect(receiver.editor.run("undo").ok).toBe(true);
+      const took = performance.now() - start;
+      expect(storedType(receiver, `b${count - 1}`)).toBe("heading");
+      return took;
+    };
+    timed(20, 2);
+    expect(timed(200, 100)).toBeLessThan(timeBudgetMs());
+  });
+
+  /** One peer moves "a" from a bullet list into a task list as a task, then types, then writes its place again. */
+  function movedAndRetyped(): { receiver: Replica; peer: Replica } {
+    const [receiver, peer] = createReplicas(2, [
+      { id: "L0", type: "bullet_list", children: [item("a"), item("b")] },
+      { id: "T", type: "task_list", children: [task("e"), task("f")] },
+    ]) as [Replica, Replica];
+    peer.apply([
+      { type: "move_block", blockId: "a", parentId: "T", index: 2 },
+      { type: "set_block", blockId: "a", blockType: "task_item", attrs: { checked: false } },
+    ]);
+    peer.apply([typeX]);
+    peer.apply([{ type: "move_block", blockId: "a", parentId: "T", index: 0 }]);
+    return { receiver, peer };
+  }
+
+  it("hides a block whose new type arrives before its new parent, and shows it in its place once that lands", () => {
+    const { receiver, peer } = movedAndRetyped();
+    const [move, typing, again] = peer.sent;
+    Y.applyUpdate(receiver.ydoc, again!, fromPeer);
+    expectInStep(receiver);
+    Y.applyUpdate(receiver.ydoc, move!, fromPeer);
+    // A task, last seen in a bullet list, whose new parent waits for the typing.
+    expectInStep(receiver);
+    expect(findBlock(receiver.editor.doc, "a") ?? null).toBeNull();
+    expect(receiver.editor.doc).toEqual(readDoc(receiver.ydoc, schema));
+    Y.applyUpdate(receiver.ydoc, typing!, fromPeer);
+    expectInStep(receiver);
+    expect(receiver.editor.doc).toEqual(peer.editor.doc);
+  });
+
+  it("checks a quote left empty by a paragraph that comes back elsewhere with other text", () => {
+    const [receiver, one, two, three] = createReplicas(4, [
+      { id: "Q", type: "blockquote", children: [paragraph("p", "quoted")] },
+      paragraph("z", "end"),
+      { id: "L", type: "bullet_list", children: [item("e")] },
+    ]) as [Replica, Replica, Replica, Replica];
+    one.apply([typeX]);
+    one.apply([{ type: "set_block", blockId: "Q", blockType: "blockquote", attrs: {} }]);
+    share(one, two);
+    two.apply([{ type: "insert_block", parentId: "Q", index: 1, block: paragraph("n", "new") }]);
+    share(two, three);
+    // One transaction: the id leaves the quote and comes back at the end, with an entry and text of its own.
+    three.apply([
+      { type: "remove_block", blockId: "p" },
+      { type: "insert_block", parentId: null, index: 3, block: paragraph("p", "again") },
+    ]);
+    Y.applyUpdate(receiver.ydoc, one.sent[1]!, fromPeer);
+    Y.applyUpdate(receiver.ydoc, three.sent[0]!, fromPeer);
+    expectInStep(receiver);
+    expect(findBlock(receiver.editor.doc, "Q")).toMatchObject({ type: "", children: [] });
+    expect(findBlock(receiver.editor.doc, "p")).toMatchObject({ content: [{ text: "again" }] });
+    for (const update of [one.sent[0]!, two.sent[0]!]) {
+      Y.applyUpdate(receiver.ydoc, update, fromPeer);
+      expectInStep(receiver);
+    }
+    expect(receiver.editor.doc).toEqual(three.editor.doc);
+  });
+});
+
 describe("several peers' updates delivered in any order (property)", () => {
+  const edits = ["type", "rewrite", "insert", "remove", "move", "nest"] as const;
+  /** Edits that also change types, and those that bring a removed block back. */
+  const retypingEdits = [...edits, "retype", "remove waiting", "undo", "undo", "redo"] as const;
+  type Edit = (typeof retypingEdits)[number];
   type Step =
-    | { readonly kind: "edit"; readonly replica: number; readonly edit: "type" | "rewrite" | "insert" | "remove" | "move" | "nest"; readonly pick: number; readonly to: number }
+    | { readonly kind: "edit"; readonly replica: number; readonly edit: Edit; readonly pick: number; readonly to: number }
     | { readonly kind: "deliver"; readonly to: number; readonly pick: number };
-  const step: fc.Arbitrary<Step> = fc.oneof(
-    { weight: 3, arbitrary: fc.record({ kind: fc.constant("edit" as const), replica: fc.nat(2), edit: fc.constantFrom("type" as const, "rewrite" as const, "insert" as const, "remove" as const, "move" as const, "nest" as const), pick: fc.nat(1000), to: fc.nat(1000) }) },
+  const stepOf = (from: readonly Edit[]): fc.Arbitrary<Step> => fc.oneof(
+    { weight: 3, arbitrary: fc.record({ kind: fc.constant("edit" as const), replica: fc.nat(2), edit: fc.constantFrom(...from), pick: fc.nat(1000), to: fc.nat(1000) }) },
     { weight: 4, arbitrary: fc.record({ kind: fc.constant("deliver" as const), to: fc.nat(2), pick: fc.nat(1000) }) },
   );
 
@@ -339,19 +497,63 @@ describe("several peers' updates delivered in any order (property)", () => {
     return all;
   };
 
+  /**
+   * The type a replica holds back for a block: the first one to show in a copy that gets the updates
+   * still on their way, oldest first. Undefined when that type comes from one of those updates instead.
+   */
+  function typeOnItsWay(replica: Replica, queue: readonly Uint8Array[], id: string): unknown {
+    const copy = new Y.Doc();
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(replica.ydoc));
+    const entry = copy.getMap<Y.Map<unknown>>("blocks").get(id);
+    for (const update of queue) {
+      Y.applyUpdate(copy, update);
+      const stored = entry?._map.get("type");
+      if (stored === undefined || stored.deleted) continue;
+      const { client, clock } = stored.id;
+      const isFromQueue = Y.decodeUpdate(update).structs.some((struct) => struct.id.client === client && struct.id.clock <= clock && clock < struct.id.clock + struct.length);
+      return isFromQueue ? undefined : entry!.get("type");
+    }
+    return undefined;
+  }
+
   /** One edit by a replica, on what its editor shows now. An edit its editor refuses (emptying a list) is left out. */
-  function run(replica: Replica, each: Extract<Step, { kind: "edit" }>, id: string): void {
+  function run(replica: Replica, each: Extract<Step, { kind: "edit" }>, id: string, queue: readonly Uint8Array[]): void {
     const all = blocksIn(replica.editor.doc);
     const lists = all.filter((block) => block.type.endsWith("_list"));
-    const items = all.filter((block) => block.type === "list_item");
+    const items = all.filter((block) => block.type.endsWith("_item"));
     const pickFrom = (blocks: readonly Block[], pick: number): Block | undefined => blocks[pick % Math.max(1, blocks.length)];
     const target = pickFrom(items, each.pick);
     const list = pickFrom(lists, each.to);
-    if (each.edit === "rewrite") {
+    /** An item as `listType` holds it: a task in a task list, a list item elsewhere. */
+    const itemTypeIn = (listType: string): { blockType: string; attrs: Attrs } => (listType === "task_list" ? { blockType: "task_item", attrs: { checked: false } } : { blockType: "list_item", attrs: {} });
+    const itemFor = (listType: string, name: string): Block => {
+      const { blockType, attrs } = itemTypeIn(listType);
+      return { ...item(name), type: blockType, ...(blockType === "task_item" ? { attrs } : {}) };
+    };
+    if (each.edit === "undo" || each.edit === "redo") {
+      replica.editor.run(each.edit);
+    } else if (each.edit === "retype") {
+      if (!list) return;
+      const type = ["bullet_list", "ordered_list", "task_list"].filter((other) => other !== list.type)[each.pick % 2]!;
+      const { blockType, attrs } = itemTypeIn(type);
+      replica.apply([
+        { type: "set_block", blockId: list.id, blockType: type, attrs: type === "ordered_list" ? { start: 1 } : {} },
+        ...list.children!.filter((child) => child.type !== blockType).map((child): Operation => ({ type: "set_block", blockId: child.id, blockType, attrs })),
+      ]);
+    } else if (each.edit === "remove waiting") {
+      // A block whose type is on its way, one shown with no type first; undone at once half the time.
+      const entries = replica.ydoc.getMap<Y.Map<unknown>>("blocks");
+      const untyped = all.filter((block) => block.type === "");
+      const removed = pickFrom(untyped.length > 0 ? untyped : all.filter((block) => !entries.get(block.id)!.has("type")), each.pick);
+      if (removed === undefined) return;
+      const onItsWay = typeOnItsWay(replica, queue, removed.id);
+      if (!replica.apply([{ type: "remove_block", blockId: removed.id }]) || each.to % 2 === 1) return;
+      if (replica.editor.run("undo").ok && onItsWay !== undefined) expect(entries.get(removed.id)?.get("type")).toBe(onItsWay);
+    } else if (each.edit === "rewrite") {
       const container = pickFrom([...lists, ...items], each.pick);
       if (container) replica.apply([{ type: "set_block", blockId: container.id, blockType: container.type, attrs: container.attrs ?? {} }]);
     } else if (each.edit === "insert") {
-      if (list) replica.apply([{ type: "insert_block", parentId: list.id, index: each.pick % (list.children!.length + 1), block: item(id) }]);
+      if (list) replica.apply([{ type: "insert_block", parentId: list.id, index: each.pick % (list.children!.length + 1), block: itemFor(list.type, id) }]);
     } else if (target === undefined) {
       return;
     } else if (each.edit === "type") {
@@ -362,7 +564,11 @@ describe("several peers' updates delivered in any order (property)", () => {
     } else if (each.edit === "nest") {
       replica.apply([{ type: "insert_block", parentId: target.id, index: target.children!.length, block: { id: `${id}l`, type: "bullet_list", children: [item(id)] } }]);
     } else if (list && !blocksIn({ blocks: [target] }).includes(list)) {
-      replica.apply([{ type: "move_block", blockId: target.id, parentId: list.id, index: 0 }]);
+      const { blockType, attrs } = itemTypeIn(list.type);
+      replica.apply([
+        { type: "move_block", blockId: target.id, parentId: list.id, index: 0 },
+        ...(target.type === blockType ? [] : [{ type: "set_block" as const, blockId: target.id, blockType, attrs }]),
+      ]);
     }
   }
 
@@ -370,7 +576,7 @@ describe("several peers' updates delivered in any order (property)", () => {
     let deliveries = 0;
     let compared = 0;
     fc.assert(
-      fc.property(fc.array(step, { minLength: 5, maxLength: 30 }), (all) => {
+      fc.property(fc.array(stepOf(edits), { minLength: 5, maxLength: 30 }), (all) => {
         const replicas = createReplicas(3, [
           { id: "L0", type: "bullet_list", children: [item("a")] },
           { id: "L1", type: "bullet_list", children: [item("b"), item("c")] },
@@ -387,7 +593,7 @@ describe("several peers' updates delivered in any order (property)", () => {
         all.forEach((each, i) => {
           if (each.kind === "deliver") return deliver(each.to, each.pick);
           const replica = replicas[each.replica]!;
-          run(replica, each, `n${i}`);
+          run(replica, each, `n${i}`, waiting[each.replica]!);
           expectInStep(replica);
           for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
         });
@@ -405,6 +611,62 @@ describe("several peers' updates delivered in any order (property)", () => {
       { numRuns: propertyRuns() },
     );
     // Most updates leave no block's place waiting, so the docs really are compared.
+    expect(compared).toBeGreaterThan(deliveries / 2);
+  }, 60_000);
+
+  it("does so too with retypes, moves between kinds of list, and local removals and undo, while the shared document is valid (#736)", () => {
+    let deliveries = 0;
+    let compared = 0;
+    fc.assert(
+      fc.property(fc.array(stepOf(retypingEdits), { minLength: 20, maxLength: 40 }), (all) => {
+        const replicas = createReplicas(3, [
+          { id: "L0", type: "bullet_list", children: [item("a")] },
+          { id: "L1", type: "task_list", children: ["b", "c"].map((id) => ({ ...item(id), type: "task_item", attrs: { checked: false } })) },
+          { id: "L2", type: "ordered_list", attrs: { start: 1 }, children: [item("e")] },
+        ]);
+        // One peer retyping a list while another puts an item in it leaves a shared document the schema
+        // refuses, and the editor with it: a limit LAYOUT.md lists. A replica is checked until it holds one.
+        const broken = new Set<Replica>();
+        const isValid = (replica: Replica): boolean => {
+          if (!validateDoc(readDoc(replica.ydoc, schema), replica.editor.schema).ok) broken.add(replica);
+          return !broken.has(replica);
+        };
+        const waiting: Uint8Array[][] = replicas.map(() => []);
+        const deliver = (to: number, pick: number): void => {
+          const queue = waiting[to]!;
+          if (queue.length === 0) return;
+          const replica = replicas[to]!;
+          // Mostly the newest first, so that values often wait for an update before them.
+          const at = pick % 3 === 0 ? pick % queue.length : queue.length - 1;
+          Y.applyUpdate(replica.ydoc, queue.splice(at, 1)[0]!, fromPeer);
+          deliveries++;
+          if (isValid(replica) && expectInStep(replica)) compared++;
+        };
+        all.forEach((each, i) => {
+          if (each.kind === "deliver") return deliver(each.to, each.pick);
+          const replica = replicas[each.replica]!;
+          if (broken.has(replica)) return;
+          run(replica, each, `n${i}`, waiting[each.replica]!);
+          if (isValid(replica)) expectInStep(replica);
+          for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
+        });
+        waiting.forEach((queue, to) => {
+          while (queue.length > 0) deliver(to, queue.length - 1);
+        });
+        for (const from of replicas) for (const to of replicas) if (from !== to) Y.applyUpdate(to.ydoc, Y.encodeStateAsUpdate(from.ydoc), fromPeer);
+        const expected = readDoc(replicas[0]!.ydoc, schema);
+        for (const replica of replicas) {
+          expect(readDoc(replica.ydoc, schema)).toEqual(expected);
+          if (!isValid(replica)) continue;
+          expectInStep(replica);
+          expect(replica.editor.doc).toEqual(expected);
+          // Nobody gave a block the empty type, so none was stored for one whose type was on its way.
+          expect(blocksIn(expected).filter((block) => block.type === "")).toEqual([]);
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
+    // The rest had a place waiting, or a shared document the schema refuses.
     expect(compared).toBeGreaterThan(deliveries / 2);
   }, 60_000);
 });
