@@ -192,6 +192,17 @@ describe("text a code block can't have (#753)", () => {
     expect(findBlock(a.editor.doc, "y")!.content).toEqual([{ text: "end" }, ...stored]);
   });
 
+  it("types in the right place in both halves of a split block", () => {
+    const both = clash({ type: "insert_inline", blockId: "x", offset: 3, inlines: [mention("Ada"), { text: "-" }, mention("Bob")] });
+    const [a] = both;
+    // "one@Ada-@Bob two"
+    a.apply({ type: "split_block", blockId: "x", offset: 7, newBlockId: "x2" });
+    a.apply({ type: "insert_inline", blockId: "x", offset: 7, inlines: [{ text: " and more" }] });
+    a.apply({ type: "insert_inline", blockId: "x", offset: 15, inlines: [{ text: "!" }] });
+    a.apply({ type: "insert_inline", blockId: "x2", offset: 5, inlines: [{ text: "?" }] });
+    expect(sync(both).map(textOf)).toEqual(["one@Ada and mor!e", "-@Bob? two", "end"]);
+  });
+
   it("makes a mention plain text only when someone edits inside it", () => {
     const both = clash({ type: "insert_inline", blockId: "x", offset: 3, inlines: [mention("Ada")] });
     const [a] = both;

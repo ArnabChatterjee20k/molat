@@ -355,16 +355,17 @@ describe("MCP tools", () => {
     });
     const shown = readDoc(editor.doc).blocks;
     expect(shown).toMatchObject([{ type: "code_block", content: [{ text: "run\nnow" }] }, { type: "task_list", children: [{ type: "task_item" }] }]);
-    let read = await tool(base, "d1", "read_document", { blockIds: ["x", "L"] });
-    for (const deadline = Date.now() + 5000; read.value.blocks[1].type !== "task_list" && Date.now() < deadline; ) read = await tool(base, "d1", "read_document", { blockIds: ["x", "L"] });
-    expect(read.value.blocks).toMatchObject(shown);
+    let read = await tool(base, "d1", "read_document", { blockIds: ["x", "L", "i"] });
+    for (const deadline = Date.now() + 5000; read.value.blocks[1].type !== "task_list" && Date.now() < deadline; ) read = await tool(base, "d1", "read_document", { blockIds: ["x", "L", "i"] });
+    expect(read.value.blocks[0].content).toEqual(shown[0]!.content);
+    expect(read.value.blocks.map((block: { type: string }) => block.type)).toEqual(["code_block", "task_list", "task_item"]);
 
     const edited = await tool(base, "d1", "patch_document", {
       ops: [
         { type: "insert_inline", blockId: "x", offset: 7, inlines: [{ text: "!" }] },
         { type: "set_block", blockId: "i", attrs: { checked: true } },
       ],
-      expectedBlocks: { x: read.value.blocks[0].hash, L: read.value.blocks[1].hash },
+      expectedBlocks: { x: read.value.blocks[0].hash, i: read.value.blocks[2].hash },
     });
     expect(edited.value.error).toBeUndefined();
     await waitFor(() => textOf(editor)[0] === "run\nnow!");

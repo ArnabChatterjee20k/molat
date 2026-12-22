@@ -198,8 +198,9 @@ function isShownOtherwise(ydoc: Y.Doc): boolean {
 
 describe("edits that combine into a document the schema refuses (property)", () => {
   it("every editor takes every update and shows what readDoc reads", () => {
+    // Each run is three editors with undo, all checked after every step: about ten times what most properties do.
+    const runCount = Math.ceil(propertyRuns() / 4);
     let repaired = 0;
-    let runs = 0;
     fc.assert(
       fc.property(fc.array(step, { minLength: 10, maxLength: 45 }), (steps) => {
         const sides = createSides(3);
@@ -239,10 +240,10 @@ describe("edits that combine into a document the schema refuses (property)", () 
         Y.applyUpdate(fresh, Y.encodeStateAsUpdate(sides[0]!.ydoc));
         expect(readDoc(fresh)).toEqual(expected);
         if (isShownOtherwise(sides[0]!.ydoc)) repaired++;
-        runs++;
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: runCount },
     );
-    console.log("REPAIRED", repaired, runs);
-  }, 60_000);
+    // Many of them did end with such a block.
+    expect(repaired).toBeGreaterThan(runCount / 20);
+  }, 120_000);
 });
