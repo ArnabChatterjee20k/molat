@@ -270,6 +270,51 @@ describe("the first edit to the paragraph of an emptied document (#754)", () => 
     expect(textOf(b.editor.doc)[0]).toHaveLength(3);
   });
 
+  it.each([
+    ["before", 10, 20],
+    ["after", 20, 10],
+  ])("applies what was waiting only after every edit a listener makes in reply to a peer's change (the listener's client sorts %s the peer's)", (_, ownId, peerId) => {
+    const { sides, sync } = open([p("a", "one"), p("b", "two")], 3);
+    const [a, b, c] = [sides[0]!, sides[1]!, sides[2]!];
+    remove(a.editor, "a");
+    remove(b.editor, "b");
+    b.ydoc.clientID = ownId;
+    c.ydoc.clientID = peerId;
+    const removal = a.writes.at(-1)!;
+    deliver(c, removal, b.writes.at(-1)!);
+    // A stores the paragraph, so C's text comes without it.
+    deliver(a, b.writes.at(-1)!);
+    apply(a.editor, { type: "set_block", blockId: a.editor.doc.blocks[0]!.id, blockType: "heading", attrs: { level: 1 } });
+    deliver(c, a.writes.at(-1)!);
+    type(c.editor, "CCCC");
+    deliver(b, c.writes.at(-1)!);
+    expect(b.ydoc.store.pendingStructs).not.toBeNull();
+    const stop = b.editor.subscribe(() => {
+      stop();
+      for (const [offset, letter] of ["P", "Q", "R"].entries()) type(b.editor, letter, offset);
+    });
+    // Empties B's document; the listener types in the paragraph while Yjs is still finishing this update.
+    deliver(b, removal);
+    expect(b.editor.doc).toEqual(readDoc(b.ydoc));
+    expect(["PQRCCCC", "CCCCPQR"]).toContain(textOf(b.editor.doc)[0]);
+    sync();
+    expect(b.ydoc.clientID).toBe(ownId);
+  });
+
+  it("keeps what was waiting when storing the paragraph fails", () => {
+    const { ydoc } = emptied().sides[0]!;
+    const held = { missing: new Map([[1, 0]]), update: new Uint8Array([0]) };
+    ydoc.store.pendingStructs = held;
+    const placeholder = placeholderOf(ydoc, undefined)!;
+    // Yjs looks up the root maps of the items it applies through this.
+    const get = vi.spyOn(ydoc, "get").mockImplementation(() => {
+      throw new Error("no root");
+    });
+    expect(() => ydoc.transact((transaction) => storePlaceholder(transaction, placeholder))).toThrow("no root");
+    get.mockRestore();
+    expect(ydoc.store.pendingStructs).toBe(held);
+  });
+
   it("is this client's own edit: it keeps its client id, with no warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
