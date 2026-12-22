@@ -446,7 +446,6 @@ describe("edits suggestion mode does not turn into suggestions", () => {
       ["<ul><li><p>a[</p></li><li><p>b</p></li><li><p>c]</p></li></ul>", "indent"],
       ["<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li></ul></li></ul>", "outdent"],
       ["<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", "outdent"],
-      ["<p>a[b</p><p>c</p><p>d]e</p>", "deleteSelection"],
       ["<p>a<b>b|</b></p>", "setBlockType", { type: "code_block" }],
     ];
     for (const [text, command, args] of attempts) {
@@ -458,19 +457,13 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     }
   });
 
-  it("refuses moving and removing blocks applied directly, and says what to do", () => {
+  it("refuses moving blocks applied directly, and says what to do", () => {
     const editor = suggesting("<p>a</p><p>b</p>");
-    const ops = [
-      { type: "move_block", blockId: "b2", parentId: null, index: 0 },
-      { type: "remove_block", blockId: "b2" },
-    ] as const;
-    for (const op of ops) {
-      const result = editor.apply({ ops: [op], actor: user });
-      expect(result.ok, op.type).toBe(false);
-      if (!result.ok) {
-        expect(result.error.code).toBe("suggestion_unsupported");
-        expect(result.error.fix).toContain("setSuggesting");
-      }
+    const result = editor.apply({ ops: [{ type: "move_block", blockId: "b2", parentId: null, index: 0 }], actor: user });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe("suggestion_unsupported");
+      expect(result.error.fix).toContain("setSuggesting");
     }
     expect(outline(editor.doc)).toEqual(["a", "b"]);
   });

@@ -75,6 +75,8 @@ export interface SuggestionMode {
   blockSuggestion?: string;
   /** While a command deletes one range across blocks: the id every removal of the range is marked under. */
   rangeDeletion?: string;
+  /** How many own suggested splits this transaction has joined back to suggest removing them (each reads the whole document). */
+  splitsTakenBack?: number;
   /** Applies an op as a suggestion. */
   readonly rewrite: (draft: Draft, op: Operation) => Result;
 }
