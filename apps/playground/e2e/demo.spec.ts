@@ -286,3 +286,70 @@ test("clicking inside the link again keeps the preview open", async ({ page }) =
   expect(await page.evaluate(() => (window as unknown as { linkCloses: string[] }).linkCloses)).toEqual([]);
   await expect(preview).toBeVisible();
 });
+
+test("Go offline holds both sides' edits back, and they merge when Ana is back online", async ({ page }) => {
+  const a = pane(page, "a");
+  const b = pane(page, "b");
+  const badge = page.locator("#sync-status");
+  const waiting = page.locator("#waiting-edits");
+  await expect(badge).toContainText("Synced");
+  await expect(waiting).toBeHidden();
+
+  await page.getByRole("button", { name: "Go offline" }).click();
+  await expect(badge).toContainText("Offline");
+  await expect(waiting).toHaveText("0 edits waiting");
+  await a.select("start");
+  await page.keyboard.type("Ana");
+  await expect(waiting).toHaveText("3 edits waiting");
+  await b.select("title");
+  await page.keyboard.type(" (Ben)");
+  await expect(a.block("start")).toHaveText("Start writing here: Ana");
+  await expect(b.block("title")).toHaveText("Welcome to Molat (Ben)");
+  // Each has its own edit and not the other's. Ben's edits aren't Ana's to send.
+  await expect(b.block("start")).toHaveText("Start writing here:");
+  await expect(a.block("title")).toHaveText("Welcome to Molat");
+  await expect(waiting).toHaveText("3 edits waiting");
+
+  await page.getByRole("button", { name: "Go online" }).click();
+  await expect(badge).toContainText("Synced");
+  await expect(waiting).toBeHidden();
+  for (const { block } of [a, b]) {
+    await expect(block("start")).toHaveText("Start writing here: Ana");
+    await expect(block("title")).toHaveText("Welcome to Molat (Ben)");
+  }
+  expect(await page.evaluate(() => JSON.stringify(window.molatDemo.a.doc) === JSON.stringify(window.molatDemo.b.doc))).toBe(true);
+  // Connected again, and undo is still each person's own.
+  await a.select("start");
+  await page.keyboard.type("!");
+  await expect(b.block("start")).toHaveText("Start writing here: Ana!");
+  await b.select("title");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(a.block("title")).toHaveText("Welcome to Molat");
+  await expect(a.block("start")).toHaveText("Start writing here: Ana!");
+});
+
+test("Ana can't comment while offline, and what she wrote is kept until she is back", async ({ page }) => {
+  await page.getByRole("button", { name: "Go offline" }).click();
+  await pane(page, "a").select("title", 0);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await page.keyboard.type("Rename?");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.getByText("Can't reach the comments service.")).toBeVisible();
+  // From the keyboard's side of the page: a click outside would close the box.
+  await page.evaluate(() => document.getElementById("sync-toggle")!.click());
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator("#pane-b-panel .molat-comment-item")).toContainText(["Rename?"]);
+});
+
+test("a heading in the document is larger than its text, and not in the pane title's grey", async ({ page }) => {
+  await pane(page, "a").select("start");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("## Plan");
+  for (const id of ["a", "b"]) {
+    const heading = page.locator(`#pane-${id} h2`);
+    await expect(heading).toHaveText("Plan");
+    const [title, text] = await Promise.all([heading, page.locator(`#pane-${id} [data-block-id="start"]`)].map((block) => block.evaluate((element) => ({ size: parseFloat(getComputedStyle(element).fontSize), color: getComputedStyle(element).color }))));
+    expect(title!.size).toBeGreaterThan(text!.size);
+    expect(title!.color).toBe(text!.color);
+  }
+});
