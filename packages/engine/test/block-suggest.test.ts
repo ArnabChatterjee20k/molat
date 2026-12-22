@@ -828,13 +828,34 @@ describe("a suggestion kind from a newer client (#722)", () => {
     }
   });
 
-  it("does not stand in the way of a suggestion on its block, which undo takes back", () => {
-    const editor = createEditor({ doc: docWithIt(), actor: user, now: () => 0 });
-    expectOk(editor.run("setSuggesting", { on: true }));
-    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b2" }], actor: user }));
-    expect(suggestionOn(editor.doc, "b2")?.kind).toBe("remove");
-    expectOk(editor.run("undo"));
-    expect(suggestionOn(editor.doc, "b2")).toEqual(newer);
+  it("is not replaced by a new suggestion: a change, a join or a removal of its block, or of a quote around it, is refused with what to do", () => {
+    const inQuote: Doc = { blocks: [docWithIt().blocks[0]!, { id: "q", type: "blockquote", children: [docWithIt().blocks[1]!] }] };
+    const cases: readonly [Doc, Operation][] = [
+      [docWithIt(), { type: "set_block", blockId: "b2", blockType: "heading", attrs: { level: 1 } }],
+      [docWithIt(), { type: "merge_block", blockId: "b2", intoBlockId: "b1" }],
+      [docWithIt(), { type: "remove_block", blockId: "b2" }],
+      [inQuote, { type: "remove_block", blockId: "q" }],
+    ];
+    for (const [doc, op] of cases) {
+      const editor = createEditor({ doc, actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      const result = editor.apply({ ops: [op], actor: user });
+      expect(result.ok ? null : result.error, op.type).toMatchObject({ code: "suggestion_unsupported", message: expect.stringContaining("a suggestion this version can't read"), details: { blockId: "b2" } });
+      expect(editor.doc).toEqual(doc);
+    }
+  });
+
+  it("doesn't stop typing on its block while suggesting, nor any direct edit, which keeps it", () => {
+    const suggesting = createEditor({ doc: docWithIt(), actor: user, selection: caretAt("b2", 1) });
+    expectOk(suggesting.run("setSuggesting", { on: true }));
+    expectOk(suggesting.run("insertText", { text: "X" }));
+    expectOk(suggesting.run("splitBlock"));
+    expect(suggestionOn(suggesting.doc, "b2")).toEqual(newer);
+    const direct = createEditor({ doc: docWithIt(), actor: user });
+    expectOk(direct.apply({ ops: [{ type: "set_block", blockId: "b2", blockType: "heading", attrs: { level: 1 } }], actor: user }));
+    expect(suggestionOn(direct.doc, "b2")).toEqual(newer);
+    expectOk(direct.apply({ ops: [{ type: "remove_block", blockId: "b2" }], actor: user }));
+    expect(suggestionOn(direct.doc, "b2")).toBeUndefined();
   });
 
   it("a local edit can't add one the document doesn't have; a remote one can", () => {

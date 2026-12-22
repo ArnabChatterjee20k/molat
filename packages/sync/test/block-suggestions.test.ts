@@ -295,6 +295,41 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
     expectInStep(a, b);
   });
 
+  // Yjs reads `value.constructor` of what it stores, so an own key of that name can't go in as it is.
+  const oddNames = ["constructor", "toString", "__proto__", "hasOwnProperty", "\u001e", "\u001econstructor"];
+  /** A newer client's suggestion with a field of this name, at the top and nested, as JSON.parse makes it. */
+  const oddlyNamed = (name: string): BlockSuggestion => JSON.parse(`{"kind":"glow","suggestion":"s1",${JSON.stringify(name)}:1,"where":{${JSON.stringify(name)}:{${JSON.stringify(name)}:[1]}}}`) as BlockSuggestion;
+  /** The same without "__proto__" keys, which sync leaves out of every value. */
+  const asStored = (name: string): BlockSuggestion => (name === "__proto__" ? ({ kind: "glow", suggestion: "s1", where: {} } as unknown as BlockSuggestion) : oddlyNamed(name));
+
+  it.each(oddNames)("a loaded document whose unknown suggestion has a field named %j is shared whole (#727)", (name) => {
+    const blocks = [p("x", "one"), p("y", "two", oddlyNamed(name)), p("z", "three")];
+    const { net, a, b } = pair(blocks);
+    expect(b.doc.blocks.map((block) => block.id)).toEqual(["x", "y", "z"]);
+    expect(suggestionOf(b.doc, "y")).toEqual(asStored(name));
+    expectInStep(a, b);
+    // Set again on its own, by the other replica.
+    b.edit([{ type: "set_block", blockId: "x", suggestion: oddlyNamed(name) }]);
+    net.settle();
+    expect(suggestionOf(a.doc, "x")).toEqual(asStored(name));
+    expectInStep(a, b);
+  });
+
+  it.each(oddNames)("a peer's unknown suggestion with a field named %j survives removing its block and undoing that (#727)", (name) => {
+    const { net, a, b } = pair([p("x", "one"), p("y", "two"), p("z", "three")]);
+    const stored = Object.fromEntries(Object.entries(asStored(name)).map(([key, value]) => [key === "constructor" || key.startsWith("\u001e") ? `\u001e${key}` : key, value]));
+    blocksOf(a.ydoc).get("y")!.set(field.suggestion, stored);
+    net.settle();
+    expect(suggestionOf(b.doc, "y")).toEqual(asStored(name));
+    const before = b.doc.blocks[1]!;
+    b.edit([{ type: "remove_block", blockId: "y" }]);
+    b.edit([{ type: "insert_block", parentId: null, index: 1, block: before }]);
+    net.settle();
+    expect(a.doc.blocks.map((block) => block.id)).toEqual(["x", "y", "z"]);
+    expect(suggestionOf(a.doc, "y")).toEqual(asStored(name));
+    expectInStep(a, b);
+  });
+
   it("a peer's kind this version doesn't know, too large or too deep, reads as none (#722)", () => {
     const nest = (levels: number) => JSON.parse("[".repeat(levels) + "]".repeat(levels)) as unknown;
     const withField = (value: unknown) => readPeerSuggestion({ kind: "glow", value });

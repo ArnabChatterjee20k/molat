@@ -74,7 +74,7 @@ export function isContainerType(type: string, schema: SchemaSpec | undefined): b
 }
 
 /**
- * Attrs and extra are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
+ * Attrs, extra and suggestions are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
  * of an object it stores in a Y.Map, so an own key called "constructor" would make it throw.
  * The names of the object's own keys (top level only) therefore get a "\u001e" in front when they
  * are "constructor" or already start with one; readers take it off again.
@@ -109,7 +109,7 @@ export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
 
 /** A block's pending suggestion, or undefined when it has none or a peer wrote one that isn't valid. */
 export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefined {
-  return readPeerSuggestion(entry.get(field.suggestion));
+  return readPeerSuggestion(fromStoredFields(entry.get(field.suggestion)));
 }
 
 /**
@@ -121,7 +121,8 @@ export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefin
  * type change, and a type change never brings back a suggestion a peer cleared at the same time.
  */
 export function writeSuggestion(entry: Y.Map<unknown>, suggestion: BlockSuggestion | null | undefined): void {
-  entry.set(field.suggestion, readPeerSuggestion(suggestion) ?? null);
+  const read = readPeerSuggestion(suggestion);
+  entry.set(field.suggestion, read === undefined ? null : toStoredFields(read as unknown as Attrs));
 }
 
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
@@ -177,7 +178,7 @@ export function createEntry(block: Block, parent: BlockId | null, order: string,
   if (extra !== undefined) entry.set(field.extra, toStoredFields(extra));
   // Only set, never read: the entry is not in a document yet (Yjs warns on a read), and it has no key yet.
   const suggestion = readPeerSuggestion(block.suggestion);
-  if (suggestion !== undefined) entry.set(field.suggestion, suggestion);
+  if (suggestion !== undefined) entry.set(field.suggestion, toStoredFields(suggestion as unknown as Attrs));
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);

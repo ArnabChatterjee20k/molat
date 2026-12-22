@@ -277,7 +277,16 @@ function blockSuggestionOf(mode: SuggestionMode, kind: BlockSuggestion["kind"], 
   return { kind, suggestion: mode.blockSuggestion, author: authorOf(mode.actor) as unknown as Actor, ...details };
 }
 
-function pendingChange(blockId: BlockId) {
+/** Whether a block holds a suggestion of a kind this version doesn't know, which a new one would replace for good. */
+function holdsUnreadable(block: Block): boolean {
+  return block.suggestion !== undefined && pendingSuggestion(block) === undefined;
+}
+
+function pendingChange(block: Block) {
+  const blockId = block.id;
+  if (holdsUnreadable(block)) {
+    return fail("suggestion_unsupported", `Block "${blockId}" holds a suggestion this version can't read, and a new one would replace it.`, "Resolve that suggestion in the newer app that made it, or turn suggestion mode off to edit the block directly.", { blockId });
+  }
   return fail("suggestion_unsupported", `Block "${blockId}" already has a pending suggested change.`, "Accept or reject that suggestion first (findBlockSuggestions lists it).", { blockId });
 }
 
@@ -377,7 +386,7 @@ function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     // The suggested type change goes with the join: rejecting the join gives back the block as it was.
     return plain(d, { type: "set_block", blockId: source.id, blockType: pending.previous.blockType, attrs: pending.previous.attrs ?? {}, suggestion: blockSuggestionOf(mode, "join") });
   }
-  if (pending !== undefined) return pendingChange(source.id);
+  if (source.suggestion !== undefined) return pendingChange(source);
   return plain(d, { type: "set_block", blockId: source.id, suggestion: blockSuggestionOf(mode, "join") });
 }
 
@@ -414,7 +423,8 @@ function originOf(view: DocView, split: Block): Block | undefined {
 
 /**
  * The first block in `block` (itself included, at any depth) with a pending change by someone else,
- * which removing `block` would drop. What they suggested removing is no such change: it goes either way.
+ * or a suggestion this version can't read, which removing `block` would drop. What someone else
+ * suggested removing is no such change: it goes either way.
  */
 function othersChangeIn(block: Block, actor: Actor): Block | undefined {
   const stack: Block[] = [block];
@@ -422,7 +432,7 @@ function othersChangeIn(block: Block, actor: Actor): Block | undefined {
     const current = stack.pop()!;
     const pending = pendingSuggestion(current);
     if (pending?.kind === "remove") continue;
-    if (pending && !isOwnSuggestion(pending, actor)) return current;
+    if (holdsUnreadable(current) || (pending && !isOwnSuggestion(pending, actor))) return current;
     const children = current.children ?? [];
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
   }
@@ -442,7 +452,7 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
   const pending = pendingSuggestion(block);
   if (!isNew) {
     const others = othersChangeIn(block, mode.actor);
-    if (others) return pendingChange(others.id);
+    if (others) return pendingChange(others);
   }
   // Text suggested to join this block no longer does: it is not what is being removed.
   const after = keptTextNear(view, block.id, "after");
@@ -452,7 +462,7 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
       if (isOwnSuggestion(after.suggestion, mode.actor)) {
         const cleared = plain(d, { type: "set_block", blockId: after.id, suggestion: null });
         if (!cleared.ok) return cleared;
-      } else if (!isNew) return pendingChange(after.id);
+      } else if (!isNew) return pendingChange(after);
     }
   }
   if (isNew) return plain(d, op);
@@ -467,14 +477,14 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
 
 /** Suggests removing an own suggested split: the split is taken back, and the text it moved is struck in the block it came from. */
 function removeSplit(d: Draft, mode: SuggestionMode, split: Block, origin: Block): Result {
-  if (origin.suggestion?.kind === "remove" && !isOwnSuggestion(origin.suggestion, mode.actor)) return pendingChange(origin.id);
+  if (origin.suggestion?.kind === "remove" && !isOwnSuggestion(origin.suggestion, mode.actor)) return pendingChange(origin);
   mode.splitsTakenBack = (mode.splitsTakenBack ?? 0) + 1;
   if (mode.splitsTakenBack > MAX_REMOVAL_PIECES) return fail("suggestion_unsupported", `The range holds more than ${MAX_REMOVAL_PIECES} blocks of your own suggested splits, more than one removal can take back.`, "Remove fewer blocks at once, or resolve some suggestions first.");
   mode.blockSuggestion ??= newSuggestionId();
   const struck = strikeAll(d, mode, split, mode.blockSuggestion);
   if (!struck.ok) return struck;
   // An inline atom the schema doesn't know is never struck, so it can't be suggested for removal this way.
-  if (!blockOf(d.run.view, split.id)!.content!.every(isDeleted)) return pendingChange(split.id);
+  if (!blockOf(d.run.view, split.id)!.content!.every(isDeleted)) return pendingChange(split);
   return joinForReal(d, { type: "merge_block", blockId: split.id, intoBlockId: origin.id });
 }
 
@@ -497,7 +507,7 @@ function suggestBlockChange(d: Draft, mode: SuggestionMode, op: Extract<Operatio
     return plain(d, isBack ? { ...op, suggestion: null } : op);
   }
   if (type === block.type && attrsEqual(attrs, block.attrs)) return plain(d, op);
-  if (pending !== undefined) return pendingChange(block.id);
+  if (block.suggestion !== undefined) return pendingChange(block);
   const previous = { blockType: block.type, ...(block.attrs !== undefined && Object.keys(block.attrs).length > 0 ? { attrs: block.attrs } : {}) };
   return plain(d, { ...op, suggestion: blockSuggestionOf(mode, "set", { previous }) });
 }
