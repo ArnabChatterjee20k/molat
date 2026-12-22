@@ -10,12 +10,13 @@ import { checkExportSize, PdfExportError } from "@molat/pdf";
 import { readDoc } from "@molat/sync";
 import { refusalExitCodes, type SlidesOptions } from "./slides-writer.ts";
 
-// The rooms come first, for the processor and when memory runs out.
-setPriority(10);
-try {
-  writeFileSync("/proc/self/oom_score_adj", "1000");
-} catch {
-  // Only Linux has it.
+// The rooms come first, for the processor and when memory runs out. Neither is needed to write the deck.
+for (const yieldToRooms of [() => setPriority(10), () => writeFileSync("/proc/self/oom_score_adj", "1000")]) {
+  try {
+    yieldToRooms();
+  } catch {
+    // The server already runs at a lower priority, or this is not Linux.
+  }
 }
 
 /** On its own, so the Y.Doc can be freed before the deck is written. */

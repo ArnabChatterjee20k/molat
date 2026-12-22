@@ -2,9 +2,11 @@ import { connect } from "node:net";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import * as Y from "yjs";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { exportPptx } from "@molat/convert";
 import { defaultSchemaSpec, type Block, type Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "@molat/sync";
@@ -353,6 +355,14 @@ describe("writing decks away from the rooms", () => {
     }
     await waitFor(() => !processIds().some(isRunning), 10_000);
     expect(processIds()).toHaveLength(1);
+  });
+
+  // Only an unprivileged process is refused a higher priority, so as root (some containers) this passes either way.
+  it.skipIf(process.platform === "win32")("writes a deck when the server itself runs at a low priority", () => {
+    const program = fileURLToPath(new URL("../src/write-slides.ts", import.meta.url));
+    const written = spawnSync("nice", ["-n", "15", process.execPath, program, "{}"], { input: stateOf(small), maxBuffer: 1024 * 1024 });
+    expect(written.stderr.toString()).not.toContain("Error");
+    expect(slideTexts(written.stdout)).toEqual(["Title Text"]);
   });
 
   it("keeps the server's environment from the process", async () => {
