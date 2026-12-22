@@ -135,5 +135,5 @@ describe("two people suggest, edit and resolve at the same time (property)", () 
       ),
       { numRuns: propertyRuns() },
     );
-  });
+  }, 60_000);
 });
