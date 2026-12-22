@@ -77,6 +77,10 @@ export interface SuggestionMode {
   rangeDeletion?: string;
   /** How many own suggested splits this transaction has joined back to suggest removing them (each reads the whole document). */
   splitsTakenBack?: number;
+  /** Whether this transaction moved a block, so `settle` has something to look at. */
+  hasMoves?: boolean;
+  /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move. */
+  readonly settle: (draft: Draft) => Result;
   /** Applies an op as a suggestion. */
   readonly rewrite: (draft: Draft, op: Operation) => Result;
 }
@@ -312,6 +316,8 @@ function repairSelectionAfterRemoval(draft: Draft): void {
 /** Checks the draft against the schema and turns it into the next state. */
 export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<AppliedTransaction> {
   const { state, run } = draft;
+  const settled = draft.suggest?.settle(draft);
+  if (settled && !settled.ok) return settled;
   if (!options.mirrors && !options.preferredSelection) repairSelectionAfterRemoval(draft);
   const doc = run.view.doc;
   const touchedError = checkTouched(state.schema, run.view, run.touched);

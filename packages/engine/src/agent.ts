@@ -203,8 +203,8 @@ function viewOfBlock(block: Block, parentId: BlockId | null, index: number): Age
 
 /** The documented fields of a block suggestion, and only those, whatever else a stored one carries. */
 function viewOfSuggestion(suggestion: BlockSuggestion): BlockSuggestion {
-  const { kind, suggestion: id, author, from, previous } = suggestion;
-  return { kind, suggestion: id, author, ...(from !== undefined ? { from } : {}), ...(previous !== undefined ? { previous } : {}) };
+  const { kind, suggestion: id, author, from, moved, previous } = suggestion;
+  return { kind, suggestion: id, author, ...(from !== undefined ? { from } : {}), ...(moved !== undefined ? { moved } : {}), ...(previous !== undefined ? { previous } : {}) };
 }
 
 /** The view of a block by id, or undefined when the doc has no such block. */

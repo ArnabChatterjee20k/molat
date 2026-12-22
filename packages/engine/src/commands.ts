@@ -19,7 +19,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, insertedAround, isOwnSuggestion, keptTextNear, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, keptTextNear, notNewIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -356,19 +356,6 @@ function regionOf(d: Draft, id: BlockId): BlockId | null {
 /** Whether a block is there to edit: while suggesting, one suggested for removal (or inside one) counts as gone. */
 function isKept(d: Draft, id: BlockId): boolean {
   return blockOf(view(d), id) !== undefined && !(d.suggest && removedAround(view(d), id));
-}
-
-/** Whether nothing is left in a container once the removals suggested in it are accepted. */
-function holdsOnlyRemoved(container: Block): boolean {
-  const children = container.children ?? [];
-  // From the end: a range is removed from its start on, so the last child is the one still there.
-  for (let i = children.length - 1; i >= 0; i--) if (!isGone(children[i]!)) return false;
-  return children.length > 0;
-}
-
-/** Whether a block is suggested for removal, or holds only blocks that are. */
-function isGone(child: Block): boolean {
-  return child.suggestion?.kind === "remove" || (child.children !== undefined && holdsOnlyRemoved(child));
 }
 
 /** Leaves a cell holding one empty text block, or a caption empty. */
@@ -873,7 +860,7 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   let current = nextBlock(view(d), from.blockId);
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
-    else if (d.suggest && current.suggestion?.kind === "remove") current = nextBlock(view(d), current.id, true);
+    else if (d.suggest && isGone(current)) current = nextBlock(view(d), current.id, true);
     else if (!specOf(d, current.type)) {
       keepsUnknown = true;
       current = nextBlock(view(d), current.id, true);
@@ -1368,8 +1355,8 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
   }
-  if (exitsEmptyItem && !d.suggest && text.length === 0 && place.parentId !== null) {
-    // Enter in the empty last block of a quote leaves it, as in an empty list item (suggestion mode can't suggest a move).
+  if (exitsEmptyItem && text.length === 0 && place.parentId !== null) {
+    // Enter in the empty last block of a quote leaves it, as in an empty list item.
     const parent = block(d, place.parentId);
     const parentPlace = placeOf(view(d), parent.id)!;
     if (parent.children![parent.children!.length - 1]!.id === target.id && wrapperTypes(d).includes(parent.type) && canHold(d, parentPlace.parentId, target.type)) {
@@ -1854,15 +1841,24 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
 
 /**
  * Accepts or rejects block suggestions (found in document order). Those that only need their
- * marker cleared, and rejected type changes, go first; then accepted removals; then joins, rejected splits and rejected
+ * marker cleared, rejected moves and rejected type changes go first; then accepted removals; then joins, rejected splits and rejected
  * inserts from the end of the document back, each against the document as it is by then. A join
  * or split whose partner block is gone or out of reach (a concurrent edit) only loses its marker.
  */
 function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], accept: boolean): void {
   const moving: SuggestedBlock[] = [];
   const removals: SuggestedBlock[] = [];
+  const resolving = new Set(found.map((suggestion) => suggestion.suggestion));
+  // Moved blocks go back first, so what else is suggested around them is resolved where it was made.
+  if (!accept) for (const { blockId, kind } of found) if (kind === "move") takeMoveBack(d, blockId);
   for (const suggestion of found) {
     const { blockId, kind } = suggestion;
+    if (!accept && (kind === "move" || (kind === "remove" && suggestion.moved !== undefined))) {
+      // What kept the place of a block that is gone, or was moved on, keeps nothing.
+      if (kind === "remove" && blockOf(view(d), blockId)) removals.push(suggestion);
+      continue;
+    }
+    if (accept && (kind === "move" || kind === "split")) refuseInNewContainer(d, blockId, resolving);
     if (accept && kind === "remove") removals.push(suggestion);
     else if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);
     else if (!accept && kind === "set" && suggestion.previous) {
@@ -1881,7 +1877,6 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
   }
   // Merges below re-point the splits made off the block they merge away, so a later reject still finds its origin.
   const splits = splitsByOrigin(d);
-  const resolving = new Set(found.map((suggestion) => suggestion.suggestion));
   for (let i = moving.length - 1; i >= 0; i--) {
     const suggestion = moving[i]!;
     const current = blockOf(view(d), suggestion.blockId);
@@ -1889,6 +1884,8 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
     if (!current) continue;
     const parentId = parentOf(d, current.id);
     if (suggestion.kind === "insert") {
+      keepWhatIsNotNew(d, current, splits, resolving);
+      if (!blockOf(view(d), current.id)) continue;
       step(d, { type: "remove_block", blockId: current.id });
       removeEmptyAncestors(d, parentId);
       continue;
@@ -1906,11 +1903,61 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
   ensureDocNotEmpty(d);
 }
 
-/** The text block a suggested split came from, when it is still a text block beside it (same parent). */
+/** Rejects a suggested move: the block goes back to its former place, and a container it leaves empty goes. */
+function takeMoveBack(d: Draft, id: BlockId): void {
+  const moved = blockOf(view(d), id);
+  if (moved?.suggestion?.kind !== "move") return;
+  const parentId = parentOf(d, id);
+  const { from, previous } = moved.suggestion;
+  if (previous) conformContent(d, id, previous.blockType);
+  // A join suggested at either place is to the block that is before it now; with another one there, it only loses its marker.
+  const first = firstTextIn(moved);
+  const besides = [first, keptTextNear(view(d), id, "after"), from !== undefined && blockOf(view(d), from) ? keptTextNear(view(d), from, "after") : undefined];
+  const joins = besides.filter((text): text is Block => text?.suggestion?.kind === "join").map((text) => ({ id: text.id, target: keptTextNear(view(d), text.id, "before")?.id }));
+  const result = putBack(d, block(d, id));
+  if (!result.ok) throw new Abort(result.error);
+  for (const join of joins) {
+    if (keptTextNear(view(d), join.id, "before")?.id !== join.target) step(d, { type: "set_block", blockId: join.id, suggestion: null });
+  }
+  removeEmptyAncestors(d, parentId);
+}
+
+/** Refuses to accept a move or split into a suggested new container on its own: rejecting the container later would remove the block. */
+function refuseInNewContainer(d: Draft, id: BlockId, resolving: ReadonlySet<string>): void {
+  const parentId = parentOf(d, id);
+  const container = parentId === null ? undefined : insertedAround(view(d), parentId);
+  if (!container || resolving.has(container.suggestion!.suggestion)) return;
+  abort(
+    "command_not_applicable",
+    `Block "${id}" is inside a suggested new block ("${container.id}"): it would be removed if that suggestion were rejected.`,
+    "Accept that suggestion first, or both at once with acceptSuggestions.",
+    { blockId: id, suggestion: container.suggestion!.suggestion },
+  );
+}
+
+/** Before a suggested new container is removed: blocks moved into it go back, and text split off a block outside it joins that block again. */
+function keepWhatIsNotNew(d: Draft, container: Block, splits: SplitsByOrigin, resolving: ReadonlySet<string>): void {
+  const kept = notNewIn(container);
+  for (const { id, suggestion } of kept) {
+    if (suggestion!.kind === "move") takeMoveBack(d, id);
+    const current = blockOf(view(d), id);
+    const origin = current?.suggestion?.kind === "split" ? splitOrigin(d, current, current.suggestion.from) : undefined;
+    if (origin) mergeText(d, id, origin.id, splits, resolving);
+    // Its former place is gone (a concurrent edit): it stays, where the container was.
+    else if (current && blockOf(view(d), container.id) && isWithin(view(d), id, container.id)) {
+      const place = placeOf(view(d), container.id)!;
+      if (!canHold(d, place.parentId, current.type)) continue;
+      step(d, { type: "move_block", blockId: id, parentId: place.parentId, index: place.index });
+      if (current.suggestion) step(d, { type: "set_block", blockId: id, suggestion: null });
+    }
+  }
+}
+
+/** The text block a suggested split came from, when it is still a text block. */
 function splitOrigin(d: Draft, split: Block, from: BlockId | undefined): Block | undefined {
   if (!split.content || !specOf(d, split.type) || from === undefined) return undefined;
   const origin = blockOf(view(d), from);
-  if (!origin?.content || !specOf(d, origin.type) || parentOf(d, origin.id) !== parentOf(d, split.id)) return undefined;
+  if (!origin?.content || !specOf(d, origin.type)) return undefined;
   return origin;
 }
 

@@ -184,7 +184,7 @@ export function checkBlock(schema: Schema, block: Block): MolatError | null {
   const extraError = checkExtra(`Block "${block.id}"`, block.extra, details);
   if (extraError) return extraError;
   if (block.suggestion !== undefined && !isBlockSuggestion(block.suggestion)) {
-    return violation(`Block "${block.id}" has a suggestion that is not valid.`, 'Use { kind: "insert" | "split" | "join" | "remove" | "set", suggestion, author }, with from (a block id) for "split" and previous { blockType, attrs? } for "set", and no other fields.', details);
+    return violation(`Block "${block.id}" has a suggestion that is not valid.`, 'Use { kind: "insert" | "split" | "join" | "remove" | "move" | "set", suggestion, author }, with from (a block id) for "split" and "move", moved (a block id) only for "remove", previous { blockType, attrs? } for "set" and optionally "move", and no other fields.', details);
   }
   const spec = schema.blocks.get(block.type);
   if (!spec) {

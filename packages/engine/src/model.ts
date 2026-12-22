@@ -61,16 +61,20 @@ export interface Block {
  * - "split": suggested Enter: the block was split off the text block `from`. Reject joins it back into `from`.
  * - "join": suggested join of this text block into the text block before it. Accept joins them.
  * - "remove": the block, with all it holds, is suggested for removal. Accept removes it.
+ *   With `moved`, it is an empty block that keeps the former place of the block `moved`; both accept and reject remove it.
+ * - "move": the block, with all it holds, was moved here; the block `from` keeps its former place. Reject moves it back there.
  * - "set": its type and attrs are a suggested change from `previous`. Reject sets `previous` back.
  */
 export interface BlockSuggestion {
-  readonly kind: "insert" | "split" | "join" | "remove" | "set";
+  readonly kind: "insert" | "split" | "join" | "remove" | "move" | "set";
   /** The suggestion id, shared with the `insertion` and `deletion` marks of the same suggestion. */
   readonly suggestion: string;
   readonly author: Actor;
-  /** For "split": the block it was split from. */
+  /** For "split": the block it was split from. For "move": the block that keeps its former place. */
   readonly from?: BlockId;
-  /** For "set": the type and attrs before the change. */
+  /** For "remove", on a block that only keeps a former place: the block that was moved away from it. */
+  readonly moved?: BlockId;
+  /** For "set", and for a "move" of a block whose type changed too: the type and attrs before the change. */
   readonly previous?: { readonly blockType: string; readonly attrs?: Attrs };
 }
 
