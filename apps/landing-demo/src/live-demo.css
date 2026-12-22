@@ -1,0 +1,44 @@
+/* The landing page's look for the real editor. Colours and fonts are the variables of site/assets/site.css. */
+
+/* The site is always dark, whatever the system's colour scheme, so the editor's menus are too. */
+:root {
+  --molat-font: Inter, system-ui, sans-serif;
+  --molat-text: var(--text);
+  --molat-text-muted: var(--muted);
+  --molat-surface: #18181b;
+  --molat-border: var(--border);
+  --molat-hover: rgb(255 255 255 / 0.07);
+  --molat-pressed: rgb(255 255 255 / 0.13);
+  --molat-accent: var(--blue);
+  --molat-danger: #ff7a66;
+  --molat-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -4px rgb(0 0 0 / 0.5);
+  --molat-tooltip-bg: #f5f5f7;
+  --molat-tooltip-text: #1c1c1e;
+}
+
+.demo-doc { position: relative; }
+.demo-doc .molat-editor-surface { display: flex; flex-direction: column; gap: 12px; min-height: 328px; caret-color: var(--blue); }
+.demo-doc .molat-editor-surface :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, figure) { margin: 0; }
+.demo-doc h1 { font: 400 40px/1.1 var(--serif); color: var(--text); }
+.demo-doc :is(h2, h3, h4, h5, h6) { font-size: 20px; font-weight: 500; color: var(--text); }
+.demo-doc .molat-editor-surface > h2 { margin-top: 8px; }
+.demo-doc :is(h3, h4, h5, h6) { font-size: 17px; }
+.demo-doc :is(ul, ol) { display: flex; flex-direction: column; gap: 6px; padding-left: 22px; }
+.demo-doc blockquote { padding-left: 14px; border-left: 2px solid var(--border); color: var(--muted); }
+.demo-doc pre { padding: 12px 14px; border-radius: 8px; background: var(--well); border: 1px solid var(--border-soft); font-size: 13px; overflow-x: auto; }
+.demo-doc hr { width: 100%; border: 0; border-top: 1px solid var(--border); }
+
+.demo-doc ul[data-task-list] { gap: 12px; padding: 0; }
+.demo-doc ul[data-task-list] > li { display: flex; align-items: flex-start; gap: 12px; }
+.demo-doc ul[data-task-list] > li > div { min-width: 2em; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; }
+.demo-doc li:has(> .todo-box[aria-checked="true"]) > div { color: var(--faint); text-decoration: line-through; }
+
+::highlight(molat-agent-text) { background-color: rgb(255 128 31 / 0.14); text-decoration: underline rgb(255 128 31 / 0.6) 1px; }
+
+/* Placed over the text from the agent's shared selection, so it takes no room in the line. */
+.demo-doc .agent-caret { position: absolute; left: 0; top: 0; pointer-events: none; }
+
+@media (max-width: 640px) {
+  .demo-doc .molat-editor-surface { min-height: 312px; }
+  .demo-doc h1 { font-size: 32px; }
+}

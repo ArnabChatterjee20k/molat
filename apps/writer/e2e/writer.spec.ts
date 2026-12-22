@@ -42,6 +42,25 @@ test("the agent drafts from a brief while the user types in another block, and e
   await expect(surface.locator("h2")).toHaveText(sections);
 });
 
+test("the primary buttons have room around their labels and keep their colour under the pointer", async ({ page }) => {
+  for (const name of ["Draft", "Check", "Try it with the demo model"]) {
+    const button = page.getByRole("button", { name, exact: true });
+    await expect(button).toHaveCSS("padding-inline", "14px");
+    expect((await button.boundingBox())!.height).toBe(32);
+    await button.hover();
+    const { alpha, lightness } = await button.evaluate((element) => {
+      const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      context.fillStyle = getComputedStyle(element).backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+      return { alpha, lightness: (red! + green! + blue!) / 3 };
+    });
+    // Still the accent: opaque, and dark enough for the white label.
+    expect(alpha, name).toBe(255);
+    expect(lightness, name).toBeLessThan(160);
+  }
+});
+
 test("Check suggests edits, the cards show reasons and alternatives, and accept, reject, accept all of a kind and undo work", async ({ page }) => {
   const surface = page.locator(".molat-editor-surface");
   const card = page.locator(".molat-suggestion-card-content");
