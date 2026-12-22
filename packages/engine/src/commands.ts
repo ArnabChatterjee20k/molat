@@ -2558,8 +2558,8 @@ function withoutMoved(text: string, blockId: BlockId, taken: readonly TakenOut[]
 
 /**
  * Tells what is left of a step's text where mapping didn't find it: text of letters the step put
- * in, none of which anyone put in since. None can be told once a line of others was joined to
- * another, as that can say the same.
+ * in, none of which anyone put in since. None can be told once a line of others was joined to one
+ * that holds text of the step, as that can say the same.
  */
 function ownTextIn(own: readonly ChainLink[], later: readonly ChainLink[], stepLetters: () => ReadonlyMap<string, number>): (text: string) => boolean {
   let since: Set<string> | null | undefined;
@@ -2571,12 +2571,18 @@ function ownTextIn(own: readonly ChainLink[], later: readonly ChainLink[], stepL
       if (op.type === "insert_block") subtreeIds(op.block, inserted);
       else if (op.type === "split_block") inserted.add(op.newBlockId);
     }
+    // The lines with text of the step in them, also after others joined or split those.
+    const holding = new Set([...inserted, ...own.flatMap(({ applied: { op } }) => [...textsIn(op).keys()])]);
     const letters = new Set<string>();
     const takenOut = takenOutIn(later);
     for (const { id, applied: { op }, mirror, change } of later) {
       spendWork(1);
-      if (op.type === "split_block") splitFrom.set(op.newBlockId, op.blockId);
-      if (op.type === "merge_block" && !takenBack.has(id) && !inserted.has(op.blockId) && splitFrom.get(op.blockId) !== op.intoBlockId) return null;
+      if (op.type === "split_block") {
+        splitFrom.set(op.newBlockId, op.blockId);
+        if (holding.has(op.blockId)) holding.add(op.newBlockId);
+      }
+      if (op.type === "merge_block" && holding.has(op.blockId)) holding.add(op.intoBlockId);
+      if (op.type === "merge_block" && !takenBack.has(id) && !inserted.has(op.blockId) && holding.has(op.intoBlockId) && splitFrom.get(op.blockId) !== op.intoBlockId) return null;
       if (mirror !== undefined) continue;
       for (const [blockId, text] of textsIn(op)) {
         spendWork(text.length >> 6);

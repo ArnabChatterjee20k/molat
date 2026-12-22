@@ -104,6 +104,17 @@ describe("undo after someone else's command", () => {
     expect(session.shown).toBe("hello");
   });
 
+  it("removes all of a paste after someone joined two other lines, pasted into it and took that back", () => {
+    const session = new Session(paragraph("a", "0123"), paragraph("b", "45"), paragraph("c", "89"));
+    session.run(ann, "insertContent", lines("AA", "BB"), [2, 2]);
+    session.run(ben, "deleteBackward", undefined, [1, 0]);
+    session.run(ben, "insertContent", { blocks: [paragraph("x", "CC"), quote("q", paragraph("y", "DD"))] }, [2, 0]);
+    session.undo(ben);
+    expect(session.shown).toBe("012345 89AA BB");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("012345 89");
+  });
+
   it.each([
     { what: "part of its last line", from: [2, 0], to: [2, 1], text: "X" },
     { what: "its last line and some of the next", from: [2, 0], to: [3, 1], text: "X" },
