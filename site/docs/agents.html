@@ -98,7 +98,7 @@ Molat Markdown is CommonMark plus GFM tables, task lists and strikethrough. Ever
 ## Editing over MCP (molat-server)
 - Each document has an endpoint: POST /mcp/&lt;documentId&gt; with Authorization: Bearer &lt;token&gt;. Call tools/list to see the tools your token may use.
 - Read before you edit: read_document and search_document return each block's hash. Pass those hashes in expectedBlocks with every edit; on &quot;version_conflict&quot;, read again and retry.
-- An edit that returns saved: false was applied and will be stored; do not repeat it.
+- not_saved means the edit was applied and will be stored; do not repeat it. document_unavailable means read the document again before you retry.
 
 ## Changing Molat itself
 If you are working in the Molat repository, read AGENTS.md first and follow it: nothing from Tiptap or ProseMirror, one issue per PR, tests with every change, and run only the narrowest test.</pre>

@@ -5,6 +5,7 @@ import * as syncProtocol from "y-protocols/sync";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
 import type { DocumentStore, RestoreRecord, StoredDocument } from "../src/document-store.ts";
+import { isSame } from "../src/held-updates.ts";
 import { messageType } from "../src/room.ts";
 
 const fromServer = Symbol("from server");
@@ -107,9 +108,10 @@ export function createMemoryStore(): DocumentStore & {
       stored.updates.push(update);
       documents.set(documentId, stored);
     },
-    async compact(documentId: string, state: Uint8Array) {
+    async compact(documentId: string, state: Uint8Array, _basedOnVersion?: number | null, keptRows: readonly Uint8Array[] = []) {
       const snapshotVersion = (documents.get(documentId)?.snapshotVersion ?? 0) + 1;
-      documents.set(documentId, { snapshot: state, snapshotVersion, updates: [] });
+      const kept = (documents.get(documentId)?.updates ?? []).filter((row) => keptRows.some((other) => isSame(other, row)));
+      documents.set(documentId, { snapshot: state, snapshotVersion, updates: kept });
       store.snapshotsWritten += 1;
       restorePoints.set(documentId, [...(restorePoints.get(documentId) ?? []), { version: snapshotVersion, createdAt: new Date(), state }]);
       return { version: snapshotVersion, state };

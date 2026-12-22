@@ -9,6 +9,7 @@ import { jsonLimits } from "@molat/sync";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import type { DocumentStore } from "../src/document-store.ts";
+import type { McpOptions } from "../src/mcp.ts";
 import { createMetrics, renderMetrics } from "../src/metrics.ts";
 import { closeCode, messageType, Room, RoomFailedError, type Peer } from "../src/room.ts";
 import { createCollabServer, type CollabServer } from "../src/server.ts";
@@ -101,6 +102,30 @@ function insertUnencodable(doc: Y.Doc): void {
   doc.getText("body").insertEmbed(0, { value });
 }
 
+const maxClock = Number.MAX_SAFE_INTEGER;
+const gc = (encoder: encoding.Encoder, length: number): void => (encoding.writeUint8(encoder, 0), encoding.writeVarUint(encoder, length));
+/** An item with text next to another: `info` says on which side (0x84 after it, 0x44 before it). */
+function textAfter(encoder: encoding.Encoder, info: number, client: number, clock: number, text: string): void {
+  encoding.writeUint8(encoder, info);
+  encoding.writeVarUint(encoder, client);
+  encoding.writeVarUint(encoder, clock);
+  encoding.writeVarString(encoder, text);
+}
+
+type WriteStruct = (encoder: encoding.Encoder) => void;
+/** An update written by hand: one list per struct, then the deletions. */
+function update(structs: [client: number, clock: number, write: WriteStruct][], deletions: [client: number, ranges: [number, number][]][] = []): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, structs.length);
+  for (const [client, clock, write] of structs) {
+    for (const value of [1, client, clock]) encoding.writeVarUint(encoder, value);
+    write(encoder);
+  }
+  encoding.writeVarUint(encoder, deletions.length);
+  for (const [client, ranges] of deletions) for (const value of [client, ranges.length, ...ranges.flat()]) encoding.writeVarUint(encoder, value);
+  return encoding.toUint8Array(encoder);
+}
+
 /** Lists nested `depth` deep in the root `lists`, and an update that deletes the outermost: Yjs deletes with recursion. */
 function nestedLists(depth: number): { build: Uint8Array; remove: Uint8Array } {
   const doc = new Y.Doc();
@@ -167,6 +192,45 @@ describe("a change that could not be stored", () => {
     }
   });
 
+  it.each([
+    ["its lengths add up past what can be read back", update([[7, 0, (e) => gc(e, maxClock)], [7, maxClock, (e) => gc(e, maxClock)]])],
+    ["it deletes past what can be read back", update([], [[7, [[5, maxClock]]]])],
+    ["it builds on itself", update([[9, 1, (e) => textAfter(e, 0x44, 9, 1, "x")]])],
+    ["it builds on its own later content", update([[9, 1, (e) => textAfter(e, 0x84, 9, 5, "x")]])],
+    ["it lists deletions out of order", update([], [[7, [[100, 5], [1, 5]]]])],
+  ])("is refused, and leaves the room and the store alone, when %s", async (_, bad) => {
+    const store = createMemoryStore();
+    const room = await Room.load("d", store, options, createMetrics());
+    const [sender, other] = [fakePeer("sender"), fakePeer("other")];
+    room.join(sender);
+    room.join(other);
+    room.receive(other, updateMessage(textEdit("good")));
+    room.receive(sender, updateMessage(bad));
+    expect(sender.closedWith).toBe(closeCode.malformedMessage);
+    expect(other.closedWith).toBeNull();
+    await room.flush();
+    expect(store.documents.get("d")!.updates).toHaveLength(1);
+    expect(await storedText(store)).toBe("good");
+  });
+
+  it("is refused when it uses an id the document has for other content, which Yjs would skip", async () => {
+    const room = await Room.load("d", createMemoryStore(), options, createMetrics());
+    const [first, second] = [fakePeer("first"), fakePeer("second")];
+    room.join(first);
+    room.join(second);
+    const [mine, theirs] = ["one", "two"].map((text) => {
+      const doc = new Y.Doc();
+      doc.clientID = 7;
+      doc.getText("body").insert(0, text);
+      return Y.encodeStateAsUpdate(doc);
+    });
+    room.receive(first, updateMessage(mine!));
+    room.receive(first, updateMessage(mine!));
+    room.receive(second, updateMessage(theirs!));
+    expect([first.closedWith, second.closedWith]).toEqual([null, closeCode.malformedMessage]);
+    expect(room.doc.getText("body").toString()).toBe("one");
+  });
+
   it("allows deeper values than the editor writes", () => {
     // A mark value or an embed wraps attributes of the deepest allowed kind in up to three levels.
     expect(maxValueDepth).toBeGreaterThan(jsonLimits.depth + 3);
@@ -175,11 +239,137 @@ describe("a change that could not be stored", () => {
   it("is found in time linear in the update", () => {
     const wide = itemUpdate(contentTag.embed, (e) => encoding.writeVarString(e, `[${"[],".repeat(300_000)}[]]`));
     const deep = itemUpdate(contentTag.embed, (e) => encoding.writeVarString(e, lists(300_000)));
-    const structs = [wide, deep].map((update) => Y.decodeUpdate(update).structs);
-    expect(structs.map(isStorable)).toEqual([true, false]);
+    const updates = [wide, deep].map((update) => Y.decodeUpdate(update));
+    expect(updates.map(isStorable)).toEqual([true, false]);
     const start = performance.now();
-    structs.map(isStorable);
+    updates.map(isStorable);
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("an update that waits for another", () => {
+  const typed = (client: number, clock: number, text: string) =>
+    clock === 0 ? itemUpdateOf(client, text) : update([[client, clock, (e) => textAfter(e, 0x84, client, clock - 1, text)]]);
+  function itemUpdateOf(client: number, text: string): Uint8Array {
+    const doc = new Y.Doc();
+    doc.clientID = client;
+    doc.getText("body").insert(0, text);
+    return Y.encodeStateAsUpdate(doc);
+  }
+
+  it("closes nobody for good when it can't be applied on its turn, and the document opens without it", async () => {
+    const store = createMemoryStore();
+    const metrics = createMetrics();
+    const room = await Room.load("d", store, options, metrics);
+    const [waiter, editor] = [fakePeer("waiter"), fakePeer("editor")];
+    room.join(waiter);
+    room.join(editor);
+    // Lists nested so deep that Yjs can't delete them, after an edit the editor has yet to make.
+    const depth = 20_000;
+    const late = encoding.createEncoder();
+    for (const value of [1, depth, 7, 1]) encoding.writeVarUint(late, value);
+    for (let level = 0; level < depth; level++) {
+      encoding.writeUint8(late, 7);
+      if (level === 0) encoding.writeVarUint(late, 1), encoding.writeVarString(late, "lists");
+      else for (const value of [0, 7, level]) encoding.writeVarUint(late, value);
+      encoding.writeVarUint(late, 0);
+    }
+    for (const value of [1, 7, 1, 1, 1]) encoding.writeVarUint(late, value);
+    room.receive(waiter, updateMessage(encoding.toUint8Array(late)));
+    expect(waiter.closedWith).toBeNull();
+    await room.flush();
+
+    room.receive(editor, updateMessage(typed(7, 0, "x")));
+    expect(room.isFailed).toBe(true);
+    expect([waiter.closedWith, editor.closedWith]).toEqual([closeCode.internalError, closeCode.internalError]);
+    await room.close();
+
+    // Whatever comes next, the document stays open and the row stays stored.
+    const again = await Room.load("d", store, { ...options, compactAfterUpdates: 1 }, metrics);
+    expect(again.doc.getText("body").toString()).toBe("x");
+    expect(metrics.storedUpdatesSetAside).toBe(1);
+    const back = fakePeer("editor");
+    again.join(back);
+    again.receive(back, updateMessage(typed(8, 0, "y")));
+    expect(back.closedWith).toBeNull();
+    await again.close();
+    expect(store.snapshotsWritten).toBeGreaterThan(0);
+    expect(store.documents.get("d")!.updates).toHaveLength(1);
+    expect((await storedText(store)).length).toBe(2);
+  });
+
+  it("is refused past the number a room holds, without holding up anyone else", async () => {
+    const store = createMemoryStore();
+    const room = await Room.load("d", store, { ...options, flushIntervalMs: 60_000 }, createMetrics());
+    const [waiter, editor] = [fakePeer("waiter"), fakePeer("editor")];
+    room.join(waiter);
+    room.join(editor);
+    let sent = 0;
+    // The reverse of the order they fit in.
+    for (; waiter.closedWith === null && sent < 5000; sent++) room.receive(waiter, updateMessage(typed(9, 5000 - sent, "w")));
+    expect(sent).toBe(1025);
+    expect(waiter.closedWith).toBe(closeCode.rateLimited);
+    room.receive(editor, updateMessage(typed(8, 0, "fine")));
+    expect(editor.closedWith).toBeNull();
+
+    const missing = "m".repeat(5000 - 1024 + 1);
+    const start = performance.now();
+    room.receive(editor, updateMessage(typed(9, 0, missing)));
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(room.doc.getText("body").toString().replace("fine", "")).toBe(missing + "w".repeat(1024));
+    await room.close();
+    expect((await storedText(store)).length).toBe(5005);
+  });
+});
+
+describe("a stored update that can't be used", () => {
+  const damaged: Record<string, Uint8Array[]> = {
+    "can't be decoded": [new Uint8Array([200, 1, 7])],
+    "is longer than can be read back": [update([[7, 0, (e) => gc(e, maxClock)], [7, maxClock, (e) => gc(e, maxClock)]])],
+    "builds on itself": [update([[9, 1, (e) => textAfter(e, 0x44, 9, 1, "x")]]), update([[9, 0, (e) => gc(e, 1)]])],
+    "makes Yjs stop halfway": [Object.values(nestedLists(20_000)).reduce((a, b) => Y.mergeUpdates([a, b]))],
+  };
+  for (const [what, rows] of Object.entries(damaged)) {
+    it(`is set aside and kept when it ${what}, and the document opens with the rest`, async () => {
+      const store = createMemoryStore();
+      await store.appendUpdate("d", textEdit("before "));
+      for (const row of rows) await store.appendUpdate("d", row);
+      await store.appendUpdate("d", textEdit("after "));
+      const metrics = createMetrics();
+      const room = await Room.load("d", store, { ...options, compactAfterUpdates: 1, maxDocumentBytes: 1024 * 1024 }, metrics);
+      expect(metrics.storedUpdatesSetAside).toBe(1);
+      expect(renderMetrics(metrics, { rooms: 0, connections: 0 })).toContain("molat_stored_updates_set_aside_total 1");
+      expect(await room.edit("agent", 0, (doc) => doc.getText("body").insert(0, "new "))).toEqual({ isApplied: true, isSaved: true });
+      await room.close();
+      // The snapshot has everything else, and the row is still there.
+      expect(store.snapshotsWritten).toBeGreaterThan(0);
+      expect(store.documents.get("d")!.updates).toEqual([rows[0]]);
+      const text = await storedText(store);
+      for (const part of ["before ", "after ", "new "]) expect(text).toContain(part);
+    });
+  }
+});
+
+describe("a restore", () => {
+  it("doesn't report success while an earlier edit it builds on is not stored", async () => {
+    const store = createMemoryStore();
+    const append = store.appendUpdate.bind(store);
+    let writes = 0;
+    let failFirst = (): void => {};
+    store.appendUpdate = async (documentId, change) => {
+      if (writes++ === 0) await new Promise<void>((_, reject) => (failFirst = () => reject(new Error("storage down"))));
+      else await append(documentId, change);
+    };
+    const room = await Room.load("d", store, { ...options, flushIntervalMs: 60_000 }, createMetrics());
+    const first = room.edit("agent", 0, (doc) => doc.getText("body").insert(0, "one"));
+    await waitFor(() => writes === 1);
+    const restored = room.restore(textEdit("older"));
+    failFirst();
+    expect((await first).isSaved).toBe(false);
+    await expect(restored).rejects.toThrow("not stored yet");
+    await room.flush();
+    await room.close();
+    expect(await storedText(store)).toBe("older");
   });
 });
 
@@ -353,7 +543,7 @@ describe("on the server", () => {
     server = undefined;
   });
 
-  async function start(store: DocumentStore): Promise<string> {
+  async function start(store: DocumentStore, mcp: McpOptions = {}): Promise<string> {
     server = createCollabServer({
       store,
       authorize: async () => ({ actor: "alice", access: "edit" }),
@@ -361,7 +551,7 @@ describe("on the server", () => {
       compactAfterUpdates: 1000,
       maxMessageBytes: 1024 * 1024,
       encodeIntervalMs: 0,
-      mcp: {},
+      mcp,
     });
     return `127.0.0.1:${(await server.listen(0, "127.0.0.1")).port}`;
   }
@@ -424,6 +614,31 @@ describe("on the server", () => {
     expect(reply.isError).toBe(true);
     expect(reply.structuredContent.error).toMatchObject({ code: "not_saved", details: { opCount: 1, blocks: [{ type: "paragraph" }] } });
     expect(server!.metrics.persistFailures).toBeGreaterThan(0);
+    isDown = false;
+    await waitFor(() => (store.documents.get("d")?.updates.length ?? 0) > 0);
+  });
+
+  it("answers an agent when the document can't open because its last edits can't be stored", async () => {
+    const store = createMemoryStore();
+    const append = store.appendUpdate.bind(store);
+    let isDown = true;
+    store.appendUpdate = async (documentId, update) => {
+      if (isDown) throw new Error("storage down");
+      await append(documentId, update);
+    };
+    const base = await start(store, { documentWaitMs: 200 });
+    const edit = Room.prototype.edit;
+    vi.spyOn(Room.prototype, "edit").mockImplementationOnce(function (this: Room, origin, growth) {
+      this.doc.getText("other").insert(0, "good");
+      return edit.call(this, origin, growth, insertUnencodable);
+    });
+    await insertAsAgent(base);
+    const response = await fetch(`http://${base}/mcp/d`, {
+      method: "POST",
+      headers: { authorization: "Bearer t", "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_document", arguments: {} } }),
+    });
+    expect(((await response.json()) as any).result.structuredContent.error.code).toBe("document_unavailable");
     isDown = false;
     await waitFor(() => (store.documents.get("d")?.updates.length ?? 0) > 0);
   });

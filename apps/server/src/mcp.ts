@@ -64,9 +64,14 @@ export interface McpOptions {
   rate?: Rate;
   /**
    * Documents kept between calls so an unchanged one is not read again, in bytes of their encoded size across rooms.
-   * Memory use is about four times that. The last document read is always kept, so 0 doesn't turn this off. Default `defaultLimits.keptDocumentBytes`.
+   * Memory use is up to about seven times that. The last document read is always kept, so 0 doesn't turn this off. Default `defaultLimits.keptDocumentBytes`.
    */
   maxKeptDocumentBytes?: number;
+  /**
+   * How long a call waits for its document, in ms; past it the answer is `document_unavailable`. A document that is being
+   * closed opens again only once its last edits are stored, so this is what a call meets while storage is down. Default 10 s.
+   */
+  documentWaitMs?: number;
   /** Called after each applied edit (not a dry run), for audit logs. A throw is logged and ignored. */
   onEdit?: (edit: McpEdit) => void;
 }
@@ -83,6 +88,19 @@ export interface McpRouteOptions extends McpOptions {
   onDocumentRead?(): void;
 }
 
+/** `result`, or a rejection when it takes longer than `ms`. */
+async function within<T>(ms: number, result: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`not ready within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([result, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface McpRoute {
   handle(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void>;
 }
@@ -90,6 +108,7 @@ export interface McpRoute {
 /** The protocol versions this endpoint speaks, newest first. */
 const protocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const defaultMaxBodyBytes = 1024 * 1024;
+const defaultDocumentWaitMs = 10_000;
 /** The envelope (request, params, arguments) wraps what the engine allows, which it checks again exactly. */
 const maxRequestNesting = MAX_NESTING + 8;
 /** The key of the top level in `expectedBlocks`. */
@@ -242,7 +261,7 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
         try {
           let room: Room;
           try {
-            room = await held.room;
+            room = await within(options.documentWaitMs ?? defaultDocumentWaitMs, held.room);
           } catch (error) {
             logEvent("error", "mcp.document_load_failed", { documentId, error });
             return void send(response, 200, resultBody(requestId, failure({ code: "document_unavailable", message: "The document could not be loaded.", fix: "Retry later." })));

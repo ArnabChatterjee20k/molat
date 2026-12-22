@@ -66,7 +66,7 @@ Protocol problems are JSON-RPC errors: `-32700` (not JSON), `-32600` (not a requ
 
 - Request bodies: 1 MiB by default (`mcp.maxBodyBytes`), answered with HTTP 413. JSON nested deeper than the engine allows is refused before it is parsed.
 - Calls per actor: 20 a second sustained, 100 at once (`mcp.rate`); past it, HTTP 429 with `Retry-After`.
-- Documents kept between calls: 16 MiB of encoded size across documents by default (`mcp.maxKeptDocumentBytes`), about 64 MiB of memory. Past it, the one read longest ago is read again when needed. The last document read is always kept, so 0 does not turn this off.
+- Documents kept between calls: 16 MiB of encoded size across documents by default (`mcp.maxKeptDocumentBytes`), up to about 110 MiB of memory. Past it, the one read longest ago is read again when needed. The last document read is always kept, so 0 does not turn this off.
 - An edit that would take the document past `maxDocumentBytes` fails with `document_too_large`.
 
 ## Turning it on or off

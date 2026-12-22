@@ -132,7 +132,7 @@ Content-Type: application/json</pre>
 </table>
 </div>
 <p>Every edit tool takes <code>expectedBlocks</code>, the hashes from <code>read_document</code> or <code>search_document</code> of each block the edit addresses (and <code>$root</code>’s <code>rootHash</code> when it gives a top-level index), and an optional <code>dryRun</code>. A dry run checks the edit and returns the operations it would make, and changes nothing.</p>
-<p>An applied edit returns <code>blocks</code> (as they are now), <code>rootHash</code> and <code>saved</code>. <code>saved: true</code> means the edit is stored. <code>saved: false</code> means it was applied and sent to connected editors, but writing it to storage failed; the server keeps it and retries, so do not repeat the edit.</p>
+<p>An applied edit returns <code>blocks</code> (as they are now), <code>rootHash</code> and <code>saved: true</code>: the edit is stored. If it was applied and sent to connected editors but could not be stored yet, the call fails with <code>not_saved</code>; the server keeps the edit and retries, so do not repeat it. <code>document_unavailable</code> means the document could not be loaded or could not take the edit; part of the edit may be in it, so read the document again before you retry.</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-7" data-js-only hidden>Copy</button></div>
 <pre id="code-7">curl -X POST http://127.0.0.1:8080/mcp/doc-42 \

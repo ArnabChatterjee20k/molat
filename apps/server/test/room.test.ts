@@ -888,11 +888,17 @@ describe("Room", () => {
     room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, afterFirst)));
     await room.flush();
     expect(store.snapshotsWritten).toBe(1);
-    expect(store.documents.get("doc")!.updates).toHaveLength(0);
-    const reloaded = await Room.load("doc", store, options, createMetrics());
+    // In a row of its own: a snapshot holds only what is in the document.
+    expect(store.documents.get("doc")!.updates).toHaveLength(1);
+    const reloaded = await Room.load("doc", store, { ...options, compactAfterUpdates: 1 }, createMetrics());
     expect(reloaded.doc.getText("body").toString()).toBe("");
-    Y.applyUpdate(reloaded.doc, first);
+    const [other, reader] = [fakePeer("edit"), fakePeer("edit")];
+    reloaded.join(other);
+    reloaded.join(reader);
+    reloaded.receive(other, updateMessage(first));
     expect(reloaded.doc.getText("body").toString()).toBe("one two");
+    await reloaded.close();
+    expect(store.documents.get("doc")!.updates).toHaveLength(0);
   });
 
   it("does not send a saved count for a corrupt update before closing the connection", async () => {

@@ -4,8 +4,11 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { canEdit, type Authorization } from "./auth.ts";
+import { continuesRemovedContent, isConflicting } from "./conflicting-update.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
+import { HeldUpdates, takeWaiting } from "./held-updates.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
+import { conflictMessage, loadDocument, type LoadedDocument } from "./load-document.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, type Metrics } from "./metrics.ts";
 import { restoreContent } from "./restore.ts";
@@ -36,6 +39,8 @@ export const closeCode = {
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
+/** Origin of an update applied once what it waited for arrived: it goes to every peer. */
+const fromHeld = Symbol("from held");
 /** Origin of the update a restore makes. */
 const restoreOrigin = Symbol("restore");
 /** Presence client ids one connection may hold. y-protocols uses one per Y.Doc, so a few is plenty. */
@@ -71,14 +76,8 @@ const maxReplacedRepliesPerPeer = 1024;
 const defaultMaxHeldReplies = 4096;
 /** Longest list of saved counts a peer may wait on; past it the newest count absorbs the last entry. */
 const maxPendingCounts = 256;
-
-/** True when two buffers (or two absent buffers) hold the same bytes. */
-function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || a.byteLength !== b.byteLength) return false;
-  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
+/** Most updates a room holds that wait for others. A client sends all it has in one when it connects again. */
+const maxHeldUpdates = 1024;
 
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
 export interface Peer {
@@ -153,7 +152,11 @@ export class Room {
   /** The connection currently sending each presence client id. */
   private readonly presencePeers = new Map<number, Peer>();
   /** Updates not yet stored, each with the lowest sequence number it holds. */
-  private pendingUpdates: { update: Uint8Array; seq: number }[] = [];
+  private pendingUpdates: PendingUpdate[] = [];
+  /** Updates that wait for content the document doesn't have yet. */
+  private readonly held: HeldUpdates;
+  /** Stored rows the document does without. */
+  private readonly setAsideRows: Uint8Array[];
   /** Sequence number of the latest update applied from a client; 0 before any. */
   private updateSeq = 0;
   /** Every update up to this sequence number is stored durably. */
@@ -175,6 +178,8 @@ export class Room {
   private hasFailed = false;
   /** False while a change is being applied, and for good once Yjs couldn't finish one: it reports no change after that. */
   private isSettled = true;
+  /** The peer whose update is being applied. */
+  private changeSender: Peer | undefined;
   /** Called when the room fails. Its owner closes it, and loads the document again for whoever comes next. */
   onFailed: (() => void) | undefined;
   private closing: Promise<void> | undefined;
@@ -223,15 +228,17 @@ export class Room {
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
-    const doc = new Y.Doc();
-    if (stored.snapshot) Y.applyUpdate(doc, stored.snapshot);
-    for (const update of stored.updates) Y.applyUpdate(doc, update);
-    return new Room(documentId, doc, store, options, metrics, stored);
+    const loaded = loadDocument(stored);
+    for (const { row, error } of loaded.setAside) {
+      metrics.storedUpdatesSetAside += 1;
+      logEvent("error", "stored-data.update_set_aside", { documentId, bytes: row.byteLength, error });
+    }
+    return new Room(documentId, loaded, store, options, metrics, stored);
   }
 
   private constructor(
     documentId: string,
-    doc: Y.Doc,
+    { doc, held, setAside, withoutRow }: LoadedDocument,
     store: DocumentStore,
     options: RoomOptions,
     metrics: Metrics,
@@ -239,12 +246,15 @@ export class Room {
   ) {
     this.documentId = documentId;
     this.doc = doc;
+    this.held = held;
+    this.setAsideRows = setAside.map(({ row }) => row);
     this.store = store;
     this.options = options;
     this.metrics = metrics;
-    this.updatesSinceSnapshot = stored.updates.length;
+    // Rows that stay in the store whatever happens are no reason to write a snapshot.
+    this.updatesSinceSnapshot = Math.max(0, stored.updates.length - this.keptRows().length);
     this.snapshotVersion = stored.snapshotVersion;
-    this.documentBytes = options.maxDocumentBytes === undefined ? 0 : Y.encodeStateAsUpdate(doc).byteLength;
+    this.documentBytes = options.maxDocumentBytes === undefined ? 0 : Y.encodeStateAsUpdate(doc).byteLength + held.byteLength;
     this.recentFrom = Y.decodeStateVector(Y.encodeStateVector(doc));
     this.computedReplies = options.syncRequestRate && new TokenBucket(options.syncRequestRate);
     this.newerFrom = this.recentFrom;
@@ -254,6 +264,12 @@ export class Room {
     doc.on("afterAllTransactions", () => (this.isSettled = true));
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
     this.awareness.on("update", (change: AwarenessChange) => this.onAwarenessUpdate(change));
+    if (withoutRow !== undefined) this.queueForStorage(withoutRow, true);
+  }
+
+  /** The stored rows a snapshot must neither hold nor replace. */
+  private keptRows(): Uint8Array[] {
+    return [...this.held.rows(), ...this.setAsideRows];
   }
 
   /** The tracked document size: an upper bound of the encoded size, used by the size limit. */
@@ -317,29 +333,24 @@ export class Room {
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     if (this.pendingUpdates.length === 0) return this.storeQueue;
-    const updates = this.pendingUpdates;
+    const batches = batchesOf(this.pendingUpdates);
     this.pendingUpdates = [];
-    /** What goes back to be written again if this fails. */
-    let unsaved = updates;
-    const seq = Math.min(...updates.map((pending) => pending.seq));
-    this.writing.add(seq);
-    try {
-      const batch = updates.length === 1 ? updates[0]!.update : Y.mergeUpdates(updates.map((pending) => pending.update));
-      unsaved = [{ update: batch, seq }];
-      await this.enqueue(() => this.store.appendUpdate(this.documentId, batch));
-    } catch (error) {
-      // Keep the batch so the next flush retries it; clients still hold the edits too.
-      this.writing.delete(seq);
-      this.pendingUpdates.unshift(...unsaved);
+    for (const { seq } of batches) this.writing.add(seq);
+    const writes = await Promise.allSettled(batches.map(({ update }) => this.enqueue(() => this.store.appendUpdate(this.documentId, update))));
+    /** What goes back to be written again: clients still hold these edits too. */
+    const unsaved = batches.filter((_, index) => writes[index]!.status === "rejected");
+    for (const { seq } of batches) this.writing.delete(seq);
+    this.pendingUpdates.unshift(...unsaved);
+    this.metrics.updatesPersisted += batches.length - unsaved.length;
+    this.updatesSinceSnapshot += batches.length - unsaved.length;
+    this.advanceSaved();
+    if (unsaved.length > 0) {
+      const { reason: error } = writes.find((write) => write.status === "rejected") as PromiseRejectedResult;
       this.metrics.persistFailures += 1;
       logEvent("error", "update.persist_failed", { documentId: this.documentId, error });
       if (!this.isClosed) this.scheduleFlush();
       throw error;
     }
-    this.writing.delete(seq);
-    this.metrics.updatesPersisted += 1;
-    this.advanceSaved();
-    this.updatesSinceSnapshot += 1;
     const isSnapshotDue =
       this.updatesSinceSnapshot >= this.options.compactAfterUpdates ||
       (this.options.snapshotIntervalMs !== undefined && Date.now() - this.snapshotAt >= this.options.snapshotIntervalMs);
@@ -357,10 +368,14 @@ export class Room {
     try {
       Y.applyUpdate(target, state);
       this.change(() => restoreContent(this.doc, target, restoreOrigin));
+      this.applyReady();
     } finally {
       target.destroy();
     }
+    const seq = this.updateSeq;
     await this.flush();
+    // An earlier write may still be failing, and what the restore changed builds on it.
+    if (this.savedSeq < seq) throw new Error(`the restore of ${this.documentId} is not stored yet`);
   }
 
   /**
@@ -382,6 +397,7 @@ export class Room {
       }
     }
     this.change(() => change(this.doc));
+    this.applyReady();
     const seq = this.updateSeq;
     try {
       await this.flush();
@@ -447,21 +463,10 @@ export class Room {
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
-    const store = this.doc.store;
-    // Yjs replaces these buffers when the kept-aside content changes and never edits them in place.
-    const pendingStructsBefore = store.pendingStructs?.update ?? null;
-    const pendingDeletesBefore = store.pendingDs;
     this.applyFrom(peer, update);
     // A message that was refused or threw is not counted: only a message the room applied can be confirmed.
     if (!this.peers.has(peer)) return;
     progress.received += 1;
-    // Yjs keeps an update with a gap or a missing dependency aside and fires no update event for it, so nothing would
-    // store it. Queue the message itself: it is replayed in order when the room loads, and until it is stored this
-    // peer's confirmations wait like for any other update. A message that changes what is kept aside is such a message.
-    if (
-      (store.pendingStructs !== null || store.pendingDs !== null) &&
-      !(sameBytes(pendingStructsBefore, store.pendingStructs?.update ?? null) && sameBytes(pendingDeletesBefore, store.pendingDs))
-    ) this.queueForStorage(update);
     progress.lastSeq = this.updateSeq;
     if (peer.wantsSavedCount) {
       const last = progress.counts.at(-1);
@@ -487,7 +492,7 @@ export class Room {
       return;
     }
     const decoded = Y.decodeUpdate(update);
-    if (!isStorable(decoded.structs)) {
+    if (!isStorable(decoded)) {
       logEvent("warn", "update.unstorable", { documentId: this.documentId, actor: peer.authorization.actor });
       this.refuse(peer, "unstorable-update", closeCode.malformedMessage, "change can't be stored");
       return;
@@ -497,21 +502,70 @@ export class Room {
       this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
       return;
     }
-    this.change(() => Y.applyUpdate(this.doc, update, peer), peer);
+    if (isConflicting(this.doc, decoded.structs) || continuesRemovedContent(this.doc, decoded.structs)) {
+      logEvent("warn", "update.conflicting", { documentId: this.documentId, actor: peer.authorization.actor });
+      this.refuse(peer, "conflicting-update", closeCode.malformedMessage, "change conflicts with the document");
+      return;
+    }
+    this.applyUpdate(update, peer, peer);
+    this.applyReady();
   }
 
   /**
-   * Runs `change` on the document, and stops the room when Yjs could not finish it: the document is then ahead of what is
-   * stored and sent, and stays so. A change that throws and still finishes reported whatever it did, like any other.
+   * Applies an update. What the document can't take yet is held, and stored as a row of its own: no `update` event tells
+   * of it, and until it is stored the sender's confirmations wait like for any other update. `row` is the stored row the
+   * update came from, when it has one. An update that can't be applied stops the room, since Yjs may have stopped halfway.
    */
+  private applyUpdate(update: Uint8Array, origin: unknown, sender?: Peer, row?: Uint8Array): void {
+    try {
+      this.change(() => Y.applyUpdate(this.doc, update, origin), sender);
+    } catch (error) {
+      throw this.fail(error, sender);
+    }
+    if (sender !== undefined && this.held.size >= maxHeldUpdates && takeWaiting(this.doc) !== undefined) {
+      // Not kept and not confirmed: the sender still has it, and nobody else is held up.
+      countLimitHit(this.metrics, "held-updates");
+      this.refuse(sender, "rate-limited", closeCode.rateLimited, "too many updates waiting for others");
+      return;
+    }
+    const held = this.held.take(row);
+    if (held === undefined || row !== undefined) return;
+    if (this.options.maxDocumentBytes !== undefined) this.documentBytes += held.update.byteLength;
+    this.queueForStorage(held.update, true);
+  }
+
+  /** Goes on without a stored row, which stays in the store. */
+  private setAside(row: Uint8Array, error: unknown): void {
+    this.setAsideRows.push(row);
+    this.metrics.storedUpdatesSetAside += 1;
+    logEvent("error", "stored-data.update_set_aside", { documentId: this.documentId, bytes: row.byteLength, error });
+  }
+
+  /** Applies held updates whose turn has come. One that fails is nobody's fault who is here, so everyone may come back. */
+  private applyReady(): void {
+    for (let ready = this.held.takeReady(); ready.length > 0; ready = this.held.takeReady()) {
+      for (const { update, row } of ready) {
+        const { structs } = Y.decodeUpdate(update);
+        const isUnusable = continuesRemovedContent(this.doc, structs);
+        if (isUnusable || isConflicting(this.doc, structs)) this.setAside(row, new Error(conflictMessage));
+        if (!isUnusable) this.applyUpdate(update, fromHeld, undefined, row);
+      }
+    }
+  }
+
+  /** Runs `change` on the document, and stops the room when Yjs could not finish it or its result can't be stored. */
   private change(change: () => void, sender?: Peer): void {
+    this.changeSender = sender;
     try {
       change();
     } catch (error) {
       if (this.isSettled) throw error;
       throw this.fail(error, sender);
+    } finally {
+      this.changeSender = undefined;
     }
     if (!this.isSettled) throw this.fail(new Error("a change was not finished"), sender);
+    if (this.hasFailed) throw new RoomFailedError(this.documentId);
   }
 
   /**
@@ -654,7 +708,7 @@ export class Room {
   /** Keeps a full encode of the document, however it came about: as the size measure, and as the cached full reply. */
   private tookFullState(state: Uint8Array, now = performance.now()): void {
     if (this.options.maxDocumentBytes !== undefined) {
-      this.documentBytes = state.byteLength;
+      this.documentBytes = state.byteLength + this.held.byteLength;
       this.isDocumentBytesExact = true;
       this.documentBytesMeasuredAt = now;
     }
@@ -821,6 +875,14 @@ export class Room {
   }
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
+    let decoded: DecodedUpdate;
+    try {
+      decoded = Y.decodeUpdate(update);
+    } catch (error) {
+      // Stored, it could never be loaded.
+      this.fail(error, this.changeSender);
+      return;
+    }
     // Queued before anything else that could fail, so a change in the document is always stored. Edits taken in from a
     // snapshot already are.
     if (origin !== fromStore) {
@@ -829,15 +891,14 @@ export class Room {
       this.queueForStorage(update);
     }
     try {
-      this.shareUpdate(update, origin);
+      this.shareUpdate(update, decoded, origin);
     } catch (error) {
       this.fail(error);
     }
   }
 
   /** Sends an update to every peer but the one it came from, and remembers it for those who ask later. */
-  private shareUpdate(update: Uint8Array, origin: unknown): void {
-    const decoded = Y.decodeUpdate(update);
+  private shareUpdate(update: Uint8Array, decoded: DecodedUpdate, origin: unknown): void {
     // The up-to-date reply carries no structs, only the delete set, so an update that deletes nothing (typing) keeps it.
     if (decoded.ds.clients.size > 0) this.inSyncFrame = undefined;
     const ends = new Map<number, number>();
@@ -881,10 +942,10 @@ export class Room {
     }
   }
 
-  /** Numbers an update and queues it for the next write. */
-  private queueForStorage(update: Uint8Array): void {
+  /** Numbers an update and queues it for the next write; with `isHeld`, in a row of its own. */
+  private queueForStorage(update: Uint8Array, isHeld = false): void {
     this.updateSeq += 1;
-    this.pendingUpdates.push({ update, seq: this.updateSeq });
+    this.pendingUpdates.push({ update, seq: this.updateSeq, isHeld });
     this.scheduleFlush();
   }
 
@@ -970,14 +1031,18 @@ export class Room {
         // A snapshot of a document that is ahead of its updates would store what the room could not take.
         if (this.hasFailed) throw new RoomFailedError(this.documentId);
         const state = this.encodeDocument();
+        const keptRows = this.keptRows();
         // Compaction encodes the whole document anyway, so the size limit gets an exact measure for free.
         this.measureDocument(state);
-        const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion);
+        const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion, keptRows);
         this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
         this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
-        if (!this.hasFailed) this.change(() => Y.applyUpdate(this.doc, snapshot.state, fromStore));
+        if (!this.hasFailed) {
+          this.applyUpdate(snapshot.state, fromStore);
+          this.applyReady();
+        }
       });
       this.metrics.snapshotsWritten += 1;
       this.compactFailures = 0;
@@ -996,6 +1061,29 @@ export class Room {
     const run = this.storeQueue.then(task);
     this.storeQueue = run.catch(() => {});
     return run;
+  }
+}
+
+/** An update to store, and the lowest sequence number it holds. */
+interface PendingUpdate {
+  readonly update: Uint8Array;
+  readonly seq: number;
+  /** It waits for others, so it is never merged with them: its row stays until it is applied. */
+  readonly isHeld: boolean;
+}
+
+/** What to write for `pending`: everything that fits in one row merged, each held update on its own. */
+function batchesOf(pending: readonly PendingUpdate[]): PendingUpdate[] {
+  const held = pending.filter((update) => update.isHeld);
+  const others = pending.filter((update) => !update.isHeld);
+  if (others.length < 2) return [...others, ...held];
+  try {
+    const update = Y.mergeUpdates(others.map((other) => other.update));
+    Y.decodeUpdate(update);
+    return [{ update, seq: others[0]!.seq, isHeld: false }, ...held];
+  } catch (error) {
+    logEvent("warn", "updates.merge_failed", { error });
+    return [...pending];
   }
 }
 

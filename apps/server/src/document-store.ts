@@ -42,8 +42,10 @@ export interface DocumentStore {
    * The snapshot is `state` merged with those updates, and with the current snapshot when it isn't
    * `basedOnVersion`, so updates from other writers survive. Returns its version and its full content,
    * which the caller applies so it holds everything the snapshot holds.
+   * Every row equal to one of `keptRows` stays as it is and is not part of the snapshot: those hold updates that wait for
+   * others, or that could not be read. So does any other row that can't be read.
    */
-  compact(documentId: string, state: Uint8Array, basedOnVersion: number | null): Promise<Snapshot>;
+  compact(documentId: string, state: Uint8Array, basedOnVersion: number | null, keptRows?: readonly Uint8Array[]): Promise<Snapshot>;
   /** True when the backing services answer. Used by /readyz. */
   isReady(): Promise<boolean>;
   /** The document's restore points, newest first. Stores without restore points leave these out. */

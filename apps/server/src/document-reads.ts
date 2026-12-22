@@ -15,7 +15,7 @@ export interface DocumentReadsOptions {
   schema: SchemaSpec;
   /**
    * Most kept across rooms, in bytes of the documents' encoded size; past it the one read longest ago is dropped. The last
-   * one read is always kept. A kept document may use about four times its size in heap; one of many small values, which
+   * one read is always kept. A kept document may use up to about seven times its size in heap; one of many small values, which
    * take more than that, counts for more.
    */
   maxKeptBytes: number;

@@ -10,7 +10,9 @@ import {
 import type { Sql } from "postgres";
 import * as Y from "yjs";
 import type { DocumentStore, RestorePoint, StoredDocument } from "./document-store.ts";
+import { isSame } from "./held-updates.ts";
 import { logEvent } from "./log.ts";
+import { isReadableRow } from "./storable-update.ts";
 
 /** Object key of a document's snapshot. */
 export function snapshotKey(documentId: string, version: number): string {
@@ -54,8 +56,10 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
         insert into document_updates (document_id, payload) select id, ${asBuffer(update)} from document`;
     },
 
-    async compact(documentId, state, basedOnVersion) {
-      const { exists, version: previous, rows } = await readPointerAndRows(documentId);
+    async compact(documentId, state, basedOnVersion, keptRows = []) {
+      const { exists, version: previous, rows: stored } = await readPointerAndRows(documentId);
+      // A row another server wrote may be one the caller never read, and one that can't be read would spoil the snapshot.
+      const rows = stored.filter(({ payload }) => !keptRows.some((kept) => isSame(kept, payload)) && isReadableRow(payload));
       if (!exists) throw new Error(`cannot compact unknown document ${documentId}`);
       // Fold in what the caller may not hold: rows another writer appended, and a snapshot another writer made.
       const parts = [state, ...rows.map((row) => row.payload)];
