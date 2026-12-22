@@ -102,10 +102,15 @@ block always stays in its text. Moving a block never touches its text.
   The text reads the same, and clients from before #788 read it the same way. They still write the old way, so
   formatting can spread when one of them takes part. Text it has spread to in a stored document can't be
   told from text someone formatted, so nothing repairs it.
-- **Reading a change writes nothing** (`src/text-delta.ts`). Yjs's `event.delta` deletes markers that
-  look redundant. While an update waits for one it builds on, Yjs has applied only its deletions, so a marker that is
-  needed can look so. Someone who edits in that state still stores the formatting they see at
-  that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
+- **Our reading of a change writes nothing** (`src/text-delta.ts`). Yjs's `event.delta` deletes markers
+  that look redundant. While an update waits for one it builds on, Yjs has applied only its deletions,
+  so a marker that is needed can look so. Someone who edits in that state still stores the formatting
+  they see at that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
+  A client that only watches can still write, rarely: after a remote change, Yjs's own cleanup deletes
+  markers it finds redundant, and that deletion is sent to everyone.
+- **Only strings, embeds and shared types are content.** A peer can store other kinds of item in a
+  shared text. Nothing shows them, but Yjs counts them in its indexes, so typing in such a text can
+  land in the wrong place (#808).
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
   types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
   text at once, and both are stored. The text then shows only one, the same on every replica: the

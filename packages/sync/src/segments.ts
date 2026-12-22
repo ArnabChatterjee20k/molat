@@ -72,12 +72,13 @@ export function boundaryEmbed(boundary: Boundary): BoundaryEmbed {
 }
 
 function asBoundary(embed: object): Boundary | undefined {
-  const { block, boundary } = embed as Partial<BoundaryEmbed>;
+  // A peer can store null as an embed.
+  const { block, boundary } = (embed ?? {}) as Partial<BoundaryEmbed>;
   return typeof block === "string" && typeof boundary === "string" ? { block, token: boundary } : undefined;
 }
 
 function isEnd(embed: object): boolean {
-  return (embed as { end?: unknown }).end === true;
+  return (embed as { end?: unknown } | null)?.end === true;
 }
 
 /** Whether an insert is a boundary or an end marker: segments keep no attributes for them. */

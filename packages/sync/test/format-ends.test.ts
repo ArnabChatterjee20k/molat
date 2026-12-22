@@ -153,45 +153,90 @@ it("reading an update that waits for another deletes no formatting from an edito
 });
 
 describe("two and three people formatting and editing overlapping text at once", () => {
-  const marks: readonly Mark[] = [link("a"), link("b"), colour("red"), colour("blue"), { type: "bold" }, { type: "italic" }, { type: "font", attrs: { name: "mono" } }, { type: "code" }];
+  /** The marks one session uses. With one kind, its edits meet more often. */
+  const palettes: readonly (readonly Mark[])[] = [
+    [link("a"), link("b")],
+    [colour("red"), colour("blue")],
+    [{ type: "bold" }],
+    [{ type: "font", attrs: { name: "mono" } }, { type: "font", attrs: { name: "sans" } }],
+    [link("a"), link("b"), colour("red"), { type: "bold" }, { type: "italic" }, { type: "font", attrs: { name: "mono" } }, { type: "code" }],
+  ];
   /** A character no other text in the session has, so it can be followed wherever it goes. */
   const character = (n: number): string => String.fromCharCode(0x4e00 + n);
+  /** A place in a paragraph. Three quarters are where its formatting changes: that is where edits meet. */
+  const place = fc.record({ pick: fc.nat(), isAtEdge: fc.constantFrom(true, true, true, false) });
   const step = fc.record({
     who: fc.nat(),
-    kind: fc.constantFrom("add", "add", "add", "clear", "clear", "insert", "delete", "split", "merge", "undo", "redo"),
+    kind: fc.constantFrom("add", "add", "add", "add", "add", "add", "clear", "clear", "clear", "clear", "clear", "clear", "insert", "insert", "delete", "delete", "split", "merge", "undo", "redo"),
     block: fc.nat(),
-    from: fc.nat(),
-    length: fc.integer({ min: 1, max: 6 }),
-    mark: fc.constantFrom(...marks),
+    from: place,
+    to: place,
+    mark: fc.nat(),
     deliveries: fc.array(fc.nat(), { maxLength: 3 }),
   });
-  const content = fc.array(fc.record({ length: fc.integer({ min: 1, max: 4 }), marks: fc.subarray([...marks.slice(0, 1), ...marks.slice(2, 3), ...marks.slice(4, 7)], { maxLength: 2 }) }), { minLength: 1, maxLength: 4 });
+  const content = fc.array(fc.record({ length: fc.integer({ min: 1, max: 3 }), mark: fc.option(fc.nat(), { freq: 2 }) }), { minLength: 3, maxLength: 6 });
+  const session = fc.record({
+    count: fc.integer({ min: 2, max: 3 }),
+    palette: fc.constantFrom(...palettes),
+    paragraphs: fc.oneof({ weight: 3, arbitrary: fc.array(content, { minLength: 1, maxLength: 1 }) }, { weight: 1, arbitrary: fc.array(content, { minLength: 2, maxLength: 2 }) }),
+    steps: fc.array(step, { minLength: 9, maxLength: 15, size: "max" }),
+    /** Everyone edits from the same state for this many steps, then syncs. Null: updates arrive now and then, in any order. */
+    round: fc.option(fc.integer({ min: 3, max: 5 }), { freq: 5 }),
+  });
   const characters = (doc: Doc): Map<string, readonly string[]> =>
     new Map(doc.blocks.flatMap((block) => (block.content ?? []).flatMap((inline) => ("text" in inline ? [...inline.text].map((c) => [c, (inline.marks ?? []).map(nameOf)] as const) : []))));
 
   it("leaves the marks of every character outside the edited ranges as they were, for everyone", () => {
     fc.assert(
-      fc.property(fc.integer({ min: 2, max: 3 }), fc.array(content, { minLength: 1, maxLength: 3 }), fc.array(step, { maxLength: 14 }), (count, paragraphs, steps) => {
+      fc.property(session, ({ count, palette, paragraphs, steps, round }) => {
+        const markAt = (n: number): Mark => palette[n % palette.length]!;
         let used = 0;
         const next = (length: number): string => Array.from({ length }, () => character(used++)).join("");
-        const { sides, waiting, deliver, sync } = open(paragraphs.map((runs, i) => p(`p${i}`, ...runs.map((run): Inline => ({ text: next(run.length), marks: run.marks })))), count);
-        const before = characters(sides[0]!.editor.doc);
-        /** Characters someone formatted, and with which kind of mark; "code" takes the others away too. */
-        const touched = new Map<string, Set<string>>();
-        /** Characters someone deleted. Undo puts them back as new text, which takes part in what others format around it. */
-        const deleted = new Set<string>();
-        for (const { who, kind, block, from, length, mark, deliveries } of steps) {
+        const { sides, waiting, deliver, sync } = open(paragraphs.map((runs, i) => p(`p${i}`, ...runs.map((run): Inline => ({ text: next(run.length), marks: run.mark === null ? [] : [markAt(run.mark)] })))), count);
+        let before = characters(sides[0]!.editor.doc);
+        /** Characters someone formatted since `before`, and with which kind of mark; "code" takes the others away too. */
+        let touched = new Map<string, Set<string>>();
+        /** Characters someone deleted since then. Undo puts them back as new text, which takes part in what others format around it. */
+        let deleted = new Set<string>();
+        /** The same for the whole session: undo and redo can reach all of it. */
+        const everTouched = new Map<string, Set<string>>();
+        const everDeleted = new Set<string>();
+        const touch = (into: Map<string, Set<string>>, c: string, kinds: Iterable<string>): void => void into.set(c, new Set([...(into.get(c) ?? []), ...kinds]));
+        const syncAndCompare = (): void => {
+          const now = characters(sync());
+          for (const [c, marksNow] of now) {
+            const kinds = touched.get(c);
+            const marksBefore = before.get(c);
+            // Code and other marks hide or remove each other, so where one of them came the rest may change too.
+            if (marksBefore === undefined || deleted.has(c) || kinds?.has("code") === true || (kinds !== undefined && [...marksBefore, ...marksNow].includes("code"))) continue;
+            const untouched = (names: readonly string[]): string[] => names.filter((name) => kinds?.has(name.split(":")[0]!) !== true);
+            expect(untouched(marksNow), `the marks of ${c}`).toEqual(untouched(marksBefore));
+          }
+          before = now;
+          touched = new Map();
+          deleted = new Set();
+        };
+        steps.forEach(({ who, kind, block, from, to, mark: n, deliveries }, i) => {
+          if (round !== null && i > 0 && i % round === 0) syncAndCompare();
+          const mark = markAt(n);
           const { editor, ydoc } = sides[who % count]!;
           // Updates arrive in any order. While one waits for another, Yjs has only its deletions applied, so
           // its text can show formatting that is about to end. Nobody edits then: see LAYOUT.md.
-          if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) continue;
+          if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) return;
           const { blocks } = editor.doc;
           const { id: blockId, content: inlines = [] } = blocks[block % blocks.length]!;
-          const text = inlines.map((inline) => ("text" in inline ? inline.text : "*")).join("");
-          const start = from % (text.length + 1);
-          const end = Math.min(text.length, start + length);
-          if (kind === "undo") editor.run("undo");
-          else if (kind === "redo") editor.run("redo");
+          const texts = inlines.map((inline) => ("text" in inline ? inline.text : "*"));
+          const text = texts.join("");
+          const edges = [0];
+          for (const run of texts) edges.push(edges.at(-1)! + run.length);
+          const offsetOf = ({ pick, isAtEdge }: { pick: number; isAtEdge: boolean }): number => (isAtEdge ? edges[pick % edges.length]! : pick % (text.length + 1));
+          const start = Math.min(offsetOf(from), offsetOf(to));
+          const end = Math.max(offsetOf(from), offsetOf(to));
+          if (kind === "undo" || kind === "redo") {
+            editor.run(kind);
+            for (const [c, kinds] of everTouched) touch(touched, c, kinds);
+            for (const c of everDeleted) deleted.add(c);
+          }
           else if (kind === "split") editor.apply({ ops: [{ type: "split_block", blockId, offset: start, newBlockId: `s${used++}` }], actor: editor.actor });
           else if (kind === "merge") {
             const into = blocks[(block % blocks.length) - 1];
@@ -203,21 +248,16 @@ describe("two and three people formatting and editing overlapping text at once",
               : kind === "clear" ? { type: "remove_mark", blockId, from: start, to: end, markType: mark.type }
               : { type: "remove_inline", blockId, offset: start, length: end - start };
             editor.apply({ ops: [op], actor: editor.actor });
-            for (const c of text.slice(start, end)) if (kind === "delete") deleted.add(c);
-            else touched.set(c, (touched.get(c) ?? new Set()).add(mark.type));
+            for (const c of text.slice(start, end)) {
+              if (kind === "delete") for (const into of [deleted, everDeleted]) into.add(c);
+              else for (const into of [touched, everTouched]) touch(into, c, [mark.type]);
+            }
           }
-          for (const pick of deliveries) if (waiting.length > 0) deliver(pick);
-        }
-        for (const [c, marksNow] of characters(sync())) {
-          const kinds = touched.get(c);
-          const marksBefore = before.get(c);
-          // Code and other marks hide or remove each other, so where one of them came the rest may change too.
-          if (marksBefore === undefined || deleted.has(c) || kinds?.has("code") === true) continue;
-          const untouched = (names: readonly string[]): string[] => names.filter((name) => kinds?.has(name.split(":")[0]!) !== true);
-          expect(untouched(marksNow), `the marks of ${c}`).toEqual(untouched(marksBefore));
-        }
+          if (round === null) for (const pick of deliveries) if (waiting.length > 0) deliver(pick);
+        });
+        syncAndCompare();
       }),
       { numRuns: propertyRuns() },
     );
-  });
+  }, 60_000);
 });

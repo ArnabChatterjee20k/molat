@@ -3,9 +3,17 @@ import { isSameJson } from "./peer-json.ts";
 import type { DeltaOp } from "./segments.ts";
 
 /**
+ * Whether a shared text shows this content: strings, embeds and shared types, as in Yjs's own
+ * `toDelta`. A peer can store other kinds in a text (`ContentAny`, `ContentJSON`, `ContentBinary`,
+ * `ContentDoc`). Yjs counts those in its indexes, but nothing shows them.
+ */
+export const isShownContent = (content: Y.Item["content"]): content is Y.ContentString | Y.ContentEmbed | Y.ContentType =>
+  content instanceof Y.ContentString || content instanceof Y.ContentEmbed || content instanceof Y.ContentType;
+
+/**
  * What a transaction changed in a shared text, like Yjs's `event.delta`, but only read. Yjs's own also
  * deletes formatting markers that look redundant. While an update waits for one it builds on, a marker
- * can look so although it is needed, and an editor that only watches would delete it for everyone (#788).
+ * can look so although it is needed, and reading the change would delete it for everyone (#788).
  * Read it while the observers run: afterwards Yjs drops the deleted content.
  */
 export function deltaOf(event: Y.YTextEvent): DeltaOp[] {
@@ -45,10 +53,10 @@ export function deltaOf(event: Y.YTextEvent): DeltaOp[] {
       if (isSameJson(before.get(key) ?? null, now)) changed.delete(key);
       else changed.set(key, now);
       isApart = true;
-    } else if (item.countable) {
+    } else if (isShownContent(content)) {
       if (isNew && !item.deleted) {
         if (content instanceof Y.ContentString) push({ insert: content.str }, after);
-        else for (const value of content.getContent()) push({ insert: value as object }, after);
+        else push({ insert: content.getContent()[0] as object }, after);
       } else if (wasThere && item.deleted) push({ delete: item.length }, changed);
       else if (wasThere) push({ retain: item.length }, changed);
     }

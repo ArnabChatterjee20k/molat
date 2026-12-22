@@ -352,7 +352,7 @@ export function atomToEmbed(atom: InlineAtom): Record<string, unknown> {
 }
 
 export function embedToAtom(embed: object, marks: Mark[]): InlineAtom {
-  const { type, attrs, extra } = embed as { type?: unknown; attrs?: unknown; extra?: unknown };
+  const { type, attrs, extra } = (embed ?? {}) as { type?: unknown; attrs?: unknown; extra?: unknown };
   const atom: { type: string; attrs?: Attrs; marks?: Mark[]; extra?: Attrs } = { type: typeof type === "string" ? type : "" };
   const accepted = readPeerAttrs(attrs);
   if (accepted !== undefined) atom.attrs = accepted;
