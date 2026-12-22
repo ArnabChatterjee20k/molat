@@ -19,7 +19,8 @@
 //                     format suggestions come with #352); of the review marks themselves it is
 //                     refused, since only suggestion mode and the review commands write those
 // Everything in the actor's own pending inserted block is new, so edits inside it stay direct; so is
-// undoing an own pending split by joining it back. A block suggested for removal counts as gone: joins
+// undoing an own pending split by joining it back. What was there before, or is put there directly (see
+// direct-edit.ts), is not: the inserted block then says that it `holdsKept`, and rejecting keeps it. A block suggested for removal counts as gone: joins
 // pass over it, deleting or changing more in it does nothing, and nothing new goes into it. All block suggestions of one transaction share one id.
 //
 // Which typed text joins one suggestion ("consecutive typing"): text inserted at the point where the
@@ -257,6 +258,40 @@ export function holdKept(d: Draft, around: Block): Result {
   return plain(d, { type: "set_block", blockId: around.id, suggestion: { ...insert, holdsKept: true } });
 }
 
+/** The text at [from, to) of a block that is new with `inserted` isn't part of that suggestion: the rest becomes inserted text of that suggestion, and the block itself is kept. */
+export function keepText(d: Draft, id: BlockId, inserted: Block, from: number, to: number): Result {
+  const { suggestion, author } = inserted.suggestion!;
+  const mark = { type: INSERTION_MARK, attrs: { suggestion, author: author as unknown as Attrs } };
+  // The stretches around it that no insertion covers yet.
+  const stretches: { from: number; to: number }[] = [];
+  let at = 0;
+  for (const inline of blockOf(d.run.view, id)!.content!) {
+    const end = at + inlineLength(inline);
+    if (!inline.marks?.some((own) => own.type === INSERTION_MARK)) {
+      for (const [start, stop] of [[at, Math.min(end, from)], [Math.max(at, to), end]] as const) {
+        const last = stretches[stretches.length - 1];
+        if (start >= stop) continue;
+        if (last?.to === start) last.to = stop;
+        else stretches.push({ from: start, to: stop });
+      }
+    }
+    at = end;
+  }
+  // A schema without the mark can't tell the two apart: all of it is kept.
+  if (d.state.schema.marks.has(INSERTION_MARK)) {
+    for (const stretch of stretches) {
+      const marked = plain(d, { type: "add_mark", blockId: id, ...stretch, mark });
+      if (!marked.ok) return marked;
+    }
+  }
+  const parentId = placeOf(d.run.view, id)!.parentId;
+  const outer = inserted.id !== id ? inserted : parentId === null ? undefined : insertedAround(d, parentId);
+  const held = outer ? holdKept(d, outer) : ok();
+  if (!held.ok) return held;
+  // Someone else's suggestion on it says that it isn't new.
+  return blockOf(d.run.view, id)!.suggestion?.kind === "insert" ? plain(d, { type: "set_block", blockId: id, suggestion: null }) : ok();
+}
+
 /** Gives a block that was put in `around` as part of it that suggestion, where `around` holds blocks that are not. */
 function markNewIn(d: Draft, id: BlockId, around: Block): Result {
   if (!around.suggestion!.holdsKept) return ok();
@@ -408,8 +443,14 @@ function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
 
 /** A join made for real: split suggestions that point at the joined block now point at the block it joined. */
 function joinForReal(d: Draft, op: Extract<Operation, { type: "merge_block" }>): Result {
+  // Text that isn't new, joining a suggested new block, stays when that block is rejected.
+  const inserted = insertedAround(d, op.blockId) ? undefined : insertedAround(d, op.intoBlockId);
+  const start = contentLength(blockOf(d.run.view, op.intoBlockId)!.content!);
   const result = plain(d, op);
-  return result.ok ? repointSplits(d, op.blockId, op.intoBlockId) : result;
+  if (!result.ok) return result;
+  const end = contentLength(blockOf(d.run.view, op.intoBlockId)!.content!);
+  const kept = inserted && end > start ? keepText(d, op.intoBlockId, inserted, start, end) : ok();
+  return kept.ok ? repointSplits(d, op.blockId, op.intoBlockId) : kept;
 }
 
 function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "merge_block" }>): Result {

@@ -27,6 +27,8 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
   command: fc.constantFrom<Edit["command"]>("insertText", "insertText", "splitBlock", "splitBlock", "joinBackward", "toggleContainer", "toggleContainer", "toggleList", "setBlockType", "move", "insert", "deleteSelection"),
 });
 
+const edit = (isDirect: boolean, command: Edit["command"], at: number, to = 0, offset = 0): Edit => ({ isDirect, command, at, to, offset });
+
 type Shape = "text" | "empty" | { readonly quote: readonly Shape[] } | { readonly list: readonly Shape[] };
 const textArb = fc.constantFrom<Shape>("text", "text", "empty");
 const shapeArb = fc.oneof(
@@ -169,7 +171,19 @@ describe("suggestions and direct edits in the same blocks (property)", () => {
   it("accepting and rejecting never delete text that was there or was typed directly, and rejecting all leaves no suggested text", () => {
     fc.assert(
       fc.property(fc.array(shapeArb, { minLength: 1, maxLength: 3 }), fc.array(editArb, { maxLength: 8 }), fc.array(fc.nat(), { maxLength: 20 }), fc.array(fc.boolean(), { minLength: 1, maxLength: 20 }), check),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        examples: [
+          // Text typed in a former place, joined into the block before it.
+          [[{ quote: ["text", "text"] }], [edit(false, "toggleList", 4), edit(true, "insertText", 30), edit(true, "joinBackward", 14)], [], [false]],
+          // A suggested Enter whose first half is now a suggested new block.
+          [["text", { list: ["text"] }], [edit(false, "insert", 0), edit(false, "splitBlock", 5, 0, 1), edit(true, "deleteSelection", 0, 22, 1)], [], [false]],
+          // An item made directly in a suggested list, moved out of it by the list's author.
+          [["text", "text"], [edit(false, "toggleList", 0, 23), edit(true, "splitBlock", 2), edit(false, "splitBlock", 2)], [], [false]],
+          // Text typed directly after a suggested Enter that is taken back into a suggested new block.
+          [[{ quote: ["text"] }], [edit(false, "splitBlock", 9, 0, 1), edit(true, "insertText", 2), edit(false, "insert", 0), edit(true, "deleteSelection", 0, 26, 1), edit(false, "deleteSelection", 0, 1, 1)], [], [false]],
+        ],
+      },
     );
   });
 });
