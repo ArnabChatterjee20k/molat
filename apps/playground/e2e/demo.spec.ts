@@ -379,6 +379,8 @@ for (const width of [1280, 375]) {
 
     await page.getByRole("button", { name: "Go online" }).click();
     await expect(waiting).toBeHidden();
+    // Everything is sent: Ben's popover shows the thread as it is when he opens it.
+    await expect(page.locator("#sync-status")).toContainText("Synced");
     await b.select("start");
     await b.select("title");
     await page.keyboard.press("ArrowLeft");
@@ -420,6 +422,8 @@ test("Ana's waiting replies stay in view when the connection drops again before 
   await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Go online" }).click();
+  // Everything is sent: Ben's popover shows the thread as it is when he opens it.
+  await expect(page.locator("#sync-status")).toContainText("Synced");
   const b = pane(page, "b");
   await b.select("title");
   await page.keyboard.press("ArrowLeft");
