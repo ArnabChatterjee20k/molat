@@ -26,6 +26,8 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const positions = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();
   for (const [id, entry] of entries) {
+    // A peer can put anything in the map; only Y.Maps are blocks.
+    if (!(entry instanceof Y.Map)) continue;
     // Every block is stored with its parent (null at the top). A missing one is a value still on its
     // way (an update that arrived early deleted the old one): the block is not placed until it lands.
     if (!entry.has(field.parent)) continue;

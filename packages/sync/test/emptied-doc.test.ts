@@ -1,10 +1,11 @@
 // A document whose last blocks two people remove or move away together shows one empty paragraph (#737).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import fc from "fast-check";
 import { createEditor, createSchema, type Block, type Doc, type Editor, type Operation, type SchemaSpec, defaultSchemaSpec } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
+import { textsOf } from "../src/layout.ts";
 import { placeholderOf, storePlaceholder } from "../src/placeholder.ts";
 
 const fromPeer = Symbol("peer");
@@ -209,7 +210,7 @@ describe("a document emptied by two people (#737)", () => {
     const { sides } = emptied();
     const placeholder = placeholderOf(sides[0]!.ydoc, undefined)!;
     const ydoc = new Y.Doc();
-    storePlaceholder(ydoc, placeholder);
+    ydoc.transact((transaction) => storePlaceholder(transaction, placeholder));
     expect({ id: placeholder.block.id, client: placeholder.client, update: Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64") }).toMatchInlineSnapshot(`
       {
         "client": 2808176160255849,
@@ -220,19 +221,213 @@ describe("a document emptied by two people (#737)", () => {
   });
 });
 
+describe("the first edit to the paragraph of an emptied document (#754)", () => {
+  /** Delivers one side's updates, written since the document was emptied, to another. */
+  const deliver = (to: { ydoc: Y.Doc }, ...updates: Uint8Array[]): void => updates.forEach((update) => Y.applyUpdate(to.ydoc, update, fromPeer));
+
+  it("leaves a peer's waiting text for the editor to show", () => {
+    const { sides, sync } = emptied(3);
+    const [a, b, c] = [sides[0]!, sides[1]!, sides[2]!];
+    apply(a.editor, { type: "set_block", blockId: a.editor.doc.blocks[0]!.id, blockType: "heading", attrs: { level: 1 } });
+    deliver(c, a.writes.at(-1)!);
+    type(c.editor, "from c");
+    deliver(b, c.writes.at(-1)!);
+    expect(b.ydoc.store.pendingStructs).not.toBeNull();
+    type(b.editor, "B");
+    expect(b.editor.doc).toEqual(readDoc(b.ydoc));
+    expect(["Bfrom c", "from cB"]).toContain(textOf(b.editor.doc)[0]);
+    deliver(b, a.writes.at(-1)!);
+    sync();
+    type(c.editor, "again ");
+    sync();
+    expect(textOf(b.editor.doc)[0]).toHaveLength("Bfrom cagain ".length);
+  });
+
+  it("goes with the paragraph when a peer's waiting change removed it", () => {
+    const { sides, sync } = emptied();
+    const [a, b] = [sides[0]!, sides[1]!];
+    const { id } = a.editor.doc.blocks[0]!;
+    type(a.editor, "x");
+    apply(a.editor, { type: "insert_block", parentId: null, index: 1, block: p("z", "kept") });
+    remove(a.editor, id);
+    deliver(b, a.writes.at(-1)!);
+    expect(b.ydoc.store.pendingDs).not.toBeNull();
+    type(b.editor, "B");
+    expect(b.editor.doc).toEqual(readDoc(b.ydoc));
+    sync();
+    expect(textOf(b.editor.doc)).toEqual(["kept"]);
+  });
+
+  it("applies what was waiting only after a transaction the host opened around the edit", () => {
+    const { sides, sync } = emptied();
+    const [a, b] = [sides[0]!, sides[1]!];
+    type(a.editor, "x");
+    type(a.editor, "y");
+    deliver(b, a.writes.at(-1)!);
+    b.ydoc.transact(() => type(b.editor, "B"));
+    expect(b.editor.doc).toEqual(readDoc(b.ydoc));
+    sync();
+    expect(textOf(b.editor.doc)[0]).toHaveLength(3);
+  });
+
+  it("is this client's own edit: it keeps its client id, with no warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { ydoc, editor } = emptied().sides[0]!;
+      const { clientID } = ydoc;
+      const isLocal: boolean[] = [];
+      ydoc.on("afterTransaction", (transaction: Y.Transaction) => isLocal.push(transaction.local));
+      type(editor, "x");
+      expect(isLocal).toEqual([true]);
+      expect(ydoc.clientID).toBe(clientID);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  const reserved = (ydoc: Y.Doc) => placeholderOf(ydoc, undefined)!;
+  /** An update that writes with `write` as `client`. */
+  const writtenAs = (client: number, write: (ydoc: Y.Doc) => void, since?: Uint8Array): Uint8Array => {
+    const ydoc = new Y.Doc();
+    ydoc.clientID = client;
+    write(ydoc);
+    return Y.encodeStateAsUpdate(ydoc, since);
+  };
+  const others: [string, (ydoc: Y.Doc) => Uint8Array][] = [
+    ["an item in another map, as its client", (ydoc) => writtenAs(reserved(ydoc).client, (other) => other.getMap("other").set("k", 1))],
+    ["a long text, as its client", (ydoc) => writtenAs(reserved(ydoc).client, (other) => other.getText("other").insert(0, "x".repeat(100)))],
+    ["something else under its text's key", (ydoc) => writtenAs(2 ** 53 - 1, (other) => other.getMap("texts").set(reserved(ydoc).textKey, "junk"))],
+    ["something else under its id", (ydoc) => writtenAs(2 ** 53 - 1, (other) => other.getMap("blocks").set(reserved(ydoc).block.id, "junk"))],
+  ];
+  it.each(others)("works after a peer wrote %s", (_, junk) => {
+    const { sides, sync } = emptied();
+    const [a, b] = [sides[0]!, sides[1]!];
+    const before = a.editor.doc.blocks[0]!.id;
+    const update = junk(a.ydoc);
+    deliver(a, update);
+    expect(a.editor.doc).toEqual(readDoc(a.ydoc));
+    expect(a.editor.doc.blocks[0]!.id).not.toBe(before);
+    deliver(b, update);
+    type(a.editor, "L");
+    type(b.editor, "R");
+    sync();
+    expect(textOf(a.editor.doc)[0]).toHaveLength(2);
+  });
+
+  it.each(others)("works when a peer wrote %s in the same transaction", (_, junk) => {
+    const { sides, sync } = emptied();
+    const { ydoc, editor } = sides[0]!;
+    const update = junk(ydoc);
+    ydoc.transact(() => {
+      Y.applyUpdate(ydoc, update, fromPeer);
+      type(editor, "x");
+    });
+    expect(textOf(readDoc(ydoc))).toEqual(["x"]);
+    expect(editor.doc).toEqual(readDoc(ydoc));
+    sync();
+  });
+
+  it("works while the rest of something a peer wrote as its client is held back", () => {
+    const { sides } = emptied();
+    const { ydoc, editor } = sides[0]!;
+    // From clock 3 on: it waits for the first three, which the paragraph then writes.
+    const early = Y.encodeStateVectorFromUpdate(writtenAs(reserved(ydoc).client, (other) => other.getText("other").insert(0, "xxx")));
+    const late = writtenAs(reserved(ydoc).client, (other) => {
+      other.getText("other").insert(0, "xxx");
+      other.getText("other").insert(3, "x".repeat(100));
+    }, early);
+    Y.applyUpdate(ydoc, late, fromPeer);
+    expect(ydoc.store.pendingStructs).not.toBeNull();
+    type(editor, "x");
+    expect(editor.doc).toEqual(readDoc(ydoc));
+    type(editor, "y");
+    expect(editor.doc).toEqual(readDoc(ydoc));
+  });
+});
+
+describe("a stored block that isn't a map (#754)", () => {
+  const junk: [string, () => unknown][] = [
+    ["text", () => "junk"],
+    ["a number", () => 1],
+    ["null", () => null],
+    ["an object", () => ({ type: "paragraph", parent: null })],
+    ["a list", () => [1]],
+    ["bytes", () => new Uint8Array(2)],
+    ["a Y.Text", () => new Y.Text("junk")],
+    ["a Y.Array", () => Y.Array.from([1])],
+    ["a Y.XmlElement", () => new Y.XmlElement("p")],
+  ];
+  it.each(junk)("%s: is not shown, whether new, in place of a block, or the only one left", (_, value) => {
+    const { sides, sync } = open([p("a", "one"), p("b", "two")]);
+    const [a, b] = [sides[0]!, sides[1]!];
+    const blocks = a.ydoc.getMap("blocks");
+    blocks.set("new", value());
+    blocks.set("b", value());
+    sync();
+    expect(textOf(b.editor.doc)).toEqual(["one"]);
+    apply(b.editor, { type: "insert_block", parentId: null, index: 1, block: p("new", "mine") });
+    sync();
+    expect(textOf(a.editor.doc)).toEqual(["one", "mine"]);
+    for (const id of ["a", "new"]) blocks.set(id, value());
+    sync();
+    expect(textOf(b.editor.doc)).toEqual([""]);
+    type(b.editor, "back");
+    sync();
+    expect(textOf(a.editor.doc)).toEqual(["back"]);
+  });
+
+  it.each(junk)("%s: in place of a block being split, whose type is still on its way", (_, value) => {
+    // On the binding alone: the engine refuses to split a block of no type.
+    const { ydoc } = open([p("a", "one"), p("b", "two")], 1).sides[0]!;
+    const blocks = ydoc.getMap("blocks");
+    (blocks.get("b") as Y.Map<unknown>).delete("type");
+    const received: Operation[] = [];
+    const binding = bindYDoc(ydoc, { onRemoteTransaction: ({ ops }) => received.push(...ops) });
+    binding.applyOperations([{ type: "split_block", blockId: "b", offset: 1, newBlockId: "b2" }]);
+    blocks.set("b", value());
+    expect(received).toEqual([{ type: "remove_block", blockId: "b" }]);
+    expect(textOf(readDoc(ydoc))).toEqual(["one", "wo"]);
+  });
+
+  it.each(junk)("%s: as a shared text or as any field of a block", (_, value) => {
+    const { sides } = open([p("a", "one"), p("b", "two")]);
+    const { ydoc } = sides[0]!;
+    textsOf(ydoc).set("junk", value() as Y.Text);
+    for (const name of ["suggestion", "attrs", "sortsByText", "order", "type", "text", "boundary", "parent"]) {
+      ydoc.getMap<Y.Map<unknown>>("blocks").get("b")!.set(name, value());
+      for (const side of sides) Y.applyUpdate(side.ydoc, Y.encodeStateAsUpdate(ydoc), fromPeer);
+      for (const side of sides) expect(side.editor.doc, name).toEqual(readDoc(side.ydoc));
+    }
+    // Nobody rewrites these two, and open editors don't follow a peer that does; it must still not throw.
+    for (const name of ["extra", "kind"]) {
+      ydoc.getMap<Y.Map<unknown>>("blocks").get("a")!.set(name, value());
+      for (const side of sides) Y.applyUpdate(side.ydoc, Y.encodeStateAsUpdate(ydoc), fromPeer);
+      for (const side of sides) readDoc(side.ydoc);
+    }
+  });
+});
+
 const step = fc.record({
-  side: fc.nat(2),
+  /** 3: someone whose Y.Doc holds updates back, if there is one. */
+  side: fc.constantFrom(0, 1, 2, 3, 3),
   kind: fc.constantFrom("type", "delete", "remove", "remove", "remove", "insert", "split", "nest", "retype", "undo", "undo", "redo"),
   at: fc.nat(),
-  delivers: fc.array(fc.nat(), { maxLength: 4 }),
+  /** Which updates in flight arrive next; -1: the newest, so those it needs come later. */
+  delivers: fc.array(fc.oneof(fc.nat(), fc.constant(-1)), { maxLength: 4 }),
 });
+
+/** Whether Yjs holds updates back, because one they depend on has not arrived. */
+const isHolding = (ydoc: Y.Doc): boolean => ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null;
 
 describe("editors that keep emptying a small document", () => {
   it("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same", () => {
     let emptiedTimes = 0;
+    let editsWhileHeld = 0;
     fc.assert(
-      fc.property(fc.array(step, { maxLength: 40 }), (steps) => {
-        const { sides } = open([p("a", "one"), p("b", "two")], 3);
+      fc.property(fc.boolean(), fc.array(step, { maxLength: 40 }), (startsEmptied, steps) => {
+        const { sides } = startsEmptied ? emptied(3) : open([p("a", "one"), p("b", "two")], 3);
+        const clients = sides.map(({ ydoc }) => ydoc.clientID);
         const inFlight: { to: Y.Doc; update: Uint8Array }[] = [];
         let editing: Y.Doc | null = null;
         for (const { ydoc } of sides) {
@@ -244,19 +439,20 @@ describe("editors that keep emptying a small document", () => {
         }
         const check = (): void => {
           for (const { ydoc, editor } of sides) {
-            if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) continue;
+            if (isHolding(ydoc)) continue;
             expect(editor.doc).toEqual(readDoc(ydoc));
             if (ydoc.getMap("blocks").size === 0) emptiedTimes++;
           }
         };
         const deliver = (pick: number): void => {
-          const [message] = inFlight.splice(pick % Math.max(1, inFlight.length), 1);
+          const [message] = inFlight.splice(pick === -1 ? -1 : pick % Math.max(1, inFlight.length), 1);
           if (message !== undefined) Y.applyUpdate(message.to, message.update, fromPeer);
           check();
         };
         let ids = 0;
         for (const { side, kind, at, delivers } of steps) {
-          const { ydoc, editor } = sides[side]!;
+          const { ydoc, editor } = sides[side] ?? sides.find((each) => isHolding(each.ydoc)) ?? sides[at % 3]!;
+          if (isHolding(ydoc)) editsWhileHeld++;
           const roots = editor.doc.blocks;
           const index = at % roots.length;
           const block = roots[index]!;
@@ -278,9 +474,11 @@ describe("editors that keep emptying a small document", () => {
         }
         while (inFlight.length > 0) deliver(0);
         for (const { editor } of sides) expect(editor.doc).toEqual(sides[0]!.editor.doc);
+        expect(sides.map(({ ydoc }) => ydoc.clientID)).toEqual(clients);
       }),
       { numRuns: propertyRuns() },
     );
     expect(emptiedTimes).toBeGreaterThan(0);
+    expect(editsWhileHeld).toBeGreaterThan(0);
   });
 });
