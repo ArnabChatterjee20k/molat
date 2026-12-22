@@ -1,8 +1,10 @@
 import { peekBlock, replaceBlock } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
-import { contentLength, inlineLength, markSpans, normalizeContent, sliceContent } from "./inline.ts";
+import { contentLength, inlineLength, joinedContent, markSpans, normalizeContent, sliceContent } from "./inline.ts";
+import { isTextRun } from "./model.ts";
 import type { Block, BlockId, Inline, Mark } from "./model.ts";
 import type { MarkSpan } from "./operation.ts";
+import { isInsidePair } from "./well-formed.ts";
 
 // How operations edit a text block's content. A run copies a content list once and then edits its own
 // copy in place (see DocView), and it remembers the length of the list and the place of the last edit.
@@ -15,7 +17,7 @@ export interface ContentPlace {
   /** An inline near the last edit (or one past the last inline), and the offset it starts at. */
   index: number;
   start: number;
-  /** Whether the list is known to be canonical. */
+  /** Whether the list is known to be canonical (its text aside: see `joinedContent`). */
   isCanonical: boolean;
 }
 
@@ -69,6 +71,18 @@ export function markSpansBetween(view: DocView, block: Block, from: number, to: 
   return markSpans(inlines, from - start, to - start, matches).map((span) => ({ ...span, from: span.from + start, to: span.to + start }));
 }
 
+/**
+ * The character `offset` is inside of, between the two halves of its surrogate pair, if any. Text is read
+ * only for an offset inside a run: a run many edits joined is one string only once it is read, and
+ * cutting it there needs that anyway.
+ */
+export function characterAround(view: DocView, block: Block, offset: number): string | undefined {
+  const { start, inlines } = stretchOf(view, block.content!, offset, offset);
+  const [inline] = inlines;
+  if (inline === undefined || !isTextRun(inline) || !isInsidePair(inline.text, offset - start)) return undefined;
+  return inline.text.slice(offset - start - 1, offset - start + 1);
+}
+
 /** The most inlines put in place with one `splice`, which takes them as arguments. */
 const MAX_SPLICED = 1000;
 
@@ -77,10 +91,12 @@ export function replaceContent(view: DocView, id: BlockId, from: number, to: num
   const block = peekBlock(view, id)!;
   const content = block.content!;
   const place = placeIn(view, content);
-  place.isCanonical ||= normalizeContent(content) === content;
+  place.isCanonical ||= joinedContent(content) === content;
+  const isPairCut = characterAround(view, block, from) !== undefined || characterAround(view, block, to) !== undefined;
+  const normalize = isPairCut ? normalizeContent : joinedContent;
   // Away from the edit, canonical content stays canonical. Other content is normalized as a whole.
   const { index, start, inlines: old } = place.isCanonical ? stretchOf(view, content, from, to, true) : { index: 0, start: 0, inlines: content };
-  const changed = normalizeContent([...sliceContent(old, 0, from - start), ...inlines, ...sliceContent(old, to - start, place.length - start)]);
+  const changed = normalize([...sliceContent(old, 0, from - start), ...inlines, ...sliceContent(old, to - start, place.length - start)]);
   let next: Inline[];
   if (changed.length > MAX_SPLICED) next = content.slice(0, index).concat(changed, content.slice(index + old.length));
   else {
@@ -96,6 +112,7 @@ export function cutContent(view: DocView, id: BlockId, offset: number): readonly
   const block = peekBlock(view, id)!;
   const content = block.content!;
   const place = placeIn(view, content);
+  const isPairCut = characterAround(view, block, offset) !== undefined;
   moveTo(content, place, offset);
   const { length, index, start, isCanonical } = place;
   let head: readonly Inline[] = content.slice(0, index);
@@ -105,7 +122,7 @@ export function cutContent(view: DocView, id: BlockId, offset: number): readonly
     (head as Inline[]).push(...sliceContent(cut, 0, offset - start));
     (tail as Inline[]).splice(0, 1, ...sliceContent(cut, offset - start, length - start));
   }
-  if (!isCanonical) [head, tail] = [normalizeContent(head), normalizeContent(tail)];
+  if (!isCanonical || isPairCut) [head, tail] = [normalizeContent(head), normalizeContent(tail)];
   showContent(view, block, head);
   view.unread.add(tail);
   view.contentPlaces.set(head, { length: offset, index: head.length, start: offset, isCanonical: true });
@@ -118,14 +135,14 @@ export function joinContent(view: DocView, intoId: BlockId, from: Block): void {
   const into = peekBlock(view, intoId)!;
   const [first, second] = [into.content!, from.content!];
   const [start, added] = [placeIn(view, first), placeIn(view, second)];
-  start.isCanonical ||= normalizeContent(first) === first;
-  added.isCanonical ||= normalizeContent(second) === second;
+  start.isCanonical ||= joinedContent(first) === first;
+  added.isCanonical ||= joinedContent(second) === second;
   let next: readonly Inline[] = first.concat(second);
   if (start.isCanonical && added.isCanonical) {
     // Only the two inlines at the seam can join.
     const seam = [...first.slice(-1), ...second.slice(0, 1)];
-    (next as Inline[]).splice(Math.max(0, first.length - 1), seam.length, ...normalizeContent(seam));
-  } else next = normalizeContent(next);
+    (next as Inline[]).splice(Math.max(0, first.length - 1), seam.length, ...joinedContent(seam));
+  } else next = joinedContent(next);
   const length = start.length + added.length;
   showContent(view, into, next);
   view.contentPlaces.delete(second);
