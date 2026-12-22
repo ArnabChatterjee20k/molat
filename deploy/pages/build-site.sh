@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Builds the site as GitHub Pages serves it: site/ with the built demos inside it.
+# Usage: deploy/pages/build-site.sh <new folder>
+# The builds use relative asset URLs, so the site works from any folder, such as /molat/.
+set -euo pipefail
+out=$(realpath -m "$1")
+cd "$(dirname "$0")/../.."
+
+npm run build -w @molat/landing-demo
+npm run build -w @molat/writer
+
+mkdir -p "$out"
+cp -R site/. "$out"
+# The landing page's live demo: site/assets/landing.js loads demo/live-demo.js.
+mkdir "$out/demo" "$out/writer"
+cp -R apps/landing-demo/dist/. "$out/demo"
+cp -R apps/writer/dist/. "$out/writer"

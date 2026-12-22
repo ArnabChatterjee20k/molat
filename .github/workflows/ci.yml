@@ -32,6 +32,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e -w @molat/playground
       - run: npm run e2e -w @molat/writer
+      - run: npm run e2e -w @molat/landing-demo
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -39,6 +40,7 @@ jobs:
           path: |
             apps/playground/test-results
             apps/writer/test-results
+            apps/landing-demo/test-results
           retention-days: 7
   bench:
     # Keystroke latency and first render on a 200,000-word document, in Chromium (#50, #181), then the engine and
