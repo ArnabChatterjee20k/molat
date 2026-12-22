@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 
 test.beforeEach(async ({ page, inputMode, browserName }) => {
@@ -155,4 +156,71 @@ test("pointing at a block suggested for removal opens its card", async ({ page }
   await expect(card).toContainText("Remove block: Bulleted list");
   await card.getByRole("button", { name: "Accept suggestion" }).click();
   await expect(list).toHaveCount(0);
+});
+
+/** What the last paragraph's content is after its first words, marks included. */
+const pasted = (page: Page) => page.evaluate(() => window.molatSuggestions.controller.doc.blocks.find((block) => block.id === "last")!.content);
+
+/** Selects text through the model, with the editor focused. */
+async function select(page: Page, blockId: string, from: number, to: number): Promise<void> {
+  await page.evaluate(
+    ([id, anchor, head]) => {
+      const editor = window.molatSuggestions.controller;
+      document.querySelector<HTMLElement>(".molat-editor-surface")!.focus();
+      editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: id, offset: anchor }, head: { blockId: id, offset: head } }, addToHistory: false });
+    },
+    [blockId, from, to] as const,
+  );
+}
+
+for (const [what, blockId, from, to, text] of [
+  ["a block suggested for removal", "old-1-text", 3, 7, "item"],
+  ["suggested deletions and insertions", "fox", 20, 30, "jumpsleaps"],
+] as const) {
+  test(`text copied from ${what} pastes with its own formatting only`, async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await select(page, blockId, from, to);
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+    await select(page, "last", 24, 24);
+    await page.keyboard.press("ControlOrMeta+v");
+    expect(await pasted(page)).toEqual([{ text: `Add your own words here:${text}` }]);
+  });
+}
+
+test("text dragged out of a suggestion carries its own formatting only", async ({ page }) => {
+  await page.evaluate(() => {
+    const target = document.createElement("div");
+    target.id = "drop";
+    target.textContent = "Drop here";
+    target.style.cssText = "position: fixed; top: 0; right: 0; width: 200px; height: 60px";
+    target.addEventListener("dragover", (event) => event.preventDefault());
+    target.addEventListener("drop", (event) => {
+      event.preventDefault();
+      target.dataset.html = event.dataTransfer!.getData("text/html");
+      target.dataset.text = event.dataTransfer!.getData("text/plain");
+    });
+    document.body.append(target);
+  });
+  await select(page, "tone", 3, 22);
+  const word = (await page.locator('del[data-suggestion="s-tone"]').boundingBox())!;
+  await page.mouse.move(word.x + word.width / 2, word.y + word.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(word.x + word.width / 2 + 20, word.y, { steps: 4 });
+  await page.locator("#drop").hover();
+  await page.mouse.up();
+  const drop = page.locator("#drop");
+  await expect(drop).toHaveAttribute("data-text", "think that weshould");
+  // The browser may put its own <meta> first.
+  expect((await drop.getAttribute("data-html"))!.replace(/^<meta[^>]*>/, "")).toBe("think that weshould");
+});
+
+test("accepting with the keyboard from the panel moves focus to the next suggestion", async ({ page }) => {
+  const panel = page.locator("#panel");
+  await panel.locator('[data-suggestion="s-leap"]').getByRole("button", { name: "Accept", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.locator('[data-suggestion="s-leap"]')).toHaveCount(0);
+  await expect(panel.locator('[data-suggestion="s-tone"]').getByRole("button", { name: "Accept", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.locator('[data-suggestion="s-filler"]').getByRole("button", { name: "Accept", exact: true })).toBeFocused();
 });

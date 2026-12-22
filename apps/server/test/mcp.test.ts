@@ -435,6 +435,24 @@ describe("MCP tools", () => {
     expect(after.value.blocks.map((block: { id: string }) => block.id)[0]).toBe("n1");
   });
 
+  it("reads and edits a document whose blocks were all removed as one empty paragraph, which reading doesn't write", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d6", [paragraph("a", "one"), paragraph("b", "two")]);
+    // As when two people each remove one of them.
+    const blocks = editor.doc.getMap("blocks");
+    editor.doc.transact(() => ["a", "b"].forEach((id) => blocks.delete(id)));
+    let read = await tool(base, "d6", "read_document", {});
+    for (const deadline = Date.now() + 5000; read.value.blocks.length !== 1 && Date.now() < deadline; ) read = await tool(base, "d6", "read_document", {});
+    expect(read.value.blocks).toMatchObject([{ id: readDoc(editor.doc).blocks[0]!.id, type: "paragraph" }]);
+    expect(blocks.size).toBe(0);
+    for (const name of ["search_document", "slides_outline"]) expect((await tool(base, "d6", name, name === "search_document" ? { query: "x" } : {})).isError).toBe(false);
+    const { id, hash } = read.value.blocks[0];
+    const done = await tool(base, "d6", "replace_text", { blockId: id, text: "back", expectedBlocks: { [id]: hash } });
+    expect(done.value.error).toBeUndefined();
+    await waitFor(() => blocks.size === 1);
+    expect(readDoc(editor.doc).blocks).toEqual([{ id, type: "paragraph", content: [{ text: "back" }] }]);
+  });
+
   it("refuses an edit the document has no room for", async () => {
     const { base: small } = await start({}, { maxDocumentBytes: 2048 });
     const hash = (await tool(small, "d9", "read_document", {})).value.rootHash;

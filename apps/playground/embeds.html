@@ -6,7 +6,7 @@
     <title>Molat playground: embeds</title>
     <style>
       body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: #1a1a1a; }
-      header { display: flex; gap: 12px; align-items: baseline; font-size: 13px; color: #666; }
+      header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: #666; }
       #embeds { display: grid; gap: 16px; }
       p.note { font-size: 13px; color: #666; }
     </style>
@@ -23,6 +23,7 @@
       (<code>MOLAT_SERVER_URL</code>, default <code>http://127.0.0.1:8080</code>). Add <code>#token=&lt;token for doc-1&gt;</code> to unfurl links.
     </p>
     <p class="note" id="no-server" hidden><strong>No molat-server here.</strong> Players still open on a click. Thumbnails are left out, and links without a player stay plain links.</p>
+    <p class="note" id="images-off" hidden><strong>This molat-server has images turned off</strong> (<code>MOLAT_IMAGES=off</code>). Thumbnails are left out.</p>
     <div id="embeds"></div>
     <script type="module" src="/src/embeds.ts"></script>
   </body>

@@ -56,6 +56,8 @@ test("the playground's other pages open from the hosted copy, and embeds says it
   const presenter = page.waitForEvent("popup");
   await page.getByRole("link", { name: "Open the presenter view" }).click();
   await expect(await presenter).toHaveURL(/\/molat\/playground\/presenter\.html$/);
+  await page.locator("header").getByRole("link", { name: "demo" }).click();
+  await expect(page).toHaveURL(/\/molat\/playground\/$/);
   expect(missing).toEqual([]);
   await page.goto("playground/embeds.html");
   await expect(page.locator("#no-server")).toBeVisible();

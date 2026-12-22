@@ -43,6 +43,9 @@ const pages = ["index", "editing", "suggestions", "embeds", "present", "presente
 // `base: "./"` keeps the built pages working from any folder, such as /molat/playground/ on GitHub Pages.
 export default defineConfig({
   base: "./",
+  // Every page in this folder, not only the built ones: a dependency first found when a page opens makes the dev server
+  // reload every open page, which broke other e2e tests now and then (#718).
+  optimizeDeps: { entries: ["*.html"] },
   plugins: [precacheServiceWorker()],
   server: {
     port: 5199,
