@@ -1,22 +1,18 @@
 // Slide downloads: `GET /export/<documentId>/slides.pptx` writes the live document as a PowerPoint deck, one
 // slide per heading at the split level or horizontal rule, the same split as the presentation element.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { exportPptx } from "@molat/convert";
-import { defaultSchemaSpec, type Doc } from "@molat/engine";
-import { checkExportSize, PdfExportError } from "@molat/pdf";
-import { readDoc as readSyncedDoc } from "@molat/sync";
+import * as Y from "yjs";
 import type { Authorize } from "./auth.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import type { Room } from "./room.ts";
+import { createSlidesWriter, SlidesWriteError, type SlidesOptions, type SlidesWriteFailure, type SlidesWriter, type SlidesWriterLimits } from "./slides-writer.ts";
 
-export interface SlidesExportOptions {
+export interface SlidesExportOptions extends SlidesWriterLimits {
   /** Downloads one actor may make, across documents. Past it: HTTP 429. Default 1 a second, 10 at once. */
   rate?: Rate;
-  /** Downloads written at once, in all. Past it: HTTP 503. Default 2. */
-  maxConcurrent?: number;
-  /** Largest file sent, in bytes. A larger deck is refused with 413. Default 32 MiB. */
-  maxOutputBytes?: number;
+  /** What writes the decks. Default: `createSlidesWriter` with the limits above. */
+  writer?: SlidesWriter;
 }
 
 /** What the route needs from the server around it. */
@@ -30,23 +26,39 @@ export interface SlidesExportRouteOptions extends SlidesExportOptions {
 }
 
 export interface SlidesExportRoute {
-  handle(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void>;
+  /** `gone` aborts when the client goes away before the answer is written. */
+  handle(request: IncomingMessage, response: ServerResponse, documentId: string, gone: AbortSignal): Promise<void>;
+  /** Ends every download being written or waiting, and resolves once each has its answer: the server is shutting down. */
+  close(): Promise<void>;
 }
 
 /** Where the route lives. */
 export const slidesExportPath = /^\/export\/([^/]+)\/slides\.pptx$/;
 export const defaultSlidesExportRate: Rate = { perSecond: 1, burst: 10 };
-export const defaultMaxSlidesExportBytes = 32 * 1024 * 1024;
 /** Longest request URL read; the only input is the path and two short options. */
 const maxUrlLength = 2048;
 const pptxType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 const notesTypePattern = /^[A-Za-z0-9_-]{1,100}$/;
 
+/** What a caller is told when no deck was written. */
+const failureAnswers: Record<Exclude<SlidesWriteFailure, "cancelled">, { status: number; code: string; message: string; headers?: Record<string, string> }> = {
+  too_large: { status: 413, code: "too_large", message: "The document is too large to download as slides." },
+  too_deep: { status: 413, code: "too_deep", message: "The document is too large to download as slides." },
+  output_too_large: { status: 413, code: "too_large", message: "The deck is too large to download." },
+  too_slow: { status: 413, code: "too_large", message: "The document takes too long to write as slides." },
+  out_of_memory: { status: 413, code: "too_large", message: "The document takes too much memory to write as slides." },
+  crashed: { status: 500, code: "internal_error", message: "The slides could not be written." },
+  busy: { status: 503, code: "unavailable", message: "The server is busy; retry later.", headers: { "retry-after": "1" } },
+  closed: { status: 503, code: "unavailable", message: "The server is shutting down." },
+};
+/** Failures an operator should see: the rest are the caller's document or timing. */
+const loggedFailures: ReadonlySet<SlidesWriteFailure> = new Set(["too_slow", "out_of_memory", "crashed"]);
+
 export function createSlidesExportRoute(options: SlidesExportRouteOptions): SlidesExportRoute {
+  const writer = options.writer ?? createSlidesWriter(options);
   const rate = options.rate ?? defaultSlidesExportRate;
-  const maxConcurrent = options.maxConcurrent ?? 2;
-  const maxOutputBytes = options.maxOutputBytes ?? defaultMaxSlidesExportBytes;
-  let running = 0;
+  /** Downloads past their checks: being written, or waiting for their turn. */
+  const downloads = new Set<Promise<void>>();
   /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
   const buckets = new Map<string, TokenBucket>();
 
@@ -57,7 +69,7 @@ export function createSlidesExportRoute(options: SlidesExportRouteOptions): Slid
     return bucket.take(1);
   };
 
-  async function handle(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void> {
+  async function handle(request: IncomingMessage, response: ServerResponse, documentId: string, gone: AbortSignal): Promise<void> {
     if (request.method !== "GET") return refuse(response, 405, "invalid_request", "Use GET.", { allow: "GET" });
     if ((request.url ?? "").length > maxUrlLength) return refuse(response, 414, "invalid_request", `The URL is longer than ${maxUrlLength} characters.`);
     // A download takes no body: one that comes with a body is refused before any of it is read.
@@ -82,46 +94,62 @@ export function createSlidesExportRoute(options: SlidesExportRouteOptions): Slid
       options.onRateLimited?.();
       return refuse(response, 429, "rate_limited", "Too many downloads; retry later.", { "retry-after": String(Math.max(1, Math.ceil(1 / rate.perSecond))) });
     }
-    if (running >= maxConcurrent) return refuse(response, 503, "unavailable", "The server is busy; retry later.", { "retry-after": "1" });
-    const held = options.openRoom(documentId);
-    if (!held) return refuse(response, 503, "unavailable", "The server is shutting down.");
-    running++;
+    const slidesOptions = { ...(headingLevel !== null ? { headingLevel: Number(headingLevel) } : {}), ...(notesType !== null ? { notesType } : {}) };
+    const sent = sendDeck(response, documentId, authorization.actor, slidesOptions, gone);
+    downloads.add(sent);
+    await sent.finally(() => downloads.delete(sent));
+  }
+
+  async function sendDeck(response: ServerResponse, documentId: string, actor: string, slidesOptions: SlidesOptions, gone: AbortSignal): Promise<void> {
+    let bytes: Uint8Array;
     try {
-      let doc: Doc;
-      try {
-        doc = readSyncedDoc((await held.room).doc, defaultSchemaSpec);
-      } catch (error) {
-        logEvent("error", "slides_export.document_unavailable", { documentId, error });
+      bytes = await writer.write(() => readState(documentId), slidesOptions, gone);
+    } catch (error) {
+      if (error instanceof DocumentUnavailable) {
+        logEvent("error", "slides_export.document_unavailable", { documentId, error: error.cause });
         return refuse(response, 503, "unavailable", "The document could not be loaded; retry later.");
       }
-      // The same caps as the PDF downloads: nesting and text that layout and writing pay for.
-      try {
-        checkExportSize(doc);
-      } catch (error) {
-        if (error instanceof PdfExportError) return refuse(response, 413, error.code, "The document is too large to download as slides.");
-        throw error;
-      }
-      const bytes = await exportPptx(doc, { ...(headingLevel !== null ? { headingLevel: Number(headingLevel) } : {}), ...(notesType !== null ? { notesType } : {}) });
-      if (bytes.byteLength > maxOutputBytes) return refuse(response, 413, "too_large", "The deck is too large to download.");
-      if (response.destroyed) return;
-      response
-        .writeHead(200, {
-          "content-type": pptxType,
-          "content-length": String(bytes.byteLength),
-          "content-disposition": `attachment; filename="${documentId}.pptx"`,
-          "cache-control": "no-store",
-          "x-content-type-options": "nosniff",
-        })
-        .end(bytes);
-      logEvent("info", "slides_export.sent", { documentId, actor: authorization.actor, bytes: bytes.byteLength });
+      if (!(error instanceof SlidesWriteError)) throw error;
+      if (error.code === "cancelled") return;
+      if (loggedFailures.has(error.code)) logEvent("error", "slides_export.not_written", { documentId, actor, reason: error.code, error });
+      const { status, code, message, headers } = failureAnswers[error.code];
+      return refuse(response, status, code, message, headers);
+    }
+    if (response.destroyed) return;
+    response
+      .writeHead(200, {
+        "content-type": pptxType,
+        "content-length": String(bytes.byteLength),
+        "content-disposition": `attachment; filename="${documentId}.pptx"`,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      })
+      .end(bytes);
+    logEvent("info", "slides_export.sent", { documentId, actor, bytes: bytes.byteLength });
+  }
+
+  /** The live document, encoded. Its room is held only while it is read. */
+  async function readState(documentId: string): Promise<Uint8Array> {
+    const held = options.openRoom(documentId);
+    if (!held) throw new SlidesWriteError("closed");
+    try {
+      return Y.encodeStateAsUpdate((await held.room).doc);
+    } catch (error) {
+      throw new DocumentUnavailable("document unavailable", { cause: error });
     } finally {
-      running--;
       held.release();
     }
   }
 
-  return { handle };
+  async function close(): Promise<void> {
+    writer.close();
+    await Promise.allSettled(downloads);
+  }
+
+  return { handle, close };
 }
+
+class DocumentUnavailable extends Error {}
 
 /** Answers with a fixed message: nothing from the document or the failure is echoed. */
 function refuse(response: ServerResponse, status: number, code: string, message: string, headers: Record<string, string> = {}): void {

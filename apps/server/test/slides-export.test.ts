@@ -1,13 +1,18 @@
 import { connect } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import * as Y from "yjs";
-import type { Block, Operation } from "@molat/engine";
-import { bindYDoc } from "@molat/sync";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { exportPptx } from "@molat/convert";
+import { defaultSchemaSpec, type Block, type Operation } from "@molat/engine";
+import { bindYDoc, readDoc } from "@molat/sync";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { createCollabServer, type CollabServer, type CollabServerOptions } from "../src/server.ts";
-import { createMemoryStore } from "./collab-client.ts";
+import { createSlidesWriter, type SlidesWriterLimits } from "../src/slides-writer.ts";
+import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
 const servers: CollabServer[] = [];
@@ -17,15 +22,20 @@ const heading = (id: string, text: string): Block => ({ id, type: "heading", att
 const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
 const notes = (id: string, text: string): Block => ({ id, type: "notes", children: [paragraph(`${id}-p`, text)] });
 
+/** The Yjs state of a document holding these blocks, as if editors had written it. */
+function stateOf(blocks: Block[]): Uint8Array {
+  const ydoc = new Y.Doc();
+  const binding = bindYDoc(ydoc, { onRemoteTransaction: () => {} });
+  binding.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
+  binding.destroy();
+  return Y.encodeStateAsUpdate(ydoc);
+}
+
 /** A server whose store already holds these documents, as if editors had written them. */
 async function start(documents: Record<string, Block[]> = {}, slidesExport: CollabServerOptions["slidesExport"] | null = {}) {
   const store = createMemoryStore();
   for (const [documentId, blocks] of Object.entries(documents)) {
-    const ydoc = new Y.Doc();
-    const binding = bindYDoc(ydoc, { onRemoteTransaction: () => {} });
-    binding.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
-    binding.destroy();
-    store.documents.set(documentId, { snapshot: Y.encodeStateAsUpdate(ydoc), snapshotVersion: 1, updates: [] });
+    store.documents.set(documentId, { snapshot: stateOf(blocks), snapshotVersion: 1, updates: [] });
   }
   const server = createCollabServer({
     store,
@@ -58,9 +68,35 @@ function slideTexts(bytes: Uint8Array): string[] {
   return slides.map((name) => [...strFromU8(files[name]!).matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((match) => match[1]).join(" "));
 }
 
+const folder = mkdtempSync(join(tmpdir(), "molat-slides-"));
+afterAll(() => rmSync(folder, { recursive: true }));
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
 });
+
+/** A writer whose process runs this JavaScript instead of writing a deck. */
+function writerRunning(source: string, limits: SlidesWriterLimits = {}) {
+  const program = join(folder, `${programs++}.mjs`);
+  writeFileSync(program, source);
+  return createSlidesWriter(limits, program);
+}
+let programs = 0;
+
+/** A program that never ends, and the id of each process that runs it. */
+function endless(limits: SlidesWriterLimits = {}) {
+  const log = join(folder, `${programs}.log`);
+  writeFileSync(log, "");
+  const writer = writerRunning(`import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(log)}, process.pid + "\\n"); for (;;);`, limits);
+  return { writer, processIds: () => readFileSync(log, "utf8").split("\n").filter(Boolean).map(Number) };
+}
+
+function isRunning(processId: number): boolean {
+  try {
+    return process.kill(processId, 0);
+  } catch {
+    return false;
+  }
+}
 
 describe("GET /export/<documentId>/slides.pptx", () => {
   const deck = [heading("h1", "Intro"), paragraph("a1", "Hello"), notes("n1", "Say hi"), heading("h2", "Next"), paragraph("b1", "Bye")];
@@ -152,6 +188,173 @@ describe("GET /export/<documentId>/slides.pptx", () => {
   it("is not served unless the server is given slidesExport", async () => {
     const base = await start({ d1: deck }, null);
     expect((await download(base, "d1")).status).toBe(404);
+  });
+});
+
+describe("writing decks away from the rooms", () => {
+  const small = [heading("h", "Title"), paragraph("p", "Text")];
+
+  it("sends the same file as writing the live document directly", async () => {
+    const blocks = [
+      ...[1, 2, 3].flatMap((n) => [heading(`h${n}`, `Slide ${n}`), paragraph(`p${n}`, "é世界 😀 & <text>"), notes(`n${n}`, "Say hi")]),
+      { id: "i", type: "image", attrs: { src: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" } },
+    ];
+    const base = await start({ d1: blocks });
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, stateOf(blocks));
+    for (const [query, options] of [["", {}], ["?headingLevel=2&notesType=paragraph", { headingLevel: 2, notesType: "paragraph" }]] as const) {
+      const sent = Buffer.from(await (await download(base, "d1", query)).arrayBuffer());
+      expect(sent.equals(await exportPptx(readDoc(ydoc, defaultSchemaSpec), options)), query).toBe(true);
+    }
+  });
+
+  it("keeps a room answering while the largest document it accepts is written", { timeout: 120_000 }, async () => {
+    // Runs of one character cost the most to read for their size; this is just under the 8 MiB a document may reach.
+    const run = (k: number) => ({ text: "a", ...(k % 2 === 1 ? { marks: [{ type: "bold" }] } : {}) });
+    const large = Array.from({ length: 440 }, (_, i): Block => ({ id: `p${i}`, type: "paragraph", content: Array.from({ length: 600 }, (_, k) => run(k)) }));
+    const base = await start({ large, room: small }, { timeoutMs: 100_000 });
+    const connect = async (actor: string) => {
+      const client = new TestClient(`${base.replace("http", "ws")}/collab/room`, ["molat", `molat.token.${token("room", "edit", actor)}`]);
+      await client.synced;
+      return client;
+    };
+    const [writer, reader] = [await connect("ada"), await connect("bob")];
+    // Loads the large document first: only the download is timed.
+    const holder = new TestClient(`${base.replace("http", "ws")}/collab/large`, ["molat", `molat.token.${token("large")}`]);
+    await holder.synced;
+
+    const started = performance.now();
+    let took = 0;
+    const downloaded = download(base, "large").then(async (response) => {
+      await response.arrayBuffer();
+      took = performance.now() - started;
+      return response.status;
+    });
+    let slowest = 0;
+    for (let edit = 0; took === 0; edit++) {
+      const sent = performance.now();
+      writer.doc.getMap("test").set("edit", edit);
+      while (reader.doc.getMap("test").get("edit") !== edit) await new Promise((resolve) => setTimeout(resolve, 5));
+      slowest = Math.max(slowest, performance.now() - sent);
+    }
+    expect(await downloaded).toBe(200);
+    // Written on the server's own thread, one edit waits for nearly the whole download.
+    expect(slowest).toBeLessThan(took / 3);
+    await Promise.all([writer.close(), reader.close(), holder.close()]);
+  });
+
+  it("refuses a deck that takes too long with 413, and ends its process", async () => {
+    const { writer, processIds } = endless({ timeoutMs: 1500 });
+    const base = await start({ d1: small }, { writer });
+    const response = await download(base, "d1");
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: { code: "too_large", message: "The document takes too long to write as slides." } });
+    expect(processIds().filter(isRunning)).toEqual([]);
+  });
+
+  it("refuses a deck that takes too much memory with 413, whatever memory the server was given, and keeps serving", async () => {
+    const before = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = "--max-old-space-size=4096";
+    try {
+      const base = await start({ large: Array.from({ length: 6000 }, (_, i) => heading(`h${i}`, "T")), d1: small }, { maxHeapMb: 40 });
+      const response = await download(base, "large");
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ error: { code: "too_large", message: "The document takes too much memory to write as slides." } });
+      expect((await download(base, "d1")).status).toBe(200);
+    } finally {
+      if (before === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = before;
+    }
+  });
+
+  it("answers 500 when writing crashes, without saying why, and keeps serving", async () => {
+    for (const source of ['throw new Error("secret detail")', "process.exit(3)", 'process.kill(process.pid, "SIGSEGV"); setInterval(() => {}, 1000)']) {
+      const base = await start({ d1: small }, { writer: writerRunning(source) });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const response = await download(base, "d1");
+        expect(response.status, source).toBe(500);
+        expect(await response.json()).toEqual({ error: { code: "internal_error", message: "The slides could not be written." } });
+      }
+      expect((await fetch(`${base}/healthz`)).status).toBe(200);
+    }
+  });
+
+  it("ends the process when the client goes away, and gives its turn to the next download", async () => {
+    const { writer, processIds } = endless();
+    const base = await start({ d1: small }, { writer });
+    const client = new AbortController();
+    const first = download(base, "d1", "", { signal: client.signal }).catch(() => "gone");
+    await waitFor(() => processIds().length === 1, 10_000);
+    // Waits for the first to finish, and has no process of its own yet.
+    const next = new AbortController();
+    const second = download(base, "d1", "", { signal: next.signal }).catch(() => "gone");
+    client.abort();
+    expect(await first).toBe("gone");
+    await waitFor(() => processIds().length === 2, 10_000);
+    expect(processIds().map(isRunning)).toEqual([false, true]);
+    next.abort();
+    expect(await second).toBe("gone");
+    await waitFor(() => !processIds().some(isRunning), 10_000);
+  });
+
+  it("answers 503 to a download past the queue", async () => {
+    const { writer, processIds } = endless({ maxQueued: 1 });
+    const base = await start({ d1: small }, { writer });
+    const clients = new AbortController();
+    const send = () => download(base, "d1", "", { signal: clients.signal });
+    const first = send().catch(() => "gone");
+    await waitFor(() => processIds().length === 1, 10_000);
+    // Of the next two, one waits for its turn and the other is refused.
+    const two = [send(), send()];
+    const refused = await Promise.race(two);
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get("retry-after")).toBe("1");
+    expect(await refused.json()).toEqual({ error: { code: "unavailable", message: "The server is busy; retry later." } });
+    clients.abort();
+    expect(await first).toBe("gone");
+    expect((await Promise.allSettled(two)).filter((result) => result.status === "rejected")).toHaveLength(1);
+  });
+
+  it("frees a waiting download's place when its client leaves", async () => {
+    const { writer } = endless({ maxQueued: 1 });
+    const state = async () => new Uint8Array();
+    const clients = [new AbortController(), new AbortController(), new AbortController()];
+    const [first, second] = clients.slice(0, 2).map((client) => writer.write(state, {}, client.signal).catch((error: { code: string }) => error.code));
+    await expect(writer.write(state, {}, clients[2]!.signal)).rejects.toMatchObject({ code: "busy" });
+    clients[1]!.abort();
+    expect(await second).toBe("cancelled");
+    const third = writer.write(state, {}, clients[2]!.signal).catch((error: { code: string }) => error.code);
+    writer.close();
+    expect([await first, await third]).toEqual(["closed", "closed"]);
+  });
+
+  it("answers running and waiting downloads with 503 when the server shuts down, and ends the process", async () => {
+    const { writer, processIds } = endless({ maxQueued: 1 });
+    const base = await start({ d1: small }, { writer });
+    const downloads = [download(base, "d1")];
+    await waitFor(() => processIds().length === 1, 10_000);
+    // Of these two, one is refused at once, so the other is waiting.
+    const two = [0, 1].map(async (at) => ({ at, response: await download(base, "d1") }));
+    const refused = await Promise.race(two);
+    downloads.push(two[1 - refused.at]!.then(({ response }) => response));
+    await servers.pop()!.close();
+    for (const answer of downloads) {
+      const response = await answer;
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: { code: "unavailable", message: "The server is shutting down." } });
+    }
+    await waitFor(() => !processIds().some(isRunning), 10_000);
+    expect(processIds()).toHaveLength(1);
+  });
+
+  it("keeps the server's environment from the process", async () => {
+    process.env.MOLAT_TEST_ONLY = "secret";
+    try {
+      const writer = writerRunning("process.stdout.write(JSON.stringify(process.env))");
+      expect(Buffer.from(await writer.write(async () => new Uint8Array(), {}, new AbortController().signal)).toString()).not.toContain("MOLAT_TEST_ONLY");
+    } finally {
+      delete process.env.MOLAT_TEST_ONLY;
+    }
   });
 });
 
