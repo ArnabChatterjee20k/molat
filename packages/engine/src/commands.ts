@@ -1124,7 +1124,7 @@ function outdentItems(d: Draft, listId: BlockId, start: number, end: number): vo
   const moving = items.slice(start, end + 1);
   const tail = items.slice(end + 1);
   const last = moving[moving.length - 1]!;
-  if (tail.length > 0 && !block(d, last).children) return notApplicable("The items after this block can't become its sub-list: it can't hold blocks.", "Select the items after it too.");
+  if (tail.length > 0 && !block(d, last).children) return notApplicable("The items after this block can't become its sub-list: it can't hold blocks.", "Move or remove this block first.");
   const parentItemId = parentOf(d, listId)!;
   const outerList = parentOf(d, parentItemId)!;
   const nestedAttrs = freshListAttrs(d, list);

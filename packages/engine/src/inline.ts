@@ -144,24 +144,6 @@ export function sliceContent(content: readonly Inline[], from: number, to: numbe
   return out;
 }
 
-export function insertContent(content: readonly Inline[], offset: number, inlines: readonly Inline[]): readonly Inline[] {
-  const length = contentLength(content);
-  return normalizeContent([...sliceContent(content, 0, offset), ...inlines, ...sliceContent(content, offset, length)]);
-}
-
-export function removeContent(content: readonly Inline[], from: number, to: number): readonly Inline[] {
-  const length = contentLength(content);
-  return normalizeContent([...sliceContent(content, 0, from), ...sliceContent(content, to, length)]);
-}
-
-/** Replaces the marks of every inline in [from, to). */
-export function mapMarks(content: readonly Inline[], from: number, to: number, change: (marks: readonly Mark[]) => readonly Mark[]): readonly Inline[] {
-  if (from >= to) return content;
-  const length = contentLength(content);
-  const middle = sliceContent(content, from, to).map((inline) => withMarks(inline, change(inline.marks ?? [])));
-  return normalizeContent([...sliceContent(content, 0, from), ...middle, ...sliceContent(content, to, length)]);
-}
-
 /** Every span in [from, to) where a mark matching `matches` is present, merged where contiguous. */
 export function markSpans(content: readonly Inline[], from: number, to: number, matches: (mark: Mark) => boolean): MarkSpan[] {
   const spans: MarkSpan[] = [];
