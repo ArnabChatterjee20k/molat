@@ -365,7 +365,8 @@ gets `set_block` plus a full text replace for that block.
   shown block comes out as a `split_block` (then a `move_block` when it belongs somewhere else, as
   after Enter in a list item), and a block whose text went to another block comes out as a
   `merge_block`, so carets, selections and undo steps follow the text. One change has at most 100
-  splits of one block and 100 joins into one block; past that, new blocks arrive with their text
+  splits of one block and 100 joins into one block (text a deletion took from both sides of a join is removed for
+  each block on its own, as an undo of it puts it back); past that, new blocks arrive with their text
   and joined text is removed and inserted. A merge that copied the text (see the table above) also
   arrives as a removal and an insertion, and so does one of blocks that can't have the same things in their text,
   when either shows it in another form than stored (see "Blocks the schema doesn't allow"). Each shared text's delta is mapped onto its segments;

@@ -2987,15 +2987,23 @@ function textOperations(blockId: BlockId, parts: readonly SegmentPart[], pieces:
     ops.push(...coalesceMarkOps(markOps));
     markOps = [];
   };
+  const joints = [...starts.values()].map(({ start }) => start);
+  let nextJoint = 0;
+  /** Removes the text up to `end`, on its own for each block it came from: an undo puts it back in each, and is known by that. */
+  const removeUpTo = (end: number): void => {
+    while (kept < end) {
+      while (nextJoint < joints.length && joints[nextJoint]! <= kept) nextJoint++;
+      const to = Math.min(end, joints[nextJoint] ?? end);
+      ops.push({ type: "remove_inline", blockId, offset: at, length: to - kept });
+      kept = to;
+    }
+  };
   for (const piece of pieces) {
     const size = piece.kind === "text" ? piece.text.length : 1;
     const offset = offsetOf(piece, size);
     if (offset !== undefined && offset >= kept) {
       if (inserting.length > 0 || offset > kept) flush();
-      if (offset > kept) {
-        ops.push({ type: "remove_inline", blockId, offset: at, length: offset - kept });
-        kept = offset;
-      }
+      removeUpTo(offset);
       const { attributes } = piece.origin!;
       if (!sameAttributes(attributes, piece.attributes)) markOps.push(...markChanges(blockId, at, at + size, attributes, piece.attributes, encoding));
       at += size;
@@ -3010,7 +3018,7 @@ function textOperations(blockId: BlockId, parts: readonly SegmentPart[], pieces:
     at += size;
   }
   flush();
-  if (kept < length) ops.push({ type: "remove_inline", blockId, offset: at, length: length - kept });
+  removeUpTo(length);
   return ops;
 }
 

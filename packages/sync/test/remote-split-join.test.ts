@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
-import { createEditor, findBlock, type Actor, type Block, type Doc, type Editor, type Point, type Selection, type Transaction } from "@molat/engine";
+import { createEditor, findBlock, textBlocks, type Actor, type Block, type Doc, type Editor, type Point, type Selection, type Transaction } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { bindEditor, bindYDoc, createPresence, readDoc, type YDocBinding } from "../src/index.ts";
@@ -256,6 +256,20 @@ describe("someone else's join", () => {
     }
   });
 
+  it("by deleting across two lines takes the text out of each line on its own, so an undo that puts it back is known", () => {
+    const { people, deliver } = together([paragraph("a", "one"), paragraph("b", "two")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ben, range(at("a", 1), at("b", 2)));
+    expect(ben.editor.command("deleteSelection").ok).toBe(true);
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["oo"]);
+    expect(ana.heard.flatMap(({ ops }) => ops)).toMatchObject([
+      { type: "merge_block", blockId: "b", intoBlockId: "a" },
+      { type: "remove_inline", blockId: "a", offset: 1, length: 2, removed: [{ text: "ne" }] },
+      { type: "remove_inline", blockId: "a", offset: 1, length: 2, removed: [{ text: "tw" }] },
+    ]);
+  });
+
   it("and Enter elsewhere in the joined text, in one update", () => {
     const { people, deliver } = together([...twoLines, paragraph("r", "three")], "ana", "ben");
     const [ana, ben] = people as [Person, Person];
@@ -306,6 +320,68 @@ describe("someone else's join", () => {
     deliver();
     expect(shown(ana)[0]).toBe("onetXY|wo");
     expect(ben.editor.doc).toEqual(ana.editor.doc);
+  });
+});
+
+describe("undo around a join someone else made and took back (#741)", () => {
+  const start = [paragraph("a", "abcd"), paragraph("b", "efgh"), paragraph("c", "ijkl")];
+  /** Runs a command where the person's text says, and brings everyone up to date. */
+  function act(deliver: () => void, person: Person, command: "splitBlock" | "deleteBackward" | "undo" | "redo", from?: readonly [line: number, offset: number], to = from): boolean {
+    const blocks = [...textBlocks(person.editor.doc)];
+    if (from && to) select(person, range(at(blocks[from[0]]!.id, from[1]), at(blocks[to[0]]!.id, to[1])));
+    const { ok } = person.editor.command(command);
+    deliver();
+    return ok;
+  }
+
+  it("undoing an Enter whose first half was joined up and parted again joins the two halves", () => {
+    const { people, deliver } = together(start.slice(0, 2), "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    act(deliver, ana, "splitBlock", [1, 1]);
+    act(deliver, ben, "deleteBackward", [1, 0]);
+    act(deliver, ben, "undo");
+    expect(lines(ana.editor.doc)).toEqual(["abcd", "e", "fgh"]);
+    expect(act(deliver, ana, "undo")).toBe(true);
+    for (const { editor } of people) expect(lines(editor.doc)).toEqual(["abcd", "efgh"]);
+  });
+
+  it("redoing a join into a line that was joined up and parted again joins the same two lines", () => {
+    const { people, deliver } = together(start, "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    act(deliver, ana, "deleteBackward", [2, 0]);
+    act(deliver, ana, "undo");
+    act(deliver, ben, "deleteBackward", [1, 0]);
+    act(deliver, ben, "undo");
+    expect(act(deliver, ana, "redo")).toBe(true);
+    for (const { editor } of people) expect(lines(editor.doc)).toEqual(["abcd", "efghijkl"]);
+  });
+
+  it("undoing a join after a deletion across it came back keeps the text in order", () => {
+    const { people, deliver } = together(start, "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    act(deliver, ana, "deleteBackward", [2, 0]);
+    act(deliver, ben, "deleteBackward", [0, 0], [1, 5]);
+    act(deliver, ben, "undo");
+    act(deliver, ana, "undo");
+    for (const { editor } of people) expect(lines(editor.doc).join("")).toBe("abcdefghijkl");
+  });
+
+  it("Enters, joins, undo and redo by two people never change the order of the text (property)", () => {
+    const step = fc.record({ who: fc.nat(1), command: fc.constantFrom("splitBlock", "splitBlock", "deleteBackward", "deleteBackward", "undo", "undo", "redo"), line: fc.nat(20), offset: fc.nat(20) } as const);
+    fc.assert(
+      fc.property(fc.array(step, { minLength: 3, maxLength: 12 }), (steps) => {
+        const { people, deliver } = together(start, "ana", "ben");
+        for (const { who, command, line, offset } of steps) {
+          const person = people[who]!;
+          const blocks = lines(person.editor.doc);
+          const on = line % blocks.length;
+          // Backspace at the start of a line only: nothing but its place changes.
+          act(deliver, person, command, [on, command === "splitBlock" ? offset % (blocks[on]!.length + 1) : 0]);
+          for (const { editor } of people) expect(lines(editor.doc).join("")).toBe("abcdefghijkl");
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });
 
