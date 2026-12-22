@@ -26,13 +26,14 @@
 // transaction that changes it, a peer's included, ends the run), and text typed between two pieces
 // of one of the actor's own pending insertions. Anything else starts a new suggestion.
 import { createBlockId } from "./block-id.ts";
-import { blockOf, isWithin, nextTextBlock, placeOf, previousTextBlock } from "./doc-index.ts";
+import { blockOf, isWithin, placeOf, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
+import { isFormerPlace } from "./former-place.ts";
 import { contentLength, inlineAt, inlineLength, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
-import type { Operation, Result } from "./operation.ts";
+import type { BlockPlace, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
 import { isTableStructureType } from "./table.ts";
@@ -254,12 +255,37 @@ function isRemovedBy(view: DocView, id: BlockId, actor: Actor): boolean {
 
 /** The nearest text block before (or after) `id`, not inside it, that isn't suggested for removal. */
 export function keptTextNear(view: DocView, id: BlockId, side: "before" | "after"): Block | undefined {
-  const next = side === "before" ? previousTextBlock : nextTextBlock;
-  let text = next(view, id);
-  while (text) {
-    const removed = removedAround(view, text.id);
-    if (!removed) return text;
-    text = next(view, removed.id);
+  // Sibling by sibling, so a long run of removed blocks costs one look at each.
+  const step = side === "before" ? -1 : 1;
+  let current: BlockId | null = removedAround(view, id)?.id ?? id;
+  while (current !== null) {
+    const place: BlockPlace | undefined = placeOf(view, current);
+    if (!place) return undefined;
+    const siblings = siblingsOf(view, place.parentId);
+    for (let i = place.index + step; i >= 0 && i < siblings.length; i += step) {
+      const text = keptTextIn(siblings[i]!, side === "before" ? "last" : "first");
+      if (text) return text;
+    }
+    current = place.parentId;
+  }
+  return undefined;
+}
+
+/** The first (or last) text block at or inside `block` that isn't suggested for removal. */
+function keptTextIn(block: Block, end: "first" | "last"): Block | undefined {
+  // One place per level, so finding the first of many children looks at no more than it.
+  const levels: { readonly blocks: readonly Block[]; next: number }[] = [{ blocks: [block], next: 0 }];
+  while (levels.length > 0) {
+    const level = levels[levels.length - 1]!;
+    if (level.next === level.blocks.length) {
+      levels.pop();
+      continue;
+    }
+    const at = level.next++;
+    const current = level.blocks[end === "first" ? at : level.blocks.length - 1 - at]!;
+    if (current.suggestion?.kind === "remove") continue;
+    if (current.content) return current;
+    if (current.children) levels.push({ blocks: current.children, next: 0 });
   }
   return undefined;
 }
@@ -482,7 +508,7 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
     }
   }
   // Text in it that is suggested to join a block before it is no longer in it; a range that covers both takes it all.
-  const first = !isNew && block.children && mode.rangeDeletion === undefined ? firstKeptText(block) : undefined;
+  const first = !isNew && block.children && mode.rangeDeletion === undefined ? keptTextIn(block, "first") : undefined;
   if (first?.suggestion?.kind === "join") return pendingChange(first);
   if (isNew) {
     for (const carried of notNewIn(block)) {
@@ -575,19 +601,6 @@ function keepsFormerPlace(container: Block): boolean {
     for (const child of current.children ?? []) stack.push(child);
   }
   return false;
-}
-
-/** The first text block in `block` that isn't suggested for removal. */
-function firstKeptText(block: Block): Block | undefined {
-  const stack: Block[] = [block];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    if (current.suggestion?.kind === "remove") continue;
-    if (current.content) return current;
-    const children = current.children ?? [];
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
-  }
-  return undefined;
 }
 
 /**
@@ -710,7 +723,7 @@ function moveApart(d: Draft, op: Extract<Operation, { type: "move_block" }>, blo
 
 /** The block suggested to join across an edge of `block`, if any: its first text to what is before it, or the text after it to its last. */
 function joinAcrossEdge(view: DocView, block: Block): Block | undefined {
-  const first = firstKeptText(block);
+  const first = keptTextIn(block, "first");
   if (!first) return undefined;
   if (first.suggestion?.kind === "join") return first;
   const after = keptTextNear(view, block.id, "after");
@@ -732,7 +745,7 @@ export function putBack(d: Draft, block: Block, { suggestion = null, keepsType =
     const own = placeOf(view, block.id)!;
     const index = own.parentId === to.parentId && own.index < to.index ? to.index - 1 : to.index;
     if (mayHold(d, to.parentId, previous?.blockType ?? block.type) && addOperation(d, { type: "move_block", blockId: block.id, parentId: to.parentId, index }).ok) {
-      const cleared = plain(d, { type: "remove_block", blockId: spot.id });
+      const cleared = plain(d, isFormerPlace(blockOf(view, spot.id)!) ? { type: "remove_block", blockId: spot.id } : { type: "set_block", blockId: spot.id, suggestion: null });
       if (!cleared.ok) return cleared;
     }
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlockSuggestions, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, textBlocks, validateDoc } from "../src/index.ts";
+import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Block, BlockSuggestion, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -95,6 +95,16 @@ describe("block suggestions: reject all gives the original, accept all gives the
     ["<p>ab|</p><hr/><p>cd</p>", [["deleteForward"], ["deleteForward"]]],
     ["<bq><p>ab</p><hr/></bq><p>|cd</p>", [["deleteBackward"]]],
     ["<p>|</p><p>ab</p>", [["insertAtom", { type: "horizontal_rule" }]]],
+    ["<p>ab</p><p>c|d</p>", [["toggleContainer", { type: "blockquote" }]]],
+    ["<bq><p>a[b</p><p>c]d</p></bq><p>ef</p>", [["toggleContainer", { type: "blockquote" }]]],
+    ["<p>ab</p><p>c|d</p>", [["toggleList", { type: "bullet_list" }]]],
+    ["<p>a[b</p><p>c]d</p>", [["toggleList", { type: "task_list" }], ["insertText", { text: "X" }]]],
+    ["<ul><li><p>a|b</p></li></ul>", [["toggleList", { type: "bullet_list" }]]],
+    ["<ul><li><p>a|b</p></li><li><p>cd</p></li></ul>", [["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<ul><li><p>a|b</p><ul><li><p>cd</p></li></ul></li></ul>", [["splitBlock"]]],
+    ["<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", [["outdent"]]],
+    ["<bq><p>|ab</p><p>cd</p></bq>", [["deleteBackward"]]],
+    ["<bq><p>ab</p><p>|</p></bq>", [["splitBlock"], ["insertText", { text: "x" }]]],
   ];
   for (const [text, steps] of cases) {
     it(`${steps.map(([command]) => command).join(", ")} on ${text}`, () => {
@@ -311,14 +321,20 @@ describe("suggested removal of whole blocks (#543)", () => {
     expect(outline(resolveAll(alsoRemoved.editor.doc, true))).toEqual(["ij"]);
   });
 
-  it("with everything before it in its quote or item suggested for removal, Backspace never joins text outside (#722)", () => {
+  it("with everything before it in its quote or item suggested for removal, Backspace moves it out as in a direct edit, never joining text outside (#722)", () => {
     for (const text of ["<p>ab</p><bq><p>cd</p><p>|ef</p></bq>", "<p>ab</p><ul><li><p>cd</p><p>|ef</p></li></ul>", "<p>ab</p><bq><bq><p>cd</p></bq><p>|ef</p></bq>"]) {
-      const editor = editorOn(text);
-      expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: findText(editor.doc, "cd").id }], actor: user }));
-      const before = editor.doc;
-      // The direct edit moves the block out of the quote or item, which can't be suggested yet.
-      expect(codeOf(editor.run("deleteBackward")), text).toBe("suggestion_unsupported");
-      expect(editor.doc).toEqual(before);
+      const steps = (isSuggesting: boolean) => {
+        const editor = editorOn(text, user, isSuggesting);
+        const cd = findText(editor.doc, "cd").id;
+        const holder = findPlace(editor.doc, cd)!.parentId!;
+        expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: findBlock(editor.doc, holder)!.children!.length === 1 ? holder : cd }], actor: user }));
+        expectOk(editor.run("deleteBackward"));
+        return editor.doc;
+      };
+      const suggested = steps(true);
+      expect(kinds(suggested).sort(), text).toEqual(["move", "remove", "remove"]);
+      expect(render(resolveAll(suggested, true)), text).toBe(render(steps(false)));
+      expect(resolveAll(suggested, false), text).toEqual(editorOn(text, user, false).doc);
     }
   });
 

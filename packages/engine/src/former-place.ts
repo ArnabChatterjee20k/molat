@@ -4,10 +4,20 @@
 import type { Block, Doc } from "./model.ts";
 import { pendingSuggestion } from "./review.ts";
 
-/** Whether a block only keeps the former place of a block suggested to move. */
+/** Whether a block only keeps the former place of a block suggested to move. With text in it (someone else typed there), it is content like any other. */
 export function isFormerPlace(block: Block): boolean {
   const pending = pendingSuggestion(block);
-  return pending?.kind === "remove" && pending.moved !== undefined;
+  return pending?.kind === "remove" && pending.moved !== undefined && !holdsText(block);
+}
+
+function holdsText(block: Block): boolean {
+  const stack: Block[] = [block];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.content && current.content.length > 0) return true;
+    for (const child of current.children ?? []) stack.push(child);
+  }
+  return false;
 }
 
 /** Whether a block keeps a former place, or is a container left with nothing but such blocks, which goes once the moves are accepted. */

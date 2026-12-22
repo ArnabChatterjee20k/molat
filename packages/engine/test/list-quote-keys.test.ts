@@ -10,7 +10,7 @@
 //  - A numbered list that a lifted item splits goes on counting after it.
 //  - Tab nests an item under the item before it; Shift-Tab moves it up one level.
 import { describe, expect, it } from "vitest";
-import { canRunCommand, createEditor, createState, runCommand } from "../src/index.ts";
+import { canRunCommand, createEditor, createState, findBlockSuggestions, runCommand, withoutFormerPlaces } from "../src/index.ts";
 import type { Actor, EditorState } from "../src/index.ts";
 import { parse, render } from "./doc-text.ts";
 
@@ -192,13 +192,14 @@ describe("lists and quotes: key behaviour", () => {
     ["a selection over a short head and a long tail: the numbers after go on", "<ol><li><p>a</p></li><li><p>[b</p></li><li><p>c]</p></li><li><p>d</p></li><li><p>e</p></li></ol>", "<ol><li><p>a</p></li></ol><p>[b</p><p>c]</p><ol start=2><li><p>d</p></li><li><p>e</p></li></ol>"],
   ]);
 
-  it("Enter in the empty last block of a quote, while suggesting, adds a block as in any text (the move out of the quote can't be suggested)", () => {
+  it("Enter in the empty last block of a quote, while suggesting, leaves the quote as in a direct edit (#543)", () => {
     const { doc, selection } = parse("<bq><p>a</p><p>|</p></bq>");
     const editor = createEditor({ doc, ...(selection ? { selection } : {}), actor: user, now: () => 0 });
     const suggesting = editor.run("setSuggesting", { on: true });
     expect(suggesting.ok).toBe(true);
     const result = editor.run("splitBlock");
     expect(result.ok ? "ok" : result.error.code).toBe("ok");
-    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["blockquote"]);
+    expect(withoutFormerPlaces(editor.doc).blocks.map((block) => block.type)).toEqual(["blockquote", "paragraph"]);
+    expect(findBlockSuggestions(editor.doc).map((found) => found.kind)).toEqual(["remove", "move"]);
   });
 });

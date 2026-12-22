@@ -1,0 +1,221 @@
+// Suggested moves (#543): both parts of a move resolve together, and what happens when one is gone.
+import { describe, expect, it } from "vitest";
+import { createEditor, findBlock, findBlockSuggestions, findPlace, readDoc, runAgentEdit, createState, defaultSchema, searchDoc, textBlocks, topLevelHash, validateDoc, withoutFormerPlaces } from "../src/index.ts";
+import type { Actor, Block, Doc, Editor, Operation } from "../src/index.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { render } from "./doc-text.ts";
+
+const user: Actor = { kind: "user", id: "u1" };
+const other: Actor = { kind: "user", id: "u2" };
+const reviewer: Actor = { kind: "user", id: "reviewer" };
+
+const p = (id: string, text = id): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+const original = (): Doc => ({ blocks: [p("a"), quote("q", p("b"), p("c")), p("d"), p("e")] });
+
+function expectOk(result: { ok: boolean; error?: { code: string; message: string } }): void {
+  if (!result.ok) throw new Error(`${result.error?.code}: ${result.error?.message}`);
+}
+
+const move = (blockId: string, parentId: string | null, index: number): Operation => ({ type: "move_block", blockId, parentId, index });
+
+/** The document after `ops`, suggested by `actor`. */
+function suggest(doc: Doc, ops: Operation[], actor: Actor = user): Doc {
+  const editor = createEditor({ doc, actor, now: () => 0 });
+  expectOk(editor.run("setSuggesting", { on: true }));
+  expectOk(editor.apply({ ops, actor }));
+  return valid(editor.doc);
+}
+
+/** The document after `ops`, made directly by someone who isn't suggesting. */
+function edit(doc: Doc, ops: Operation[]): Doc {
+  const editor = createEditor({ doc, actor: other });
+  expectOk(editor.apply({ ops, actor: other }));
+  return valid(editor.doc);
+}
+
+function valid(doc: Doc): Doc {
+  expect(validateDoc(doc, defaultSchema).ok).toBe(true);
+  return doc;
+}
+
+const idsOf = (doc: Doc) => [...new Set(findBlockSuggestions(doc).map((found) => found.suggestion))];
+
+function resolve(doc: Doc, command: "acceptSuggestion" | "rejectSuggestion" | "acceptSuggestions" | "rejectSuggestions", ids = idsOf(doc)): Doc {
+  const editor = createEditor({ doc, actor: reviewer });
+  expectOk(editor.run(command, command.endsWith("s") ? { suggestions: ids } : { suggestion: ids[0]! }));
+  return valid(editor.doc);
+}
+
+/** The id of the block that keeps the former place of `id`. */
+const placeOf = (doc: Doc, id: string) => findBlockSuggestions(doc).find((found) => found.moved === id)!.blockId;
+const texts = (doc: Doc) => [...textBlocks(doc)].map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")).sort();
+
+describe("a suggested move", () => {
+  it("has two parts with one suggestion id and one author, which accept and reject always resolve together", () => {
+    const doc = suggest(original(), [move("b", null, 3)]);
+    const found = findBlockSuggestions(doc);
+    const spot = placeOf(doc, "b");
+    expect(found.map(({ blockId, kind }) => [blockId, kind])).toEqual([[spot, "remove"], ["b", "move"]]);
+    expect(new Set(found.map((part) => part.suggestion)).size).toBe(1);
+    expect(found.map((part) => part.author)).toEqual([user, user]);
+    expect(found[1]!.from).toBe(spot);
+    expect(findPlace(doc, spot)).toEqual({ parentId: "q", index: 0 });
+    for (const command of ["acceptSuggestion", "acceptSuggestions"] as const) expect(resolve(doc, command)).toEqual(edit(original(), [move("b", null, 3)]));
+    for (const command of ["rejectSuggestion", "rejectSuggestions"] as const) expect(resolve(doc, command)).toEqual(original());
+  });
+
+  it("takes the quote it empties with it when accepted, and gives it back when rejected", () => {
+    const doc = suggest(original(), [move("b", null, 0), move("c", null, 1)]);
+    expect(findBlock(doc, "q")).toBeDefined();
+    expect(resolve(doc, "acceptSuggestions").blocks.map((block) => block.id)).toEqual(["b", "c", "a", "d", "e"]);
+    expect(resolve(doc, "rejectSuggestions")).toEqual(original());
+  });
+
+  it("moved on by its author stays one suggestion, and moved back is none", () => {
+    const once = suggest(original(), [move("b", null, 3)]);
+    const twice = suggest(once, [move("b", null, 0)]);
+    expect(findBlockSuggestions(twice)).toHaveLength(2);
+    expect(resolve(twice, "rejectSuggestions")).toEqual(original());
+    expect(suggest(twice, [move("b", "q", 0)])).toEqual(original());
+  });
+
+  it("is refused in a list for its items, which changes nothing", () => {
+    const item = (id: string): Block => ({ id, type: "list_item", children: [p(`p${id}`)] });
+    const editor = createEditor({ doc: { blocks: [{ id: "l", type: "bullet_list", children: [item("i"), item("j")] }] }, actor: user });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    const before = editor.doc;
+    expect(editor.apply({ ops: [move("j", "l", 0)], actor: user })).toMatchObject({ ok: false, error: { code: "suggestion_unsupported" } });
+    expect(editor.doc).toBe(before);
+  });
+});
+
+describe("a suggested move with a part gone", () => {
+  const cases: [string, (doc: Doc) => Operation[]][] = [
+    ["the former place was removed", (doc) => [{ type: "remove_block", blockId: placeOf(doc, "b") }]],
+    ["the container of the former place was removed", () => [{ type: "remove_block", blockId: "q" }]],
+    ["the moved block was removed", () => [{ type: "remove_block", blockId: "b" }]],
+    ["the moved block was moved on", () => [move("b", null, 0)]],
+    ["the former place was moved", (doc) => [move(placeOf(doc, "b"), null, 0)]],
+    ["the moved block's suggestion was cleared", () => [{ type: "set_block", blockId: "b", suggestion: null }]],
+  ];
+  for (const [name, ops] of cases) {
+    it(`${name}: accept and reject leave no part behind and lose no text`, () => {
+      const suggested = suggest(original(), [move("b", null, 3)]);
+      const doc = edit(suggested, ops(suggested));
+      const before = texts(doc).filter((text) => text !== "");
+      for (const command of ["acceptSuggestion", "rejectSuggestion", "acceptSuggestions", "rejectSuggestions"] as const) {
+        const resolved = resolve(doc, command);
+        expect(findBlockSuggestions(resolved), command).toEqual([]);
+        expect(texts(resolved), command).toEqual(before);
+      }
+    });
+  }
+
+  it("goes back to its place when it was moved on by someone else", () => {
+    const doc = edit(suggest(original(), [move("b", null, 3)]), [move("b", null, 0)]);
+    expect(resolve(doc, "rejectSuggestion")).toEqual(original());
+  });
+
+  it("keeps text someone typed in the former place, and shows it to readers", () => {
+    const suggested = suggest(original(), [move("b", null, 3)]);
+    const doc = edit(suggested, [{ type: "insert_inline", blockId: placeOf(suggested, "b"), offset: 0, inlines: [{ text: "typed" }] }]);
+    expect(withoutFormerPlaces(doc)).toBe(doc);
+    expect(render(resolve(doc, "acceptSuggestion"))).toBe("<p>a</p><bq><p>typed</p><p>c</p></bq><p>d</p><p>b</p><p>e</p>");
+    expect(render(resolve(doc, "rejectSuggestion"))).toBe("<p>a</p><bq><p>b</p><p>typed</p><p>c</p></bq><p>d</p><p>e</p>");
+  });
+});
+
+describe("moves that meet", () => {
+  it("two people moving the same block: the second is refused while the first is pending, and both can be made without a loss", () => {
+    const first = suggest(original(), [move("b", null, 3)]);
+    const second = createEditor({ doc: first, actor: other });
+    expectOk(second.run("setSuggesting", { on: true }));
+    expect(second.apply({ ops: [move("b", null, 0)], actor: other })).toMatchObject({ ok: false, error: { code: "suggestion_unsupported" } });
+    expect(second.doc).toEqual(first);
+    // Made at the same time and synced: the block has one place and one suggestion, and the other's former place is left over.
+    const b = findBlock(first, "b")!;
+    const both: Doc = { blocks: [...first.blocks, { ...p("late", ""), suggestion: { kind: "remove", suggestion: "s2", author: { ...other }, moved: "b" } }] };
+    expect(findBlock(both, "b")).toBe(b);
+    for (const ids of [idsOf(both), [...idsOf(both)].reverse()]) {
+      for (const accept of [true, false]) {
+        let doc = both;
+        for (const id of ids) doc = resolve(doc, accept ? "acceptSuggestion" : "rejectSuggestion", [id]);
+        expect(doc).toEqual(accept ? edit(original(), [move("b", null, 3)]) : original());
+      }
+    }
+  });
+
+  it("a move inside a moved container", () => {
+    const wide: Doc = { blocks: [p("a"), quote("q", p("b"), p("c"), p("x")), p("d")] };
+    for (const ops of [
+      [[move("q", null, 0)], [move("x", "q", 0)]],
+      [[move("x", "q", 0)], [move("q", null, 0)]],
+      [[move("x", null, 3)], [move("q", null, 0)]],
+    ]) {
+      const doc = ops.reduce((current, step) => suggest(current, step), wide);
+      const direct = ops.reduce((current, step) => edit(current, step), wide);
+      const [one, two] = idsOf(doc) as [string, string];
+      for (const [first, second] of [[one, two], [two, one]] as const) {
+        expect(resolve(resolve(doc, "rejectSuggestion", [first]), "rejectSuggestion", [second])).toEqual(wide);
+        expect(resolve(resolve(doc, "acceptSuggestion", [first]), "acceptSuggestion", [second])).toEqual(direct);
+        valid(resolve(resolve(doc, "acceptSuggestion", [first]), "rejectSuggestion", [second]));
+      }
+      expect(resolve(doc, "rejectSuggestions")).toEqual(wide);
+      expect(resolve(doc, "acceptSuggestions")).toEqual(direct);
+    }
+  });
+});
+
+describe("what an agent reads of a document with a suggested move", () => {
+  const doc = suggest(original(), [move("b", null, 3), move("c", null, 4)]);
+  const run = (request: Record<string, unknown>) => runAgentEdit(createState({ schema: defaultSchema, doc }), request, { kind: "agent", id: "helper" });
+
+  it("has each block once, and no empty blocks", () => {
+    const read = readDoc(doc);
+    if (!read.ok) throw new Error(read.error.message);
+    expect(read.value.blocks.map(({ id, index, parentId }) => [id, index, parentId])).toEqual([["a", 0, null], ["d", 1, null], ["b", 2, null], ["c", 3, null], ["e", 4, null]]);
+    expect(read.value.blocks.find((block) => block.id === "b")!.suggestion).toMatchObject({ kind: "move" });
+    const byId = readDoc(doc, { blockIds: ["d", "e"] });
+    if (!byId.ok) throw new Error(byId.error.message);
+    expect(byId.value.blocks.map((block) => block.index)).toEqual([1, 4]);
+    const paged = readDoc(doc, { after: "a", limit: 2 });
+    if (!paged.ok) throw new Error(paged.error.message);
+    expect(paged.value.blocks.map(({ id, index }) => [id, index])).toEqual([["d", 1], ["b", 2]]);
+    const found = searchDoc(doc, { query: "b" });
+    expect(found.ok && found.value.hits.map((hit) => hit.blockId)).toEqual(["b"]);
+  });
+
+  it("an index it gives counts the blocks it can read, also after earlier ops of the same patch", () => {
+    const inserted = run({ kind: "insert", at: { parentId: null, index: 1 }, blocks: [{ id: "n", type: "paragraph", content: [] }], expectedBlocks: { $root: topLevelHash(doc) } });
+    if (!inserted.ok) throw new Error(inserted.error.message);
+    const order = withoutFormerPlaces(inserted.value.state.doc).blocks.map((block) => block.id);
+    expect(order).toEqual(["a", "n", "d", "b", "c", "e"]);
+    const patched = run({
+      kind: "patch",
+      ops: [
+        { type: "insert_block", parentId: null, index: 1, block: { id: "n", type: "paragraph", content: [] } },
+        { type: "insert_block", parentId: null, index: 6, block: { id: "m", type: "paragraph", content: [] } },
+      ],
+      expectedBlocks: { $root: topLevelHash(doc) },
+    });
+    if (!patched.ok) throw new Error(patched.error.message);
+    expect(withoutFormerPlaces(patched.value.state.doc).blocks.map((block) => block.id)).toEqual(["a", "n", "d", "b", "c", "e", "m"]);
+  });
+});
+
+it("moving 1,000 blocks in one edit, and resolving them, takes time in line with the document", () => {
+  const count = 1000;
+  const doc: Doc = { blocks: [quote("q", ...Array.from({ length: count }, (_, i) => p(`b${i}`))), p("z")] };
+  const ops = Array.from({ length: count }, (_, i) => move(`b${i}`, null, i));
+  const make = (): Editor => {
+    const editor = createEditor({ doc, actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.apply({ ops, actor: user }));
+    return editor;
+  };
+  const suggested = make().doc;
+  expect(timeFastest(make).ms).toBeLessThan(timeBudgetMs());
+  expect(timeFastest(() => resolve(suggested, "rejectSuggestions")).ms).toBeLessThan(timeBudgetMs());
+  expect(resolve(suggested, "rejectSuggestions")).toEqual(doc);
+});

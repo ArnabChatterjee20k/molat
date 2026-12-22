@@ -1,5 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
+import { isFormerPlace } from "./former-place.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
@@ -1096,7 +1097,7 @@ function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: numbe
     tail.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: tailId, index: i }));
   }
   for (const itemId of items.slice(start, end + 1)) {
-    for (const child of block(d, itemId).children!.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId, index: at++ });
+    for (const child of keptChildren(d, block(d, itemId)).map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId, index: at++ });
   }
   if (block(d, listId).children!.length === end - start + 1) {
     // Only the emptied items are left: the list goes with them.
@@ -1900,6 +1901,12 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
   if (!accept) for (const { blockId, kind } of found) if (kind === "move") takeMoveBack(d, blockId);
   for (const suggestion of found) {
     const { blockId, kind } = suggestion;
+    const spot = kind === "remove" && suggestion.moved !== undefined ? blockOf(view(d), blockId) : undefined;
+    if (spot && !isFormerPlace(spot)) {
+      // Someone typed where the moved block was: their text stays.
+      step(d, { type: "set_block", blockId, suggestion: null });
+      continue;
+    }
     if (!accept && (kind === "move" || (kind === "remove" && suggestion.moved !== undefined))) {
       // What kept the place of a block that is gone, or was moved on, keeps nothing.
       if (kind === "remove" && blockOf(view(d), blockId)) removals.push(suggestion);
