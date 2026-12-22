@@ -41,15 +41,23 @@ export function placeholderOf(ydoc: Y.Doc, schema: SchemaSpec | undefined): Plac
   for (const [name, spec] of Object.entries(blocks[defaultBlock]?.attrs ?? {})) if (spec.default !== undefined) attrs[name] = spec.default;
   for (let round = 0; ; round++) {
     const client = firstClient + hashOf(canonicalJson([storedForm, round, defaultBlock, attrs]));
-    const id = `empty-${client.toString(36)}`;
-    if (Y.getState(ydoc.store, client) > 0 || everStored.has(id)) continue;
-    const block: Block = { id, type: defaultBlock, ...(Object.keys(attrs).length > 0 ? { attrs: attrs as Attrs } : {}), content: [] };
-    return { block, order: keyBetween(null, null), textKey: `${client.toString(36)}.text`, client };
+    const block: Block = { id: `empty-${client.toString(36)}`, type: defaultBlock, ...(Object.keys(attrs).length > 0 ? { attrs: attrs as Attrs } : {}), content: [] };
+    const placeholder = { block, order: keyBetween(null, null), textKey: `${client.toString(36)}.text`, client };
+    if (!isUsed(ydoc, placeholder)) return placeholder;
   }
 }
 
-/** Stores a placeholder, as the same Yjs items on every replica that does. */
-export function storePlaceholder(ydoc: Y.Doc, { block, order, textKey, client }: Placeholder): void {
+/** Whether anything was ever stored under a placeholder's names: the placeholder itself, or something else a peer wrote there. */
+export function isUsed(ydoc: Y.Doc, { block, textKey, client }: Placeholder): boolean {
+  return Y.getState(ydoc.store, client) > 0 || blocksOf(ydoc)._map.has(block.id) || textsOf(ydoc)._map.has(textKey);
+}
+
+/**
+ * Stores a placeholder that isn't used yet, as the same Yjs items on every replica that does, inside
+ * the transaction of the edit to it. Updates Yjs holds back may wait for these items. They stay held
+ * back, as they are not part of the edit; returns whether there are any, for `applyHeldUpdates`.
+ */
+export function storePlaceholder(transaction: Y.Transaction, { block, order, textKey, client }: Placeholder): boolean {
   const written = new Y.Doc();
   written.clientID = client;
   written.transact(() => {
@@ -59,9 +67,30 @@ export function storePlaceholder(ydoc: Y.Doc, { block, order, textKey, client }:
     text.applyDelta([{ insert: boundaryEmbed({ block: block.id, token }) }, { insert: endEmbed }]);
     blocksOf(written).set(block.id, createEntry(block, null, order, { text: textKey, token }));
   });
-  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(written));
+  const { store } = transaction.doc;
+  const { pendingStructs, pendingDs } = store;
+  const { local } = transaction;
+  store.pendingStructs = null;
+  store.pendingDs = null;
+  Y.applyUpdate(transaction.doc, Y.encodeStateAsUpdate(written));
+  store.pendingStructs = pendingStructs;
+  store.pendingDs = pendingDs;
+  // Yjs marks the whole transaction as a peer's. It would then take this client's own edit for another client's, and change `clientID`.
+  transaction.local = local;
   written.destroy();
+  return pendingStructs !== null || pendingDs !== null;
 }
+
+/** Applies the updates Yjs held back that can be applied now, in a transaction of their own. */
+export function applyHeldUpdates(ydoc: Y.Doc): void {
+  const apply = (): void => Y.applyUpdate(ydoc, emptyUpdate);
+  // Inside a caller's transaction they would pass for part of its edit.
+  if (ydoc._transaction === null) apply();
+  else ydoc.once("afterAllTransactions", apply);
+}
+
+/** No items and no deletions. Yjs looks at what it holds back whenever it applies an update. */
+const emptyUpdate = new Uint8Array([0, 0]);
 
 /** A 52-bit hash (two FNV-style halves), so a client made from it stays a safe integer. */
 function hashOf(text: string): number {
