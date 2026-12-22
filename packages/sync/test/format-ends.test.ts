@@ -88,8 +88,8 @@ describe("one person changes a mark's value while another removes the mark (#788
       apply(sides[1]!.editor, clear("link"));
       expect(shown(sync())).toEqual(["see |this<link:new>| after", "next"]);
       undo(sides[undoes === "change" ? 0 : 1]!.editor);
-      // The new address stood, so undoing the removal, which changed nothing in the end, leaves it.
-      expect(shown(sync())).toEqual([`see |this<link:${undoes === "change" ? "old" : "new"}>| after`, "next"]);
+      // Undo gives the text the link that person's edit found there, whichever of the two it was.
+      expect(shown(sync())).toEqual(["see |this<link:old>| after", "next"]);
     }
   });
 });
