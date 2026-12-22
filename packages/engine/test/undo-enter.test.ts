@@ -73,6 +73,30 @@ describe.each(paths)("undoing an Enter others edited around (%s)", (path) => {
     expect(lines(must(undo(state, ann)).state)).toEqual(["ab", "bobcd"]);
   });
 
+  it("keeps a divider someone put in a list item, and doesn't join lines across one", () => {
+    const divider: Block = { id: "rule", type: "horizontal_rule" };
+    let state = edit(stateOf(paragraph("p", "hello")), ann, { type: "insert_block", parentId: null, index: 1, block: listOf(paragraph("one", "1")) });
+    state = edit(state, bob, { type: "insert_block", parentId: "item-one", index: 1, block: divider });
+    state = must(undo(state, ann)).state;
+    expect(JSON.stringify(state.doc)).toContain("horizontal_rule");
+    expect(lines(state)).toEqual(["hello", ""]);
+
+    state = pressEnter(stateOf(paragraph("p", "abcd")), ann, 0, 2);
+    state = edit(state, bob, { type: "insert_block", parentId: null, index: 1, block: divider });
+    const undone = undo(state, ann);
+    expect(undone.ok ? lines(undone.value.state) : undone.error.code).toBe("undo_conflict");
+  });
+
+  it("undoes an insertion with very many children someone typed in", () => {
+    const items = Array.from({ length: 130_000 }, (_, i) => ({ id: `item${i}`, type: "list_item", children: [paragraph(`line${i}`, "")] }));
+    let state = edit(stateOf(paragraph("p", "hello")), ann, { type: "insert_block", parentId: null, index: 1, block: { id: "list", type: "bullet_list", children: items } });
+    state = edit(state, bob, { type: "insert_inline", blockId: "line7", offset: 0, inlines: [{ text: "bob" }] });
+    const undone = undo(state, ann);
+    // Keeping the list or giving up are both fine. Failing in any other way, or taking the text, is not.
+    if (undone.ok) expect(lines(undone.value.state)[8]).toBe("bob");
+    else expect(undone.error.code).toBe("undo_conflict");
+  }, 60_000);
+
   it("leaves both lines when a paragraph with text was put between them", () => {
     let state = pressEnter(stateOf(paragraph("p", "abcd")), ann, 0, 2);
     state = edit(state, bob, { type: "insert_block", parentId: null, index: 1, block: paragraph("new", "bob") });

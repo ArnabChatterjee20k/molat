@@ -2128,7 +2128,7 @@ export function replayAroundLater(
         // The text goes first, then the block, so that only text others added is left in between.
         const removals = textRemovals(reverted.block);
         const text = new Rebase(removals).through(edits.links(removals)).result();
-        ops = ops.flatMap((op) => keepOthersText(draft, op, text));
+        ops = ops.flatMap((op) => keepOthersText(draft, op, reverted, text));
         if (ops.every((op) => op.type !== "remove_block")) {
           // What the step moved into a container that stays would have to stay there too.
           if (reverted.block.children) return "unsupported";
@@ -2183,19 +2183,19 @@ function textRemovals(root: Block): Operation[] {
   for (let next = stack.pop(); next; next = stack.pop()) {
     const length = next.content ? contentLength(next.content) : 0;
     if (length > 0) ops.push({ type: "remove_inline", blockId: next.id, offset: 0, length });
-    if (next.children) stack.push(...next.children);
+    for (const child of next.children ?? []) stack.push(child);
   }
   return ops;
 }
 
 /**
- * An op of an undo or redo, changed so that it takes no text along that the step didn't bring (#741).
- * `text` are the ops that take out the text an inserted block came with, where others added to it:
- * when it holds more than that by now, only that text goes and the block stays.
+ * An op of an undo or redo, changed so that it takes nothing along that the step didn't bring (#741).
+ * `text` are the ops that take out the text `brought`, an inserted block, came with, where others
+ * added to it: when it holds more than that by now, only that text goes and the block stays.
  */
-function keepOthersText(draft: Draft, op: Operation, text: readonly Operation[] | undefined): readonly Operation[] {
-  const root = op.type === "remove_block" && text ? blockOf(view(draft), op.blockId) : undefined;
-  if (!root) return [op];
+function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined): readonly Operation[] {
+  const root = op.type === "remove_block" && brought.type === "insert_block" && text ? blockOf(view(draft), op.blockId) : undefined;
+  if (!root || brought.type !== "insert_block") return [op];
   const ids = subtreeIds(root, new Set());
   let ownLength = 0;
   const own = text!.filter((removal) => {
@@ -2203,44 +2203,58 @@ function keepOthersText(draft: Draft, op: Operation, text: readonly Operation[] 
     ownLength += removal.length;
     return true;
   });
-  return textLength([root]) > ownLength ? own : [op];
+  return holdsMore(root, ownLength, subtreeIds(brought.block, new Set())) ? own : [op];
 }
 
-/** The lines of a document in order, to tell whether text lies between two of them. Reads the document once. */
+/** Whether a block holds more text than `length`, or an image, rule or the like that isn't one of `own`. */
+function holdsMore(root: Block, length: number, own: ReadonlySet<BlockId>): boolean {
+  let total = 0;
+  const stack = [root];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    if (next.content) total += contentLength(next.content);
+    else if (!next.children && !own.has(next.id)) return true;
+    for (const child of next.children ?? []) stack.push(child);
+  }
+  return total > length;
+}
+
+/** How many blocks with something in them there are up to a place, and how many of those were added since. */
+interface Filled {
+  readonly all: number;
+  readonly added: number;
+}
+
+/** The lines of a document in order, to tell whether something lies between two of them: text, or an image, rule or the like. Reads the document once. */
 class LineOrder {
-  private readonly places = new Map<BlockId, number>();
-  /** How many lines with text come before each place, and how many of those were added since. */
-  private readonly withText: number[] = [0];
-  private readonly withAddedText: number[] = [0];
+  private readonly places = new Map<BlockId, { readonly index: number; readonly before: Filled; readonly after: Filled }>();
 
   constructor(doc: Doc, added: ReadonlySet<BlockId>) {
+    let filled: Filled = { all: 0, added: 0 };
     const stack = [...doc.blocks].reverse();
     for (let next = stack.pop(); next; next = stack.pop()) {
       spendWork(1);
-      if (next.content) {
-        const hasText = next.content.length > 0;
-        this.withText.push(this.withText[this.places.size]! + (hasText ? 1 : 0));
-        this.withAddedText.push(this.withAddedText[this.places.size]! + (hasText && added.has(next.id) ? 1 : 0));
-        this.places.set(next.id, this.places.size);
-      }
+      const before = filled;
+      if (next.content ? next.content.length > 0 : !next.children) filled = { all: filled.all + 1, added: filled.added + (added.has(next.id) ? 1 : 0) };
+      if (next.content) this.places.set(next.id, { index: this.places.size, before, after: filled });
       for (let i = (next.children?.length ?? 0) - 1; i >= 0; i--) stack.push(next.children![i]!);
     }
   }
 
   /** Whether `second` comes after `first` with no text between them. */
   isNext(first: BlockId, second: BlockId): boolean {
-    return this.between(this.withText, first, second) === 0;
+    return this.between("all", first, second) === 0;
   }
 
   /** Whether `second` comes after `first` with text between them that was added since. */
   isParted(first: BlockId, second: BlockId): boolean {
-    return (this.between(this.withAddedText, first, second) ?? 0) > 0;
+    return (this.between("added", first, second) ?? 0) > 0;
   }
 
-  private between(counts: readonly number[], first: BlockId, second: BlockId): number | null {
+  /** How many filled blocks are between two lines; null when the second doesn't come after the first. */
+  private between(which: keyof Filled, first: BlockId, second: BlockId): number | null {
     const from = this.places.get(first);
     const to = this.places.get(second);
-    return from === undefined || to === undefined || to <= from ? null : counts[to]! - counts[from + 1]!;
+    return !from || !to || to.index <= from.index ? null : to.before[which] - from.after[which];
   }
 }
 
@@ -2303,16 +2317,6 @@ function emptiedBy(op: Operation): BlockId | null {
   return op.type === "remove_block" || op.type === "merge_block" ? op.removed?.parentId ?? null : null;
 }
 
-function textLength(blocks: readonly Block[]): number {
-  let length = 0;
-  const stack = [...blocks];
-  for (let next = stack.pop(); next; next = stack.pop()) {
-    if (next.content) length += contentLength(next.content);
-    if (next.children) stack.push(...next.children);
-  }
-  return length;
-}
-
 /**
  * Replays a step by mapping the inverse of each of its ops through everything since. `staying` are
  * the lines a split of the step made that can't be joined back, and the containers it made that
@@ -2369,7 +2373,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
     const ops = rebase.through(undone).result().flatMap((op) => {
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
-      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, text);
+      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text);
       return joinInOrder((lines ??= new LineOrder(state.doc, added())), op, reverted.blockId);
     });
     if (reverted.type === "split_block" && !ops.some((op) => op.type === "merge_block")) staying.add(reverted.newBlockId);

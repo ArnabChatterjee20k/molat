@@ -1302,7 +1302,7 @@ export function subtreeIds(block: Block, into: Set<BlockId>): Set<BlockId> {
   const stack = [block];
   for (let next = stack.pop(); next; next = stack.pop()) {
     into.add(next.id);
-    if (next.children) stack.push(...next.children);
+    for (const child of next.children ?? []) stack.push(child);
   }
   return into;
 }
