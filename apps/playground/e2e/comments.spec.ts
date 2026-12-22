@@ -164,7 +164,7 @@ const holdWrites = (page: Page, name: "create" | "reply" | "resolve") =>
       resolve: async (thread, isResolved) => (await turn("resolve"), store.resolve(thread, isResolved)),
     };
     // One service for the pane, as on any page: the panel hears of what the popover wrote.
-    (document.getElementById("pane-a-panel") as Element & { store: unknown }).store = popover.store;
+    document.querySelector<Element & { store: unknown }>("#pane-a-panel")!.store = popover.store;
     (window as unknown as { finishWrites: () => void }).finishWrites = finish;
   }, name);
 const finishWrites = (page: Page) => page.evaluate(() => (window as unknown as { finishWrites: () => void }).finishWrites());
