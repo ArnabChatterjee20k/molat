@@ -2106,7 +2106,7 @@ export function replayAroundLater(
 ): Result<AppliedTransaction> | null {
   const edits = LaterTextEdits.of(own, later);
   if (!edits) return null;
-  const addedTo = insertionsAddedTo(own, later);
+  const addedTo = insertionsAddedTo(own, [...own, ...later]);
   let isBlockKept = false;
   const draft = startDraft(state, actor);
   draft.origin = "restore";
@@ -2120,15 +2120,20 @@ export function replayAroundLater(
       const reverted = own[i]!.applied.op;
       const inverse = invertOperation(reverted);
       if (!inverse.ok) return conflict(inverse.error);
-      // Where blocks go next to one that stays takes counting it in: left to mapping.
-      if (isBlockKept && blockOps.has(reverted.type)) return "unsupported";
+      // Where blocks go back next to one that stays takes counting it in: left to mapping. An
+      // inserted block is taken out wherever it is.
+      if (isBlockKept && reverted.type !== "insert_block" && blockOps.has(reverted.type)) return "unsupported";
       let ops: readonly Operation[] = new Rebase(inverse.value, own[i]).through(edits.links(inverse.value)).result();
       if (reverted.type === "insert_block" && addedTo.has(own[i]!.id)) {
         // The text goes first, then the block, so that only text others added is left in between.
         const removals = textRemovals(reverted.block);
         const text = new Rebase(removals).through(edits.links(removals)).result();
         ops = ops.flatMap((op) => keepOthersText(draft, op, text));
-        isBlockKept ||= ops.every((op) => op.type !== "remove_block");
+        if (ops.every((op) => op.type !== "remove_block")) {
+          // What the step moved into a container that stays would have to stay there too.
+          if (reverted.block.children) return "unsupported";
+          isBlockKept = true;
+        }
       }
       for (const op of ops) {
         const applied = addOperation(draft, op);
@@ -2251,15 +2256,39 @@ function joinInOrder(lines: LineOrder, op: Extract<Operation, { type: "merge_blo
   return lines.isNext(origin, op.blockId) ? [{ ...op, intoBlockId: origin }] : [];
 }
 
-/** The blocks that changes in the log added, not counting those an undo or redo put back. */
-function blocksAddedIn(links: readonly ChainLink[]): Set<BlockId> {
+/** The blocks that changes since `start` in the log added, not counting those an undo or redo put back that were there at `start`. */
+function blocksAddedIn(links: readonly ChainLink[], start: number): Set<BlockId> {
   const added = new Set<BlockId>();
   for (const { applied, mirror } of links) {
-    if (mirror !== undefined) continue;
+    if (mirror !== undefined && mirror >= start) continue;
     if (applied.op.type === "insert_block") subtreeIds(applied.op.block, added);
     else if (applied.op.type === "split_block") added.add(applied.op.newBlockId);
   }
   return added;
+}
+
+/**
+ * The move that puts a line back where it was before it was joined to the one above it, `origin`.
+ * Blocks around them may have come and gone since, so it stays right after `origin` unless empty
+ * lines were between them, and also when the place it had is past other text by now.
+ */
+function moveBelow(draft: Draft, op: Extract<Operation, { type: "move_block" }>, origin: BlockId, emptyBetween: number): Operation {
+  for (let id: BlockId | null = origin; id !== null; ) {
+    const place: { parentId: BlockId | null; index: number } = placeOf(view(draft), id)!;
+    if (place.parentId === op.parentId) {
+      if (emptyBetween === 0) return { ...op, index: place.index + 1 };
+      const siblings = siblingsOf(view(draft), place.parentId);
+      for (let i = place.index + 1; i <= op.index; i++) {
+        spendWork(1);
+        // The line itself is still among them.
+        const passed = siblings[i];
+        if (passed && passed.id !== op.blockId && (passed.children || contentLength(passed.content ?? []) > 0)) return { ...op, index: place.index + 1 };
+      }
+      return op.index > place.index ? op : { ...op, index: place.index + 1 };
+    }
+    id = place.parentId;
+  }
+  return op;
 }
 
 /** The container an op took a block out of, or put back empty. */
@@ -2322,14 +2351,16 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (staying.has(op.blockId)) stayingIn.add(op.parentId);
     if (ownLines.has(op.blockId)) holdsOwnLine.add(op.parentId);
   }
-  const added = blocksAddedIn(later);
+  const added = blocksAddedIn(later, step.start);
   let lines: LineOrder | null = null;
   const undone: ChainLink[] = [];
   const mirrors: (number | undefined)[] = [];
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
     const text = ownText.get(k)?.through(undone).result();
-    const reverted = logEntry(history, k).applied.op;
+    const { op: reverted, emptyBetween } = logEntry(history, k).applied;
+    // A redo can log a move to where the block already was: nothing to take back.
+    if (reverted.type === "move_block" && reverted.from?.parentId === reverted.parentId && reverted.from.index === reverted.index) continue;
     if (reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
     const ops = rebase.through(undone).result().flatMap((op) => {
       if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, text);
@@ -2343,8 +2374,9 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       // A list the step split off stays with the items it moved there: theirs come after those.
       if (reverted.block.children && !holdsOwnLine.has(reverted.block.id)) staying.add(reverted.block.id);
     }
-    for (const op of ops) {
-      const applied = addOperation(draft, op);
+    for (const [n, op] of ops.entries()) {
+      const split = ops[n - 1];
+      const applied = addOperation(draft, emptyBetween !== undefined && op.type === "move_block" && split?.type === "split_block" ? moveBelow(draft, op, split.blockId, emptyBetween) : op);
       if (!applied.ok) return conflict(applied.error);
       undone.push({ id: history.length + undone.length, applied: applied.value, mirror: k });
       mirrors.push(k);

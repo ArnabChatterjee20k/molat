@@ -38,6 +38,8 @@ export interface ActorHistory {
 interface OperationLog {
   readonly entries: ChainLink[];
   readonly base: number;
+  /** The entry that joined each block to another, for blocks that are still joined. */
+  readonly joins: Map<BlockId, number>;
 }
 
 /** Undo and redo stacks for every actor, so undoing one actor's changes leaves the others' alone. */
@@ -49,7 +51,7 @@ export interface History {
 }
 
 export function createHistory(): History {
-  return { actors: new Map(), log: { entries: [], base: 0 }, length: 0 };
+  return { actors: new Map(), log: { entries: [], base: 0, joins: new Map() }, length: 0 };
 }
 
 export function actorKey(actor: Actor): string {
@@ -73,12 +75,27 @@ export function logRange(history: History, from: number, to: number = history.le
 function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined): OperationLog {
   let log = history.log;
   // Another state built on the same log already appended past this one: branch off a copy.
-  if (log.base + log.entries.length !== history.length) log = { entries: log.entries.slice(0, history.length - log.base), base: log.base };
+  if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
   applied.forEach((op, i) => {
-    const mirror = mirrors?.[i];
+    // Someone else's undo arrives without saying what it reverts, but only undoing a join brings
+    // the joined block back by its id. Then positions that followed its text go back with it (#741).
+    const mirror = mirrors?.[i] ?? (op.op.type === "split_block" ? log.joins.get(op.op.newBlockId) : undefined);
+    noteJoin(log.joins, op, history.length + i);
     log.entries.push(mirror === undefined ? { id: history.length + i, applied: op } : { id: history.length + i, applied: op, mirror });
   });
   return log;
+}
+
+function logOf(entries: ChainLink[], base: number): OperationLog {
+  const joins = new Map<BlockId, number>();
+  for (const { id, applied } of entries) noteJoin(joins, applied, id);
+  return { entries, base, joins };
+}
+
+function noteJoin(joins: Map<BlockId, number>, { op }: AppliedOperation, id: number): void {
+  if (op.type === "merge_block") joins.set(op.blockId, id);
+  else if (op.type === "split_block") joins.delete(op.newBlockId);
+  else if (op.type === "insert_block" && joins.size > 0) joins.delete(op.block.id);
 }
 
 /**
@@ -104,7 +121,7 @@ function trim(log: OperationLog, actors: ReadonlyMap<string, ActorHistory>, leng
   }
   const unused = oldest - log.base;
   if (unused < 1024 || unused < log.entries.length / 2) return { log, actors };
-  return { log: { entries: log.entries.slice(unused), base: oldest }, actors };
+  return { log: logOf(log.entries.slice(unused), oldest), actors };
 }
 
 function typingOf(applied: readonly AppliedOperation[]): Typing | undefined {
