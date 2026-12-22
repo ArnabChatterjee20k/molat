@@ -2,9 +2,11 @@ import { attrsEqual, canonicalJson } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Inline, InlineAtom, Mark, TextRun } from "./model.ts";
 import type { MarkSpan } from "./operation.ts";
+import { wellFormed } from "./well-formed.ts";
 
 // Inline content helpers. Canonical content: no empty text runs, adjacent runs with equal
-// marks merged, marks sorted by type then attrs with no duplicates, empty attrs and marks omitted.
+// marks merged, marks sorted by type then attrs with no duplicates, empty attrs and marks omitted,
+// and no half of a surrogate pair in the text (see well-formed.ts).
 
 export function inlineLength(inline: Inline): number {
   return isTextRun(inline) ? inline.text.length : 1;
@@ -101,6 +103,20 @@ function isCanonicalInline(inline: Inline): boolean {
 
 /** Canonical content. Returns the same array when it already is canonical. */
 export function normalizeContent(content: readonly Inline[]): readonly Inline[] {
+  const joined = joinedContent(content);
+  let out: Inline[] | null = null;
+  // Once runs are joined: two runs with equal marks can hold the halves of one pair.
+  for (let i = 0; i < joined.length; i++) {
+    const inline = joined[i]!;
+    if (!isTextRun(inline)) continue;
+    const text = wellFormed(inline.text);
+    if (text !== inline.text) (out ??= joined.slice())[i] = { ...inline, text };
+  }
+  return out ?? joined;
+}
+
+/** Content canonical in every way but its text, which isn't read: for content whose text is known to be well-formed. */
+export function joinedContent(content: readonly Inline[]): readonly Inline[] {
   let out: Inline[] | null = null;
   for (let i = 0; i < content.length; i++) {
     const raw = content[i]!;

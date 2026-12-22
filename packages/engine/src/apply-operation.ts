@@ -1,7 +1,8 @@
 import type { Schema } from "./create-schema.ts";
 import { addToIndex, commitView, depthOf, editableChildren, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, peekNextTextBlock, peekBlock, peekSiblings, placeOf, previousTextBlock, removeFromIndex, replaceBlock, setParent, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
-import { contentBetween, cutContent, joinContent, lengthOf, markSpansBetween, replaceContent } from "./edit-content.ts";
+import { quotedId } from "./quoted-id.ts";
+import { characterAround, contentBetween, cutContent, joinContent, lengthOf, markSpansBetween, replaceContent } from "./edit-content.ts";
 import { contentLength, normalizeContent, withMarks } from "./inline.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point } from "./model.ts";
@@ -80,6 +81,47 @@ function isInline(value: unknown): value is Inline {
   if (value.marks !== undefined && !(Array.isArray(value.marks) && value.marks.every(isMark))) return false;
   if (typeof value.text === "string") return true;
   return typeof value.type === "string" && (value.attrs === undefined || isObject(value.attrs));
+}
+
+/** The offsets an operation gives in one text block, by the field that gives them. */
+function offsetsOf(op: Operation): readonly (readonly [field: string, offset: number])[] {
+  switch (op.type) {
+    case "insert_inline":
+    case "split_block":
+      return [["offset", op.offset]];
+    case "remove_inline":
+      return [["offset", op.offset], ["length", op.offset + op.length]];
+    case "add_mark":
+    case "remove_mark":
+      return [["from", op.from], ["to", op.to]];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Fails when an operation someone makes now has an offset inside a character that takes two UTF-16
+ * units: applying it would destroy the character, and widening it would change text nobody named. Whatever
+ * else is wrong with it is left for `runOperation` to report. Undo, redo and remote changes aren't
+ * checked: they can't be sent back, and applying them keeps the text well-formed.
+ */
+export function checkOffsets(view: DocView, op: Operation): Result {
+  if (!isObject(op) || !("blockId" in op)) return ok();
+  const block = typeof op.blockId === "string" ? peekBlock(view, op.blockId) : undefined;
+  return block?.content ? checkOffsetsIn(view, block, offsetsOf(op)) : ok();
+}
+
+/** Fails when one of these offsets is inside a character of the block (see `checkOffsets`). */
+export function checkOffsetsIn(view: DocView, block: Block, offsets: readonly (readonly [field: string, offset: number])[]): Result {
+  for (const [field, offset] of offsets) {
+    if (!isOffset(offset, lengthOf(view, block))) return ok();
+    const character = characterAround(view, block, offset);
+    if (character === undefined) continue;
+    const [before, after] = [offset - 1, offset + 1];
+    const place = field === "length" ? "a length that ends at" : `${field} to`;
+    return fail("offset_inside_character", `Offset ${offset} in block ${quotedId(block.id)} is inside the character "${character}".`, `Set ${place} ${before} (before it) or ${after} (after it). Offsets count UTF-16 units: most emoji take 2 or more.`, { blockId: block.id, field, offset, before, after });
+  }
+  return ok();
 }
 
 export function isValidBlockId(id: unknown): id is BlockId {
@@ -171,9 +213,10 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const length = lengthOf(view, block);
       if (!isOffset(op.offset, length)) return offsetOutOfRange(block.id, op.offset, length);
       if (!Array.isArray(op.inlines) || !op.inlines.every(isInline)) return invalidOp("insert_inline needs a list of inlines.", "Use { text, marks? } runs and { type, attrs? } atoms.");
-      replaceContent(view, block.id, op.offset, op.offset, op.inlines);
+      const inlines = normalizeContent(op.inlines);
+      replaceContent(view, block.id, op.offset, op.offset, inlines);
       touched.blocks.add(block.id);
-      applied = ({ op: { type: "insert_inline", blockId: block.id, offset: op.offset, inlines: normalizeContent(op.inlines) } });
+      applied = ({ op: { type: "insert_inline", blockId: block.id, offset: op.offset, inlines } });
       break;
     }
     case "remove_inline": {

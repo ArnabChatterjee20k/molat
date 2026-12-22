@@ -56,7 +56,7 @@ function escapeHtml(text: string): string {
 /**
  * The embed block, for `createEditor({ blocks })`, `mountView(..., { customBlocks })` and the
  * writers. Stored as `{ type: "embed", attrs: EmbedAttrs }` and shown by `<molat-embed>` (call
- * `defineMolatEmbed()` once). In Markdown it is a bare URL on its own line; in DOCX, a link.
+ * `defineMolatEmbed()` once). In plain Markdown it is a bare URL on its own line; in DOCX, a link.
  */
 export const embedBlock = defineBlock({
   type: "embed",

@@ -38,6 +38,29 @@ describe.each([
   });
 });
 
+describe("text in many formatted runs", () => {
+  /** A block of `runs` runs, every other one bold, bound in two documents. */
+  const bound = (runs: number) => {
+    const [mine, theirs] = [new Y.Doc(), new Y.Doc()];
+    const writer = bindYDoc(mine, { onRemoteTransaction: () => {} });
+    const content = Array.from({ length: runs }, (_, i) => ({ text: "ab", ...(i % 2 === 0 ? { marks: [{ type: "bold" }] } : {}) }));
+    writer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "a", type: "paragraph", content } }]);
+    Y.applyUpdate(theirs, Y.encodeStateAsUpdate(mine));
+    bindYDoc(theirs, { onRemoteTransaction: () => {} });
+    mine.on("update", (update: Uint8Array) => Y.applyUpdate(theirs, update));
+    return { runs, writer };
+  };
+
+  it.each<[string, (doc: ReturnType<typeof bound>) => void]>([
+    ["one mark over all of it", ({ writer, runs }) => writer.applyOperations([{ type: "add_mark", blockId: "a", from: 1, to: 2 * runs - 1, mark: { type: "link", attrs: { href: "x" } } }])],
+    ["all but its ends deleted", ({ writer, runs }) => writer.applyOperations([{ type: "remove_inline", blockId: "a", offset: 1, length: 2 * runs - 2 }])],
+  ])("is edited and received in linear work: %s", (_, edit) => {
+    const [small, large] = [bound(500), bound(4000)];
+    const growth = measureGrowth(() => edit(small), () => edit(large));
+    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+  });
+});
+
 describe("marks that exclude each other", () => {
   it("shows a mark unless one that wins over it is on the same text", () => {
     // The rule, one pair of types at a time: the one that excludes the other wins, or on a tie the smaller name.

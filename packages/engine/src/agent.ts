@@ -2,18 +2,19 @@
 // Requests come from agents over MCP, REST or in-process, so every field is checked before use.
 import { blockHash, topLevelHash } from "./block-hash.ts";
 import { createBlockId } from "./block-id.ts";
-import { findBlock, findPlace } from "./doc-index.ts";
+import { findBlock, findPlace, viewOf } from "./doc-index.ts";
 import { contentLength, contentText, inlineAt } from "./inline.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, JsonValue } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { runOperation, startRun } from "./apply-operation.ts";
+import { checkOffsets, checkOffsetsIn, runOperation, startRun } from "./apply-operation.ts";
 import { quotedId } from "./quoted-id.ts";
 import { pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
 import { applyTransaction, checkExpectedBlocks } from "./state.ts";
 import type { EditorState } from "./state.ts";
+import { isInsidePair, wellFormed } from "./well-formed.ts";
 
 /** Caps on one agent request. Larger requests fail with `too_large` before any work is done. */
 export const agentLimits = {
@@ -41,7 +42,7 @@ export interface AgentBlock {
   readonly hash: string;
   readonly attrs?: Attrs;
   readonly content?: readonly Inline[];
-  /** Text blocks: the plain text, with U+FFFC for each inline atom, so offsets match `content`. */
+  /** Text blocks: the plain text, with U+FFFC for each inline atom, so offsets match `content` (in UTF-16 units). */
   readonly text?: string;
   /** Container blocks: the ids of the children, in order. */
   readonly children?: readonly BlockId[];
@@ -83,7 +84,7 @@ export interface AgentSearch {
   readonly limit?: number;
 }
 
-/** A match: [from, to) in a text block, in the same offsets as `Point`. */
+/** A match: [from, to) in a text block, in the same offsets as `Point`: UTF-16 units. */
 export interface SearchHit {
   readonly blockId: BlockId;
   readonly from: number;
@@ -162,14 +163,6 @@ const QUOTED_ID_COUNT = 5;
 function quotedList(ids: readonly string[]): string {
   const shownIds = ids.slice(0, QUOTED_ID_COUNT).map(quotedId).join(", ");
   return ids.length > QUOTED_ID_COUNT ? `${shownIds} and ${ids.length - QUOTED_ID_COUNT} more` : shownIds;
-}
-
-function isHighSurrogate(unit: number): boolean {
-  return unit >= 0xd800 && unit <= 0xdbff;
-}
-
-function isLowSurrogate(unit: number): boolean {
-  return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
 function isIntegerIn(value: unknown, min: number, max: number): value is number {
@@ -314,8 +307,8 @@ const SNIPPET_CONTEXT = 40;
 function snippetOf(text: string, from: number, to: number): string {
   let start = Math.max(0, from - SNIPPET_CONTEXT);
   let end = Math.min(text.length, to + SNIPPET_CONTEXT);
-  if (start > 0 && isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))) start--;
-  if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) end++;
+  if (isInsidePair(text, start)) start--;
+  if (isInsidePair(text, end)) end++;
   return text.slice(start, end);
 }
 
@@ -331,6 +324,8 @@ export function searchDoc(doc: Doc, request: AgentSearch | Readonly<Record<strin
   if (caseSensitive !== undefined && typeof caseSensitive !== "boolean") return invalidRequest("caseSensitive must be true or false.", "Pass a boolean, or leave it out.");
   if (limit !== undefined && !isIntegerIn(limit, 1, maxHits)) return invalidRequest(`limit must be an integer from 1 to ${maxHits}.`, `Pass a limit from 1 to ${maxHits}, or leave it out.`, { max: maxHits });
   const wanted = limit ?? 50;
+  // The document holds no half of a surrogate pair, so a match would be a part of a character.
+  if (wellFormed(query) !== query) return ok({ hits: [], truncated: false });
   const pattern = caseSensitive ? query : foldCase(query);
   const table = prefixTable(pattern);
   const hits: SearchHit[] = [];
@@ -409,7 +404,8 @@ function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<{ rea
     for (const key of addressedBy(op)) if (typeof key !== "string" || !created.has(key)) keys.push(key);
     createdBy(op, created);
     if (failure) continue;
-    const applied = runOperation(run, op as unknown as Operation);
+    const offsets = checkOffsets(run.view, op as unknown as Operation);
+    const applied = offsets.ok ? runOperation(run, op as unknown as Operation) : offsets;
     if (!applied.ok) {
       failure = { ok: false, error: { ...applied.error, details: { ...applied.error.details, opIndex: index } } };
       continue;
@@ -526,6 +522,8 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operati
   if (!isIntegerIn(start, 0, length) || !isIntegerIn(end, start, length)) {
     return fail("offset_out_of_range", `The range [${shown(start)}, ${shown(end)}) is outside block ${quotedId(blockId)} (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
   }
+  const inside = checkOffsetsIn(viewOf(doc), block, [["from", start], ["to", end]]);
+  if (!inside.ok) return inside;
   let inlines: readonly Inline[];
   if (typeof text === "string") {
     // Formatting and comment anchors carry over; a suggestion on the old text never claims the new text.
