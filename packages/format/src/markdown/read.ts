@@ -1,5 +1,5 @@
 import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
-import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
 import { readColumnsComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
@@ -447,7 +447,8 @@ class MarkdownReader {
           if (size !== undefined) extra[key] = /^\d+$/.test(size) ? Number(size) : size;
         }
         if (attribs.src !== undefined) pushImage(attribs.src, attribs.alt, attribs.title, extra);
-      } else if (name === "span" && attribs["data-atom"]) {
+      } else if (name === "span" && attribs["data-atom"] && !lacksAttr(readJsonObject(attribs["data-attrs"]), own(this.schema?.atoms, attribs["data-atom"])?.attrs)) {
+        // An atom without an attr its type requires is read as its text, as in HTML.
         const attrs = readJsonObject(attribs["data-attrs"]);
         const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
         endRun();

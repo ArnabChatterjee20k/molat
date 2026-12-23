@@ -336,7 +336,7 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
         result.push(fitted);
         continue;
       }
-      const wrapper = allowed.find((type) => own(schema.blocks, type)?.kind === "container" && own(schema.blocks, type)?.children?.includes(fitted.type));
+      const wrapper = allowed.find((type) => own(schema.blocks, type)?.kind === "container" && own(schema.blocks, type)?.children?.includes(fitted.type) && !lacksAttr(undefined, own(schema.blocks, type)?.attrs));
       if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, schema));
       else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
       else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {
@@ -372,6 +372,12 @@ function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
   if (draft.suggestion) fitted.suggestion = draft.suggestion;
   const attrs = fitAttrs(draft.attrs, spec?.attrs);
   if (attrs) fitted.attrs = attrs;
+  if (spec && !attrs && !fitted.extra && lacksAttr(attrs, spec.attrs)) {
+    // The engine refuses such a block, and it says nothing: what it holds takes its place. One with other attrs or
+    // `extra` is kept, so nothing is lost unseen: loading the document says what is wrong.
+    if (draft.children) return draft.children.flatMap((child) => fitBlock(child, schema));
+    return draft.content && draft.type !== schema.defaultBlock ? fitBlock({ type: schema.defaultBlock, content: draft.content }, schema) : [];
+  }
   if (!spec) {
     // A type the schema doesn't know is kept as it is, in the shape it was read in.
     if (draft.content) fitted.content = fitInlines(draft.content, anyContent, schema);
@@ -406,6 +412,15 @@ function textOf(drafts: readonly Draft[], spec: BlockSpec, schema: SchemaSpec): 
   return parts.flatMap((part, i) => (i === 0 ? part : [canBreak ? { type: "hard_break" } : { text: " " }, ...part]));
 }
 
+/** Whether an attr that `specs` requires (it has no default) is missing or not valid: the engine refuses what lacks one. */
+export function lacksAttr(attrs: Readonly<Record<string, JsonValue>> | undefined, specs: Readonly<Record<string, AttrSpec>> = {}): boolean {
+  return Object.entries(specs).some(([name, spec]) => {
+    if (spec.default !== undefined) return false;
+    const value = own(attrs, name);
+    return value === undefined || spec.validate?.(value) === false;
+  });
+}
+
 /** The attrs that fit: known ones with a valid value that is not the default, and the ones the schema doesn't know, kept as they are. */
 function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attrs"] | undefined {
   if (!attrs) return undefined;
@@ -436,6 +451,10 @@ function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaS
     const atomSpec = own(schema.atoms, inline.type);
     if (hasUnsafeUrl(inline.attrs) || (atomSpec && spec.atoms && !spec.atoms.includes(inline.type))) continue;
     const attrs = fitAttrs(inline.attrs as Draft["attrs"], atomSpec?.attrs);
+    if (lacksAttr(attrs, atomSpec?.attrs)) {
+      if (typeof attrs?.label === "string" && attrs.label) fitted.push(withMarks({ text: attrs.label }, marks));
+      continue;
+    }
     fitted.push(withExtra(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks), inline.extra));
   }
   return normalizeInlines(fitted);
@@ -466,6 +485,7 @@ function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): 
     const markSpec = own(schema.marks, m.type);
     if (hasUnsafeUrl(m.attrs) || (markSpec && spec.marks && !spec.marks.includes(m.type))) continue;
     const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec?.attrs);
+    if (lacksAttr(attrs, markSpec?.attrs)) continue;
     const fitted = withExtra<Mark>(attrs ? { type: m.type, attrs } : { type: m.type }, m.extra);
     const sameType = byType.get(m.type) ?? [];
     byType.set(m.type, !markSpec || markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);

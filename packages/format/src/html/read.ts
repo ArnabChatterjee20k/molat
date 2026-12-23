@@ -2,7 +2,7 @@ import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
-import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
@@ -575,14 +575,6 @@ function attrsFromTag(type: string, element: Element): { attrs?: Record<string, 
   }
   const attrs = type === "image" ? imageDraft(element)?.attrs : undefined;
   return attrs ? { attrs } : {};
-}
-
-/** Whether attrs lack a usable value for one that `specs` requires. */
-function lacksAttr(attrs: Readonly<Record<string, JsonValue>> | undefined, specs: Readonly<Record<string, AttrSpec>> = {}): boolean {
-  return Object.entries(specs).some(([name, spec]) => {
-    const value = own(attrs, name);
-    return spec.default === undefined && (value === undefined || spec.validate?.(value) === false);
-  });
 }
 
 /** Whether a `<br>` is one a browser adds to what it copies, which is no line break of the text. */
