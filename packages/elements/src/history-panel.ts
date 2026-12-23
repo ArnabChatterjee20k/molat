@@ -29,8 +29,11 @@ export interface HistoryEntry {
 export interface DocumentHistory {
   /** The versions of the document, newest first. */
   listHistory(documentId: string, options?: { readonly limit?: number }): Promise<readonly HistoryEntry[]>;
-  /** Saves the document as it was in `commit` as a new version on top of `baseVersion`. */
-  restore(documentId: string, commit: string, baseVersion: string | null): Promise<{ readonly version: string }>;
+  /**
+   * Saves the document as it was in `commit` as a new version on top of `baseVersion`. Leave it out for someone who
+   * may only read the document: the versions are then listed without Restore buttons.
+   */
+  restore?(documentId: string, commit: string, baseVersion: string | null): Promise<{ readonly version: string }>;
 }
 
 /** What `molat-history-restore` carries: the version restored, and the document's new version, to load and continue from. */
@@ -244,6 +247,14 @@ export class MolatHistoryPanel extends ElementBase {
     if (when) time.setAttribute("datetime", when.iso);
     const timePart = make("ui-timeline-time", "molat-history-time");
     timePart.append(time);
+    row.append(
+      make("ui-timeline-marker", "molat-history-marker"),
+      make("ui-timeline-connector", "molat-history-connector"),
+      make("ui-timeline-title", "molat-history-subject", entry.subject || "(no description)"),
+      timePart,
+      make("ui-timeline-description", "molat-history-author", authorOf(entry)),
+    );
+    if (!this.#history?.restore) return row;
     const trigger = make("ui-alert-dialog-trigger") as AlertDialogTrigger;
     trigger.setAttribute("for", this.#parts!.dialog.id);
     // The payload is set before the trigger joins the page, as ui-sdk asks.
@@ -252,14 +263,7 @@ export class MolatHistoryPanel extends ElementBase {
     restore.setAttribute("type", "button");
     restore.setAttribute("aria-label", `Restore the version from ${when?.text ?? "an unknown date"}`);
     trigger.append(restore);
-    row.append(
-      make("ui-timeline-marker", "molat-history-marker"),
-      make("ui-timeline-connector", "molat-history-connector"),
-      make("ui-timeline-title", "molat-history-subject", entry.subject || "(no description)"),
-      timePart,
-      make("ui-timeline-description", "molat-history-author", authorOf(entry)),
-      trigger,
-    );
+    row.append(trigger);
     return row;
   }
 
@@ -317,7 +321,7 @@ export class MolatHistoryPanel extends ElementBase {
     const history = this.#history;
     const documentId = this.#documentId;
     parts.error.textContent = "";
-    if (!entry || !history || !documentId || !this.#versions.some((shown) => shown.commit === entry.commit)) {
+    if (!entry || !history?.restore || !documentId || !this.#versions.some((shown) => shown.commit === entry.commit)) {
       parts.error.textContent = "There is no version to restore.";
       throw new Error("no version to restore");
     }

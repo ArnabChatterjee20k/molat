@@ -1,4 +1,4 @@
-// The Transactions tab: one line per transaction, with typing in one place folded into one line.
+// The page's ledger: one line per transaction, with typing in one place folded into one line.
 import { contentLength } from "@molat/engine";
 import type { Actor, EditorChange, Operation } from "@molat/engine";
 
@@ -7,6 +7,8 @@ export interface LogLine {
   readonly author: string;
   readonly kind: Actor["kind"];
   readonly text: string;
+  /** The number of the line's last transaction, counting from 1; null for a note. */
+  readonly number: number | null;
 }
 
 /** Text typed or deleted in one place by one actor, over any number of transactions. */
@@ -68,32 +70,45 @@ function describeOp(op: Operation): string {
 export class TransactionLog {
   #lines: LogLine[] = [];
   #run: TypingRun | null = null;
+  #count = 0;
+  readonly #listeners: (() => void)[] = [];
 
   /** Oldest first. */
   get lines(): readonly LogLine[] {
     return this.#lines;
   }
 
+  /** How many transactions there were, folded or not. */
+  get count(): number {
+    return this.#count;
+  }
+
+  onChange(listener: () => void): void {
+    this.#listeners.push(listener);
+  }
+
   add({ transaction, actor }: Pick<EditorChange, "transaction" | "actor">): void {
     const { ops } = transaction;
     if (ops.length === 0) return;
+    this.#count++;
     const previous = this.#lines.at(-1);
     const before = previous?.author === actor.id ? this.#run : null;
     this.#run = ops.length === 1 ? typingRun(ops[0]!, before) : null;
     if (this.#run && this.#run.transactions > 1) this.#lines.pop();
     const shown = ops.slice(0, MAX_OPS_SHOWN).map(describeOp);
     if (ops.length > MAX_OPS_SHOWN) shown.push(`${ops.length - MAX_OPS_SHOWN} more`);
-    this.#push({ author: actor.id, kind: actor.kind, text: this.#run ? describeRun(this.#run) : shown.join(" · ") });
+    this.#push({ author: actor.id, kind: actor.kind, text: this.#run ? describeRun(this.#run) : shown.join(" · "), number: this.#count });
   }
 
   /** A line about the connection, which is not a transaction. */
   note(text: string): void {
     this.#run = null;
-    this.#push({ author: "sync", kind: "system", text });
+    this.#push({ author: "sync", kind: "system", text, number: null });
   }
 
   #push(line: LogLine): void {
     this.#lines.push(line);
     if (this.#lines.length > MAX_LINES) this.#lines.shift();
+    for (const listener of this.#listeners) listener();
   }
 }

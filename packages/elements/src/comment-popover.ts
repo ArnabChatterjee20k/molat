@@ -225,12 +225,13 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   /**
-   * Opens a thread whose words are gone from the text when a reply to it is still unsent, with the focus in its
-   * box: there are no words left to open it from. Returns false when nothing is waiting there.
+   * Opens one thread with the focus in its reply box, also when its words are gone from the text. It opens beside
+   * the selection, so select the thread's words first. Returns false when comments aren't set up.
    */
-  openUnsentReply(thread: string): boolean {
+  openThread(thread: string): boolean {
     const controller = this.controller;
-    if (!controller || !this.#parts || !this.isAvailable || !this.#sections.get(thread)?.input.value.trim()) return false;
+    if (!controller || !this.#parts || !this.isAvailable) return false;
+    this.#dismissedFor = null;
     void this.#showThreads(controller, [thread], true);
     return true;
   }
@@ -868,11 +869,8 @@ export class MolatCommentPopover extends EditorElement {
         section.thread ??= thread;
       }
       const comment = await store.reply(section.id, body);
-      if (!section.thread.comments.some((existing) => existing.id === comment.id)) {
-        section.thread = { ...section.thread, comments: [...section.thread.comments, comment] };
-      }
-      this.#renderThread(section);
-      this.#publish(section.thread);
+      const holdsReply = (thread: CommentThread) => thread.comments.some((existing) => existing.id === comment.id);
+      this.#showWritten(section, (thread) => (holdsReply(thread) ? thread : { ...thread, comments: [...thread.comments, comment] }), holdsReply);
       this.#loadAgain();
       await this.#compositionEnd(section.input);
       // Words typed while it was sent stay.
@@ -894,9 +892,7 @@ export class MolatCommentPopover extends EditorElement {
     this.#setBusy(section, true);
     try {
       await store.resolve(section.id, isResolved);
-      section.thread = { ...section.thread, isResolved };
-      this.#renderThread(section);
-      this.#publish(section.thread);
+      this.#showWritten(section, (thread) => ({ ...thread, isResolved }), (thread) => thread.isResolved === isResolved);
       // Resolved: the thread is done with, so the popover closes and the person is back in the text.
       const { controller } = this;
       if (isResolved && controller && this.#isDone(visit, section)) {
@@ -921,8 +917,27 @@ export class MolatCommentPopover extends EditorElement {
     if (this.#loading && this.controller && this.#shown?.kind === "threads") void this.#showThreads(this.controller, this.#loading, false);
   }
 
-  #publish(thread: CommentThread): void {
-    if (this.#source) this.#source.list.change(thread);
+  /**
+   * Shows what was just written, put into the newest thread known: others can have answered or resolved it since it was
+   * opened. A store that doesn't push its threads is asked for it once more; `isIn` says whether its answer has the write.
+   */
+  #showWritten(section: ThreadSection, write: (thread: CommentThread) => CommentThread, isIn: (thread: CommentThread) => boolean): void {
+    const store = this.#store;
+    const documentId = this.#documentId;
+    const list = this.#source?.list;
+    const show = (thread: CommentThread): void => {
+      section.thread = thread;
+      this.#renderThread(section);
+      list?.change(thread);
+    };
+    const known = list?.threads.find((listed) => listed.id === section.id) ?? section.thread;
+    if (!known) return;
+    const written = write(known);
+    show(written);
+    if (!store || documentId === null || store.subscribe) return;
+    void readThread(store, documentId, section.id).then(({ thread }) => {
+      if (thread && section.thread === written && isIn(thread)) show(thread);
+    });
   }
 
   #setBusy(section: ThreadSection, isBusy: boolean): void {
