@@ -68,6 +68,8 @@ export function tableRepair(ydoc: Y.Doc, editor: Partial<Pick<Editor, "doc" | "r
     afterLoad: () => repairOrWait(isHoldingUpdates(ydoc)),
     afterChange,
     setCanWrite(value) {
+      // Hosts say so again on every change of their connection, which must not end a wait.
+      if (value === canWrite) return;
       canWrite = value;
       if (canWrite) repairOrWait(isHoldingUpdates(ydoc));
       else stopWaiting();

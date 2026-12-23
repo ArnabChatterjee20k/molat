@@ -368,6 +368,16 @@ describe("a row that arrives before its column (#709)", () => {
     expect(columnsOf(cy)).toBe(3);
   });
 
+  it("goes on waiting when the host says again that the client can write", () => {
+    const { cy, column, row, typedCell, columnId } = columnThenRow();
+    for (const each of row) Y.applyUpdate(cy.ydoc, each);
+    cy.binding.setCanWrite(true);
+    expect(hiddenCells(cy.editor.doc)).toEqual([typedCell]);
+    for (const each of column) Y.applyUpdate(cy.ydoc, each);
+    expect(findBlock(cy.editor.doc, typedCell)!.attrs).toEqual({ column: columnId });
+    expect(columnsOf(cy)).toBe(3);
+  });
+
   it("is shown after a while when the column never comes, and all agree when it comes after that", () => {
     const { ann, ben, cy, row, typedCell } = columnThenRow();
     for (const each of row) Y.applyUpdate(cy.ydoc, each);
