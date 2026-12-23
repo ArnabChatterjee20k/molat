@@ -1,13 +1,15 @@
-import { isSafeSrc, type BlockId, type EditorController } from "@molat/engine";
+import { isMediaType, isSafeMediaSrc, isSafeSrc, type Attrs, type BlockId, type EditorController } from "@molat/engine";
 import { findBlock } from "./doc-reading.ts";
+import type { FileRule } from "./file-rules.ts";
 import { isReadOnly } from "./read-only.ts";
 
 /**
- * Where the editor puts an image file someone chose or pasted. The same shape as `AssetStore` in
+ * Where the editor puts an image, a video, a sound or another file someone chose or pasted. The same shape as `AssetStore` in
  * `@molat/backend`, so a backend's `assets` can be passed as is.
  */
 export interface ImageUploader {
-  upload(file: Blob, context: { readonly documentId: string; readonly name: string }): Promise<{ readonly url: string }>;
+  /** `kind` says what the file is for, and is left out for an image. */
+  upload(file: Blob, context: { readonly documentId: string; readonly name: string; readonly kind?: "image" | "video" | "audio" | "file" }): Promise<{ readonly url: string }>;
   /**
    * Optional. Deletes a file that was uploaded but never put in the document, because the person cancelled.
    * Without it, a cancelled upload stays in the store.
@@ -32,6 +34,17 @@ export const maxImageFileBytes = 10 * 1024 * 1024;
 /** How long reading an image's size may take, in milliseconds. */
 const sizeReadTimeoutMs = 10_000;
 
+/** What someone is told when a file can't be taken. */
+export interface FileMessages {
+  readonly type: string;
+  readonly size: string;
+  /** The server takes no file of that kind. */
+  readonly refused?: string;
+  readonly tooLarge: string;
+  readonly failed: string;
+  readonly unsafe: string;
+}
+
 export const imageFileMessages = {
   type: "Choose a PNG, JPEG, GIF, WebP or AVIF image.",
   size: "That image is over 10 MB. Choose a smaller one.",
@@ -47,6 +60,8 @@ export interface UploadedImage {
   readonly width: number;
   readonly height: number;
 }
+
+type Upload = { readonly ok: true; readonly url: string } | { readonly ok: false; readonly message: string };
 
 export type ImageUploadResult = { readonly ok: true; readonly image: UploadedImage } | { readonly ok: false; readonly message: string };
 
@@ -119,17 +134,40 @@ export async function uploadImage(uploader: ImageUploader, documentId: string, f
   if (problem) return { ok: false, message: problem };
   const size = await readImageSize(file);
   if (!size) return { ok: false, message: imageFileMessages.unreadable };
+  const uploaded = await send(uploader, { documentId, name: file.name }, file, imageFileMessages, isSafeSrc);
+  return uploaded.ok ? { ok: true, image: { src: uploaded.url, width: size.width, height: size.height } } : uploaded;
+}
+
+/** Whether a file is one of the types a field takes: `type/*` patterns, exact types, or any when none is named. */
+function isAccepted(accept: readonly string[], { type }: Blob): boolean {
+  return accept.length === 0 || accept.some((pattern) => (pattern.endsWith("/*") ? type.toLowerCase().startsWith(pattern.slice(0, -1)) : type.toLowerCase() === pattern));
+}
+
+/** Checks and uploads the file for a block of `type`, and gives the attrs of that block. Never throws, as `uploadImage`. */
+export async function uploadFile(uploader: ImageUploader, documentId: string, file: File, type: string, rule: FileRule): Promise<{ readonly ok: true; readonly attrs: Attrs & { readonly src: string } } | { readonly ok: false; readonly message: string }> {
+  if (!isMediaType(type)) {
+    const result = await uploadImage(uploader, documentId, file);
+    return result.ok ? { ok: true, attrs: { ...result.image } } : result;
+  }
+  if (!isAccepted(rule.accept, file)) return { ok: false, message: rule.messages.type };
+  if (file.size > rule.maxBytes) return { ok: false, message: rule.messages.size };
+  const uploaded = await send(uploader, { documentId, name: file.name, kind: rule.kind }, file, rule.messages, isSafeMediaSrc);
+  if (!uploaded.ok) return uploaded;
+  return { ok: true, attrs: { src: uploaded.url, ...(file.name ? { name: file.name } : {}), ...(type === "file_download" ? { size: file.size } : {}) } };
+}
+
+async function send(uploader: ImageUploader, context: Parameters<ImageUploader["upload"]>[1], file: File, messages: FileMessages, isSafe: (url: string) => boolean): Promise<Upload> {
   let url: string;
   try {
-    url = (await uploader.upload(file, { documentId, name: file.name })).url;
+    url = (await uploader.upload(file, context)).url;
   } catch (error) {
     // A BackendError from `@molat/backend`, read by its shape so this package needs no import of it.
     const kind = typeof error === "object" && error !== null ? (error as { kind?: unknown }).kind : undefined;
-    return { ok: false, message: kind === "too-large" ? imageFileMessages.tooLarge : imageFileMessages.failed };
+    return { ok: false, message: (kind === "too-large" ? messages.tooLarge : kind === "invalid" ? messages.refused : undefined) ?? messages.failed };
   }
   // The editor loads only what it can show safely, and never inlines the bytes as a data: URL.
-  if (typeof url !== "string" || !/^(https?:\/\/|\/(?!\/))/i.test(url) || !isSafeSrc(url)) return { ok: false, message: imageFileMessages.unsafe };
-  return { ok: true, image: { src: url, width: size.width, height: size.height } };
+  if (typeof url !== "string" || !/^(https?:\/\/|\/(?!\/))/i.test(url) || !isSafe(url)) return { ok: false, message: messages.unsafe };
+  return { ok: true, url };
 }
 
 /**

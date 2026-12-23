@@ -1,7 +1,7 @@
 // What Word documents hold that Molat has no block for: it is kept as text where it was, or reported (#61, #478).
 import { strToU8 } from "fflate";
 import { describe, expect, it } from "vitest";
-import type { Block, Doc } from "@molat/engine";
+import { createEditor, type Block, type Doc } from "@molat/engine";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportDocx, importDocx, importDocxWithReview } from "../src/index.ts";
 import { bold, buildDocx, codeBlock, doc, li, ol, p, pngBytes, quote, text, ul, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
@@ -88,9 +88,9 @@ describe("text that stands beside a paragraph", () => {
 
   it("reads text boxes once, also when the file has them in two forms, and pictures in them", async () => {
     const both = `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox>${box(para("In the box"))}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>`;
-    for (const drawing of [shape, both, `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback/></mc:AlternateContent>`]) {
+    for (const drawing of [shape, both, `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback/></mc:AlternateContent>`, `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback><w:pict></w:pict></mc:Fallback></mc:AlternateContent>`]) {
       const { doc: result, leftOut } = await importDocxWithReview(buildDocx({ body: `<w:p>${run("Before ")}<w:r>${drawing}</w:r>${run("after")}</w:p>` }));
-      expect(linesOf(result)).toEqual(["paragraph Before ", "paragraph In the box", "paragraph after"]);
+      expect(linesOf(result)).toEqual(["paragraph Before after", "paragraph In the box"]);
       expect(leftOut).toEqual([]);
     }
     const picture = `<w:p><w:r><w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r></w:p>`;
@@ -98,11 +98,44 @@ describe("text that stands beside a paragraph", () => {
     expect(linesOf(await importDocx(withPicture))).toEqual(["image", "paragraph Below"]);
   });
 
+  it("keeps a heading whole around a box, and a box beside a picture there", async () => {
+    const styled = (pPr: string, inner: string) => `<w:p><w:pPr>${pPr}</w:pPr>${inner}</w:p>`;
+    const around = `${run("The sentence goes ")}<w:r>${shape}</w:r>${run("on and ends.")}`;
+    const picture = `<w:r><w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r>`;
+    const read = async (body: string) => linesOf(await importDocx(buildDocx({ body, rels: { rIdImg: ["image", "media/image1.png"] }, media: { "word/media/image1.png": pngBytes } })));
+    expect(await read(styled(`<w:outlineLvl w:val="0"/>`, around))).toEqual(["heading The sentence goes on and ends.", "paragraph In the box"]);
+    expect(await read(`<w:p>${run("a")}${picture}<w:r>${shape}</w:r>${run("b")}</w:p>`)).toEqual(["paragraph a", "image", "paragraph In the box", "paragraph b"]);
+    expect(await read(`<w:p><w:r>${shape}</w:r></w:p>${para("next")}`)).toEqual(["paragraph In the box", "paragraph next"]);
+  });
+
   it("doesn't take the text of a box for that of its paragraph when a tracked change is read", async () => {
     const by = `w:id="1" w:author="Jane"`;
     const body = `<w:p><w:pPr><w:rPr><w:ins ${by}/></w:rPr></w:pPr>${run("One")}<w:r>${shape}</w:r></w:p>${para("Two")}`;
     const { blocks } = await importDocx(buildDocx({ body }));
-    expect(blocks.map((block) => [block.suggestion?.kind, block.suggestion?.from])).toEqual([[undefined, undefined], [undefined, undefined], ["split", blocks[0]!.id]]);
+    expect(blocks.map((block) => [block.suggestion?.kind, block.suggestion?.from])).toEqual([[undefined, undefined], ["split", blocks[0]!.id], [undefined, undefined]]);
+  });
+
+  it("joins paragraphs with each other and not with a box between them, when changes are accepted or rejected", async () => {
+    const changed = (kind: "ins" | "del", inner: string, id = 1) => `<w:p><w:pPr><w:rPr><w:${kind} w:id="${id}" w:author="Jane"/></w:rPr></w:pPr>${inner}</w:p>`;
+    const boxed = `<w:r>${shape}</w:r>`;
+    const gone = `<w:del w:id="9" w:author="Jane"><w:r><w:delText>gone</w:delText></w:r></w:del>`;
+    const numbered = (kind: string, inner: string) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${kind}</w:pPr>${inner}</w:p>`;
+    const numbering = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+    const resolved = async (body: string, command: "acceptSuggestions" | "rejectSuggestions") => {
+      const { doc: read, suggestions } = await importDocxWithReview(buildDocx({ body, numbering }));
+      const editor = createEditor({ doc: read, actor: { kind: "user", id: "ana" } });
+      expect(editor.command(command, { suggestions: suggestions.map(({ suggestion }) => suggestion) })).toMatchObject({ ok: true });
+      return linesOf(editor.doc);
+    };
+    for (const [kind, command] of [["del", "acceptSuggestions"], ["ins", "rejectSuggestions"]] as const) {
+      const box = "paragraph In the box";
+      expect(await resolved(changed(kind, run("a") + boxed + run("b")) + para("next") + para("end"), command), kind).toEqual(["paragraph abnext", box, "paragraph end"]);
+      expect(await resolved(changed(kind, run("a") + boxed) + changed(kind, boxed + run("b"), 2) + para("c"), command), kind).toEqual(["paragraph abc", box, box]);
+      expect(await resolved(numbered(`<w:rPr><w:${kind} w:id="1" w:author="Jane"/></w:rPr>`, run("a") + boxed) + numbered("", run("b")), command), kind).toEqual(["paragraph ab", box]);
+    }
+    expect(await resolved(changed("del", run("a") + boxed) + changed("del", gone, 2) + para("b"), "acceptSuggestions")).toEqual(["paragraph ab", "paragraph In the box"]);
+    // Nothing joins here, so the box stays where it was.
+    expect(await resolved(`<w:p>${run("a")}${boxed}</w:p>` + changed("del", gone, 2) + para("b"), "acceptSuggestions")).toEqual(["paragraph a", "paragraph In the box", "paragraph b"]);
   });
 });
 
@@ -117,6 +150,49 @@ it("reads equations, form fields and readings above text as text", async () => {
     `<w:p><w:r><w:ruby><w:rt>${run("かんじ")}</w:rt><w:rubyBase>${run("漢字")}</w:rubyBase></w:ruby></w:r></w:p>`;
   const namespaces = `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
   expect(linesOf(await importDocx(buildDocx({ body, namespaces })))).toEqual(["paragraph So x^2=(a+b)/c+√(y)", "paragraph x^2=(a+b)/c+√(y)", "paragraph ☒ yes ☐ no Blue", "paragraph 漢字(かんじ)"]);
+});
+
+describe("equations", () => {
+  const m = (name: string, inner: string) => `<m:${name}>${inner}</m:${name}>`;
+  const t = (value: string) => m("r", m("t", value));
+  const namespaces = `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
+  const by = `w:id="1" w:author="Jane" w:date="2026-01-02T03:04:05Z"`;
+  const contentOf = async (equation: string) => (await importDocx(buildDocx({ namespaces, body: `<w:p>${m("oMath", equation)}</w:p>` }))).blocks[0]!.content!;
+  /** The text with `+` before what is suggested as new and `-` before what is suggested to go. */
+  const tracked = async (equation: string) => (await contentOf(equation)).map((inline) => `${(inline.marks ?? []).map(({ type }) => (type === "insertion" ? "+" : "-")).join("")}${"text" in inline ? inline.text : "?"}`);
+
+  it("keeps the rows of an array apart and reads limits as an index", async () => {
+    expect(await contentOf(m("eqArr", m("e", t("x=1")) + m("e", t("y=2"))))).toEqual([text("x=1; y=2")]);
+    expect(await contentOf(m("func", m("fName", m("limLow", m("e", t("lim")) + m("lim", t("n→0")))) + m("e", t("f"))))).toEqual([text("lim_(n→0) f")]);
+    expect(await contentOf(m("limUpp", m("e", t("x")) + m("lim", t("n"))))).toEqual([text("x^n")]);
+  });
+
+  it("keeps the changes tracked in an equation, those to a whole fraction too", async () => {
+    expect(await tracked(`${t("a=")}<w:del ${by}>${t("old")}</w:del><w:ins ${by}>${t("new")}</w:ins>`)).toEqual(["a=", "-old", "+new"]);
+    expect(await tracked(m("sSup", m("e", t("x")) + m("sup", `<w:del ${by}>${t("2")}</w:del><w:ins ${by}>${t("3")}</w:ins>`)))).toEqual(["x^", "-2", "+3"]);
+    const fraction = m("f", m("fPr", m("ctrlPr", `<w:ins ${by}><w:rPr/></w:ins>`)) + m("num", `<w:ins ${by}>${t("a+b")}</w:ins>`) + m("den", `<w:ins ${by}>${t("c")}</w:ins>`));
+    const content = await contentOf(t("y=") + fraction);
+    expect(content.map((inline) => ("text" in inline ? inline.text : "?"))).toEqual(["y=", "(a+b)/c"]);
+    expect(content[1]!.marks!.map(({ type }) => type)).toEqual(["insertion"]);
+  });
+
+  it("reads many tracked changes deep in fractions within the time limit", async () => {
+    const changes = Array.from({ length: 3000 }, (_, i) => `<w:${i % 2 ? "ins" : "del"} ${by}>${t("x")}</w:${i % 2 ? "ins" : "del"}>`).join("");
+    const deep = `<m:f><m:num>`.repeat(120) + changes + `</m:num></m:f>`.repeat(120);
+    const file = buildDocx({ namespaces, body: `<w:p>${m("oMath", deep)}</w:p>` });
+    const { ms } = await timeFastestAsync(() => importDocx(file));
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("reads an equation with very many parts in one place, or in many changes, within the time limit", async () => {
+    const cells = m("m", m("mr", m("e", "").repeat(80_000)));
+    const nested = `<w:ins ${by}>`.repeat(200) + `<w:del ${by}>${t("x")}</w:del><w:ins ${by}>${t("y")}</w:ins>`.repeat(6_000) + `</w:ins>`.repeat(200);
+    for (const [name, equation] of Object.entries({ cells, nested })) {
+      const file = buildDocx({ namespaces, body: `<w:p>${m("oMath", equation)}</w:p>` });
+      const { ms } = await timeFastestAsync(() => importDocx(file));
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+    }
+  });
 });
 
 describe("tables", () => {

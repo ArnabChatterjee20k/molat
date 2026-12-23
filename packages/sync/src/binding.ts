@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { defaultSchemaSpec, MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type Operation, type Point, type SchemaSpec, type TextRun, type Transaction } from "@molat/engine";
+import { defaultSchemaSpec, MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type MovedText, type Operation, type Point, type SchemaSpec, type TextRun, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   attrsFromStored,
@@ -114,6 +114,8 @@ export interface YDocBinding {
    * a client that can write calls it. Replicas that do so at once delete the same boundary, and agree.
    */
   returnStrayText(): void;
+  /** The text the latest remote change moved to another shown block; none when asked again. */
+  takeMovedText(): MovedText[];
   /** Stops listening to the Y.Doc. */
   destroy(): void;
 }
@@ -2819,6 +2821,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   const operationsFromYEvents = (events: readonly Y.YEvent<any>[], textEvents: readonly Y.YEvent<any>[], reviewTexts: ReadonlySet<SharedText> | "all", cutTexts: ReadonlySet<SharedText>): Operation[] => {
     strayTexts = [];
+    movedText = [];
     const ops: Operation[] = [];
     const structural = new Set<BlockId>();
     const retyped = new Set<BlockId>();
@@ -3014,9 +3017,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (parent !== null) left.add(parent);
     };
     const retexted: BlockId[] = [];
+    const ownersBefore = new Map<Segment, BlockId>();
     for (const [id, placeBefore] of previousPlaces) {
       if (!shownParent.has(id)) continue;
       const had = segmentBefore(id, placeBefore);
+      if (had !== undefined) ownersBefore.set(had, id);
       const after = segmentOf(id)?.segment;
       if (placeBefore?.token !== places.get(id)?.token || (had === undefined) !== (after === undefined)) retexted.push(id);
       else if (had !== undefined && after !== undefined && had !== after) textChanges.set(id, { before: had, after });
@@ -3437,6 +3442,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       ops.push(...textOperations(id, parts, rebuilt.get(after) ?? piecesOf(after), encoding));
     }
     ops.push(...settleAwaitingTypes());
+    noteMovedText(rebuilt, ownersBefore);
     for (const [segment, pieces] of rebuilt) {
       const { boundary } = segment;
       if (boundary === null || (isShownSegment(segment) && !isStray(boundary.block))) continue;
@@ -3456,6 +3462,35 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const isShownSegment = (segment: Segment): boolean => {
     const id = ownerOf(segment);
     return id !== undefined && shownParent.has(id) && segmentOf(id)?.segment === segment;
+  };
+
+  /**
+   * Text that a remote change left in another shown block than before. Text it left in a suggested new one isn't new with that
+   * (#786); only here can that be told, since nothing stored says where text was.
+   */
+  let movedText: MovedText[] = [];
+  const noteMovedText = (rebuilt: ReadonlyMap<Segment, readonly Piece[]>, ownersBefore: ReadonlyMap<Segment, BlockId>): void => {
+    for (const [segment, pieces] of rebuilt) {
+      const blockId = ownerOf(segment);
+      if (blockId === undefined || !isShownSegment(segment)) continue;
+      let offset = 0;
+      for (const piece of pieces) {
+        const end = offset + (piece.kind === "text" ? piece.text.length : 1);
+        const before = piece.origin?.segment;
+        const source = before && (ownersBefore.get(before) ?? before.boundary?.block);
+        if (source !== undefined && source !== blockId) {
+          const last = movedText[movedText.length - 1];
+          if (last?.blockId === blockId && last.source === source && last.to === offset) movedText[movedText.length - 1] = { ...last, to: end };
+          else movedText.push({ source, blockId, from: offset, to: end });
+        }
+        offset = end;
+      }
+    }
+  };
+  const takeMovedText = (): MovedText[] => {
+    const taken = movedText;
+    movedText = [];
+    return taken;
   };
 
   /**
@@ -3620,6 +3655,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     anchorPoint,
     resolveAnchor,
     returnStrayText,
+    takeMovedText,
     isShown: (id) => shownParent.has(wellFormed(id)),
     destroy: () => {
       storedEntries.unobserveDeep(entriesObserver);

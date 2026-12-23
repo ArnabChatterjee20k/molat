@@ -107,17 +107,12 @@ function check(shapes: readonly Shape[], suggests: readonly [boolean, boolean], 
   // removes it goes with it, as in any removed block, so nothing is typed there.
   const passing = new Set<string>();
   for (const [at, step] of steps.entries()) {
-    // What joins blocks (also accepting a join or rejecting Enter) is not at the same time as anything else: text joined
-    // where someone else adds or removes a block at that moment can land in that block, and go with it (without any
-    // suggested move or quote too: #786).
-    const joins = step.command === "joinBackward" || ((step.command === "accept" || step.command === "reject") && findBlockSuggestions(pair.sides[step.side].editor.doc).some(({ kind }) => kind === "split" || kind === "join"));
-    if (joins) pair.settle();
     const typed = make(pair.sides[step.side].editor, step, passing, take);
     if (suggests[step.side]) suggested += typed;
     else kept += typed;
     if (step.command === "reject") rejects = true;
     for (const { editor } of pair.sides) for (const id of passingBlocks(editor.doc.blocks)) passing.add(id);
-    for (let i = 0; i < (joins ? Infinity : step.delivers) && pair.isBusy; i++) pair.deliver(picks[(at + i) % Math.max(picks.length, 1)] ?? 0);
+    for (let i = 0; i < step.delivers && pair.isBusy; i++) pair.deliver(picks[(at + i) % Math.max(picks.length, 1)] ?? 0);
   }
   pair.settle();
   pair.expectEditorsMatch();
@@ -148,13 +143,20 @@ describe("two people suggest, edit and resolve at the same time (property)", () 
       ),
       {
         numRuns: propertyRuns(),
-        // Someone types where an item was just moved from, while the move is accepted.
-        examples: [[["outline"], [true, false], [
-          { side: 0, at: 0, to: 1, offset: 0, command: "indent", delivers: 0 },
-          { side: 0, at: 0, to: 0, offset: 0, command: "accept", delivers: 0 },
-          { side: 0, at: 0, to: 0, offset: 0, command: "insertText", delivers: 1 },
-          { side: 1, at: 4, to: 0, offset: 0, command: "insertText", delivers: 0 },
-        ], []]],
+        examples: [
+          // Enter at the start of a line that someone else joins to the one before (#786).
+          [["text"], [true, false], [
+            { side: 0, at: 3, to: 0, offset: 0, command: "splitBlock", delivers: 0 },
+            { side: 1, at: 7, to: 0, offset: 0, command: "joinBackward", delivers: 0 },
+          ], []],
+          // Someone types where an item was just moved from, while the move is accepted.
+          [["outline"], [true, false], [
+            { side: 0, at: 0, to: 1, offset: 0, command: "indent", delivers: 0 },
+            { side: 0, at: 0, to: 0, offset: 0, command: "accept", delivers: 0 },
+            { side: 0, at: 0, to: 0, offset: 0, command: "insertText", delivers: 1 },
+            { side: 1, at: 4, to: 0, offset: 0, command: "insertText", delivers: 0 },
+          ], []],
+        ],
       },
     );
   }, 60_000);

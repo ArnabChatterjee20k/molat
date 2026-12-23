@@ -3,7 +3,7 @@ import "@ui-sdk/web/popover";
 import "@ui-sdk/web/toggle";
 import "@ui-sdk/web/toolbar";
 import "@ui-sdk/web/tooltip";
-import { isRangeSelection } from "./doc-reading.ts";
+import { hasSelectedText } from "./doc-reading.ts";
 import { closeForReading, isReadOnly } from "./read-only.ts";
 import { define, EditorElement, findCommentPopover, findLinkPopover, uniqueId, setMarkup } from "./editor-element.ts";
 import {
@@ -145,7 +145,7 @@ export class MolatBubbleMenu extends EditorElement {
     if (this.#dismissedOver !== null && this.#dismissedOver !== key) this.#dismissedOver = null;
 
     const shows =
-      isRangeSelection(selection) &&
+      hasSelectedText(controller.doc, selection) &&
       !isReadOnly(controller) &&
       screenRectOf(controller, selection) !== null &&
       this.#dismissedOver === null &&
