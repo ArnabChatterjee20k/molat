@@ -327,9 +327,9 @@ class HtmlReader {
     const remove = (...types: string[]): void => {
       marks = marks.filter((m) => !types.includes(m.type));
     };
-    const weight = style["font-weight"];
-    if (weight && /^(bold|bolder|[6-9]00)$/.test(weight)) add(mark("bold"));
-    else if (weight && /^(normal|lighter|[1-5]00)$/.test(weight)) remove("bold");
+    const weight = weightOf(style);
+    if (weight === "bold") add(mark("bold"));
+    else if (weight === "normal") remove("bold");
     const fontStyle = style["font-style"];
     if (fontStyle && /^(italic|oblique)/.test(fontStyle)) add(mark("italic"));
     else if (fontStyle === "normal") remove("italic");
@@ -468,8 +468,12 @@ class HtmlReader {
 
   private sourceCell(element: Element, marks: readonly Mark[]): SourceCell {
     const rowspan = spanOf(element.attribs.rowspan);
-    const align = alignOf(element.attribs.align ?? parseStyle(element.attribs.style)["text-align"]);
-    const base = { isHeaderCell: element.name === "th", colspan: spanOf(element.attribs.colspan), rowspan: element.attribs.rowspan?.trim() === "0" ? maxSpan : rowspan, children: this.blocks(element.children, marks) };
+    const style = parseStyle(element.attribs.style);
+    const align = alignOf(element.attribs.align ?? style["text-align"]);
+    // Google Sheets sets a cell's bold on the cell itself, not on its text.
+    const weight = weightOf(style);
+    const cellMarks = weight === undefined ? marks : [...marks.filter((m) => m.type !== "bold"), ...(weight === "bold" ? [mark("bold")] : [])];
+    const base = { isHeaderCell: element.name === "th", colspan: spanOf(element.attribs.colspan), rowspan: element.attribs.rowspan?.trim() === "0" ? maxSpan : rowspan, children: this.blocks(element.children, cellMarks) };
     return align ? { ...base, align } : base;
   }
 
@@ -520,6 +524,13 @@ class HtmlReader {
     }
     return result;
   }
+}
+
+/** Whether a style makes text bold or takes bold off; undefined when it says neither. */
+function weightOf(style: Readonly<Record<string, string | undefined>>): "bold" | "normal" | undefined {
+  const weight = style["font-weight"] ?? "";
+  if (/^(bold|bolder|[6-9]00)$/.test(weight)) return "bold";
+  return /^(normal|lighter|[1-5]00)$/.test(weight) ? "normal" : undefined;
 }
 
 /**
