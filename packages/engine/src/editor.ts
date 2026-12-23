@@ -1,4 +1,4 @@
-import { activeMarks, applyBefore, canRunCommand, commandNames, discardHistoryStep, isActive, runCommand } from "./commands.ts";
+import { activeMarks, applyBefore, canRunCommand, commandNames, discardHistoryStep, isActive, runCommand, setHistoryStepAside } from "./commands.ts";
 import type { CommandArgs, CommandName } from "./commands.ts";
 import { createBlockId } from "./block-id.ts";
 import { createSchema } from "./create-schema.ts";
@@ -9,7 +9,7 @@ import { defaultSchemaSpec } from "./default-schema.ts";
 import { findBlock } from "./doc-index.ts";
 import type { EditorChange, EditorController, Rect, RunOptions } from "./editor-state.ts";
 import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
-import type { Result, Transaction } from "./operation.ts";
+import type { MolatError, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { checkSelectionIn, selectionsEqual } from "./selection.ts";
 import { INSERTION_MARK, DELETION_MARK } from "./review.ts";
@@ -198,8 +198,12 @@ export function createEditor(options: EditorOptions = {}): Editor {
     if (!result.ok) {
       // A step that no longer applies, or that would bring back what the document can't have now (bold in
       // what became code), is dropped: kept, it would block every step before it.
+      // One that was only too much work still applies: it stays, and the steps before it go first (#833).
       if ((name === "undo" || name === "redo") && ["undo_conflict", "redo_conflict", "schema_violation"].includes(result.error.code)) {
-        state = discardHistoryStep(state, actor, name);
+        const cause = result.error.details?.cause as MolatError | undefined;
+        state = (cause?.code === "too_complex" ? setHistoryStepAside : discardHistoryStep)(state, actor, name);
+        // Nothing left to undo or redo: listeners hear it as a change with no edit, so a toolbar can follow.
+        if (!canRunCommand(state, name, undefined, actor)) announce();
       }
       return result;
     }
@@ -217,6 +221,11 @@ export function createEditor(options: EditorOptions = {}): Editor {
     if (on === isSuggesting) return ok();
     isSuggesting = on;
     typingRun = null;
+    return announce();
+  }
+
+  /** Tells listeners of a change with no edit. */
+  function announce(): Result {
     const previous = state;
     const result = applyTransaction(previous, { ops: [], actor, addToHistory: false }, { time: now() });
     if (!result.ok) return result;

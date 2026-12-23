@@ -100,9 +100,16 @@ describe("keptChartData", () => {
   it("updates at most maxCharts charts and counts the others, without counting those already up to date", () => {
     const charts = [linked("a"), linked("b"), linked("c"), linked("d", { csv: "Region,Sales\nNorth,10\nSouth,25\n" }), linked("e", { source: { tableId: "never" } })];
     const capped = keptChartData({ blocks: [sales, ...charts] }, { blocks: charts }, { maxCharts: 2 });
-    expect(capped.ops).toHaveLength(2);
+    // The first two in document order.
+    expect(capped.ops.map((op) => op.blockId)).toEqual(["a", "b"]);
     expect(capped.notRefreshed).toBe(1);
     expect(keptChartData({ blocks: [sales, ...charts] }, { blocks: charts }).ops).toHaveLength(3);
+  });
+
+  it("goes through charts inside other blocks in document order too", () => {
+    const now: Doc = { blocks: [linked("a"), { id: "q", type: "blockquote", children: [linked("b"), linked("c")] }, linked("d")] };
+    const { ops } = keptChartData({ blocks: [sales, ...now.blocks] }, now, { maxCharts: 3 });
+    expect(ops.map((op) => op.blockId)).toEqual(["a", "b", "c"]);
   });
 
   it("looks up long column lists of a wide table within the time budget", () => {

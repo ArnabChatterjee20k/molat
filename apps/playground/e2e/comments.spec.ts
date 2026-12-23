@@ -466,3 +466,22 @@ test("when Ben answers or resolves a thread, Ana's panel follows without an edit
   await expect(anaPanel.locator("[data-count]")).toHaveText("1");
   await expect(anaPanel.locator("[data-open] .molat-comment-item")).toHaveCount(0);
 });
+
+test("the focus on a thread in Ana's panel stays there while Ben answers it, and Enter still opens it", async ({ page }) => {
+  await selectInAna(page, "title", 0, 7);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await page.keyboard.type("Is a rename better?");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const item = page.locator("#pane-a-panel [data-open] .molat-comment-item");
+  await item.focus();
+
+  await page.evaluate(async () => {
+    const ben = document.querySelector("#pane-b-panel molat-comment-panel, molat-comment-panel#pane-b-panel") as HTMLElement & { store: { list(id: string): Promise<{ id: string }[]>; reply(id: string, body: string): Promise<unknown> }; documentId: string };
+    const [thread] = await ben.store.list(ben.documentId);
+    await ben.store.reply(thread!.id, "Yes");
+  });
+  await expect(item).toContainText("1 reply");
+  await expect(item).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+});

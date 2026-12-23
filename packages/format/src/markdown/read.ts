@@ -2,7 +2,7 @@ import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec 
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readColumnsComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
-import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
+import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, withSetAsideText, type SetAside } from "./dense.ts";
 import type { ReviewToken } from "./review-markup.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
@@ -28,7 +28,7 @@ export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOpti
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
 function parse(text: string): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
   const { prepareInline, tags } = reviewSetAside(text);
-  return { root: parseMarkdown(text, { maxDelimiters, prepareInline }), tags };
+  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags) }), tags };
 }
 
 export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
@@ -94,14 +94,7 @@ class MarkdownReader {
   private withTags(text: string): string;
   private withTags(text: string | null | undefined): string | null | undefined;
   private withTags(text: string | null | undefined): string | null | undefined {
-    if (!text || this.tags.size === 0 || !text.includes(tagMark)) return text;
-    let out = "";
-    let from = 0;
-    for (const { start, end, tag } of setAsideTagsIn(text, this.tags)) {
-      out += text.slice(from, start) + tag.source;
-      from = end;
-    }
-    return out + text.slice(from);
+    return text ? withSetAsideText(text, this.tags) : text;
   }
 
   /** How many block lists (containers and fallback blocks) the reader is inside right now. */
