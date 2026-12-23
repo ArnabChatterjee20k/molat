@@ -249,10 +249,14 @@ export class MolatBlockMenu extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       markInstant(this.#menuContent);
       if (value) this.#syncEntries();
-      if (!value && reason === "escape-key" && this.controller) focusText(this.controller);
       const edit = this.#chosenEdit;
       this.#chosenEdit = null;
-      if (!value && edit) void this.#start(edit);
+      if (value) return;
+      // The menu gives the focus to nothing as it closes. Without a field to go to, or Tab to go on, it is the text's again.
+      const chosen = this.#current?.options.edits?.find((entry) => entry.value === edit);
+      const hadFocus = this.#menuContent.contains((this.getRootNode() as Document | ShadowRoot).activeElement);
+      if (hadFocus && !chosen?.field && !chosen?.start && reason !== "focus-out" && this.controller) focusText(this.controller);
+      if (edit) void this.#start(edit);
     });
     // ui-sdk's events don't bubble; the group is written later, so it is heard on the way down.
     this.#menuContent.addEventListener("valuechange", (event) => choose((event as CustomEvent).detail.value), { capture: true });
