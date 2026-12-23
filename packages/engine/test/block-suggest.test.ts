@@ -1028,6 +1028,29 @@ describe("a block changed since it was suggested for removal (#722)", () => {
     expect(removedIds(wrapping.doc).filter((id) => changed(wrapping.doc, id))).toEqual([]);
   });
 
+  it("text the author takes back into a line they suggested removing goes with it, unless someone wrote there", () => {
+    const suggest = (doc: Doc, ...ops: Operation[]): Doc => {
+      const editor = createEditor({ doc, actor: agent, now: () => 0 });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.apply({ ops, actor: agent }));
+      return editor.doc;
+    };
+    // Enter at the start of "end", then both halves are suggested for removal, each in its own edit.
+    const split = suggest(suggest(nested, { type: "split_block", blockId: "z", offset: 0, newBlockId: "half" }), { type: "remove_block", blockId: "z" });
+    const acceptRemoval = (doc: Doc): Doc => {
+      const editor = createEditor({ doc, actor: reviewer });
+      expectOk(editor.run("acceptSuggestion", { suggestion: findBlock(doc, "z")!.suggestion!.suggestion }));
+      return editor.doc;
+    };
+    const both = suggest(split, { type: "remove_block", blockId: "half" });
+    expect(contentText(findBlock(both, "z")!.content!)).toBe("end");
+    expect([changed(both, "z"), wasEmptyWhenMarked(findBlock(both, "z")!)]).toEqual([false, false]);
+    expect(findBlock(acceptRemoval(both), "z")).toBeUndefined();
+    const written = suggest(edited(split, { type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "Bo" }] }), { type: "remove_block", blockId: "half" });
+    expect(wasEmptyWhenMarked(findBlock(written, "z")!)).toBe(true);
+    expect(contentText(findBlock(acceptRemoval(written), "z")!.content!)).toBe("Boend");
+  });
+
   it("isn't known without a hash it can read: such a value loads, is kept, and changes nothing", () => {
     for (const contentHash of [undefined, 7, null, "", "ABC", "0".repeat(100_000), { a: 1 }, ["0".repeat(14)]]) {
       const suggestion = { kind: "remove", suggestion: "s1", author: agent, ...(contentHash === undefined ? {} : { contentHash }) } as unknown as BlockSuggestion;

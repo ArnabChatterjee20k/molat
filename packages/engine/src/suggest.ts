@@ -465,6 +465,11 @@ function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
 
 /** A join made for real: split suggestions that point at the joined block now point at the block it joined. */
 function joinForReal(d: Draft, op: Extract<Operation, { type: "merge_block" }>): Result {
+  // Text of the actor's own change that is taken back into a block they suggested removing goes with it, unless someone else changed that block.
+  const mode = d.suggest!;
+  const into = mode.removed?.has(op.intoBlockId) ? undefined : blockOf(d.run.view, op.intoBlockId);
+  const removal = into?.suggestion?.kind === "remove" && isOwnSuggestion(into.suggestion, mode.actor) ? into.suggestion.contentHash : undefined;
+  if (into && removal !== undefined && removal === removalHash(into)) (mode.removed ??= new Set()).add(into.id);
   // Text that isn't new, joining a suggested new block, stays when that block is rejected.
   const inserted = insertedAround(d, op.blockId) ? undefined : insertedAround(d, op.intoBlockId);
   const start = contentLength(blockOf(d.run.view, op.intoBlockId)!.content!);
