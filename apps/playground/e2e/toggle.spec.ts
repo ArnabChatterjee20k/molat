@@ -94,3 +94,74 @@ test("copying over a closed toggle takes what it hides along", async ({ page }) 
   expect(copied.text).toContain("Each person opens and closes it");
   expect(copied.html).toContain("Each person opens and closes it");
 });
+
+// `more` is closed in the demo: only its title shows, then the empty line `end`.
+const more = (page: Page): Promise<Outline[]> =>
+  page.evaluate(() => {
+    const text = (block: Block): string => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
+    const { blocks } = window.molatDemo.b.doc;
+    const at = blocks.findIndex((block) => block.id === "more");
+    return at === -1 ? [] : [blocks[at]!.children!.map(text), ...blocks.slice(at + 1).map(text)];
+  });
+
+test("editing at the title of a closed toggle keeps what it hides", async ({ page }) => {
+  await putCaret(page, "end", 0);
+  await page.keyboard.type("after words");
+  const title = page.locator("#pane-a [data-block-id=more-title]");
+  const [was] = (await more(page)) as [string[]];
+  const [name, ...hidden] = was as [string, ...string[]];
+  const start = [was, "after words"];
+  await expect.poll(() => more(page)).toEqual(start);
+  const undo = async () => {
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => more(page)).toEqual(start);
+  };
+
+  await title.click({ clickCount: 3 });
+  await page.keyboard.type("N");
+  await expect.poll(() => more(page)).toEqual([["N", ...hidden], "after words"]);
+  await undo();
+
+  await title.click({ clickCount: 3 });
+  await page.keyboard.press("Delete");
+  await expect.poll(() => more(page)).toEqual([["", ...hidden], "after words"]);
+  await page.keyboard.type("N");
+  await expect.poll(() => more(page)).toEqual([["N", ...hidden], "after words"]);
+  await page.keyboard.press("ControlOrMeta+z");
+  await undo();
+
+  const joined = [[name + hidden[0]!, ...hidden.slice(1)], "after words"];
+  for (const key of ["ControlOrMeta+Delete", "Shift+ArrowRight Delete"]) {
+    await putCaret(page, "more-title", name.length);
+    for (const press of key.split(" ")) await page.keyboard.press(press);
+    await expect.poll(() => more(page), key).toEqual(joined);
+    await undo();
+  }
+
+  await putCaret(page, "end", 0);
+  await page.keyboard.press("ControlOrMeta+Backspace");
+  await expect.poll(() => more(page)).toEqual([[...was.slice(0, -1), was.at(-1)! + "after words"]]);
+  await undo();
+});
+
+test("Shift+arrows go on past a closed toggle", async ({ page }) => {
+  await putCaret(page, "end", 0);
+  await page.keyboard.type("after");
+  await putCaret(page, "more-title", 0);
+  await page.keyboard.press("End");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowRight");
+  await expect.poll(() => page.evaluate(() => window.molatDemo.a.selection)).toMatchObject({ kind: "text", head: { blockId: "end", offset: 2 } });
+});
+
+test("the button of a closed toggle shows that suggestions are under it", async ({ page }) => {
+  const dot = () => page.evaluate(() => getComputedStyle(document.querySelector("#pane-a [data-block-id=more] > button")!, "::after").content);
+  expect(await dot()).toBe("none");
+  await page.evaluate(() => window.molatDemo.b.run("setSuggesting", { on: true }));
+  await page.evaluate(() => {
+    const editor = window.molatDemo.b;
+    const at = { blockId: "more-text", offset: 4 };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: at, head: at } });
+    editor.run("insertText", { text: " new" });
+  });
+  await expect.poll(dot).toBe('""');
+});

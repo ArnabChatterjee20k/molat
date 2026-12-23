@@ -15,7 +15,7 @@ import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
 import { OfflineComments } from "./offline-comments.ts";
-import { saveFile } from "./save-file.ts";
+import { offerFile } from "./save-file.ts";
 
 declare global {
   interface Window {
@@ -214,7 +214,4 @@ document.getElementById("stream-sample")!.addEventListener("click", () => {
 });
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
-document.getElementById("download-epub")!.addEventListener("click", async () => {
-  const { exportEpub } = await import("@molat/convert");
-  saveFile(await exportEpub(window.molatDemo.a.doc), "application/epub+zip", "document.epub");
-});
+offerFile("download-epub", "document.epub", "application/epub+zip", async () => (await import("@molat/convert")).exportEpub(window.molatDemo.a.doc));

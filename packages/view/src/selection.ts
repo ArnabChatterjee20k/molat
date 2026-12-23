@@ -128,6 +128,8 @@ interface CellEnds {
   readonly order: number;
 }
 
+type TextSelection = Extract<Selection, { kind: "text" }>;
+
 /** Maps between DOM positions and Molat points for one rendered document. */
 export class SelectionMapping {
   readonly #root: HTMLElement;
@@ -148,9 +150,13 @@ export class SelectionMapping {
   #cellEndsSet: CellEnds | null = null;
   #cellEndsCount = 0;
 
-  constructor(root: HTMLElement, tree: BlockTree) {
+  /** A text selection as it looks on screen, given the one the DOM's ends say. */
+  readonly #asShown: (selection: TextSelection) => TextSelection;
+
+  constructor(root: HTMLElement, tree: BlockTree, asShown: (selection: TextSelection) => TextSelection = (selection) => selection) {
     this.#root = root;
     this.#tree = tree;
+    this.#asShown = asShown;
   }
 
   /** The rendered block whose element is `el`, if any. */
@@ -367,7 +373,7 @@ export class SelectionMapping {
     const anchor = this.pointFromDOM(sel.anchorNode, sel.anchorOffset);
     const head = this.pointFromDOM(sel.focusNode, sel.focusOffset);
     if (!anchor || !head) return null;
-    return this.#cellSelection(anchor.blockId, head.blockId) ?? { kind: "text", anchor, head };
+    return this.#cellSelection(anchor.blockId, head.blockId) ?? this.#asShown({ kind: "text", anchor, head });
   }
 
   /** The cells a block is in, innermost first, each with its table's grid. */
@@ -456,17 +462,21 @@ export class SelectionMapping {
     return !read || sel.anchorNode !== read.anchorNode || sel.anchorOffset !== read.anchorOffset || sel.focusNode !== read.focusNode || sel.focusOffset !== read.focusOffset;
   }
 
-  /** Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. */
-  setDOMSelection(selection: Selection): void {
-    this.#moveDOMSelection(selection);
+  /**
+   * Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. A DOM range can map to a
+   * caret (see `asShown`): it stays, so Shift+arrows go on from it, unless `isExact`, as before an edit made in the DOM.
+   */
+  setDOMSelection(selection: Selection, isExact = false): void {
+    this.#moveDOMSelection(selection, isExact);
     this.markDOMSelectionRead();
   }
 
-  #moveDOMSelection(selection: Selection): void {
+  #moveDOMSelection(selection: Selection, isExact: boolean): void {
     const current = this.selectionFromDOM();
-    if (current && sameSelection(current, selection)) return;
     const sel = this.#root.ownerDocument.getSelection();
     if (!sel) return;
+    const isRangeForCaret = isExact && !sel.isCollapsed && selection.kind === "text" && samePoint(selection.anchor, selection.head);
+    if (current && sameSelection(current, selection) && !isRangeForCaret) return;
     if (selection.kind === "text") {
       const anchor = this.domFromPoint(selection.anchor);
       const head = this.domFromPoint(selection.head);

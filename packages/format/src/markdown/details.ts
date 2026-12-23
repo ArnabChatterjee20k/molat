@@ -8,21 +8,58 @@ export interface DetailsTag {
   readonly isClosing: boolean;
 }
 
+/** Elements whose content is text to HTML, whatever tags it seems to hold. */
+const RAW_TEXT = /^<(script|style|textarea|title)$/i;
+
+/** Where the tag whose name ends at `from` ends, past its `>`; -1 when it never does. A `>` in a quoted value doesn't end it. */
+function tagEnd(html: string, from: number): number {
+  for (let i = from; i < html.length; i++) {
+    if (html[i] === ">") return i + 1;
+    if (html[i] !== "=") continue;
+    while (/\s/.test(html[i + 1] ?? "")) i++;
+    const quote = html[i + 1];
+    if (quote !== '"' && quote !== "'") continue;
+    i = html.indexOf(quote, i + 2);
+    if (i === -1) return -1;
+  }
+  return -1;
+}
+
 /** The `<details>` and `</details>` tags in a piece of HTML that have no partner in it, in order. Reads the text once. */
 export function unmatchedDetailsTags(html: string): DetailsTag[] {
   const tags: DetailsTag[] = [];
-  const pattern = /<!--|<\/?details(?=[\s/>])/gi;
+  const pattern = /<!--|<\/?[a-z][^\s/>]*/gi;
   for (let found = pattern.exec(html); found; found = pattern.exec(html)) {
-    const isComment = found[0] === "<!--";
-    const close = html.indexOf(isComment ? "-->" : ">", pattern.lastIndex);
-    if (close === -1) break;
-    pattern.lastIndex = close + (isComment ? 3 : 1);
-    if (isComment) continue;
+    if (found[0].startsWith("<!--")) {
+      const close = html.indexOf("-->", pattern.lastIndex);
+      if (close === -1) break;
+      pattern.lastIndex = close + 3;
+      continue;
+    }
+    const end = tagEnd(html, pattern.lastIndex);
+    if (end === -1) break;
+    pattern.lastIndex = end;
+    const rawText = RAW_TEXT.exec(found[0])?.[1];
+    if (rawText !== undefined) {
+      const closing = new RegExp(`</${rawText}(?=[\\s/>])`, "gi");
+      closing.lastIndex = end;
+      const close = closing.exec(html);
+      if (!close) break;
+      pattern.lastIndex = close.index;
+      continue;
+    }
+    if (!/^<\/?details$/i.test(found[0])) continue;
     const isClosing = found[0][1] === "/";
     if (isClosing && tags.length > 0 && !tags[tags.length - 1]!.isClosing) tags.pop();
-    else tags.push({ start: found.index, end: pattern.lastIndex, isClosing });
+    else tags.push({ start: found.index, end, isClosing });
   }
   return tags;
+}
+
+/** Whether HTML ends right after an opening `<summary>`: a blank line ended the block, and the title is the Markdown after it. */
+export function endsInOpenSummary(html: string): boolean {
+  const start = html.lastIndexOf("<");
+  return /^<summary(?:\s[^>]*)?>\s*$/i.test(html.slice(start));
 }
 
 /**

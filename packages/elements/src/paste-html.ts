@@ -4,6 +4,11 @@ import { fromHTML, fromTSV } from "@molat/format";
 
 const MAX_LEVELS = 200;
 
+/** Longest HTML read: a few hundred pages from Google Docs or Word, which style every piece of text at length. */
+const MAX_PASTED_LENGTH = 10_000_000;
+/** Most reading work (see ReadOptions.maxWork): several times what the longest documents need, read in about a second at worst. */
+const MAX_PASTE_WORK = 400_000;
+
 /**
  * The blocks pasted HTML stands for, read with the default read options: links and images that
  * aren't safe are dropped, and comment and suggestion marks are dropped with their text kept (a
@@ -13,7 +18,7 @@ const MAX_LEVELS = 200;
  * blocks when it holds nothing, for the same reason.
  */
 export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
-  const result = fromHTML(html, schema, { readsUnknownByTag: true });
+  const result = fromHTML(html, schema, { readsUnknownByTag: true, maxLength: MAX_PASTED_LENGTH, maxWork: MAX_PASTE_WORK });
   if (!result.ok) return null;
   const [first, ...others] = result.value.blocks;
   // HTML with nothing in it reads as one empty line, as a document holds at least one block.

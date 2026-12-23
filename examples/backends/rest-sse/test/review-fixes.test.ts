@@ -42,6 +42,35 @@ describe("review fixes", () => {
     expect(dropped).toBe("offline");
   });
 
+  it("counts the silence from the last thing the stream sent, not from its start", async () => {
+    const encoder = new TextEncoder();
+    let lastSentAt = 0;
+    const talking: typeof fetch = async () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            for (let ping = 0; ping < 5; ping++) {
+              controller.enqueue(encoder.encode(": ping\n\n"));
+              lastSentAt = performance.now();
+              await new Promise((resolve) => setTimeout(resolve, 60));
+            }
+          },
+        }),
+      );
+    const droppedAt = await new Promise<number>((resolve) => {
+      const stop = followEventStream({ baseUrl: "https://backend.test", fetch: talking }, "/events", {
+        onHello: () => {},
+        onEvent: () => {},
+        onDown() {
+          stop();
+          resolve(performance.now());
+        },
+      }, 1024, 200);
+    });
+    expect(lastSentAt).toBeGreaterThan(0);
+    expect(droppedAt - lastSentAt).toBeGreaterThan(190);
+  });
+
   it("cuts a stream whose client stops reading, instead of buffering for it", async () => {
     const headers = { Authorization: `Bearer ${tokenFor("editor-cut")}` };
     const stream = await fetch(`${baseUrl}/documents/unread/events?for=updates`, { headers });

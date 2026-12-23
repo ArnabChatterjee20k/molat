@@ -57,6 +57,26 @@ describe("toggle", () => {
     expect(outline(withSuggestionsResolved(editor.doc, "accepted").blocks)).toBe("a b");
   });
 
+  it("Delete before one never makes what is under its title the title", () => {
+    const t = toggle("t", p("a"), p("b"));
+    expect(after([p("x"), t], caret("x", 1), ["deleteForward"])).toBe("x a b");
+    expect(after([p("x", ""), t], caret("x"), ["deleteForward"])).toBe("toggle(a b)");
+    expect(after([p("x"), toggle("o", t, p("c"))], caret("x", 1), ["deleteForward"])).toBe("x toggle(a b) c");
+    // Within one, Delete joins lines as anywhere.
+    expect(after([t], caret("a", 1), ["deleteForward"])).toBe("toggle(ab)");
+  });
+
+  it("while suggesting, Backspace in one that everything is suggested to leave does nothing", () => {
+    const editor = createEditor({ doc: { blocks: [toggle("t", p("a"), p("b"))] }, selection: caret("a") });
+    editor.run("setSuggesting", { on: true });
+    editor.run("deleteBackward");
+    const left = editor.doc.blocks.flatMap((block) => (block.type === "toggle" ? block.children! : []))[0]!;
+    const doc = editor.doc;
+    editor.apply({ ops: [], actor: { kind: "user", id: "me" }, addToHistory: false, selectionAfter: caret(left.id) });
+    expect(editor.run("deleteBackward")).toMatchObject({ ok: false, error: { code: "command_not_applicable" } });
+    expect(editor.doc).toBe(doc);
+  });
+
   it("has its first block as the title, whatever it is", () => {
     expect(partsOfToggle(toggle("t", p("a"), p("b"))).title?.id).toBe("a");
     expect(partsOfToggle(toggle("t"))).toEqual({ title: undefined, body: [] });

@@ -55,7 +55,7 @@ function expectRestoredWithCaretAtEnd(undone: EditorState, n: number): void {
   expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
 }
 
-/** Runs `run` once to warm up, then returns its result and how long a second run took. */
+/** Runs `run` once to warm up, then returns its result and how long the fastest of three more took. */
 function timed<T>(run: () => T): { value: T; ms: number } {
   run();
   const { ms, value } = timeFastest(run);

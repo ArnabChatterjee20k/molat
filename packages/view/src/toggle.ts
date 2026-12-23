@@ -1,7 +1,7 @@
 // A toggle: its title line and, indented like it, the blocks under it. In the editor a button beside the title shows and
 // hides them; elsewhere (renderReadOnly, a copy) they always show. Which ones are open is this view's, not the document's.
 import { findBlock, findPlace, TOGGLE, type Block, type BlockId, type Doc, type Operation, type Selection } from "@molat/engine";
-import type { BlockRenderer } from "./render.ts";
+import { blockText, type BlockRenderer } from "./render.ts";
 
 /** On a toggle's element in the editor: whether what is under its title shows. The stylesheet hides it by this. */
 export const TOGGLE_OPEN_ATTR = "data-toggle-open";
@@ -54,6 +54,8 @@ export function setToggleButtonsReadOnly(root: Element, isReadOnly: boolean): vo
   for (const button of root.querySelectorAll<HTMLElement>(`.${BUTTON_CLASS}`)) button.tabIndex = tabIndexOf(isReadOnly);
 }
 
+type TextSelection = Extract<Selection, { kind: "text" }>;
+
 /** Which toggles are open in one view. A toggle is closed until someone opens it, makes it, or works in what it hides. */
 export class OpenToggles {
   readonly #open = new Set<BlockId>();
@@ -83,6 +85,34 @@ export class OpenToggles {
     return outermost;
   }
 
+  /**
+   * A selection as it looks on screen. From the title of a closed toggle to the start of the next line that shows (a
+   * triple click, Shift+Right at the title's end), only the title looks selected, so the hidden blocks aren't in it.
+   */
+  asShown(doc: Doc, selection: TextSelection): TextSelection {
+    if (selection.anchor.blockId === selection.head.blockId) return selection;
+    const { anchor, head } = selection;
+    const isBackward = anchor.offset === 0 && this.#showsNextAfter(doc, head.blockId) === anchor.blockId;
+    if (!isBackward && (head.offset !== 0 || this.#showsNextAfter(doc, anchor.blockId) !== head.blockId)) return selection;
+    const from = isBackward ? head : anchor;
+    const title = findBlock(doc, from.blockId);
+    if (!title) return selection;
+    const end = { blockId: from.blockId, offset: blockText(title).length };
+    // Nothing looks selected: it is a caret where the selection was made from.
+    if (from.offset >= end.offset) return { kind: "text", anchor, head: anchor };
+    return isBackward ? { kind: "text", anchor: end, head } : { kind: "text", anchor, head: end };
+  }
+
+  /** The text block after what the closed toggle titled by `titleId` hides, when `titleId` ends such a title. */
+  #showsNextAfter(doc: Doc, titleId: BlockId): BlockId | null {
+    const hidden = blockAfter(doc, titleId);
+    const toggle = hidden && this.hiding(doc, hidden.id);
+    if (!toggle || this.hiding(doc, titleId)) return null;
+    let next = blockAfter(doc, toggle.id);
+    while (next?.children?.[0]) next = next.children[0];
+    return next?.id ?? null;
+  }
+
   /** Opens the closed toggles that hide the whole selection. Returns the ones it opened. */
   openAround(doc: Doc, selection: Selection): BlockId[] {
     const [anchor, head] = selection.kind === "text" ? [selection.anchor.blockId, selection.head.blockId] : [selection.blockIds[0], selection.blockIds.at(-1)];
@@ -95,6 +125,16 @@ export class OpenToggles {
     for (const id of hiding) this.#open.add(id);
     return hiding;
   }
+}
+
+/** The block after a block and everything in it, in reading order. */
+function blockAfter(doc: Doc, id: BlockId): Block | null {
+  for (let place = findPlace(doc, id); place; place = place.parentId === null ? undefined : findPlace(doc, place.parentId)) {
+    const siblings = place.parentId === null ? doc.blocks : (findBlock(doc, place.parentId)?.children ?? []);
+    const next = siblings[place.index + 1];
+    if (next) return next;
+  }
+  return null;
 }
 
 /** The toggles a block is under the title of, innermost first. */

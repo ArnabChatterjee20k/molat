@@ -11,7 +11,7 @@ import { parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
-import { pairDetails } from "./details.ts";
+import { endsInOpenSummary, pairDetails } from "./details.ts";
 import { markOfElement, readJsonObject, readTag } from "../tags.ts";
 import { readBlockCloser, readBlockOpener, readNameComment, type BlockNames } from "./block-comment.ts";
 import { isSafeHref, isSafeSrc } from "../url.ts";
@@ -219,6 +219,7 @@ class MarkdownReader {
       }
       // A `<details>` closed further on: what is between is Markdown, after what its own HTML block holds.
       const toggle: Draft = read[0]?.type === TOGGLE ? read[0] : { type: TOGGLE, children: [] };
+      if (endsInOpenSummary(html)) toggle.children!.pop();
       for (const child of this.siblings(nodes, i + 1, close, closes)) toggle.children!.push(child);
       i = close;
       if (toggle.children!.length > 0) push([toggle]);

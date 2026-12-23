@@ -14,12 +14,12 @@ import type { Draft } from "./state.ts";
 import { insertedAround, isOwnSuggestion } from "./suggest.ts";
 import { isTableStructureType } from "./table.ts";
 
-/** Most blocks, counting nested ones, a slice may hold. */
-export const MAX_INSERT_BLOCKS = 5_000;
+/** Most blocks, counting nested ones, a slice (or the lines of one inserted text) may hold: about what one shared document can. */
+export const MAX_INSERT_BLOCKS = 30_000;
 /** Deepest nesting a slice may have: 1 for blocks without children. */
 export const MAX_INSERT_DEPTH = 32;
-/** Most text a slice may hold, in UTF-16 code units; each inline atom counts as 1. */
-export const MAX_INSERT_TEXT = 1_000_000;
+/** Most text a slice, or one inserted text, may hold, in UTF-16 code units; each inline atom counts as 1. */
+export const MAX_INSERT_TEXT = 2_000_000;
 const MAX_MARKS_PER_INLINE = 64;
 
 /** A checked slice, plus whether it holds table structure (rows, cells), which can't go inside a table. */
@@ -77,7 +77,7 @@ export function readSlice(args: Record<string, unknown>): Slice {
   return { blocks: blocks as Block[], hasTableStructure };
 }
 
-function tooLarge(message: string): never {
+export function tooLarge(message: string): never {
   return abort("too_large", message, "Insert a smaller slice.", { maxBlocks: MAX_INSERT_BLOCKS, maxText: MAX_INSERT_TEXT });
 }
 
