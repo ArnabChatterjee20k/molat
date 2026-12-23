@@ -31,7 +31,11 @@ const backend: Backend = {
 
 When `updates` is present, the editor loads and saves content through it, and `documents` is not used for content.
 
-Then connect it to `<molat-editor>`: the [editor example](../../examples/backends/editor/README.md) has the code for each of the first three rows.
+Then connect it to `<molat-editor>`. [Connect a backend to the editor](connect.md) covers each of the first three rows:
+
+```ts
+const opened = await connectBackend(backend, "my-document", document.querySelector("molat-editor")!);
+```
 
 ## The contracts
 

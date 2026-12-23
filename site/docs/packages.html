@@ -5,18 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Packages</title>
 <meta name="description" content="Every package in the Molat repository: the engine, formats, view, elements, sync, backends, conversion, charts, presentation, AI and auth.">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -93,7 +91,7 @@
 <table>
 <thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/sync"><code>@molat/sync</code></a></td><td data-label="What it does">Keeps a Molat Doc and a Yjs Y.Doc in step, plus presence and remote cursors.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/sync"><code>@molat/sync</code></a></td><td data-label="What it does">Keeps a Molat Doc and a Yjs Y.Doc in step, plus presence and remote cursors, and connects a Backend to the editor.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/offline"><code>@molat/offline</code></a></td><td data-label="What it does">Offline-first sync for a Y.Doc: IndexedDB persistence, a reconnecting WebSocket provider and one connection shared by every tab.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend"><code>@molat/backend</code></a></td><td data-label="What it does">What the editor needs from a backend: small, optional contracts for documents, realtime updates, presence, identity, comments, assets and link previews.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-conformance"><code>@molat/backend-conformance</code></a></td><td data-label="What it does">Checks that a backend adapter keeps the @molat/backend rules, in-process with Vitest, plus an in-memory reference backend that keeps them all.</td></tr>
