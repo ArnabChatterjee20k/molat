@@ -310,3 +310,67 @@ it("brings all of a list back when one removed a line and the other a selection 
   ann.doc.blocks.forEach(visit);
   expect(texts.sort()).toEqual(["cd", "ef", "gh", "ij", "kl", "mn"]);
 });
+
+describe("someone removes a line that someone else joins into the one before it", () => {
+  const open = (blocks: Block[]) => {
+    const pair = new Pair(blocks);
+    const [ann, ben] = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+    return {
+      ann,
+      ben,
+      edit: (editor: Editor, ...ops: Operation[]): void => expect(editor.apply({ ops, actor: editor.actor })).toMatchObject({ ok: true }),
+      undo: (editor: Editor): void => expect(editor.run("undo")).toMatchObject({ ok: true }),
+      settle: (): void => {
+        pair.settle();
+        pair.expectEditorsMatch();
+      },
+    };
+  };
+  const milk = [paragraph("b", "Milk"), paragraph("c", "Bread and butter")];
+
+  it.each([true, false])("its text comes back with the undo of the removal after someone typed in the empty line, typed before the other has it %s", (isTypedFirst) => {
+    const { ann, ben, edit, undo, settle } = open(milk);
+    edit(ann, { type: "merge_block", blockId: "c", intoBlockId: "b" });
+    edit(ben, { type: "remove_block", blockId: "c" });
+    settle();
+    undo(ann);
+    if (!isTypedFirst) settle();
+    edit(ann, { type: "insert_inline", blockId: "c", offset: 0, inlines: [{ text: "x" }] });
+    settle();
+    undo(ben);
+    settle();
+    expect(shown(ann.doc.blocks)).toEqual(["b:Milk", "c:xBread and butter"]);
+    undo(ann);
+    settle();
+    expect(shown(ben.doc.blocks)).toEqual(["b:Milk", "c:Bread and butter"]);
+  });
+
+  it("its text comes back when the line came back with what the remover typed before it", () => {
+    const { ann, ben, edit, undo, settle } = open(milk);
+    edit(ann, { type: "merge_block", blockId: "c", intoBlockId: "b" });
+    edit(ben, { type: "insert_inline", blockId: "b", offset: 4, inlines: [{ text: "!" }] });
+    edit(ben, { type: "remove_block", blockId: "c" });
+    settle();
+    undo(ann);
+    settle();
+    undo(ben);
+    settle();
+    const text = ann.doc.blocks.map(textOf).join("|");
+    for (const part of ["Milk", "!", "Bread and butter"]) expect(text.split(part)).toHaveLength(2);
+  });
+
+  it.each([["ann", "ben"], ["ben", "ann"]] as const)("a selection that ends in the line is back once both undo, %s before %s", (...order) => {
+    const { ann, ben, edit, undo, settle } = open([paragraph("a", "one"), quote("q", paragraph("b", "two"), paragraph("c", "three")), paragraph("z", "last")]);
+    const start = ann.doc;
+    const selectionAfter = { kind: "text", anchor: { blockId: "a", offset: 1 }, head: { blockId: "c", offset: 2 } } as const;
+    expect(ann.run("deleteSelection", undefined, { before: { ops: [], selectionAfter } })).toMatchObject({ ok: true });
+    edit(ben, { type: "remove_block", blockId: "c" });
+    settle();
+    undo({ ann, ben }[order[0]]);
+    settle();
+    // The first undo can have brought all of it back: then this one is refused.
+    ({ ann, ben })[order[1]].run("undo");
+    settle();
+    expect(ben.doc).toEqual(start);
+  });
+});
