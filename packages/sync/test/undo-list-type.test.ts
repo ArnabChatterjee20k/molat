@@ -1,4 +1,4 @@
-// Undoing a change of a list's type after someone else added or moved items (#755).
+// Undoing a change of a list's type after someone else added or moved items (#755), or changed its type too (#1133).
 import { describe, expect, it } from "vitest";
 import { textBlocks } from "@molat/engine";
 import type { Block, Editor } from "@molat/engine";
@@ -52,5 +52,40 @@ describe("undoing a change of a list's type (#755)", () => {
     pair.settle();
     run(ann, "undo");
     expect(shown()).toBe("bullet_list(list_item(one)) task_list(task_item(three) task_item(two))");
+  });
+
+  it("gives the items the type that comes back when someone changed the list's type since (#1133)", () => {
+    const { ann, ben, run, shown } = open(list("l", "bullet_list", "list_item", "one", "two"));
+    putCaret(ben, "one", 0);
+    run(ben, "toggleList", { type: "ordered_list" });
+    putCaret(ann, "one", 0);
+    run(ann, "toggleList", { type: "task_list" });
+    run(ben, "undo");
+    expect(shown()).toBe("bullet_list(list_item(one) list_item(two))");
+  });
+
+  it("gives an item that goes back into the list the type that someone gave the list since (#1133)", () => {
+    const { ann, ben, run, shown } = open(list("l", "bullet_list", "list_item", "one", "two"));
+    putCaret(ben, "one", 0);
+    run(ben, "deleteBackward");
+    expect(shown()).toBe("one bullet_list(list_item(two))");
+    putCaret(ann, "two", 0);
+    run(ann, "toggleList", { type: "task_list" });
+    run(ben, "undo");
+    expect(shown()).toBe("task_list(task_item(one) task_item(two))");
+  });
+
+  it("brings back every line that was removed before two people changed the list's type (#1133)", () => {
+    const { pair, ann, ben, run, shown } = open(list("l", "bullet_list", "list_item", "two"));
+    ben.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "first", type: "paragraph", content: [{ text: "one" }] } }], actor: ben.actor, addToHistory: false });
+    ben.apply({ ops: [{ type: "remove_block", blockId: "first" }], actor: ben.actor });
+    pair.settle();
+    putCaret(ben, "two", 0);
+    run(ben, "toggleList", { type: "ordered_list" });
+    putCaret(ann, "two", 0);
+    run(ann, "toggleList", { type: "task_list" });
+    run(ben, "undo");
+    run(ben, "undo");
+    expect(shown()).toBe("one bullet_list(list_item(two))");
   });
 });

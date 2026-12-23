@@ -3229,6 +3229,12 @@ export function replayAroundLater(
     undone.push({ id: state.history.length + undone.length, applied });
     mirrors.push(undefined);
   }
+  const retyped = matchItemTypes(draft, undone.map((link) => link.applied.op));
+  if (!retyped.ok) return conflict(retyped.error);
+  for (const applied of retyped.value) {
+    undone.push({ id: state.history.length + undone.length, applied });
+    mirrors.push(undefined);
+  }
   // The selection before the step follows the step, the later changes and the inverses just
   // applied, as mapping carries it. The later edits moved back before the step can't stand in for
   // the step and its inverses here: text the step put between the point and a later insertion is
@@ -3657,9 +3663,12 @@ function matchItemTypes(draft: Draft, undone: readonly Operation[]): Result<Appl
   const itemTypes = new Set(listItems.values());
   const lists = new Set<BlockId>();
   for (const op of undone) {
-    if (op.type !== "set_block" || op.blockType === undefined) continue;
-    if (listItems.has(op.blockType)) lists.add(op.blockId);
-    const parentId = itemTypes.has(op.blockType) ? placeOf(view(draft), op.blockId)?.parentId : undefined;
+    if (op.type === "set_block" && op.blockType !== undefined && listItems.has(op.blockType)) lists.add(op.blockId);
+    // The item itself, given its type back or put back itself.
+    const id = op.type === "insert_block" ? op.block.id : op.type === "set_block" || op.type === "move_block" ? op.blockId : null;
+    const item = id === null ? undefined : peekBlock(view(draft), id);
+    if (!item || !itemTypes.has(item.type)) continue;
+    const parentId = placeOf(view(draft), item.id)?.parentId;
     if (parentId) lists.add(parentId);
   }
   const applied: AppliedOperation[] = [];
