@@ -73,6 +73,17 @@ describe.each(["auto", "mapped", "shortened"] as const)("undoing a change to a b
     expect(settingsOf(take(state, "redo"))).toEqual({ type: "image", src: "c.png", alt: "A cat", width: 100 });
   });
 
+  it("takes back what her own editor added without recording it, like the size of a picture once it loads", () => {
+    const start = open(image({ width: 320 }));
+    const loaded = set(set(start, ana, { src: "b.png" }), ana, { height: 400 }, undefined, true);
+    expect(settingsOf(take(loaded))).toEqual({ type: "image", src: "a.png", width: 320 });
+    const uploaded = set(set(start, ana, { src: "blob:1" }), ana, { src: "b.png" }, undefined, true);
+    expect(settingsOf(take(uploaded))).toEqual({ type: "image", src: "a.png", width: 320 });
+    // Someone else's size stays, and so does what the step didn't touch.
+    expect(settingsOf(take(set(loaded, ben, { width: 500, height: 625 })))).toEqual({ type: "image", src: "a.png", width: 500, height: 625 });
+    expect(settingsOf(take(set(loaded, ana, { caption: "Us" }, undefined, true)))).toEqual({ type: "image", src: "a.png", width: 320, caption: "Us" });
+  });
+
   it("leaves the type someone else gave the block when the step only changed a setting", () => {
     const state = set(open(text("heading", { level: 1 })), ana, { level: 3 });
     expect(settingsOf(take(set(state, ben, {}, "paragraph")))).toEqual({ type: "paragraph" });

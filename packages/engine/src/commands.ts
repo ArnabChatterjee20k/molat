@@ -24,7 +24,7 @@ import { isFormerPlace } from "./former-place.ts";
 import type { BlockShell, DocView } from "./doc-index.ts";
 import { withoutCancelled } from "./cancelled.ts";
 import type { Schema } from "./create-schema.ts";
-import { dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
+import { actorKey, dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import {
@@ -3612,7 +3612,7 @@ export function replayAroundLater(
   const edits = LaterTextEdits.of(own, later);
   if (!edits) return null;
   const addedTo = insertionsAddedTo(own, later);
-  const settings = new LaterSettings(later);
+  const settings = new LaterSettings(later, actorKey(actor));
   let movedBlocks: Set<BlockId> | null = null;
   const movedIn = () => (movedBlocks ??= blocksMovedIn(later, step.start));
   let isBlockKept = false;
@@ -4583,7 +4583,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const draft = startDraft(state, actor);
   draft.origin = "restore";
   // Enter in a list moves the new line into an item of its own, with what followed it.
-  const settings = new LaterSettings(later);
+  const settings = new LaterSettings(later, actorKey(actor));
   const stayingIn = new Set<BlockId | null>(staying);
   const ownLines = new Set<BlockId>();
   const putIn = new Set<BlockId>();

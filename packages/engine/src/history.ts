@@ -94,15 +94,16 @@ export function logRange(history: History, from: number, to: number = history.le
   return history.log.entries.slice(from - history.log.base, to - history.log.base);
 }
 
-function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, isFromElsewhere: boolean): OperationLog {
+function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, unrecordedBy: string | undefined): OperationLog {
   let log = history.log;
+  const isFromElsewhere = unrecordedBy !== undefined;
   // Another state built on the same log already appended past this one: branch off a copy.
   if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
   applied.forEach((op, i) => {
     const known = mirrors?.[i];
     const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...(isFromElsewhere ? { isFromElsewhere } : {}) });
+    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...(isFromElsewhere ? { unrecordedBy } : {}) });
   });
   return log;
 }
@@ -254,7 +255,7 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
   const start = history.length;
   const length = start + applied.length;
-  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip") : history.log;
+  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip" ? actorKey(actor) : undefined) : history.log;
   if (mode === "skip") return { ...history, ...trim(log, history.actors, length), length };
 
   const key = actorKey(actor);
