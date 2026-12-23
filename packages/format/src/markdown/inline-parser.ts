@@ -9,6 +9,7 @@
 // Copyright (c) 2014 John MacFarlane); see packages/format/NOTICE.md.
 import { isAsciiLetter, isAttributeNameChar, isAttributeNameStart, isTagNameChar, isUnquotedValueStop, normalizeLabel, readDestination, scanTitle, titleCloser, type Definition } from "./block-parser.ts";
 import { isAsciiPunctuation, readCharacterReference } from "./character-references.ts";
+import { mathSpansIn, type Stretch } from "./math-span.ts";
 import type { ImageNode, LinkNode, PhrasingNode, TextNode } from "./syntax.ts";
 
 export interface InlineOptions {
@@ -19,6 +20,10 @@ export interface InlineOptions {
   readonly isEmphasisOff?: boolean;
   /** Turns bare `www.`, `http://`, `https://`, `ftp://` and email addresses into links (GFM). */
   readonly hasAutolinkLiterals?: boolean;
+  /** Reads `$…$` as TeX. */
+  readonly hasMath?: boolean;
+  /** Where something stands in for set-aside markup, in order. No TeX runs across one. */
+  readonly setAsideIn?: ((text: string) => readonly Stretch[]) | undefined;
   /**
    * With emphasis on, the read stops with `TooManyDelimiters` as soon as the text holds more `*`,
    * `_` and `~` than this, so a caller that then reads it with emphasis off pays for both reads
@@ -85,7 +90,7 @@ const isSpaceOrTab = (code: number): boolean => code === 32 || code === 9;
 
 /** Characters the pass stops at; everything else is copied as text. */
 const special = new Uint8Array(128);
-for (const char of "\\`*_~[]!<&\n") special[char.charCodeAt(0)] = 1;
+for (const char of "\\`*_~[]!<&$\n") special[char.charCodeAt(0)] = 1;
 
 const unicodeWhitespace = /[\p{Zs}\t\n\f\r]/u;
 const unicodePunctuation = /[\p{P}\p{S}]/u;
@@ -130,6 +135,31 @@ export function parseInlines(text: string, options: InlineOptions): InlineResult
   return new InlineParser(text, options).parse();
 }
 
+/**
+ * Where `text`, read without TeX, has its images, the brackets, addresses and titles of its links, its autolinks, bare
+ * addresses and tags, in order. A dollar sign there belongs to them.
+ */
+export function addressesIn(text: string, options: InlineOptions): Stretch[] {
+  const found = new InlineParser(text, { ...options, hasMath: false, isEmphasisOff: true }).addresses();
+  const all: Stretch[] = [];
+  let from = 0;
+  for (const stretch of found) {
+    addBareAddresses(text, from, stretch.start, all);
+    all.push(stretch);
+    from = stretch.end;
+  }
+  addBareAddresses(text, from, text.length, all);
+  return all;
+}
+
+// A bare address up to the space or `<` after it, or the characters around the `@` of an email address.
+const bareAddress = /(?<![^\s*_~(])(?:www\.|(?:https?|ftp):\/\/)[^\s<]+|(?<=[\w.+-])@[\w-]+\.[^\s<]/gi;
+
+/** Adds the bare addresses that start in `text` from `from` to `to`, cut off at `to`. */
+function addBareAddresses(text: string, from: number, to: number, out: Stretch[]): void {
+  for (const match of text.slice(from, to).matchAll(bareAddress)) out.push({ start: from + match.index, end: from + match.index + match[0].length });
+}
+
 /** Whether `text` holds none of the characters the pass stops at: it reads as itself. */
 function isPlainText(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -159,6 +189,10 @@ class InlineParser {
   /** Where the characters at the end of the buffer start being copied as written; -1 when they are not. */
   private literalRunStart = -1;
 
+  private readonly mathEnd: (at: number) => number;
+  /** Where links, images, autolinks and tags are, when asked for (see addressesIn). */
+  private taken: Stretch[] | undefined;
+
   /** For each backtick run length, the run starts after a cursor (code span closers). */
   private backtickRuns: Map<number, { starts: number[]; next: number }> | undefined;
   /** Count of unescaped `[` and `]` before each index, for checking link labels. */
@@ -172,6 +206,13 @@ class InlineParser {
     this.text = text;
     this.options = options;
     this.lastCloseBracket = text.lastIndexOf("]");
+    this.mathEnd = options.hasMath ? mathSpansIn(text, () => [...addressesIn(text, options), ...(options.setAsideIn?.(text) ?? [])].sort((a, b) => a.start - b.start)) : () => -1;
+  }
+
+  addresses(): Stretch[] {
+    this.taken = [];
+    this.parse();
+    return this.taken.sort((a, b) => a.start - b.start);
   }
 
   parse(): InlineResult {
@@ -229,6 +270,8 @@ class InlineParser {
       }
       case 96:
         return this.codeSpan(at);
+      case 36 /* $ */:
+        return this.dollars(at);
       case 42:
       case 95:
       case 126:
@@ -247,7 +290,10 @@ class InlineParser {
         return this.closeBracket(at);
       case 60 /* < */: {
         const end = this.autolink(at) || this.rawHtml(at);
-        if (end) return end;
+        if (end) {
+          this.taken?.push({ start: at, end });
+          return end;
+        }
         this.appendLiteral(at, at + 1);
         return at + 1;
       }
@@ -390,6 +436,23 @@ class InlineParser {
     this.buffer += "\n";
     this.bufferEnd = next;
     return next;
+  }
+
+  // --- TeX ---
+
+  private dollars(at: number): number {
+    const text = this.text;
+    let end = this.mathEnd(at);
+    if (end !== -1) {
+      this.flush();
+      this.append({ type: "inlineMath", value: text.slice(at + 1, end - 1).replace(/\n/g, " ") });
+      return end;
+    }
+    // None of the dollar signs in a row can open.
+    end = at + 1;
+    while (text.charCodeAt(end) === 36) end++;
+    this.appendLiteral(at, end);
+    return end;
   }
 
   // --- Code spans ---
@@ -578,6 +641,7 @@ class InlineParser {
       this.appendLiteral(at, at + 1);
       return at + 1;
     }
+    if (this.taken) this.takeLink(this.taken, opener, at, target.end);
     this.flush();
     const first = this.splitAt(opener);
     this.processEmphasis(opener.previousDelimiter);
@@ -595,6 +659,16 @@ class InlineParser {
     if (!opener.isImage) this.inactiveBelow = this.brackets.length;
     else this.inactiveBelow = Math.min(this.inactiveBelow, this.brackets.length);
     return target.end;
+  }
+
+  /** Notes the brackets and the address of a link, or all of an image: its description is plain text. */
+  private takeLink(taken: Stretch[], opener: Bracket, closeAt: number, end: number): void {
+    const start = opener.textStart - (opener.isImage ? 2 : 1);
+    if (opener.isImage) {
+      // What was noted since the image opened is inside it.
+      while (taken.length > 0 && taken.at(-1)!.start >= start) taken.pop();
+      taken.push({ start, end });
+    } else taken.push({ start, end: opener.textStart }, { start: closeAt, end });
   }
 
   /** Pops the last bracket, which formed no link: it stays in the text as written. */

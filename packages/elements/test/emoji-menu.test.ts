@@ -293,7 +293,7 @@ describe("Emoji in the slash menu", () => {
   test("is listed after the built-in blocks, only while the page has an emoji menu for this editor", async () => {
     const { root, type } = await mountMenus();
     await type("/");
-    expect(slashLabels().slice(-2)).toEqual(["table_of_contents", "emoji"]);
+    expect(slashLabels().slice(-2)).toEqual(["math", "emoji"]);
     root.querySelector("molat-emoji-menu")!.remove();
     await type("e");
     expect(slashItem()).toBeNull();

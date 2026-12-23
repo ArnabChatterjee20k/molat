@@ -71,6 +71,8 @@ describe("<molat-slash-menu>", () => {
       "columns-3",
       "table",
       "table_of_contents",
+      "math_block",
+      "math",
     ]);
   });
 
@@ -283,7 +285,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
   test("lists the built-ins, then blocks with a menu entry, with their label and icon escaped", async () => {
     const { type, items, visibleItems } = await mountWithBlocks();
     await type("/");
-    expect(visibleItems().slice(-2)).toEqual(["table_of_contents", "block:poll"]);
+    expect(visibleItems().slice(-2)).toEqual(["math", "block:poll"]);
     const item = items().find((candidate) => candidate.getAttribute("value") === "block:poll")!;
     expect(item.getAttribute("label")).toBe("Poll <b>");
     expect(item.querySelector("b")).toBeNull();
@@ -350,7 +352,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
       element.blocks = [poll, quiet];
       return element;
     });
-    expect(new Set(session.values()).size).toBe(21);
+    expect(new Set(session.values()).size).toBe(23);
     await expectKeyboardWorks(session);
   });
 
@@ -374,7 +376,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
     element.blocks = [poll, poll];
     await settle();
     expect(items()[0]).toBe(builtIn);
-    expect(items().map((item) => item.getAttribute("value")).slice(-2)).toEqual(["table_of_contents", "block:poll"]);
+    expect(items().map((item) => item.getAttribute("value")).slice(-2)).toEqual(["math", "block:poll"]);
     await type("/");
     expect(menu.open).toBe(true);
   });

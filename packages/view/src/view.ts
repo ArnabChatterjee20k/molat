@@ -5,6 +5,7 @@ import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorC
 import { isPartlyInSight, keepInSight } from "./caret-in-sight.ts";
 import { CodeColors } from "./code-colors.ts";
 import { columnToward, type ShownColumn } from "./columns.ts";
+import { INLINE_MATH, MATH_BLOCK, withMathAsTex } from "./math.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentsEntryAt, ContentsLists, type ContentsHost } from "./contents.ts";
 import { breaksIn, contentOf, contentOfCells, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
@@ -31,6 +32,7 @@ import {
   defaultBlockRenderers,
   defaultMarkRenderers,
   estimatedHeight,
+  sliceInlines,
   type AtomRenderer,
   type BlockRenderer,
   type CompositionPreview,
@@ -1551,7 +1553,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   }
 
   /**
-   * An arrow at the edge of the text beside an image, a video, a sound, a file or a table of contents selects it, which
+   * An arrow at the edge of the text beside an image, a video, a sound, a file, an equation or a table of contents selects it, which
    * the browser's caret would pass over. From one, it goes on to what is beside it.
    */
   #arrowToAtom(event: KeyboardEvent): boolean {
@@ -1589,6 +1591,27 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       const point = { blockId: next.id, offset: isForward ? 0 : blockText(next).length };
       this.setSelection({ kind: "text", anchor: point, head: point });
     } else if (next || sel.kind !== "blocks") return false;
+    event.preventDefault();
+    return true;
+  }
+
+  /** Left or Right beside a formula in the text selects it, so the next key can open or remove it. */
+  #arrowToInlineMath(event: KeyboardEvent): boolean {
+    const arrow = ARROWS[event.key];
+    if ((arrow !== "left" && arrow !== "right") || this.#isReadOnly || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+    this.readDOMSelection();
+    const sel = this.controller.selection;
+    if (sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset) return false;
+    const { blockId, offset } = sel.head;
+    const entry = this.tree.get(blockId);
+    if (!entry?.block.content) return false;
+    const isRtl = this.root.ownerDocument.defaultView?.getComputedStyle(entry.dom).direction === "rtl";
+    const from = (arrow === "right") !== isRtl ? offset : offset - 1;
+    const atom = from < 0 ? undefined : sliceInlines(entry.block.content, from, from + 1)[0];
+    if (!atom || !("type" in atom) || atom.type !== INLINE_MATH) return false;
+    const selection: Selection = { kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: from + 1 } };
+    this.setSelection(selection);
+    this.mapping.setDOMSelection(selection);
     event.preventDefault();
     return true;
   }
@@ -1671,7 +1694,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     // A player that was used has the focus, and keys of its own.
     if (isPlayer(event.target)) return;
     this.#commitComposition();
-    if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
+    if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#arrowToInlineMath(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     const extendsTo = event.shiftKey ? LEAVING_KEYS[event.key] : undefined;
@@ -1849,7 +1872,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const isInside = this.root.contains(range.commonAncestorContainer);
     // Text of the page around the editor is only in the browser's own, which can leave out blocks that are off screen.
     const text = isInside ? null : this.root.ownerDocument.getSelection()!.toString();
-    data.setData("text/plain", text === null || lettersIn(text) < lettersIn(shownTextOf(content)) ? plainTextOf(content) : text);
+    data.setData("text/plain", text === null || lettersIn(text) < lettersIn(shownTextOf(content)) ? plainTextOf(withMathAsTex(content)) : text);
     data.setData("text/html", htmlOf(content));
     const { doc, schema } = this.controller;
     const blocks = schema && isInside ? copiedBlocks(doc, selection, schema, leftOut.map((block) => block.getAttribute(BLOCK_ATTR)!)) : null;
@@ -2269,7 +2292,7 @@ function hasControlBefore(path: readonly EventTarget[], host: Element): boolean 
 }
 
 /** Blocks without text of their own that arrows stop at. */
-const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents", ...Object.keys(mediaTypes)]);
+const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents", MATH_BLOCK, ...Object.keys(mediaTypes)]);
 
 const isBefore = (a: Node | undefined, b: Node | undefined): boolean => !!a && !!b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 

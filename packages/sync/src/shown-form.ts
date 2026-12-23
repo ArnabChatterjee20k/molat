@@ -118,6 +118,7 @@ function textOfAtom({ type, attrs }: InlineAtom, isCode: boolean): string {
     const name = attrs?.label ?? attrs?.id;
     return `@${typeof name === "string" ? name : ""}`;
   }
+  if (type === "math") return typeof attrs?.tex === "string" ? attrs.tex : "";
   // A custom atom has no text form this package knows: its name shows that something is there.
   return `[${wellFormed(type.slice(0, placeholderNameLength))}]`;
 }

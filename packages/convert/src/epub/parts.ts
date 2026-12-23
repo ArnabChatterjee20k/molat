@@ -34,6 +34,8 @@ export interface ManifestItem {
   readonly id: string;
   readonly href: string;
   readonly mediaType: string;
+  /** Whether a page holds MathML, which the manifest must say. */
+  readonly hasMath?: boolean;
 }
 
 /** A heading in the table of contents, with the headings under it. */
@@ -56,7 +58,7 @@ export function containerXml(): string {
 
 /** The package document. Chapters are read in the order given; every other item is only listed. */
 export function packageXml(book: BookDetails, chapters: readonly ManifestItem[], resources: readonly ManifestItem[]): string {
-  const item = ({ id, href, mediaType }: ManifestItem, properties?: string) => el("item", { id, href, "media-type": mediaType, properties });
+  const item = ({ id, href, mediaType, hasMath }: ManifestItem, properties = hasMath ? "mathml" : undefined) => el("item", { id, href, "media-type": mediaType, properties });
   const metadata =
     el("dc:identifier", { id: "book-id" }, escapeText(book.identifier)) +
     el("dc:title", undefined, escapeText(book.title)) +

@@ -3,6 +3,7 @@ import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
 import { isTextRun, tableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
+import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { chartPictureName, emuPerPixel, highlightNames } from "../docx/conventions.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -263,6 +264,8 @@ function blockPieces(block: Block, place: Placement, ctx: ExportContext): Piece[
       return inItem(headingXml(block, place, ctx));
     case "code_block":
       return inItem(codeBlockXml(block, ctx));
+    case "math_block":
+      return inItem(codeBlockXml(mathBlockAsCode(block), ctx));
     case "horizontal_rule":
       return inItem(paragraphElement("text:p", { "text:style-name": encodedStyleName(styleNames.rule) }, "", ctx));
     case "image":
@@ -473,7 +476,7 @@ const shownText = (inline: Inline | undefined): string => (inline === undefined 
 
 function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {
   // Runs that show nothing would hide what a space stands next to.
-  const shown = content.map((inline): [Inline, string] => [inline, shownText(inline)]).filter(([, text]) => text !== "");
+  const shown = content.map((inline): [Inline, string] => [mathAsCode(inline) ?? inline, shownText(inline)]).filter(([, text]) => text !== "");
   let xml = "";
   for (let index = 0; index < shown.length; ) {
     const href = linkHref(shown[index]![0].marks);

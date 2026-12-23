@@ -1,9 +1,10 @@
 import { createBlockId, ok, TOGGLE } from "@molat/engine";
 import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
+import { mayOpenMath, settlesMath } from "./math-span.ts";
 import { unmatchedDetailsTags } from "./details.ts";
 import { ReadFailure } from "../draft.ts";
-import { type Block as ParsedBlock, BlockParser } from "./block-parser.ts";
+import { type Block as ParsedBlock, BlockParser, UpcomingLines } from "./block-parser.ts";
 import { readMarkdownPart } from "./read.ts";
 import { append } from "../append.ts";
 import { own } from "../own.ts";
@@ -133,12 +134,17 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
     else noteDetails(html);
     return null;
   };
-  let parser = new BlockParser(noteClosed);
+  const hasMath = own(schema.blocks, "math_block")?.kind === "atom";
+  let parser = new BlockParser(noteClosed, hasMath);
+  // Lines from one with a `$$` on, not followed yet: a later line shows whether it is ever closed.
+  let held: string[] = [];
+  let heldLength = 0;
 
   const stop = (error: MolatError, out: Finished = { items: [], blocks: [] }): StreamedPart => {
     failure = error;
     unit = tail = "";
     ready = [];
+    held = [];
     return { ...out, error };
   };
 
@@ -197,13 +203,13 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
     isAfterBlank = false;
     openBlocks = 0;
     isTooDeep = false;
-    parser = new BlockParser(noteClosed);
+    parser = new BlockParser(noteClosed, hasMath);
   };
 
   /** Lets the block parser read the line. */
-  const follow = (line: string): void => {
+  const follow = (line: string, upcoming: UpcomingLines): void => {
     try {
-      parser.addLine(line);
+      parser.addLine(line, upcoming);
     } catch (error) {
       if (!(error instanceof ReadFailure)) throw error;
       isTooDeep = true;
@@ -217,11 +223,45 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
   };
 
   const readLine = (line: string): MolatError | null => {
+    if (!hasMath) return followLines([line], 1);
+    if (held.length > 0) {
+      held.push(line);
+      heldLength += line.length + 1;
+      if (unitLength + heldLength > maxPending) return tooLarge(maxPending);
+      if (!settlesMath(line)) return null;
+      // The last line can close what came before it and, when it doesn't, open TeX of its own.
+      return followHeld(mayOpenMath(line) ? held.length - 1 : held.length);
+    }
+    if (parser.openTop?.kind === "fencedCode" || !mayOpenMath(line)) return followLines([line], 1);
+    held = [line];
+    heldLength = line.length + 1;
+    return null;
+  };
+
+  /** Follows the first `count` of the held lines. */
+  const followHeld = (count: number): MolatError | null => {
+    const lines = held;
+    held = lines.slice(count);
+    heldLength = held.reduce((length, line) => length + line.length + 1, 0);
+    return followLines(lines, count);
+  };
+
+  const followLines = (lines: readonly string[], count: number): MolatError | null => {
+    const upcoming = new UpcomingLines(lines);
+    for (let i = 0; i < count; i++) {
+      upcoming.next = i + 1;
+      const error = followLine(lines[i]!, upcoming);
+      if (error) return error;
+    }
+    return null;
+  };
+
+  const followLine = (line: string, upcoming: UpcomingLines): MolatError | null => {
     if (isBlank(line)) {
       if (unit === "" || isTooDeep) return null;
       // More blank lines in a list say nothing new.
       if (isAfterBlank && !parser.isInLiteralText) return null;
-      follow(line);
+      follow(line, upcoming);
       if (openBlocks === 0 && parser.openTop === null) {
         endUnit();
         return null;
@@ -234,12 +274,12 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
     // After a blank line, a list or indented code ends when a line doesn't go on with it.
     const mayEnd = isAfterBlank && openBlocks === 0 && (top?.kind === "list" || top?.kind === "indentedCode");
     const item = splitsLists && openBlocks === 0 && top?.kind === "list" ? top.lastChild : null;
-    follow(line);
+    follow(line, upcoming);
     // The line starts the list's next item, so the ones before it are finished.
     if (item && !isTooDeep && parser.openTop === top && top!.lastChild !== item) release(unit, true);
     if (mayEnd && parser.openTop !== top) {
       endUnit();
-      follow(line);
+      follow(line, upcoming);
     }
     isAfterBlank = false;
     const error = add(line);
@@ -272,7 +312,7 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
       from = newline + 1;
     }
     tail += text.slice(from);
-    return unitLength + tail.length > maxPending ? tooLarge(maxPending) : null;
+    return unitLength + heldLength + tail.length > maxPending ? tooLarge(maxPending) : null;
   };
 
   return {
@@ -296,12 +336,13 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
         tail = "";
         error = readLines(line);
       }
+      error ??= followHeld(held.length);
       if (!error) endUnit();
       const readError = readReady(out);
       return error || readError ? stop((error ?? readError)!, out) : { ...out, error: null };
     },
     get pending() {
-      return unit + tail;
+      return unit + held.map((line) => `${line}\n`).join("") + tail;
     },
   };
 }
