@@ -30,6 +30,7 @@ type TriggerMenuElement = HTMLElement & {
   triggers: unknown;
   editor: unknown;
   open: boolean;
+  api: { setOpen(open: boolean): boolean };
 };
 
 type PopoverElement = HTMLElement & {
@@ -231,6 +232,8 @@ export class MolatSlashMenu extends EditorElement {
   protected update(controller: EditorController): void {
     this.#tablePicker().controller = controller;
     if (isReadOnly(controller)) {
+      // Without its editor the menu would stay as it is.
+      if (this.#menu().open) this.#menu().api.setOpen(false);
       this.#menu().editor = undefined;
       closeForReading(controller, this.#prompt.popover, this.#prompt.content);
     } else if (!this.#menu().editor) this.#connectEditor(controller);
