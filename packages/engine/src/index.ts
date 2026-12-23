@@ -34,7 +34,7 @@ export { HISTORY_DEPTH, LOG_LIMIT, TYPING_GROUP_DELAY } from "./history.ts";
 export type { History, HistoryStep } from "./history.ts";
 
 // Commands and the headless editor.
-export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
+export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, setHistoryStepAside, undo } from "./commands.ts";
 export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
