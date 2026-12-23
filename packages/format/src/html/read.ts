@@ -33,18 +33,57 @@ export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableB
 /** What one read may still cost (see ReadOptions.maxWork). */
 class WorkBudget {
   private used = 0;
-  private readonly max: number;
+  private readonly slack: number;
+  readonly max: number;
 
-  constructor(max: number) {
+  /** `slack`: how far past `max` still passes. */
+  constructor(max: number, slack = 0) {
     this.max = max;
+    this.slack = slack;
   }
 
   /** Counts `amount` more work, failing with `too_large` past the most accepted. */
   spend(amount: number): void {
     this.used += amount;
-    if (this.used <= this.max) return;
+    if (this.used <= this.max + this.slack) return;
     throw new ReadFailure({ code: "too_large", message: `The HTML takes more than ${this.max} steps to read, counting its elements, attributes, comments and pieces of text.`, fix: "Read it in smaller parts, or raise the maxWork read option.", details: { maxWork: this.max } });
   }
+}
+
+/** Whether HTML may be more work than `max`: a guess, made from its tags and the white space in them, that is quick for any input. */
+function looksTooMuch(html: string, max: number): boolean {
+  let found = 0;
+  let isInTag = false;
+  for (let i = 0; i < html.length; i++) {
+    const unit = html.charCodeAt(i);
+    if (unit > 0x3e) continue;
+    if (unit === 0x3c) {
+      isInTag = true;
+      found++;
+    } else if (unit === 0x3e) isInTag = false;
+    else if (isInTag && (unit <= 0x20 || unit === 0x2f)) found++;
+    if (found > max) return true;
+  }
+  return false;
+}
+
+/** Fails with `too_large` when parsing takes more than `work` allows. Counts what `parseShallow` counts, without making the tree, which is most of the time. */
+function checkParsingWork(html: string, work: WorkBudget): void {
+  // A tag the input ends inside is counted here, but is no element of the tree.
+  const budget = new WorkBudget(work.max, 1);
+  let open = 0;
+  const parser: Parser = new Parser({
+    onopentagname: () => {
+      budget.spend(1);
+      // Nested too deep, which reading it reports.
+      if (++open > maxDepth) parser.pause();
+    },
+    onclosetag: () => void open--,
+    onattribute: () => budget.spend(1),
+    ontext: () => budget.spend(1),
+    oncomment: () => budget.spend(1),
+  });
+  parser.end(html);
 }
 
 /**
@@ -52,7 +91,10 @@ class WorkBudget {
  * are open (the parser's cost per element grows with the number open), and with `too_large` once
  * `work` is used up, before the tree outgrows memory.
  */
-function parseShallow(html: string, work: WorkBudget): Document {
+function parseShallow(source: string, work: WorkBudget): Document {
+  // HTML can't hold a NUL character: LibreOffice ends what it copies with one.
+  const html = source.replaceAll("\0", "");
+  if (work.max !== Number.POSITIVE_INFINITY && looksTooMuch(html, work.max)) checkParsingWork(html, work);
   const handler = new DomHandler();
   let open = 0;
   const spendOne = (): void => work.spend(1);
@@ -78,8 +120,7 @@ function parseShallow(html: string, work: WorkBudget): Document {
     comment(data);
   };
   // Attributes are counted as they are read: one tag can hold as many as the whole input.
-  // HTML can't hold a NUL character: LibreOffice ends what it copies with one.
-  new Parser(Object.assign(handler, { onattribute: spendOne })).end(html.replaceAll("\0", ""));
+  new Parser(Object.assign(handler, { onattribute: spendOne })).end(html);
   return handler.root;
 }
 
