@@ -1,5 +1,5 @@
-import { CHART_TYPES, ChartError, DATA_FILE_LIMITS, fetchChartData, LIGHT_THEME, MAX_INLINE_CSV_LENGTH, parseChartDataFile, readCsv, renderChart, suggestChart, type ChartDataFile, type ChartType, type Table } from "@molat/charts";
-import type { EditorController } from "@molat/engine";
+import { CHART_TYPES, ChartError, DATA_FILE_LIMITS, fetchChartData, isChartSource, isChartUrlSource, LIGHT_THEME, MAX_INLINE_CSV_LENGTH, parseChartDataFile, parseChartSource, readCsv, renderChart, suggestChart, type ChartDataFile, type ChartType, type Table } from "@molat/charts";
+import type { EditorController, JsonValue } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { CHART_EDIT_EVENT } from "./chart.ts";
 import { findBlock } from "./doc-reading.ts";
@@ -138,6 +138,8 @@ export class MolatChartPanel extends EditorElement {
   #fileRead: { table: Table | null; message: string | null } | null = null;
   #fileAbort: AbortController | null = null;
   #isUploading = false;
+  /** The host of the address the chart follows, or null when it follows none. */
+  #sourceHost: string | null = null;
   #table: Table | null = null;
   #csvError: string | null = null;
   #specError: string | null = null;
@@ -155,6 +157,7 @@ export class MolatChartPanel extends EditorElement {
     colors: HTMLElement;
     csv: HTMLTextAreaElement;
     error: HTMLElement;
+    origin: HTMLElement;
     note: HTMLElement;
     apply: HTMLButtonElement;
     fileRow: HTMLElement;
@@ -231,6 +234,7 @@ export class MolatChartPanel extends EditorElement {
     this.#abortFile();
     this.#file = fileOf(attrs.file);
     this.#opened = { spec: JSON.stringify(this.#spec), csv: this.#csv, file: JSON.stringify(this.#file) };
+    this.#sourceHost = sourceHostOf(attrs.source);
     this.#note = null;
     this.#isUploading = false;
     this.#applyError = null;
@@ -273,6 +277,7 @@ export class MolatChartPanel extends EditorElement {
               </fieldset>
               <div class="molat-chart-data">
                 <label class="molat-chart-label" for="${this.#csvId}">Data (CSV)</label>
+                <p class="molat-chart-origin" hidden></p>
                 <div class="molat-chart-file" hidden>
                   <span class="molat-chart-file-name"></span>
                   <button type="button" class="molat-button molat-chart-text-button" data-action="detach">Remove file</button>
@@ -303,6 +308,7 @@ export class MolatChartPanel extends EditorElement {
       colors: this.querySelector(".molat-chart-colors")!,
       csv: this.querySelector("textarea")!,
       error: this.querySelector(".molat-chart-error")!,
+      origin: this.querySelector(".molat-chart-origin")!,
       note: this.querySelector(".molat-chart-note")!,
       apply: this.querySelector('[data-action="apply"]')!,
       fileRow: this.querySelector(".molat-chart-file")!,
@@ -562,7 +568,7 @@ export class MolatChartPanel extends EditorElement {
 
   /** Shows the draft: errors, Apply's state, and the parts that depend on what changed. */
   #paint(parts: { types?: boolean; mapping?: boolean; style?: boolean; colors?: boolean }): void {
-    const { csv, error, note, apply, settings, fileRow, fileName, attach } = this.#parts;
+    const { csv, error, origin, note, apply, settings, fileRow, fileName, attach } = this.#parts;
     const hasFile = this.#file !== null;
     csv.hidden = hasFile;
     fileRow.hidden = !hasFile;
@@ -580,6 +586,8 @@ export class MolatChartPanel extends EditorElement {
       csv.removeAttribute("aria-invalid");
       csv.removeAttribute("aria-describedby");
     }
+    origin.hidden = this.#sourceHost === null;
+    origin.textContent = this.#sourceHost === null ? "" : `Data from ${this.#sourceHost}. If you change the data here, the chart stops following that address.`;
     note.hidden = this.#note === null;
     note.textContent = this.#note ?? "";
     settings.disabled = this.#table === null;
@@ -894,6 +902,13 @@ function fileOf(value: unknown): ChartDataFile | null {
     if (error instanceof ChartError) return null;
     throw error;
   }
+}
+
+/** The host a block's `source` attr names, or null when the chart does not follow a URL. */
+function sourceHostOf(value: JsonValue | undefined): string | null {
+  if (value === undefined || !isChartSource(value)) return null;
+  const source = parseChartSource(value);
+  return isChartUrlSource(source) ? new URL(source.url).host : null;
 }
 
 define("molat-chart-panel", MolatChartPanel);

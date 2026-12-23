@@ -1,14 +1,24 @@
 // What the chart tools of the MCP endpoint do before an edit: turn a CSV (or a table block) and a spec into the
 // attrs of a chart block. Every input here is untrusted text from an agent; the charts package caps and checks it.
 import { findBlock, type Doc, type JsonValue, type Result } from "@molat/engine";
-import { ChartError, chartSourceAttr, type ChartSource, MAX_INLINE_CSV_LENGTH, parseChartSpec, readChartSource, readCsv, readTableBlockCells, renderChart, suggestChart, writeCsv, writeCsvRows } from "@molat/charts";
+import { ChartError, chartSourceAttr, type ChartTableSource, MAX_INLINE_CSV_LENGTH, parseChartSpec, readChartSource, readCsv, readTableBlockCells, renderChart, suggestChart, type Table, writeCsv, writeCsvRows } from "@molat/charts";
 
 /** The attrs of a chart block. */
 export interface ChartAttrs {
   readonly csv: string;
   readonly spec: JsonValue;
-  /** Present for a chart that follows a table block. */
+  /** Present for a chart that follows a table block or a URL. */
   readonly source?: JsonValue;
+}
+
+/** CSV text in the form a chart stores (`writeCsv`'s, with line feeds), and the table it holds. Throws a `ChartError` when it cannot be read or is too large. */
+export function storedCsv(csv: string, header: boolean | "auto"): { csv: string; table: Table } {
+  // Size before parsing, so text past the cap is never scanned.
+  if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${csv.length} characters; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
+  const normal = writeCsv(readCsv(csv, { header, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), { newline: "\n" });
+  if (normal.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${normal.length} characters in normal form; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
+  // The normal form always starts with a header row, so it is read as one: years over numbers stay names.
+  return { csv: normal, table: readCsv(normal, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }) };
 }
 
 /**
@@ -17,12 +27,7 @@ export interface ChartAttrs {
  * that does not fit the data fails here with the charts package's own `ChartError`.
  */
 export function chartAttrs(csv: string, spec: unknown, header: boolean | "auto" = "auto"): ChartAttrs {
-  // Size before parsing, so text past the cap is never scanned.
-  if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${csv.length} characters; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
-  const normal = writeCsv(readCsv(csv, { header, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), { newline: "\n" });
-  if (normal.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${normal.length} characters in normal form; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
-  // The normal form always starts with a header row, so it is read as one: years over numbers stay names.
-  const table = readCsv(normal, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+  const { csv: normal, table } = storedCsv(csv, header);
   let chosen;
   if (spec === undefined) {
     const best = suggestChart(table, { limit: 1 })[0];
@@ -45,7 +50,7 @@ export function chartAttrsFromTable(doc: Doc, tableId: string, spec: unknown): R
 }
 
 /** The attrs of a chart that follows a table block: the table's data as it is now, and the source that links them. */
-export function chartAttrsFromSource(doc: Doc, source: ChartSource, spec: unknown): Result<ChartAttrs> {
+export function chartAttrsFromSource(doc: Doc, source: ChartTableSource, spec: unknown): Result<ChartAttrs> {
   const state = readChartSource(doc, source);
   if (state.status === "missing") return { ok: false, error: { code: "block_not_found", message: `No table block "${source.tableId.slice(0, 100)}".`, fix: "Read the document again to get current block ids." } };
   if (state.status === "invalid") return { ok: false, error: { code: "invalid_request", message: state.message, fix: "Pass a table whose first row names its columns, and columns that are in that row." } };
