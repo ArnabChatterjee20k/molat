@@ -7,6 +7,7 @@ import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts"
 import type { ImageUploader } from "./image-upload.ts";
 import { markInstant } from "./input-modality.ts";
 import { screenRectOf, focusText } from "./shown-views.ts";
+import { closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -218,7 +219,7 @@ export class MolatChartPanel extends EditorElement {
   /** Opens the panel for the chart block `blockId`, or the selected chart. Returns whether there was a chart to edit. */
   edit(blockId?: string): boolean {
     const controller = this.controller;
-    if (!controller || !this.#parts) return false;
+    if (!controller || !this.#parts || isReadOnly(controller)) return false;
     const selection = controller.selection;
     const id = blockId ?? (selection.kind === "blocks" && selection.blockIds.length === 1 ? selection.blockIds[0] : undefined);
     const block = id === undefined ? undefined : findBlock(controller.doc, id);
@@ -361,8 +362,8 @@ export class MolatChartPanel extends EditorElement {
 
   protected update(controller: EditorController): void {
     this.#bind();
-    // The chart was deleted while the panel was open (by a collaborator, or an undo): there is nothing left to edit.
-    if (this.#blockId !== null && findBlock(controller.doc, this.#blockId)?.type !== "chart") this.#parts.popover.api.close();
+    // The chart was deleted while the panel was open (by a collaborator, or an undo), or the text became read-only: there is nothing left to edit.
+    if (this.#blockId !== null && (isReadOnly(controller) || findBlock(controller.doc, this.#blockId)?.type !== "chart")) closeForReading(controller, this.#parts.popover, this.#parts.content);
   }
 
   protected override release(): void {
@@ -860,7 +861,7 @@ export class MolatChartPanel extends EditorElement {
       edited.csv = this.#csv;
     }
     if (Object.keys(edited).length > 0) {
-      const result = controller.run("updateChart", { blockId, ...edited });
+      const result = runEdit(controller, "updateChart", { blockId, ...edited });
       if (!result.ok) {
         this.#applyError = result.error.message;
         this.#paint({});

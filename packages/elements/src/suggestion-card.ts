@@ -18,6 +18,7 @@ import {
   type SuggestionDetailsLookup,
   type SuggestionDetailsView,
 } from "./suggestion-reading.ts";
+import { isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -102,7 +103,9 @@ export class MolatSuggestionCard extends EditorElement {
   focusFloatingMenu(): boolean {
     if (!this.#popover().open) return false;
     markInstant(this.#content, true);
-    this.#content.querySelector<HTMLElement>('button[data-action="accept"]')?.focus();
+    const accept = this.#content.querySelector<HTMLButtonElement>('button[data-action="accept"]');
+    if (!accept || accept.disabled) return false;
+    accept.focus();
     return true;
   }
 
@@ -355,6 +358,7 @@ export class MolatSuggestionCard extends EditorElement {
       actions.append(button);
     }
     parts.push(actions);
+    if (isReadOnly(controller)) for (const part of parts) for (const button of part.querySelectorAll("button")) button.disabled = true;
 
     // Written only when it changes: a card redrawn on every keystroke would lose the button under the pointer.
     const key = parts.map((part) => part.outerHTML).join("");
@@ -377,8 +381,8 @@ export class MolatSuggestionCard extends EditorElement {
   }
 
   #act(controller: EditorController, id: string, button: Element, action: string | null): void {
-    if (action === "accept") controller.run("acceptSuggestion", { suggestion: id });
-    else if (action === "reject") controller.run("rejectSuggestion", { suggestion: id });
+    if (action === "accept") runEdit(controller, "acceptSuggestion", { suggestion: id });
+    else if (action === "reject") runEdit(controller, "rejectSuggestion", { suggestion: id });
     else if (button.hasAttribute("data-alternative")) this.#useAlternative(controller, id, Number(button.getAttribute("data-alternative")));
   }
 
@@ -389,7 +393,7 @@ export class MolatSuggestionCard extends EditorElement {
     if (wording === undefined || !suggestion) return;
     const ops = swapInsertionOperations(controller.doc, suggestion, wording);
     if (!ops) return;
-    controller.run("acceptSuggestion", { suggestion: id }, { before: { ops } });
+    runEdit(controller, "acceptSuggestion", { suggestion: id }, { before: { ops } });
   }
 }
 

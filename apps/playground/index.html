@@ -24,6 +24,7 @@
       .pane-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
       .pane-title button { font: inherit; font-size: 12px; }
       .waiting-changes { font-size: 12px; color: var(--page-muted); }
+      .read-only-toggle { align-self: flex-start; font-size: 12px; color: var(--page-muted); }
       /* By class: headings in the documents are h2 elements too. */
       .pane-title .pane-name { margin-inline-end: auto; }
       .pane-name { margin: 0; font-size: 13px; font-weight: 600; color: var(--page-muted); }
@@ -58,6 +59,7 @@
           <button type="button" id="sync-toggle">Go offline</button>
         </div>
         <button type="button" id="stream-sample" class="molat-button" style="align-self: flex-start; border: 1px solid var(--pane-border); padding-inline: 10px;">Stream sample answer</button>
+        <label class="read-only-toggle"><input type="checkbox" id="read-only-toggle" /> Read-only</label>
         <molat-toolbar link-popover="pane-a-links" comment-popover="pane-a-comments" aria-label="Ana's formatting"></molat-toolbar>
         <molat-editor id="pane-a" aria-labelledby="pane-a-title"></molat-editor>
         <molat-stream-status id="stream-status-a"></molat-stream-status>
