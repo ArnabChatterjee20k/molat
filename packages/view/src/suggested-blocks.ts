@@ -1,7 +1,8 @@
 // Marks a block's element with its pending block suggestion. Only attributes: the stylesheet draws the
 // paragraph mark, bar and label from them, so nothing is added to the text the caret moves through.
 import { isBlockSuggestion, type Attrs, type Block, type BlockSuggestion } from "@molat/engine";
-import { authorName } from "./review-marks.ts";
+import type { AuthorNames } from "./author-names.ts";
+import { byAuthor, describeSuggestion } from "./review-marks.ts";
 import { shownText } from "./shown-text.ts";
 
 /** The suggestion id a block's element carries while the block has a pending block suggestion. */
@@ -50,8 +51,8 @@ export function previousTypeName(block: Block, previous: NonNullable<BlockSugges
   return before === blockTypeName(block.type, block.attrs) ? "other settings" : before;
 }
 
-function describe(block: Block, suggestion: BlockSuggestion): string {
-  const by = `by ${authorName(suggestion.author)}`;
+function describe(block: Block, suggestion: BlockSuggestion, names?: AuthorNames): string {
+  const by = byAuthor(suggestion.author, names);
   switch (suggestion.kind) {
     case "insert":
       return `Suggested new block ${by}`;
@@ -76,7 +77,7 @@ export function unmarkSuggestedBlock(dom: HTMLElement): void {
 }
 
 /** Puts the block's suggestion on its element, or takes the marking off when it has none. */
-export function markSuggestedBlock(dom: HTMLElement, block: Block): void {
+export function markSuggestedBlock(dom: HTMLElement, block: Block, names?: AuthorNames): void {
   // A view can be handed blocks from anywhere; one that isn't a block suggestion shows as none.
   const suggestion = isBlockSuggestion(block.suggestion) ? block.suggestion : null;
   if (!suggestion) {
@@ -85,7 +86,7 @@ export function markSuggestedBlock(dom: HTMLElement, block: Block): void {
   }
   dom.setAttribute(BLOCK_SUGGESTION_ATTR, suggestion.suggestion);
   dom.setAttribute(SUGGESTED_CHANGE_ATTR, suggestion.moved === undefined ? suggestion.kind : "moved");
-  dom.setAttribute("aria-description", describe(block, suggestion));
+  describeSuggestion(dom, () => describe(block, suggestion, names));
   if (suggestion.previous) dom.setAttribute(SUGGESTED_FROM_ATTR, `was: ${previousTypeName(block, suggestion.previous)}`);
   else dom.removeAttribute(SUGGESTED_FROM_ATTR);
 }

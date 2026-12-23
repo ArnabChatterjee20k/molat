@@ -269,10 +269,14 @@ describe("DOCX export of custom blocks", () => {
   });
 });
 
-it("leaves out the empty blocks that keep the former places of blocks suggested to move (#543)", async () => {
+it("writes no empty blocks for the former places of blocks suggested to move (#543)", async () => {
   const moved: Block = { ...p(text("moved")), suggestion: { kind: "move", suggestion: "s1", author: { kind: "user", id: "u1" }, from: "spot" } };
   const spot = (id: string): Block => ({ ...p(), id, suggestion: { kind: "remove", suggestion: "s1", author: { kind: "user", id: "u1" }, moved: moved.id } });
   const [a, b] = [p(text("a")), p(text("b"))];
-  const exported = async (value: Doc, suggestionsAs: "accepted" | "markup") => unzipText(await exportDocx(value, { suggestionsAs }))["word/document.xml"];
-  for (const as of ["accepted", "markup"] as const) expect(await exported(doc(spot("spot"), a, quote(spot("spot2")), moved, b), as)).toBe(await exported(doc(a, moved, b), as));
+  const exported = async (value: Doc, suggestionsAs: "accepted" | "markup") => unzipText(await exportDocx(value, { suggestionsAs }))["word/document.xml"]!;
+  const suggested = doc(spot("spot"), a, quote(spot("spot2")), moved, b);
+  expect(await exported(suggested, "accepted")).toBe(await exported(doc(a, moved, b), "accepted"));
+  // As tracked changes the block is written at both places; "spot2" isn't the one it names.
+  const texts = (await exported(suggested, "markup")).split("<w:p>").slice(1).map((paragraph) => /<w:t[^>]*>([^<]*)/.exec(paragraph)?.[1]);
+  expect(texts).toEqual(["moved", "a", "moved", "b"]);
 });

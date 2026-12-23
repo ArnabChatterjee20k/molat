@@ -28,7 +28,7 @@ const length = (block: Block) => (block.content ?? []).reduce((sum, inline) => s
 /** Slices a paste may bring, written like documents; their ids (b1, b2, ...) collide with the document's on purpose. */
 const pastedSlices: readonly (readonly Block[])[] = ["<p>x</p>", "<p>x<b>y</b></p><p>z</p>", "<ul><li><p>a</p></li></ul>", "<h2>t</h2><hr/>", "<hr/>", "<bq><p>q</p></bq><p>r</p>", "<pre>c</pre>"].map((text) => parse(text).doc.blocks);
 
-const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined> = {
+const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> | undefined> = {
   insertText: (r) => ({ text: r.pick(["a", "bc", "x\ny"]) }),
   toggleMark: (r) => ({ type: r.pick(["bold", "code"]) }),
   setMark: () => ({ type: "link", attrs: { href: "a" } }),
@@ -39,6 +39,13 @@ const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined
   setColumns: (r) => ({ count: 1 + r.int(3) }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
+  moveContent: (r, doc) => {
+    const point = () => {
+      const block = r.pick(allBlocks(doc).filter((candidate) => candidate.content));
+      return { blockId: block.id, offset: r.int(length(block)) };
+    };
+    return { anchor: point(), head: point(), to: point(), isCopy: r.chance(0.3) };
+  },
   insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
   acceptSuggestion: () => ({ suggestion: "s1" }),
@@ -106,7 +113,7 @@ describe("text commands around tables (property)", () => {
           if (!moved.ok) throw new Error(moved.error.message);
           state = moved.value.state;
           const name = r.pick(names);
-          const args = argsFor[name]?.(r);
+          const args = argsFor[name]?.(r, state.doc);
           const possible = canRunCommand(state, name, args, user);
           const result = runCommand(state, name, args, user, { time: i * 1000 });
           const detail = `${name} ${JSON.stringify(args)} on ${JSON.stringify(state.selection)}`;

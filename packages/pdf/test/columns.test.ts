@@ -68,6 +68,13 @@ describe("columns in a PDF", () => {
     expect(shown.indexOf("let x")).toBeLessThan(shown.indexOf("quoted"));
   });
 
+  it("refuse more pages than an export writes", () => {
+    const long = columns(column(p(text("word ".repeat(20_000)))), column(p(text("b"))));
+    const laidOut = (height: number) => () => layoutBlocks([long], { fonts: createFontSet(), images: new Map(), ...page, width: 240, height });
+    expect(laidOut(page.height)).not.toThrow();
+    expect(laidOut(24)).toThrow(expect.objectContaining({ name: "PdfExportError", code: "too_large" }));
+  });
+
   it("long, many and nested columns lay out within budget", () => {
     const long = columns(...[1, 2, 3, 4].map(() => column(p(text("word ".repeat(8_000))))));
     const many = columns(...Array.from({ length: 5_000 }, () => column(p(text("x")))));

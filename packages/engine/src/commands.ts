@@ -15,15 +15,16 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, reviewSpans, withoutSuggestionMarks } from "./review.ts";
+import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, pendingSuggestion, reviewSpans, withoutSuggestionMarks } from "./review.ts";
 import type { ReviewSpan, SuggestedBlock } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
-import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
+import { caret, checkSelectionIn, mapPoint, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
-import { insertContentAt, readSlice } from "./insert-content.ts";
+import { copiedTail, insertContentAt, readSlice } from "./insert-content.ts";
 import { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./columns.ts";
 import { TOGGLE } from "./toggle.ts";
+import { contentBetween, someBlock } from "./content-between.ts";
 import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
@@ -66,6 +67,11 @@ export interface CommandArgs {
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
   /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
   insertContent: { readonly blocks: readonly Block[] };
+  /**
+   * Moves the text between two points, or with `isCopy` a copy of it, to the caret `to`, as one undo step, and selects
+   * it there. Moved text keeps its comments and suggestions; a copy has neither. Refused when `to` is within the text.
+   */
+  moveContent: { readonly anchor: Point; readonly head: Point; readonly to: Point; readonly isCopy?: boolean };
   selectAll: undefined;
   /** Turns suggestion mode on or off. Only an editor has the mode; see `createEditor`. */
   setSuggesting: { readonly on: boolean };
@@ -2023,6 +2029,55 @@ function insertContentCommand(d: Draft, args: Record<string, unknown>): void {
   insertContentAt(d, slice, { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) });
 }
 
+function pointArg(d: Draft, args: Record<string, unknown>, name: string): Point {
+  const point = args[name] as Partial<Point> | null | undefined;
+  const id = typeof point === "object" && point !== null ? point.blockId : undefined;
+  const content = typeof id === "string" ? blockOf(view(d), id)?.content : undefined;
+  if (!content || !Number.isInteger(point!.offset) || point!.offset! < 0 || point!.offset! > contentLength(content)) return badArgs("moveContent", `${name} is not a point in a text block.`, "Pass { blockId, offset } of a place in the document's text.");
+  return { blockId: id!, offset: point!.offset! };
+}
+
+function isAtOrBefore(d: Draft, a: Point, b: Point): boolean {
+  return a.blockId === b.blockId ? a.offset <= b.offset : compareBlocks(view(d), a.blockId, b.blockId) < 0;
+}
+
+/** Blocks as new text, which can't carry another suggestion: what is suggested for removal is left out. */
+function withoutStruck(d: Draft, blocks: readonly Block[]): Block[] {
+  return blocks
+    .filter((part) => pendingSuggestion(part)?.kind !== "remove")
+    .map((part) => (part.content ? { ...part, content: copiedTail(d, part.content) } : part.children ? { ...part, children: withoutStruck(d, part.children) } : part));
+}
+
+function moveContentCommand(d: Draft, args: Record<string, unknown>): void {
+  const isCopy = args.isCopy === true;
+  const { from, to } = selectedRange(d, pointArg(d, args, "anchor"), pointArg(d, args, "head"));
+  const target = pointArg(d, args, "to");
+  let place: Point = { blockId: target.blockId, offset: snapOffset(textOf(d, target.blockId), target.offset) };
+  if (pointsEqual(from, to)) return notApplicable("There is no text to move.");
+  if (isAtOrBefore(d, from, place) && isAtOrBefore(d, place, to) && !(isCopy && (pointsEqual(from, place) || pointsEqual(place, to)))) return notApplicable("The text is already there.");
+  const covered = contentBetween(view(d).doc.blocks, from, to, d.state.schema);
+  if (!covered) return notApplicable("Part of a table can't be moved out of it.", "Move the text of one cell, or the whole table.");
+  if (someBlock(covered, (part) => !specOf(d, part.type) || hasUnknownAtom(d, part))) return abort("read_only_content", "The text holds content this editor's schema doesn't know, which stays where it is.", "Move the text around it.");
+  if (!isCopy && someBlock(covered, (part) => part.suggestion !== undefined)) return notApplicable("The text holds a block with a suggestion on it.", "Accept or reject the suggestion first.");
+  const blocks = isCopy || d.suggest ? withoutStruck(d, covered) : covered;
+  const start = d.run.applied.length;
+  if (!isCopy) {
+    deleteRange(d, from, to);
+    for (const applied of d.run.applied.slice(start)) place = mapPoint(place, applied) ?? notApplicable("The place to move the text to went with it.");
+  }
+  const before = d.run.applied.length;
+  const inserted = insertContentAt(d, { ...readSlice({ blocks }), isMoved: !isCopy }, place);
+  const head = caretOf(d);
+  let anchor: Point | null = place;
+  for (const applied of d.run.applied.slice(before)) anchor = anchor && mapPoint(anchor, applied, -1);
+  // The empty block the content went to is gone: the selection starts in the content, not in the text before it.
+  if (!blockOf(view(d), place.blockId)) {
+    const first = inserted.map(firstTextIn).find((text) => text !== undefined);
+    anchor = first ? { blockId: first.id, offset: 0 } : null;
+  }
+  if (head && anchor && isAtOrBefore(d, anchor, head)) d.selection = { kind: "text", anchor, head };
+}
+
 /** In a cell or caption, selects its text first; when that is already selected, the whole document. A column is not a step on the way. */
 function selectAllCommand(d: Draft): void {
   const selection = d.selection;
@@ -2551,6 +2606,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   insertHardBreak: insertHardBreakCommand,
   insertAtom: insertAtomCommand,
   insertContent: insertContentCommand,
+  moveContent: moveContentCommand,
   selectAll: selectAllCommand,
   insertTable: (d, args) => {
     replaceSelectionWithCaret(d);
