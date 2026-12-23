@@ -103,6 +103,7 @@ import {
   directCommands,
   endRangeDeletion,
   fitItems,
+  addLinesAfter,
   holdKept,
   holdsOnlyRemoved,
   insertedAround,
@@ -1567,21 +1568,25 @@ function insertLinesAfter(d: Draft, id: BlockId, like: Block, lines: readonly st
   const itemType = itemId === null ? null : shellOf(view(d), itemId)!.type;
   const listId = itemId === null ? null : parentOf(d, itemId);
   let itemIndex = itemId === null ? 0 : placeOf(view(d), itemId)!.index;
-  let above = block(d, id);
-  let offset = contentLength(above.content!);
-  for (const line of lines) {
-    const newId = newBlockId(d);
-    const typeChange = above.type === like.type && attrsEqual(above.attrs, like.attrs) ? {} : { newBlockType: like.type, newBlockAttrs: like.attrs ?? {} };
-    step(d, { type: "split_block", blockId: above.id, offset, newBlockId: newId, ...typeChange });
-    if (itemType !== null) {
-      const newItemId = newBlockId(d);
-      step(d, { type: "insert_block", parentId: listId, index: ++itemIndex, block: { id: newItemId, type: itemType, children: [] } });
-      step(d, { type: "move_block", blockId: newId, parentId: newItemId, index: 0 });
+  const added = addLinesAfter(d, id, () => {
+    let above = block(d, id);
+    let offset = contentLength(above.content!);
+    for (const line of lines) {
+      const newId = newBlockId(d);
+      const typeChange = above.type === like.type && attrsEqual(above.attrs, like.attrs) ? {} : { newBlockType: like.type, newBlockAttrs: like.attrs ?? {} };
+      step(d, { type: "split_block", blockId: above.id, offset, newBlockId: newId, ...typeChange });
+      if (itemType !== null) {
+        const newItemId = newBlockId(d);
+        step(d, { type: "insert_block", parentId: listId, index: ++itemIndex, block: { id: newItemId, type: itemType, children: [] } });
+        step(d, { type: "move_block", blockId: newId, parentId: newItemId, index: 0 });
+      }
+      if (line.length > 0) step(d, { type: "insert_inline", blockId: newId, offset: 0, inlines: [textRun(line, marks)] });
+      above = { id: newId, type: like.type, ...(like.attrs ? { attrs: like.attrs } : {}) };
+      offset = line.length;
     }
-    if (line.length > 0) step(d, { type: "insert_inline", blockId: newId, offset: 0, inlines: [textRun(line, marks)] });
-    above = { id: newId, type: like.type, ...(like.attrs ? { attrs: like.attrs } : {}) };
-    offset = line.length;
-  }
+    return above.id;
+  });
+  if (!added.ok) throw new Abort(added.error);
 }
 
 function refuseWhileSuggesting(what: string): never {
