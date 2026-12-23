@@ -60,10 +60,20 @@ function lacksAttr(attrs: Attrs | undefined, spec: { readonly attrs?: Readonly<R
   return Object.entries(spec.attrs ?? {}).some(([name, attr]) => attr.default === undefined && !(attrs && has(attrs, name)));
 }
 
-function knownInlines(content: readonly Inline[], schema: SchemaSpec): Inline[] {
+/** The marks `schema` knows. Text under the same tags shares one array of marks, which `seen` keeps from being looked at again. */
+function knownMarks(marks: readonly Mark[], schema: SchemaSpec, seen: Map<readonly Mark[], readonly Mark[]>): readonly Mark[] {
+  let known = seen.get(marks);
+  if (!known) {
+    known = marks.filter((mark) => has(schema.marks, mark.type) && !lacksAttr(mark.attrs, schema.marks[mark.type]!)).map((mark) => ({ type: mark.type, ...knownAttrs(mark.attrs, schema.marks[mark.type]) }));
+    seen.set(marks, known);
+  }
+  return known;
+}
+
+function knownInlines(content: readonly Inline[], schema: SchemaSpec, seen: Map<readonly Mark[], readonly Mark[]>): Inline[] {
   const out: Inline[] = [];
   for (const inline of content) {
-    const marks: Mark[] = (inline.marks ?? []).filter((mark) => has(schema.marks, mark.type) && !lacksAttr(mark.attrs, schema.marks[mark.type]!)).map((mark) => ({ type: mark.type, ...knownAttrs(mark.attrs, schema.marks[mark.type]) }));
+    const marks = inline.marks ? knownMarks(inline.marks, schema, seen) : [];
     const withMarks = marks.length > 0 ? { marks } : {};
     if (isTextRun(inline)) out.push({ text: inline.text, ...withMarks });
     else if (has(schema.atoms, inline.type) && !lacksAttr(inline.attrs, schema.atoms[inline.type]!)) out.push({ type: inline.type, ...knownAttrs(inline.attrs, schema.atoms[inline.type]), ...withMarks });
@@ -82,6 +92,7 @@ export function withoutUnknownNames(blocks: readonly Block[], schema: SchemaSpec
   // Explicit stack of lists being converted, each with how far it has got: the top list is finished
   // before the one below resumes, so blocks keep their document order.
   const root: Block[] = [];
+  const seen = new Map<readonly Mark[], readonly Mark[]>();
   const stack: { source: readonly Block[]; next: number; target: Block[]; depth: number; filler?: Block }[] = [{ source: blocks, next: 0, target: root, depth: 0 }];
   while (stack.length > 0) {
     const frame = stack[stack.length - 1]!;
@@ -96,12 +107,12 @@ export function withoutUnknownNames(blocks: readonly Block[], schema: SchemaSpec
     const known = has(schema.blocks, block.type) ? schema.blocks[block.type] : undefined;
     const spec = known && !lacksAttr(block.attrs, known) ? known : undefined;
     if (!spec) {
-      if (block.content) target.push({ id: block.id, type: schema.defaultBlock, content: knownInlines(block.content, schema) });
+      if (block.content) target.push({ id: block.id, type: schema.defaultBlock, content: knownInlines(block.content, schema, seen) });
       else if (block.children) stack.push({ source: block.children, next: 0, target, depth: depth + 1 });
       continue;
     }
     const base = { id: block.id, type: block.type, ...knownAttrs(block.attrs, spec) };
-    if (spec.kind === "text") target.push({ ...base, content: knownInlines(block.content ?? [], schema) });
+    if (spec.kind === "text") target.push({ ...base, content: knownInlines(block.content ?? [], schema, seen) });
     else if (spec.kind === "container") {
       const children: Block[] = [];
       target.push({ ...base, children });
