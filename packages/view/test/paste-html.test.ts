@@ -91,11 +91,11 @@ describe("a paste that is too large", () => {
 
   it("says the text went in without its formatting when the HTML can't be read or holds too many blocks", () => {
     for (const readPastedHtml of [() => null, () => { throw new Error("no"); }, tooLargeBlocks]) {
-      const onPasteTooLarge = vi.fn();
-      const { el, controller } = mount(paragraphs("ab"), at("p1", 1), { readPastedHtml, onPasteTooLarge });
+      const onPasteLoss = vi.fn();
+      const { el, controller } = mount(paragraphs("ab"), at("p1", 1), { readPastedHtml, onPasteLoss });
       paste(el, { "text/html": "<p>x</p>", "text/plain": "x\ny" });
       expect(docText(controller.doc)).toBe("ax\nyb");
-      expect(onPasteTooLarge.mock.calls).toEqual([["text"]]);
+      expect(onPasteLoss.mock.calls).toEqual([["formatting"]]);
       view?.destroy();
       document.body.replaceChildren();
     }
@@ -103,11 +103,11 @@ describe("a paste that is too large", () => {
 
   it("says nothing went in when the plain text is too large too, or missing", () => {
     for (const text of ["\n".repeat(MAX_INSERT_BLOCKS), ""]) {
-      const onPasteTooLarge = vi.fn();
-      const { el, controller } = mount(paragraphs("ab"), at("p1", 1), { readPastedHtml: () => null, onPasteTooLarge });
+      const onPasteLoss = vi.fn();
+      const { el, controller } = mount(paragraphs("ab"), at("p1", 1), { readPastedHtml: () => null, onPasteLoss });
       paste(el, { "text/html": "<p>x</p>", "text/plain": text });
       expect(docText(controller.doc)).toBe("ab");
-      expect(onPasteTooLarge.mock.calls).toEqual([["nothing"]]);
+      expect(onPasteLoss.mock.calls).toEqual([["too large"]]);
       view?.destroy();
       document.body.replaceChildren();
     }
@@ -115,10 +115,10 @@ describe("a paste that is too large", () => {
 
   it("says nothing about a paste that fits, or HTML that holds nothing to paste", () => {
     for (const readPastedHtml of [read.bind(null, "mid"), () => []]) {
-      const onPasteTooLarge = vi.fn();
-      const { el } = mount(paragraphs("ab"), at("p1", 1), { readPastedHtml, onPasteTooLarge });
+      const onPasteLoss = vi.fn();
+      const { el } = mount(paragraphs("ab"), at("p1", 1), { readPastedHtml, onPasteLoss });
       paste(el, { "text/html": "<p>x</p>", "text/plain": "t" });
-      expect(onPasteTooLarge).not.toHaveBeenCalled();
+      expect(onPasteLoss).not.toHaveBeenCalled();
       view?.destroy();
       document.body.replaceChildren();
     }

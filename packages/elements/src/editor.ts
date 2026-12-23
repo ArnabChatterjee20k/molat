@@ -1,5 +1,5 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
-import { mountView, type EditorView, type ViewOptions } from "@molat/view";
+import { mountView, type EditorView, type PasteLoss, type ViewOptions } from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
 import { pasteSchema, readPastedHtml } from "./paste-html.ts";
@@ -36,11 +36,12 @@ export const DEFAULT_SURFACE_LABEL = "Editor";
  */
 const NOTICE_FILL_DELAY = 150;
 
-/** Said when a paste is too large to go in as it was copied, by what of it did go in. */
-const PASTE_NOTICES = {
-  text: "What you pasted is too large or complex to keep its formatting, so it was pasted as plain text. To keep the formatting, undo and paste it in smaller parts.",
-  nothing: "What you copied is too large to paste at once. Paste it in smaller parts.",
-} as const;
+/** Said when a paste doesn't go in as it was copied, by what it lost. */
+const PASTE_NOTICES: Readonly<Record<PasteLoss, string>> = {
+  formatting: "What you pasted is too large or complex to keep its formatting, so it was pasted as plain text. To keep the formatting, undo and paste it in smaller parts.",
+  "too large": "What you copied is too large to paste at once. Paste it in smaller parts.",
+  refused: "This can't be pasted here. Put the cursor in another line of text, without selecting anything, and paste again.",
+};
 
 /** Shown below the text box while the document holds content the schema doesn't know. */
 const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
@@ -510,7 +511,7 @@ export class MolatEditor extends ElementBase {
     const options: ViewOptions = {
       ...withSchema,
       readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? []))),
-      onPasteTooLarge: withSchema.onPasteTooLarge ?? ((kept) => void (pasteNotice.textContent = PASTE_NOTICES[kept])),
+      onPasteLoss: withSchema.onPasteLoss ?? ((loss) => void (pasteNotice.textContent = PASTE_NOTICES[loss])),
     };
     this.#viewSchema = schema;
     this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked() });

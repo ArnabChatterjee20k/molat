@@ -234,6 +234,18 @@ describe("pasting a long document", () => {
     expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
     expect(pasteNotice(element).textContent).toContain("too large to paste at once");
   });
+
+  it("says so when the paste can't go in where the selection is, and changes nothing", () => {
+    const item = (id: string, value: string): Block => ({ id: `item-${id}`, type: "list_item", children: [{ id, type: "paragraph", content: [{ text: value }] }] });
+    const doc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [item("p1", "one"), item("p2", "two")] }] };
+    for (const data of [{ "text/plain": "x\ny" }, { "text/plain": "x\ny", "text/html": "<p>x</p><p>y</p>" }]) {
+      const { element, controller } = mount({ doc, selection: { ...caretAt("p1", 1), head: { blockId: "p2", offset: 1 } } });
+      controller.run("setSuggesting", { on: true });
+      paste(element, data);
+      expect(controller.doc).toEqual(doc);
+      expect(pasteNotice(element).textContent).toContain("can't be pasted here");
+    }
+  });
 });
 
 describe("pasting hostile HTML", () => {

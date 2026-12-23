@@ -39,6 +39,12 @@ import { diffText, type TextChange } from "./text-change.ts";
 
 export type InputMode = "editcontext" | "contenteditable";
 
+/**
+ * What a paste lost. "formatting": it is too large or can't be read, so only its plain text went in.
+ * "too large": none of it went in. "refused": it can't go in where the caret or selection is.
+ */
+export type PasteLoss = "formatting" | "too large" | "refused";
+
 export interface ViewOptions {
   /** Tells text, container and atom blocks apart. Without it the view guesses from each block's shape. */
   readonly schema?: SchemaSpec;
@@ -70,11 +76,10 @@ export interface ViewOptions {
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
   /**
-   * Called when something pasted can't go in as it was copied because it is too large or can't be read:
-   * `kept` is "text" when its plain text was pasted without the formatting, "nothing" when none of it
-   * was. Tell the person. @molat/elements shows a notice.
+   * Called when a paste doesn't go in as it was copied, with what happened to it (see `PasteLoss`).
+   * Tell the person. @molat/elements shows a notice.
    */
-  readonly onPasteTooLarge?: (kept: "text" | "nothing") => void;
+  readonly onPasteLoss?: (loss: PasteLoss) => void;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
 }
@@ -220,7 +225,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
-  readonly #onPasteTooLarge: ((kept: "text" | "nothing") => void) | undefined;
+  readonly #onPasteLoss: ((loss: PasteLoss) => void) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
@@ -264,7 +269,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
-    this.#onPasteTooLarge = options.onPasteTooLarge;
+    this.#onPasteLoss = options.onPasteLoss;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
@@ -729,10 +734,9 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
     if (text) {
       const pasted = this.controller.run("insertText", { text: text.replace(/\r\n?/g, "\n") });
-      if (!pasted.ok && pasted.error.code === "too_large") return this.#onPasteTooLarge?.("nothing");
-      if (!pasted.ok) return;
+      if (!pasted.ok) return this.#onPasteLoss?.(pasted.error.code === "too_large" ? "too large" : "refused");
     }
-    if (isTooLarge) this.#onPasteTooLarge?.(text ? "text" : "nothing");
+    if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
   }
 
   /**
