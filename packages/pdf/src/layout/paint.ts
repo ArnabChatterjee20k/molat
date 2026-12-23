@@ -1,4 +1,5 @@
 // What layout hands to the writer: things to paint, in points, positioned on the page.
+import type { CalloutTone } from "@molat/engine";
 import type { FaceChoice } from "../fonts/faces.ts";
 
 /** A color as red, green, blue, each 0–1. */
@@ -40,6 +41,7 @@ export const colors = {
   inlineCodeBackground: hex("eceef1"),
   checkbox: hex("57606a"),
   tableBorder: hex("afb8c1"),
+  callout: { note: hex("0b62c4"), tip: hex("176f31"), important: hex("7a3fc9"), warning: hex("8a5700"), caution: hex("b42318") } satisfies Record<CalloutTone, Rgb>,
 } as const;
 
 /** Named highlight colors (Word's set and the usual CSS names), lighter so text stays readable on them. */
