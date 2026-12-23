@@ -5,7 +5,7 @@ import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { caretAfter, endOfBlock } from "../src/agent-caret.ts";
-import { createAgentText, readWordRanges, type AgentText } from "../src/agent-text.ts";
+import { agentWordsAfterConversion, createAgentText, readWordRanges, type AgentText } from "../src/agent-text.ts";
 
 const you: Actor = { kind: "user", id: "you" };
 const agent: Actor = { kind: "agent", id: "molat-writer", model: "demo", runId: "run-1" };
@@ -60,6 +60,38 @@ describe("which words the agent wrote", () => {
       expect(contentText(editor.doc.blocks[0]!.content!)).toBe("Now we utilize");
       expect(agentWordsIn(editor, words)).toEqual(["utilize"]);
     }
+  });
+
+  test("words the person pastes are theirs, also when they were in the agent's line that was deleted last", () => {
+    const { editor, words } = followed(paragraph("notes", "Mine "), paragraph("a", "x"));
+    editor.apply({ ops: [insert("a", 1, " turn on offline mode in settings")], actor: agent });
+    editor.apply({ ops: [{ type: "remove_inline", blockId: "a", offset: 1, length: 33 }], actor: you });
+    editor.apply({ ops: [insert("notes", 5, "offline mode")], actor: you });
+    editor.apply({ ops: [insert("a", 0, "offline mode")], actor: you });
+    editor.apply({ ops: [insert("a", 13, "offline mode")], actor: you });
+    expect(agentWordsIn(editor, words)).toEqual([]);
+    // The whole line is still known wherever it goes.
+    editor.apply({ ops: [insert("notes", 5, " turn on offline mode in settings")], actor: you });
+    expect(agentWordsIn(editor, words)).toEqual([" turn on offline mode in settings"]);
+  });
+
+  test("in a list made from the person's text, only the words that are new are the agent's", () => {
+    const item = (id: string, text: string): Block => ({ id: `i${id}`, type: "list_item", children: [paragraph(id, text)] });
+    const list: Block = { id: "l", type: "bullet_list", children: [item("1", "zebra point, very clearly!"), item("2", "Yonder point"), item("3", "point")] };
+    const text = "Zebra point. Agent wrote: yonder point";
+    const ranges = agentWordsAfterConversion([paragraph("p", text)], [list], () => [{ from: 26, to: 32 }]);
+    const wordsOf = (id: string, content: string): string[] => ranges.get(id)!.map(({ from, to }) => content.slice(from, to));
+    expect(wordsOf("1", "zebra point, very clearly!")).toEqual(["very clearly"]);
+    expect(wordsOf("2", "Yonder point")).toEqual(["Yonder"]);
+    expect(wordsOf("3", "point")).toEqual(["point"]);
+  });
+
+  test("whose words a long conversion has is known quickly", () => {
+    const long = paragraph("p", "the same word' ".repeat(20_000));
+    const everySecond = Array.from({ length: 1_000 }, (_, index) => ({ from: index * 4, to: index * 4 + 3 }));
+    const run = () => agentWordsAfterConversion([long], [{ ...long, id: "q" }], () => everySecond);
+    run();
+    expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });
 
   test("another wording the person picks from the agent's suggestion is still the agent's", () => {
