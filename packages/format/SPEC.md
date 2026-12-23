@@ -222,8 +222,9 @@ before ids meant the syntax above have one), in order, to the `fromMarkdown` of 
 throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
 returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
 or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
-as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or, when a block still takes that line, as it is with a `<wbr>` after it: readers ignore that tag, and a line with a tag is never offered. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
-don't offer lines.
+as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or, when a block still takes that line, as it is with a `<wbr>` after it: readers ignore that tag, and a line with a tag is never offered. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. A streaming read offers lines too,
+to the blocks its `blocks` option names, and reads the same blocks as `fromMarkdown` does. One difference is left: a
+link reference works only when its definition has arrived before it, in the text that is read with it.
 
 ## 5. Schema
 
@@ -233,6 +234,11 @@ they are, as the engine keeps them, and so is `extra`; a client without a featur
 For the names it knows:
 - attrs equal to their default are omitted; invalid values are dropped;
 - marks and atoms the block doesn't allow are dropped;
+- a mark that lacks an attr its type requires is dropped (its text stays), an atom that does is read as its text, and
+  what a block that does holds takes its place. An attr with a value its type refuses counts as missing. A block with
+  other attrs or `extra`, or whose content its parent can't take, is kept, so nothing is lost unseen; the engine then
+  refuses the document and names the block. In the text of a block of unknown type no attr is checked, as in the engine:
+  marks and atoms stay as written, except for the URLs §7 refuses;
 - a block of unknown type keeps the shape it was written in (see §4 and §6) and may sit anywhere,
   directly in a list, a table or a row included; what is inside it is read the same way;
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
