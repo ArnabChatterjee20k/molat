@@ -686,6 +686,16 @@ describe("<molat-suggestions-panel>", () => {
     expect(controller.runs.at(-1)).toEqual({ command: "acceptSuggestions", args: { suggestions: ["s1"] } });
   });
 
+  test("lists the first 20 kinds and says how many more there are, so a list of made-up kinds stays short", async () => {
+    const blocks = Array.from({ length: 23 }, (_, n): Block => ({ id: `b${n}`, type: "paragraph", content: [{ text: "new", marks: [insertion(`r${n}`, ada)] }] }));
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, createTestEditor({ doc: { blocks } }));
+    const panel = root.querySelector("molat-suggestions-panel") as MolatSuggestionsPanel;
+    panel.kinds = new Map(blocks.map((_, n) => [`r${n}`, `Kind ${n}`]));
+    expect(kindRows(root)).toEqual(Array.from({ length: 20 }, (_, n) => `Kind ${n} (1)`));
+    expect(root.querySelector(".molat-suggestions-kinds")!.lastElementChild!.textContent).toBe("3 more kinds");
+    expect(labelOf(root, "r22")).toBe("Kind 22");
+  });
+
   test("the kinds can be set before the panel has an editor", async () => {
     const root = document.createElement("div");
     const panel = document.createElement("molat-suggestions-panel") as MolatSuggestionsPanel;

@@ -439,6 +439,7 @@ molat-toolbar .molat-bar {
   color: var(--molat-text-muted);
 }
 
+.molat-suggestions-more-kinds,
 .molat-suggestions-empty {
   margin: 0;
   color: var(--molat-text-muted);

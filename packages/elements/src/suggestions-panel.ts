@@ -18,6 +18,9 @@ interface ListedBlock {
 /** The most characters of a block's text shown as its heading. */
 const BLOCK_HEADING_LENGTH = 48;
 
+/** The most kinds listed: an agent can make up any number of them. The rest are counted. */
+const MAX_LISTED_KINDS = 20;
+
 /**
  * `<molat-suggestions-panel>`: every suggestion in the document, in order, grouped by the block it
  * starts in with a count for each block. A suggestion that only adds, removes or changes blocks is
@@ -155,12 +158,14 @@ export class MolatSuggestionsPanel extends EditorElement {
     }
     const byKind = make("ul", "molat-suggestions-kinds");
     byKind.setAttribute("aria-label", "By kind");
-    for (const [kind, count] of kinds) {
+    for (const [kind, count] of [...kinds].slice(0, MAX_LISTED_KINDS)) {
       const row = make("li", "molat-suggestions-kind-row");
       row.setAttribute("data-kind", kind);
       row.append(make("span", "molat-suggestions-kind-name", `${kind} (${count})`), button("Accept", "accept-kind", { "aria-label": `Accept all ${kind} suggestions` }), button("Reject", "reject-kind", { "aria-label": `Reject all ${kind} suggestions` }));
       byKind.append(row);
     }
+    const more = kinds.size - MAX_LISTED_KINDS;
+    if (more > 0) byKind.append(make("li", "molat-suggestions-more-kinds", `${more} more ${more === 1 ? "kind" : "kinds"}`));
 
     const drawBlock = (blockId: string, group: readonly PendingSuggestion[]): HTMLElement => {
       const item = make("li", "molat-suggestions-block");
