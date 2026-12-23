@@ -220,7 +220,7 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
         return upload(request, response, documentId);
       }
       if (request.method === "DELETE" && storage.remove) return remove(request, response, documentId, name, (key) => storage.remove!(key));
-      if (request.method !== "GET" && request.method !== "HEAD") return void refuse(response, 405, "Use GET.", { allow: "GET, HEAD" });
+      if (request.method !== "GET" && request.method !== "HEAD") return void refuse(response, 405, "Use GET.", { allow: storage.remove ? "GET, HEAD, DELETE" : "GET, HEAD" });
       return serve(request, response, documentId, name);
     },
   };

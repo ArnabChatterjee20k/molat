@@ -1,5 +1,5 @@
 // Molat Doc → .epub (EPUB 3.3): one XHTML page for each chapter, a table of contents and the images, zipped.
-import { resolveChartSources } from "@molat/charts";
+import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
 import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
@@ -53,6 +53,12 @@ export interface EpubExportOptions {
    * only) with its alternative text. Sources that fail `isSafeImageUrl` are never loaded or linked, except `data:` ones.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
+  /**
+   * Loads the data of a chart that keeps it in an uploaded file, such as `fetchChartData` from `@molat/charts`. By
+   * default nothing is fetched, and such a chart is written as its title; so is one whose file fails to load, or past
+   * `MAX_CHART_FILES`, `MAX_CHART_FILES_LENGTH` or `CHART_FILES_TIMEOUT_MS`.
+   */
+  readonly loadChartFile?: LoadChartFile;
   /** Custom blocks (from `defineBlock`): each is written as a paragraph of its `toInlines`, e.g. an embed as a link. */
   readonly blocks?: readonly BlockDefinition[];
 }
@@ -76,6 +82,8 @@ interface ExportContext {
   /** The element ids written so far: a document made in code may use a block id twice. */
   readonly writtenIds: Set<string>;
   chartCount: number;
+  /** The data of charts that keep it in a file. */
+  readonly chartFiles: LoadedChartFiles;
 }
 
 /** Headings below this level are left out of the table of contents. */
@@ -88,11 +96,12 @@ export async function exportEpub(input: Doc, options: EpubExportOptions = {}): P
   const blocks = withNestingCapped(doc.blocks);
   const chapters = chaptersOf(blocks, headingLevelOption(options.headingLevel));
   const images = await loadImages(blocks, options.loadImage ?? fromDataUrl);
+  const chartFiles = await loadChartFiles(blocks, options.loadChartFile);
   const customBlocks = new Map((options.blocks ?? []).map((block) => [block.type, block]));
   const title = visibleText(options.title ?? "") || firstHeadingText(blocks) || "Untitled";
   const language = languageTag(options.language);
   const writePages = (anchors: Anchors) => {
-    const ctx: ExportContext = { media: new Map(), mediaItems: [], images: new Map(), customBlocks, anchors, writtenIds: new Set(), chartCount: 0 };
+    const ctx: ExportContext = { media: new Map(), mediaItems: [], images: new Map(), customBlocks, anchors, writtenIds: new Set(), chartCount: 0, chartFiles };
     for (const [src, { bytes, mime }] of images) ctx.images.set(src, addMedia(ctx, bytes, mime));
     const pages = chapters.map((chapter): [name: string, xhtml: string] => {
       const first = chapter.blocks[0];
@@ -464,7 +473,7 @@ function cellXml(grid: TableGrid, cell: GridCell, isHeaderRow: boolean, ctx: Exp
 
 /** A chart as its picture, then its data as a table. One that can't be drawn, or past `maxCharts`, is written as its title. */
 function chartXml(block: Block, id: string | undefined, ctx: ExportContext): string {
-  const chart = ctx.chartCount < maxCharts ? chartForDocx(block) : null;
+  const chart = ctx.chartCount < maxCharts ? chartForDocx(block, ctx.chartFiles) : null;
   if (!chart) return element("p", { id }, escapeText(chartTitle(block)));
   ctx.chartCount++;
   const name = addMedia(ctx, strToU8(chart.svg), "image/svg+xml");

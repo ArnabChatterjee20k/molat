@@ -6,7 +6,7 @@ import type { Block, Doc } from "@molat/engine";
 import { exportPdf, exportSlidesPdf } from "@molat/pdf";
 import { readPdf } from "../../pdf/test/read-pdf.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
-import { exportDocx, exportPptx } from "../src/index.ts";
+import { exportDocx, exportEpub, exportPptx } from "../src/index.ts";
 
 const csv = `Region,Sales\n${Array.from({ length: 30_000 }, (_, i) => `Region ${i % 5},${i}`).join("\n")}\n`;
 const chart = (id: string, name: string, type = "column"): Block => ({ id, type: "chart", attrs: { spec: { version: 1, type, x: "Region", y: ["Sales"], title: `Title ${id}`, alt: `Alt ${id}` }, csv: "", file: { url: `https://files.example/${name}` } } });
@@ -28,7 +28,7 @@ const loadFrom =
 function readParts(bytes: Uint8Array, pattern: RegExp): { alts: string[]; text: string } {
   const files = unzipSync(bytes);
   const xml = Object.keys(files).filter((name) => pattern.test(name)).map((name) => strFromU8(files[name]!)).join("");
-  return { alts: [...new Set([...xml.matchAll(/descr="([^"]*)"/g)].map((match) => match[1]!))], text: xml };
+  return { alts: [...new Set([...xml.matchAll(/(?:descr|alt)="([^"]*)"/g)].map((match) => match[1]!))], text: xml };
 }
 
 const formats: Record<string, (input: Doc, loadChartFile?: LoadChartFile) => Promise<{ alts: string[]; text: string }>> = {
@@ -41,6 +41,7 @@ const formats: Record<string, (input: Doc, loadChartFile?: LoadChartFile) => Pro
     return { alts: read.figureAlts, text: read.text };
   },
   Word: async (input, loadChartFile) => readParts(await exportDocx(input, { loadChartFile }), /^word\/document\.xml$/),
+  EPUB: async (input, loadChartFile) => readParts(await exportEpub(input, { loadChartFile }), /\.xhtml$/),
   PowerPoint: async (input, loadChartFile) => readParts(await exportPptx(input, { loadChartFile }), /^ppt\/slides\/slide\d+\.xml$/),
 };
 
