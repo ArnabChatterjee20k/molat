@@ -47,6 +47,7 @@ describe("doc → Molat Markdown → doc", () => {
     ["link next to link", doc(p(t("a", link("https://a")), t("b", link("https://b"))))],
     ["overlapping comments", doc(p(t("a", { type: "note", attrs: { id: "c1" } }), t("b", { type: "note", attrs: { id: "c1" } }, { type: "note", attrs: { id: "c2" } }), t("c", { type: "note", attrs: { id: "c2" } })))],
     ["mention with marks and code", doc(p({ ...mention("u1", "Ann"), marks: [{ type: "bold" }, { type: "code" }] }))],
+    ["emoji, some of many code points, in text, marks and a heading", doc(p(t("Hi 👋🏽 "), t("❤️👩‍💻", "bold"), t(" 1️⃣🇫🇷")), h(2, t("🚀 Launch 🏴󠁧󠁢󠁳󠁣󠁴󠁿")))],
     ["empty paragraphs and heading", doc(p(), h(2), ul(li(p())), block("task_list", [task(true, p())]))],
     ["heading ending in #", doc(h(3, t("Issue #")), h(1, t("C#")))],
     ["code blocks", doc(code(""), code("```\ninner\n```"), code("\n\nlead"), code("x", "c++"))],

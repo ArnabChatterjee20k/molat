@@ -32,6 +32,11 @@ describe("doc → HTML → doc", () => {
     expect(readHTML(toHTML(d), schema)).toEqual(d);
   });
 
+  test("keeps emoji of many code points", () => {
+    const d = doc(p(t("Hi 👋🏽 "), t("❤️👩‍💻", "bold"), t(" 1️⃣🇫🇷")), h(2, t("🚀 Launch 🏴󠁧󠁢󠁳󠁣󠁴󠁿")));
+    expect(readHTML(toHTML(d), schema)).toEqual(d);
+  });
+
   test("random documents", () => {
     const random = seeded(11);
     for (let i = 0; i < propertyRuns(); i++) {
