@@ -42,7 +42,8 @@ export interface CommandArgs {
   toggleMark: { readonly type: string; readonly attrs?: Attrs };
   setMark: { readonly type: string; readonly attrs?: Attrs };
   removeMark: { readonly type: string; readonly attrs?: Attrs };
-  setBlockType: { readonly type: string; readonly attrs?: Attrs };
+  /** Makes the selected text blocks, or `blockId`, blocks of `type` with just these `attrs`. */
+  setBlockType: { readonly type: string; readonly attrs?: Attrs; readonly blockId?: BlockId };
   toggleList: { readonly type: string };
   /**
    * Puts the selected blocks in a container of `type` with `attrs`, or takes them out of the one they are in. When they are
@@ -1439,7 +1440,11 @@ function setBlockTypeCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const attrs = args.attrs;
   if (!isAttrsArg(attrs)) return badArgs("setBlockType", "attrs must be an object.", "Pass attrs as a JSON object.");
-  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
+  const blockId = args.blockId;
+  if (blockId !== undefined && (typeof blockId !== "string" || specOf(d, blockOf(view(d), blockId)?.type ?? "")?.kind !== "text")) {
+    return badArgs("setBlockType", "blockId must be the id of a text block.", "Pass the id of a text block in the document, or leave it out.");
+  }
+  const ids = (blockId === undefined ? selectedTextBlocks(d) : [blockId]).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
   // While suggesting, text suggested to join a block takes that block's type, so that is the one to change.
   const hosts = d.suggest ? new Set(ids.map((id) => joinHost(view(d), block(d, id))?.id ?? id)) : ids;

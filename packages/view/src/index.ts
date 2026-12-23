@@ -23,3 +23,4 @@ export {
 } from "./keymap.ts";
 export { BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR, blockTypeName, previousTypeName } from "./suggested-blocks.ts";
 export { textPreview } from "./shown-text.ts";
+export { codeLanguageOf, codeLanguages, type CodeLanguage } from "./code-language.ts";

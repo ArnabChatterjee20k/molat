@@ -18,6 +18,14 @@ const CSS = `
 .molat-view .molat-callout-icon svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .molat-view [data-callout-tone] > div > :first-child { margin-block-start: 0; }
 .molat-view [data-callout-tone] > div > :last-child { margin-block-end: 0; }
+.molat-view pre[data-type="code_block"] { padding: 1em; border-radius: 8px; background-color: color-mix(in srgb, currentColor 5%, transparent); }
+::highlight(molat-code-comment) { color: var(--molat-code-comment, light-dark(#5c6370, #a9b0bd)); }
+::highlight(molat-code-keyword) { color: var(--molat-code-keyword, light-dark(#8a2bb0, #d6a5ff)); }
+::highlight(molat-code-string) { color: var(--molat-code-string, light-dark(#1a6632, #8fdc9a)); }
+::highlight(molat-code-constant) { color: var(--molat-code-constant, light-dark(#8f4300, #f5b56b)); }
+::highlight(molat-code-function) { color: var(--molat-code-function, light-dark(#1b50b8, #8ab8ff)); }
+::highlight(molat-code-type) { color: var(--molat-code-type, light-dark(#0a6070, #6fd3e0)); }
+::highlight(molat-code-property) { color: var(--molat-code-property, light-dark(#a02a4b, #f5a3b5)); }
 .molat-view [data-molat-unknown] { color: var(--molat-text-muted, inherit); border: 1px dashed currentColor; border-radius: 4px; cursor: default; }
 .molat-view div[data-molat-unknown] { margin: 0.25em 0; padding: 0.25em 0.5em; }
 .molat-view .molat-unknown-type { font-size: 0.85em; }

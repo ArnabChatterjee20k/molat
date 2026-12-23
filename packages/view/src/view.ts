@@ -30,6 +30,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { CodeColors } from "./code-colors.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -242,6 +243,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #selectedBlockEls: HTMLElement[] = [];
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
+  readonly #codeColors: CodeColors;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
   #clipboardDocument: Document | undefined;
 
@@ -272,6 +274,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       options.schema,
     );
     this.mapping = new SelectionMapping(element, this.tree);
+    this.#codeColors = new CodeColors(win, this.tree);
 
     element.classList.add("molat-view");
     element.setAttribute("role", "textbox");
@@ -328,6 +331,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   destroy(): void {
     clearTimeout(this.#commitTimer);
     this.#stopDrawingDeferred();
+    this.#codeColors.destroy();
     for (const fn of this.#cleanup.splice(0)) fn();
     this.root.removeAttribute("contenteditable");
     this.root.removeAttribute("role");
@@ -393,6 +397,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (this.tree.hasDeferred) this.#materializeSelection();
     this.tree.update(this.controller.doc.blocks, force, preview);
     this.#markSelectedBlocks();
+    this.#codeColors.refresh(this.tree.lastRendered);
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
   }
 
@@ -1218,7 +1223,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   #onInput(_event: InputEvent): void {
-    if (this.isComposing) return;
+    if (this.isComposing) {
+      // The browser wrote the text itself, so nothing was drawn.
+      if (this.#compositionBlock) this.#codeColors.refresh([this.#compositionBlock]);
+      return;
+    }
     if (this.#blocksToRestore) {
       // The browser changed the DOM although we cancelled; put back what the model says.
       const force = this.#blocksToRestore;

@@ -102,6 +102,91 @@ describe("<molat-block-menu>", () => {
   });
 });
 
+describe("a code block's language", () => {
+  const code = (language?: string): Block => ({ id: "code", type: "code_block", ...(language === undefined ? {} : { attrs: { language } }), content: [{ text: "let a" }] });
+  async function codePage(language?: string) {
+    const editor = createEditor({ doc: { blocks: [code(language), paragraph("after", "after")] } });
+    const root = document.createElement("div");
+    root.innerHTML = `<molat-editor></molat-editor><molat-block-menu></molat-block-menu>`;
+    document.body.append(root);
+    const element = root.querySelector<MolatEditor>("molat-editor")!;
+    const menu = root.querySelector<MolatBlockMenu>("molat-block-menu")!;
+    element.controller = editor;
+    menu.controller = editor;
+    await settle();
+    element.view!.focus();
+    const button = menu.querySelector<HTMLElement>(".molat-block-search-button")!;
+    const anchor = menu.querySelector<HTMLElement>(".molat-block-menu-anchor")!;
+    await vi.waitFor(() => expect(anchor.hidden).toBe(false));
+    const open = async () => {
+      expect(menu.focusFloatingMenu()).toBe(true);
+      await settle();
+      return document.querySelector<HTMLInputElement>(".molat-block-search-input")!;
+    };
+    const type = async (input: HTMLInputElement, text: string) => {
+      input.value = text;
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      await settle();
+    };
+    const press = async (input: HTMLInputElement, key: string) => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      await settle();
+    };
+    return { editor, element, anchor, button, open, type, press };
+  }
+
+  test("is found by typing a name for it and set with Enter, in one undo step, with the focus back in the text", async () => {
+    const { editor, element, button, open, type, press } = await codePage();
+    expect(button.textContent!.trim()).toBe("Plain text");
+    for (const [typed, label, language] of [["py", "Python", "python"], ["js", "JavaScript", "javascript"], ["ts", "TypeScript", "typescript"], ["sh", "Shell", "bash"], ["C", "C", "c"], ["c++", "C++", "cpp"], ["go", "Go", "go"]] as const) {
+      const before = editor.doc;
+      const input = await open();
+      await type(input, typed);
+      await press(input, "Enter");
+      expect(editor.doc.blocks[0]!.attrs).toEqual({ language });
+      expect(button.textContent!.trim()).toBe(label);
+      expect(document.activeElement).toBe(element.view!.dom);
+      editor.run("undo");
+      expect(editor.doc).toEqual(before);
+      editor.run("redo");
+    }
+    const input = await open();
+    await type(input, "plain");
+    await press(input, "Enter");
+    expect(editor.doc.blocks[0]!.attrs?.language).toBeUndefined();
+  });
+
+  test("shows under its own name when nobody here knows it, and stays until another is chosen", async () => {
+    const { editor, button, open, press } = await codePage("<b>mermaid</b>");
+    expect(button.getAttribute("aria-label")).toBe("Code language: <b>mermaid</b>");
+    const input = await open();
+    await press(input, "Enter");
+    expect(editor.doc.blocks[0]).toEqual(code("<b>mermaid</b>"));
+  });
+
+  test("shows a language by its label, whatever name the document has for it, and leaves that name alone", async () => {
+    const { editor, element, button, open, press } = await codePage("JS");
+    expect(button.textContent!.trim()).toBe("JavaScript");
+    const input = await open();
+    await press(input, "Escape");
+    expect(document.activeElement).toBe(element.view!.dom);
+    await press(await open(), "Enter");
+    expect(editor.doc.blocks[0]).toEqual(code("JS"));
+    editor.apply({ ops: [{ type: "set_block", blockId: "code", attrs: { language: "go" } }], actor: { kind: "user", id: "ben" } });
+    await settle();
+    expect(button.textContent!.trim()).toBe("Go");
+  });
+
+  test("can't be set while the text is read-only", async () => {
+    const { element, anchor, open } = await codePage("js");
+    await open();
+    element.readOnly = true;
+    await settle();
+    expect(anchor.hidden).toBe(true);
+    expect(document.querySelector("ui-combobox")!.open).toBe(false);
+  });
+});
+
 test("the slash menu's Callout puts the caret's block in a callout, and one undo takes it out", () => {
   const choice = slashChoices.find((entry) => entry.value === "callout")!;
   const editor = createEditor({ doc: { blocks: [paragraph("a", "one")] } });

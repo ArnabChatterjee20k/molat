@@ -211,6 +211,31 @@ describe("insertAtom in an empty list item", () => {
 
 table("selectAll", [["<p>a|</p><ul><li><p>b</p></li></ul>", "<p>[a</p><ul><li><p>b]</p></li></ul>"]]);
 
+describe("setBlockType with a blockId", () => {
+  const blocks: Block[] = [
+    { id: "a", type: "paragraph", content: [{ text: "one" }] },
+    { id: "b", type: "code_block", attrs: { language: "js" }, content: [{ text: "two" }] },
+  ];
+  const start = () => createEditor({ doc: { blocks }, selection: { kind: "text", anchor: { blockId: "a", offset: 1 }, head: { blockId: "b", offset: 1 } } });
+
+  it("changes that block alone, keeps the selection, and is one undo step", () => {
+    const editor = start();
+    const { selection } = editor;
+    expect(editor.run("setBlockType", { type: "code_block", attrs: { language: "go" }, blockId: "b" }).ok).toBe(true);
+    expect(editor.doc.blocks).toEqual([blocks[0], { ...blocks[1], attrs: { language: "go" } }]);
+    expect(editor.selection).toEqual(selection);
+    editor.run("undo");
+    expect(editor.doc.blocks).toEqual(blocks);
+  });
+
+  it("refuses an id that isn't a text block's", () => {
+    for (const blockId of ["none", "constructor", 7, null]) {
+      const refused = createState({ doc: { blocks } });
+      expect(runCommand(refused, "setBlockType", { type: "paragraph", blockId }, user)).toMatchObject({ ok: false, error: { code: "invalid_arguments" } });
+    }
+  });
+});
+
 describe("command preconditions", () => {
   it("can() is false where a command does not apply", () => {
     expect(can("<p>|a</p>", "joinBackward")).toBe(false);

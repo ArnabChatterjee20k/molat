@@ -771,7 +771,10 @@ export class BlockTree {
       }
     }
     // A block just drawn has no marking yet; one kept is marked again only when its suggestion, type or attrs changed.
-    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) markSuggestedBlock(entry.dom, block);
+    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) {
+      markSuggestedBlock(entry.dom, block);
+      if (this.lastRendered.at(-1) !== block.id) this.lastRendered.push(block.id);
+    }
     entry.block = block;
     if (kind === "container" && walksChildren) {
       if (block.type === "table" && entry.contentDOM.tagName === "TABLE") this.#layoutTable(entry.contentDOM, block, force, preview, dropped);
