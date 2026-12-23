@@ -101,7 +101,7 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
     }
     if (remoteTransactions.has(change.transaction)) return;
     if (!change.docChanged) return;
-    binding.applyOperations(change.transaction.ops);
+    binding.applyOperations(change.transaction.ops, undefined, change.transaction.keepsLateText);
     // An undo can bring back a cell whose column someone deleted in the meantime. A repair needs no other.
     if (change.actor.kind !== "system" || change.actor.id !== "table-repair") repairAfter(change.transaction);
   });

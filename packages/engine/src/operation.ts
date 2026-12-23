@@ -119,6 +119,12 @@ export interface Transaction {
    * several transactions, such as a streamed answer. Ignored with `addToHistory: false`.
    */
   readonly joinPreviousStep?: boolean;
+  /**
+   * For taking out text that nobody chose to delete, such as an agent's cancelled answer. In a shared document,
+   * what someone else typed in the blocks this removes, and hasn't arrived here yet, then stays as lines of its
+   * own where those blocks were. Without it, such text goes with the block. Changes nothing in this copy.
+   */
+  readonly keepsLateText?: boolean;
 }
 
 /** Result of anything that can fail: commands, transactions, agent operations. */
