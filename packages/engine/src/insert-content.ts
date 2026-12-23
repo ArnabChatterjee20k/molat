@@ -18,6 +18,7 @@ import {
   isStruck,
   joinedRun,
   joinHost,
+  MAX_BLOCK_WORK,
   MAX_REMOVAL_PIECES,
   moveLineEnd,
 } from "./suggest.ts";
@@ -245,7 +246,7 @@ function removeUnstruck(d: Draft, blockId: BlockId, from: number, tail: readonly
     }
     at = to;
   }
-  if (stretches.length > MAX_REMOVAL_PIECES) return abort("suggestion_unsupported", "The text after the caret is in too many separate stretches of suggested removals to move at once.", "Resolve some suggestions first.", { pieces: stretches.length });
+  if (stretches.length > MAX_REMOVAL_PIECES || stretches.length * block(d, blockId).content!.length > MAX_BLOCK_WORK) return abort("suggestion_unsupported", "The text after the caret is in too many separate stretches of suggested removals to move at once.", "Resolve some suggestions first.", { pieces: stretches.length });
   for (const stretch of stretches.reverse()) step(d, { type: "remove_inline", blockId, offset: stretch.from, length: stretch.to - stretch.from });
 }
 

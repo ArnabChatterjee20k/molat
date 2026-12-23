@@ -429,3 +429,34 @@ test("a table can be changed after it is inserted", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Insert row below" }).click();
   await expect(rows).toHaveCount(4);
 });
+
+test("a list pasted in the middle of a list item, while suggesting: accepting gives three items, rejecting the one there was", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const surface = page.locator(".molat-editor-surface");
+  const items = surface.locator("li").filter({ hasNot: page.locator("li") });
+  await page.evaluate(() => {
+    const editor = window.molatSuggestions.controller;
+    const blockIds = editor.doc.blocks.map((block) => block.id);
+    editor.run("acceptSuggestions", { blockIds });
+    const line = { id: "line", type: "paragraph", content: [{ text: "before " }, { text: "after", marks: [{ type: "bold" }] }] };
+    const list = { id: "list", type: "bullet_list", children: [{ id: "item", type: "list_item", children: [line] }] };
+    editor.apply({ ops: [...blockIds.map((blockId) => ({ type: "remove_block" as const, blockId })), { type: "insert_block", parentId: null, index: 0, block: list }], actor: editor.actor });
+  });
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await surface.getByText("before").click();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < "before ".length; i++) await page.keyboard.press("ArrowRight");
+  await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob(["<ul><li>one</li></ul>"], { type: "text/html" }) })]));
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(items).toHaveText(["before ", "one", "after"]);
+  // The text after the caret moved: it was neither struck nor typed again.
+  await expect(surface.locator("del")).toHaveCount(0);
+  await expect(surface.locator("ins", { hasText: "after" })).toHaveCount(0);
+  await page.locator("#panel").getByRole("button", { name: "Reject all", exact: true }).click();
+  await expect(items).toHaveText(["before after"]);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(items).toHaveText(["before ", "one", "after"]);
+  await page.locator("#panel").getByRole("button", { name: "Accept all", exact: true }).click();
+  await expect(items).toHaveText(["before ", "one", "after"]);
+  await expect(surface.locator("strong")).toHaveText(["after"]);
+});

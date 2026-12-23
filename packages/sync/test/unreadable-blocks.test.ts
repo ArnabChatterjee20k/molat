@@ -108,6 +108,14 @@ const wrongPlace: Case[] = [
   ["an emptied quote stored under a paragraph", (entries) => (entries.get("q1")!.set("parent", null), entries.get("q")!.set("parent", "b")), all.filter((id) => id !== "q")],
 ];
 
+/** One change that makes a quote another kind of block and takes its only child out of it. */
+const emptiedAndRetyped: Case[] = [
+  ["a quote made a paragraph, its child moved under another without its text (#897)", (entries) => (entries.get("q1")!.delete("text"), entries.get("q")!.set("type", "paragraph"), entries.get("q1")!.set("parent", "a"))],
+  ["a quote made a paragraph, its child moved out without its text", (entries) => (entries.get("q1")!.delete("text"), entries.get("q")!.set("type", "paragraph"), entries.get("q1")!.set("parent", null))],
+  ["a quote made a paragraph, its child deleted", (entries) => (entries.get("q")!.set("type", "paragraph"), entries.delete("q1")), all.filter((id) => id !== "q1")],
+  ["a quote made an image, its child deleted", (entries) => (entries.get("q")!.set("type", "image"), entries.get("q")!.set("attrs", { src: "https://example.com/b.png" }), entries.delete("q1")), all.filter((id) => id !== "q1")],
+];
+
 describe("a stored block the schema refuses (#767)", () => {
   it.each<Case>([...shownToday, ...wrongTypeOrAttrs, ...wrongKind, ...invalidId, ...wrongPlace])("reaches open editors through the server: %s", (_name, change) => {
     const { before, update } = changed(change);
@@ -132,6 +140,10 @@ describe("a stored block the schema refuses (#767)", () => {
 
   describe("its place", () => {
     it.each<Case>(wrongPlace)("shows both blocks for %s", check);
+  });
+
+  describe("its type, as its only child goes", () => {
+    it.each<Case>(emptiedAndRetyped)("shows %s with the rest of the document", (_name, change, ids = all) => expectShown(change, everyText.filter((text) => text !== "quoted"), ids));
   });
 
   it("keeps a block in its place when someone types in it and its stored text is missing", () => {
@@ -308,7 +320,11 @@ describe("editing around damaged blocks", () => {
         sync();
         for (const { ydoc } of sides) expect(ydoc.getMap("blocks").has("$x")).toBe(true);
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // Seed 674885495, path 0:4:6:5:6 (#897).
+        examples: [[[{ id: "q1", field: "text", value: undefined }, { id: "q", field: "type", value: "paragraph" }, { id: "q1", field: "parent", value: "a" }], true, []]],
+      },
     );
   }, 60_000);
 });

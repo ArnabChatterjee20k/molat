@@ -110,6 +110,7 @@ import {
   keepText,
   keptTextNear,
   liftOut,
+  MAX_BLOCK_WORK,
   moveLineEnd,
   notNewIn,
   otherInsertionIn,
@@ -2203,14 +2204,22 @@ function reviewIdsArg(command: string, args: Record<string, unknown>): string[] 
   return [...new Set(ids)];
 }
 
-/** How much work one review command may do: ops times the runs in the block each op changes. */
-const REVIEW_WORK_LIMIT = 1_000_000;
+/** Most ranges one review command changes in one block. Each is its own edit. */
+const MAX_REVIEW_EDITS_PER_BLOCK = 5000;
 
-/** Refuses a review command whose ops would cost more than REVIEW_WORK_LIMIT, so many marks in one long block can't stall it. */
+/** Most ranges one review command changes in the whole document. */
+const MAX_REVIEW_EDITS = 200_000;
+
+/** Refuses a review command that would change more ranges than one command does at once, so a document full of marks can't stall it. */
 function checkReviewWork(d: Draft, opsPerBlock: ReadonlyMap<BlockId, number>, fix: string): void {
-  let work = 0;
-  for (const [blockId, ops] of opsPerBlock) work += ops * Math.max(1, block(d, blockId).content?.length ?? 0);
-  if (work > REVIEW_WORK_LIMIT) abort("too_complex", `This change would edit ${[...opsPerBlock.values()].reduce((a, b) => a + b, 0)} separate ranges in long blocks, more than one command does at once.`, fix);
+  let edits = 0;
+  for (const [blockId, ops] of opsPerBlock) {
+    if (ops > MAX_REVIEW_EDITS_PER_BLOCK || ops * (block(d, blockId).content?.length ?? 0) > MAX_BLOCK_WORK) {
+      abort("too_complex", `This change would edit ${ops} separate ranges in block "${blockId}", more than one command does in a block this long.`, fix, { blockId });
+    }
+    edits += ops;
+  }
+  if (edits > MAX_REVIEW_EDITS) abort("too_complex", `This change would edit ${edits} separate ranges, more than the ${MAX_REVIEW_EDITS} one command does.`, fix);
 }
 
 /**
