@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: molat-server</title>
 <meta name="description" content="molat-server: collaboration rooms over WebSocket with Postgres and S3-compatible storage, plus MCP for agents, image uploads, link previews and restore points.">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -143,6 +145,7 @@ MOLAT_AUTH_SECRET=&lt;the server's secret&gt; npm run token -w @molat/server -- 
 <tr><td data-label="Variable"><code>MOLAT_MAX_MESSAGE_BYTES</code></td><td data-label="Default">1 MiB</td><td data-label="What it sets">The largest WebSocket message.</td></tr>
 <tr><td data-label="Variable"><code>MOLAT_MAX_DOCUMENT_BYTES</code></td><td data-label="Default">8 MiB</td><td data-label="What it sets">The largest document, encoded. A heavily edited document can use about 45 times its encoded size in memory.</td></tr>
 <tr><td data-label="Variable"><code>MOLAT_MCP, MOLAT_ASSETS, MOLAT_UNFURL, MOLAT_IMAGES</code></td><td data-label="Default"><code>on</code></td><td data-label="What it sets"><code>off</code> removes the route.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_CHART_URLS</code></td><td data-label="Default"><code>on</code></td><td data-label="What it sets"><code>off</code> stops the server from fetching <a href="connect-an-agent.html#tools">charts that follow a URL</a>. They keep the data they have.</td></tr>
 <tr><td data-label="Variable"><code>MOLAT_ASSETS_MAX_BYTES</code></td><td data-label="Default">10 MiB</td><td data-label="What it sets">The largest uploaded image.</td></tr>
 <tr><td data-label="Variable"><code>MOLAT_METRICS_TOKEN</code></td><td data-label="Default">unset</td><td data-label="What it sets">When set (at least 16 characters), <code>/metrics</code> asks for it.</td></tr>
 <tr><td data-label="Variable"><code>MOLAT_ADMIN_TOKEN</code></td><td data-label="Default">unset</td><td data-label="What it sets">When set (at least 32 characters), serves the admin and restore routes.</td></tr>

@@ -10,12 +10,13 @@ import { createMolatAssetStore } from "@molat/backend-molat";
 import { createMemoryBackend } from "@molat/backend/memory";
 import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
-import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
+import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "@molat/sync";
 import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
 import { OfflineComments } from "./offline-comments.ts";
-import { saveFile } from "./save-file.ts";
+import { offerFile } from "./save-file.ts";
+import { shareCarets } from "./shared-carets.ts";
 
 declare global {
   interface Window {
@@ -76,15 +77,19 @@ const assets = serverToken === null ? null : createMolatAssetStore({ url: locati
 
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
+/** What the two people are called. */
+const names = new Map([["ana", "Ana"], ["ben", "Ben"]]);
+
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
-function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): Editor {
+function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): { editor: Editor; binding: YDocBinding } {
   const element = document.getElementById(id) as MolatEditor;
   const editor = createEditor({ doc: readDoc(ydoc), actor, blocks: [chartBlock] });
-  bindEditor(ydoc, editor, { canWrite: true });
+  const binding = bindEditor(ydoc, editor, { canWrite: true });
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   element.assets = assets;
   element.documentId = documentId;
+  element.authorNames = (author) => names.get(author.id);
   const pane = element.closest(".pane")!;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;
@@ -96,7 +101,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
     control.store = comments;
     control.documentId = documentId;
   }
-  return editor;
+  return { editor, binding };
 }
 
 const ydocA = new Y.Doc();
@@ -108,10 +113,15 @@ const ana: Actor = { kind: "user", id: "ana" };
 const ben: Actor = { kind: "user", id: "ben" };
 const anaComments = new OfflineComments(memoryBackend.backend({ actor: ana }).comments!, documentId, ana, connection);
 
-window.molatDemo = {
-  a: mountPane("pane-a", ydocA, ana, anaComments),
-  b: mountPane("pane-b", ydocB, ben, memoryBackend.backend({ actor: ben }).comments!),
-};
+const paneA = mountPane("pane-a", ydocA, ana, anaComments);
+const paneB = mountPane("pane-b", ydocB, ben, memoryBackend.backend({ actor: ben }).comments!);
+window.molatDemo = { a: paneA.editor, b: paneB.editor };
+// Each pane shows where the other person is, by name.
+shareCarets(
+  { ...paneA, ydoc: ydocA, name: "Ana", element: document.querySelector<MolatEditor>("#pane-a")! },
+  { ...paneB, ydoc: ydocB, name: "Ben", element: document.querySelector<MolatEditor>("#pane-b")! },
+  connection,
+);
 document.getElementById("mode")!.textContent = document.querySelector<MolatEditor>("#pane-a")!.view?.inputMode ?? "";
 
 /** What Ana's badge shows: the connection between the two copies, as an OfflineProvider would report it. */
@@ -200,7 +210,4 @@ document.getElementById("stream-sample")!.addEventListener("click", () => {
 });
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
-document.getElementById("download-epub")!.addEventListener("click", async () => {
-  const { exportEpub } = await import("@molat/convert");
-  saveFile(await exportEpub(window.molatDemo.a.doc), "application/epub+zip", "document.epub");
-});
+offerFile("download-epub", "document.epub", "application/epub+zip", async () => (await import("@molat/convert")).exportEpub(window.molatDemo.a.doc));

@@ -3,7 +3,7 @@ import "@ui-sdk/web/popover";
 import { isRangeSelection } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { markInstant } from "./input-modality.ts";
-import { focusText, isInText, screenRectOf } from "./shown-views.ts";
+import { authorNamesOf, focusText, isInText, screenRectOf } from "./shown-views.ts";
 import { BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR } from "@molat/view";
 import { appendBlockChanges } from "./suggestion-changes.ts";
 import {
@@ -322,7 +322,7 @@ export class MolatSuggestionCard extends EditorElement {
     const details = this.#found.get(suggestion.id) ?? null;
 
     const author = make("p", "molat-suggestion-author");
-    author.append("Suggested by ", make("strong", "", authorLabel(suggestion.author)));
+    author.append("Suggested by ", make("strong", "", authorLabel(suggestion.author, authorNamesOf(controller))));
     if (details?.skill) author.append(` · ${shortened(details.skill, 60)}`);
 
     const change = make("p", "molat-suggestion-change");
@@ -367,8 +367,15 @@ export class MolatSuggestionCard extends EditorElement {
     const key = parts.map((part) => part.outerHTML).join("");
     if (this.#drawnKey === key && this.#body.getAttribute("data-suggestion") === suggestion.id) return;
     this.#drawnKey = key;
+    // The same suggestion drawn again, as when its author's name arrives: the focus stays on the button it was on.
+    const focused = (this.getRootNode() as Document | ShadowRoot).activeElement;
+    const isSame = this.#body.getAttribute("data-suggestion") === suggestion.id;
+    const buttonLike = isSame && focused?.tagName === "BUTTON" && this.#body.contains(focused) ? focused : null;
     this.#body.setAttribute("data-suggestion", suggestion.id);
     this.#body.replaceChildren(...parts);
+    if (!buttonLike) return;
+    const label = buttonLike.getAttribute("aria-label");
+    [...this.#body.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label)?.focus({ preventScroll: true });
   }
 
   #onClick(event: Event): void {

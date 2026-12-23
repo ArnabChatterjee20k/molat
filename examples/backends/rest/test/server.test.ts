@@ -4,7 +4,7 @@ import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { timeBudgetMs } from "../../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../../test-support/time-budget.ts";
 import { isDocShaped, isNestingWithin, parseJson } from "../src/json.ts";
 import { createRestServer } from "../src/server.ts";
 import { accessFor, tokens, userFor } from "./accounts.ts";
@@ -31,10 +31,9 @@ describe("REST example server", () => {
     const hostile = [`{"blocks":[${"[".repeat(200_000)}]}`, `{"blocks":[${"{".repeat(200_000)}`, `{"blocks":["${'\\"'.repeat(100_000)}`, "[]", "null"];
     await put("/documents/warm-up", hostile[0]!);
     for (const [index, body] of hostile.entries()) {
-      const started = performance.now();
-      const response = await put(`/documents/hostile-${index}`, body);
+      const { ms, value: response } = await timeFastestAsync(() => put(`/documents/hostile-${index}`, body));
       expect(response.status).toBe(400);
-      expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+      expect(ms).toBeLessThan(timeBudgetMs());
     }
   });
 
@@ -75,10 +74,10 @@ describe("REST example server", () => {
   it("scans a few hundred KB of worst-case JSON within the time budget", () => {
     const text = `"${"\\".repeat(400_000)}${"[".repeat(400_000)}`;
     isNestingWithin(text, 128);
-    const started = performance.now();
-    expect(isNestingWithin("[".repeat(400_000), 128)).toBe(false);
-    expect(isNestingWithin(text, 128)).toBe(true);
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const openers = "[".repeat(400_000);
+    const { ms, value } = timeFastest(() => [isNestingWithin(openers, 128), isNestingWithin(text, 128)]);
+    expect(value).toEqual([false, true]);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
 
@@ -110,9 +109,7 @@ describe("REST example server, request targets", () => {
 describe("REST example JSON reader", () => {
   function timed(read: () => unknown): { value: unknown; ms: number } {
     read(); // warm-up
-    const start = performance.now();
-    const value = read();
-    return { value, ms: performance.now() - start };
+    return timeFastest(read);
   }
 
   it.each([

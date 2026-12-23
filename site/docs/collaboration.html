@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Collaboration</title>
 <meta name="description" content="Real-time collaboration in Molat: @molat/sync keeps a document and a Yjs document in step, with presence, through molat-server or your own backend.">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -87,7 +89,7 @@ const binding = bindEditor(ydoc, editor, { canWrite: true }); <span class="c">//
 <span class="c">// Later: binding.destroy();</span></pre>
 </div>
 <ul>
-<li>Yjs updates don't say who made them, so remote transactions arrive with the actor <code>{ kind: "system", id: "sync" }</code> unless you pass <code>remoteActor</code>. Undo stays per actor: a remote change is never on your undo stack.</li>
+<li>Yjs updates don't say who made them, so remote transactions arrive with the actor <code>{ kind: "system", id: "sync" }</code> (or your <code>remoteActor</code>) unless you pass <code>actorOf</code>, which names the actor behind a Yjs client id. See <a href="#who">Who made a change</a>. A remote change has <code>isRemote</code> set and is never on your undo stack.</li>
 <li><code>onRemoteRefused</code> is called when the editor refuses a remote transaction; read the document again with <code>readDoc</code>. Left out, the refusal is thrown.</li>
 <li>People editing a table at the same time can leave a cell hidden, for example text typed in a row while someone else deletes its column. With <code>canWrite: true</code>, the binding repairs such tables when it is made and after a peer's change, and writes the repair to the Y.Doc. Leave it false for a user who may only read: they show the document as it is shared and get the repair from the next editor. Call <code>binding.setCanWrite()</code> when the role changes.</li>
 <li>Updates from peers are untrusted: a relay checks each one with <code>isSafePeerUpdate</code> before applying or forwarding it. It refuses oversized, malformed or too deeply nested updates in time linear in their size.</li>
@@ -103,9 +105,38 @@ const binding = bindEditor(ydoc, editor, { canWrite: true }); <span class="c">//
 
 const presence = createPresence(awareness, { actor: editor.actor, binding });
 editor.subscribe(() =&gt; presence.setSelection(editor.selection));
-presence.onChange(() =&gt; drawCursors(presence.peers()));</pre>
+presence.onChange(() =&gt; {
+  editorElement.peers = presence.peers().map(({ clientId, actor, color, selection }) =&gt; ({
+    peerId: String(clientId), name: actor.id, color, selection,
+    caret: selection?.kind === &quot;text&quot; ? selection.head : null,
+  }));
+});</pre>
 </div>
-<p><code>createPresence</code> shares this participant's selection over a Yjs awareness. Text points are tied to the text, so cursors move with edits. Each participant gets a colour picked from its actor id unless you pass <code>color</code>.</p>
+<p><code>createPresence</code> shares this participant's selection over a Yjs awareness. Text points are tied to the text, so cursors move with edits. <code>peers</code> of <code>&lt;molat-editor&gt;</code> draws each person's caret, name and selection; <code>connectBackend</code> sets it for you. Each participant gets a colour picked from its actor id unless you pass <code>color</code>.</p>
+</section>
+
+<section id="who" class="prose">
+<h2>Who made a change</h2>
+<p>With <code>actorOf</code>, a remote change arrives with the actor who made it. <code>connectBackend</code> does this by itself when the backend verifies its presence peers. With a Yjs awareness, presence knows the actors:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">who.ts</span><button type="button" class="copy-button" data-copy-target="code-who" data-js-only hidden>Copy</button></div>
+<pre id="code-who">import { bindEditor, createPresence, type Presence } from &quot;@molat/sync&quot;;
+
+let presence: Presence | undefined;
+const binding = bindEditor(ydoc, editor, { canWrite: true, actorOf: (clientId) =&gt; presence?.actorOf(clientId) });
+presence = createPresence(awareness, { actor: editor.actor, binding });
+
+editor.subscribe((change) =&gt; {
+  if (change.isRemote) console.log(change.actor); <span class="c">// { kind: "agent", id: "writer-bot", model, runId }</span>
+});</pre>
+</div>
+<ul>
+<li>The actor is who wrote the inserted content. If one update also holds someone else's deletion, such as after being offline, that is counted as theirs too.</li>
+<li>After being offline, all of one agent's edits have the <code>model</code> and <code>runId</code> of its latest run.</li>
+<li>A change that only deletes, one that holds several people's edits (such as after being offline), and one from somebody whose presence hasn't arrived keep the actor <code>system:sync</code>.</li>
+<li>An agent that edits over molat-server's MCP endpoint is present for about 30 seconds after each edit, with its model and run.</li>
+<li>Use it to show who did what, not as proof. An actor is only as good as the server's check of presence, and a modified client can write under another person's client id. molat-server refuses that for the ids its agents write under.</li>
+</ul>
 </section>
 
 <section id="server" class="prose">
@@ -134,6 +165,7 @@ presence.onChange(() =&gt; drawCursors(presence.peers()));</pre>
 <p class="rail-title">On this page</p>
 <a href="#binding">Bind an editor to a Y.Doc</a>
 <a href="#presence">Presence and cursors</a>
+<a href="#who">Who made a change</a>
 <a href="#server">Through molat-server</a>
 <a href="#own-backend">Through your own backend</a>
 </nav>
