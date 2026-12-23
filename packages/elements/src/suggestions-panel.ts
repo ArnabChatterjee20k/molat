@@ -97,7 +97,7 @@ export class MolatSuggestionsPanel extends EditorElement {
     const suggestions = suggestionsIn(controller.doc);
     if (this.#drawnFrom === suggestions) return;
     this.#drawnFrom = suggestions;
-    this.#draw(controller.doc, suggestions);
+    this.#draw(controller, suggestions);
   }
 
   protected override release(): void {
@@ -107,7 +107,8 @@ export class MolatSuggestionsPanel extends EditorElement {
     this.#list?.replaceChildren();
   }
 
-  #draw(doc: Doc, suggestions: readonly PendingSuggestion[]): void {
+  #draw(controller: EditorController, suggestions: readonly PendingSuggestion[]): void {
+    const { doc } = controller;
     const owner = this.ownerDocument;
     const make = (tag: string, className: string, text?: string): HTMLElement => {
       const element = owner.createElement(tag);
@@ -185,7 +186,7 @@ export class MolatSuggestionsPanel extends EditorElement {
         if (kind) show.append(make("span", "molat-suggestions-kind", kind));
         if (deleted) show.append(make("del", "molat-suggestion-deleted", shortened(deleted, 80)));
         if (inserted) show.append(make("ins", "molat-suggestion-inserted", shortened(inserted, 80)));
-        appendBlockChanges(show, doc, suggestion);
+        appendBlockChanges(show, controller, suggestion);
         row.append(show, button("Accept", "accept"), button("Reject", "reject"));
         rows.append(row);
       }

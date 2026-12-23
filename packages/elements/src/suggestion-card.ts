@@ -330,7 +330,7 @@ export class MolatSuggestionCard extends EditorElement {
     if (deleted && inserted) change.append(" ");
     if (inserted) change.append(make("ins", "molat-suggestion-inserted", shortened(inserted)));
 
-    appendBlockChanges(change, controller.doc, suggestion);
+    appendBlockChanges(change, controller, suggestion);
 
     const parts: HTMLElement[] = [author, change];
     const kind = kindLabel(details?.kind);
