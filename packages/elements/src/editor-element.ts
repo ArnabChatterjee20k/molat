@@ -23,6 +23,8 @@ export abstract class EditorElement extends ElementBase {
   protected static readonly earlyProperties: readonly string[] = ["controller"];
   /** Whether the element is part of another one's markup, which nothing hydrates, and may be used before it has a controller. */
   protected static readonly isPart: boolean = false;
+  /** Whether the element does nothing without a controller, so a missing one is worth a word in the console. */
+  protected static readonly needsController: boolean = true;
 
   #controller: EditorController | null = null;
   #unsubscribe: (() => void) | null = null;
@@ -52,7 +54,7 @@ export abstract class EditorElement extends ElementBase {
     this.#connectController();
     if (!this.#isBuilt) this.#waiting = setTimeout(() => {
       this.fillIn();
-      console.warn(`<${this.localName}> has no controller yet, so its controls do nothing. Set its controller property to your editor's.`);
+      if ((this.constructor as typeof EditorElement).needsController) console.warn(`<${this.localName}> has no controller yet, so its controls do nothing. Set its controller property to your editor's.`);
     }, WAIT_FOR_CONTROLLER_MS);
   }
 

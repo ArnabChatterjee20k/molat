@@ -106,6 +106,7 @@ export class MolatPresentation extends EditorElement {
 
   /** Opens the presentation, at a slide index or slide id if given. */
   open(at?: number | string): void {
+    if (this.isConnected) this.fillIn();
     if (!this.#parts) return;
     this.#readDoc();
     if (at !== undefined) this.#index = this.#resolve(at) ?? this.#index;

@@ -86,7 +86,7 @@ molat-stream-status {
 }
 
 /* Until it has an editor, a toolbar from the page's HTML is empty: it keeps its place, so the text doesn't jump. */
-molat-toolbar:empty {
+molat-toolbar:empty:not([hidden]) {
   display: block;
   height: 37px;
 }

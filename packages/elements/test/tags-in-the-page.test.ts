@@ -5,7 +5,7 @@ import { createEditor, type Doc } from "@molat/engine";
 import { afterEach, expect, test, vi } from "vitest";
 import "./dom.ts";
 import { settle } from "./dom.ts";
-import { type EditorElement, MolatPresentation, MolatSlashMenu, MolatStreamStatus, MolatToolbar, type StreamSession } from "../src/index.ts";
+import { type EditorElement, MolatBubbleMenu, MolatPresentation, MolatSlashMenu, MolatStreamStatus, MolatSuggestionCard, MolatToolbar, type StreamSession } from "../src/index.ts";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -14,6 +14,8 @@ afterEach(() => {
 });
 
 const doc: Doc = { blocks: [{ id: "a", type: "heading", attrs: { level: 1 }, content: [{ text: "Hi" }] }] };
+
+const streaming = { state: "streaming", pending: "", error: null, subscribe: () => () => {}, cancel: () => ({ ok: true, value: undefined }) } as unknown as StreamSession;
 
 let lastTag = 0;
 /** An element whose tag is in the page before a script defines it. */
@@ -57,7 +59,7 @@ test("the table grid in the toolbar is there from the start", () => {
 test("the status of an answer needs only its session", async () => {
   const status = inThePage(MolatStreamStatus);
   expect(status.childNodes).toHaveLength(0);
-  status.session = { state: "streaming", pending: "", error: null, subscribe: () => () => {}, cancel: () => ({ ok: true, value: undefined }) } as unknown as StreamSession;
+  status.session = streaming;
   await settle();
   expect(status.textContent).toContain("Writing…");
 });
@@ -119,4 +121,33 @@ test("the page's own listeners on an empty tag work once it is filled in, and fi
   bold.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   bold.click();
   expect(new Set(heard)).toEqual(new Set(["click", "keydown", "focusin"]));
+});
+
+test("the status of an answer doesn't ask for a controller, and shows a session it got while out of the page", () => {
+  vi.useFakeTimers();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  inThePage(MolatStreamStatus);
+  const status = inThePage(MolatStreamStatus);
+  status.remove();
+  status.session = streaming;
+  document.body.append(status);
+  expect(status.textContent).toContain("Writing…");
+  vi.advanceTimersByTime(5000);
+  expect(warn).not.toHaveBeenCalled();
+});
+
+test("a presentation opened before it has a controller is open when the controller arrives", async () => {
+  const presentation = inThePage(MolatPresentation);
+  presentation.open();
+  await settle();
+  presentation.controller = createEditor({ doc });
+  await settle();
+  expect(presentation.isOpen).toBe(true);
+  expect(presentation.slides).toHaveLength(1);
+});
+
+test("methods called on an empty tag do nothing", () => {
+  expect(inThePage(MolatBubbleMenu).focusFloatingMenu()).toBe(false);
+  expect(inThePage(MolatSuggestionCard).focusFloatingMenu()).toBe(false);
+  expect(() => inThePage(MolatSlashMenu).replaceSource({ id: "i", type: "image", attrs: { src: "a.png" } })).not.toThrow();
 });
