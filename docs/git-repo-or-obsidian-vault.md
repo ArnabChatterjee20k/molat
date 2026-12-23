@@ -137,8 +137,9 @@ panel.addEventListener("molat-history-restore", async (event) => {
 - Restore asks first, then saves the old version as a new one on top of `version`, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.
 - Changing `documentId` or `history` closes the question. A restore that finishes after the change doesn't touch `version` and isn't reported, because the panel shows another document now.
 - Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.
+- For someone who may only read the document, set a `history` without `restore`: the versions are listed with no Restore buttons.
 
-With `connectBackend`, restore on top of the file as it is after a last save: `historyOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) does that.
+With `connectBackend`, restore on top of the version the page shows, after a last save: `historyOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) does that.
 
 ## Not here yet
 

@@ -1,5 +1,5 @@
 // A page on a GitHub repository: a Markdown file in the editor, and its commits in the history panel.
-import { BackendError } from "@molat/backend";
+import { BackendError, type DocumentStore } from "@molat/backend";
 import { createGitHubStore, type GitHubDocumentStore, type GitHubStoreOptions } from "@molat/backend-git/github";
 import type { DocumentHistory, MolatHistoryPanel } from "@molat/elements";
 import { openPage, type DocumentPage } from "@molat/example-backend-editor";
@@ -17,10 +17,11 @@ export interface GitHubPage extends DocumentPage {
 
 export async function openGitHubPage(repository: GitHubStoreOptions, documentId: string, page: GitHubPage, options?: ConnectOptions): Promise<SavedDocument> {
   const documents = createGitHubStore(repository);
-  const opened = await openPage({ identity: { actor: repository.actor }, documents }, documentId, page, { saveAfterMs, ...options });
+  const seen = followingVersion(documents);
+  const opened = await openPage({ identity: { actor: repository.actor }, documents: seen.documents }, documentId, page, { saveAfterMs, ...options });
   if (opened.kind !== "saved") throw new TypeError("a backend with documents only opens as a saved document");
 
-  page.history.history = historyOf(documents, opened);
+  page.history.history = historyOf(documents, opened, seen.version);
   page.history.documentId = documentId;
   page.history.hidden = false;
   // The restored text is a new commit: load it as any other.
@@ -35,16 +36,45 @@ export async function openGitHubPage(repository: GitHubStoreOptions, documentId:
   return opened;
 }
 
-/** The history of the open document. Before a restore it saves what was typed, so that is a commit too and can be brought back. */
-export function historyOf(documents: GitHubDocumentStore, opened: SavedDocument): DocumentHistory {
+/**
+ * `documents` for a page with one open document, and the version of it that the page shows: the one it opened, then the
+ * one each save made. A version someone else pushed since is not it, and a save or restore on the shown version is refused.
+ */
+export function followingVersion(documents: GitHubDocumentStore): { readonly documents: DocumentStore; version(documentId: string): string | null } {
+  const versions = new Map<string, string>();
   return {
-    listHistory: (documentId, options) => documents.listHistory(documentId, options),
+    documents: {
+      async load(documentId) {
+        const loaded = await documents.load(documentId);
+        // Only the load that opened the document put it on the page.
+        if (loaded && !versions.has(documentId)) versions.set(documentId, loaded.version);
+        return loaded;
+      },
+      async save(documentId, doc, baseVersion) {
+        const saved = await documents.save(documentId, doc, baseVersion);
+        versions.set(documentId, saved.version);
+        return saved;
+      },
+      create: (doc) => documents.create!(doc),
+    },
+    version: (documentId) => versions.get(documentId) ?? null,
+  };
+}
+
+/**
+ * The history of the open document. Before a restore it saves what was typed, so that is a commit too and can be brought
+ * back. The restore goes on top of `versionShown`, so it is refused when someone pushed a version this page hasn't shown.
+ */
+export function historyOf(documents: GitHubDocumentStore, opened: SavedDocument, versionShown: (documentId: string) => string | null): DocumentHistory {
+  const listHistory: DocumentHistory["listHistory"] = (documentId, options) => documents.listHistory(documentId, options);
+  if (opened.isReadOnly) return { listHistory };
+  return {
+    listHistory,
     async restore(documentId, commit) {
       await opened.save();
       if (opened.conflict) throw new BackendError("conflict", "someone else changed the document first");
       if (opened.status !== "saved") throw opened.error ?? new BackendError("unavailable", "the last edits are not saved yet");
-      const current = await documents.load(documentId);
-      return documents.restore(documentId, commit, current?.version ?? null);
+      return documents.restore(documentId, commit, versionShown(documentId));
     },
   };
 }

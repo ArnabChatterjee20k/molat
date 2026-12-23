@@ -1,6 +1,6 @@
 import { isBackendError, type BackendError, type BackendErrorKind } from "@molat/backend";
 import type { Actor, Block, Doc } from "@molat/engine";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createGitHubStore, type GitHubLimits, type GitHubStoreOptions } from "../src/index.ts";
 import { blobId, createFakeGitHub, jsonResponse, type FakeGitHub, type FakeRequest } from "./github-fake.ts";
@@ -287,6 +287,35 @@ describe("read-only repositories", () => {
     fake.commitFile("vault/note.md", vaultNote);
     fake.override = (request) => (request.url.pathname.endsWith("/vault") ? jsonResponse(500, {}) : undefined);
     expect((await store.load("note"))!.isReadOnly).toBeUndefined();
+  });
+
+  test("an answer that is slow or fails holds up only the first load, and a late one still counts", async () => {
+    const { fake, store } = setup();
+    fake.commitFile("vault/note.md", vaultNote);
+    let answer!: (response: Response) => void;
+    let asked = 0;
+    fake.override = (request) => {
+      if (!request.url.pathname.endsWith("/vault")) return undefined;
+      asked++;
+      return new Promise<Response>((resolve) => (answer = resolve));
+    };
+    // Well under the 30 seconds a request may take.
+    const start = performance.now();
+    expect((await store.load("note"))!.isReadOnly).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(10_000);
+    expect((await store.load("note"))!.isReadOnly).toBeUndefined();
+    expect(asked).toBe(1);
+
+    answer(jsonResponse(200, reader));
+    await vi.waitFor(async () => expect((await store.load("note"))!.isReadOnly).toBe(true));
+    expect(asked).toBe(1);
+
+    const failing = setup();
+    failing.fake.commitFile("vault/note.md", vaultNote);
+    failing.fake.override = (request) => (request.url.pathname.endsWith("/vault") ? (asked++, jsonResponse(500, {})) : undefined);
+    await failing.store.load("note");
+    await failing.store.load("note");
+    expect(asked).toBe(2);
   });
 
   test("GitHub is asked once a minute, and a refused save counts as an answer", async () => {

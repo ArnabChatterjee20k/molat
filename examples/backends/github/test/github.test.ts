@@ -1,8 +1,8 @@
 import { createGitHubStore } from "@molat/backend-git/github";
 import type { Doc } from "@molat/engine";
-import { openSaved } from "@molat/sync/backend";
+import { openSaved, type SavedDocument } from "@molat/sync/backend";
 import { expect, it } from "vitest";
-import { historyOf } from "../src/index.ts";
+import { followingVersion, historyOf } from "../src/index.ts";
 import { gitHubWithVault } from "./vault.ts";
 
 function setup() {
@@ -10,7 +10,10 @@ function setup() {
   const actor = { kind: "user", id: "ann" } as const;
   const documents = createGitHubStore({ owner: github.owner, repo: github.repo, branch: github.branch, folder: "vault", token: github.token, actor, fetch: github.fetch });
   const fileText = (path: string): string => new TextDecoder().decode(github.files.get(path));
-  return { github, documents, backend: { identity: { actor }, documents }, fileText };
+  const seen = followingVersion(documents);
+  /** Restores as the page does. */
+  const restore = (opened: SavedDocument, documentId: string, commit: string) => historyOf(documents, opened, seen.version).restore!(documentId, commit, null);
+  return { github, documents, backend: { identity: { actor }, documents: seen.documents }, fileText, restore };
 }
 
 /** The text without its id comments, which stand on a line of their own or end one. */
@@ -37,11 +40,11 @@ it("the example vault opens, and its first save changes only what was edited", a
 });
 
 it("a restore first saves what was typed, so both are commits", async () => {
-  const { github, documents, backend } = setup();
+  const { github, documents, backend, restore } = setup();
   const opened = await openSaved(backend, "Welcome");
   const [original] = await documents.listHistory("Welcome");
   type(opened.editor, "Typed ");
-  await historyOf(documents, opened).restore("Welcome", original!.commit, null);
+  await restore(opened, "Welcome", original!.commit);
 
   expect(github.commits.slice(0, 2).map(({ message }) => message.split("\n", 1)[0])).toEqual([`Restore Welcome to ${original!.commit.slice(0, 8)}`, "Add block ids to Welcome"]);
   expect(firstText((await documents.load("Welcome"))!.doc)).toBe("Welcome");
@@ -50,17 +53,34 @@ it("a restore first saves what was typed, so both are commits", async () => {
 });
 
 it("a restore is refused while the typed text can't be saved to this document", async () => {
-  const { github, documents, backend, fileText } = setup();
+  const { github, documents, backend, fileText, restore } = setup();
   const [original] = await documents.listHistory("Welcome");
 
   const behind = await openSaved(backend, "Welcome");
   github.commitFile("vault/Welcome.md", "# Changed elsewhere\n");
   type(behind.editor, "Typed ");
-  await expect(historyOf(documents, behind).restore("Welcome", original!.commit, null)).rejects.toMatchObject({ kind: "conflict" });
+  await expect(restore(behind, "Welcome", original!.commit)).rejects.toMatchObject({ kind: "conflict" });
   expect(fileText("vault/Welcome.md")).toBe("# Changed elsewhere\n");
 
   const reader = await openSaved(backend, "projects/launch");
   type(reader.editor, "Typed ");
   github.override = (request) => (request.method === "PUT" ? new Response("{}", { status: 403 }) : undefined);
-  await expect(historyOf(documents, reader).restore("projects/launch", original!.commit, null)).rejects.toMatchObject({ kind: "forbidden" });
+  await expect(restore(reader, "projects/launch", original!.commit)).rejects.toMatchObject({ kind: "forbidden" });
+});
+
+it("a restore is refused when someone pushed a version this page hasn't shown", async () => {
+  const { github, documents, backend, fileText, restore } = setup();
+  const [original] = await documents.listHistory("Welcome");
+  const opened = await openSaved(backend, "Welcome");
+  github.commitFile("vault/Welcome.md", "# Changed elsewhere\n");
+  await expect(restore(opened, "Welcome", original!.commit)).rejects.toMatchObject({ kind: "conflict" });
+  expect(fileText("vault/Welcome.md")).toBe("# Changed elsewhere\n");
+});
+
+it("someone who can only read gets the history without a restore", async () => {
+  const { github, documents, backend } = setup();
+  github.access = { permissions: { pull: true, push: false } };
+  const history = historyOf(documents, await openSaved(backend, "Welcome"), () => null);
+  expect(await history.listHistory("Welcome")).toHaveLength(1);
+  expect(history.restore).toBeUndefined();
 });
