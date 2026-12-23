@@ -108,7 +108,6 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
   await expect(kinds).not.toContainText("Grammar");
 
   // Undo takes back the accept-all as one step: both grammar suggestions are pending again.
-  await page.evaluate(() => document.querySelector<HTMLElement>(".molat-editor-surface")!.focus());
   await page.keyboard.press("Control+z");
   await expect(surface.locator("ins")).toHaveCount(4);
   await expect(surface.locator("del", { hasText: "Your changes is never lost" })).toHaveCount(1);
