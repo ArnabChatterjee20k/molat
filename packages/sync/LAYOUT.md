@@ -18,7 +18,8 @@ Y.Doc
 │       ├── order:    string                    fractional order key among siblings
 │       ├── text:     string                    text blocks only: key of the shared text holding its content
 │       ├── boundary: string                    text blocks only: token of its boundary in that text
-│       └── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
+│       ├── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
+│       └── joined: true                        only on a text block joined into another (see "Joined blocks")
 ├── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
 └── getArray("reviewMarks"): Array<record>      comment and suggestion marks by character id (see "Review marks")
 ```
@@ -53,6 +54,7 @@ blocks per text, one **segment** per block:
 - An **end marker** `{ end: true }` closes a block's content. Typing at the end of a block goes
   before it; a block inserted after it goes after it. The two never compete for the same spot in
   Yjs, so concurrent typing at the end of a block never jumps into a block inserted after it.
+  One that starts the text of a joined block also names it, `{ end: true, block: "p2" }` (see "Joined blocks").
 - Text before the first boundary of a shared text shows nowhere.
 - If a token appears on two boundaries (only a broken or hostile peer writes that), the first in
   text order counts. A value in `texts` that is not a Y.Text is ignored; a shared text replaced or
@@ -68,12 +70,50 @@ no text moves, so concurrent typing ends up where its author put it.
 
 | Operation | What it writes in the shared text |
 |---|---|
-| `split_block` in the middle | `{end}` and the new block's boundary at the split offset |
+| `split_block` in the middle | `{end}` and the new block's boundary at the split offset, after the end markers there but before those that name the blocks whose text it takes (in an undone join: before the new block's own name). When it undoes a join that copied text, the text goes back to the block's former segment instead, under a new boundary |
 | `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
-| `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
-| `merge_block` of blocks in different texts, or with a shown block between their segments | copies the text (as before) and clears the merged block's content |
-| `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
+| `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary, and puts `{end, block}` on both sides of where that was; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
+| `merge_block` of blocks in different texts, or with a shown block between their segments | copies `{end, block}` and the text (as before) and clears the merged block's content |
+| `remove_block` | deletes the content and the markers that name joined blocks, **keeps the boundary and the other end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
+
+### Joined blocks
+
+A join leaves the joined block's text to whatever boundary comes before it. If someone else removed
+that block at the same time, or joined it elsewhere, or undid adding it, no entry names that boundary and
+the text would show nowhere (#848). So a join keeps the joined block's entry, marked `joined: true`, and
+the end marker where its text starts names it (`joined-text.ts`):
+
+- **The name is on both sides of the deleted boundary.** Someone can type at the start of the block, or add a block
+  before it, at the same time as the join. Yjs puts the typed text after the old boundary and the added block before it.
+  The first name is where an undo, or Enter at the same spot, puts its new boundary: before the old one, so before
+  the typed text, whoever's client id is lower. The second is where the text still starts when a block was added in between.
+- A joined block shows nowhere while an entry names the boundary its text is under. That block shows the text.
+- **Loose text** is a segment with text that no entry names. It goes whole to one block: the first one
+  named in it, with text after the name, that is joined and shows no other text. Shared texts are gone
+  through by key, segments in text order, so every replica and every fresh load picks the same block.
+  Showing it writes nothing.
+  - A segment whose own block was joined, and that holds text before any name (typed there while a join
+    copied the rest), goes to that block first. Without such text it goes to that block last, when no named
+    one takes it.
+  - A named block that isn't joined takes it too while it has no text of its own: its join was undone, but
+    its text had gone to a block someone added in between, or two people undid the join at once. If its
+    segment holds another joined block's text by then, that block shows it.
+- The block shows where its entry's `parent` and `order` say, with its own type and attrs.
+- The first local operation that names it makes it an ordinary block: its entry takes the `text` and
+  `boundary` of the segment it shows, and `joined` goes. That boundary embed keeps the other block's id.
+  So an entry's boundary is valid when the embed names the block **or an end marker in the segment does**.
+  If several entries name one segment that way, the first of them in the segment has it.
+- Removing the block that shows a joined block's text also deletes the end marker that names it and its
+  entry, unless there is a single name with no text after it: a block added in between has the text. A join that copies
+  the text copies the names with it. Until then a join keeps about 260 bytes,
+  also when the joined block has no text or its text is deleted: someone can be typing in it at the same
+  time and remove the block it is joined into.
+- Known gap: text typed in a block at the same time as a join of it can stay hidden in a rare history (#1067).
+- A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
+  that isn't a string, or names no such block, is ignored.
+- Documents from before this have neither, and read as they did. A version from before this ignores both, so
+  it shows an empty block for each joined one: deploy server and clients together.
 
 **A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
 between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind
@@ -347,7 +387,8 @@ edit never needs the binding to hide a container; only a peer's change can. Plac
 level and its children's results (`createPlacer`), and the recursion goes only through blocks
 within the limit.
 
-Removing a block deletes its entry and the entries of everything shown below it.
+Removing a block deletes its entry and the entries of everything shown below it. Joining one into another
+keeps its entry (see "Joined blocks").
 
 **Emptied documents.** People can together remove or move away the last blocks, and the engine
 refuses a document with none. When no block is shown, `readDoc` and every binding show a
@@ -565,15 +606,16 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   the schema's default block type if the parent allows it, else the parent's first allowed text
   type, else no type at all (the block is left as it is).
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
-  other from elsewhere in the document) copies the text, so text typed into the merged block at the same time is
-  lost with it. Within one shared text nothing is copied.
+  other from elsewhere in the document) copies the text, so text typed into the merged block at the same time
+  stays in that block, which then shows it next to the one it was joined into. Within one shared text nothing is copied.
 - A merge that deletes the boundary of a removed block lying between the two segments reveals
   text a third replica typed into that removed block at the same time, in the merged block.
 - Removed blocks leave their boundary embed behind (one item per removed text block), and every
   merge within a shared text leaves the original's end marker inside the result (one item per merge).
 - Intent assumes each replica's updates arrive in the order it sent them, as over one connection.
   Yjs deletions carry no dependencies, so a network that reorders one sender's updates can show a
-  split made after a merge before that merge; a merge done in that state copies text and can put
+  split made after a merge before that merge (only one of a block without text: any other writes whose
+  text it takes over, which the split waits for); a merge done in that state copies text and can put
   the split-off text out of reading order, and like any copying merge it can lose text typed into
   the merged block at the same time. Replicas still converge. One relay that holds the whole document
   and forwards each client's updates in order (a star, as apps/server) guarantees the order; peers that

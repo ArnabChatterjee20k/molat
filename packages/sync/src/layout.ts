@@ -1,5 +1,6 @@
 // How a Molat document is stored in a Y.Doc. LAYOUT.md describes the same thing for humans.
 import * as Y from "yjs";
+import type { StoredText } from "./joined-text.ts";
 import { defaultSchemaSpec, type Attrs, type Block, type BlockId, type BlockSuggestion, type Inline, type InlineAtom, type JsonValue, type Mark, type SchemaSpec, type TextRun } from "@molat/engine";
 import type { Segment } from "./segments.ts";
 import { canonicalJson, isPlainObject, readPeerAttrs, readPeerSuggestion } from "./peer-json.ts";
@@ -32,6 +33,8 @@ export const field = {
   boundary: "boundary",
   /** `true` on a block split off another: it sorts by its text among its siblings (see placement.ts `textSortKeys`). */
   sortsByText: "sortsByText",
+  /** `true` on a text block joined into another: shown only when that one is gone (see joined-text.ts). */
+  joined: "joined",
 } as const;
 
 export function blocksOf(ydoc: Y.Doc): Y.Map<Y.Map<unknown>> {
@@ -181,6 +184,15 @@ export function readTextPlace(entry: Y.Map<unknown>): TextPlace | undefined {
   const text = entry.get(field.text);
   const token = entry.get(field.boundary);
   return typeof text === "string" && typeof token === "string" ? { text, token } : undefined;
+}
+
+/** Whether a block was joined into another. Only a text block can be. */
+export const isJoined = (entry: unknown): boolean => entry instanceof Y.Map && entry.get(field.joined) === true && readKind(entry) === "text";
+
+/** What a stored block's entry says about its text (see joined-text.ts). */
+export function readStoredText(entry: unknown): StoredText | undefined {
+  if (!(entry instanceof Y.Map)) return undefined;
+  return { place: readTextPlace(entry), isJoined: isJoined(entry) };
 }
 
 export function writeTextPlace(entry: Y.Map<unknown>, place: TextPlace): void {

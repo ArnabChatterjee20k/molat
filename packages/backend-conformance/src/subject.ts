@@ -1,5 +1,5 @@
 // What an adapter hands the kit: a way to open its contracts as different clients, and optional hooks.
-import type { CommentStore, DocumentStore, PresenceChannel, SuggestionDetailsStore, UpdateChannel } from "@molat/backend";
+import type { AssetStore, CommentStore, DocumentStore, PresenceChannel, SuggestionDetailsStore, UpdateChannel } from "@molat/backend";
 import type { Actor } from "@molat/engine";
 
 /**
@@ -91,6 +91,16 @@ export interface CommentStoreSubject extends Settling {
 export interface SuggestionDetailsStoreSubject extends Settling {
   open(role: Role): SuggestionDetailsStore | Promise<SuggestionDetailsStore>;
   readonly roles?: readonly Role[];
+}
+
+/** An adapter's AssetStore, opened as clients the kit asks for. */
+export interface AssetStoreSubject extends Settling {
+  open(role: Role): AssetStore | Promise<AssetStore>;
+  readonly roles?: readonly Role[];
+  /** The bytes at an address `upload` returned, as anyone who can read the document gets them; null when there is no file (HTTP 404). */
+  read(url: string): Promise<Uint8Array | null>;
+  /** A small file the backend accepts, the same bytes on every call. Default: a few bytes of plain text. */
+  file?(): Blob;
 }
 
 /** What a rule gets besides its subject. */

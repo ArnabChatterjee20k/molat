@@ -2,8 +2,9 @@
 <script lang="ts">
   import type {} from "@molat/elements/svelte";
   import type { Doc, EditorController } from "@molat/engine";
+  import type { StreamSession } from "@molat/format";
 
-  let { controller, doc }: { controller: EditorController; doc: Doc } = $props();
+  let { controller, doc, session }: { controller: EditorController; doc: Doc; session: StreamSession } = $props();
 </script>
 
 <molat-editor {controller} docChangeDelay={200} onmolat-change={(event) => event.detail.docChanged}></molat-editor>
@@ -12,3 +13,4 @@
 <molat-toolbar {controller} link-popover="links"></molat-toolbar>
 <molat-slash-menu {controller} surface="notes"></molat-slash-menu>
 <molat-presentation {controller} heading-level={2} presenter-channel="talk" onslidechange={(event) => event.detail.slide.id} onpresentationclose={(event) => event.type}></molat-presentation>
+<molat-stream-status {controller} {session}></molat-stream-status>
