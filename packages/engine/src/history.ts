@@ -5,6 +5,8 @@ import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText } from "./inline.ts";
 import type { Operation } from "./operation.ts";
 import { isTextRun } from "./model.ts";
+import { noChanges } from "./undone-elsewhere.ts";
+import type { ChangesElsewhere } from "./undone-elsewhere.ts";
 import type { Actor, BlockId, Inline, Selection } from "./model.ts";
 
 // Undo history. Every applied operation goes into one append-only log, shared by all actors.
@@ -55,10 +57,12 @@ export interface History {
   readonly log: OperationLog;
   /** Number of log entries this state has seen. */
   readonly length: number;
+  /** The latest changes from elsewhere, for telling when one takes others back. */
+  readonly elsewhere: ChangesElsewhere;
 }
 
 export function createHistory(): History {
-  return { actors: new Map(), log: { entries: [], base: 0, gone: new Map(), removed: new Map() }, length: 0 };
+  return { actors: new Map(), log: { entries: [], base: 0, gone: new Map(), removed: new Map() }, length: 0, elsewhere: noChanges };
 }
 
 export function actorKey(actor: Actor): string {
@@ -251,7 +255,7 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   const start = history.length;
   const length = start + applied.length;
   const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip") : history.log;
-  if (mode === "skip") return { ...trim(log, history.actors, length), length };
+  if (mode === "skip") return { ...history, ...trim(log, history.actors, length), length };
 
   const key = actorKey(actor);
   const own = history.actors.get(key) ?? { undo: [], redo: [] };
@@ -281,7 +285,7 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   }
   const actors = new Map(history.actors);
   actors.set(key, { undo, redo });
-  return { ...trim(log, actors, length), length };
+  return { ...history, ...trim(log, actors, length), length };
 }
 
 /** The history with the step an actor's undo (or redo) takes next changed, or taken out. */

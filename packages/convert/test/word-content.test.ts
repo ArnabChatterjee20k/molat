@@ -44,6 +44,44 @@ describe("notes", () => {
   });
 });
 
+describe("notes that can't be read", () => {
+  const body = `<w:p>${run("a")}<w:r><w:footnoteReference w:id="1"/></w:r></w:p>`;
+  const rels = { rIdF: ["footnotes", "footnotes.xml"] } as const;
+
+  it("imports the body and reports the notes when their part is broken", async () => {
+    const { doc: result, leftOut } = await importDocxWithReview(buildDocx({ body, rels, media: { "word/footnotes.xml": strToU8("<w:footnotes><w:footnote>") } }));
+    expect(linesOf(result)).toEqual(["paragraph a[1]", "horizontal_rule", "paragraph [1]"]);
+    expect(leftOut).toEqual([{ kind: "footnotes", text: "" }]);
+  });
+
+  it("keeps the text of the notes when their links are broken", async () => {
+    const link = `<w:footnote w:id="1"><w:p><w:hyperlink r:id="rId1">${run("the site")}</w:hyperlink></w:p></w:footnote>`;
+    const file = buildDocx({ body, rels, media: { "word/footnotes.xml": part("footnotes", link), "word/_rels/footnotes.xml.rels": strToU8("<Relationships><Relationship") } });
+    expect(linesOf(await importDocx(file))).toEqual(["paragraph a[1]", "horizontal_rule", "paragraph [1] the site"]);
+  });
+});
+
+it("writes the value of an old form's list once, whether the file stores it as text too or not", async () => {
+  const char = (type: string, data = "") => `<w:r><w:fldChar w:fldCharType="${type}">${data}</w:fldChar></w:r>`;
+  const list = `<w:ffData><w:ddList><w:result w:val="1"/><w:listEntry w:val="Red"/><w:listEntry w:val="Blue"/></w:ddList></w:ffData>`;
+  const start = `${char("begin", list)}<w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>`;
+  const body =
+    `<w:p>${run("Color: ")}${start}${char("separate")}${run("Blue")}${char("end")}${run(".")}</w:p>` +
+    `<w:p>${run("Color: ")}${start}${char("separate")}${char("end")}${run(".")}</w:p>` +
+    `<w:p>${run("Color: ")}${start}</w:p>`;
+  expect(linesOf(await importDocx(buildDocx({ body })))).toEqual(["paragraph Color: Blue.", "paragraph Color: Blue.", "paragraph Color: Blue"]);
+});
+
+it("reports a header and a chart once when the file names them in several spellings", async () => {
+  const chart = (id: string) => `<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="G"/><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${id}"/></wp:inline></w:drawing></w:r></w:p>`;
+  const file = buildDocx({
+    body: para("x") + chart("c1") + chart("c2"),
+    rels: { h1: ["header", "header1.xml"], h2: ["header", "Header1.xml"], h3: ["header", "HEADER1.XML"], c1: ["chart", "charts/chart1.xml"], c2: ["chart", "charts/Chart1.xml"] },
+    media: { "word/header1.xml": part("hdr", para("Acme")), "word/charts/chart1.xml": strToU8(`<a:t xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">Sales</a:t>`) },
+  });
+  expect((await importDocxWithReview(file)).leftOut).toEqual([{ kind: "chart", text: "Sales" }, { kind: "header", text: "Acme" }]);
+});
+
 describe("text that stands beside a paragraph", () => {
   const box = (inner: string) => `<w:txbxContent>${inner}</w:txbxContent>`;
   const shape = `<w:drawing><wp:anchor><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${box(para("In the box"))}</a:graphicData></a:graphic></wp:anchor></w:drawing>`;
@@ -203,6 +241,7 @@ it("reads a note of more paragraphs than one call takes arguments", async () => 
 it.each<[string, () => Uint8Array]>([
   ["references to notes that refer to each other", () => buildDocx({ body: `<w:p>${Array.from({ length: 4_000 }, (_, i) => `<w:r><w:footnoteReference w:id="${i % 2_000}"/></w:r>`).join("")}</w:p>`, rels: { rIdF: ["footnotes", "footnotes.xml"] }, media: { "word/footnotes.xml": part("footnotes", Array.from({ length: 2_000 }, (_, i) => `<w:footnote w:id="${i}"><w:p><w:r><w:t>x</w:t><w:footnoteReference w:id="${(i + 1) % 2_000}"/></w:r></w:p></w:footnote>`).join("")) } })],
   ["many references to one header", () => buildDocx({ body: para("x"), rels: Object.fromEntries(Array.from({ length: 3_000 }, (_, i) => [`h${i}`, ["header", "header1.xml"] as const])), media: { "word/header1.xml": part("hdr", para("x").repeat(5_000)) } })],
+  ["one header named in many spellings", () => buildDocx({ body: para("x"), rels: Object.fromEntries(Array.from({ length: 2_000 }, (_, i) => [`h${i}`, ["header", [..."headerabcdef.xml"].map((char, bit) => ((i >> bit) & 1 ? char.toUpperCase() : char)).join("")] as const])), media: { "word/headerabcdef.xml": part("hdr", para("x").repeat(5_000)) } })],
   ["text boxes in text boxes", () => buildDocx({ body: `<w:p>${`<w:r><w:pict><w:txbxContent><w:p>`.repeat(45)}${run("deep")}${`</w:p></w:txbxContent></w:pict></w:r>`.repeat(45)}</w:p>`.repeat(150) })],
   ["deep equations", () => buildDocx({ namespaces: `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`, body: `<w:p>${`<m:oMath>${"<m:f><m:num>".repeat(100)}<m:t>x+y</m:t>${"</m:num></m:f>".repeat(100)}</m:oMath>`.repeat(100)}</w:p>` })],
 ])("reads %s in bounded time", async (_name, build) => {
