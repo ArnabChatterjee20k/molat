@@ -129,6 +129,17 @@ describe("exportSlidesPdf", () => {
     }
   });
 
+  it("keeps a tall table row that fits in smaller type on one page, below the title (#871)", async () => {
+    const side: Block = { id: "side", type: "table_cell", children: [p(text("side"))] };
+    for (const count of [18, 20, 24]) {
+      const cell: Block = { id: "cell", type: "table_cell", children: rows(count) };
+      const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell, side] }] };
+      const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Title")), table)));
+      expect(read.pageCount, `${count} lines`).toBe(1);
+      expect(lineNumbers(read.text)).toHaveLength(count);
+    }
+  });
+
   it("goes on over several pages with a table row longer than a slide, and keeps its text (#871)", async () => {
     const cell: Block = { id: "cell", type: "table_cell", children: rows(80) };
     const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] };
