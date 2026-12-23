@@ -19,11 +19,16 @@
     "@molat/elements": "*",
     "@molat/embeds": "*",
     "@molat/engine": "*",
+    "@molat/example-backend-appwrite": "*",
+    "@molat/example-backend-editor": "*",
+    "@molat/example-backend-rest": "*",
+    "@molat/example-backend-rest-sse": "*",
     "@molat/offline": "*",
     "@molat/pdf": "*",
     "@molat/present": "*",
     "@molat/sync": "*",
     "@molat/view": "*",
+    "appwrite": "^30.1.0",
     "yjs": "~13.6.9"
   },
   "devDependencies": {

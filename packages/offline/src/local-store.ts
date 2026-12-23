@@ -42,7 +42,10 @@ interface DocumentRecord extends SyncProgress {
 
 interface UpdateRecord extends StoredBytes {
   documentId: string;
-  /** True once the backend confirmed it saved this update (or it came from the backend). Absent means not yet. */
+  /**
+   * True once the backend confirmed it saved this update (or it came from the backend), false until then. Absent in
+   * records of a provider, which counts what is confirmed in `SyncProgress`.
+   */
   isSaved?: boolean;
 }
 
@@ -183,11 +186,15 @@ export class LocalStore {
     const updates = await reader.openAll(records);
     // Saved updates merge into records under the limit; unsaved ones stay one record each, so none is lost or marked saved.
     const savedUpdates: Uint8Array[] = [];
-    const unsavedUpdates: Uint8Array[] = [];
-    updates.forEach((update, index) => (records[index]!.isSaved === true ? savedUpdates : unsavedUpdates).push(update));
+    const unsavedUpdates: { update: Uint8Array; isSaved?: false }[] = [];
+    updates.forEach((update, index) => {
+      const { isSaved } = records[index]!;
+      if (isSaved === true) savedUpdates.push(update);
+      else unsavedUpdates.push({ update, ...(isSaved === false ? { isSaved } : {}) });
+    });
     const savedChunks = savedUpdates.length > 0 ? splitUnderLimit(Y.mergeUpdates(savedUpdates), maxRecordBytes) : [];
     const newRecords: UpdateRecord[] = [];
-    for (const update of unsavedUpdates) newRecords.push({ documentId, ...(await seal(update, to, documentId)) });
+    for (const { update, ...saved } of unsavedUpdates) newRecords.push({ documentId, ...(await seal(update, to, documentId)), ...saved });
     for (const chunk of savedChunks) newRecords.push({ documentId, ...(await seal(chunk, to, documentId)), isSaved: true });
     const newKeyCheck = await sealKeyCheck(to, documentId);
     const newCopyId = crypto.randomUUID();
@@ -296,7 +303,7 @@ export class LocalStore {
     const stored = await seal(update, this.key, this.documentId);
     let key: IDBValidKey | undefined;
     await this.write([updatesStore], (tx) => {
-      const request = tx.objectStore(updatesStore).add({ documentId: this.documentId, ...stored, ...(isSaved ? { isSaved } : {}) } satisfies UpdateRecord);
+      const request = tx.objectStore(updatesStore).add({ documentId: this.documentId, ...stored, isSaved } satisfies UpdateRecord);
       request.onsuccess = () => {
         key = request.result;
       };
@@ -535,8 +542,8 @@ export interface ClearLocalCopyOptions {
 
 /**
  * Deletes the local copy of one document, or of every document (for sign-out).
- * Refuses with `LocalStoreError` ("pending-changes") while an open tab, or the stored progress,
- * reports edits the server hasn't confirmed, unless `force` is set. A local-only document (no server)
+ * Refuses with `LocalStoreError` ("pending-changes") while an open tab, the stored progress, or an unsent update
+ * of `withLocalCopy` says there are edits the server hasn't confirmed, unless `force` is set. A local-only document (no server)
  * always has pending changes, so clearing one needs `force`.
  * Providers that still have the copy open, in any tab, stop writing to it and report `local-copy-cleared`.
  */
@@ -569,17 +576,21 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
             if (hasPending && pending.size < maxReportedDocuments) pending.add(String(record.documentId));
           }
         }
-        if (pending.size > 0) return;
-        if (documentId === null) {
-          documents.clear();
-          updates.clear();
-          return;
-        }
-        documents.delete(documentId);
-        const keys = updates.index(byDocument).getAllKeys(documentId);
-        keys.onsuccess = () => {
-          for (const key of keys.result) updates.delete(key);
+        const clear = () => {
+          if (pending.size > 0) return;
+          if (documentId === null) {
+            documents.clear();
+            updates.clear();
+            return;
+          }
+          documents.delete(documentId);
+          const keys = updates.index(byDocument).getAllKeys(documentId);
+          keys.onsuccess = () => {
+            for (const key of keys.result) updates.delete(key);
+          };
         };
+        if (isForced) clear();
+        else collectUnsent(updates, documentId, pending, clear);
       };
     });
   } finally {
@@ -587,6 +598,18 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
   }
   if (pending.size > 0) throw refuse();
   announce(databaseName, { type: "cleared", documentId });
+}
+
+/** Adds the documents with updates `withLocalCopy` hasn't sent to `pending`, reading one record at a time, then calls `done`. */
+function collectUnsent(updates: IDBObjectStore, documentId: string | null, pending: Set<string>, done: () => void): void {
+  const request = documentId === null ? updates.openCursor() : updates.index(byDocument).openCursor(documentId);
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor || pending.size >= maxReportedDocuments) return done();
+    const record = cursor.value as UpdateRecord;
+    if (record.isSaved === false) pending.add(String(record.documentId));
+    cursor.continue();
+  };
 }
 
 export interface ReencryptLocalDataOptions {

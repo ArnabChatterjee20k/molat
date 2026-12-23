@@ -18,9 +18,13 @@ const client = new Client().setEndpoint("https://<region>.cloud.appwrite.io/v1")
 const backend = createAppwriteBackend({ client }, identity);
 ```
 
+Then open a document in `<molat-editor>` with `openCollaborative(backend, documentId, { starter })` from the [editor example](../editor/README.md).
+
 ## Set up the project
 
 Create these in the Appwrite console or with the Appwrite CLI. The names are the defaults; `databaseId`, `editorLabel` and `memberLabel` can be changed in the options.
+
+**Web platform.** Add the hostname your editor is served from (`localhost` while developing) under the project's platforms. Appwrite answers a browser only from those, so without it every call fails and the channels stay `offline`.
 
 **Who may do what.** Access uses [user labels](https://appwrite.io/docs/products/auth/labels), which only your server or the console can set:
 
