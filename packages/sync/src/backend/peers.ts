@@ -4,7 +4,8 @@ import type { PresenceChannel, PresencePeer } from "@molat/backend";
 import type { YDocBinding } from "../binding.ts";
 import { colorFor } from "../presence.ts";
 
-export interface PeerCaret {
+/** Someone else in the document. One person with two tabs is there twice. */
+export interface DocumentPeer {
   readonly peerId: string;
   readonly name: string;
   readonly color: string;
@@ -13,7 +14,7 @@ export interface PeerCaret {
 }
 
 export interface Peers {
-  list(): readonly PeerCaret[];
+  list(): readonly DocumentPeer[];
   close(): void;
 }
 

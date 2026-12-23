@@ -29,6 +29,7 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | `viewOptions` | none | `@molat/view` options (renderers, keymap, input rules). Read when the view mounts. |
 | `docChangeDelay` | `doc-change-delay` | Milliseconds the document must stay unchanged before `molat-doc-change`. Default 300. The property wins over the attribute. |
 | `readOnly` | `readonly` | People can read, select and copy the text but not change it, and the toolbar and menus disable their commands. Switch it at any time; the selection stays. Commands your own code runs on the controller still apply. See [Read-only](accessibility.md#read-only). |
+| `isLocked` | none | The document takes no edits from this person. While true the text is read-only whatever `readOnly` says. [`connectBackend`](backend/connect.md) sets it. |
 
 | Event | `detail` | When |
 |---|---|---|
@@ -63,6 +64,25 @@ Props are typed as properties (`doc={doc}`), and events as `on` plus the event n
 ```
 
 Call `open()` on the element (from a ref) to start the show.
+
+## Light and dark
+
+One CSS property switches every colour: `color-scheme`. The toolbar, menus, popovers, panels, charts and review marks follow the `color-scheme` of your page. There is no Molat attribute to set.
+
+```css
+@import "@molat/elements/styles.css";
+
+:root { color-scheme: light dark; } /* follows the operating system */
+/* or: color-scheme: dark;             always dark */
+```
+
+- **A page that declares nothing is light**, also on a dark system. So a dark page must declare `color-scheme: dark`, or `light dark` if it follows the system. Without it you get a light toolbar and light review marks on your dark background.
+- **A theme button** only has to change that property, for example with `[data-theme="dark"] { color-scheme: dark; }` on `<html>`.
+- **Part of a page** can have its own scheme: set `color-scheme` on an element around the editor, its toolbar and its menus. Popups open in the top layer but keep the scheme of where they are in the DOM.
+- **The text and background of the document are your page's own.** Give both a colour for each scheme, for example `color: light-dark(#1c1c1e, #ececf0)`.
+- **To use your own colours**, set the `--molat-*` variables from `styles.css` after the import, such as `--molat-surface: light-dark(#fff, #101014)`.
+- **Slides keep their own theme** (`theme="dark"` on `<molat-presentation>`), whatever the page uses. A slide theme of your own sets `--molat-slide-color-scheme` to `light` or `dark` beside its other `--molat-slide-*` variables.
+- **A chart** (`<molat-chart>`) follows the page too, unless you give it `theme="light"` or `theme="dark"`.
 
 ## React 19
 

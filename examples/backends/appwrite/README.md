@@ -18,7 +18,7 @@ const client = new Client().setEndpoint("https://<region>.cloud.appwrite.io/v1")
 const backend = createAppwriteBackend({ client }, identity);
 ```
 
-Then open a document in `<molat-editor>` with `openCollaborative(backend, documentId, { starter })` from the [editor example](../editor/README.md).
+Then open a document in `<molat-editor>` with `connectBackend(backend, documentId, element)`: see [Connect a backend to the editor](../../../docs/backend/connect.md).
 
 ## Set up the project
 

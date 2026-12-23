@@ -45,7 +45,11 @@ export async function openPage(backend: Backend, documentId: string, page: Docum
     opened.editor.subscribe(showState);
   }
   if (opened.kind === "saved") {
-    page.openTheirs.addEventListener("click", () => location.reload());
+    page.openTheirs.addEventListener("click", async () => {
+      // Without a draft, this version is given up for theirs.
+      if (opened.conflict?.draftId === null) await opened.discard();
+      location.reload();
+    });
     page.replaceTheirs.addEventListener("click", () => {
       opened.replaceTheirs().catch((error: unknown) => void (page.status.textContent = `error: ${String(error)}`));
     });

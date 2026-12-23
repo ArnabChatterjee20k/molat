@@ -239,6 +239,8 @@ For the names it knows:
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
   works, or replaced by its own children;
 - an empty container gets an empty default block when it allows one, and is dropped otherwise;
+- input that holds no block at all (nothing, only comments, an empty table) reads as one empty default block, as the
+  engine refuses a document without blocks. A streaming read gives no block for it, as it reads a part of a document;
 - the marks on a run are ordered as the schema lists mark types, then marks of unknown types.
 
 JSON needs no reader: `validateDoc(doc, schema)` checks a document from an agent or a store and
@@ -299,7 +301,8 @@ and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
 shading, so it is dropped), monospace font → code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
-the document, and comments, `<style>` and Office tags are dropped.
+the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
+document each must become, is in `test/fixtures/clipboard/`.
 
 A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
 from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
