@@ -263,7 +263,7 @@ export class MolatBlockMenu extends EditorElement {
       if (at?.options.choices && this.#written?.choices.some((choice) => choice.value === value)) this.#run(at.options.choices.choose(at.block, value as string));
     };
     this.#menu.addEventListener("openchange", (event) => {
-      const { value, reason } = (event as CustomEvent).detail;
+      const { value, reason, event: cause } = (event as CustomEvent).detail;
       markInstant(this.#menuContent);
       if (value) this.#syncEntries();
       const edit = this.#chosenEdit;
@@ -272,10 +272,9 @@ export class MolatBlockMenu extends EditorElement {
       // The menu gives the focus to nothing as it closes. Without a field to go to, or Tab to go on, it is the text's again.
       const chosen = this.#current?.options.edits?.find((entry) => entry.value === edit);
       const hadFocus = this.#menuContent.contains((this.getRootNode() as Document | ShadowRoot).activeElement);
-      if (hadFocus && !chosen?.field && !chosen?.start && reason !== "focus-out" && this.controller) {
-        focusText(this.controller);
-        if (reason === "outside-press") this.#settleAfterPress();
-      }
+      if (hadFocus && !chosen?.field && !chosen?.start && reason !== "focus-out" && this.controller) focusText(this.controller);
+      // Also when the press came before the menu had taken the focus.
+      if (reason === "outside-press") this.#settleAfterPress(cause);
       if (edit) void this.#start(edit);
     });
     // ui-sdk's events don't bubble; the group is written later, so it is heard on the way down.
@@ -306,23 +305,26 @@ export class MolatBlockMenu extends EditorElement {
    * The press that closes the menu goes on to what was pressed, which takes the focus. On the empty page nothing does: the
    * caret goes after the block, as someone who pressed elsewhere doesn't mean to type over it.
    */
-  #settleAfterPress(): void {
+  #settleAfterPress(closing: Event | undefined): void {
     const { controller, ownerDocument: page } = this;
     const id = this.#current?.block.id;
+    const settle = () => {
+      const isFocusLost = !page.activeElement || page.activeElement === page.body;
+      // Text of the page someone selected stays selected.
+      if (!isFocusLost || !controller || controller !== this.controller || id === undefined || id !== this.#current?.block.id || page.getSelection()?.toString()) return;
+      const caret = controller.selection.kind === "blocks" && caretBeside(controller, id);
+      if (caret) controller.apply({ ops: [], actor: controller.actor, selectionAfter: { kind: "text", anchor: caret, head: caret }, addToHistory: false });
+      focusText(controller);
+    };
+    // A finger closes the menu once its tap is over. A mouse does as it goes down, so its press is still to end.
+    if (closing?.type !== "pointerdown") return void setTimeout(settle);
     const press = new AbortController();
     const options = { capture: true, signal: press.signal };
     for (const type of ["pointerdown", "pointercancel"]) window.addEventListener(type, () => press.abort(), options);
     window.addEventListener("mouseup", () => {
       press.abort();
       // Once the page has handled the click too.
-      setTimeout(() => {
-        const isFocusLost = !page.activeElement || page.activeElement === page.body;
-        // Text of the page someone selected stays selected.
-        if (!isFocusLost || !controller || controller !== this.controller || id === undefined || id !== this.#current?.block.id || page.getSelection()?.toString()) return;
-        const caret = controller.selection.kind === "blocks" && caretBeside(controller, id);
-        if (caret) controller.apply({ ops: [], actor: controller.actor, selectionAfter: { kind: "text", anchor: caret, head: caret }, addToHistory: false });
-        focusText(controller);
-      });
+      setTimeout(settle);
     }, options);
   }
 
