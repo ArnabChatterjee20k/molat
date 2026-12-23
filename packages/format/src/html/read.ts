@@ -75,8 +75,9 @@ function parseShallow(html: string, work: WorkBudget): Document {
     spendOne();
     comment(data);
   };
-  // Counted as they are read: one tag can hold as many as the whole input.
-  new Parser(Object.assign(handler, { onattribute: spendOne })).end(html);
+  // Attributes are counted as they are read: one tag can hold as many as the whole input.
+  // HTML can't hold a NUL character: LibreOffice ends what it copies with one.
+  new Parser(Object.assign(handler, { onattribute: spendOne })).end(html.replaceAll("\0", ""));
   return handler.root;
 }
 
