@@ -25,17 +25,23 @@ export const slidePageSize = { width: 960, height: 540 } as const;
 const slideFontSize = 20;
 /** Notes pages set their text this much smaller than the slides. */
 const notesScale = 0.7;
-/** A slide with more than fits is set smaller, down to this size; what still does not fit is cut off. */
+/** A slide with more than fits is set smaller, down to this size, to stay on one page. */
 const smallestSlideFontSize = 8;
+/** A slide that takes several pages anyway is set in this easier size. */
+const continuedFontSize = 12;
 const slideMargin = 48;
-/** A slide taller than this many pages is cut off at the base size without trying smaller type. */
+/** A slide taller than this many pages goes on over several without trying to fit one. */
 const maxOverflow = 6;
+/** Longest title repeated above a slide's later pages. */
+const maxRepeatedTitle = 100;
+/** Least top margin, in points, that has room for the repeated title. */
+const repeatedTitleRoom = 24;
 
 /**
  * Writes a Molat document as a PDF with one 16:9 page per slide: the title, then the body blocks. A slide
- * with more than fits is set in smaller type, and cut off at the page's end if it is still too long.
- * Images are scaled into the page. With `notesPages`, each slide with speaker notes is followed by a
- * page of its notes. Bounded like `exportPdf`: it refuses a document nested too deep (`too_deep`) or
+ * with more than fits is set in smaller type. One still too long at 8 points goes on over as many pages as it
+ * needs, with its title and "(2/3)" in the top margin of the later ones (when there is no `header`), so no slide loses
+ * text; only a single table row taller than a page is cut off, as in `exportPdf`. Images are scaled into the page. With `notesPages`, each slide with speaker notes is followed by its notes, on a page of their own. Bounded like `exportPdf`: it refuses a document nested too deep (`too_deep`) or
  * holding too much text (`too_large`). A `headingLevel` or `fontSize` out of range reads as the default.
  */
 export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
@@ -54,35 +60,52 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
   const alts = imageAlts(doc.blocks);
   const reportSkipped = (src: string, reason: ImageSkipReason) => options.onImageSkipped?.({ src, alt: alts.get(src), reason });
   // A document with no blocks has no slides; it still gets one empty page.
-  const pageContent: { blocks: Block[]; fontSize: number }[] = slides.length > 0 ? [] : [{ blocks: [], fontSize: baseSize }];
+  const pageContent: { blocks: Block[]; fontSize: number; title: string }[] = slides.length > 0 ? [] : [{ blocks: [], fontSize: baseSize, title: "" }];
   for (const slide of slides) {
-    pageContent.push({ blocks: blocksOnScreen(slide), fontSize: baseSize });
+    const title = slideTitleText(slide);
+    pageContent.push({ blocks: blocksOnScreen(slide), fontSize: baseSize, title });
     const notes = options.notesPages === true ? notesOf(slide) : [];
-    if (notes.length > 0) pageContent.push({ blocks: notes, fontSize: Math.max(4, baseSize * notesScale) });
+    if (notes.length > 0) pageContent.push({ blocks: notes, fontSize: Math.max(4, baseSize * notesScale), title });
   }
   const { sources, decoders, embedded } = await loadImages(pageContent.flatMap((content) => content.blocks), options.loadImage ?? fromDataUrl, reportSkipped);
 
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
   const root: StructNode = { role: "Document", children: [] };
   const pageItems: PageItem[][] = [];
-  for (const { blocks, fontSize: textSize } of pageContent) {
+  for (const { blocks, fontSize: textSize, title } of pageContent) {
     // Images are scaled down to `imageHeight`, so a picture does not push the title off the page.
-    const layOut = (fontSize: number, imageHeight: number) => layoutBlocks(blocks, { fonts, images: sources, ...column, height: imageHeight, fontSize });
+    const layOut = (fontSize: number, imageHeight: number) => {
+      const laid = layoutBlocks(blocks, { fonts, images: sources, ...column, height: imageHeight, fontSize });
+      return { ...laid, pages: paginate(laid.fragments, column.height) };
+    };
+    const isWhole = ({ pages, isCutOff }: ReturnType<typeof layOut>) => pages.length === 1 && !isCutOff;
     let laid = layOut(textSize, column.height);
-    let pages = paginate(laid.fragments, column.height);
-    if (pages.length > 1) {
+    if (!isWhole(laid)) {
       // Shrink everything in one step: height grows at least in step with the size, so this ratio fits.
       const height = laid.fragments.reduce((sum, fragment) => sum + fragment.spaceBefore + fragment.height, 0);
       const ratio = (column.height / height) * 0.97;
-      const fitted = Math.max(Math.min(smallestSlideFontSize, textSize), textSize * ratio);
-      // Text more than six times too tall would not fit even at the smallest size, so it is only cut off.
-      if (ratio < 1 && height <= maxOverflow * column.height) {
-        laid = layOut(fitted, column.height * Math.max(ratio, 0.1));
-        pages = paginate(laid.fragments, column.height);
+      const smallest = Math.min(smallestSlideFontSize, textSize);
+      // Text more than six times too tall would not fit even at the smallest size.
+      if (height <= maxOverflow * column.height) {
+        // The height of a cut off row says nothing about the text in it, so that goes straight to the smallest size.
+        const fitted = laid.isCutOff ? smallest : Math.max(smallest, textSize * Math.min(ratio, 1));
+        laid = layOut(fitted, column.height * Math.max(Math.min(ratio, 1), 0.1));
+      }
+      // Smaller type that still takes several pages is only hard to read, unless it keeps a table row whole.
+      if (!isWhole(laid)) {
+        const continued = layOut(Math.min(continuedFontSize, textSize), column.height);
+        laid = continued.isCutOff ? layOut(smallest, column.height) : continued;
       }
     }
     for (const node of laid.root.children) root.children.push(node);
-    pageItems.push(pages[0]!.map((item) => ({ ...item, top: margins.top + item.top })));
+    laid.pages.forEach((placed, index) => {
+      const items: PageItem[] = placed.map((item) => ({ ...item, top: margins.top + item.top }));
+      if (index > 0 && !options.header && margins.top >= repeatedTitleRoom) {
+        const place = `${shortened(title)} (${index + 1}/${laid.pages.length})`;
+        items.push(pageText(place.trim(), margins.top / 2, column, baseSize, fonts));
+      }
+      pageItems.push(items);
+    });
   }
 
   const count = pageItems.length;
@@ -122,4 +145,11 @@ function notesOf(slide: Slide): Block[] {
 function blocksOnScreen(slide: Slide): Block[] {
   if (!slide.title) return [...slide.body];
   return [{ ...slide.title, attrs: { ...slide.title.attrs, level: 1 } }, ...slide.body];
+}
+
+/** The title, or its start and an ellipsis when it is long. */
+function shortened(title: string): string {
+  // Room for one character too many, each up to two code units long.
+  const characters = Array.from(title.slice(0, (maxRepeatedTitle + 1) * 2));
+  return characters.length > maxRepeatedTitle ? `${characters.slice(0, maxRepeatedTitle - 1).join("")}…` : title;
 }
