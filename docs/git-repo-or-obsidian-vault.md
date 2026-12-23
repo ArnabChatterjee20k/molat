@@ -109,6 +109,7 @@ const { number, url, isNew } = await documents.openPullRequest("main", { title: 
 
 - Asking again while the pull request is open returns the same one, so one button can both open it and show it.
 - With nothing changed on the branch the call is `invalid`. Save in the editor first: only saves that were already started are waited for.
+- Save first, and check that the save succeeded: a pull request opened after a failed save doesn't have the last text.
 - The token also needs **Pull requests: Read and write**. Without it `openPullRequest` is `forbidden`, and everything else works.
 - Merging, closing and deleting the branch happen on GitHub. After a merge, delete the branch there: the next `startBranch` makes it again from the new `main`.
 

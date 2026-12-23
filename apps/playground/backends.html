@@ -5,10 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Molat playground: your own backend</title>
     <style>
-      :root { color-scheme: light dark; --page-text: #1c1c1e; --page-muted: #6b6b72; --page-bg: #ffffff; --pane-border: rgb(0 0 0 / 0.14); }
-      @media (prefers-color-scheme: dark) {
-        :root { --page-text: #ececf0; --page-muted: #9a9aa3; --page-bg: #151518; --pane-border: rgb(255 255 255 / 0.16); }
-      }
+      :root { color-scheme: light dark; --page-text: light-dark(#1c1c1e, #ececf0); --page-muted: light-dark(#6b6b72, #9a9aa3); --page-bg: light-dark(#ffffff, #151518); --pane-border: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.16)); }
       body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: var(--page-text); background: var(--page-bg); }
       header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: var(--page-muted); }
       molat-editor { display: block; border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 240px; }

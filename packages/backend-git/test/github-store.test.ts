@@ -453,6 +453,24 @@ describe("a branch of one's own", () => {
     expect(await other.startBranch("main")).toEqual({ isNew: false });
   });
 
+  test("a refused branch or pull request says what may be wrong, not that a document changed", async () => {
+    const fake = createFakeGitHub();
+    fake.commitFile("vault/note.md", vaultNote);
+    const store = onBranch(fake);
+    fake.override = () => jsonResponse(409, { message: "Git Repository is empty." });
+    expect(await rejection(store.startBranch("main"))).toMatchObject({ kind: "invalid", message: expect.stringContaining("no commits yet") });
+    fake.override = ({ method }) => (method === "POST" ? jsonResponse(422, { message: "Reference update failed" }) : undefined);
+    expect(await rejection(store.startBranch("main"))).toMatchObject({ kind: "invalid", message: expect.stringContaining("didn't make the branch") });
+    fake.override = undefined;
+    await store.startBranch("main");
+    fake.override = ({ method }) => (method === "POST" ? jsonResponse(422, { message: "Validation Failed", errors: [{ field: "base", code: "invalid" }] }) : undefined);
+    expect(await rejection(store.openPullRequest("main", { title: "x" }))).toMatchObject({ kind: "invalid", message: expect.stringContaining("didn't open the pull request") });
+    // A title counts characters, and half a character is no branch name.
+    expect((await rejection(store.openPullRequest("main", { title: "\u{1F600}".repeat(200) }))).kind).toBe("invalid");
+    expect((await rejection(store.openPullRequest("main", { title: "\u{1F600}".repeat(257) }))).kind).toBe("too-large");
+    expect((await rejection(store.startBranch("a\ud83d"))).kind).toBe("invalid");
+  });
+
   test("a missing or malformed other branch, the store's own, and a token that can't write are refused", async () => {
     const fake = createFakeGitHub();
     const store = onBranch(fake);

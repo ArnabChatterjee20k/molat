@@ -234,7 +234,7 @@ function encodedPath(segments: readonly string[]): string {
 
 /** What is wrong with a branch name, or null: Git's own rules for a name. */
 function branchNameProblem(name: unknown): string | null {
-  if (typeof name !== "string" || name.length < 1 || name.length > 255 || /[\u0000-\u0020\u007f~^:?*[\\]|\.\.|\/\/|^[-/]|[/.]$|@\{/.test(name)) return "is not a valid branch name";
+  if (typeof name !== "string" || name.length < 1 || name.length > 255 || /[\u0000-\u0020\u007f~^:?*[\\]|\.\.|\/\/|^[-/]|[/.]$|@\{/.test(name) || /\p{Surrogate}/u.test(name)) return "is not a valid branch name";
   if (name.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock"))) return "is not a valid branch name (a part can't start with . or end with .lock)";
   return null;
 }
@@ -253,6 +253,8 @@ interface RequestSpec {
   readonly body?: unknown;
   /** A 404 is an answer (the file isn't there), not an error. */
   readonly allowsNotFound?: boolean;
+  /** What a 409 or 422 means for a call that isn't about a document. */
+  readonly refusedBecause?: string;
 }
 
 interface FileAtRef {
@@ -480,6 +482,10 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
           // The status says enough.
         }
         if (response.status === 404 && spec.allowsNotFound === true) return { status: 404, json: undefined };
+        const isNothingToPropose = /no commits between/i.test(message);
+        if (spec.refusedBecause !== undefined && (response.status === 409 || response.status === 422) && !isNothingToPropose) {
+          throw new BackendError("invalid", `${spec.refusedBecause} (${response.status})`);
+        }
         throw errorFor(response.status, response.headers, message, spec.method === "PUT");
       } finally {
         clearTimeout(timer);
@@ -784,7 +790,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
 
   /** The commit a branch is at, or null when there is no such branch. */
   async function commitOfBranch(name: string): Promise<string | null> {
-    const answer = await send({ method: "GET", path: `${repositoryPath}/git/ref/heads/${refOf(name)}`, allowsNotFound: true });
+    const answer = await send({ method: "GET", path: `${repositoryPath}/git/ref/heads/${refOf(name)}`, allowsNotFound: true, refusedBecause: "the repository has no commits yet, so it has no branch to use" });
     if (answer.status === 404) return null;
     const target = isRecord(answer.json) ? field(answer.json, "object") : undefined;
     const commit = isRecord(target) ? field(target, "sha") : undefined;
@@ -804,7 +810,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     const commit = await commitOfBranch(from);
     if (commit === null) throw new BackendError("not-found", "GitHub has no branch to start from by that name, or the token can't see it (404)");
     try {
-      await send({ method: "POST", path: `${repositoryPath}/git/refs`, body: { ref: `refs/heads/${branch}`, sha: commit } });
+      await send({ method: "POST", path: `${repositoryPath}/git/refs`, body: { ref: `refs/heads/${branch}`, sha: commit }, refusedBecause: "GitHub didn't make the branch: a branch with the name of one of its folders may exist, or a rule of the repository forbids it" });
     } catch (error) {
       // Refused because someone made it meanwhile, or made by a request whose answer was lost.
       if (isBackendError(error) && error.kind === "invalid" && (await commitOfBranch(branch)) !== null) return { isNew: false };
@@ -843,14 +849,14 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     assertOtherBranch(into);
     const title = text.title.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
     if (title === "") throw new BackendError("invalid", "a pull request needs a title");
-    if (title.length > maxPullRequestTitle) throw new BackendError("too-large", `the title is over ${maxPullRequestTitle} characters`);
+    if ([...title].length > maxPullRequestTitle) throw new BackendError("too-large", `the title is over ${maxPullRequestTitle} characters`);
     const body = text.body ?? "";
     if (body.length > maxPullRequestBody) throw new BackendError("too-large", `the text is over ${maxPullRequestBody} characters`);
     const open = await openPullRequestInto(into);
     if (open) return open;
     let answer: ApiAnswer;
     try {
-      answer = await send({ method: "POST", path: `${repositoryPath}/pulls`, body: { title, body, head: branch, base: into } });
+      answer = await send({ method: "POST", path: `${repositoryPath}/pulls`, body: { title, body, head: branch, base: into }, refusedBecause: "GitHub didn't open the pull request: a branch it names may be missing, or a rule of the repository forbids it" });
     } catch (error) {
       // Refused because someone opened it meanwhile, or opened by a request whose answer was lost.
       const opened = isBackendError(error) && error.kind === "invalid" ? await openPullRequestInto(into) : null;
