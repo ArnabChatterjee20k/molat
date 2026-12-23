@@ -85,6 +85,7 @@ import {
   wholeDocSelection,
 } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./columns.ts";
 import { contentBetween, someBlock } from "./content-between.ts";
 import {
   copiedTail,
@@ -104,6 +105,7 @@ import {
   holdsOnlyRemoved,
   insertedAround,
   isGone,
+  isJoinedByTextAfter,
   isOwnSuggestion,
   joinHost,
   joinsFormerPlace,
@@ -112,6 +114,7 @@ import {
   liftOut,
   MAX_BLOCK_WORK,
   markAsNew,
+  moveLineEnd,
   notNewIn,
   otherInsertionIn,
   putBack,
@@ -123,7 +126,7 @@ import {
 import { KeptSince } from "./kept-since.ts";
 import type { TextRange as KeptRange } from "./kept-since.ts";
 import type { BlockWithSuggestion } from "./suggest.ts";
-import { wasEmptyWhenMarked } from "./removal-changes.ts";
+import { hasChangedSinceMarked, removalHash, wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -163,6 +166,11 @@ export interface CommandArgs {
    * in one with other `attrs`, sets those instead. With `containerId`, acts on that container: sets its attrs, or takes everything out of it.
    */
   toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId };
+  /**
+   * Lays the selected blocks out as the first of `count` columns, or gives the columns around the selection, or `columnsId`,
+   * that many. Fewer keeps all text: empty columns go first, then the last ones join the one before. With 1, the layout goes.
+   */
+  setColumns: { readonly count: number; readonly columnsId?: BlockId };
   /** Ticks or unticks the to-do items of the selection, or `blockId`. Ticks all of them unless all are ticked. */
   toggleChecked: { readonly blockId?: BlockId } | undefined;
   /** Sets these attrs of the block `blockId` and keeps its others. `null` takes an attr off. */
@@ -474,13 +482,19 @@ function isItem(d: Draft, id: BlockId | null): boolean {
 
 // Tables: text stays in its cell or caption. Joins, deletes, splits and wraps never cross a
 // cell's edge, and never remove, merge or move a row, column or cell (see tableGrid).
+// The columns of a layout keep their text the same way.
 
-/** Whether blocks of this type hold text that never moves out of them: a table cell or caption. */
-function isTextRegion(type: string): boolean {
-  return isTableCellType(type) || type === "table_caption";
+/** Whether a type is a table cell or a column of a layout: a container whose text stays in it, and that always keeps a line to type in. */
+function isPane(type: string): boolean {
+  return isTableCellType(type) || type === COLUMN;
 }
 
-/** The cell or caption a block is in (itself, for a caption), or null outside tables. */
+/** Whether blocks of this type hold text that never moves out of them: a pane, or a table caption. */
+function isTextRegion(type: string): boolean {
+  return isPane(type) || type === "table_caption";
+}
+
+/** The cell, caption or column a block is in (itself, for a caption), or null outside them. */
 function regionOf(d: Draft, id: BlockId): BlockId | null {
   for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
     if (isTextRegion(shellOf(view(d), current)!.type)) return current;
@@ -523,19 +537,27 @@ function clearRegion(d: Draft, id: BlockId): void {
 
 /**
  * When a join would cross a cell's edge: an empty block that can go is removed and the caret
- * moves to `target` (the other side); otherwise nothing happens. An empty block that is the only
- * way out of a table (right after a table that ends its container, or right before one that starts
- * it) stays, and only the caret moves. An empty line suggested to become one with another line is part of that one, so nothing happens there either.
+ * moves to `target` (the other side), or to the line next to it in a column; otherwise nothing happens. An empty block that is the only
+ * way out of a table or columns (right after them at the end of its container, or right before them at
+ * its start) stays, and only the caret moves. An empty line suggested to become one with another line is part of that one, so nothing happens there either.
  */
 function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   const own = block(d, id);
   const place = placeOf(view(d), id)!;
   const parent = place.parentId === null ? null : block(d, place.parentId);
-  const isOnlyInCell = parent !== null && isTableCellType(parent.type) && parent.children!.length === 1;
-  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell || (d.suggest && isInJoin(d, own))) return notApplicable("The caret is at the edge of a table cell.");
+  if (parent?.type === COLUMN) {
+    // The line goes, and the caret stays in its column.
+    const line = editableTextNear(d, id, "before") ?? null;
+    const isAfterLine = line !== null && isWithin(view(d), line.id, parent.id);
+    const next = isAfterLine ? line : editableTextNear(d, id, "after");
+    target = next && isWithin(view(d), next.id, parent.id) ? { blockId: next.id, offset: isAfterLine ? lengthOf(d, next.id) : 0 } : null;
+  }
+  const isOnlyInPane = parent !== null && isPane(parent.type) && parent.children!.length === 1;
+  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInPane || (d.suggest && isInJoin(d, own))) return notApplicable("The caret is at the edge of a table cell or column.");
   const siblings = siblingsOf(view(d), place.parentId);
-  const isLastAfterTable = place.index === siblings.length - 1 && siblings[place.index - 1]?.type === "table";
-  const isFirstBeforeTable = place.index === 0 && siblings[1]?.type === "table";
+  const isTableOrColumns = (sibling: Block | undefined): boolean => sibling?.type === "table" || sibling?.type === COLUMNS;
+  const isLastAfterTable = place.index === siblings.length - 1 && isTableOrColumns(siblings[place.index - 1]);
+  const isFirstBeforeTable = place.index === 0 && isTableOrColumns(siblings[1]);
   if (isLastAfterTable || isFirstBeforeTable) {
     setCaret(d, target);
     return;
@@ -545,7 +567,11 @@ function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   setCaret(d, target);
 }
 
-function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
+/**
+ * Removes a container left empty, and the ones around it left empty with it. A cell or column gets an empty line instead,
+ * but a column goes when `dropsColumns`: a resolved suggestion took all out of it.
+ */
+function removeEmptyAncestors(d: Draft, parentId: BlockId | null, dropsColumns = false): void {
   while (parentId !== null) {
     const parent = peekBlock(view(d), parentId);
     // Gone already: a container can itself be the former place of the block that left it.
@@ -553,7 +579,7 @@ function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
     if (d.suggest && parent.children && holdsOnlyRemoved(parent)) {
       // Accepting the removals removes the container too; a cell needs its text block now, to type in.
       if (removedAround(view(d), parentId)) return;
-      if (isTableCellType(parent.type)) {
+      if (isPane(parent.type)) {
         step(d, { type: "insert_block", parentId, index: 0, block: { id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] } });
         return;
       }
@@ -561,7 +587,7 @@ function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
       continue;
     }
     if ((parent.children?.length ?? 1) > 0) return;
-    if (isTableCellType(parent.type)) {
+    if (isPane(parent.type) && !(dropsColumns && parent.type === COLUMN)) {
       // A cell always keeps a text block, so the grid has no gap.
       step(d, { type: "insert_block", parentId, index: 0, block: { id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] } });
       return;
@@ -847,6 +873,26 @@ function markAsDeleted(d: Draft, blockId: BlockId, removal: BlockSuggestion): vo
 }
 
 /**
+ * Suggests removing what is in a container suggested for removal instead of the container itself, down to the
+ * text block `lineId`, so that other text can join that line. What has a suggestion of its own keeps that one.
+ * False for a table, whose rows and cells can't be suggested for removal: nothing changes then.
+ */
+function removeEachIn(d: Draft, containerId: BlockId, lineId: BlockId): boolean {
+  const path = [lineId];
+  for (let id = lineId; id !== containerId; ) path.push((id = parentOf(d, id)!));
+  if (path.some((id) => isTableStructureType(shellOf(view(d), id)!.type))) return false;
+  const container = block(d, containerId);
+  const { contentHash, ...removal } = container.suggestion!;
+  // Whether something changed since is only known of the container as a whole.
+  const isUnchanged = contentHash !== undefined && !hasChangedSinceMarked(container, d.state.schema);
+  // One that only kept a former place has text again, so all of it stays.
+  const going = removal.moved !== undefined ? [] : path.slice(1).flatMap((id) => block(d, id).children!).filter(({ id, suggestion }) => suggestion === undefined && (id === lineId || !path.includes(id)));
+  step(d, { type: "set_block", blockId: containerId, suggestion: null });
+  for (const each of going) step(d, { type: "set_block", blockId: each.id, suggestion: { ...removal, ...(isUnchanged ? { contentHash: removalHash(each, d.state.schema) } : {}) } });
+  return true;
+}
+
+/**
  * Merges text block `sourceId` into `targetId` for real (a direct join, an accepted join, a rejected
  * split), keeping pending block suggestions true to what they cover, since rejecting an inserted
  * block removes everything in it:
@@ -866,9 +912,11 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
   const pending = (found: BlockShell | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
   const sourceInserted = pending(insertedAround(d, sourceId));
   const sourceRemoved = pending(removedAround(view(d), sourceId));
-  const targetRemoved = pending(removedAround(view(d), targetId));
+  let targetRemoved = pending(removedAround(view(d), targetId));
   const targetInserted = pending(insertedAround(d, targetId));
   const movesText = lengthOf(d, sourceId) > 0;
+  // A rejected Enter goes back to the line it was made in, also when a container around that line is suggested for removal since.
+  while (d.isResolving && movesText && targetRemoved && targetRemoved.id !== targetId && targetRemoved.id !== sourceRemoved?.id && removeEachIn(d, targetRemoved.id, targetId)) targetRemoved = pending(removedAround(view(d), targetId));
   if (targetInserted && targetInserted.suggestion!.suggestion !== sourceInserted?.suggestion!.suggestion && movesText) {
     if (targetInserted.id !== targetId) {
       return abort(
@@ -881,6 +929,9 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
     const insert = targetInserted.suggestion!;
     const source = block(d, sourceId);
     markAsInserted(d, targetId, insert);
+    // The line may be in another suggested new block, which must not take it along when it is rejected.
+    const held = holdKept(d, parentOf(d, targetId));
+    if (!held.ok) throw new Abort(held.error);
     const isSameType = source.type === targetInserted.type && attrsEqual(source.attrs, targetInserted.attrs);
     const previous = { blockType: source.type, ...(source.attrs !== undefined && Object.keys(source.attrs).length > 0 ? { attrs: source.attrs } : {}) };
     step(d, { type: "set_block", blockId: targetId, suggestion: isSameType ? null : { kind: "set", suggestion: insert.suggestion, author: insert.author, previous } });
@@ -896,11 +947,11 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
         { blockId: targetId, suggestion: targetRemoved.suggestion!.suggestion },
       );
     }
-    // Text in a block's former place was typed there since: it stays.
-    if (targetRemoved.suggestion!.moved === undefined) markAsDeleted(d, targetId, targetRemoved.suggestion!);
+    // Text in a block's former place, or on a line that was empty, was typed there since: it stays.
+    if (targetRemoved.suggestion!.moved === undefined && !wasEmptyWhenMarked(block(d, targetId))) markAsDeleted(d, targetId, targetRemoved.suggestion!);
     step(d, { type: "set_block", blockId: targetId, suggestion: null });
   }
-  if (sourceRemoved && sourceRemoved.id !== targetRemoved?.id && sourceRemoved.suggestion!.moved === undefined) markAsDeleted(d, sourceId, sourceRemoved.suggestion!);
+  if (sourceRemoved && sourceRemoved.id !== targetRemoved?.id && sourceRemoved.suggestion!.moved === undefined && !wasEmptyWhenMarked(block(d, sourceId))) markAsDeleted(d, sourceId, sourceRemoved.suggestion!);
   conformContent(d, sourceId, block(d, targetId).type);
   const joinOffset = lengthOf(d, targetId);
   step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
@@ -923,9 +974,9 @@ function removeBlocks(d: Draft, ids: readonly BlockId[]): void {
     const type = block(d, id).type;
     // Selected cells and rows are emptied, not removed; columns go only through deleteColumn.
     if (type === "table_column") continue;
-    if (isTableCellType(type)) clearRegion(d, id);
+    if (isPane(type)) clearRegion(d, id);
     else if (type === "table_row") {
-      for (const cell of block(d, id).children!) if (isTableCellType(cell.type)) clearRegion(d, cell.id);
+      for (const cell of block(d, id).children!) if (isPane(cell.type)) clearRegion(d, cell.id);
     } else {
       const parentId = parentOf(d, id);
       step(d, { type: "remove_block", blockId: id });
@@ -971,7 +1022,7 @@ function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
   refuseUnknownSelected(d, roots);
   const first = roots.reduce((a, b) => (compareBlocks(view(d), a, b) <= 0 ? a : b));
   const firstType = block(d, first).type;
-  if (isTableStructureType(firstType) && firstType !== "table") {
+  if ((isTableStructureType(firstType) && firstType !== "table") || firstType === COLUMN) {
     // Cells, rows, columns and captions can't hold a new paragraph: they are cleared, never removed.
     // The caret goes in the first selected block, in document order, that can hold one: a caption
     // (it comes first in its table), else the first cleared cell (for a row, its first cell).
@@ -983,7 +1034,7 @@ function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
     for (const id of ordered) {
       if (!blockOf(view(d), id)) continue; // removed along with the selection
       const type = block(d, id).type;
-      const cell = isTableCellType(type) ? block(d, id) : type === "table_row" ? block(d, id).children!.find((child) => isTableCellType(child.type)) : undefined;
+      const cell = isPane(type) ? block(d, id) : type === "table_row" ? block(d, id).children!.find((child) => isPane(child.type)) : undefined;
       const text = type === "table_caption" ? block(d, id) : cell ? (cell.content ? cell : firstTextIn(cell)) : undefined;
       if (text) return setCaret(d, { blockId: text.id, offset: 0 });
     }
@@ -1087,10 +1138,11 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true, remove
   const toStruck = d.suggest && to.offset > 0 ? to.offset - d.suggest.removedCount : 0;
   const fromLength = lengthOf(d, from.blockId);
   if (fromLength > from.offset) removeInline(from.blockId, from.offset, fromLength - from.offset);
-  // Tables holding either end keep their rows and cells: covered cells and captions are emptied.
+  // Tables and columns holding either end keep their rows, cells and columns: covered cells, columns and captions are emptied.
+  const isTableOrColumns = (type: string): boolean => type === "table" || type === COLUMNS;
   const partTables = new Set<BlockId>();
   for (const end of [from.blockId, to.blockId]) {
-    for (let id: BlockId | null = end; id !== null; id = parentOf(d, id)) if (block(d, id).type === "table") partTables.add(id);
+    for (let id: BlockId | null = end; id !== null; id = parentOf(d, id)) if (isTableOrColumns(block(d, id).type)) partTables.add(id);
   }
   const isInPartTable = (id: BlockId): boolean => partTables.has(parentOf(d, id) ?? "");
   // Remove whole blocks between the two ends; descend into blocks that contain the end. Content the
@@ -1108,14 +1160,14 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true, remove
       current = nextBlock(view(d), current.id, true);
     } else if (!removes && (unknownBlockIn(d, current) || hasUnknownAtom(d, current) || holdsUnknownAtom(d, current))) {
       // A table kept for what it holds is a table the range only partly covers: its columns, rows and cells stay, and cells are emptied.
-      if (current.type === "table") partTables.add(current.id);
+      if (isTableOrColumns(current.type)) partTables.add(current.id);
       // A text block kept for an unknown atom keeps only the atoms.
       if (hasUnknownAtom(d, current)) removeInlineKeepingUnknownAtoms(d, current.id, 0, lengthOf(d, current.id));
       keepsUnknown = true;
       current = nextBlock(view(d), current.id);
     } else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
     else {
-      if (isTableStructureType(current.type) && current.type !== "table" && (isInPartTable(current.id) || isInPartTable(parentOf(d, current.id)!))) {
+      if (((isTableStructureType(current.type) && current.type !== "table") || current.type === COLUMN) && (isInPartTable(current.id) || isInPartTable(parentOf(d, current.id)!))) {
         if (current.type !== "table_column") cleared.push(current.id);
       } else between.push(current.id);
       current = nextBlock(view(d), current.id, true);
@@ -1178,7 +1230,7 @@ function editableTextNear(d: Draft, id: BlockId, side: "after" | "before"): Bloc
 function clearedRowCell(d: Draft, id: BlockId, side: "after" | "before"): BlockId | null {
   const row = block(d, id);
   if (row.type !== "table_row") return null;
-  const cells = row.children!.filter((child) => isTableCellType(child.type));
+  const cells = row.children!.filter((child) => isPane(child.type));
   return (side === "after" ? cells[0] : cells[cells.length - 1])?.id ?? null;
 }
 
@@ -1416,6 +1468,11 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
   if (lines.length > MAX_INSERT_BLOCKS) return tooLarge(`text has more than ${MAX_INSERT_BLOCKS} lines.`);
+  if (lines.length > 1 && joinsCode(d, target)) {
+    const inlines = lines.flatMap((line, i): Inline[] => [...(i > 0 ? [{ type: "hard_break" }] : []), ...(line.length > 0 ? [textRun(line, marks)] : [])]);
+    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines });
+    return setCaret(d, { blockId: point.blockId, offset: point.offset + contentLength(inlines) });
+  }
   const insertLine = (line: string): void => {
     if (line.length === 0) return;
     step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [textRun(line, marks)] });
@@ -1435,6 +1492,14 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
     insertLine(lines[lines.length - 1]!);
   }
   setCaret(d, point);
+}
+
+/** Whether a text block is suggested to join a code block, where a new line is a line break: accepting the join makes it one. */
+function joinsCode(d: Draft, target: Block): boolean {
+  const spec = specOf(d, target.type);
+  if (target.suggestion?.kind !== "join" || !d.suggest || !spec || spec.code || !d.state.schema.atoms.has("hard_break") || (spec.atoms && !spec.atoms.includes("hard_break"))) return false;
+  const host = joinHost(view(d), target);
+  return host !== undefined && specOf(d, host.type)?.code === true;
 }
 
 /** How much work one replaceText may do, about a second: ranges times the runs of the block they are in. */
@@ -1658,8 +1723,12 @@ function joinBackwardCommand(d: Draft): void {
     while (before >= 0 && (isGone(siblings[before]!) || isJoinedOut(d, siblings[before]!, place.parentId))) before--;
   }
   const isFirst = before < 0;
-  if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
-    return notApplicable("The caret is at the start of a table cell.");
+  if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isPane(block(d, place.parentId).type))) {
+    const layoutId = parentOf(d, place.parentId!);
+    // Columns nothing is written in go, as an empty list item does.
+    if (block(d, place.parentId!).type === COLUMN && layoutId !== null && columnsIn(d, layoutId).every(isEmptyColumn)) return setColumnCount(d, layoutId, 1);
+    if (block(d, place.parentId!).type === COLUMN) return stopAtRegion(d, id, null);
+    return notApplicable("The caret is at the start of a table cell or column.");
   }
   if (isFirst && isItem(d, place.parentId)) {
     const above = joinsWithTick(d, id, place.parentId!);
@@ -1745,9 +1814,14 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     setCaret(d, { blockId: target.id, offset: offset + 1 });
     return;
   }
+  if (joinsCode(d, target)) {
+    step(d, { type: "insert_inline", blockId: target.id, offset, inlines: [{ type: "hard_break" }] });
+    setCaret(d, { blockId: target.id, offset: offset + 1 });
+    return;
+  }
   const place = placeOf(view(d), target.id)!;
   // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
-  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length : offset === text.length;
+  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length && !isJoinedByTextAfter(view(d), target) : offset === text.length;
   const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
   const newType = isAtEnd ? spec?.next ?? target.type : target.type;
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
@@ -1769,10 +1843,11 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
     if (movesTick) setTicked(d, item, false);
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
-    moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
+    moveLineEnd(d, moving, newItemId);
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
   }
+  if (exitsEmptyItem && isEmptyLine && place.parentId !== null && leavesColumns(d, place.parentId, target)) return;
   if (exitsEmptyItem && isEmptyLine && place.parentId !== null) {
     // Enter in the empty last block of a quote leaves it, as in an empty list item.
     const parent = block(d, place.parentId);
@@ -1925,6 +2000,125 @@ function setBlockAttrsCommand(d: Draft, args: Record<string, unknown>): void {
 /** What is left of a block's suggestion once its suggested type and attrs are taken back: a move, or nothing. */
 function withoutChange({ previous: _previous, ...others }: BlockSuggestion): BlockSuggestion | null {
   return others.kind === "move" ? others : null;
+}
+
+/** The columns of a layout, while suggesting without those suggested for removal. */
+function columnsIn(d: Draft, layoutId: BlockId): Block[] {
+  return keptChildren(d, block(d, layoutId)).filter((child) => child.type === COLUMN);
+}
+
+/** The columns around a block, or null. They are always at the top level. */
+function layoutAround(d: Draft, id: BlockId): BlockId | null {
+  const top = childUnder(d, id, null);
+  return block(d, top).type === COLUMNS ? top : null;
+}
+
+/** Enter on the empty last line of the last column goes on after the columns, as in a quote. A column's only line stays. */
+function leavesColumns(d: Draft, columnId: BlockId, line: Block): boolean {
+  const layoutId = parentOf(d, columnId);
+  if (layoutId === null || block(d, columnId).type !== COLUMN || columnsIn(d, layoutId).at(-1)?.id !== columnId) return false;
+  const lines = keptChildren(d, block(d, columnId));
+  if (lines.length < 2 || lines.at(-1)!.id !== line.id) return false;
+  const place = placeOf(view(d), layoutId)!;
+  if (!canHold(d, place.parentId, line.type)) return false;
+  const next = siblingsOf(view(d), place.parentId)[place.index + 1];
+  if (next?.content?.length === 0 && !d.suggest) {
+    // There is an empty line after the columns already.
+    step(d, { type: "remove_block", blockId: line.id });
+    setCaret(d, { blockId: next.id, offset: 0 });
+    return true;
+  }
+  step(d, { type: "move_block", blockId: line.id, parentId: place.parentId, index: place.index + 1 });
+  setCaret(d, { blockId: line.id, offset: 0 });
+  return true;
+}
+
+/** Gives a layout `count` columns; with 1, takes its blocks out of it. No text is lost. */
+function setColumnCount(d: Draft, layoutId: BlockId, count: number): void {
+  const columns = columnsIn(d, layoutId);
+  for (let missing = count - columns.length; count >= MIN_COLUMNS && missing > 0; missing--) {
+    const last = columnsIn(d, layoutId).at(-1);
+    const index = last ? placeOf(view(d), last.id)!.index + 1 : block(d, layoutId).children!.length;
+    const column: Block = { id: newBlockId(d), type: COLUMN, children: [{ id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] }] };
+    step(d, { type: "insert_block", parentId: layoutId, index, block: column });
+  }
+  if (count >= MIN_COLUMNS && columns.length <= count) return;
+  refuseJoinedElsewhere(d, columns.flatMap((column) => keptChildren(d, column).map((child) => child.id)));
+  // The column to go to when the caret's own goes.
+  const caretColumn = d.selection?.kind === "text" ? columns.findIndex((column) => isWithin(view(d), (d.selection as { head: Point }).head.blockId, column.id)) : -1;
+  const empty = new Set<BlockId>();
+  for (let i = columns.length - 1; i >= 0 && columns.length - empty.size > count; i--) if (isEmptyColumn(columns[i]!)) empty.add(columns[i]!.id);
+  const kept = columns.filter((column) => !empty.has(column.id));
+  if (count === 1) {
+    let at = placeOf(view(d), layoutId)!.index;
+    // Content this schema doesn't know can sit between the columns: it comes out too.
+    const leaving = keptChildren(d, block(d, layoutId)).filter((child) => !empty.has(child.id));
+    for (const child of leaving) {
+      const moved = child.type === COLUMN ? keptChildren(d, child).map((inner) => inner.id) : [child.id];
+      for (const id of moved) step(d, { type: "move_block", blockId: id, parentId: null, index: ++at });
+    }
+    step(d, { type: "remove_block", blockId: layoutId });
+  } else {
+    for (const id of empty) step(d, { type: "remove_block", blockId: id });
+    const last = kept[count - 1];
+    for (const extra of kept.slice(count)) {
+      for (const child of keptChildren(d, extra)) step(d, { type: "move_block", blockId: child.id, parentId: last!.id, index: block(d, last!.id).children!.length });
+      step(d, { type: "remove_block", blockId: extra.id });
+    }
+  }
+  if (caretColumn >= 0 && empty.has(columns[caretColumn]!.id)) {
+    const near = columns.slice(0, caretColumn).reverse().find((column) => !empty.has(column.id)) ?? kept[0];
+    const text = near && keptChildren(d, near).map((child) => lastTextIn(child)).filter((found) => found !== undefined).at(-1);
+    if (text && blockOf(view(d), text.id)) setCaret(d, { blockId: text.id, offset: lengthOf(d, text.id) });
+  }
+}
+
+function setColumnsCommand(d: Draft, args: Record<string, unknown>): void {
+  const { count, columnsId } = args;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > MAX_COLUMNS) {
+    return badArgs("setColumns", `count must be a whole number from 1 to ${MAX_COLUMNS}.`, "Pass { count: 2 }, or { count: 1 } to take the columns away.");
+  }
+  if (columnsId !== undefined && (typeof columnsId !== "string" || blockOf(view(d), columnsId)?.type !== COLUMNS || !isKept(d, columnsId))) {
+    return badArgs("setColumns", "columnsId must be the id of a columns block.", "Pass the id of one in the document, or leave it out to use the selection.");
+  }
+  const ids = columnsId === undefined ? selectedBlocks(d).filter((id) => isKept(d, id)) : [columnsId as BlockId];
+  if (ids.length === 0) return notApplicable("No block is selected.");
+  const layoutId = layoutAround(d, ids[0]!);
+  if (layoutId !== null && ids.every((id) => isWithin(view(d), id, layoutId))) return setColumnCount(d, layoutId, count);
+  if (count < MIN_COLUMNS) return notApplicable("The selection is not in columns.");
+  if (!canHold(d, null, COLUMNS)) return notApplicable("This schema has no columns.");
+  const { start, end } = childRange(d, null, ids);
+  const wrapped = view(d).doc.blocks.slice(start, end + 1).filter((child) => !(d.suggest && isGone(child)));
+  // From inside a list, a quote or a table, a whole block the person isn't in would go in the first column.
+  if (wrapped.length === 1 && !ids.includes(wrapped[0]!.id)) return notApplicable("Columns can't go inside another block.", "Put the caret in a block at the top level.");
+  if (wrapped.some((child) => !canHold(d, null, child.type) || child.type === COLUMNS)) return notApplicable("Columns can't go inside columns.");
+  refuseJoinedElsewhere(d, ids);
+  const columns = Array.from({ length: count }, (_, i): Block => ({ id: newBlockId(d), type: COLUMN, children: i === 0 ? [] : [{ id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] }] }));
+  const layout: Block = { id: newBlockId(d), type: COLUMNS, children: columns };
+  step(d, { type: "insert_block", parentId: null, index: start, block: layout });
+  wrapped.forEach((child, i) => step(d, { type: "move_block", blockId: child.id, parentId: columns[0]!.id, index: i }));
+  // Something to type into after the columns.
+  const place = placeOf(view(d), layout.id)!;
+  if (place.index === view(d).doc.blocks.length - 1) step(d, { type: "insert_block", parentId: null, index: place.index + 1, block: { id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] } });
+}
+
+/** Most blocks a layout with a wrong number of columns may hold for an edit in it to put it right. */
+const MAX_FIXED_BLOCKS = 5_000;
+
+/**
+ * Puts right the columns the caret is in when others' edits left one, or more than the most there may be: one is taken out
+ * of the layout, and past the most, empty ones go and the others join the last. Part of the edit, so one undo takes both back.
+ */
+function fixColumnsAround(d: Draft): void {
+  const selection = d.selection;
+  const id = selection?.kind === "text" ? selection.head.blockId : selection?.blockIds[0];
+  if (d.suggest || id === undefined || !blockOf(view(d), id)) return;
+  const layoutId = layoutAround(d, id);
+  if (layoutId === null) return;
+  const columns = columnsIn(d, layoutId);
+  if (columns.length >= MIN_COLUMNS && columns.length <= MAX_COLUMNS) return;
+  if (columns.reduce((count, column) => count + 1 + (column.children?.length ?? 0), 0) > MAX_FIXED_BLOCKS) return;
+  setColumnCount(d, layoutId, columns.length < MIN_COLUMNS ? 1 : MAX_COLUMNS);
 }
 
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
@@ -2310,11 +2504,12 @@ function moveContentCommand(d: Draft, args: Record<string, unknown>): void {
   if (head && anchor && isAtOrBefore(d, anchor, head)) d.selection = { kind: "text", anchor, head };
 }
 
-/** In a cell or caption, selects its text first; when that is already selected, the whole document. */
+/** In a cell or caption, selects its text first; when that is already selected, the whole document. A column is not a step on the way. */
 function selectAllCommand(d: Draft): void {
   const selection = d.selection;
   const headId = selection?.kind === "text" ? selection.head.blockId : null;
-  const region = headId === null ? null : regionOf(d, headId);
+  const around = headId === null ? null : regionOf(d, headId);
+  const region = around !== null && block(d, around).type === COLUMN ? null : around;
   // Only a selection within one cell or caption grows to that cell first; a range across cells selects the document.
   if (region !== null && selection?.kind === "text" && regionOf(d, selection.anchor.blockId) === region) {
     const first = firstTextIn(block(d, region));
@@ -2527,8 +2722,12 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
     if (!blockOf(view(d), blockId)) continue;
     const parentId = parentOf(d, blockId);
     step(d, { type: "remove_block", blockId });
-    removeEmptyAncestors(d, parentId);
+    removeEmptyAncestors(d, parentId, true);
   }
+  const isStillNew = (id: BlockId): boolean => {
+    const suggestion = peekBlock(view(d), id)?.suggestion;
+    return suggestion?.kind === "insert" && resolving.has(suggestion.suggestion);
+  };
   const settleMoving = (suggestion: SuggestedBlock): void => {
     const current = blockOf(view(d), suggestion.blockId);
     // Gone with a block resolved before it.
@@ -2551,7 +2750,7 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
       // splitting it at this moment, and a container that is empty when it goes comes back with the new half (see sync's LAYOUT.md).
       if (rejecting.emptying.has(current.id)) for (const id of leavesIn(emptied)) step(d, { type: "remove_block", blockId: id });
       step(d, { type: "remove_block", blockId: current.id });
-      removeEmptyAncestors(d, parentId);
+      removeEmptyAncestors(d, parentId, true);
       return;
     }
     // A split's origin as it is now: merges resolved before it may have re-pointed it.
@@ -2564,10 +2763,15 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
     const emptiedItem = suggestion.kind === "join" ? itemStartingWith(d, current.id) : null;
     if (suggestion.kind === "join") refuseToEmptyChanged(d, current.id, resolving);
     mergeText(d, current.id, into.id, splits, resolving);
-    removeEmptyAncestors(d, parentId);
+    removeEmptyAncestors(d, parentId, true);
     if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, into.id);
   };
-  for (let i = moving.length - 1; i >= 0; i--) attempt(moving[i]!.blockId, () => settleMoving(moving[i]!));
+  // From the end back. What is new in a container that goes waits for that, and is looked at again when it came out with what stays.
+  for (let left = moving.reverse(), count = Infinity; left.length < count; ) {
+    count = left.length;
+    for (const suggestion of left) attempt(suggestion.blockId, () => settleMoving(suggestion));
+    left = left.filter(({ blockId, kind }) => kind === "insert" && isStillNew(blockId));
+  }
   ensureDocNotEmpty(d);
 }
 
@@ -2663,7 +2867,7 @@ function liftHolders(d: Draft, container: BlockId, found: readonly SuggestedBloc
     if (!lifted.ok) throw new Abort(lifted.error);
     if (!lifted.value) continue;
     keepHolder(d, id, found, resolving);
-    removeEmptyAncestors(d, from);
+    removeEmptyAncestors(d, from, true);
   }
 }
 
@@ -2677,7 +2881,7 @@ function keepHolder(d: Draft, holder: BlockId, found: readonly SuggestedBlock[],
     if (keptOf(d, inner, resolving).length > 0) step(d, { type: "set_block", blockId: id, suggestion: null });
     else {
       step(d, { type: "remove_block", blockId: id });
-      removeEmptyAncestors(d, around);
+      removeEmptyAncestors(d, around, true);
     }
   }
   step(d, { type: "set_block", blockId: holder, suggestion: null });
@@ -2746,7 +2950,7 @@ function takeMoveBack(d: Draft, id: BlockId, rejecting: Rejecting): void {
   for (const join of joins) {
     if (keptTextNear(view(d), join.id, "before")?.id !== join.target) step(d, { type: "set_block", blockId: join.id, suggestion: null });
   }
-  removeEmptyAncestors(d, parentId);
+  removeEmptyAncestors(d, parentId, true);
 }
 
 /** Refuses to accept a move or split into a suggested new container on its own: rejecting the container later would remove the block. */
@@ -2809,7 +3013,7 @@ function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
     const parentId = parentOf(d, id);
     attempt(id, () => {
       mergeText(d, id, origin.id, splits, resolving);
-      removeEmptyAncestors(d, parentId);
+      removeEmptyAncestors(d, parentId, true);
     });
   }
   for (const { id, isOthersText } of kept) {
@@ -2827,7 +3031,7 @@ function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
         const lifted = liftOut(d, lifting, around.id, follows ?? before.get(id));
         if (!lifted.ok) throw new Abort(lifted.error);
         if (!lifted.value) break;
-        removeEmptyAncestors(d, from);
+        removeEmptyAncestors(d, from, true);
       }
     });
     if (isOthersText) leaveToOtherAuthor(d, block(d, id), resolving);
@@ -2902,6 +3106,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   setBlockType: setBlockTypeCommand,
   toggleList: toggleListCommand,
   toggleContainer: toggleContainerCommand,
+  setColumns: setColumnsCommand,
   toggleChecked: toggleCheckedCommand,
   setBlockAttrs: setBlockAttrsCommand,
   indent: indentCommand,
@@ -3842,9 +4047,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const wraps = wrapsOf(own);
   let movedLines: Set<BlockId> | null = null;
   const movedSince = () => (movedLines ??= new Set(later.flatMap(({ applied: { op } }, i) => {
-    // A join taken back parts the lines and then moves the second home: that isn't moving it.
+    // A join taken back parts the lines and then moves the second home: that isn't moving it. Nor is
+    // joining them again, which is logged with a move to where the line already is (#1154).
     const before = later[i - 1]?.applied.op;
-    return op.type === "move_block" && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
+    return op.type === "move_block" && !isMoveToSamePlace(op) && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
   })));
   const isSuggested = own.some(({ applied: { op } }) => op.type === "add_mark" && op.mark.type === "deletion");
   // The texts the step put in that weren't found.
@@ -3989,6 +4195,7 @@ export function runCommand(state: EditorState, name: string, args: unknown, acto
   }
   try {
     body(draft, (args ?? {}) as Record<string, unknown>);
+    if (draft.run.applied.length > 0) fixColumnsAround(draft);
   } catch (error) {
     if (error instanceof Abort) return { ok: false, error: error.error };
     throw error;

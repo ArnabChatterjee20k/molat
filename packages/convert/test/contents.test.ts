@@ -1,8 +1,8 @@
-// A table of contents in Word, PowerPoint and EPUB files: the headings as a list, as they are when the file is made.
+// A table of contents in Word, PowerPoint, EPUB and ODT files: the headings as a list, as they are when the file is made.
 import { strFromU8, unzipSync } from "fflate";
 import { expect, it } from "vitest";
 import type { Block } from "@molat/engine";
-import { exportDocx, exportEpub, exportPptx, importDocx } from "../src/index.ts";
+import { exportDocx, exportEpub, exportOdt, exportPptx, importDocx } from "../src/index.ts";
 import { doc, h, p, text, unzipText } from "./kit.ts";
 
 const toc: Block = { id: "toc", type: "table_of_contents" };
@@ -30,4 +30,11 @@ it("is a list of working links in an e-book", async () => {
   const targets = [...page("chapter-1.xhtml").matchAll(/<a href="([^"#]+)#([^"]+)"/g)];
   expect(targets).toHaveLength(2);
   for (const [, name, id] of targets) expect(page(name!)).toMatch(new RegExp(`<h[12] id="${id}"`));
+});
+
+it("is a list of links in an ODT file", async () => {
+  const xml = unzipText(await exportOdt(input))["content.xml"]!;
+  const items = [...xml.matchAll(/<text:list-item>.*?<text:a [^>]*xlink:href="#([^"]+)"[^>]*>(.*?)<\/text:a>/g)];
+  expect(items.map(([, , inner]) => inner!.replace(/<[^>]+>/g, ""))).toEqual(["One", "Two"]);
+  for (const [, id] of items) expect(xml).toContain(`<text:bookmark text:name="${id}"`);
 });

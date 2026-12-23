@@ -216,12 +216,29 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
   });
 });
 
-it.each(["auto", "mapped"] as const)("leaves the last copy of a line's text when a suggested paste is undone (%s)", (path) => {
+it.each(["auto", "mapped"] as const)("leaves a line's text that a suggested paste moved to an item of its own, when the paste is undone (%s)", (path) => {
   const actor = actors[ann]!;
   let state = createState({ doc: { blocks: [list("list", "0123", "4567")] } });
   const caret = { blockId: "list-line0", offset: 1 };
   state = must(applyTransaction(state, { ops: [], actor, selectionAfter: { kind: "text", anchor: caret, head: caret } })).state;
   state = must(runCommand(state, "insertContent", { blocks: [list("l", "A", "A")] }, actor, { suggesting: createSuggestionMode(actor, null) })).state;
+  const lines = [...textBlocks(state.doc)].map((block) => block.id);
+  expect(shown(state.doc.blocks)).toBe("list(item(0) item(A) item(A) item(123) item(4567))");
+  state = must(applyTransaction(state, { ops: [], actor: actors[ben]!, selectionAfter: { kind: "text", anchor: { blockId: lines[0]!, offset: 1 }, head: { blockId: lines[3]!, offset: 2 } } })).state;
+  state = must(runCommand(state, "deleteBackward", undefined, actors[ben]!)).state;
+  expect(shown(state.doc.blocks)).toBe("list(item(03) item(4567))");
+  const undone = replay(state, actor, "undo", {}, path);
+  if (undone.ok) expect(shown(undone.value.state.doc.blocks)).toContain("03");
+});
+
+it.each(["auto", "mapped"] as const)("leaves the last copy of a line's text when a step that struck it and put a copy in another item is undone (%s)", (path) => {
+  const actor = actors[ann]!;
+  let state = createState({ doc: { blocks: [list("list", "0123", "4567")] } });
+  const caret = { blockId: "list-line0", offset: 1 };
+  state = must(applyTransaction(state, { ops: [], actor, selectionAfter: { kind: "text", anchor: caret, head: caret } })).state;
+  const by = (type: "insertion" | "deletion") => ({ type, attrs: { suggestion: "s", author: { kind: "user", id: actor.id } } });
+  const copy = list("l", "A", "A", "123").children!.map((item, i): Block => ({ ...item, children: [{ ...item.children![0]!, content: [{ text: ["A", "A", "123"][i]!, marks: [by("insertion")] }] }] }));
+  state = must(applyTransaction(state, { ops: [{ type: "add_mark", blockId: "list-line0", from: 1, to: 4, mark: by("deletion") }, ...copy.map((block, i): Operation => ({ type: "insert_block", parentId: "list", index: i + 1, block }))], actor })).state;
   const lines = [...textBlocks(state.doc)].map((block) => block.id);
   expect(shown(state.doc.blocks)).toBe("list(item(0123) item(A) item(A) item(123) item(4567))");
   state = must(applyTransaction(state, { ops: [], actor: actors[ben]!, selectionAfter: { kind: "text", anchor: { blockId: lines[0]!, offset: 1 }, head: { blockId: lines[3]!, offset: 2 } } })).state;
