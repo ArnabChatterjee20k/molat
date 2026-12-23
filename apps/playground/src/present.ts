@@ -3,7 +3,7 @@ import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { MolatPresentation } from "@molat/elements";
 import { deck, deckSchema } from "./deck.ts";
-import { saveFile } from "./save-file.ts";
+import { offerFile } from "./save-file.ts";
 
 declare global {
   interface Window {
@@ -21,15 +21,7 @@ document.getElementById("present")!.addEventListener("click", () => element.open
 window.molatPresent = { editor, element };
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
-
-/** Saves the deck as a PDF with one page for each slide. */
-document.getElementById("download-pdf")!.addEventListener("click", async () => {
-  const { exportSlidesPdf } = await import("@molat/pdf");
-  saveFile(await exportSlidesPdf(editor.doc, { notesType: "notes" }), "application/pdf", "deck.pdf");
-});
-
-/** Saves the deck as PowerPoint, with the speaker notes on each slide's notes page. */
-document.getElementById("download-pptx")!.addEventListener("click", async () => {
-  const { exportPptx } = await import("@molat/convert");
-  saveFile(await exportPptx(editor.doc, { notesType: "notes" }), "application/vnd.openxmlformats-officedocument.presentationml.presentation", "deck.pptx");
-});
+// A page for each slide.
+offerFile("download-pdf", "deck.pdf", "application/pdf", async () => (await import("@molat/pdf")).exportSlidesPdf(editor.doc, { notesType: "notes" }));
+// The speaker notes go on each slide's notes page.
+offerFile("download-pptx", "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", async () => (await import("@molat/convert")).exportPptx(editor.doc, { notesType: "notes" }));

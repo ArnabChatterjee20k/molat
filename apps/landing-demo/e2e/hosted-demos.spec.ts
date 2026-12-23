@@ -84,6 +84,21 @@ test("every download button of the playground saves its file from the hosted cop
   }
 });
 
+test("a download that can't be made says so, and works when pressed again", async ({ page }) => {
+  await page.goto("playground/present.html");
+  // As without a network: the converter is a file of its own, loaded on the press.
+  const converter = /\/_app\/[^/]+\.js$/;
+  await page.route(converter, (route) => route.abort());
+  const button = page.getByRole("button", { name: "Download PPTX", exact: true });
+  await button.click();
+  await expect(page.getByRole("status").filter({ hasText: "deck.pptx" })).toHaveText("deck.pptx could not be made. Try again.");
+  await page.unroute(converter);
+  const download = page.waitForEvent("download");
+  await button.click();
+  expect((await download).suggestedFilename()).toBe("deck.pptx");
+  await expect(page.locator("#file-status")).toHaveText("");
+});
+
 test("the copy button copies the setup prompt, and the files agents read are served next to the pages", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const prompt = readFileSync(join(import.meta.dirname, "../../../docs/agents.md"), "utf8");
