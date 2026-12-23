@@ -1,5 +1,5 @@
 // The view on the real engine, with handles for the view's e2e tests (editing.spec.ts and others).
-import { readPastedHtml } from "@molat/elements/paste-html";
+import { readPastedHtml, readPastedText } from "@molat/elements/paste-html";
 import { createEditor, isTextRun, type Block, type Doc, type Editor, type RunOptions } from "@molat/engine";
 import { mountView, type EditorView, type InputMode } from "@molat/view";
 
@@ -112,7 +112,7 @@ const controller = Object.assign(editor, {
   rectOf: (target: Parameters<Editor["rectOf"]>[0]) => view.rectOf(target),
   focus: () => view.focus(),
 });
-const view = mountView(document.getElementById("editor")!, controller, { input, readPastedHtml: (html) => readPastedHtml(html), ...(docName === "table" ? { schema: editor.schema.spec } : {}) });
+const view = mountView(document.getElementById("editor")!, controller, { input, readPastedHtml: (html) => readPastedHtml(html), readPastedText: (text) => readPastedText(text), ...(docName === "table" ? { schema: editor.schema.spec } : {}) });
 window.molat = { controller, view, text: () => docText(controller.doc) };
 
 document.getElementById("mode")!.textContent = view.inputMode;
