@@ -56,6 +56,8 @@ describe("price table", () => {
   it("rejects prices that are negative, not finite or not numbers", () => {
     for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, "3" as unknown as number]) {
       expect(() => createPriceTable({ "a/m": { inputUsdPerMillion: bad, outputUsdPerMillion: 1 } })).toThrow(RangeError);
+      expect(() => createPriceTable({ "a/m": { ...onePerToken, cacheReadUsdPerMillion: bad } })).toThrow(RangeError);
+      expect(() => createPriceTable({ "a/m": { ...onePerToken, cacheWriteUsdPerMillion: bad } })).toThrow(RangeError);
     }
   });
 });
@@ -63,6 +65,20 @@ describe("price table", () => {
 describe("costMicroUsd", () => {
   it("prices input and output separately", () => {
     expect(costMicroUsd({ inputTokens: 1000, outputTokens: 500 }, { inputUsdPerMillion: 3, outputUsdPerMillion: 15 })).toBe(10_500);
+  });
+
+  it("prices cache reads and writes on their own, and at the input price when they have none", () => {
+    const usage = { inputTokens: 1000, outputTokens: 10, cacheReadTokens: 600, cacheWriteTokens: 300 };
+    const price = { inputUsdPerMillion: 10, outputUsdPerMillion: 50 };
+    expect(costMicroUsd(usage, price)).toBe(10_500);
+    expect(costMicroUsd(usage, { ...price, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 12.5 })).toBe(100 * 10 + 600 + 300 * 12.5 + 500);
+    // A free cache read is a price, not a missing one.
+    expect(costMicroUsd(usage, { ...price, cacheReadUsdPerMillion: 0 })).toBe(4500);
+  });
+
+  it("never prices more cache tokens than the prompt has", () => {
+    const price = { inputUsdPerMillion: 10, outputUsdPerMillion: 0, cacheReadUsdPerMillion: 1, cacheWriteUsdPerMillion: 20 };
+    expect(costMicroUsd({ inputTokens: 100, outputTokens: 0, cacheReadTokens: 5000, cacheWriteTokens: 5000 }, price)).toBe(100);
   });
 
   it("rounds a fraction of a micro-dollar up, and float noise not at all", () => {

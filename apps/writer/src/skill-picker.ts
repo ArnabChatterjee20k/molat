@@ -175,7 +175,7 @@ export function mountSkillPicker(shelf: SkillShelf, options: SkillPickerOptions)
     }
     const parsed = parseSkill(text);
     if (!parsed.ok) {
-      closePreview();
+      closePreview(byId("skill-file-button"));
       return tell(`${parsed.error.message} ${parsed.error.fix ?? ""}`.trim());
     }
     opener = null;
