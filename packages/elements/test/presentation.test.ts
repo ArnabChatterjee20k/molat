@@ -68,6 +68,19 @@ describe("<molat-presentation>", () => {
     expect(location.hash).toBe("");
   });
 
+  test("splits a document with one title at its sections, and stays on the same text when a second title makes it split elsewhere", async () => {
+    const { element, editor } = await present({ blocks: [h("t", "Report"), h("a", "Sales", 2), h("b", "Costs", 2), h("c", "Plans", 2)] });
+    expect(element.slides.map((s) => s.id)).toEqual(["t", "a", "b", "c"]);
+    element.open();
+    element.goTo("b");
+    await settle();
+    expect(slideLabel(element)).toBe("Slide 3 of 4: Costs");
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 4, block: h("z", "Appendix") }], actor: { kind: "user", id: "someone" } });
+    await settle();
+    // The report's slide holds "Costs" now, not the appendix.
+    expect(slideLabel(element)).toBe("Slide 1 of 2: Report");
+  });
+
   test("splits at H2 too with heading-level=2", async () => {
     const { element } = await present(deck, 'heading-level="2"');
     expect(element.slides.map((s) => s.id)).toEqual(["intro", "plan", "plan-detail", "q"]);

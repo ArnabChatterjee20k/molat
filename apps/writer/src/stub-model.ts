@@ -3,7 +3,7 @@
 import { deriveSkillMarkdown } from "./brand-voice.ts";
 import type { CheckKind } from "./check-result.ts";
 import type { Skill } from "./skill.ts";
-import type { WriterModel, WriterTask } from "./writer-model.ts";
+import type { Tone, WriterModel, WriterTask } from "./writer-model.ts";
 
 export const stubModelName = "demo-stub";
 
@@ -143,9 +143,44 @@ function commandAnswer(task: Extract<WriterTask, { kind: "command" }>): string {
   return "Next, we will cover how to turn offline mode on for a whole team.\n\n";
 }
 
+const toneLeads: Readonly<Record<Tone, string>> = { friendly: "Good news: ", formal: "Please note that ", confident: "Without a doubt, ", direct: "In short: " };
+
+/** The points in Markdown text: the items of a list, the rows of a table, and the sentences of everything else. */
+function pointsOf(markdown: string): string[] {
+  return markdown.split("\n").flatMap((line) => {
+    const text = line.replace(/<!--.*$/, "").replace(/^[\s>]*(?:#{1,6} |[-*+] (?:\[[ xX]\] )?|\d{1,9}[.)] )?/, "").trim();
+    if (/^[|:\s-]*$/.test(text)) return [];
+    if (text.startsWith("|")) return [text.split("|").map((cell) => cell.trim()).filter((cell) => cell !== "").join(": ")];
+    return text.split(/(?<=[.!?]) /).map((sentence) => sentence.trim()).filter((sentence) => sentence !== "");
+  });
+}
+
+function convertedAnswer({ to, markdown }: Extract<WriterTask, { kind: "convert" }>): string {
+  const points = pointsOf(markdown);
+  if (to === "list") return points.map((point) => `- ${point}\n`).join("");
+  return `| No. | Point |\n| --- | --- |\n${points.map((point, index) => `| ${index + 1} | ${point.replace(/(?<!\\)\|/g, "\\|")} |\n`).join("")}`;
+}
+
+/** A section for each top-level point of the outline, with the points under it as a list. */
+export function stubOutlineDraft(outline: string, skills: readonly Skill[] = []): string {
+  const lines = outline.split("\n").filter((line) => line.trim() !== "");
+  const isHeading = lines.some((line) => line.startsWith("#"));
+  const sections: string[] = [];
+  for (const line of lines) {
+    const text = line.replace(/^\s*(?:#{1,6} |[-*+] |\d{1,9}[.)] )?/, "").trim();
+    if (text === "") continue;
+    const isPoint = sections.length > 0 && (isHeading ? !line.startsWith("#") : /^\s/.test(line));
+    sections.push(isPoint ? `- ${text}\n` : `\n## ${text}\n\nIn this section, we look at ${lowerFirst(text)}.\n\n`);
+  }
+  return sections.join("").trimStart() + skills.map((skill) => `\n${styleOf(skill).closing}\n`).join("");
+}
+
 function answerFor(task: WriterTask): string {
   if (task.kind === "learn") return deriveSkillMarkdown(task.sample);
   if (task.kind === "draft") return stubDraftFor(task.skills);
+  if (task.kind === "outline") return stubOutlineDraft(task.outline, task.skills);
+  if (task.kind === "tone") return `${toneLeads[task.tone]}${lowerFirst(task.text.trim())}`;
+  if (task.kind === "convert") return convertedAnswer(task);
   if (task.kind === "check") return stubCheckAnswer(task.markdown, task.skills);
   return commandAnswer(task);
 }

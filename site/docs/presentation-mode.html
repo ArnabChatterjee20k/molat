@@ -69,7 +69,7 @@
 <p class="breadcrumb">Guides <span aria-hidden="true">/</span> <span>Presentation mode</span></p>
 <div class="page-head">
 <h1>Presentation mode</h1>
-<p class="lede">A document becomes a deck: each top-level heading or horizontal rule starts a slide. The deck follows edits live, so a document and its slides never drift apart.</p>
+<p class="lede">A document becomes a deck: each section heading or horizontal rule starts a slide. The deck follows edits live, so a document and its slides never drift apart.</p>
 </div>
 
 <section id="slides" class="prose">
@@ -78,11 +78,11 @@
 <div class="code-head"><span class="code-label">slides.ts</span><button type="button" class="copy-button" data-copy-target="code-27" data-js-only hidden>Copy</button></div>
 <pre id="code-27">import { toSlides } from &quot;@molat/present&quot;;
 
-const slides = toSlides(doc, { headingLevel: 1, splitOnRule: true, notesType: &quot;notes&quot; });
+const slides = toSlides(doc, { headingLevel: 2, splitOnRule: true, notesType: &quot;notes&quot; });
 <span class="c">// each slide: { index, id, title, body, notes }</span></pre>
 </div>
 <ul>
-<li><code>headingLevel</code> (default 1): headings at this level or above start a slide; deeper ones stay in the body.</li>
+<li><code>headingLevel</code> (1 to 6): headings at this level or above start a slide; deeper ones stay in the body. Left out, it is the highest level that the document has more than once. So a document with one title and several level 2 sections gives a title slide and a slide for each section, and one with several level 1 headings gives a slide for each of those. Set it to 1 to split only at level 1.</li>
 <li><code>splitOnRule</code> (default true): a horizontal rule starts a slide too.</li>
 <li><code>notesType</code> (default <code>"notes"</code>): top-level blocks of this type are speaker notes, never shown on the slide. <code>withSpeakerNotes()</code> adds such a block to a schema.</li>
 <li>Only top-level blocks split, and the audience never gets a blank slide.</li>
@@ -117,6 +117,7 @@ const pptx = await exportPptx(editor.doc);</pre>
 <p>Both return the file's bytes as a <code>Uint8Array</code> and need no DOM: <code>@molat/pdf</code> runs in Node, Bun, workers and browsers, and <code>@molat/convert</code> in Node and web workers. With <code>notesPages: true</code>, the PDF adds a page of speaker notes after each slide that has some. A slide with more text than fits is set in smaller type, down to 8 points; a longer one goes on over as many pages as it needs, with its title and <code>(2/3)</code> above the later ones. A <code>fontSize</code> or <code>headingLevel</code> out of range reads as the default.</p>
 <p>The PowerPoint file does the same: a slide's text is set down to half its size, and what doesn't fit goes on over more slides, with the title and <code>(2/3)</code>. Its charts, tables and pictures, and its notes, stay on the first.</p>
 <p>Charts and tables are part of both files. In PowerPoint a table is a real table whose cells you can edit, and a chart is a group of shapes and labels drawn from its data. A deck draws up to 100 charts and 5,000 table cells; past that a chart is written as its title and a table as lines of text.</p>
+<p>Emoji in a PDF are small pictures that copy and search as the emoji they are. In a browser or its workers they are drawn with the device’s own emoji font. Elsewhere, give <code>exportPdf</code> or <code>exportSlidesPdf</code> a <code>loadEmoji</code> function that returns a PNG or JPEG for an emoji, or an emoji font with outlines as <code>fonts.fallback</code>; without either they print as “?”. One export draws up to 500 different emoji.</p>
 <p>A chart that keeps its data in an uploaded file is written as its title unless you load the file: pass <code>loadChartFile: fetchChartData</code> (from <code>@molat/charts</code>) to <code>exportPdf</code>, <code>exportSlidesPdf</code>, <code>exportDocx</code>, <code>exportEpub</code> or <code>exportPptx</code>. One export draws up to 20 files and 6 million characters of data; a file that can’t be loaded, or past that, leaves the title.</p>
 <p>molat-server sends the live document as a deck at <code>GET /export/&lt;documentId&gt;/slides.pptx</code>, to a caller with read access (<code>Authorization: Bearer &lt;token&gt;</code>). <code>?headingLevel=2</code> and <code>?notesType=aside</code> split it as above. It refuses a document over the PDF export's size caps, and a deck over 32 MiB, with 413.</p>
 </section>

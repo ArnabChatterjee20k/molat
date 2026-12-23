@@ -624,40 +624,49 @@ type InlineContext = "block" | "heading" | "cell";
 function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): { text: string; usesDelimiters: boolean } {
   const isCell = context === "cell";
   let out = "";
+  // Asking `out` itself would copy it each time, which for many short runs takes their number squared.
+  let endsLine = false;
+  const add = (text: string): void => {
+    if (!text) return;
+    out += text;
+    endsLine = text.endsWith("\n");
+  };
   let usesDelimiters = false;
   const stack: { key: string; isLink: boolean; close: string }[] = [];
-  const keySets = inlines.map((inline) => new Set((inline.marks ?? []).filter((m) => m.type !== "code").map(markKey)));
-  const lone = escapesEveryUnderscore ? noneLone : loneDelimiters(inlines);
-  const keysAt = (i: number): Set<string> => keySets[i] ?? new Set();
-  const runLength = (key: string, from: number): number => {
-    let n = 0;
-    while (from + n < inlines.length && keysAt(from + n).has(key)) n++;
-    return n;
+  let openLinks = 0;
+  const closeLast = (): void => {
+    const { isLink, close } = stack.pop()!;
+    if (isLink) openLinks--;
+    add(close);
   };
+  const runLengths = markRunLengths(inlines);
+  const lone = escapesEveryUnderscore ? noneLone : loneDelimiters(inlines);
 
   inlines.forEach((inline, i) => {
-    const keys = keysAt(i);
+    const lengths = runLengths[i]!;
     let keep = 0;
-    while (keep < stack.length && keys.has(stack[keep]!.key)) keep++;
-    while (stack.length > keep) out += stack.pop()!.close;
+    while (keep < stack.length && lengths.has(stack[keep]!.key)) keep++;
+    while (stack.length > keep) closeLast();
     const open = new Set(stack.map((entry) => entry.key));
     const toOpen = (inline.marks ?? [])
       .filter((m) => m.type !== "code" && !open.has(markKey(m)))
-      .sort((a, b) => runLength(markKey(b), i) - runLength(markKey(a), i) || markKey(a).localeCompare(markKey(b)));
+      .sort((a, b) => lengths.get(markKey(b))! - lengths.get(markKey(a))! || markKey(a).localeCompare(markKey(b)));
     for (const m of toOpen) {
-      const syntax = markSyntax(m, emphasisAsHtml, stack.some((entry) => entry.isLink), isCell, writesReviewMarkup);
+      const syntax = markSyntax(m, emphasisAsHtml, openLinks > 0, isCell, writesReviewMarkup);
       usesDelimiters ||= syntax.isDelimiter;
-      out += syntax.open;
-      stack.push({ key: markKey(m), isLink: syntax.open === "[", close: syntax.close });
+      add(syntax.open);
+      const isLink = syntax.open === "[";
+      if (isLink) openLinks++;
+      stack.push({ key: markKey(m), isLink, close: syntax.close });
     }
     const isCode = inline.marks?.some((m) => m.type === "code" && !hasAttrs(m.attrs) && !hasAttrs(m.extra)) ?? false;
     const codeWithAttrs = inline.marks?.find((m) => m.type === "code" && (hasAttrs(m.attrs) || hasAttrs(m.extra)));
     let piece: string;
     if (isTextRun(inline)) {
       // Nothing after a heading's `#` or a cell's `|` starts a block.
-      const atLineStart = context === "block" && (out === "" || out.endsWith("\n")) && !hasAttrs(inline.extra);
+      const atLineStart = context === "block" && (out === "" || endsLine) && !hasAttrs(inline.extra);
       const next = inlines[i + 1];
-      const isInLink = stack.some((entry) => entry.isLink);
+      const isInLink = openLinks > 0;
       const place: TextPlace = { atLineStart, isCell, isInLink, isLast: next === undefined, isBeforeLink: next?.marks?.some((m) => m.type === "link") ?? false, lone, escapesEveryDelimiter: escapesEveryUnderscore, writesReviewMarkup };
       piece = isCode ? writeCode(inline.text, isCell, escapesEveryUnderscore, writesReviewMarkup) : escapeText(inline.text, place);
     } else {
@@ -672,14 +681,26 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
     }
     // A run's extra goes on a span inside its marks.
     if (isTextRun(inline) && hasAttrs(inline.extra)) piece = `${asCellTag(runExtraHtml(inline.extra).open, isCell)}${piece}${runExtraHtml(inline.extra).close}`;
-    out += piece;
+    add(piece);
   });
-  while (stack.length) out += stack.pop()!.close;
+  while (stack.length) closeLast();
   const text = keepEdgeSpaces(out);
   if (context !== "block" || !definitionStart.test(text)) return { text, usesDelimiters };
   // A link's own `[` can't be escaped, but readers ignore a `<wbr>`, and a definition can't come after one.
   const isLink = inlines[0]!.marks?.some((m) => m.type === "link") ?? false;
   return { text: `${isLink ? "<wbr>" : "\\"}${text}`, usesDelimiters };
+}
+
+/** For each inline, its marks other than code by key, each with how many inlines in a row from there have it. */
+function markRunLengths(inlines: readonly Inline[]): ReadonlyMap<string, number>[] {
+  const lengths = new Array<ReadonlyMap<string, number>>(inlines.length);
+  let next: ReadonlyMap<string, number> = new Map();
+  for (let i = inlines.length - 1; i >= 0; i--) {
+    const here = new Map<string, number>();
+    for (const m of inlines[i]!.marks ?? []) if (m.type !== "code") here.set(markKey(m), (next.get(markKey(m)) ?? 0) + 1);
+    lengths[i] = next = here;
+  }
+  return lengths;
 }
 
 /** What starts a link definition: a paragraph that does is read as one, also when the `]:` is in code or in a tag, and leaves no text. */
@@ -724,9 +745,9 @@ const escapedPipe = /(?<!\\)\\(?:\\\\)*\|/;
 function writeCode(text: string, isCell: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): string {
   // A code span can't hold a carriage return either: it would end the line.
   if (text.includes("\r") || (isCell && escapedPipe.test(text))) return `<code>${escapeText(text, { ...everyEscape, isCell, escapesEveryDelimiter: escapesEveryUnderscore, writesReviewMarkup })}</code>`;
-  const runs = (text.match(/`+/g) ?? []).map((run) => run.length);
+  const runs = new Set((text.match(/`+/g) ?? []).map((run) => run.length));
   let size = 1;
-  while (runs.includes(size)) size++;
+  while (runs.has(size)) size++;
   const fence = "`".repeat(size);
   const needsPadding = text.startsWith("`") || text.endsWith("`") || (text.startsWith(" ") && text.endsWith(" ") && /[^ ]/.test(text));
   const body = isCell ? text.replace(/\|/g, "\\|") : text;

@@ -520,7 +520,7 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   const result = plain(d, split);
   if (!result.ok) return result;
   // Splits made off this block before now follow its tail, which the new block holds.
-  const repointed = repointSplits(d, target.id, op.newBlockId);
+  const repointed = mode.isAddingLines ? ok() : repointSplits(d, target.id, op.newBlockId);
   if (!repointed.ok) return repointed;
   // Inside a new container the new block is new already; split off a new block it is part of that block's suggestion.
   if (inserted && inserted.id !== target.id) return ok();
@@ -528,15 +528,43 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   return plain(d, { type: "set_block", blockId: op.newBlockId, suggestion });
 }
 
+/** The suggested splits made off a block. */
+function splitsMadeOff(d: Draft, from: BlockId): BlockId[] {
+  return (d.splitOrigins ??= new SplitOrigins(d.run)).madeOff(from);
+}
+
 /** Points every split suggestion made off `from` at `to` instead. */
 function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
-  const { view } = d.run;
-  const splits = (d.splitOrigins ??= new SplitOrigins(d.run)).madeOff(from).filter((id) => id !== to);
+  return pointSplits(d, splitsMadeOff(d, from).filter((id) => id !== to), to);
+}
+
+function pointSplits(d: Draft, splits: readonly BlockId[], to: BlockId): Result {
   for (const blockId of splits) {
-    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...peekBlock(view, blockId)!.suggestion!, from: to } });
+    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...peekBlock(d.run.view, blockId)!.suggestion!, from: to } });
     if (!moved.ok) return moved;
   }
   return ok();
+}
+
+/**
+ * Runs `add`, which splits lines off the end of block `id`, each off the one before, and returns the last.
+ * Splits made off `id` before then follow that one, pointed there once instead of again for every line.
+ */
+export function addLinesAfter(d: Draft, id: BlockId, add: () => BlockId): Result {
+  const mode = d.suggest;
+  if (!mode) {
+    add();
+    return ok();
+  }
+  const splits = splitsMadeOff(d, id);
+  mode.isAddingLines = true;
+  let last: BlockId;
+  try {
+    last = add();
+  } finally {
+    delete mode.isAddingLines;
+  }
+  return pointSplits(d, splits, last);
 }
 
 /** A join made for real: split suggestions that point at the joined block now point at the block it joined. */

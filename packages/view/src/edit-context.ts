@@ -145,6 +145,7 @@ export function attachEditContext(host: InputHost): EditContextInput {
     const event = e as TextUpdateEvent;
     if (composition) {
       showComposition(event.selectionStart - (textWindow.starts[0] ?? 0));
+      host.showCaret();
       return;
     }
     const from = pointAt(event.updateRangeStart);
@@ -157,6 +158,7 @@ export function attachEditContext(host: InputHost): EditContextInput {
     if (from && to && !isSelectionRange) host.setSelection({ kind: "text", anchor: from, head: to });
     if (event.text) host.insertTyped(event.text);
     else if (event.updateRangeStart !== event.updateRangeEnd) deleteType && !isSelectionRange ? host.deleteBesideCaret(deleteType) : host.run("deleteSelection");
+    host.showCaret();
     sync();
   };
 
