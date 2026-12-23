@@ -18,6 +18,17 @@ const CSS = `
 .molat-view .molat-callout-icon svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .molat-view [data-callout-tone] > div > :first-child { margin-block-start: 0; }
 .molat-view [data-callout-tone] > div > :last-child { margin-block-end: 0; }
+.molat-view .molat-math { cursor: default; border-radius: 3px; white-space: normal; }
+.molat-view .molat-math-block { margin-block: 0.75em; padding: 0.25em 0.5em; overflow-x: auto; overflow-y: hidden; text-align: center; white-space: normal; cursor: default; border-radius: 4px; }
+.molat-view :is(.molat-math, .molat-math-block):hover { background-color: color-mix(in srgb, currentColor 6%, transparent); }
+.molat-view .molat-math-source { font-family: ui-monospace, monospace; font-size: 0.875em; white-space: pre-wrap; }
+.molat-view .molat-math-source[data-problem] { text-decoration: underline dotted color-mix(in srgb, currentColor 60%, transparent); text-underline-offset: 0.25em; }
+.molat-view .molat-math-note { font-size: 0.8125em; color: var(--molat-text-muted, inherit); }
+.molat-formula mtd[columnalign="left"] { text-align: left; }
+.molat-formula mtd[columnalign="right"] { text-align: right; }
+.molat-formula mtable[columnspacing] > mtr > mtd { padding-inline: 0; }
+.molat-formula mtable[columnspacing] > mtr > mtd:nth-child(2n + 3) { padding-inline-start: 2em; }
+.molat-formula menclose { border: 1px solid; padding: 0.2em 0.3em; }
 .molat-view [data-molat-unknown] { color: var(--molat-text-muted, inherit); border: 1px dashed currentColor; border-radius: 4px; cursor: default; }
 .molat-view div[data-molat-unknown] { margin: 0.25em 0; padding: 0.25em 0.5em; }
 .molat-view .molat-unknown-type { font-size: 0.85em; }

@@ -1,7 +1,7 @@
 // Suggestions: the toggle, the card and the panel on one editor, with the memory backend's suggestion details.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatBlockMenu, MolatEditor, MolatLinkPopover, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
+import type { MolatBlockMenu, MolatEditor, MolatLinkPopover, MolatMathPopover, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { createEditor, type Actor, type Block, type BlockSuggestion, type Doc, type Editor, type Mark } from "@molat/engine";
 import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
@@ -93,7 +93,7 @@ element.controller = editor;
 // An app would look its people up; suggestions carry only their ids.
 const names = new Map([[you.id, "You"], [writer.id, "Molat Writer"]]);
 element.authorNames = (author) => names.get(author.id);
-for (const control of document.querySelectorAll<MolatToolbar | MolatLinkPopover | MolatTableMenu | MolatBlockMenu>("molat-toolbar, molat-link-popover, molat-table-menu, molat-block-menu")) control.controller = editor;
+for (const control of document.querySelectorAll<MolatToolbar | MolatLinkPopover | MolatTableMenu | MolatBlockMenu | MolatMathPopover>("molat-toolbar, molat-link-popover, molat-table-menu, molat-block-menu, molat-math-popover")) control.controller = editor;
 const panel = document.getElementById("panel") as MolatSuggestionsPanel;
 panel.controller = editor;
 

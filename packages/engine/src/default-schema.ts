@@ -12,7 +12,7 @@ const optionalString: AttrSpec = { default: null, validate: isStringOrNull };
 // content over one URL; readers, writers and renderers check them with isSafeLinkUrl and
 // isSafeImageUrl before they follow or show one.
 
-const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout"];
+const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout", "math_block"];
 const isPositiveInteger = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
 const flag: AttrSpec = { default: false, validate: (value) => typeof value === "boolean" };
 // A cell names the table_column it starts in; its place in the row follows that column (see tableGrid).
@@ -52,6 +52,8 @@ export const defaultSchemaSpec: SchemaSpec = {
       kind: "atom",
       attrs: { src: requiredString, alt: optionalString, width: { default: null, validate: isSizeOrNull }, height: { default: null, validate: isSizeOrNull } },
     },
+    // A formula on a line of its own, as TeX. TeX that can't be drawn is kept, and shows as its source.
+    math_block: { kind: "atom", attrs: { tex: requiredString } },
     table: { kind: "container", children: ["table_caption", "table_column", "table_row"] },
     table_caption: { kind: "text" },
     table_column: {
@@ -84,6 +86,8 @@ export const defaultSchemaSpec: SchemaSpec = {
   atoms: {
     hard_break: {},
     mention: { attrs: { id: requiredString, label: optionalString } },
+    // A formula in a line of text, as TeX.
+    math: { attrs: { tex: requiredString } },
   },
   topLevel: flowBlocks,
   defaultBlock: "paragraph",

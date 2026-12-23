@@ -134,6 +134,9 @@ export const slashChoices: readonly BlockChoice[] = [
     command: "insertTable",
     args: { rows: 3, columns: 3, headerRow: true },
   },
+  // Chosen in the slash menu, these open the equation field; the args stand in for what is typed there.
+  { ...inserted("math_block", "Equation", "∑", ["math", "formula", "latex", "tex", "block equation"]), args: { type: "math_block", attrs: { tex: "x" } } },
+  { ...inserted("math", "Inline equation", "x²", ["math", "formula", "latex", "tex"]), args: { type: "math", attrs: { tex: "x" } } },
 ];
 
 /**

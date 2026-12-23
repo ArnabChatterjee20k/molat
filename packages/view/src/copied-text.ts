@@ -87,8 +87,10 @@ export function coversHeaderCell(range: Range, root: HTMLElement): boolean {
  */
 export function plainTextOf(holder: HTMLElement): string {
   const lines: string[] = [];
-  for (const block of holder.querySelectorAll(`[${BLOCK_ATTR}]`)) {
-    if (block.querySelector(`[${BLOCK_ATTR}]`)) continue;
+  const blocks = [...holder.querySelectorAll(`[${BLOCK_ATTR}]`)];
+  // Part of one line comes without its block.
+  for (const block of blocks.length > 0 ? blocks : [holder]) {
+    if (block !== holder && block.querySelector(`[${BLOCK_ATTR}]`)) continue;
     let line = "";
     const walker = holder.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {

@@ -53,9 +53,12 @@ export interface CommandArgs {
   toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId };
   /** Ticks or unticks the to-do items of the selection, or `blockId`. Ticks all of them unless all are ticked. */
   toggleChecked: { readonly blockId?: BlockId } | undefined;
+  /** Sets these attrs of the block `blockId` and keeps its others. `null` takes an attr off. */
+  setBlockAttrs: { readonly blockId: BlockId; readonly attrs: Attrs };
   indent: undefined;
   outdent: undefined;
   insertHardBreak: undefined;
+  /** Puts an atom in place of the selection. One put in place of an inline atom of its own type keeps that one's marks. */
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
   /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
   insertContent: { readonly blocks: readonly Block[] };
@@ -1551,6 +1554,15 @@ function toggleCheckedCommand(d: Draft, args: Record<string, unknown>): void {
   }
 }
 
+function setBlockAttrsCommand(d: Draft, args: Record<string, unknown>): void {
+  const { blockId, attrs } = args;
+  if (typeof blockId !== "string" || !isKept(d, blockId)) return badArgs("setBlockAttrs", "blockId must be the id of a block in the document.", "Pass { blockId, attrs }.");
+  if (typeof attrs !== "object" || attrs === null || Array.isArray(attrs)) return badArgs("setBlockAttrs", "attrs must be an object.", "Pass { blockId, attrs: { ... } }.");
+  const before = block(d, blockId).attrs ?? {};
+  const after = Object.fromEntries(Object.entries({ ...before, ...attrs }).filter(([name, value]) => value !== null || !Object.hasOwn(attrs, name))) as Attrs;
+  if (!attrsEqual(before, after)) step(d, { type: "set_block", blockId, attrs: after });
+}
+
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
 function wrapperTypes(d: Draft): string[] {
   const schema = d.state.schema;
@@ -1807,6 +1819,15 @@ function insertHardBreakCommand(d: Draft): void {
   setCaret(d, { blockId: target.id, offset: offset + 1 });
 }
 
+/** The inline atom of `type` that is all that is selected, or null. */
+function selectedAtom(d: Draft, type: string): Inline | null {
+  if (d.selection?.kind !== "text") return null;
+  const { from, to } = selectedRange(d, d.selection.anchor, d.selection.head);
+  if (from.blockId !== to.blockId || to.offset !== from.offset + 1) return null;
+  const inline = inlineAt(block(d, from.blockId).content ?? [], from.offset);
+  return inline && "type" in inline && inline.type === type ? inline : null;
+}
+
 function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   const type = args.type;
   const attrs = args.attrs;
@@ -1819,11 +1840,12 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
     return badArgs("insertAtom", `${JSON.stringify(type)} is not an atom type.`, `Use one of: ${names.join(", ")}.`);
   }
   const attrsField = attrs && Object.keys(attrs).length ? { attrs } : {};
+  const replaced = isInlineAtom ? selectedAtom(d, type) : null;
   replaceSelectionWithCaret(d);
   const point = requireCaret(d);
   if (isInlineAtom) {
     const offset = snapOffset(textOf(d, point.blockId), point.offset);
-    const marks = typingMarks(d, { blockId: point.blockId, offset });
+    const marks = replaced ? withoutSuggestionMarks(replaced.marks ?? []) : typingMarks(d, { blockId: point.blockId, offset });
     step(d, { type: "insert_inline", blockId: point.blockId, offset, inlines: [{ type, ...attrsField, ...(marks.length ? { marks } : {}) }] });
     setCaret(d, { blockId: point.blockId, offset: offset + 1 });
     return;
@@ -2433,6 +2455,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   toggleList: toggleListCommand,
   toggleContainer: toggleContainerCommand,
   toggleChecked: toggleCheckedCommand,
+  setBlockAttrs: setBlockAttrsCommand,
   indent: indentCommand,
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,

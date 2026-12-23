@@ -1,6 +1,6 @@
 # Molat in React, Vue, Svelte, Angular and plain HTML
 
-Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-table-menu>`, `<molat-block-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
+Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-table-menu>`, `<molat-block-menu>`, `<molat-math-popover>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
 
 Every React, Vue and Svelte example below is copied from a test fixture in `packages/elements/test/frameworks/fixtures/`. A test fails if this page and the fixture drift apart.
 

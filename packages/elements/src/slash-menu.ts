@@ -12,6 +12,8 @@ import { icons } from "./icons.ts";
 import { imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { addressProblem, isNetworkPath, linkProblem, normalizeHref, withHttps } from "./link-popover.ts";
+import type { MolatMathPopover } from "./math-popover.ts";
+import "./math-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
 import type { MolatTablePicker } from "./table-picker.ts";
@@ -172,6 +174,7 @@ export class MolatSlashMenu extends EditorElement {
         </ui-popover-content>
       </ui-popover>
       <molat-table-picker popup-only></molat-table-picker>
+      <molat-math-popover popup-only></molat-math-popover>
     `);
     this.#prompt = {
       popover: this.querySelector("ui-popover")!,
@@ -224,6 +227,7 @@ export class MolatSlashMenu extends EditorElement {
       detail.preventDefault();
       const query = typedQuery(controller, detail.match);
       if (choice.value === "table") this.#tablePicker().openAt(removing(query));
+      else if (choice.value === "math_block" || choice.value === "math") this.#mathPopover().insert(choice.value === "math" ? "inline" : "block", () => removing(this.#queryStillThere(controller, query)));
       else if (choice.input) this.#ask(choice, query);
       else choose(controller, choice, removing(query), query?.text.replace(/^\//, ""));
     });
@@ -231,6 +235,7 @@ export class MolatSlashMenu extends EditorElement {
 
   protected update(controller: EditorController): void {
     this.#tablePicker().controller = controller;
+    this.#mathPopover().controller = controller;
     if (isReadOnly(controller)) {
       // Without its editor the menu would stay as it is.
       if (this.#menu().open) this.#menu().api.setOpen(false);
@@ -521,6 +526,10 @@ export class MolatSlashMenu extends EditorElement {
 
   #tablePicker(): MolatTablePicker {
     return this.querySelector("molat-table-picker") as MolatTablePicker;
+  }
+
+  #mathPopover(): MolatMathPopover {
+    return this.querySelector("molat-math-popover") as MolatMathPopover;
   }
 
   #menu(): TriggerMenuElement {

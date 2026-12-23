@@ -1,6 +1,7 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { renderCallout } from "./callout.ts";
+import { renderInlineMath, renderMathBlock } from "./math.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
@@ -113,6 +114,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   heading: (b, d) => ({ dom: element(d, `h${headingLevel(b.attrs)}`) }),
   blockquote: (_b, d) => ({ dom: element(d, "blockquote") }),
   callout: renderCallout,
+  math_block: renderMathBlock,
   bullet_list: (_b, d) => ({ dom: element(d, "ul") }),
   ordered_list: (b, d) => {
     const ol = element(d, "ol");
@@ -215,6 +217,7 @@ export const defaultAtomRenderers: Readonly<Record<string, AtomRenderer>> = {
     span.textContent = `@${typeof a.attrs?.label === "string" ? a.attrs.label : String(a.attrs?.id ?? "")}`;
     return span;
   },
+  math: renderInlineMath,
 };
 
 function renderMark(mark: Mark, doc: Document, renderers: Renderers): HTMLElement {
