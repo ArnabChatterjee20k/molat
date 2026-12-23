@@ -3776,9 +3776,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const wraps = wrapsOf(own);
   let movedLines: Set<BlockId> | null = null;
   const movedSince = () => (movedLines ??= new Set(later.flatMap(({ applied: { op } }, i) => {
-    // A join taken back parts the lines and then moves the second home: that isn't moving it.
+    // A join taken back parts the lines and then moves the second home: that isn't moving it. Nor is
+    // joining them again, which is logged with a move to where the line already is (#1154).
     const before = later[i - 1]?.applied.op;
-    return op.type === "move_block" && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
+    return op.type === "move_block" && !isMoveToSamePlace(op) && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
   })));
   const isSuggested = own.some(({ applied: { op } }) => op.type === "add_mark" && op.mark.type === "deletion");
   // The texts the step put in that weren't found.
