@@ -29,7 +29,8 @@ export default defineConfig<InputModeOption>({
   // A retry shows whether a failure is flaky; failOnFlakyTests still fails the run.
   retries: isCI ? 1 : 0,
   failOnFlakyTests: isCI,
-  workers: isCI ? undefined : 1,
+  // By default Playwright uses half the cores, which left the suite close to the job's time limit.
+  workers: isCI ? "100%" : 1,
   reporter: isCI ? [["list"], ["github"]] : "list",
   use: { baseURL: `http://localhost:${port}`, trace: "retain-on-failure" },
   webServer: [
