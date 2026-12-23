@@ -3,6 +3,8 @@ import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { defaultMaxUpdateBytes } from "@molat/backend";
+import { splitUnderLimit } from "./update-batches.ts";
 import type { WebSocketConstructor } from "./platform.ts";
 
 /** Message tags on the wire, as molat-server reads them: a varUint tag, then the y-protocols payload. */
@@ -258,12 +260,19 @@ export class ServerConnection {
   sendUpdate(update: Uint8Array): void {
     // Before the server has joined us, edits wait: the step 2 we answer its step 1 with carries them, merged.
     if (!this.isOpen() || !this.hasAnsweredServer || this.isReadOnlyNow) return;
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, messageType.sync);
-    syncProtocol.writeUpdate(encoder, update);
-    this.send(encoding.toUint8Array(encoder));
-    this.countUpdateSent();
+    this.sendInParts(update, syncProtocol.messageYjsUpdate);
     this.scheduleConfirmation();
+  }
+
+  /**
+   * Sends an update as one message, or, when it is large (a long document pasted at once), as several the server
+   * takes: it closes the connection on a message over its limit. The first part has `syncType`, the others follow as updates.
+   */
+  private sendInParts(update: Uint8Array, syncType: number): void {
+    splitUnderLimit(update, defaultMaxUpdateBytes).forEach((part, i) => {
+      this.send(syncMessage(i === 0 ? syncType : syncProtocol.messageYjsUpdate, part));
+      this.countUpdateSent();
+    });
   }
 
   sendAwareness(update: Uint8Array): void {
@@ -384,8 +393,7 @@ export class ServerConnection {
       // nothing (the server would refuse local edits again), but still answer the handshake.
       const stateVector = readStateVector(payload);
       const update = this.isReadOnlyNow ? emptyUpdate : Y.encodeStateAsUpdate(doc, stateVector);
-      this.send(syncMessage(syncProtocol.messageYjsSyncStep2, update));
-      this.countUpdateSent();
+      this.sendInParts(update, syncProtocol.messageYjsSyncStep2);
       this.hasAnsweredServer = true;
       this.announcePresence();
       this.requestConfirmation(this.confirmableCount());

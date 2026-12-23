@@ -7,7 +7,7 @@ import { defaultProviders } from "./providers/index.ts";
 import { cleanText, htmlTokens } from "./text.ts";
 
 const STYLE = `
-:host { display: block; --ease-out: cubic-bezier(0.23, 1, 0.32, 1); color-scheme: light dark; }
+:host { display: block; --ease-out: cubic-bezier(0.23, 1, 0.32, 1); }
 :host([hidden]) { display: none; }
 /* In the editor: a gutter around the embed that isn't a control, so a click there selects the block. Layout doesn't move. */
 :host([data-block-id]) { padding: 6px; margin: -6px; border-radius: calc(var(--molat-embed-radius, 12px) + 6px); cursor: default; }
@@ -480,4 +480,10 @@ function lazyImage(className: string, src: string): HTMLImageElement {
   image.addEventListener("error", () => image.remove(), { once: true });
   image.src = src;
   return image;
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-embed": MolatEmbed;
+  }
 }

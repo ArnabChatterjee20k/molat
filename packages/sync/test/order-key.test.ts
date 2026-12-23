@@ -42,12 +42,24 @@ describe("order keys", () => {
     expect(first! < last!).toBe(true);
   });
 
-  it("repeated inserts at one spot grow keys slowly", () => {
-    let low = keyBetween(null, null);
-    const high = keyBetween(low, null);
-    for (let i = 0; i < 1000; i++) low = keyBetween(low, high);
-    // About one character per five inserts: the known worst case of midpoint keys (LAYOUT.md).
-    expect(low.length).toBeLessThan(250);
+  it("inserts one after another before the same block keep keys short, whatever keys are there already", () => {
+    for (const [first, high] of [["a0", "a1"], ["a0V", "a0W"], ["a0l", "a1"], ["a0z", "a1"], ["a0zzV", "a1"], ["a0az", "a0b"], ["a0a1V", "a0a2"], ["a0", "a001"]] as const) {
+      let low: string = first;
+      for (let i = 0; i < 30_000; i++) {
+        const next = keyBetween(low, high);
+        if (!(low < next && next < high && isOrderKey(next))) throw new Error(`"${next}" is not between "${low}" and "${high}"`);
+        low = next;
+      }
+      expect(low.length, `${first} … ${high}`).toBeLessThanOrEqual(14);
+    }
+  });
+
+  it("inserts one before another after the same block grow keys slowly", () => {
+    const low = keyBetween(null, null);
+    let high = keyBetween(low, null);
+    for (let i = 0; i < 1000; i++) high = keyBetween(low, high);
+    // About one character per five inserts: the known worst case (LAYOUT.md).
+    expect(high.length).toBeLessThan(250);
   });
 
   it("rejects bounds in the wrong order", () => {

@@ -1,5 +1,6 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
 import { markSuggestedBlock } from "./suggested-blocks.ts";
@@ -26,6 +27,8 @@ export interface Renderers {
   readonly blocks: Readonly<Record<string, BlockRenderer>>;
   readonly marks: Readonly<Record<string, MarkRenderer>>;
   readonly atoms: Readonly<Record<string, AtomRenderer>>;
+  /** Names the authors of block suggestions; those of marks are named by their renderers. */
+  readonly authorNames?: AuthorNames;
 }
 
 /** Text being composed by an input method, shown in place of `from..to` of a block until it is committed. */
@@ -465,8 +468,8 @@ export class BlockTree {
   readonly #deferred = new Set<BlockId>();
   /** The placeholders in the root, by the id of the first block each holds the place of. */
   #placeholders = new Map<BlockId, HTMLElement>();
-  /** The run of top-level blocks each placeholder stands for: its first block and how many. */
-  readonly #placeholderRuns = new WeakMap<HTMLElement, { readonly first: BlockId; readonly count: number }>();
+  /** The run of top-level blocks each placeholder stands for: its first block, where that is among the top-level blocks, and how many. */
+  readonly #placeholderRuns = new WeakMap<HTMLElement, { readonly first: BlockId; readonly start: number; readonly count: number }>();
   /** Blocks were drawn in place of a placeholder since the last `update`. */
   #isStale = false;
   /** Told when a placeholder is added or removed, so blocks are drawn as they come near the viewport. */
@@ -544,8 +547,7 @@ export class BlockTree {
     const run = this.#placeholderRuns.get(placeholder as HTMLElement);
     const blocks = this.#blocks;
     if (!run || !blocks || this.#placeholders.get(run.first) !== placeholder) return [];
-    const start = blocks.findIndex((block) => block.id === run.first);
-    return start < 0 ? [] : blocks.slice(start, start + run.count);
+    return blocks.slice(run.start, run.start + run.count);
   }
 
   /** The top-level blocks behind the placeholder whose first block is `firstId` (a copy of a placeholder carries that id). */
@@ -697,8 +699,8 @@ export class BlockTree {
       let em = 0;
       for (let i = start; i < start + count; i++) em += estimatedHeight(blocks[i]!);
       el.style.height = `${Math.round(em * 100) / 100}em`;
-      this.#placeholderRuns.set(el, { first, count });
     }
+    this.#placeholderRuns.set(el, { first, start, count });
     placeholders.set(first, el);
     return el;
   }
@@ -769,7 +771,7 @@ export class BlockTree {
       }
     }
     // A block just drawn has no marking yet; one kept is marked again only when its suggestion, type or attrs changed.
-    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) markSuggestedBlock(entry.dom, block);
+    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) markSuggestedBlock(entry.dom, block, this.#renderers.authorNames);
     entry.block = block;
     if (kind === "container" && walksChildren) {
       if (block.type === "table" && entry.contentDOM.tagName === "TABLE") this.#layoutTable(entry.contentDOM, block, force, preview, dropped);

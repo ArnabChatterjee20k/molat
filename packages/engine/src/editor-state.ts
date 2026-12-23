@@ -1,3 +1,4 @@
+import type { Schema } from "./create-schema.ts";
 import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 
@@ -12,6 +13,8 @@ export interface EditorController {
   readonly version: number;
   /** Who edits through this controller: `run` attributes its changes to this actor, and UI elements use it for transactions they apply. */
   readonly actor: Actor;
+  /** What the document may hold. Every `Editor` has one; UI elements read a document whose controller names none with the default schema. */
+  readonly schema?: Schema;
 
   /** Runs a named command, e.g. "toggleMark" with `{ type: "bold" }`. */
   run(command: string, args?: Readonly<Record<string, unknown>>, options?: RunOptions): Result;
@@ -56,4 +59,6 @@ export interface EditorChange {
   readonly docChanged: boolean;
   readonly selectionChanged: boolean;
   readonly actor: Actor;
+  /** True for a change from another replica (`applyRemote`). Its actor can still be this editor's own: one person can have two tabs. */
+  readonly isRemote?: boolean;
 }

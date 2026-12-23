@@ -488,7 +488,8 @@ describe("live replicas and a fresh load agree, around cycles and the limit", ()
     return all;
   }
 
-  it("after every peer change and local edit", () => {
+  // The parts share the runs, so each has a time limit of its own.
+  it.each([1, 2])("after every peer change and local edit, part %s", () => {
     fc.assert(
       fc.property(storedState, fc.array(step, { maxLength: 12 }), (parents, steps) => {
         const net = new Network();
@@ -544,7 +545,7 @@ describe("live replicas and a fresh load agree, around cycles and the limit", ()
         const joined = net.add("late", 3);
         expect(editorDoc(joined)).toEqual(editorDoc(a));
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 2) },
     );
   });
 });

@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Use a Git repo or an Obsidian vault</title>
 <meta name="description" content="Keep Molat documents as Markdown files in Git with @molat/backend-git: a working tree, an Obsidian vault, or a GitHub repository over the REST API, with history, restore and block-by-block merging.">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -121,6 +123,7 @@ version = result.version;</pre>
 <li>Lists, tables and quotes are merged inside: a different item or cell changed on each side merges cleanly, and one side can add, delete or move items, rows or columns while the other edits. The same item or cell changed on both sides, or items added, deleted or moved in the same list on both sides, is a conflict of the whole list or table. So is a rowspan or colspan changed on one side while the other adds, deletes or moves rows or columns, and any merge that would leave a table with overlapping cells or an empty slot neither side had.</li>
 <li>A block both sides changed (or one changed and the other deleted) is a <code>conflict</code> and nothing is written. With <code>blockConflicts: &quot;keep-both&quot;</code> the save goes through: their block stays, yours follows it as a copy with a new id, and <code>result.merge.conflicts</code> lists each one.</li>
 <li>The save writes a different document than the one it was given, so the caller must adopt <code>result.merge.doc</code>. A caller that keeps its own document would revert the outside changes with its next save. That is why merging is off by default.</li>
+<li>With <code>connectBackend</code>, leave it off for now: it doesn't take over the merged document yet (<a href="https://github.com/ArnabChatterjee20k/molat/issues/887">#887</a>), so the save after a merge would revert the outside change. With merging off, your version is kept as a draft instead.</li>
 <li>The merge needs the text the editor loaded: the store's last 32 loaded or saved files, else the file's latest commits. When it can't be found, or the file had no block ids, the save is a <code>conflict</code>. <code>restore</code> never merges.</li>
 </ul>
 </section>
@@ -130,7 +133,7 @@ version = result.version;</pre>
 <p><code>createGitHubStore</code> is the same store over the GitHub REST API, for a server, a worker or a browser. It uses <code>fetch</code> and has no other dependency.</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">github.ts</span><button type="button" class="copy-button" data-copy-target="code-51" data-js-only hidden>Copy</button></div>
-<pre id="code-51">import { createGitHubStore } from &quot;@molat/backend-git&quot;;
+<pre id="code-51">import { createGitHubStore } from &quot;@molat/backend-git/github&quot;;   <span class="c">// no Node built-ins, so a browser can load it</span>
 
 const documents = createGitHubStore({
   owner: &quot;acme&quot;,
@@ -139,13 +142,15 @@ const documents = createGitHubStore({
   folder: &quot;docs&quot;,                     <span class="c">// optional: documents live below this folder</span>
   token: () =&gt; installationToken(),   <span class="c">// or a fixed token string</span>
   actor: { kind: &quot;user&quot;, id: &quot;ann&quot; },
-  mergeOutsideEdits: true,            <span class="c">// optional, as on disk</span>
 });</pre>
 </div>
 <ul>
 <li><strong>The token</strong> is a fine-grained personal access token or a GitHub App installation token with Contents read and write on that repository. A function is called before every request, so it can hand over a fresh token. The token goes only in the <code>Authorization</code> header, only to the API's own origin, and never into an error message.</li>
+<li><strong>Behind the editor.</strong> <a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/github"><code>examples/backends/github</code></a> is a whole page on a repository: the file in the editor, its commits in the history panel, and a small vault to try it on.</li>
+<li><strong>One commit per pause.</strong> GitHub limits how many writes a token may make in an hour, so save some seconds after the last edit (<code>saveAfterMs</code> of <code>connectBackend</code>), not one.</li>
+<li><strong>Read-only.</strong> <code>load</code> says <code>isReadOnly</code> when the token's user can't push to the repository or it is archived. A token with less access than its user is found out by its first refused save.</li>
 <li><strong>The version is the file's Git blob id.</strong> A save sends it back with the write, so GitHub itself refuses the save when the file changed since: the check and the commit are one step.</li>
-<li><strong>Merging</strong> works as on disk. The text the editor loaded is the blob its version names, read from the blobs API when the store doesn't have it in memory.</li>
+<li><strong>Merging</strong> works as on disk, with the same <code>mergeOutsideEdits</code>. The text the editor loaded is the blob its version names, read from the blobs API when the store doesn't have it in memory.</li>
 <li><strong>History.</strong> <code>listHistory</code> reads the commits API (at most 100 entries), <code>loadAt</code> and <code>restore</code> work as on disk, and <code>listDocuments()</code> lists the Markdown files in <code>folder</code>.</li>
 </ul>
 </section>
@@ -167,7 +172,7 @@ const documents = createGitHubStore({
 </tbody>
 </table>
 </div>
-<p class="note">Not here yet: branch and pull request controls in <code>&lt;molat-editor&gt;</code>, and a store for the browser's own storage (<a href="https://github.com/ArnabChatterjee20k/molat/issues/476">#476</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
+<p class="note">Not here yet: branches and pull requests, and a store for a folder the browser opens itself (<a href="https://github.com/ArnabChatterjee20k/molat/issues/476">#476</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
 </section>
 
 <section id="history" class="prose">

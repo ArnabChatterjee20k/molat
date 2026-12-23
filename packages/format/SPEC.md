@@ -196,7 +196,11 @@ claimed, as brackets do. An opener with no close reads as the self-closing form:
 in the blocks after it.
 
 JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
-plus `&#32;` for a leading or trailing space.
+plus `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
+is written `\|` in text, code spans and link targets, and `&#124;` in a tag's attributes. Code a span can't
+hold (a carriage return, or in a cell a `\` right before a `|`) is written with `<code>`. In a code fence a
+carriage return is a line ending, so it reads back as a line feed. A NUL character reads back as U+FFFD, as
+CommonMark has it.
 
 **Custom blocks** (`defineBlock`, passed as `blocks` to `toMarkdown` and `fromMarkdown`). Every custom
 block, defined or not, can be written with the syntax above, which keeps its declared attrs and
@@ -218,8 +222,9 @@ before ids meant the syntax above have one), in order, to the `fromMarkdown` of 
 throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
 returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
 or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
-as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or with the fallback syntax when that doesn't. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
-don't offer lines.
+as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or, when a block still takes that line, as it is with a `<wbr>` after it: readers ignore that tag, and a line with a tag is never offered. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. A streaming read offers lines too,
+to the blocks its `blocks` option names, and reads the same blocks as `fromMarkdown` does. One difference is left: a
+link reference works only when its definition has arrived before it, in the text that is read with it.
 
 ## 5. Schema
 
@@ -229,11 +234,18 @@ they are, as the engine keeps them, and so is `extra`; a client without a featur
 For the names it knows:
 - attrs equal to their default are omitted; invalid values are dropped;
 - marks and atoms the block doesn't allow are dropped;
+- a mark that lacks an attr its type requires is dropped (its text stays), an atom that does is read as its text, and
+  what a block that does holds takes its place. An attr with a value its type refuses counts as missing. A block with
+  other attrs or `extra`, or whose content its parent can't take, is kept, so nothing is lost unseen; the engine then
+  refuses the document and names the block. In the text of a block of unknown type no attr is checked, as in the engine:
+  marks and atoms stay as written, except for the URLs §7 refuses;
 - a block of unknown type keeps the shape it was written in (see §4 and §6) and may sit anywhere,
   directly in a list, a table or a row included; what is inside it is read the same way;
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
   works, or replaced by its own children;
 - an empty container gets an empty default block when it allows one, and is dropped otherwise;
+- input that holds no block at all (nothing, only comments, an empty table) reads as one empty default block, as the
+  engine refuses a document without blocks. A streaming read gives no block for it, as it reads a part of a document;
 - the marks on a run are ordered as the schema lists mark types, then marks of unknown types.
 
 JSON needs no reader: `validateDoc(doc, schema)` checks a document from an agent or a store and
@@ -294,7 +306,8 @@ and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
 shading, so it is dropped), monospace font → code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
-the document, and comments, `<style>` and Office tags are dropped.
+the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
+document each must become, is in `test/fixtures/clipboard/`.
 
 A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
 from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
@@ -356,7 +369,7 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 
 | code | when |
 |---|---|
-| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or, for Markdown, needs more parsing work than the `maxWork` read option allows (default 120000: roughly a few thousand list items, table rows or paragraphs, or 70 KB of prose with a link or emphasis every few words; prose in ordinary lines up to 256 KiB fits; a backend that writes Markdown it reads back checks the same estimate on save), or a table has more than 1000 columns or 20,000 cells, or one read's tables have more than 50,000 cells together (padding and spans counted; §6 Tables) |
+| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or, for Markdown, needs more parsing work than the `maxWork` read option allows (default 120000: roughly a few thousand list items, table rows or paragraphs, or 70 KB of prose with a link or emphasis every few words; prose in ordinary lines up to 256 KiB fits; a backend that writes Markdown it reads back checks the same estimate on save), or, for HTML, has more elements, attributes and pieces of text than `maxWork` when it is set, or a table has more than 1000 columns or 20,000 cells, or one read's tables have more than 50,000 cells together (padding and spans counted; §6 Tables) |
 | `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included), or tables nest more than 16 deep in each other's cells |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |
@@ -488,7 +501,7 @@ With it, the spans become marks.
 The writer escapes what would be read as a span: `{>>` is always written `\{>>`. When it writes spans
 (`suggestions: "markup"` or `commentAnchors`), it also escapes a `{` that could join a neighbouring
 span: one followed by `++`, `--` or `==`, or by one or no such character at the end of its text; the
-same holds in link destinations and titles. Text reads back as written.
+same holds in link destinations and titles, where a backtick and a `<` that could start a tag are escaped too. Text reads back as written.
 
 **Limits.** The reader finds spans in one pass per paragraph: openers wait on a stack of at most 200
 per kind (more are text), and a suffix is looked for with cursors that only move forward and may not
