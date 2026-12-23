@@ -234,12 +234,14 @@ export function attachEditContext(host: InputHost): EditContextInput {
     // Deleting a word or line is the browser's, within the text it was given. At a block's edge it has none left to delete, so the blocks join.
     const isPlain = !event.ctrlKey && !event.metaKey && !event.altKey;
     let command: string | null = null;
+    // Beside whole blocks the browser has no text to delete either.
+    const isWholeBlocks = host.controller.selection.kind === "blocks";
     // Mod+Alt+Enter belongs to the page (the suggestion shortcut), not to the editor: it never splits a block.
     const isPageShortcut = event.altKey && (event.ctrlKey || event.metaKey);
     if (event.key === "Enter" && isPageShortcut) return;
     if (event.key === "Enter") command = event.shiftKey ? "insertHardBreak" : "splitBlock";
-    else if (event.key === "Backspace" && (isPlain || (isWordOrLineKey(event) && isCaretAt("start")))) command = "deleteBackward";
-    else if (event.key === "Delete" && (isPlain || (isWordOrLineKey(event) && isCaretAt("end")))) command = "deleteForward";
+    else if (event.key === "Backspace" && (isPlain || (isWordOrLineKey(event) && (isWholeBlocks || isCaretAt("start"))))) command = "deleteBackward";
+    else if (event.key === "Delete" && (isPlain || (isWordOrLineKey(event) && (isWholeBlocks || isCaretAt("end"))))) command = "deleteForward";
     if (!command) return;
     event.preventDefault();
     host.run(command);

@@ -147,7 +147,7 @@ export class SelectionMapping {
    * The DOM range last set for a block selection. Blocks under different parents can't be told
    * apart from a text range by shape, so this range reads back as that selection.
    */
-  #blockRange: { selection: Selection & { kind: "blocks" }; start: DOMPosition; end: DOMPosition; isAroundText: boolean } | null = null;
+  #blockRange: { selection: Selection & { kind: "blocks" }; start: DOMPosition; end: DOMPosition; isInText: boolean } | null = null;
   /** Where the DOM selection was when the model last had it. */
   #read: Pick<globalThis.Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset"> | null = null;
   /**
@@ -202,24 +202,24 @@ export class SelectionMapping {
     return node.parentNode === this.#root ? null : node.parentNode;
   }
 
-  /** First text block at or after the boundary point (node, offset), in document order. */
-  #textBlockAfter(node: Node, offset: number): RenderedBlock | undefined {
+  /** First block at or after the boundary point (node, offset), in document order, that `matches`: any text block unless it says otherwise. */
+  #blockAfter(node: Node, offset: number, matches: (entry: RenderedBlock) => boolean = isText): RenderedBlock | undefined {
     for (let n = node.childNodes[offset] ?? nodeAfter(node, this.#root); n; n = this.#next(n)) {
-      const entry = this.#textBlockAt(n);
-      if (entry) return entry;
+      const entry = isElement(n) ? this.#renderedAt(n) : undefined;
+      if (entry && matches(entry)) return entry;
     }
     return undefined;
   }
 
-  /** Last text block before the boundary point (node, offset), in document order. */
-  #textBlockBefore(node: Node, offset: number): RenderedBlock | undefined {
+  /** Last such block before the boundary point (node, offset), in document order. */
+  #blockBefore(node: Node, offset: number, matches: (entry: RenderedBlock) => boolean = isText): RenderedBlock | undefined {
     const after = node.childNodes[offset] ?? nodeAfter(node, this.#root);
     let n: Node | null;
     if (after) n = this.#previous(after);
     else for (n = this.#root; n.lastChild; ) n = n.lastChild;
     for (; n && n !== this.#root; n = this.#previous(n)) {
-      const entry = this.#textBlockAt(n);
-      if (entry) return entry;
+      const entry = isElement(n) ? this.#renderedAt(n) : undefined;
+      if (entry && matches(entry)) return entry;
     }
     return undefined;
   }
@@ -230,8 +230,8 @@ export class SelectionMapping {
     const parent = entry?.dom.parentNode;
     if (!entry || !parent) return {};
     const index = indexOf(entry.dom);
-    const before = this.#textBlockBefore(parent, index)?.block.id;
-    const after = this.#textBlockAfter(parent, index + 1)?.block.id;
+    const before = this.#blockBefore(parent, index)?.block.id;
+    const after = this.#blockAfter(parent, index + 1)?.block.id;
     return { ...(before ? { before } : {}), ...(after ? { after } : {}) };
   }
 
@@ -383,14 +383,33 @@ export class SelectionMapping {
    */
   #textIn({ blockIds }: Selection & { kind: "blocks" }, around: Range): Range | null {
     if (blockIds.length < 2 || isTableStructureType(this.#tree.get(blockIds[0]!)?.block.type ?? "")) return null;
-    const first = this.#textBlockAfter(around.startContainer, around.startOffset);
-    const last = this.#textBlockBefore(around.endContainer, around.endOffset);
+    const first = this.#blockAfter(around.startContainer, around.startOffset);
+    const last = this.#blockBefore(around.endContainer, around.endOffset);
     if (!first || !last || !around.intersectsNode(first.dom) || !around.intersectsNode(last.dom)) return null;
     const start = positionInBlock(first.contentDOM, 0);
     const end = positionInBlock(last.contentDOM, totalUnits(last.contentDOM));
     const range = this.#root.ownerDocument.createRange();
     range.setStart(start.node, start.offset);
     range.setEnd(end.node, end.offset);
+    return range;
+  }
+
+  /**
+   * A caret in the nearest text that shows, for blocks with other blocks without text on both sides, as the middle one
+   * of three images. Chromium keeps no selection there: the next key would act at the start of the document. Null when
+   * there is text beside them, for cells, or in a document without text.
+   */
+  #caretNear({ blockIds }: Selection & { kind: "blocks" }, around: Range): Range | null {
+    if (isTableStructureType(this.#tree.get(blockIds[0]!)?.block.type ?? "")) return null;
+    const { startContainer, startOffset, endContainer, endOffset } = around;
+    const [before, after] = [this.#blockBefore(startContainer, startOffset, isLeaf), this.#blockAfter(endContainer, endOffset, isLeaf)];
+    if ((before && isShownText(before)) || (after && isShownText(after))) return null;
+    const textBefore = this.#blockBefore(startContainer, startOffset, isShownText);
+    const near = textBefore ?? this.#blockAfter(endContainer, endOffset, isShownText);
+    if (!near) return null;
+    const { node, offset } = positionInBlock(near.contentDOM, textBefore ? totalUnits(near.contentDOM) : 0);
+    const range = this.#root.ownerDocument.createRange();
+    range.setStart(node, offset);
     return range;
   }
 
@@ -404,13 +423,16 @@ export class SelectionMapping {
   }
 
   /**
-   * After a click: a caret the browser left where it was, in blocks with no more text than an empty line, is only a
-   * caret again. Returns whether it stood for the blocks.
+   * For a press: what makes the caret only a caret again when the browser, once it has handled the press, left it where
+   * it stood for the blocks selected before it, in text the person clicked. It returns whether it did.
    */
-  forgetBlocksAtCaret(): boolean {
-    if (!this.#blockRange?.isAroundText || !this.#root.ownerDocument.getSelection()?.isCollapsed) return false;
-    this.#blockRange = null;
-    return true;
+  leavingBlocksByClick(): () => boolean {
+    const held = this.#blockRange;
+    return () => {
+      if (!held?.isInText || this.#blockRange !== held || !this.#root.ownerDocument.getSelection()?.isCollapsed) return false;
+      this.#blockRange = null;
+      return true;
+    };
   }
 
   /**
@@ -419,7 +441,7 @@ export class SelectionMapping {
    */
   leavingBlocks(end: "start" | "end"): (() => void) | null {
     const held = this.#blockRange;
-    if (!held?.isAroundText) return null;
+    if (!held?.isInText) return null;
     return () => {
       const sel = this.#root.ownerDocument.getSelection();
       if (!sel) return;
@@ -570,15 +592,20 @@ export class SelectionMapping {
     }
     const around = this.#rangeAround(selection);
     if (!around) return;
-    const text = this.#textIn(selection, around);
+    const text = this.#textIn(selection, around) ?? this.#caretNear(selection, around);
     const range = text ?? around;
-    const set = { selection, isAroundText: text !== null, start: { node: range.startContainer, offset: range.startOffset }, end: { node: range.endContainer, offset: range.endOffset } };
+    const set = { selection, isInText: text !== null, start: { node: range.startContainer, offset: range.startOffset }, end: { node: range.endContainer, offset: range.endOffset } };
     // Recorded first: a selectionchange that fires during the call must already read it back as this selection.
     this.#blockRange = set;
     sel.setBaseAndExtent(set.start.node, set.start.offset, set.end.node, set.end.offset);
     this.#blockRange = set;
   }
 }
+
+const isText = (entry: RenderedBlock): boolean => entry.kind === "text";
+const isLeaf = (entry: RenderedBlock): boolean => entry.kind !== "container";
+/** Whether a block is text that isn't in something hidden. */
+const isShownText = (entry: RenderedBlock): boolean => isText(entry) && (entry.dom.checkVisibility?.() ?? true);
 
 export function samePoint(a: Point, b: Point): boolean {
   return a.blockId === b.blockId && a.offset === b.offset;

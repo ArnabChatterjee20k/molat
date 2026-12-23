@@ -267,3 +267,109 @@ test("Mod+A in a large document that ends with an image off screen selects the i
   await page.keyboard.press("Backspace");
   expect(await page.evaluate(() => window.bench.editor.doc.blocks.map((part) => part.content?.length))).toEqual([0]);
 });
+
+/** What is selected: the ids of whole blocks, or the block and offset of a caret. */
+const selected = (page: Page): Promise<string> =>
+  page.evaluate(() => {
+    const { selection } = window.molatDemo.a;
+    return selection.kind === "blocks" ? selection.blockIds.join() : `${selection.head.blockId}:${selection.head.offset}`;
+  });
+
+const image = (id: string): Block => ({ ...textless.image, id });
+const contents = (id: string): Block => ({ ...textless["table of contents"], id });
+const rows: Record<string, readonly Block[]> = {
+  "three images": [image("1"), image("2"), image("3")],
+  "an image between two tables of contents": [contents("1"), image("2"), contents("3")],
+  "a table of contents between images": [image("1"), contents("2"), image("3")],
+};
+
+for (const [name, row] of Object.entries(rows)) {
+  const title: Block = { id: "heading", type: "heading", content: [{ text: "Title" }] };
+  const blocks = [title, paragraph("above", "Some words"), ...row, paragraph("below", "End")];
+  const types = row.map(({ type }) => `<${type}>`);
+
+  test(`the middle one of ${name} can be selected, and keys act on it`, async ({ page, inputMode }) => {
+    await openWith(page, inputMode, blocks);
+    const select = async () => {
+      const box = (await block(page, "2").boundingBox())!;
+      await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+      await settle(page);
+      expect(await selected(page)).toBe("2");
+      expect(await page.evaluate(() => getComputedStyle(document.querySelector("#pane-a .molat-view")!).caretColor)).toBe("rgba(0, 0, 0, 0)");
+    };
+    await block(page, "below").click();
+    const before = ["Title", "Some words", ...types, "End"];
+    const without = ["Title", "Some words", types[0], types[2], "End"];
+    for (const [key, after] of [["Backspace", without], ["Delete", without], ["ControlOrMeta+Backspace", without], ["ControlOrMeta+Delete", without], ["ControlOrMeta+x", without], ["ControlOrMeta+c", before], ["Shift", before]] as const) {
+      await select();
+      await page.keyboard.press(key);
+      await settle(page);
+      const now = await outline(page);
+      expect(now.filter((text) => text !== ""), key).toEqual(after);
+      if (after === before) expect(await selected(page), key).toBe("2");
+      else {
+        await page.keyboard.press("ControlOrMeta+z");
+        expect(await outline(page), key).toEqual(before);
+      }
+    }
+    for (const key of ["Q", "Enter"]) {
+      await select();
+      await page.keyboard.press(key);
+      const now = await outline(page);
+      expect([now[0], now[1], now.at(-1)], key).toEqual(["Title", "Some words", "End"]);
+      expect(now, key).not.toEqual(before);
+      await page.keyboard.press("ControlOrMeta+z");
+      expect(await outline(page), key).toEqual(before);
+    }
+    // A click in the text the browser's caret is held in is only a click.
+    await select();
+    const words = (await block(page, "above").boundingBox())!;
+    await page.mouse.click(words.x + words.width - 4, words.y + words.height / 2);
+    await settle(page);
+    expect(await selected(page)).toBe("above:10");
+    await page.keyboard.type("!");
+    expect(await outline(page)).toEqual(["Title", "Some words!", ...types, "End"]);
+  });
+
+  test(`arrows go over ${name} one by one`, async ({ page, inputMode }) => {
+    await openWith(page, inputMode, blocks);
+    for (const [forward, back] of [["ArrowRight", "ArrowLeft"], ["ArrowDown", "ArrowUp"]] as const) {
+      await block(page, "above").click();
+      await page.keyboard.press("End");
+      for (const [key, stops] of [[forward, ["1", "2", "3", "below:0"]], [back, ["3", "2", "1", "above:10"]]] as const) {
+        for (const stop of stops) {
+          await page.keyboard.press(key);
+          await settle(page);
+          expect(await selected(page), key).toBe(stop);
+        }
+      }
+    }
+  });
+}
+
+test("arrows go from one end to the other past images and dividers, and stay at an end without text", async ({ page, inputMode }) => {
+  const divider = (id: string): Block => ({ ...textless.divider, id });
+  await openWith(page, inputMode, [divider("d1"), image("1"), paragraph("a", "one"), divider("d2"), image("2"), divider("d3"), image("3"), paragraph("b", "two"), image("4"), divider("d4")]);
+  for (const [forward, back] of [["ArrowRight", "ArrowLeft"], ["ArrowDown", "ArrowUp"]] as const) {
+    await block(page, "a").click();
+    await page.keyboard.press("End");
+    for (const [key, stops] of [[forward, ["2", "3", "b:0"]], ["End", ["b:3"]], [forward, ["4", "4"]], [back, ["b:3"]], ["Home", ["b:0"]], [back, ["3", "2", "a:3"]], ["Home", ["a:0"]], [back, ["1", "1"]], [forward, ["a:0"]]] as const) {
+      for (const stop of stops) {
+        await page.keyboard.press(key);
+        await settle(page);
+        expect(await selected(page), key).toBe(stop);
+      }
+    }
+  }
+});
+
+test("an image stays selected while someone else writes in the text beside the row", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [paragraph("above", "one"), image("1"), image("2"), image("3")]);
+  await block(page, "2").click();
+  const result = await page.evaluate(() => window.molatDemo.a.applyRemote({ ops: [{ type: "insert_inline", blockId: "above", offset: 0, inlines: [{ text: "By Ben: " }] }], actor: { kind: "user", id: "ben" } } as never));
+  expect(result).toMatchObject({ ok: true });
+  await settle(page);
+  expect(await selected(page)).toBe("2");
+  await page.keyboard.press("Delete");
+  expect(await outline(page)).toEqual(["By Ben: one", "<image>", "<image>"]);
+});

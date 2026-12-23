@@ -637,6 +637,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     const sel = this.controller.selection;
     const isCells = sel.kind === "blocks" && sel.blockIds.every((id) => isTableCellType(this.tree.get(id)?.block.type ?? ""));
     this.root.classList.toggle("molat-cells-selected", isCells);
+    this.root.classList.toggle("molat-blocks-selected", sel.kind === "blocks");
     if (sel.kind !== "blocks") return;
     for (const id of sel.blockIds) {
       const entry = this.tree.get(id);
@@ -712,12 +713,13 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
     // With Shift held, the press extends the selection that was there, so that one has to be back first.
     if (!event.shiftKey) {
+      const leaveBlocks = this.mapping.leavingBlocksByClick();
       this.#pressTimer = setTimeout(() => {
         this.#pressTimer = undefined;
         // Not when a control inside a block has the focus: putting the selection back would take it away.
         if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
         this.#restoreSelection();
-        if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
+        if (leaveBlocks()) this.readDOMSelection();
       });
     }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
@@ -731,6 +733,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
     event.preventDefault();
     if (!this.hasFocus()) this.root.focus({ preventScroll: true });
+    // The press has selected the block: nothing is left to do for the caret.
+    clearTimeout(this.#pressTimer);
+    this.#pressTimer = undefined;
     this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
     this.mapping.setDOMSelection(this.controller.selection);
   }
@@ -1321,21 +1326,24 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     const isRtl = isAcross && this.root.ownerDocument.defaultView?.getComputedStyle(from.dom).direction === "rtl";
     const isForward = arrow === "down" || (isAcross && (arrow === "right") !== isRtl);
     if (sel.kind === "blocks") {
-      if (sel.blockIds.length > 1 || !arrowStops.has(from.block.type)) return false;
+      if (sel.blockIds.length > 1 || from.kind !== "atom") return false;
     } else {
       const edge = { blockId: from.block.id, offset: isForward ? blockText(from.block).length : 0 };
       if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
       if (isAcross ? sel.head.offset !== edge.offset : !this.#isOnLineOf(this.rectOf(sel), edge)) return false;
     }
-    const next = blockBeside(this.controller.doc, from.block.id, isForward);
-    if (next && arrowStops.has(next.type)) {
+    const { doc } = this.controller;
+    let next = blockBeside(doc, from.block.id, isForward);
+    // Dividers are passed over.
+    while (next?.type === "horizontal_rule") next = blockBeside(doc, next.id, isForward);
+    if (next && (arrowStops.has(next.type) || (sel.kind === "blocks" && !next.content))) {
       const selection: Selection = { kind: "blocks", blockIds: [next.id] };
       this.setSelection(selection);
       this.mapping.setDOMSelection(selection);
     } else if (next?.content && sel.kind === "blocks") {
       const point = { blockId: next.id, offset: isForward ? 0 : blockText(next).length };
       this.setSelection({ kind: "text", anchor: point, head: point });
-    } else return false;
+    } else if (next || sel.kind !== "blocks") return false;
     event.preventDefault();
     return true;
   }
@@ -1636,7 +1644,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
       this.run("deleteForward");
     } else if (RANGE_DELETES.has(type)) {
       const before = this.controller.selection;
-      this.#selectTargetRange(event);
+      // The browser's range for whole blocks can be in the text beside them.
+      if (before.kind === "text") this.#selectTargetRange(event);
       const sel = this.controller.selection;
       if (!isCaret(sel)) isCaret(before) ? this.deleteBesideCaret(type) : this.run("deleteSelection");
       else if (type === "deleteSoftLineBackward" && before === sel && this.#selectLineBeforeWrap()) this.deleteBesideCaret(type);
