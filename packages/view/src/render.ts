@@ -41,8 +41,9 @@ export interface CompositionPreview {
 export interface RenderedBlock {
   block: Block;
   readonly kind: BlockKind;
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement;
+  /** Replaced by `drawCellAs` when a table cell starts or stops being a header; every other block keeps its element. */
+  dom: HTMLElement;
+  contentDOM: HTMLElement;
   readonly update?: (block: Block) => boolean;
 }
 
@@ -423,6 +424,24 @@ function setCellSpans(el: HTMLElement, rowspan: number, colspan: number): void {
   const cell = el as HTMLTableCellElement;
   if (cell.rowSpan !== rowspan) cell.rowSpan = rowspan;
   if (cell.colSpan !== colspan) cell.colSpan = colspan;
+}
+
+/**
+ * Draws a cell as a `<th>` or a `<td>`, moving what it holds into the new element. Whether a cell is a
+ * header depends on its row and column too, and they can change while the cell itself doesn't. An
+ * element that is neither (a custom renderer's) is left alone.
+ */
+function drawCellAs(entry: RenderedBlock, tag: "TH" | "TD"): void {
+  const { dom } = entry;
+  if (dom.tagName === tag || entry.contentDOM !== dom || (dom.tagName !== "TD" && dom.tagName !== "TH")) return;
+  const cell = element(dom.ownerDocument, tag === "TH" ? "th" : "td");
+  for (const { name, value } of [...dom.attributes]) cell.setAttribute(name, value);
+  cell.removeAttribute("scope");
+  // The view marks selected cells after each update, on the elements it finds then.
+  cell.classList.remove("molat-selected");
+  cell.append(...dom.childNodes);
+  dom.replaceWith(cell);
+  entry.dom = entry.contentDOM = cell;
 }
 
 export function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
@@ -824,14 +843,18 @@ export class BlockTree {
     const placed: { column: number; el: HTMLElement }[] = [];
     const hidden: HTMLElement[] = [];
     for (const child of row.children ?? []) {
-      const cell = this.#renderBlock(child, force, preview, dropped).dom;
+      const cellEntry = this.#renderBlock(child, force, preview, dropped);
+      const place = layout?.grid.placeOfCell(child.id);
+      const column = place && layout?.grid.columns[place.column];
+      const isInHeaderColumn = column?.attrs?.header === true;
+      drawCellAs(cellEntry, child.type === "table_header" || isHeaderRow || isInHeaderColumn ? "TH" : "TD");
+      const cell = cellEntry.dom;
       if (!layout) {
         setCellSpans(cell, 1, 1);
         if (cell.hidden) cell.hidden = false;
         placed.push({ column: placed.length, el: cell });
         continue;
       }
-      const place = layout.grid.placeOfCell(child.id);
       if (!place || place.row !== r) {
         if (!cell.hidden) cell.hidden = true;
         hidden.push(cell);
@@ -839,12 +862,11 @@ export class BlockTree {
       }
       if (cell.hidden) cell.hidden = false;
       setCellSpans(cell, place.rowspan, place.colspan);
-      const column = layout.grid.columns[place.column];
       const align = column?.attrs?.align;
       const textAlign = typeof align === "string" && ALIGNMENTS.has(align) ? align : "";
       if (cell.style.textAlign !== textAlign) cell.style.textAlign = textAlign;
       if (cell.tagName === "TH") {
-        const scope = isHeaderRow ? "col" : column?.attrs?.header === true ? "row" : "";
+        const scope = isHeaderRow ? "col" : isInHeaderColumn ? "row" : "";
         if (scope) cell.setAttribute("scope", scope);
         else cell.removeAttribute("scope");
       }

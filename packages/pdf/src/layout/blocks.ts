@@ -123,6 +123,8 @@ interface Flow {
   chartCount: number;
   /** Characters of SVG read for the charts drawn so far; past `maxChartSvgLength` a chart is written as its title. */
   chartSvgLength: number;
+  /** Part of a table row taller than the column was left out. */
+  isCutOff: boolean;
 }
 
 /** Space around blocks, in multiples of the body size. */
@@ -160,9 +162,9 @@ const headingScale = [2, 1.6, 1.35, 1.15, 1.05, 1] as const;
 /** Points per CSS pixel. */
 const pointsPerPixel = 0.75;
 
-export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput): { fragments: Fragment[]; root: StructNode } {
+export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput): { fragments: Fragment[]; root: StructNode; isCutOff: boolean } {
   const root: StructNode = { role: "Document", children: [] };
-  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0, chartCount: 0, chartSvgLength: 0 };
+  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0, chartCount: 0, chartSvgLength: 0, isCutOff: false };
   const place: Place = {
     x: input.x,
     width: input.width,
@@ -174,7 +176,7 @@ export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput):
     isBold: false,
   };
   for (const block of blocks) layoutBlock(block, place, flow, root);
-  return { fragments: flow.fragments, root };
+  return { fragments: flow.fragments, root, isCutOff: flow.isCutOff };
 }
 
 function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode): void {
@@ -603,11 +605,12 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       nesting: place.nesting + 1,
       isBold: isHeader,
     };
-    const inner: Flow = { input: { ...flow.input, x, width }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength };
+    const inner: Flow = { input: { ...flow.input, x, width }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength, isCutOff: flow.isCutOff };
     for (const block of cell.block.children ?? []) layoutBlock(block, cellPlace, inner, cellNode);
     flow.quoteCount = inner.quoteCount;
     flow.chartCount = inner.chartCount;
     flow.chartSvgLength = inner.chartSvgLength;
+    flow.isCutOff = inner.isCutOff;
     let top = 0;
     const items = inner.fragments.map((fragment, index) => {
       const space = index === 0 ? 0 : fragment.spaceBefore;
@@ -650,6 +653,7 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
   const clip = (group: { start: number; end: number }, room: number) => {
     let left = room;
     for (let row = group.start; row <= group.end; row++) {
+      if (heights[row]! > left + 0.01) flow.isCutOff = true;
       heights[row] = Math.min(heights[row]!, Math.max(0, left));
       left -= heights[row]!;
     }
