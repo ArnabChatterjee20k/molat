@@ -29,7 +29,8 @@ export function timeFastest<T>(fn: () => T, runs = 3): { ms: number; value: T } 
   return { ms, value };
 }
 
-// The same for work that returns a promise.
+// The same for work that returns a promise. Such work may wait, for a timer or a socket, and a wait that
+// lasts too long is something to catch, so a run counts as its elapsed time.
 export async function timeFastestAsync<T>(fn: () => Promise<T>, runs = 3): Promise<{ ms: number; value: T }> {
   let ms = Infinity;
   let value!: T;
@@ -37,6 +38,20 @@ export async function timeFastestAsync<T>(fn: () => Promise<T>, runs = 3): Promi
     const start = performance.now();
     value = await fn();
     ms = Math.min(ms, performance.now() - start);
+  }
+  return { ms, value };
+}
+
+// For work that returns a promise but only computes: like `timeFastest`, it leaves out time spent off the
+// CPU. Don't use it where a wait, a retry or another process's work is part of what the test guards.
+export async function timeFastestComputing<T>(fn: () => Promise<T>, runs = 3): Promise<{ ms: number; value: T }> {
+  let ms = Infinity;
+  let value!: T;
+  for (let run = 0; run < runs; run++) {
+    const start = performance.now();
+    const cpuStart = cpuMs();
+    value = await fn();
+    ms = Math.min(ms, performance.now() - start, cpuMs() - cpuStart);
   }
   return { ms, value };
 }
