@@ -3,7 +3,7 @@ import { calloutTone, defaultSchema, findBlockSuggestions, isCalloutTone, isText
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { isPortableId, writeColumnsComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
-import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
+import { dataAttrs, dataExtra, escapeHtmlAttr, isMediaBlock, markHtml, mediaHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { writeInlineHtml } from "../html/write.ts";
 import { blockTypeToken, idsToken, suggestionTokens } from "./block-comment.ts";
@@ -78,6 +78,9 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   horizontal_rule: noAttrs,
   table_of_contents: ["depth"],
   image: ["src", "alt", "title", "width", "height", "align", "caption"],
+  video_player: ["src", "name", "caption"],
+  audio_player: ["src", "name", "caption"],
+  file_download: ["src", "name", "size", "caption"],
   table: noAttrs,
 };
 
@@ -198,6 +201,10 @@ class MarkdownWriter {
         // An `<img>` tag is never offered to a custom block.
         return [isTakenLine(this.lineBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
       }
+      case "video_player":
+      case "audio_player":
+      case "file_download":
+        return [joinSpace(mediaHtml(block), id)];
       case "blockquote":
         return this.quote(block, path);
       case "callout":
@@ -392,6 +399,10 @@ function isNative(block: Block, parentType: string | null): boolean {
       return !block.content && !block.children && isPlainContents(attrs);
     case "image":
       return !block.content && !block.children && typeof attrs.src === "string";
+    case "video_player":
+    case "audio_player":
+    case "file_download":
+      return isMediaBlock(block);
     case "blockquote":
       return hasChildren(block);
     case "callout":

@@ -82,7 +82,7 @@ Rules:
 
 ```ts
 interface AssetStore {
-  upload(file: Blob, context: { documentId: string; name: string }): Promise<{ url: string }>;
+  upload(file: Blob, context: { documentId: string; name: string; kind?: "image" | "video" | "audio" | "file" }): Promise<{ url: string }>;
   remove?(url: string, context: { documentId: string }): Promise<void>;
 }
 ```
@@ -90,7 +90,8 @@ interface AssetStore {
 Rules:
 
 - `upload` resolves once the file is stored, with an http(s) URL that everyone who can read the document can load.
-- The editor uses the URL only if it passes `isSafeImageUrl` (images) or `isSafeLinkUrl` (files) from `@molat/engine`.
+- The editor uses the URL only if it passes `isSafeImageUrl` (images) or `isSafeMediaSrc` (videos, sounds and other files) from `@molat/engine`.
+- `context.kind` says what the file is for: something to show, to play, or to download. Without it, the file is an image. Reject a kind you don't take, or a file that isn't of it, with `invalid`. Serve a `file` as a download (`Content-Disposition: attachment`), so an uploaded page never opens as one.
 - Over your size limit, reject with `too-large`.
 - On your backend, the file's bytes, type and name are untrusted. Check the type from the bytes, cap the size, and don't serve uploads from your app's own origin.
 - `remove` is optional. The editor calls it only for a file it has just uploaded and never put in the document: the person cancelled, chose Remove file, or closed the panel. It deletes the file, and resolves too when the file is already gone. It needs the access `upload` needs.
@@ -99,7 +100,7 @@ Rules:
 
 ### In the editor
 
-Set `assets` and `documentId` on `<molat-editor>`, once. A `<molat-slash-menu>` pointed at that editor reads them: the Image popover then offers a file, and an image pasted into the editor is uploaded and inserted.
+Set `assets` and `documentId` on `<molat-editor>`, once. A `<molat-slash-menu>` pointed at that editor reads them: Image, Video, Audio and File then offer an upload, and an image pasted into the editor is uploaded and inserted. Images can be up to 10 MB and the others up to 100 MB, unless your backend takes less.
 
 ```ts
 const editor = document.querySelector("molat-editor")!;
@@ -113,13 +114,15 @@ Both are plain properties (set again, or `null`, at any time). Setting `assets` 
 
 `createMolatBackend` returns an `assets` store, and `createMolatAssetStore({ url, identity })` from `@molat/backend-molat` makes one on its own. It talks to the server's upload endpoint:
 
-- `POST /assets/<documentId>` with `Authorization: Bearer <token>` and the image bytes as the body. The token needs `edit` access to the document. Answers `201 {"url": "/assets/<documentId>/<name>"}`; the store returns that address made absolute on the server's origin.
-- `GET /assets/<documentId>/<name>` serves it back. An `<img>` can't send a token, so the 128-bit random `<name>` is what grants reading: treat the address as a secret link. The response carries `Content-Type` from the bytes sniffed at upload, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline; filename="<name>"` and a sandboxing `Content-Security-Policy`.
+- `POST /assets/<documentId>` with `Authorization: Bearer <token>` and the file's bytes as the body. `?kind=video`, `audio` or `file` says what it is for; without it, an image. The token needs `edit` access to the document. Answers `201 {"url": "/assets/<documentId>/<name>"}`; the store returns that address made absolute on the server's origin.
+- `GET /assets/<documentId>/<name>` serves it back. An `<img>` can't send a token, so the 128-bit random `<name>` is what grants reading: treat the address as a secret link. The response carries `Content-Type` from the bytes sniffed at upload, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline; filename="<name>"` and a sandboxing `Content-Security-Policy`. It answers a `Range` of bytes with `206`, so a player can skip ahead.
 - `DELETE /assets/<documentId>/<name>` takes back an upload (`204`). Only the person who uploaded it can, with `edit` access, within an hour, and only while the document doesn't contain it; otherwise `403` and the file stays. The server checks only the current text of that one document, so send this only for a file that was never put in any document: undo, a restore point or another document may still need one that was. The server remembers uploads in memory, so after a restart it keeps every file.
-- Only PNG, JPEG, GIF, WebP and AVIF are taken, checked by their first bytes (`415` otherwise; SVG is refused). The name and content type the client gives are ignored.
-- The size the file's header claims must be readable (`415` for a damaged or cut-short file) and stay within 16,384 pixels a side and 40 million pixels in all (`413`).
-- The size cap is `MOLAT_ASSETS_MAX_BYTES` (default 10 MiB). A declared length over it is refused with `413` before any of the body is read, and a body that grows past it is cut off. A body that takes longer than 30 s is refused with `408`.
-- Uploads are limited per actor (`429`), in number at once per actor (`429`, default 2) and in all (`503`). A refused upload closes its connection, and storing an image that takes longer than 30 s is refused with `504` and frees its slot. `GET` streams the image from the bucket and `HEAD` reads no content. Images are stored in the server's S3 bucket under `assets/`. `MOLAT_ASSETS=off` removes both routes. Embedding the server yourself, pass `assets: { storage }` to `createCollabServer`.
+- An image must be a PNG, JPEG, GIF, WebP or AVIF, checked by their first bytes (`415` otherwise; SVG is refused). The name and content type the client gives are ignored.
+- A video or a sound must be an MP4, MOV, WebM, MP3, M4A, AAC, WAV, Ogg or FLAC, checked the same way.
+- A `file` can be anything. It is served as `application/octet-stream` and `Content-Disposition: attachment`, so a browser saves it and never shows it. `?name=` on its address, which the store adds, is the name it is saved under.
+- The size an image's header claims must be readable (`415` for a damaged or cut-short file) and stay within 16,384 pixels a side and 40 million pixels in all (`413`).
+- The size cap is `MOLAT_ASSETS_MAX_BYTES` (default 10 MiB, at most 64 MiB): raise it for videos. A declared length over it is refused with `413` before any of the body is read, and a body that grows past it is cut off. A body that takes longer than 30 s is refused with `408`.
+- Uploads are limited per actor (`429`), in number at once per actor (`429`, default 2) and in all (`503`). A refused upload closes its connection, and storing a file that takes longer than 30 s is refused with `504` and frees its slot. `GET` streams the file from the bucket and `HEAD` reads no content. Uploads are stored in the server's S3 bucket under `assets/`. `MOLAT_ASSETS=off` removes both routes. Embedding the server yourself, pass `assets: { storage }` to `createCollabServer`.
 - Serve the server from an origin of its own, not your app's.
 
 ## UnfurlService
