@@ -249,3 +249,74 @@ describe("edits that combine into a document the schema refuses (property)", () 
     if (runCount >= 100) expect(repaired).toBeGreaterThan(runCount / 20);
   });
 });
+
+describe("joining text shown in another form (property)", () => {
+  interface Edit {
+    readonly side: number;
+    readonly kind: "join" | "type" | "split" | "delete" | "retype" | "undo" | "redo";
+    readonly block: number;
+    readonly at: number;
+    /** Who brings this person up to date after it, with everything they have at once; undefined: nobody yet. */
+    readonly from: number | undefined;
+  }
+  const edit: fc.Arbitrary<Edit> = fc.record({
+    side: fc.nat(2),
+    kind: fc.constantFrom("join", "join", "join", "type", "type", "split", "delete", "retype", "undo", "redo"),
+    block: fc.nat(100),
+    at: fc.nat(100),
+    from: fc.option(fc.nat(2), { nil: undefined }),
+  });
+  const extras: readonly NonNullable<Block["content"]>[number][] = [
+    { type: "hard_break" },
+    { type: "mention", attrs: { id: "u", label: "Ada" } },
+    { text: "bold", marks: [{ type: "bold" }] },
+    { text: "plain" },
+  ];
+  const blockStart: fc.Arbitrary<{ isCode: boolean; extra: number[] }> = fc.record({ isCode: fc.boolean(), extra: fc.array(fc.nat(extras.length - 1), { maxLength: 2 }) });
+
+  it("every editor takes several joins and edits in one update, and shows what readDoc reads", () => {
+    fc.assert(
+      fc.property(fc.array(blockStart, { minLength: 4, maxLength: 4 }), fc.array(edit, { minLength: 3, maxLength: 16 }), (starts, edits) => {
+        const sides = createSides(3);
+        const everyone = [0, 1, 2];
+        const bring = (to: number, from: number): void => {
+          const side = sides[to]!;
+          Y.applyUpdate(side.ydoc, Y.encodeStateAsUpdate(sides[from]!.ydoc, Y.encodeStateVector(side.ydoc)), fromPeer);
+          expect(side.refused).toEqual([]);
+          expect(side.editor.doc).toEqual(readDoc(side.ydoc));
+          expect(validateDoc(side.editor.doc, side.editor.schema)).toMatchObject({ ok: true });
+        };
+        const bringAll = (): void => {
+          for (let round = 0; round < 2; round++) for (const to of everyone) for (const from of everyone) if (to !== from) bring(to, from);
+        };
+        const apply = ({ editor }: Side, ops: Operation[]): void => expect(editor.apply({ ops, actor: editor.actor })).toMatchObject({ ok: true });
+        // Only paragraphs, which one person makes code while another puts in what code can't have.
+        apply(sides[0]!, [...start.map(({ id }): Operation => ({ type: "remove_block", blockId: id })), ...starts.map((_, index): Operation => ({ type: "insert_block", parentId: null, index, block: p(`t${index}`) }))]);
+        bringAll();
+        starts.forEach(({ isCode, extra }, index) => {
+          const blockId = `t${index}`;
+          if (isCode) apply(sides[0]!, [{ type: "set_block", blockId, blockType: "code_block", attrs: {} }]);
+          if (extra.length > 0) apply(sides[1]!, extra.map((which): Operation => ({ type: "insert_inline", blockId, offset: 1, inlines: [extras[which]!] })));
+        });
+        bringAll();
+        for (const { side: who, kind, block, at, from } of edits) {
+          const { editor } = sides[who]!;
+          const target = editor.doc.blocks[block % editor.doc.blocks.length]!;
+          const offset = kind === "join" ? 0 : at % (lengthOf(target) + 1);
+          editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: { blockId: target.id, offset }, head: { blockId: target.id, offset } } });
+          if (kind === "join") editor.run("joinBackward");
+          else if (kind === "type") editor.run("insertText", { text: "z" });
+          else if (kind === "split") editor.run("splitBlock");
+          else if (kind === "delete") editor.run("deleteBackward");
+          else if (kind === "retype") editor.run("setBlockType", { type: at % 2 === 0 ? "code_block" : "paragraph" });
+          else editor.run(kind);
+          if (from !== undefined && from !== who) bring(who, from);
+        }
+        bringAll();
+        for (const side of sides) expect(side.editor.doc).toEqual(sides[0]!.editor.doc);
+      }),
+      // Three editors, all checked after every update.
+      { numRuns: Math.ceil(propertyRuns() / 2) },
+    );
+  });
+});

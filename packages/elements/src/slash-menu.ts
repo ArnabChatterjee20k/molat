@@ -16,6 +16,7 @@ import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
 import type { MolatTablePicker } from "./table-picker.ts";
 import "./table-picker.ts";
+import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 /** The typed "/query" a choice replaces: where it is, and its text, to check it's still there when the choice runs. */
 interface TypedQuery {
@@ -229,7 +230,10 @@ export class MolatSlashMenu extends EditorElement {
 
   protected update(controller: EditorController): void {
     this.#tablePicker().controller = controller;
-    if (!this.#menu().editor) this.#connectEditor(controller);
+    if (isReadOnly(controller)) {
+      this.#menu().editor = undefined;
+      closeForReading(controller, this.#prompt.popover, this.#prompt.content);
+    } else if (!this.#menu().editor) this.#connectEditor(controller);
     this.#updateItems(controller);
   }
 
@@ -355,7 +359,7 @@ export class MolatSlashMenu extends EditorElement {
       return;
     }
     const attrs = { src, width, height };
-    const isInserted = pasted ? this.#insertPasted(controller, anchorId, attrs) : controller.run("insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
+    const isInserted = pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
     if (!isInserted) {
       forgetUpload(assets, src, documentId);
       if (isShown) this.#showError(messages.refused);
@@ -373,7 +377,7 @@ export class MolatSlashMenu extends EditorElement {
   /** Puts a pasted image where it was pasted: at the caret while it is still there, else after the block it was pasted into (or the nearest left). */
   #insertPasted(controller: EditorController, anchorId: BlockId | null, attrs: Attrs): boolean {
     const selection = controller.selection;
-    if (anchorId !== null && selection.kind === "text" && selection.head.blockId === anchorId) return controller.run("insertAtom", { type: "image", attrs }).ok;
+    if (anchorId !== null && selection.kind === "text" && selection.head.blockId === anchorId) return runEdit(controller, "insertAtom", { type: "image", attrs }).ok;
     return insertImageAfter(controller, anchorId, attrs);
   }
 
@@ -383,6 +387,7 @@ export class MolatSlashMenu extends EditorElement {
    * message, without taking focus from the text.
    */
   #reportBackgroundFailure(message: string): void {
+    if (this.controller && isReadOnly(this.controller)) return;
     if (this.#asking) {
       this.#showError(message);
       return;
@@ -409,7 +414,7 @@ export class MolatSlashMenu extends EditorElement {
     // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.
     if (!file || data.getData("text/plain")) return;
     const choice = this.#choices.find((candidate) => candidate.value === "image");
-    if (!choice || !controller.can("insertAtom", { type: "image", attrs: { src: "https://example.com/image" } })) return;
+    if (!choice || !canEdit(controller, "insertAtom", { type: "image", attrs: { src: "https://example.com/image" } })) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     this.#ask(choice, null);
@@ -448,7 +453,7 @@ export class MolatSlashMenu extends EditorElement {
       // The "/query" goes with the value, unless someone changed it while the field was open.
       const query = this.#queryStillThere(controller, this.#askedQuery);
       const insertedImage = choice.value === "image" ? watchInsertedImage(controller) : null;
-      const result = controller.run(choice.command, args, removing(query));
+      const result = runEdit(controller, choice.command, args, removing(query));
       const imageId = insertedImage?.stop() ?? null;
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
@@ -503,7 +508,7 @@ export class MolatSlashMenu extends EditorElement {
       surface.addEventListener("compositionend", this.#onCompositionEnd, true);
       this.#pasteTarget = surface;
     }
-    menu.editor = editorTextAdapter(controller, surface);
+    if (!isReadOnly(controller)) menu.editor = editorTextAdapter(controller, surface);
   }
 
   #tablePicker(): MolatTablePicker {
@@ -581,6 +586,7 @@ function watchInsertedImage(controller: EditorController): { stop(): BlockId | n
 
 /** Inserts an image block after the block `anchorId` (or after its nearest ancestor that takes one), else at the end of the document. */
 function insertImageAfter(controller: EditorController, anchorId: BlockId | null, attrs: Attrs): boolean {
+  if (isReadOnly(controller)) return false;
   const doc = controller.doc;
   const block: Block = { id: createBlockId((candidate) => findBlock(doc, candidate) !== undefined), type: "image", attrs };
   const places: { parentId: BlockId | null; index: number }[] = [];

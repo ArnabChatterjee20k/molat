@@ -1,5 +1,6 @@
 // Molat Doc → PDF with one 16:9 page per slide. Slides come from toSlides, the same split as the
 // presentation element and the PPTX export. Speaker notes are drawn only on notes pages, when asked for.
+import { withSuggestionsResolved } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import { createFontSet } from "./fonts/faces.ts";
@@ -37,8 +38,9 @@ const maxOverflow = 6;
  * page of its notes. Bounded like `exportPdf`: it refuses a document nested too deep (`too_deep`) or
  * holding too much text (`too_large`). A `headingLevel` or `fontSize` out of range reads as the default.
  */
-export async function exportSlidesPdf(doc: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
-  checkExportSize(doc);
+export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
+  checkExportSize(input);
+  const doc = withSuggestionsResolved(input, options.suggestions ?? "original");
   const level = options.headingLevel;
   const slides = toSlides(doc, {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,

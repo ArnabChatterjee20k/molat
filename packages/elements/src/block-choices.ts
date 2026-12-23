@@ -1,5 +1,6 @@
 import { isSafeSrc } from "@molat/engine";
 import type { Attrs, BlockDefinition, BlockMenuInput, EditorController, RunOptions } from "@molat/engine";
+import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
 /** A kind of block someone can turn the current block into, or insert, with the command that does it. */
 export interface BlockChoice {
@@ -148,7 +149,7 @@ export function isCurrent(controller: EditorController, choice: BlockChoice): bo
 }
 
 export function choose(controller: EditorController, choice: BlockChoice, options?: RunOptions): void {
-  controller.run(choice.command, choice.args, options);
+  runEdit(controller, choice.command, choice.args, options);
 }
 
 /** The choice's command args with a value typed for its input; null when the choice doesn't accept it. */
@@ -162,5 +163,5 @@ export function argsWith(choice: BlockChoice, value: string): Readonly<Record<st
 
 export function canChoose(controller: EditorController, choice: BlockChoice): boolean {
   // A choice that asks for a value can't be checked before it has one; its prompt reports a refusal.
-  return choice.input ? true : controller.can(choice.command, choice.args);
+  return choice.input ? !isReadOnly(controller) : canEdit(controller, choice.command, choice.args);
 }

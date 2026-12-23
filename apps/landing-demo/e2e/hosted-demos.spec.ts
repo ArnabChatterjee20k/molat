@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, openDemo, surfaceOf, test } from "./fixtures.ts";
 
@@ -62,4 +64,21 @@ test("the playground's other pages open from the hosted copy, and embeds says it
   await page.goto("playground/embeds.html");
   await expect(page.locator("#no-server")).toBeVisible();
   await expect(page.locator("molat-embed")).toHaveCount(4);
+});
+
+test("the copy button copies the setup prompt, and the files agents read are served next to the pages", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const prompt = readFileSync(join(import.meta.dirname, "../../../docs/agents.md"), "utf8");
+  await page.goto("");
+  await page.getByRole("button", { name: "Copy setup prompt" }).first().click();
+  await expect(page.getByText("Copied, paste it into your agent")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(prompt);
+
+  const text = async (path: string): Promise<string> => (await page.request.get(path)).text();
+  expect(await text("agents.md")).toBe(prompt);
+  expect(await text("llms.txt")).toMatch(/^# Molat\n/);
+  expect(await text("setup.md")).toMatch(/^# Set up Molat\n/);
+  await page.goto("docs/quick-start.html");
+  const copy = await page.locator('link[type="text/markdown"]').evaluate((link: HTMLLinkElement) => link.href);
+  expect(await text(copy)).toMatch(/^# Quick start\n/);
 });

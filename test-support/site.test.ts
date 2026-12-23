@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filesUnder, readPage, readSitePage, textOf, type Page } from "./site-pages.ts";
+import { filesUnder, readPage, readSitePage, type Page } from "./site-pages.ts";
 
 const siteDir = join(import.meta.dirname, "..", "site");
 const htmlFiles = filesUnder(siteDir).filter((path) => path.endsWith(".html"));
@@ -20,8 +20,9 @@ function resolveReference(from: string, reference: string): { path: string; frag
   return { path, fragment };
 }
 
-/** The pages the site's build adds to site/ (deploy/pages/build-site.sh), by their path on the site and in the repository. */
+/** The linked files the site's build adds to site/ (deploy/pages/build-site.sh), by their path on the site and in the repository. */
 const builtPages = new Map([
+  ["agents.md", "docs/agents.md"],
   ["writer/index.html", "apps/writer/index.html"],
   ["playground/index.html", "apps/playground/index.html"],
   ["playground/offline.html", "apps/playground/offline.html"],
@@ -116,13 +117,6 @@ describe("site", () => {
       const page = pages.get(entry.href)!;
       for (const heading of entry.headings) expect(page.ids.has(heading.id), `${entry.href}#${heading.id}`).toBe(true);
     }
-  });
-
-  it("copies the same setup prompt on the landing page as on the agents page", () => {
-    const landing = textOf(pages.get("index.html")!, "setup-prompt");
-    const agents = textOf(pages.get("docs/agents.html")!, "agent-prompt");
-    expect(landing).toBeTruthy();
-    expect(landing).toBe(agents);
   });
 });
 

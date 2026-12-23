@@ -75,6 +75,8 @@ export interface LocalCopyChannel extends UpdateChannel {
   exportLocalCopy(): Promise<LocalCopyExport>;
   /** Deletes the local copy, in every tab. Only the user's explicit choice calls this; nothing here does it by itself. */
   discardLocalCopy(): Promise<void>;
+  /** Stops sending at once. Resolves when every update passed to `send` is in the local copy (or could not be stored). */
+  close(): Promise<void>;
 }
 
 /** Updates from the backend larger than this are not kept locally (they are still passed on). */
@@ -154,6 +156,9 @@ class LocalCopy implements LocalCopyChannel {
   private storageError: Error | null = null;
   private flushQueue: Promise<void> = Promise.resolve();
   private storeQueue: Promise<void> = Promise.resolve();
+  /** Updates on their way into the local copy: `close` waits for them. */
+  private readonly storing = new Set<Promise<IDBValidKey>>();
+  private closing: Promise<void> | null = null;
   private savedSinceCompaction = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryCount = 0;
@@ -232,11 +237,15 @@ class LocalCopy implements LocalCopyChannel {
     // Stored first, whatever happens next: an edit is never dropped, even one over the limit.
     if (!this.unsent.some((unsent) => sameBytes(unsent.bytes, update))) {
       let key: IDBValidKey;
+      const stored = this.store.appendRecord(update, false);
+      this.storing.add(stored);
       try {
-        key = await this.store.appendRecord(update, false);
+        key = await stored;
       } catch (error) {
         this.noteStorageError(error);
         throw new BackendError("unavailable", "the update could not be stored in the local copy", { cause: error });
+      } finally {
+        this.storing.delete(stored);
       }
       this.unsent.push({ key, bytes: update });
       if (this.checkUpdate(update)) await this.stopSending();
@@ -318,8 +327,12 @@ class LocalCopy implements LocalCopyChannel {
     this.broadcast({ type: "discarded" });
   }
 
-  close(): void {
-    if (this.isClosed) return;
+  close(): Promise<void> {
+    this.closing ??= this.closeOnce();
+    return this.closing;
+  }
+
+  private async closeOnce(): Promise<void> {
     this.isClosed = true;
     this.clearRetry();
     this.channel.close();
@@ -332,6 +345,7 @@ class LocalCopy implements LocalCopyChannel {
     }
     this.statusListeners.clear();
     this.copyListeners.clear();
+    await Promise.allSettled([...this.storing, this.storeQueue]);
     this.store.close();
   }
 

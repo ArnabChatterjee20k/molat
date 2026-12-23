@@ -6,6 +6,7 @@ import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { blockElement, focusText, screenRectOf } from "./shown-views.ts";
 import { tableAtSelection, type TableAtSelection } from "./table-reading.ts";
+import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 /** One entry of the table menu: the command it runs, with the cell the selection is in. */
 export interface TableMenuItem {
@@ -63,7 +64,7 @@ interface Drag {
  * `<molat-table-menu>`: while the selection is in a table, a button above the table opens a menu
  * of what can be done to it (insert and delete rows and columns, merge and split cells, header
  * row and column, delete the table), and each column's right edge gets a handle to drag its width.
- * Each menu entry is enabled by `controller.can()` and is one undo step. A drag only changes the
+ * Each menu entry is enabled by `canEdit()` and is one undo step. A drag only changes the
  * column on screen until it ends, then sets the width in one step; a double-click resets it.
  * Alt+F10 in the editor moves focus into the menu, as for the bubble menu.
  */
@@ -119,8 +120,8 @@ export class MolatTableMenu extends EditorElement {
       const controller = this.controller;
       const command = String((event as CustomEvent).detail.value);
       if (!controller || !tableMenuItems.some((item) => item.command === command)) return;
-      if (!controller.can(command)) return;
-      controller.run(command);
+      if (!canEdit(controller, command)) return;
+      runEdit(controller, command);
       focusText(controller);
     });
     this.#handles.addEventListener("pointerdown", (event) => this.#startDrag(event));
@@ -129,7 +130,7 @@ export class MolatTableMenu extends EditorElement {
       const handle = (event.target as Element).closest<HTMLElement>("[data-cell-id]");
       if (!controller || !handle) return;
       event.preventDefault();
-      controller.run("setColumnWidth", { width: null, cellId: handle.dataset.cellId! });
+      runEdit(controller, "setColumnWidth", { width: null, cellId: handle.dataset.cellId! });
       focusText(controller);
     });
   }
@@ -142,11 +143,11 @@ export class MolatTableMenu extends EditorElement {
       window.addEventListener("scroll", relayout, { capture: true, passive: true, signal: events.signal });
       window.addEventListener("resize", relayout, { signal: events.signal });
     }
-    this.#current = tableAtSelection(controller.doc, controller.selection);
+    this.#current = isReadOnly(controller) ? null : tableAtSelection(controller.doc, controller.selection);
     if (!this.#current) {
       this.#tools.hidden = true;
       this.#cancelDrag();
-      if (this.#menu().open) this.#menu().api.close();
+      closeForReading(controller, this.#menu(), this.#content);
       this.#handles.replaceChildren();
       return;
     }
@@ -179,7 +180,7 @@ export class MolatTableMenu extends EditorElement {
   /** Enables each entry the controller says can run now. */
   #syncItems(controller: EditorController): void {
     for (const item of this.#content.querySelectorAll<HTMLElement>("ui-menu-item")) {
-      item.toggleAttribute("disabled", !controller.can(item.getAttribute("value")!));
+      item.toggleAttribute("disabled", !canEdit(controller, item.getAttribute("value")!));
     }
   }
 
@@ -304,7 +305,7 @@ export class MolatTableMenu extends EditorElement {
     const controller = this.controller;
     this.#finishDrag(drag, false);
     if (!controller || drag.width === drag.startWidth) return;
-    const result = controller.run("setColumnWidth", { width: drag.width, cellId: drag.cellId });
+    const result = runEdit(controller, "setColumnWidth", { width: drag.width, cellId: drag.cellId });
     if (!result.ok && drag.col) drag.col.style.width = drag.colWidthBefore;
     focusText(controller);
     this.#scheduleLayout();
