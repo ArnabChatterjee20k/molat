@@ -1,4 +1,4 @@
-// A small XML reader and writer for OOXML parts. No DOM, so it runs in Node and in workers.
+// A small XML reader and writer for OOXML and ODF parts. No DOM, so it runs in Node and in workers.
 // Element names are rewritten to a canonical prefix per namespace ("w:p" whatever prefix the file used).
 // DOCTYPE declarations are skipped and custom entities are never expanded.
 
@@ -29,6 +29,15 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
   "urn:schemas-microsoft-com:office:office": "o",
   "http://www.w3.org/XML/1998/namespace": "xml",
   "http://schemas.openxmlformats.org/package/2006/content-types": "ct",
+  "urn:oasis:names:tc:opendocument:xmlns:office:1.0": "office",
+  "urn:oasis:names:tc:opendocument:xmlns:text:1.0": "text",
+  "urn:oasis:names:tc:opendocument:xmlns:table:1.0": "table",
+  "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0": "draw",
+  "urn:oasis:names:tc:opendocument:xmlns:style:1.0": "style",
+  "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0": "fo",
+  "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0": "svg",
+  "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0": "manifest",
+  "http://www.w3.org/1999/xlink": "xlink",
 };
 
 /** Deeper nesting than any real document part; the walkers that read the tree recurse once per level. */

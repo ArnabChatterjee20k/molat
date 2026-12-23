@@ -26,7 +26,6 @@ export function randomIds(): () => BlockId {
   };
 }
 
-
 // ---- Style names ----
 
 export const headingStyle = /^heading\s*([1-9])$/i;
@@ -207,6 +206,8 @@ export interface PendingImage {
   readonly attrs: Record<string, JsonValue>;
   readonly path: string;
   readonly bytes: Uint8Array;
+  /** Set when the path doesn't tell the type; the default goes by its extension. */
+  readonly mime?: string;
 }
 
 export async function uploadImages(pending: readonly PendingImage[], upload: (bytes: Uint8Array, mime: string) => string | Promise<string>): Promise<void> {
@@ -216,7 +217,7 @@ export async function uploadImages(pending: readonly PendingImage[], upload: (by
       let src = byPath.get(image.path);
       if (!src) {
         const extension = image.path.slice(image.path.lastIndexOf(".") + 1);
-        src = Promise.resolve(upload(image.bytes, mimeOfExtension(extension)));
+        src = Promise.resolve(upload(image.bytes, image.mime ?? mimeOfExtension(extension)));
         byPath.set(image.path, src);
       }
       image.attrs.src = await src;

@@ -1,6 +1,6 @@
 // Which images may go in a book: the formats every EPUB reader must show, told apart by their bytes.
 import type { ImageBytes } from "../image.ts";
-import { canonicalMime } from "../image.ts";
+import { canonicalMime, pictureMimeOfBytes } from "../image.ts";
 import { parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
 
 /** Longest SVG kept, in bytes: it is parsed to check it. */
@@ -9,11 +9,8 @@ const maxSvgBytes = 2 * 1024 * 1024;
 /** The image's type by its own bytes, whatever its loader called it; null when a book can't hold it. */
 export function bookImageMime(image: ImageBytes): string | null {
   const { bytes } = image;
-  const startsWith = (signature: string, at = 0) => bytes.length >= at + signature.length && [...signature].every((char, index) => bytes[at + index] === char.charCodeAt(0));
-  if (startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
-  if (startsWith("\xff\xd8\xff")) return "image/jpeg";
-  if (startsWith("GIF87a") || startsWith("GIF89a")) return "image/gif";
-  if (startsWith("RIFF") && startsWith("WEBP", 8)) return "image/webp";
+  const picture = pictureMimeOfBytes(bytes);
+  if (picture) return picture;
   return canonicalMime(image.mime) === "image/svg+xml" && isStillSvg(bytes) ? "image/svg+xml" : null;
 }
 
