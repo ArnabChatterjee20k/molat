@@ -2,7 +2,7 @@ import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
-import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
@@ -107,6 +107,8 @@ class HtmlReader {
   private readonly schema: SchemaSpec | undefined;
   private readonly budget: TableBudget;
   private readonly readsUnknownByTag: boolean;
+  /** Whether the reader is in the text of a block of unknown type, which is kept as written. */
+  private isUnknownText = false;
 
   constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
     this.keepsWhitespace = keepsWhitespace;
@@ -237,7 +239,13 @@ class HtmlReader {
     if (element.attribs["data-rendition"] !== undefined && (known === undefined || known === "atom")) return { type };
     const kind = known ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
     const attrs = attrsFromTag(type, element);
-    if (kind === "text") return { type, ...attrs, content: this.content(element.children, marks).inlines };
+    if (kind === "text") {
+      const wasUnknownText = this.isUnknownText;
+      this.isUnknownText = known === undefined;
+      const { inlines } = this.content(element.children, marks);
+      this.isUnknownText = wasUnknownText;
+      return { type, ...attrs, content: inlines };
+    }
     if (kind === "atom") return { type, ...attrs };
     return { type, ...attrs, children: this.blocks(element.children, marks) };
   }
@@ -320,7 +328,7 @@ class HtmlReader {
       const attrs = readJsonObject(attribs["data-attrs"]);
       const spec = own(this.schema?.atoms, attribs["data-atom"]);
       // An atom without an attr its type requires is read as its text.
-      if (spec ? lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
+      if (spec ? !this.isUnknownText && lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
         node.children.forEach((child) => this.inline(child, marks, pieces));
         return;
       }
@@ -601,14 +609,6 @@ function attrsFromTag(type: string, element: Element): { attrs?: Record<string, 
 /** Inlines as the text of a caption, which has no formatting. */
 function textOf(inlines: readonly Inline[]): string {
   return inlines.map((inline) => ("text" in inline ? inline.text : inline.type === "hard_break" ? " " : typeof inline.attrs?.label === "string" ? inline.attrs.label : "")).join("");
-}
-
-/** Whether attrs lack a usable value for one that `specs` requires. */
-function lacksAttr(attrs: Readonly<Record<string, JsonValue>> | undefined, specs: Readonly<Record<string, AttrSpec>> = {}): boolean {
-  return Object.entries(specs).some(([name, spec]) => {
-    const value = own(attrs, name);
-    return spec.default === undefined && (value === undefined || spec.validate?.(value) === false);
-  });
 }
 
 /** Whether a `<br>` is one a browser adds to what it copies, which is no line break of the text. */
