@@ -11,7 +11,7 @@ import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, removing, typedQuery, type TypedQuery } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
-import { imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
+import { forgetUpload, imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { addressProblem, isNetworkPath, linkProblem, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
@@ -548,14 +548,6 @@ function insertImageAfter(controller: EditorController, anchorId: BlockId | null
   }
   places.push({ parentId: null, index: doc.blocks.length });
   return places.some((place) => controller.apply({ ops: [{ type: "insert_block", ...place, block }], actor: controller.actor, selectionBefore: controller.selection }).ok);
-}
-
-/** Asks the store to delete an upload that no document refers to. A store that can't, or a failure, leaves it there. */
-function forgetUpload(assets: ImageUploader, url: string, documentId: string): void {
-  if (!assets.remove) return;
-  void Promise.resolve()
-    .then(() => assets.remove!(url, { documentId }))
-    .catch(() => {});
 }
 
 /** One item's markup. Labels, keywords and icons come from app code, so all of it is escaped. */

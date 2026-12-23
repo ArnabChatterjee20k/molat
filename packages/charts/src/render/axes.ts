@@ -83,13 +83,22 @@ export function horizontalGrid(ticks: ValueTicks, scale: ContinuousScale, plot: 
   return el("g", { "aria-hidden": "true" }, ...parts);
 }
 
-/** Vertical gridlines with value labels below, thinned so labels keep at least 8px between them. */
+/** The width of an axis label, whose digits all take the width of the widest (`TABULAR`): about 0.65em in common system fonts, more than `textWidth` counts. */
+function numberWidth(label: string): number {
+  return textWidth(label.replace(/\d/g, ""), AXIS_SIZE) + (label.match(/\d/g)?.length ?? 0) * 0.65 * AXIS_SIZE;
+}
+
+/** Labels closer than this read as one, in px. */
+const LABEL_GAP = 2;
+
+/** Vertical gridlines with value labels below, thinned so labels never touch. */
 export function verticalGrid(ticks: ValueTicks, scale: ContinuousScale, plot: Box, context: ChartContext, withLines = true): string {
   const { theme } = context;
   const parts: string[] = [];
   const positions = ticks.ticks.values.map((value) => scale.map(value));
   const every = thinning(ticks.labels, positions);
-  let labelledTo = -Infinity;
+  /** The labels drawn so far: where each ends, and its place in `parts`. */
+  const drawn: { right: number; at: number }[] = [];
   ticks.ticks.values.forEach((value, i) => {
     const x = positions[i]!;
     if (x < plot.x - 1 || x > plot.x + plot.width + 1) return;
@@ -100,11 +109,14 @@ export function verticalGrid(ticks: ValueTicks, scale: ContinuousScale, plot: Bo
     const label = ticks.labels[i]!;
     const half = textWidth(label, AXIS_SIZE) / 2;
     const anchor = x - half < plot.x ? "start" : x + half > plot.x + plot.width ? "end" : "middle";
-    // Anchoring inward can put a long label on its neighbour's place: the later one is left out.
-    const left = Math.min(Math.max(x - half, plot.x), plot.x + plot.width - half * 2);
-    if (left < labelledTo + 8) return;
-    labelledTo = left + half * 2;
     const at = anchor === "start" ? Math.max(x - half, plot.x) : anchor === "end" ? Math.min(x + half, plot.x + plot.width) : x;
+    const width = numberWidth(label);
+    const left = anchor === "start" ? at : anchor === "end" ? at - width : at - width / 2;
+    const touches = () => drawn.length > 0 && left < drawn.at(-1)!.right + LABEL_GAP;
+    // Anchoring inward can put a label on its neighbour's place. The ends of the axis keep theirs, the first before the last.
+    if (anchor === "end") while (drawn.length > 1 && touches()) parts[drawn.pop()!.at] = "";
+    if (touches()) return;
+    drawn.push({ right: left + width, at: parts.length });
     parts.push(textEl(label, { x: at, y: plot.y + plot.height + 16, "text-anchor": anchor, "font-size": AXIS_SIZE, fill: theme.textSecondary, style: TABULAR }));
   });
   return el("g", { "aria-hidden": "true" }, ...parts);

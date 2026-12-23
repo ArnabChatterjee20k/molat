@@ -11,6 +11,8 @@ import { createSlidesWriter, SlidesWriteError, type SlidesOptions, type SlidesWr
 export interface SlidesExportOptions extends SlidesWriterLimits {
   /** Downloads one actor may make, across documents. Past it: HTTP 429. Default 1 a second, 10 at once. */
   rate?: Rate;
+  /** Fetches the files that charts keep their data in, from public addresses, so those charts are drawn. Default false: they are written as their title. */
+  hasChartFiles?: boolean;
   /** What writes the decks. Default: `createSlidesWriter` with the limits above. */
   writer?: SlidesWriter;
 }
@@ -93,7 +95,7 @@ export function createSlidesExportRoute(options: SlidesExportRouteOptions): Slid
       options.onRateLimited?.();
       return refuse(response, 429, "rate_limited", "Too many downloads; retry later.", { "retry-after": String(Math.max(1, Math.ceil(1 / rate.perSecond))) });
     }
-    const slidesOptions = { ...(headingLevel !== null ? { headingLevel: Number(headingLevel) } : {}), ...(notesType !== null ? { notesType } : {}) };
+    const slidesOptions = { ...(options.hasChartFiles ? { hasChartFiles: true } : {}), ...(headingLevel !== null ? { headingLevel: Number(headingLevel) } : {}), ...(notesType !== null ? { notesType } : {}) };
     // Waiting and writing take a while, so access is checked again before the document is read and before it is sent.
     const confirmAccess = async () => {
       if ((await currentAuthorization(given, documentId))?.actor !== authorization.actor) throw new AccessEnded();
