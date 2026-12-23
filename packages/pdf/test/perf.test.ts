@@ -106,7 +106,10 @@ describe("performance", () => {
     ];
     const units = pngs.reduce((sum, png) => sum + readImageHeader(png)!.work, 0);
     const blocks = pngs.map((_, i) => image(`https://img.example/${i}.png`, null));
-    const options = { loadImage: (src: string) => ({ bytes: pngs[Number(/(\d+)\.png$/.exec(src)![1])]!, mime: "image/png" }) };
+    // A picture that is not drawn takes no time, and the report would not show it.
+    const skipped: unknown[] = [];
+    const onImageSkipped = (entry: unknown) => skipped.push(entry);
+    const options = { onImageSkipped, loadImage: (src: string) => ({ bytes: pngs[Number(/(\d+)\.png$/.exec(src)![1])]!, mime: "image/png" }) };
     // Each format alone too, as one image (about 15 ms on CI), so the weights in imageWork can be checked against the machine.
     const names = ["rgba8", "rgba16 adam7", "rgb8 trns", "pal8 trns", "rgb8 copied", "gray1 adam7", "pal1 trns adam7"];
     const oneImage = doc(image("https://img.example/same.png", null));
@@ -114,7 +117,7 @@ describe("performance", () => {
       { units, run: () => exportPdf(doc(...blocks), options) },
       ...(process.env.CI ? names : []).map((_, index) => ({
         units: readImageHeader(pngs[index]!)!.work,
-        run: () => exportPdf(oneImage, { loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) }),
+        run: () => exportPdf(oneImage, { onImageSkipped, loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) }),
       })),
     ];
     // The reference: a fixed amount of the work an export does most of (deflate, inflate, a pass over each byte),
@@ -189,6 +192,7 @@ describe("performance", () => {
     // Report-only (#326): runner noise moved this estimate by 3x between clean CI runs (8.4 s to 16.4 s), so no bound
     // on it held without failing clean PRs. The "worst-case input" tests in untrusted.test.ts time the decode and write
     // paths and fail on a quadratic step; a constant-factor slowdown (say 2x) shows only in the log lines above.
+    expect(skipped).toEqual([]);
     expect(slowestOnSlowRunner).toBeGreaterThan(0);
   });
 

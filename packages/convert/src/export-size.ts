@@ -26,19 +26,21 @@ export function checkExportSize(blocks: readonly Block[]): void {
   let count = 0;
   // The lists being walked, outermost first, each with the block it belongs to and how far it is.
   const open: { readonly owner: Block | null; readonly blocks: readonly Block[]; next: number }[] = [{ owner: null, blocks, next: 0 }];
-  const around = new Set<Block>();
+  // Whether each block met so far is around the one at hand. Kept when it no longer is: a set that a block keeps entering
+  // and leaving gets slow with thousands of others in it.
+  const isAround = new Map<Block, boolean>();
   while (open.length > 0) {
     const list = open[open.length - 1]!;
     const block = list.blocks[list.next++];
     if (block === undefined) {
-      if (list.owner) around.delete(list.owner);
+      if (list.owner) isAround.set(list.owner, false);
       open.pop();
       continue;
     }
     if (++count > maxExportBlocks) throw new ExportError("too_large", `The document has more than ${maxExportBlocks} blocks.`, "Export it in parts. If it was built in code, check that no block object is used in many places.");
     if (!block.children?.length) continue;
-    if (around.has(block)) throw new ExportError("circular", `Block "${String(block.id).slice(0, 100)}" is inside itself.`, "Build the document so that no block is among its own children, at any depth.");
-    around.add(block);
+    if (isAround.get(block)) throw new ExportError("circular", `Block "${String(block.id).slice(0, 100)}" is inside itself.`, "Build the document so that no block is among its own children, at any depth.");
+    isAround.set(block, true);
     open.push({ owner: block, blocks: block.children, next: 0 });
   }
 }

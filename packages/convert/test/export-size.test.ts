@@ -13,9 +13,9 @@ const exports = [
 ] as const satisfies readonly (readonly [string, (input: ReturnType<typeof doc>) => Promise<Uint8Array>])[];
 
 describe.each(exports)("%s", (_name, exportFile) => {
-  it("refuses a block shared on every level, in time", async () => {
+  it.each([60, 5_000])("refuses a block shared on every one of %i levels, in time", async (levels) => {
     let shared: Block = p(text("bottom"));
-    for (let level = 0; level < 60; level++) shared = quote(shared, shared);
+    for (let level = 0; level < levels; level++) shared = quote(shared, shared);
     const run = () => expect(exportFile(doc(shared))).rejects.toMatchObject({ name: "ExportError", code: "too_large", message: expect.stringContaining(String(maxExportBlocks)), fix: expect.any(String) });
     await run();
     const { ms } = await timeFastestAsync(run);
