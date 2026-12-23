@@ -45,6 +45,44 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
   return holder;
 }
 
+/**
+ * A selection's range without the first and last block when it holds nothing of them, as after a triple-click, which
+ * selects up to the start of the next block: a copy would carry them as empty ones. Not for a cut, which removes the
+ * break between the blocks and has to carry it. A range of nothing but that break stays as it is.
+ */
+export function withoutTouchedBlocks(range: Range, root: HTMLElement): Range {
+  const inner = range.cloneRange();
+  const [first, last] = [touchedBlock(range, root, "start"), touchedBlock(range, root, "end")];
+  if (first) inner.setStartAfter(first);
+  if (last) inner.setEndBefore(last);
+  return inner.collapsed ? range : inner;
+}
+
+/** The outermost block at one end of a range that the range reaches into without holding anything of it, or null. */
+function touchedBlock(range: Range, root: HTMLElement, side: "start" | "end"): Element | null {
+  const [near, far] = side === "start" ? [range.startContainer, range.endContainer] : [range.endContainer, range.startContainer];
+  const blockOf = (node: Element | null): Element | null => {
+    const block = node?.closest(`[${BLOCK_ATTR}]`) ?? null;
+    return block && block !== root && root.contains(block) ? block : null;
+  };
+  let block = blockOf(near instanceof Element ? near : near.parentElement);
+  if (!block || block.contains(far)) return null;
+  const held = range.cloneRange();
+  held.selectNodeContents(block);
+  if (side === "start") held.setStart(near, range.startOffset);
+  else held.setEnd(near, range.endOffset);
+  if (held.toString() !== "" || held.cloneContents().querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}], img, br:not([${FILLER_ATTR}])`)) return null;
+  // A list, quote or table is only touched too when the block is at that end of it.
+  let around = blockOf(block.parentElement);
+  for (; around && !around.contains(far); around = blockOf(around.parentElement)) {
+    const inside: Element[] = [...around.querySelectorAll(`[${BLOCK_ATTR}]:not(col)`)].filter((child) => blockOf(child.parentElement) === around);
+    if (inside.at(side === "start" ? -1 : 0) !== block) break;
+    block = around;
+  }
+  // Without one of its cells a row is no longer whole, and an item needs its text before the list in it.
+  return around?.closest(".molat-table") || (side === "start" && around?.matches("li")) ? null : block;
+}
+
 /** Copied content as HTML. Part of a line whose spaces HTML would collapse says that they stay, as the browser's own copy does. */
 export function htmlOf(content: HTMLElement): string {
   const isPartOfLine = !content.querySelector(`[${BLOCK_ATTR}]`);
@@ -90,7 +128,7 @@ export function plainTextOf(holder: HTMLElement): string {
   for (const block of holder.querySelectorAll(`[${BLOCK_ATTR}]`)) {
     if (block.querySelector(`[${BLOCK_ATTR}]`)) continue;
     let line = "";
-    const walker = holder.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const walker = shownNodesIn(block);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
       else if ((node as Element).tagName === "IMG") line += (node as Element).getAttribute("alt") ?? "";
@@ -99,6 +137,26 @@ export function plainTextOf(holder: HTMLElement): string {
     lines.push(line);
   }
   return lines.join("\n");
+}
+
+/** The text and elements in copied content, without what a block an app draws itself keeps in it but doesn't show. */
+function shownNodesIn(content: Element): TreeWalker {
+  return content.ownerDocument.createTreeWalker(content, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (node) =>
+    node.nodeType === Node.ELEMENT_NODE && (node as Element).matches("style, script, template, [hidden]") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  );
+}
+
+/** The text of copied content, block after block. */
+export function shownTextOf(content: Element): string {
+  let text = "";
+  const walker = shownNodesIn(content);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.nodeType === Node.TEXT_NODE) text += (node as Text).data;
+  return text;
+}
+
+/** How many characters a text has, spaces and line breaks aside: those differ between ways to write the same blocks as text. */
+export function lettersIn(text: string): number {
+  return text.replace(/\s+/g, "").length;
 }
 
 /** Whether any of a range inside `root` is shown as suggested or commented on. */

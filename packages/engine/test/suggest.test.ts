@@ -728,7 +728,7 @@ describe("worst-case input", () => {
   const stretches = (): Inline[] => Array.from({ length: 999 }, (_, i) => (i % 2 === 0 ? t("a") : t("b", deletion(`s${i}`, agent))));
   const wholeStretches: Selection = { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 999 } };
 
-  it("suggests removing 999 separate stretches, just under the cap, within the time budget (#446)", () => {
+  it("suggests removing 999 separate stretches within the time budget (#446)", () => {
     const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: stretches() }] };
     const remove = () => {
       const editor = editorOn(doc, wholeStretches);
@@ -740,6 +740,26 @@ describe("worst-case input", () => {
     expectOk(value.result);
     // The 499 struck stretches keep their own suggestions; the 500 plain ones are one new deletion.
     expect(findSuggestions(value.editor.doc)).toHaveLength(500);
+  });
+
+  it("suggests removing a paragraph of 1,666 replaced words within the time budget, and undo brings it back (#792)", () => {
+    // Someone else's replacements: the new words and the spaces are struck, the old words are struck already.
+    const words: Inline[] = [];
+    for (let i = 0; i < 1666; i++) words.push(t("ab", insertion(`s${i}`, agent)), t("cd", deletion(`s${i}`, agent)), t(" "));
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: words }] };
+    const remove = () => {
+      const editor = editorOn(doc, { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 1666 * 5 } });
+      return { editor, result: editor.run("deleteSelection") };
+    };
+    remove(); // warm-up
+    const { ms, value } = timeFastest(remove);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expectOk(value.result);
+    const { content } = value.editor.doc.blocks[0]!;
+    expect(content!.map((inline) => ("text" in inline ? inline.text : "")).join("")).toBe("abcd ".repeat(1666));
+    expect(content!.every((inline) => inline.marks?.some((mark) => mark.type === "deletion"))).toBe(true);
+    expectOk(value.editor.run("undo"));
+    expect(value.editor.doc).toEqual(doc);
   });
 
   it("refuses the same stretches in a block with 100,000 other inlines quickly, with its own error (#446)", () => {

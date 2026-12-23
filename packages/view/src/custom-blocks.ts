@@ -35,6 +35,12 @@ function declaredAttrs(definition: BlockDefinition, attrs: Attrs | undefined): A
   return Object.fromEntries(Object.entries(attrs).filter(([name]) => Object.hasOwn(declared, name))) as Attrs;
 }
 
+/** Reports an error app code threw, as an uncaught one would be, without stopping what the view is doing. */
+export function reportThrown(error: unknown): void {
+  if (typeof globalThis.reportError === "function") globalThis.reportError(error);
+  else console.error(error);
+}
+
 function show(element: HTMLElement, block: Block, definition: BlockDefinition): void {
   const target = element as CustomBlockElement;
   try {
@@ -42,8 +48,7 @@ function show(element: HTMLElement, block: Block, definition: BlockDefinition): 
     target.attrs = frozenCopy(declaredAttrs(definition, block.attrs));
   } catch (error) {
     // The element is app code: a failing setter is reported, and the rest of the document still renders.
-    if (typeof globalThis.reportError === "function") globalThis.reportError(error);
-    else console.error(error);
+    reportThrown(error);
   }
 }
 

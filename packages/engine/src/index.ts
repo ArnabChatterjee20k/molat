@@ -18,6 +18,8 @@ export { createBlockId } from "./block-id.ts";
 export { blockHash, topLevelHash } from "./block-hash.ts";
 export { hasChangedSinceMarked, wasEmptyWhenMarked } from "./removal-changes.ts";
 export { findBlock, findPlace, textBlocks } from "./doc-index.ts";
+export { findText, MAX_FIND_LENGTH } from "./find-text.ts";
+export type { FindTextOptions } from "./find-text.ts";
 export { contentLength, contentText, normalizeContent, sliceContent } from "./inline.ts";
 export { checkPoint, checkSelection, mapPoint, mapSelection } from "./selection.ts";
 
@@ -67,6 +69,9 @@ export {
 export type { AnchoredThread, SuggestedBlock, Suggestion, TextRange } from "./review.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
+// Callouts.
+export { calloutTone, calloutTones, isCalloutTone } from "./callout.ts";
+export type { CalloutTone } from "./callout.ts";
 // Custom blocks.
 export {
   ATTRS_CHANGE_EVENT,

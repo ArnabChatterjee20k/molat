@@ -103,6 +103,8 @@ function elementOf(block: Block, parentType: string | undefined, table?: TableCo
     }
     case "blockquote":
       return { tag: "blockquote", attributes: "", rest: attrs as Attrs };
+    case "callout":
+      return { tag: unknownTagIn(parentType, false), attributes: ` data-type="callout" role="note"${block.children?.length === 0 ? " data-container" : ""}`, rest: attrs as Attrs };
     case "bullet_list":
       return { tag: "ul", attributes: "", rest: attrs as Attrs };
     case "ordered_list": {

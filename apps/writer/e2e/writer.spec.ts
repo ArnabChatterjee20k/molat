@@ -76,13 +76,15 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
   await expect(surface.locator("ins")).toHaveCount(6);
   await expect(surface.locator("del").first()).toHaveCSS("text-decoration-line", /line-through/);
   await expect(page.locator("molat-suggestions-panel")).toContainText("Suggestions (6)");
-  // The suggestions are grouped by kind in the side panel.
-  await expect(page.locator("#kinds")).toContainText("Grammar (2)");
+  // The panel counts the suggestions of each kind.
+  const kinds = page.getByRole("list", { name: "By kind" });
+  await expect(kinds).toContainText("Grammar (2)");
 
   // Hovering a suggestion opens its card: who, why, and other wordings.
   await surface.locator("ins", { hasText: /^use$/ }).hover();
   await expect(card).toBeVisible();
-  await expect(card).toContainText("Clearer: The plain word is easier to read.");
+  await expect(card.locator(".molat-suggestion-kind")).toHaveText("Clearer");
+  await expect(card.locator(".molat-suggestion-reason")).toHaveText("The plain word is easier to read.");
   await expect(card.getByRole("button", { name: /keep/ })).toBeVisible();
   await expect(card.getByRole("button", { name: /work from/ })).toBeVisible();
 
@@ -103,14 +105,13 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
   await expect(surface.locator("ins")).toHaveCount(2);
   await expect(surface.locator('[data-block-id]', { hasText: "there are many teams" })).toHaveCount(1);
   await expect(surface.locator('[data-block-id]', { hasText: "Your changes are never lost" })).toHaveCount(1);
-  await expect(page.locator("#kinds")).not.toContainText("Grammar");
+  await expect(kinds).not.toContainText("Grammar");
 
   // Undo takes back the accept-all as one step: both grammar suggestions are pending again.
-  await page.evaluate(() => document.querySelector<HTMLElement>(".molat-editor-surface")!.focus());
   await page.keyboard.press("Control+z");
   await expect(surface.locator("ins")).toHaveCount(4);
   await expect(surface.locator("del", { hasText: "Your changes is never lost" })).toHaveCount(1);
-  await expect(page.locator("#kinds")).toContainText("Grammar (2)");
+  await expect(kinds).toContainText("Grammar (2)");
 
   // By keyboard: show the first suggestion from the panel, then accept it with Mod+Alt+Enter.
   await page.locator('molat-suggestions-panel [data-action="show"]').first().click();
@@ -410,6 +411,18 @@ test("a dropped file is read like a chosen one, and files that are not skills ar
 
   await drop("ok.md", "---\nname: Dropped\n---\nBe kind.\n");
   await expect(popover.locator("#skill-preview-title")).toHaveText("Dropped");
+  // A file that is no skill closes the preview. Focus was on one of its buttons, and goes to the file button.
+  for (const button of ["#skill-install", "#skill-preview-close"]) {
+    await drop("ok.md", "---\nname: Dropped\n---\nBe kind.\n");
+    await expect(popover.locator("#skill-preview-title")).toHaveText("Dropped");
+    await popover.locator(button).focus();
+    await drop("notes.md", "Just some notes, no front matter.");
+    await expect(popover.locator("#skill-preview")).toBeHidden();
+    await expect(popover.locator("#skill-file-button")).toBeFocused();
+  }
+
+  await drop("ok.md", "---\nname: Dropped\n---\nBe kind.\n");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
   await popover.getByRole("button", { name: "Cancel" }).click();
   await expect(popover.locator("#skill-preview")).toBeHidden();
   await expect(popover.locator("#skills-installed")).toContainText("No skills installed yet.");
@@ -771,6 +784,34 @@ test("Draft, Check and Rewrite stay enabled while the agent works: focus stays o
   expect(await focusedLabel(page)).not.toBe("BODY");
   await expect(page.locator("#cancel")).toBeHidden();
 });
+
+for (const [command, status] of [["rewrite", "Rewriting…"], ["shorten", "Shortening…"], ["expand", "Expanding…"], ["continue", "Continuing…"]] as const) {
+  test(`pressing the ${command} button again while it is writing changes nothing`, async ({ page, inputMode }) => {
+    await openWriter(page, inputMode);
+    await page.evaluate(() => {
+      const counted = window as unknown as { modelRuns: number };
+      counted.modelRuns = 0;
+      window.molatWriter.useModel({
+        name: "slow-model",
+        isDemo: false,
+        async *run() {
+          counted.modelRuns++;
+          yield "Slowly";
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          yield " written.";
+        },
+      });
+    });
+    await page.locator('.molat-editor-surface [data-block-id="notes"]').click();
+    await page.locator(`#cmd-${command}`).focus();
+    for (let press = 0; press < 3; press++) await page.keyboard.press("Enter");
+    // Without the guard a second Rewrite finds the first one's suggestion and says so here; a second Expand starts writing.
+    expect(await page.locator("#status").textContent()).toBe(status);
+    expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+    await waitUntilIdle(page);
+    expect(await page.evaluate(() => (window as unknown as { modelRuns: number }).modelRuns)).toBe(1);
+  });
+}
 
 /** Double-clicks the first word of a block, as a person selects it. */
 async function selectFirstWord(page: Page, block: Locator): Promise<void> {

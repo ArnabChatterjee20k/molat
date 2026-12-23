@@ -240,7 +240,12 @@ export class MolatChart extends ElementBase {
 
   /** Whether the block is in an editor's text box (not a slide or a preview): only then it offers Edit chart. */
   #markEditable(): void {
-    this.toggleAttribute("data-editable", this.hasAttribute("data-block-id") && this.closest(".molat-editor-surface, [contenteditable]") !== null);
+    this.toggleAttribute("data-editable", this.hasAttribute("data-block-id") && this.#isInEditor());
+  }
+
+  /** Asked of the parent: the renderer sets `contenteditable="false"` on the chart itself, on slides too. */
+  #isInEditor(): boolean {
+    return this.parentElement?.closest(".molat-editor-surface, [contenteditable]") != null;
   }
 
   #theme(): ThemeName {
@@ -430,7 +435,7 @@ export class MolatChart extends ElementBase {
       this.#hideTooltip();
       return;
     }
-    if (event.key === "Enter" && this.hasAttribute("data-block-id")) {
+    if (event.key === "Enter" && this.hasAttribute("data-block-id") && !this.closest(".molat-slide")) {
       event.preventDefault();
       event.stopPropagation();
       this.#askToEdit();
