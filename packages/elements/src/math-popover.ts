@@ -166,8 +166,8 @@ export class MolatMathPopover extends EditorElement {
     } else {
       // The nth equation drawn in a block is the nth in its content.
       const count = [...block.querySelectorAll(`[data-atom="${INLINE_MATH}"]`)].indexOf(drawn);
-      const offset = offsetOfMath(findBlock(controller.doc, blockId)?.content ?? [], count);
-      if (offset === null || !select(controller, { kind: "text", anchor: { blockId, offset }, head: { blockId, offset: offset + 1 } })) return;
+      const offset = mathIn(findBlock(controller.doc, blockId)?.content)[count]?.offset;
+      if (offset === undefined || !select(controller, { kind: "text", anchor: { blockId, offset }, head: { blockId, offset: offset + 1 } })) return;
     }
     this.edit();
   };
@@ -270,24 +270,18 @@ function selectedMath(controller: EditorController): PlacedMath | null {
   const { anchor, head } = selection;
   if (anchor.blockId !== head.blockId || Math.abs(anchor.offset - head.offset) !== 1) return null;
   const { blockId, offset } = selectionStart(selection)!;
-  let at = 0;
-  for (const inline of findBlock(doc, blockId)?.content ?? []) {
-    if (at === offset && !isTextRun(inline) && inline.type === INLINE_MATH) return { blockId, offset, tex: texOf(inline.attrs) };
-    at += isTextRun(inline) ? inline.text.length : 1;
-    if (at > offset) return null;
-  }
-  return null;
+  const math = mathIn(findBlock(doc, blockId)?.content).find((candidate) => candidate.offset === offset);
+  return math ? { blockId, ...math } : null;
 }
 
-/** Where the equation with `count` others before it is in `content`. */
-function offsetOfMath(content: readonly Inline[], count: number): number | null {
+/** The equations in a line of text, in order. */
+function mathIn(content: readonly Inline[] = []): { readonly offset: number; readonly tex: string }[] {
   let offset = 0;
-  let before = 0;
-  for (const inline of content) {
-    if (!isTextRun(inline) && inline.type === INLINE_MATH && before++ === count) return offset;
+  return content.flatMap((inline) => {
+    const at = offset;
     offset += isTextRun(inline) ? inline.text.length : 1;
-  }
-  return null;
+    return !isTextRun(inline) && inline.type === INLINE_MATH ? [{ offset: at, tex: texOf(inline.attrs) }] : [];
+  });
 }
 
 define("molat-math-popover", MolatMathPopover);

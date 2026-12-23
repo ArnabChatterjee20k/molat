@@ -127,6 +127,42 @@ test("equations work in a column: put in, reached with the arrows and changed", 
   await expect(page.locator("#pane-b [data-block-id=side-left] math")).toHaveCount(2);
 });
 
+test("an equation in a toggle is passed over while closed, and drawn and reached once open", async ({ page }) => {
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const hidden = { id: "hidden", type: "math_block", attrs: { tex: "x^2" } };
+    editor.apply({ ops: [{ type: "insert_block", parentId: "more", index: 1, block: hidden }], actor: editor.actor });
+    (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
+  });
+  const toTitle = () =>
+    page.evaluate(() => {
+      const editor = window.molatDemo.a;
+      const at = { blockId: "more-title", offset: 0 };
+      editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: at, head: at } });
+    });
+  const selected = () => page.evaluate(() => { const { selection } = window.molatDemo.a; return selection.kind === "blocks" ? selection.blockIds : [selection.head.blockId]; });
+  const equation = page.locator("#pane-a [data-block-id=hidden]");
+  // Everyone finds it as they left it: closed by the key, if it was open.
+  if (await equation.isVisible()) {
+    await toTitle();
+    await page.keyboard.press("ControlOrMeta+Enter");
+  }
+  await expect(equation).toBeHidden();
+  await toTitle();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(selected).toEqual(["photo"]);
+
+  await toTitle();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(equation.locator("msup")).toBeVisible();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(selected).toEqual(["hidden"]);
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toHaveValue("x^2");
+});
+
 test("Escape leaves the text as it was", async ({ page }) => {
   await page.keyboard.type("a /inline");
   await page.keyboard.press("Enter");

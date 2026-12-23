@@ -1,4 +1,5 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
+import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, TOGGLE_OPEN_ATTR, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
 import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { CodeColors } from "./code-colors.ts";
@@ -131,7 +132,7 @@ export interface EditorView {
    * late, so a key handler outside the view calls this before it acts on the caret.
    */
   readDOMSelection(): void;
-  /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
+  /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet; the title's when a closed toggle hides it), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
   /**
    * Where `query` occurs in the text shown here, in document order, also in blocks of a large document that aren't
@@ -255,7 +256,8 @@ export interface InputHost {
   replaceInBlock(blockId: BlockId, change: TextChange): void;
   /** Re-renders the document, rebuilding `force` blocks and showing `preview` in one block. */
   render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void;
-  syncDOMSelection(): void;
+  /** Puts the DOM selection where the model's is; `isExact` as in `SelectionMapping.setDOMSelection`. */
+  syncDOMSelection(isExact?: boolean): void;
   readDOMSelection(): void;
   handleShortcut(event: KeyboardEvent): boolean;
   hasFocus(): boolean;
@@ -284,7 +286,7 @@ export interface InputHost {
   rectOfSelection(): DOMRect | null;
 }
 
-class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
+class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHost {
   readonly dom: HTMLElement;
   readonly root: HTMLElement;
   readonly controller: EditorController;
@@ -317,6 +319,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
   #isReadOnly = false;
+  readonly #openToggles = new OpenToggles();
   #authorNames: AuthorNames | null;
   /** Whether the view made the element focusable (it had no tabindex of its own). */
   #hasOwnTabStop = false;
@@ -368,7 +371,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     this.tree = new BlockTree(
       element,
       {
-        blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
+        blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), toggle: toggleRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
         marks: { ...defaultMarkRenderers, ...suggestionMarkRenderers(namesNow), ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
         authorNames: namesNow,
@@ -376,7 +379,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
       options.schema,
     );
     this.#codeColors = new CodeColors(win, this.tree);
-    this.mapping = new SelectionMapping(element, this.tree);
+    this.mapping = new SelectionMapping(element, this.tree, (selection) => this.#openToggles.asSelected(this.controller.doc, selection));
     this.#contents = new ContentsLists(element, this);
     this.#foundText = new FoundText(element.ownerDocument, this.tree);
 
@@ -473,6 +476,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     this.#isReadOnly = isReadOnly;
     this.#applyReadOnly();
     setTaskBoxesDisabled(this.root, isReadOnly);
+    setToggleButtonsReadOnly(this.root, isReadOnly);
     this.#contents.update(this.controller.doc.blocks);
     this.syncDOMSelection();
   }
@@ -602,8 +606,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
       return;
     }
     this.#keepUnreadSelection(change);
+    if (this.#isOwn(change)) this.#openToggles.openInserted(change.transaction.ops);
     this.render();
-    this.syncDOMSelection();
+    // The caret never is where nothing shows: going there opens the toggle (typing in it, undo, a search result).
+    for (const id of this.#openToggles.openAround(this.controller.doc, this.controller.selection)) this.#showToggle(id);
+    this.syncDOMSelection(change.docChanged);
     this.#editContext?.sync();
   }
 
@@ -614,12 +621,15 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
    */
   #keepUnreadSelection(change: EditorChange): void {
     // This person's own edits start from the selection they read, and say where it ends up.
-    const isOwn = !change.isRemote && change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
-    if (!change.docChanged || isOwn || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
+    if (!change.docChanged || this.#isOwn(change) || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
     let moved = this.mapping.selectionFromDOM();
     for (const op of change.transaction.ops) moved = moved && mapSelection(moved, { op });
     // Refused when the edit removed the block it was in; the model's own selection then stands.
     if (moved && !sameSelection(moved, this.controller.selection)) this.setSelection(moved);
+  }
+
+  #isOwn(change: EditorChange): boolean {
+    return !change.isRemote && change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
   }
 
   #markSelectedBlocks(): void {
@@ -628,7 +638,14 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     const sel = this.controller.selection;
     const isCells = sel.kind === "blocks" && sel.blockIds.every((id) => isTableCellType(this.tree.get(id)?.block.type ?? ""));
     this.root.classList.toggle("molat-cells-selected", isCells);
-    if (sel.kind !== "blocks") return;
+    if (sel.kind === "text") {
+      const [anchor, head] = [this.tree.get(sel.anchor.blockId)?.dom, this.tree.get(sel.head.blockId)?.dom];
+      if (!anchor || !head || anchor === head) return;
+      // What they hide can't look selected, and goes with a delete: the whole toggle is marked.
+      this.#selectedBlockEls = closedTogglesBetween(this.root, anchor, head);
+      for (const el of this.#selectedBlockEls) el.classList.add("molat-selected");
+      return;
+    }
     for (const id of sel.blockIds) {
       const entry = this.tree.get(id);
       if (!entry) continue;
@@ -655,9 +672,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     return !!active && (active === this.root || this.root.contains(active));
   }
 
-  syncDOMSelection(): void {
+  syncDOMSelection(isExact = false): void {
     if (this.isComposing || !this.hasFocus()) return;
-    this.mapping.setDOMSelection(this.controller.selection);
+    this.mapping.setDOMSelection(this.controller.selection, isExact);
   }
 
   /** Brings the model selection in line with the DOM selection (selectionchange fires late, so handlers call this first). */
@@ -773,6 +790,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   rectOf(target: Selection | BlockId): Rect | null {
     if (!this.root.isConnected) return null;
     this.#materializeNow(target);
+    const hiddenId = typeof target === "string" ? target : target.kind === "text" ? target.head.blockId : target.blockIds[0];
+    const closed = hiddenId === undefined ? null : this.#openToggles.hiding(this.controller.doc, hiddenId);
+    // What a closed toggle hides has no box; its title is where it is.
+    if (closed) return this.rectOf(closed.children![0]!.id);
     if (typeof target === "string") {
       const entry = this.tree.get(target);
       return entry ? toRect(entry.dom.getBoundingClientRect()) : null;
@@ -908,6 +929,42 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   toggleTask(blockId: BlockId): boolean {
     this.run("toggleChecked", { blockId });
     return findBlock(this.controller.doc, blockId)?.attrs?.checked === true;
+  }
+
+  isToggleOpen(blockId: BlockId): boolean {
+    return this.#openToggles.has(blockId);
+  }
+
+  setToggleOpen(blockId: BlockId, isOpen: boolean): void {
+    this.#openToggles.set(blockId, isOpen);
+    this.#showToggle(blockId);
+    // A caret in what is hidden now goes to the end of the title.
+    const { doc, selection } = this.controller;
+    const id = selection.kind === "text" ? selection.head.blockId : selection.blockIds[0];
+    if (isOpen || id === undefined || this.#openToggles.hiding(doc, id) === null) return;
+    const title = findBlock(doc, blockId)?.children?.[0];
+    if (!title) return;
+    const end = { blockId: title.id, offset: blockText(title).length };
+    this.setSelection(title.content ? { kind: "text", anchor: end, head: end } : { kind: "blocks", blockIds: [title.id] });
+  }
+
+  #showToggle(blockId: BlockId): void {
+    const dom = this.tree.get(blockId)?.dom;
+    if (dom) showToggleOpen(dom, this.#openToggles.has(blockId));
+  }
+
+  /** Mod+Enter in a toggle opens or closes it, unless the app gave the key another use. */
+  #handleToggleKey(event: KeyboardEvent): boolean {
+    const name = keyNameOf(event, this.#isApple);
+    if (name !== normalizeKeyName("Mod-Enter", this.#isApple) || this.#ownKeys.has(name)) return false;
+    this.readDOMSelection();
+    const { doc, selection } = this.controller;
+    const id = selection.kind === "text" ? selection.head.blockId : selection.blockIds[0];
+    const toggle = id === undefined ? null : toggleAround(doc, id);
+    if (!toggle) return false;
+    this.setToggleOpen(toggle.id, !this.isToggleOpen(toggle.id));
+    event.preventDefault();
+    return true;
   }
 
   insertTyped(text: string): void {
@@ -1194,7 +1251,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     const at = this.mapping.cellsAround(head.blockId)[0];
     const region: Block | undefined = entry.block.type === "table_caption" ? entry.block : at?.place.block;
     if (!region) return false;
-    const text = textEnds(region);
+    const text = this.#openToggles.shownEnds(region);
     if (!text) return false;
     const isAtEdge = isForward ? text.last.id === head.blockId && head.offset === length : text.first.id === head.blockId && head.offset === 0;
     if (!isAtEdge) return false;
@@ -1238,9 +1295,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     if (!tableId) return false;
     const around = this.mapping.textBlockNeighbours(tableId);
     const id = isForward ? around.after : around.before;
-    const outside = id ? this.tree.get(id) : undefined;
+    // What a closed toggle hides is passed over, to its title.
+    const title = id ? this.#openToggles.hiding(this.controller.doc, id)?.children?.[0] : undefined;
+    const outside = (title && this.#openToggles.shownEnds(title)?.last) ?? (id ? this.tree.get(id)?.block : undefined);
     if (!outside) return false;
-    const point = { blockId: outside.block.id, offset: isForward ? 0 : blockText(outside.block).length };
+    const point = { blockId: outside.id, offset: isForward ? 0 : blockText(outside).length };
     this.setSelection({ kind: "text", anchor: point, head: point });
     return true;
   }
@@ -1255,7 +1314,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     if (head.blockId !== sel.anchor.blockId || head.offset !== sel.anchor.offset) return false;
     const at = this.mapping.cellsAround(head.blockId)[0];
     if (!at) return false;
-    const text = textEnds(at.place.block);
+    const text = this.#openToggles.shownEnds(at.place.block);
     if (!text) return false;
     const isUp = arrow === "up";
     const edgeBlock = isUp ? text.first : text.last;
@@ -1315,7 +1374,12 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
       if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
       if (isAcross ? sel.head.offset !== edge.offset : !this.#isOnLineOf(this.rectOf(sel), edge)) return false;
     }
-    const next = blockBeside(this.controller.doc, from.block.id, isForward);
+    const { doc } = this.controller;
+    let next = blockBeside(doc, from.block.id, isForward);
+    for (let toggle = next && this.#openToggles.hiding(doc, next.id); toggle; toggle = next && this.#openToggles.hiding(doc, next.id)) {
+      // What a closed toggle hides is passed over.
+      next = blockBeside(doc, isForward ? toggle.id : toggle.children![1]!.id, isForward);
+    }
     if (next && arrowStops.has(next.type)) {
       const selection: Selection = { kind: "blocks", blockIds: [next.id] };
       this.setSelection(selection);
@@ -1367,7 +1431,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
       return rect ? [{ block, rect }] : [];
     });
     const from = shown.find(({ block }) => block.id === columnId);
-    const text = from && textEnds(from.block);
+    const text = from && this.#openToggles.shownEnds(from.block);
     if (!text) return false;
     const caretRect = this.rectOf(sel);
     if (!this.#isOnLineOf(caretRect, isUp ? { blockId: text.first.id, offset: 0 } : { blockId: text.last.id, offset: blockText(text.last).length })) return false;
@@ -1379,7 +1443,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
    * without text (only an image or a rule) gets its blocks selected, so the next key moves on.
    */
   #enterCell(block: Block, where: "all" | "start" | "end"): boolean {
-    const text = textEnds(block);
+    const text = where === "end" ? this.#openToggles.shownEnds(block) : textEnds(block);
     if (!text) {
       const blockIds = (block.children ?? []).map((child) => child.id);
       if (blockIds.length === 0) return false;
@@ -1419,7 +1483,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     // Something else on the page used the key, as a menu does Tab to choose.
     if (event.defaultPrevented) return;
     this.#commitComposition();
-    if (this.#handleTableKey(event) || this.#arrowToAtom(event) || this.#arrowToInlineMath(event) || this.#tabIntoContents(event)) return;
+    if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#arrowToInlineMath(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
@@ -1427,12 +1491,13 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   }
 
   /**
-   * Mod+A while some blocks are not drawn yet, or read-only: the document is selected through the model, so the
+   * Mod+A while some blocks are not drawn yet or are hidden in a closed toggle, or read-only: the document is selected through the model, so the
    * selection is the document's whatever the browser's own select-all would make of the placeholders, or of a
    * page with no editable text in focus (it takes the whole page).
    */
   #selectAllInModel(event: KeyboardEvent): boolean {
-    if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
+    if (keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
+    if (!this.tree.hasDeferred && !this.#isReadOnly && !this.root.querySelector(`[${TOGGLE_OPEN_ATTR}="false"]`)) return false;
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
@@ -1516,8 +1581,24 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
 
   /** What a copy or drag takes of the selection, and the blocks it only touches, which are left out. */
   #selectedRange(): ReturnType<typeof withoutTouchedBlocks> | null {
+    const range = this.#rangeTaken();
+    return range && withoutTouchedBlocks(range, this.root);
+  }
+
+  /** The DOM range an edit of the selection would take: the browser's, but as `asSelected` has it beside a closed toggle. Null when that is nothing. */
+  #rangeTaken(): Range | null {
     const sel = this.root.ownerDocument.getSelection();
-    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? withoutTouchedBlocks(sel.getRangeAt(0), this.root) : null;
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const [selection, ends] = [this.mapping.selectionFromDOM(), this.mapping.textFromDOM()];
+    if (selection?.kind !== "text" || !ends || sameSelection(selection, ends)) return range;
+    if (isCaret(selection)) return null;
+    const taken = this.drawnRangeOf(selection);
+    if (!taken) return range;
+    // The whole document, which can end in a divider after what is hidden.
+    const isWhole = [selection.anchor, selection.head].some(({ blockId }) => this.#openToggles.hiding(this.controller.doc, blockId));
+    if (isWhole && taken.compareBoundaryPoints(range.END_TO_END, range) < 0) taken.setEnd(range.endContainer, range.endOffset);
+    return taken;
   }
 
   /**
@@ -1562,12 +1643,13 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
 
   #onCut(event: ClipboardEvent): void {
     if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
-    const sel = this.root.ownerDocument.getSelection();
-    if (!event.clipboardData || !sel || sel.isCollapsed) return;
+    if (!event.clipboardData || this.root.ownerDocument.getSelection()?.isCollapsed !== false) return;
     event.preventDefault();
+    const range = this.#rangeTaken();
+    if (!range) return;
     this.readDOMSelection();
     // Content the schema doesn't know goes too, when a paste here can bring it back. Otherwise it stays, as with Backspace.
-    const written = this.#putCopy(sel.getRangeAt(0), event.clipboardData);
+    const written = this.#putCopy(range, event.clipboardData);
     const removesUnknown = !!written && readBlocks(written, this.root.ownerDocument.baseURI, this.#schema) !== null;
     this.run("deleteSelection", removesUnknown ? { removesUnknown } : undefined);
   }
@@ -1576,10 +1658,20 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   #selectTargetRange(event: InputEvent): void {
     const range = event.getTargetRanges?.()[0];
     if (!range) return;
+    // What is selected is what goes: the model has read it already.
+    const selected = this.root.ownerDocument.getSelection();
+    const made = selected?.rangeCount && !selected.isCollapsed ? selected.getRangeAt(0) : null;
+    if (made && this.controller.selection.kind === "text" && made.startContainer === range.startContainer && made.startOffset === range.startOffset && made.endContainer === range.endContainer && made.endOffset === range.endOffset) return;
     const anchor = this.mapping.pointFromDOM(range.startContainer, range.startOffset);
     const head = this.mapping.pointFromDOM(range.endContainer, range.endOffset);
     if (!anchor || !head) return;
-    const target: Selection = { kind: "text", anchor, head };
+    // A word or line delete beside a line break takes only the break: that is a plain Backspace or Delete, which knows about toggles.
+    const { selection: caret } = this.controller;
+    const isBreakOnly = anchor.blockId !== head.blockId && head.offset === 0 && anchor.offset === blockText(this.tree.get(anchor.blockId)!.block).length;
+    if (isBreakOnly && isCaret(caret) && event.inputType.startsWith("delete")) return;
+    const target = this.#openToggles.asShown(this.controller.doc, { kind: "text", anchor, head });
+    // Only what a closed toggle hides is beside the caret: a word delete is a plain Backspace or Delete there.
+    if (isCaret(target) && !range.collapsed) return;
     const current = this.controller.selection;
     if (current.kind === "text" && sameRange(current, target)) return;
     this.setSelection(target);
@@ -1751,6 +1843,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     // here makes Chromium restart the composition; #onCompositionStart handles that restart.
     if (sel.kind === "blocks") this.run("replaceSelectedBlocks");
     else if (!isCaret) this.run("deleteSelection");
+    // The IME writes where the DOM selection is.
+    this.syncDOMSelection(true);
     const after = this.controller.selection;
     if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
     return after.head.blockId;

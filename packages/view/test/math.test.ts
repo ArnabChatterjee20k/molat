@@ -129,7 +129,7 @@ describe("equations", () => {
   it("show their TeX when what draws them doesn't load", async () => {
     const { el, comeNear } = await freshPage(() => Promise.reject(new Error("offline")));
     comeNear(true);
-    await vi.waitFor(() => expect(el.querySelector(".molat-math-blank")).toBeNull());
+    await vi.waitFor(() => expect(el.querySelectorAll(".molat-math-slow")).toHaveLength(2));
     expect([...el.querySelectorAll(".molat-math-source")].map((source) => source.textContent)).toEqual(["x^2", "\\frac{a}{b}"]);
   });
 });

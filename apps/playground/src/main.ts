@@ -61,6 +61,14 @@ const welcome: Doc = {
     { id: "equation", type: "math_block", attrs: { tex: "\\int_{-\\infty}^{\\infty} e^{-x^2} \\, dx = \\sqrt{\\pi}" } },
     { id: "equation-text", type: "paragraph", content: [{ text: "Click an equation to edit it, in a line of text too: " }, { type: "math", attrs: { tex: "E = mc^2" } }, { text: "." }] },
     { id: "contents", type: "table_of_contents" },
+    {
+      id: "more",
+      type: "toggle",
+      children: [
+        { id: "more-title", type: "paragraph", content: [{ text: "This is a toggle. Press the arrow to see what is under it." }] },
+        { id: "more-text", type: "paragraph", content: [{ text: "Each person opens and closes it for themselves. Type /toggle to make one." }] },
+      ],
+    },
     { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
     { id: "end", type: "paragraph", content: [] },
     {

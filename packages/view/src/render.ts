@@ -5,6 +5,7 @@ import { renderInlineMath, renderMathBlock } from "./math.ts";
 import { renderContents } from "./contents.ts";
 import { renderImage } from "./image.ts";
 import { renderColumn, renderColumns } from "./columns.ts";
+import { renderToggle } from "./toggle.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
@@ -121,6 +122,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   table_of_contents: renderContents,
   column_layout: renderColumns,
   layout_column: renderColumn,
+  toggle: renderToggle,
   bullet_list: (_b, d) => ({ dom: element(d, "ul") }),
   ordered_list: (b, d) => {
     const ol = element(d, "ol");

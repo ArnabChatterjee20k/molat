@@ -335,6 +335,17 @@ export class SegmentedText {
     return firstName ?? at;
   }
 
+  /** Whether an end marker of a segment before a Y.Text index names `block`. */
+  isNamedBefore(segment: Segment, index: number, block: BlockId): boolean {
+    let at = this.startOf(segment) + (segment.boundary === null ? 0 : 1);
+    for (const unit of segment.units) {
+      if (at >= index) return false;
+      if (unit.kind === "end" && unit.block === block) return true;
+      at += unit.kind === "end" ? 1 : sizeOf(unit);
+    }
+    return false;
+  }
+
   /** Which segment a Y.Text index (a place between items) falls in, and the content offset there. An index right before a boundary belongs to the segment before it. */
   pointAt(index: number): { segment: Segment; offset: number } | undefined {
     const chunk = this.chunks[this.chunkIndexEndingAtOrAfter(index)];

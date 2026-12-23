@@ -77,6 +77,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | heading (level 1-6) | `#` … `######` (ATX only when writing; setext is read) |
 | blockquote | `> ` |
 | callout (tone) | `> [!NOTE]` on the first line of a quote; see "Callout" below |
+| toggle | `<details>` with a `<summary>`; see "Toggle" below |
 | column_layout / layout_column | the fallback syntax, so other tools show the text of one column after the other; see "Columns" below |
 | bullet_list / list_item | `- ` |
 | ordered_list (start) / list_item | `1. ` (start from attrs.start) |
@@ -139,6 +140,23 @@ Prices from $5 to $10, and $a^2 + b^2 = c^2$.
 $$
 \int_0^1 x^2 \, dx = \frac{1}{3}
 $$
+```
+
+**Toggle.** A toggle is a container whose first child is its title, whatever block that is; the rest is what it
+hides. It is written as `<details>`, with a text or heading title in `<summary>` as inline HTML, and Markdown between
+blank lines after it. With ids, the toggle's comment goes on the line before and the title's id is its element's
+`data-block-id`. A toggle whose title is another kind of block, or has review marks or a suggestion on it, uses the
+fallback syntax. Whether it is open is not in the document, so `open` is ignored. When reading, `<details>` goes with
+the next `</details>` that closes it among the same siblings, whether or not blank lines come between; one that is
+never closed holds only what its own HTML block does. It is read only when the schema has a `toggle` container:
+
+```md
+<details>
+<summary>How do I <strong>undo</strong>?</summary>
+
+Press **Ctrl+Z**.
+
+</details>
 ```
 
 **Table of contents.** The block says where the list of headings goes, not what is in it, so Markdown holds only
