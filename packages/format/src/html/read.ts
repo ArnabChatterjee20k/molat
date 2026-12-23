@@ -4,7 +4,7 @@ import { isMediaType, isSafeMediaSrc, mediaName, mediaSize, mediaTypes, TOGGLE }
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, MediaType, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
 import { finishDrafts, lacksAttr, maxDepth, ReadFailure, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
-import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
+import { mark, normalizeReadInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
@@ -196,6 +196,8 @@ class HtmlReader {
   /** True inside an inline element whose style keeps white space (`white-space: pre-wrap`), as browsers copy part of a line. */
   private isExact = false;
   private readonly exactRuns = new WeakSet<Inline>();
+  /** The marks inside elements read so far, by the marks around them and then by their tag: elements written the same share one array. */
+  private readonly marksInside = new Map<readonly Mark[], Map<string, readonly Mark[]>>();
   private readonly wordLists = new Map<Draft, WordListParagraph>();
 
   private readonly keepsWhitespace: boolean;
@@ -448,7 +450,7 @@ class HtmlReader {
 
   /** The text with its white space kept, or collapsed as a browser does. */
   private withSpacesRead(inlines: readonly Inline[]): Inline[] {
-    return this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines, this.exactRuns);
+    return this.keepsWhitespace ? normalizeReadInlines(inlines) : collapseSpaces(inlines, this.exactRuns);
   }
 
   /** Inline content of an element's children, plus Word's typed list marker if there was one. */
@@ -536,9 +538,19 @@ class HtmlReader {
   }
 
   /** The marks inside an element: its tag's mark, then what its style adds or turns off. */
-  private marksOf(element: Element, outer: readonly Mark[]): Mark[] {
-    // Every element copies the marks around it, so many short runs under many marks cost their product.
+  private marksOf(element: Element, outer: readonly Mark[]): readonly Mark[] {
+    // An element may copy the marks around it, so many short runs under many marks can cost their product.
     this.work.spend(outer.length);
+    let inside = this.marksInside.get(outer);
+    if (!inside) this.marksInside.set(outer, (inside = new Map()));
+    let tag = element.name;
+    for (const name in element.attribs) tag += `\0${name}\0${element.attribs[name]}`;
+    let marks = inside.get(tag);
+    if (!marks) inside.set(tag, (marks = this.marksInsideOf(element, outer)));
+    return marks;
+  }
+
+  private marksInsideOf(element: Element, outer: readonly Mark[]): Mark[] {
     let marks = [...outer];
     const tagMark = markOfElement(element.name, element.attribs);
     if (tagMark) marks = tagMark.type === "link" ? [...marks.filter((m) => m.type !== "link"), tagMark] : [...marks, tagMark];
@@ -938,7 +950,7 @@ function collapseSpaces(inlines: readonly Inline[], exact: WeakSet<Inline>): Inl
     result.pop();
     trimEnd(result, exact);
   }
-  return normalizeInlines(result);
+  return normalizeReadInlines(result);
 }
 
 function trimEnd(inlines: Inline[], exact: WeakSet<Inline>): void {
