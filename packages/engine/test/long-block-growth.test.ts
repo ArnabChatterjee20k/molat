@@ -87,7 +87,7 @@ describe("many edits to one long block in one transaction", () => {
 
 describe("many suggested removals in one long block in one edit", () => {
   // Every removal strikes a plain stretch and takes out the agent's own insertion beside it.
-  const agent: Actor = { kind: "agent", id: "writer" };
+  const agent = { kind: "agent", id: "writer" } as const;
   const removeAll = (count: number) => {
     const content = Array.from({ length: count }, (_, i): Inline[] => [{ text: "ab" }, { text: "cd", marks: [{ type: "insertion", attrs: { suggestion: `s${i}`, author: agent } }] }]).flat();
     const state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content }] } });
