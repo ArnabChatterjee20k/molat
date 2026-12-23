@@ -93,7 +93,7 @@ describe("spans at or below float precision", () => {
   const closePair = fc
     .tuple(fc.oneof(fc.double({ min: -1e300, max: 1e300, noNaN: true }), fc.constantFrom(1e20, -1e20, 2 ** 53, -(2 ** 53), 2 ** 53 - 1, 1e21, 1e-12, 1, 5e-324)), fc.integer({ min: 0, max: 1_000 }))
     .map(([value, steps]) => [value, floatStepsFrom(value, steps)].sort((a, b) => a - b) as [number, number]);
-  const examples: [[number, number]][] = [[[1e20, 1e20]], [[-1e20, -1e20]], [[2 ** 53, 2 ** 53]], [[2 ** 53 - 1, 2 ** 53 + 2]], [[-(2 ** 53) - 2, -(2 ** 53)]], [[0, 5e-324]], [[1e-12, 3e-12]], [[1e21, 1e21]]];
+  const examples: [[number, number]][] = [[[1e20, 1e20]], [[-1e20, -1e20]], [[2 ** 53, 2 ** 53]], [[2 ** 53 - 1, 2 ** 53 + 2]], [[-(2 ** 53) - 2, -(2 ** 53)]], [[0, 5e-324]], [[1e-12, 3e-12]], [[1e21, 1e21]], [[-6.125619670607976e-308, -6.125619670607773e-308]]];
 
   /** Each bin's label and the axis labels under the bars, as a reader sees them. */
   const histogramText = (values: readonly number[]) => {
@@ -116,7 +116,7 @@ describe("spans at or below float precision", () => {
           expect(gap).toBeLessThan(ticks.step * 1.5);
         }
       }),
-      { numRuns: propertyRuns(), examples: examples.map(([pair]) => [pair, 5, false]) },
+      { numRuns: propertyRuns(), examples: examples.flatMap(([pair]) => [[pair, 5, false], [pair, 7, false]]) },
     );
   });
 
