@@ -960,11 +960,12 @@ function handOver(from: TextPos, to: TextPos, isPast: (anchor: TextPos) => boole
 }
 
 /**
- * The part of a range that an undone removal puts back away from where the range waits for it. A step
- * that someone undid and redid is left out of the chain, and it can have been what tells that their
- * text goes in between (#1100).
+ * The text that following a range through an undone removal alone can lose. That is what comes back
+ * away from where the range waits for it: a step that someone undid and redid is left out of the
+ * chain, and it can have been what tells that their text goes in between (#1100). And it is what the
+ * range held already when one of its edges goes back into its text.
  */
-function returnedElsewhere({ start, end }: Range, link: ChainLink): Range[] {
+function textLeftBehind({ start, end }: Range, link: ChainLink): Range[] {
   const op = link.applied.op;
   if (link.mirror === undefined || op.type !== "insert_inline" || start.gone || end.gone) return [];
   const length = contentLength(op.inlines);
@@ -974,7 +975,6 @@ function returnedElsewhere({ start, end }: Range, link: ChainLink): Range[] {
   const last = end.recoveries.find(waits);
   if (!first && !last) return [];
   const at = (last ?? first)?.at;
-  // An edge that goes back into its text leaves behind what the range held, which came back before it.
   const held = textHeld(start, end, op.blockId, op.offset, length);
   if (!at || (!at.gone && at.blockId === op.blockId && at.offset === op.offset)) return held;
   const from = first?.delta ?? 0;
@@ -1281,7 +1281,7 @@ class Tracked {
     if (this.op.type === "merge_block") this.mapJoin(this.op, link);
     else for (const pos of this.texts) mapText(pos, link);
     if (this.ranges.length) {
-      const back = link.mirror === undefined ? [] : this.ranges.flatMap((range) => returnedElsewhere(range, link));
+      const back = link.mirror === undefined ? [] : this.ranges.flatMap((range) => textLeftBehind(range, link));
       this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
       for (const part of back) {
         spendWork(this.ranges.length);
