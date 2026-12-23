@@ -6,6 +6,7 @@ import { withLocalCopy, type LocalCopyChannel, type SyncStatus } from "@molat/of
 import * as Y from "yjs";
 import { bindEditor } from "../bind-editor.ts";
 import { readDoc } from "../read-doc.ts";
+import { ChangeAuthors } from "./change-authors.ts";
 import { answerWithin, backendErrorOf, DocumentError, storageErrorOf } from "./document-error.ts";
 import { localDatabaseName } from "./local-database.ts";
 import { followPeers, type DocumentPeer, type Peers } from "./peers.ts";
@@ -184,11 +185,12 @@ export async function openRealtime(backend: Backend, documentId: string, options
   }
 
   const editor = createEditor({ doc: readDoc(ydoc), actor });
-  const binding = bindEditor(ydoc, editor, { canWrite: !isReadOnly() });
+  const authors = new ChangeAuthors();
+  const binding = bindEditor(ydoc, editor, { canWrite: !isReadOnly(), actorOf: (clientId) => authors.actorOf(clientId) });
   let peers: Peers | undefined;
   try {
     const presence = backend.presence?.(documentId);
-    peers = presence && followPeers(presence, editor, binding, notify);
+    peers = presence && followPeers(presence, editor, binding, ydoc, authors, notify);
   } catch (error) {
     binding.destroy();
     ydoc.destroy();

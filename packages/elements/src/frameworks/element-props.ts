@@ -2,7 +2,7 @@
 // beside this file. Types only: nothing here runs.
 import type { CommentStore } from "@molat/backend";
 import type { Doc, EditorController, Schema } from "@molat/engine";
-import type { ViewOptions } from "@molat/view";
+import type { AuthorNames, ViewOptions } from "@molat/view";
 import type { ImageUploader } from "../image-upload.ts";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatCommentPanel } from "../comment-panel.ts";
@@ -35,6 +35,8 @@ export interface MolatEditorProps {
   assets?: ImageUploader | null;
   /** The document's id, passed to `assets` with each upload. */
   documentId?: string | null;
+  /** Finds the name an author of suggestions and comments is shown by, instead of their id. Set it again when it knows more names. */
+  authorNames?: AuthorNames | null;
   "doc-change-delay"?: number | string;
 }
 
