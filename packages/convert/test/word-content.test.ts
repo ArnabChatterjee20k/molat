@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Block, Doc } from "@molat/engine";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportDocx, importDocx, importDocxWithReview } from "../src/index.ts";
-import { bold, buildDocx, codeBlock, doc, li, p, pngBytes, quote, text, ul, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
+import { bold, buildDocx, codeBlock, doc, li, ol, p, pngBytes, quote, text, ul, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
 
 const run = (value: string) => `<w:r><w:t xml:space="preserve">${value}</w:t></w:r>`;
 const para = (value: string) => `<w:p>${run(value)}</w:p>`;
@@ -128,6 +128,24 @@ it("reports headers, footers, charts, diagrams and drawings, each part once", as
   ]);
 });
 
+it("reads a file whose header or chart part is broken, and reports the pictures of a group that aren't read", async () => {
+  const drawing = (inner: string) => `<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="G"/>${inner}</wp:inline></w:drawing></w:r></w:p>`;
+  const body = `${para("Text")}${drawing(`<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rIdChart"/>`)}${drawing(`<a:blip r:embed="rIdImg"/><a:blip r:embed="rIdImg"/>`)}<w:p><w:r><w:pict><v:shape><v:textpath string="DRAFT"/></v:shape></w:pict></w:r></w:p>`;
+  const broken = strToU8("<w:hdr><w:p>");
+  const { doc: result, leftOut } = await importDocxWithReview(
+    buildDocx({ body, rels: { rIdH: ["header", "header1.xml"], rIdChart: ["chart", "charts/chart1.xml"], rIdImg: ["image", "media/image1.png"] }, media: { "word/header1.xml": broken, "word/charts/chart1.xml": broken, "word/media/image1.png": pngBytes } }),
+  );
+  expect(linesOf(result).slice(0, 1)).toEqual(["paragraph Text"]);
+  expect(leftOut).toEqual([{ kind: "chart", text: "" }, { kind: "picture", text: "" }, { kind: "drawing", text: "DRAFT" }]);
+});
+
+it("keeps every checkbox of a form line, and the text around a box with a line in it", async () => {
+  const checkbox = (value: number) => `<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="${value}"/></w14:checkbox></w:sdtPr><w:sdtContent>${run("x")}</w:sdtContent></w:sdt>`;
+  const rule = `<w:p><w:r><w:pict><v:rect o:hr="t"/></w:pict></w:r></w:p>`;
+  const body = `<w:p>${run("Agree ")}${checkbox(1)}${run(" or not ")}${checkbox(0)}</w:p><w:p>${run("Around")}<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${para("In")}${rule}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>`;
+  expect(linesOf(await importDocx(buildDocx({ body })))).toEqual(["paragraph Agree ☒ or not ☐", "paragraph Around", "paragraph In", "horizontal_rule"]);
+});
+
 describe("round trip", () => {
   const roundTrip = async (input: Doc) => withoutIds(await importDocx(await exportDocx(input)));
 
@@ -143,6 +161,11 @@ describe("round trip", () => {
     expect(await roundTrip(input)).toEqual(withoutIds(input));
   });
 
+  it("keeps a quote that starts a list item, after the empty paragraph with the number", async () => {
+    const start = quote(p(text("quoted")));
+    expect(await roundTrip(doc(ol(li(start, p(text("then text"))))))).toEqual(withoutIds(doc(ol(li(p(), start, p(text("then text")))))));
+  });
+
   it("keeps mentions, and reads one whose text was changed as text", async () => {
     const mention = (id: string, label: string | null) => ({ type: "mention", attrs: { id, label } });
     const long = "u".repeat(80);
@@ -153,6 +176,12 @@ describe("round trip", () => {
     // Word allows 64 characters in a tag.
     expect(await roundTrip(doc(p(mention(long, "Zoe"))))).toEqual([{ type: "paragraph", content: [text("@Zoe")] }]);
   });
+});
+
+it("reads a note of more paragraphs than one call takes arguments", async () => {
+  const count = 150_000;
+  const file = buildDocx({ body: `<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>`, rels: { rIdF: ["footnotes", "footnotes.xml"] }, media: { "word/footnotes.xml": part("footnotes", `<w:footnote w:id="1">${"<w:p/>".repeat(count)}</w:footnote>`) } });
+  expect((await importDocx(file)).blocks).toHaveLength(count + 2);
 });
 
 it.each<[string, () => Uint8Array]>([

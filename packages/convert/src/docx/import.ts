@@ -61,7 +61,7 @@ export interface DocxReview {
   readonly threads: readonly DocxThread[];
   /** One per suggestion on the document's text and blocks, in document order, with the date of its tracked changes. */
   readonly suggestions: readonly DocxSuggestion[];
-  /** What the file holds that the document has no place for, such as page headers and footers, with its text. */
+  /** What the file holds that the document has no place for, such as page headers and footers, with its text. At most 1,000 of them. */
   readonly leftOut: readonly DocxLeftOut[];
 }
 
@@ -142,7 +142,7 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
   };
   const body = firstChild(documentXml, "w:body");
   const blocks = body ? readBody(body.children.filter(isElement), ctx, 0) : [];
-  blocks.push(...readNotes(ctx, pathOfType));
+  for (const block of readNotes(ctx, pathOfType)) blocks.push(block);
   if (blocks.length === 0) blocks.push(textBlock(ctx, "paragraph", undefined, []));
   reportHeadersAndFooters(rels, ctx);
   ctx.review.flows.push(ctx.review.flow);
@@ -211,7 +211,7 @@ function readNotes(ctx: ReadContext, pathOfType: (suffix: string) => string | un
     const first = content[0];
     if (first?.content && first.type !== "code_block") first.content = normalizeInlines([{ text: `${label} ` }, ...withoutLeadingSpace(first.content)]);
     else content.unshift(textBlock(ctx, "paragraph", undefined, [{ text: label }]));
-    blocks.push(...content);
+    for (const block of content) blocks.push(block);
   }
   ctx.rels = documentRels;
   return blocks.length > 0 ? [{ id: ctx.createId(), type: "horizontal_rule" }, ...blocks] : [];
@@ -228,8 +228,7 @@ function reportHeadersAndFooters(rels: ReadonlyMap<string, Relationship>, ctx: R
   for (const { type, target, isExternal } of rels.values()) {
     const kind = type.endsWith("/header") ? "header" : type.endsWith("/footer") ? "footer" : undefined;
     if (!kind || isExternal || !ctx.leftOut.isNewPart(target)) continue;
-    const root = readXml(ctx.files, target);
-    const text = root ? plainTextOf(root) : "";
+    const text = partText(target, ctx);
     if (text) ctx.leftOut.add(kind, text);
   }
 }
@@ -382,6 +381,18 @@ function decodePathSegment(segment: string): string {
     return decodeURIComponent(segment);
   } catch {
     return segment;
+  }
+}
+
+/** The text of a part that is only reported. A broken one has none: it is no reason to refuse the document. */
+function partText(path: string, ctx: ReadContext): string {
+  const bytes = fileAt(ctx.files, path);
+  if (!bytes) return "";
+  try {
+    return plainTextOf(parseXml(decodeText(bytes)));
+  } catch (error) {
+    if (error instanceof XmlSyntaxError) return "";
+    throw error;
   }
 }
 
@@ -921,7 +932,7 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
           caption = element;
           break;
         }
-        lines.push(...readParagraph(element, ctx));
+        for (const line of readParagraph(element, ctx)) lines.push(line);
         break;
       case "w:sdt":
         collectContentControl(element, ctx, quoteDepth, lines);
@@ -1033,10 +1044,10 @@ function elementsThroughControls(parent: XmlElement, name: string): XmlElement[]
   return found;
 }
 
-/** Whether anything in a cell would show: text, a picture, an equation or a table. */
-function holdsContent(tc: XmlElement): boolean {
-  return ["w:t", "w:drawing", "w:pict", "w:object", "m:t", "w:tbl", "w:sym"].some((name) => findDescendant(tc, name) !== undefined);
-}
+const shownElements: ReadonlySet<string> = new Set(["w:t", "w:delText", "w:sym", "w:drawing", "w:pict", "w:object", "w:tbl", "w:footnoteReference", "w:endnoteReference", "m:t"]);
+
+/** Whether anything in a cell would show, such as text, a picture or a table. */
+const holdsContent = (element: XmlElement): boolean => element.children.some((child) => typeof child !== "string" && (shownElements.has(child.name) || holdsContent(child)));
 
 /** A positive whole number from an attribute, or `fallback`; never larger than `max`. */
 function boundedCount(value: string | undefined, fallback: number, max: number): number {
@@ -1095,7 +1106,7 @@ function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: R
         if (merge && val(merge) !== "restart" && above && above.column === column && above.colspan === colspan) {
           above.rowspan++;
           // Word leaves the cells it merges empty. What another program put in one goes to the merged cell.
-          if (holdsContent(tc)) above.children.push(...readCell(tc, ctx));
+          if (holdsContent(tc)) for (const block of readCell(tc, ctx)) above.children.push(block);
           for (let covered = column; covered < column + colspan; covered++) nextOpen[covered] = above;
         } else {
           const children = readCell(tc, ctx);
@@ -1394,13 +1405,13 @@ interface ParagraphInlines {
 function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
   const result: ParagraphInlines = { inlines: [], segments: [], checked: undefined, isHorizontalRule: false };
   let current: Inline[] = [];
-  const sink = {
+  const sink: InlineSink = {
     push(inline: Inline) {
       result.inlines.push(inline);
       current.push(inline);
     },
     block(block: MutableBlock) {
-      if (block.type === "horizontal_rule") {
+      if (block.type === "horizontal_rule" && !ctx.boxBlocks.has(block)) {
         result.isHorizontalRule = true;
         return;
       }
@@ -1409,6 +1420,8 @@ function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
     },
     checkbox(checked: boolean) {
       if (result.checked === undefined && result.inlines.length === 0) result.checked = checked;
+      // Only the one a paragraph starts with makes it a task.
+      else pushMarked({ text: checked ? "☒" : "☐" }, sink, ctx);
     },
   };
   readParagraphChildren(p.children.filter(isElement), ctx, undefined, sink);
@@ -1642,23 +1655,24 @@ function pushPicture(drawing: XmlElement, picture: MutableBlock | undefined, ctx
     }
   }
   if (!picture && boxes.length === 0) reportDrawing(drawing, ctx);
+  // Only the first picture of a group is read.
+  if (picture?.type === "image") for (const _ of descendantsOutside(drawing, "a:blip", "w:txbxContent").slice(1)) ctx.leftOut.add("picture", "");
 }
 
 function reportDrawing(drawing: XmlElement, ctx: ReadContext): void {
   const docPr = findDescendant(drawing, "wp:docPr");
   if (isChartPictureName(docPr?.attrs.name)) return;
-  const partText = (relId: string | undefined): string | undefined => {
-    const rel = relId ? ctx.rels.get(relId) : undefined;
-    if (!rel || rel.isExternal) return "";
-    if (!ctx.leftOut.isNewPart(rel.target)) return undefined;
-    const root = readXml(ctx.files, rel.target);
-    return root ? plainTextOf(root) : "";
-  };
   const chart = findDescendant(drawing, "c:chart");
-  const diagram = findDescendant(drawing, "dgm:relIds");
-  const text = chart ? partText(chart.attrs["r:id"]) : diagram ? partText(diagram.attrs["r:dm"]) : (docPr?.attrs.descr ?? "");
-  if (text === undefined) return;
-  ctx.leftOut.add(chart ? "chart" : diagram ? "diagram" : findDescendant(drawing, "a:blip") || findDescendant(drawing, "v:imagedata") ? "picture" : "drawing", text);
+  const diagram = chart ? undefined : findDescendant(drawing, "dgm:relIds");
+  if (chart || diagram) {
+    const rel = ctx.rels.get(chart?.attrs["r:id"] ?? diagram?.attrs["r:dm"] ?? "");
+    if (rel && !ctx.leftOut.isNewPart(rel.target)) return;
+    ctx.leftOut.add(chart ? "chart" : "diagram", rel && !rel.isExternal ? partText(rel.target, ctx) : "");
+    return;
+  }
+  const isPicture = findDescendant(drawing, "a:blip") ?? findDescendant(drawing, "v:imagedata");
+  // The words of old WordArt and watermarks are an attribute.
+  ctx.leftOut.add(isPicture ? "picture" : "drawing", docPr?.attrs.descr ?? findDescendant(drawing, "v:textpath")?.attrs.string ?? findDescendant(drawing, "v:shape")?.attrs.alt ?? "");
 }
 
 /** Every element of a name that isn't inside one named `limit`. */

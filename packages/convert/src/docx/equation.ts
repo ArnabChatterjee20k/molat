@@ -34,4 +34,4 @@ export function equationText(element: XmlElement): string {
 
 const nothing: XmlElement = { name: "", attrs: {}, children: [] };
 
-const grouped = (text: string): string => ([...text].length > 1 && !/^[\p{L}\p{N}.]+$/u.test(text) ? `(${text})` : text);
+const grouped = (text: string): string => (/^(?:[\p{L}\p{N}.]*|.)$/su.test(text) ? text : `(${text})`);
