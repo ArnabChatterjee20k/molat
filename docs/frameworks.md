@@ -16,7 +16,7 @@ Give `<molat-editor>` a document and it makes its own editor, with undo history:
 
 - **`doc`**: a Molat document (`{ blocks: [...] }`), set as a property.
 - **`value`**: the same document as Molat JSON, as a property or an attribute. An attribute survives server rendering; `value=""` is an empty document.
-- **`controller`**: an `EditorController` you made yourself (for collaboration, or to share one editor with the toolbar and menus). It wins over `doc` and `value`; setting it back to `null` returns to the element's own editor.
+- **`controller`**: an `EditorController` you made yourself (to share one editor with the toolbar and menus), or the one `connectBackend` sets for [a document from your backend](backend/connect.md). It wins over `doc` and `value`; setting it back to `null` returns to the element's own editor.
 
 With none of them, the element shows nothing, so a server-rendered tag stays empty until the browser takes over. A `doc` or `value` set before the element first joins the page loads when it does, so `schema` can be set before or after it; until then `editor.doc` and `editor.controller` are null.
 
@@ -29,7 +29,6 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | `viewOptions` | none | `@molat/view` options (renderers, keymap, input rules). Read when the view mounts. |
 | `docChangeDelay` | `doc-change-delay` | Milliseconds the document must stay unchanged before `molat-doc-change`. Default 300. The property wins over the attribute. |
 | `readOnly` | `readonly` | People can read, select and copy the text but not change it, and the toolbar and menus disable their commands. Switch it at any time; the selection stays. Commands your own code runs on the controller still apply. See [Read-only](accessibility.md#read-only). |
-| `backend` | none | Coming with #104. Set it the same way as `controller`. |
 
 | Event | `detail` | When |
 |---|---|---|

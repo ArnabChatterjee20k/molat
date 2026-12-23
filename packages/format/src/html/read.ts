@@ -1,6 +1,7 @@
 import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import { readSuggestion } from "../block-suggestion.ts";
 import { finishDrafts, maxDepth, ReadFailure, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
@@ -572,7 +573,9 @@ function withIdentity(draft: Draft, element: Element): Draft {
   const id = element.attribs["data-block-id"];
   const attrs = readJsonObject(element.attribs["data-attrs"]);
   const extra = readJsonObject(element.attribs["data-extra"]);
+  const suggestion = readSuggestion(element.attribs["data-block-suggestion"]);
   if (id) draft.idPath = [id];
+  if (suggestion) draft.suggestion = suggestion;
   if (attrs) draft.attrs = { ...draft.attrs, ...attrs };
   if (extra) draft.extra = extra;
   return draft;

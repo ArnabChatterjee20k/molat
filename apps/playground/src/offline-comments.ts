@@ -34,6 +34,8 @@ export class OfflineComments implements CommentStore {
   #sent: Promise<unknown> = Promise.resolve();
   #replyCount = 0;
   readonly #countListeners = new Set<() => void>();
+  /** Stops following the server's threads; set while anyone is subscribed. */
+  #stopFollowing: (() => void) | undefined;
   readonly #threadListeners = new Set<(threads: readonly CommentThread[]) => void>();
 
   constructor(server: CommentStore, documentId: string, author: Actor, connection: Connection) {
@@ -112,10 +114,22 @@ export class OfflineComments implements CommentStore {
     );
   }
 
-  /** Pushes the document's threads when the connection returns (what was sent, and what others wrote meanwhile) and when it is cut. */
+  /**
+   * Pushes the document's threads whenever anyone changes them while online, when the connection returns
+   * (what was sent, and what others wrote meanwhile) and when it is cut.
+   */
   subscribe(_documentId: string, listener: (threads: readonly CommentThread[]) => void): () => void {
     this.#threadListeners.add(listener);
-    return () => this.#threadListeners.delete(listener);
+    this.#stopFollowing ??= this.#server.subscribe?.(this.#documentId, (threads) => {
+      // Offline nothing arrives. While changes still wait, the list lacks them: `#send` pushes it once they are out.
+      if (this.#connection.isOnline && this.#waiting.length === 0) this.#push(threads);
+    });
+    return () => {
+      this.#threadListeners.delete(listener);
+      if (this.#threadListeners.size > 0) return;
+      this.#stopFollowing?.();
+      this.#stopFollowing = undefined;
+    };
   }
 
   /** Runs `offline` on the kept threads while the connection is cut; else `online`, once every earlier write has ended. */

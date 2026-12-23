@@ -1,7 +1,8 @@
 // Who else is in the document, and where their caret is, over a PresenceChannel.
 import type { JsonValue, Editor, Point } from "@molat/engine";
 import type { PresenceChannel, PresencePeer } from "@molat/backend";
-import { colorFor, type YDocBinding } from "@molat/sync";
+import type { YDocBinding } from "../binding.ts";
+import { colorFor } from "../presence.ts";
 
 export interface PeerCaret {
   readonly peerId: string;
