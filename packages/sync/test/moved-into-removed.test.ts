@@ -142,6 +142,25 @@ describe("a block moved into a container someone else removes at the same time",
   });
 });
 
+describe("a block moved into a list item that someone else no longer sees", () => {
+  it("is still in the document after they undo another removal in that list", () => {
+    const [ann, ben] = open(2, [p("x", "X"), { id: "L", type: "bullet_list", children: [item("i", p("a", "A")), item("j", p("b", "B"), p("c", "C"))] }, p("z", "Z")]) as [Person, Person];
+    apply(ann, { type: "remove_block", blockId: "b" });
+    apply(ann, { type: "remove_block", blockId: "i" });
+    apply(ben, { type: "remove_block", blockId: "c" });
+    settle([ann]);
+    // The two together left nothing in item j, so ann sees no list. Ben still sees b in it.
+    expect(shape(ann.editor.doc)).toEqual(["x", "z"]);
+    expect(apply(ben, { type: "move_block", blockId: "x", parentId: "j", index: 0 })).toBe(true);
+    expect(ann.editor.run("undo").ok).toBe(true);
+    expect(shape(ann.editor.doc)).toEqual(["x", { L: [{ i: ["a"] }] }, "z"]);
+    settle([ann, ben]);
+    expect(ann.editor.doc).toEqual(ben.editor.doc);
+    expect(ann.editor.doc).toEqual(readDoc(ann.ydoc, schema));
+    expect([...charactersIn(ann.editor.doc).keys()].sort()).toEqual(["A", "X", "Z"]);
+  });
+});
+
 // ---- Every way text goes missing ------------------------------------------------------------
 
 type Edit = "type" | "move in" | "move" | "insert" | "split" | "remove container" | "remove" | "column" | "row" | "undo" | "redo";
@@ -353,8 +372,25 @@ function expectNothingLost({ people, missing }: Outcome): void {
 const history = (people: number, kinds: readonly Edit[] = edits.map(({ edit }) => edit)): fc.Arbitrary<Step[]> => fc.array(stepOf(people, kinds), { minLength: 4, maxLength: 24 });
 
 describe("no history loses text nobody removed", () => {
+  /** What CI found, in the order it happened: some changes arrive before ones made earlier. */
+  const act = (who: number, edit: Edit, pick: number, to = 0): Step => ({ kind: "edit", who, edit, pick, to });
+  const deliver = (who: number, pick: number): Step => ({ kind: "deliver", who, pick, again: false });
+  const recorded: Step[] = [
+    act(0, "remove container", 191),
+    act(0, "move in", 273, 366),
+    act(0, "remove container", 82),
+    act(0, "type", 0),
+    act(1, "move in", 0, 407),
+    act(1, "remove container", 688),
+    deliver(1, 38),
+    deliver(0, 267),
+    act(1, "undo", 0),
+    act(0, "undo", 0),
+    deliver(0, 0),
+  ];
+
   it.each([2, 3])("%i people, with undo", (count) => {
-    fc.assert(fc.property(history(count), (steps) => expectNothingLost(play(count, steps))), { numRuns: propertyRuns() });
+    fc.assert(fc.property(history(count), (steps) => expectNothingLost(play(count, steps))), { numRuns: propertyRuns(), examples: count === 2 ? [[recorded]] : [] });
   }, 60_000);
 
   it.each([2, 3])("%i people without undo, and what someone removed stays removed", (count) => {

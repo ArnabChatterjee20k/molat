@@ -1470,7 +1470,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    */
   const keptHidden = new Set<BlockId>();
 
-  /** Deletes a stored block the editor does not show, and every stored block below it. */
+  /**
+   * Removes a stored block the editor does not show, and every stored block below it. As in `removeBlock`, the
+   * containers stay as removed ones: someone else can be putting blocks in them at the same time.
+   */
   const dropHidden = (id: BlockId): void => {
     // A set: blocks can be stored under each other, or under themselves.
     const ids = new Set([id]);
@@ -1478,8 +1481,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       for (const child of storedChildren.get(each) ?? []) if (!shownParent.has(child)) ids.add(child);
     }
     for (const hidden of ids) {
-      entries.delete(hidden);
+      const entry = storedEntries.get(hidden);
+      const isContainer = entry instanceof Y.Map && entry.has(field.parent) && readKind(entry) === "container" && kindNow(hidden) === "container";
+      if (isContainer) markRemoved(entry);
+      else entries.delete(hidden);
       setStored(hidden, undefined);
+      if (isContainer) setRemovedPlace(hidden, { parent: readParent(entry), order: readOrder(entry) });
       keptHidden.delete(hidden);
     }
   };
@@ -1535,6 +1542,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (shownParent.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
+      setRemovedPlace(block.id, undefined);
     }
     const waiting = storesType ? typeToStore(block, parent) : undefined;
     const entry = createEntry(waiting === undefined ? block : { ...block, type: waiting.type, attrs: waiting.attrs ?? {} }, parent, order, textPlace, storesType);
