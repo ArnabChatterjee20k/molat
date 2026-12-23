@@ -7,6 +7,9 @@ import { createAppwriteDocumentStore, createAppwritePresenceChannel, createAppwr
 import type { MockAppwrite } from "./mock-appwrite.ts";
 import { maxUpdateBytes, projectFor, startProject } from "./project.ts";
 
+// What Realtime misses while its socket opens arrives with the next poll, so the usual 3 s would be most of these tests' time.
+const pollMs = 200;
+
 let appwrite: MockAppwrite;
 beforeAll(async () => {
   appwrite = await startProject();
@@ -22,7 +25,7 @@ describeDocumentStore("Appwrite example", {
 describeUpdateChannel(
   "Appwrite example",
   {
-    open: (documentId, role) => createAppwriteUpdateChannel({ ...projectFor(appwrite, role), maxUpdateBytes }, documentId),
+    open: (documentId, role) => createAppwriteUpdateChannel({ ...projectFor(appwrite, role), maxUpdateBytes, pollMs }, documentId),
     roles: ["reader", "outsider", "signed-out"],
     maxUpdateBytes,
     // Cursors are `<incarnation>:<seq>`, so a test can build one past the current position.
@@ -38,7 +41,7 @@ describeUpdateChannel(
 describePresenceChannel(
   "Appwrite example",
   {
-    open: (documentId, actor, role) => createAppwritePresenceChannel(projectFor(appwrite, role ?? "editor", actor.id), documentId),
+    open: (documentId, actor, role) => createAppwritePresenceChannel(projectFor(appwrite, role ?? "editor", actor.id), documentId, { pollMs }),
     roles: ["reader"],
     isIdentityVerified: true,
     settleMs: 300,
