@@ -27,6 +27,7 @@ Rules:
 
 - `create` and `reply` resolve once stored. Ids are made by the backend, and a thread id matches `isAnchorId` (1 to 64 of `A-Z a-z 0-9 _ -`), because the `comment` mark carries it.
 - **A missing thread is "no thread".** An anchor in the document can outlive its thread (for example, undo of a deletion after the thread was removed), so `get` of an id with no thread resolves with `null`, never an error. Look ids up in a `Map` (or `Object.create(null)`), so an id such as `constructor` or `__proto__` finds nothing. `reply` and `resolve` on a missing thread reject with `not-found`.
+- Offer `subscribe` when several people use the document: call the listener with the whole list after anyone starts, answers, resolves or reopens a thread. Without it, a person's comment panel may keep showing a thread as open after someone else resolves it.
 - `anchor.quote` and `anchor.blockId` are stored as given. The quote is plain text; the editor cuts a longer selection down to the cap before it creates a thread.
 - `author` is set by the backend from its own check of the credentials, where it has one.
 - `createdAt` comes from the backend's clock. Comments are listed oldest first.

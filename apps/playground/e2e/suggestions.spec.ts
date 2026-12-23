@@ -1,5 +1,5 @@
 import type { Block } from "@molat/engine";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 
 test.beforeEach(async ({ page, inputMode, browserName }) => {
@@ -373,4 +373,52 @@ test("a task, part of a task list, of code and of a line pastes the same after a
     expect(await pastedFrom(key, ["cut-code", 0], ["cut-code", 2], true)).toEqual([{ type: "paragraph", content: [{ text: "lefta" }, { type: "hard_break" }, { text: "right" }] }]);
     expect(await pastedFrom(key, ["cut-line", 3], ["cut-line", 10])).toEqual([{ type: "paragraph", content: [{ text: " brown " }] }]);
   }
+});
+
+/** Double-clicks the first word of a block, as a person selects it. */
+async function selectFirstWord(page: Page, block: Locator): Promise<void> {
+  await block.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  const box = (await block.boundingBox())!;
+  await page.mouse.dblclick(box.x + 10, box.y + box.height / 2);
+  await expect.poll(() => page.evaluate(() => getSelection()?.isCollapsed)).toBe(false);
+}
+
+test("Ctrl+K and the Link button open the link popover, and the typed address goes in it, not in the text", async ({ page }) => {
+  const block = page.locator(`.molat-editor-surface [data-block-id="last"]`);
+  const field = page.getByRole("textbox", { name: "Link address" });
+  await selectFirstWord(page, block);
+  await page.keyboard.press("Control+k");
+  await expect(field).toBeFocused();
+  // Nothing to open yet.
+  await expect(page.getByRole("link", { name: "Open link" })).toBeHidden();
+  await page.keyboard.type("example.com");
+  await page.keyboard.press("Enter");
+  await expect(block).toHaveText("Add your own words here:");
+  await expect(block.locator("a")).toHaveText("Add");
+  await expect(block.locator("a")).toHaveAttribute("href", "https://example.com");
+  await expect(page.locator(".molat-editor-surface")).toBeFocused();
+
+  await selectFirstWord(page, block);
+  // The toolbar is above the text, out of view: pressing its button brings the words and the popover back on screen.
+  await page.getByRole("button", { name: "Link", exact: true }).click();
+  await expect(field).toBeFocused();
+  await expect(field).toBeInViewport();
+  await expect(block).toBeInViewport();
+  await expect(field).toHaveValue("https://example.com");
+  await page.getByRole("button", { name: "Remove link" }).click();
+  await expect(block.locator("a")).toHaveCount(0);
+  await expect(block).toHaveText("Add your own words here:");
+});
+
+test("a table can be changed after it is inserted", async ({ page }) => {
+  const rows = page.locator(".molat-editor-surface tr");
+  await page.locator(`.molat-editor-surface [data-block-id="last"]`).click();
+  await page.keyboard.press("End");
+  await page.getByRole("button", { name: "Insert table" }).click();
+  await page.keyboard.press("Enter");
+  await expect(rows).toHaveCount(3);
+  await rows.first().evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await page.getByRole("button", { name: "Table options" }).click();
+  await page.getByRole("menuitem", { name: "Insert row below" }).click();
+  await expect(rows).toHaveCount(4);
 });

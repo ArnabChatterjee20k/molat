@@ -104,6 +104,9 @@ export function define(tag: string, element: CustomElementConstructor): void {
 /** Fired on a page or shadow root when a `<molat-comment-popover>` gains or loses its store, so Comment buttons can show or hide. */
 export const COMMENTS_CHANGE_EVENT = "molat-comments-change";
 
+/** Fired on a page or shadow root when a `<molat-link-popover>` joins or leaves it, so Link buttons can show or hide. */
+export const LINK_POPOVER_CHANGE_EVENT = "molat-link-popover-change";
+
 type LinkPopover = Element & { edit(): void; controller?: unknown };
 
 /** The comment popover as the editor's chrome sees it: whether comments are set up, how to start one, and how to get back to a reply that wasn't sent. */

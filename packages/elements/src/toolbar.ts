@@ -62,7 +62,7 @@ type SelectElement = HTMLElement & { value: string | null; disabled: boolean; op
 /**
  * `<molat-toolbar>`: the editor's formatting bar. Set its `controller`; it shows
  * the selection's marks and block type, and runs commands when pressed.
- * Name a `<molat-link-popover>` with `link-popover="id"` when the page has several.
+ * Its Link button shows while the page has a `<molat-link-popover>`; name one with `link-popover="id"` when there are several.
  */
 export class MolatToolbar extends EditorElement {
   #disconnectControls: (() => void) | null = null;
