@@ -44,7 +44,7 @@ export type Placement =
  *   no stored child (atoms, text blocks, containers of types the schema doesn't know) are not affected, and a cycle's smallest block (shown at the
  *   top level, so not its stored parent's child) does not count as a child of that parent.
  * - A block stored under one that can't hold blocks (a text block, an image) is shown after that
- *   block, at the same level (see `sortKeyAfter`). It doesn't count as its child.
+ *   block, at the same level (see `SortKey`). It doesn't count as its child.
  * - Otherwise a block is shown under its stored parent.
  */
 
@@ -213,10 +213,63 @@ export function textSortKeys(blocks: Iterable<TextBlockPosition>, pin?: (id: Blo
 }
 
 /**
- * The sort key of a block shown after the one it is stored under: past every key that starts the same,
- * so before the next sibling with a key of its own. Not an order key: an edit next to it stores a real one.
+ * The sort key of a block shown after the one it is stored under (`after`: that block's key), or of a
+ * block that others are shown after. All blocks after one point to the same key rather than copy it:
+ * keys can be long, and many blocks can follow one.
  */
-export const sortKeyAfter = (keyOfOther: string, order: string): string => `${keyOfOther}\u0000${order}`;
+export interface SharedKey {
+  readonly order: string;
+  readonly after: SharedKey | undefined;
+}
+
+/**
+ * What a block sorts by: its order key, or for a block shown after another, that block's key and then
+ * its own. So it comes past every sibling with the other's key and before the next one.
+ */
+export type SortKey = string | SharedKey;
+
+export function isSameKey(a: SortKey | undefined, b: SortKey): boolean {
+  return a === b || (a !== undefined && compareKeys(a, b) === 0);
+}
+
+const compareText = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1);
+
+/** The keys from the first block's to this one's. As long as blocks nest, so at most MAX_BLOCK_DEPTH. */
+function partsOf(key: SortKey): SharedKey[] {
+  const parts: SharedKey[] = [];
+  for (let part = typeof key === "string" ? { order: key, after: undefined } : key; ; part = part.after) {
+    parts.push(part);
+    if (part.after === undefined) return parts.reverse();
+  }
+}
+
+function compareKeys(a: SortKey, b: SortKey): number {
+  if (typeof a === "string" && typeof b === "string") return compareText(a, b);
+  const [left, right] = [partsOf(a), partsOf(b)];
+  const shared = Math.min(left.length, right.length);
+  for (let i = 0; i < shared; i++) {
+    if (left[i] === right[i]) continue;
+    // Others follow these two: many comparisons come back to them.
+    const isFollowed = i < left.length - 1 && i < right.length - 1;
+    const order = isFollowed ? compareFollowed(left[i]!, right[i]!) : compareText(left[i]!.order, right[i]!.order);
+    if (order !== 0) return order;
+  }
+  return left.length - right.length;
+}
+
+/** Results for pairs of long keys, so sorting the blocks after them reads each pair once. */
+const compared = new WeakMap<SharedKey, WeakMap<SharedKey, number>>();
+const longKey = 100;
+
+function compareFollowed(a: SharedKey, b: SharedKey): number {
+  if (a.order.length < longKey || b.order.length < longKey) return compareText(a.order, b.order);
+  const known = compared.get(a) ?? new WeakMap<SharedKey, number>();
+  const found = known.get(b);
+  if (found !== undefined) return found;
+  const order = compareText(a.order, b.order);
+  compared.set(a, known.set(b, order));
+  return order;
+}
 
 /**
  * Sibling order: by sort key (the order key, or for a split-off block the key `textSortKeys`
@@ -224,8 +277,9 @@ export const sortKeyAfter = (keyOfOther: string, order: string): string => `${ke
  * same key) are ordered by where the blocks' text sits in the shared texts, so split-off blocks
  * stay in reading order; blocks with no text there come after, by id.
  */
-export function comesBefore(a: { order: string; id: BlockId }, b: { order: string; id: BlockId }, rankOf: RankLookup): boolean {
-  if (a.order !== b.order) return a.order < b.order;
+export function comesBefore(a: { order: SortKey; id: BlockId }, b: { order: SortKey; id: BlockId }, rankOf: RankLookup): boolean {
+  const order = compareKeys(a.order, b.order);
+  if (order !== 0) return order < 0;
   if (a.id === b.id) return false;
   const left = rankOf(a.id);
   const right = rankOf(b.id);

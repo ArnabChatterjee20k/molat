@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import fc from "fast-check";
 import { createEditor, type Block, type BlockId, type Operation } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
 
 // The work is counted (test-support/step-count.ts), so the code under test is loaded through loadCounted.
@@ -208,6 +209,45 @@ describe("editing around damaged blocks", () => {
     sync();
   });
 
+  it("brings back a quote stored under itself when the quote is turned off and that is undone", () => {
+    const { sides, isInStep, sync } = open([under("q", "q")], false);
+    const { editor } = sides[0]!;
+    const before = editor.doc;
+    const index = before.blocks.findIndex(({ id }) => id === "q");
+    const ops: Operation[] = [
+      { type: "move_block", blockId: "q1", parentId: null, index, from: { parentId: "q", index: 0 } },
+      { type: "remove_block", blockId: "q" },
+    ];
+    expect(editor.apply({ ops, actor })).toMatchObject({ ok: true });
+    isInStep();
+    expect(editor.run("undo")).toMatchObject({ ok: true });
+    isInStep();
+    expect(editor.doc).toEqual(before);
+    sync();
+  });
+
+  it.each<[string, (entries: Entries) => void, string]>([
+    ["that has a misplaced block after it", under("z", "b"), "a z q l i h"],
+    ["into the one before a misplaced block", under("z", "a"), "a z q l i h"],
+    ["that is itself stored under the one it joins", under("b", "a"), "a q l i h z"],
+  ])("keeps carets and the order when someone joins a block %s", (_name, damage, ids) => {
+    const { sides, isInStep, sync } = open([damage], false);
+    const [ana, cy] = [sides[0]!.editor, sides[1]!.editor];
+    const before = topIds(ana);
+    // Someone else has the caret in the block that goes.
+    cy.apply({ ops: [], actor, selectionAfter: { kind: "text", anchor: { blockId: "b", offset: 2 }, head: { blockId: "b", offset: 2 } }, addToHistory: false });
+    expect(ana.apply({ ops: [{ type: "merge_block", blockId: "b", intoBlockId: "a" }], actor })).toMatchObject({ ok: true });
+    isInStep();
+    sync();
+    expect(topIds(cy)).toBe(ids);
+    expect(textsIn(cy.doc.blocks)[0]).toBe("onetwo");
+    expect(cy.selection).toMatchObject({ head: { blockId: "a", offset: 5 } });
+    expect(ana.run("undo")).toMatchObject({ ok: true });
+    sync();
+    expect(topIds(cy)).toBe(before);
+    expect(textsIn(cy.doc.blocks).sort()).toEqual([...everyText].sort());
+  });
+
   it("shows an image again once a move takes it out from under itself", () => {
     const { sides, isInStep, sync } = open([(entries) => void entries.get("i")!.set("kind", "text"), under("i", "i")], false);
     const { editor } = sides[0]!;
@@ -337,5 +377,55 @@ describe("many damaged blocks", () => {
     const [small, large] = [open(500, damages[damage]!), open(4000, damages[damage]!)];
     const growth = measureGrowth(() => uses[use]!(small), () => uses[use]!(large));
     expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+  });
+});
+
+describe("many misplaced blocks after ones with a long order key", () => {
+  // Every key that starts with this one is read in full to compare it, and none may be copied per block.
+  const long = `a0${"V".repeat(400_000)}`;
+  const count = 2000;
+  const block = (parent: string | null, order: string): Y.Map<unknown> => new Y.Map<unknown>(Object.entries({ type: "horizontal_rule", kind: "atom", parent, order }));
+  function stored(heads: readonly string[]) {
+    const ydoc = new Y.Doc();
+    const known = Y.encodeStateVector(ydoc);
+    ydoc.transact(() => {
+      const entries = ydoc.getMap("blocks") as Entries;
+      heads.forEach((order, head) => entries.set(`h${head}`, block(null, order)));
+      for (let i = 0; i < count; i++) entries.set(`n${i}`, block(`h${i % heads.length}`, `a${i % 10}`));
+    });
+    return { update: Y.encodeStateAsUpdate(ydoc, known), heads: heads.length };
+  }
+  const cases: [string, ReturnType<typeof stored>][] = [
+    ["one key", stored([long])],
+    ["two keys that differ at the end", stored([`${long}1`, `${long}2`])],
+    ["the same key twice", stored([`${long}1`, `${long}1`])],
+  ];
+  const load = ({ update }: ReturnType<typeof stored>): Y.Doc => {
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, update);
+    return ydoc;
+  };
+
+  it.each(cases)("are read, opened and edited in time: %s", (_name, doc) => {
+    const run = () => {
+      const [read, live] = [load(doc), new Y.Doc()];
+      const { blocks } = readDoc(read);
+      expect(blocks).toHaveLength(count + doc.heads);
+      // One client that opens it, and edits beside them; one that gets it while open.
+      const editing = bindYDoc(read, { onRemoteTransaction: () => {} });
+      editing.applyOperations([{ type: "insert_block", parentId: null, index: 1, block: p("new", "new") }]);
+      editing.destroy();
+      let heard = 0;
+      const watching = bindYDoc(live, { onRemoteTransaction: ({ ops }) => void (heard += ops.length) });
+      Y.applyUpdate(live, doc.update);
+      watching.destroy();
+      expect(heard).toBeGreaterThan(0);
+      return Y.encodeStateAsUpdate(read).length;
+    };
+    run(); // warm-up
+    const { ms, value } = timeFastest(run);
+    // The edit stores the blocks around it where they are shown, with short keys.
+    expect(value).toBeLessThan(3 * doc.update.length + 1_000_000);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });

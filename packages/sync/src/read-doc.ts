@@ -1,7 +1,7 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
 import { blocksOf, field, isBlockId, isContainerType, isKindInDoubt, kindByContent, leftOutBlocks, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, readType, segmentInlines, textsOf, type BlockKind } from "./layout.ts";
-import { comesBefore, createPlacer, sortKeyAfter, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
+import { comesBefore, createPlacer, textSortKeys, type SharedKey, type SortKey, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { placeholderOf } from "./placeholder.ts";
 import { shownContent, shownFormsOf } from "./shown-form.ts";
 import { SegmentedText, type Segment } from "./segments.ts";
@@ -89,13 +89,23 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     for (const [id, sortKey] of textSortKeys(shown)) sortKeys.set(id, sortKey);
   }
 
-  const sortKeyOf = (id: BlockId): string => {
+  const followed = (id: BlockId): BlockId | undefined => {
     const placement = placer.placementOf(id);
-    const after = placement.isShown ? placement.after : undefined;
-    const { order } = positions.get(id)!;
-    return after === undefined ? (sortKeys.get(id) ?? order) : sortKeyAfter(sortKeyOf(after), order);
+    return placement.isShown ? placement.after : undefined;
   };
-  const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
+  const ownKeyOf = (id: BlockId): string => sortKeys.get(id) ?? positions.get(id)!.order;
+  /** Kept, so all blocks shown after one share its key. */
+  const sharedKeys = new Map<BlockId, SharedKey>();
+  const sharedKeyOf = (id: BlockId): SharedKey => {
+    const known = sharedKeys.get(id);
+    if (known !== undefined) return known;
+    const other = followed(id);
+    const key: SharedKey = other === undefined ? { order: ownKeyOf(id), after: undefined } : { order: positions.get(id)!.order, after: sharedKeyOf(other) };
+    sharedKeys.set(id, key);
+    return key;
+  };
+  const sortKeyOf = (id: BlockId): SortKey => (followed(id) === undefined ? ownKeyOf(id) : sharedKeyOf(id));
+  const childrenOf = new Map<BlockId | null, { id: BlockId; order: SortKey }[]>();
   for (const id of positions.keys()) {
     const placement = placer.placementOf(id);
     if (!placement.isShown) continue;

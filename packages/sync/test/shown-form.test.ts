@@ -383,6 +383,108 @@ describe("text a code block can't have (#753)", () => {
   });
 });
 
+describe("someone else joins blocks whose text shows in another form (#730)", () => {
+  const br: Inline = { type: "hard_break" };
+  /** Paragraphs that A turned into code while B put something in them that code can't have. */
+  function codeWith(first: Inline[], second: Inline[]): [Side, Side] {
+    const both = sides([paragraph("x", { text: "ab" }), paragraph("y", { text: "cdef" }), paragraph("z", { text: "end" })]);
+    both[0].apply(code("x"), code("y"));
+    both[1].apply({ type: "insert_inline", blockId: "x", offset: 1, inlines: first }, { type: "insert_inline", blockId: "y", offset: 1, inlines: second });
+    sync(both);
+    return both;
+  }
+  const point = ({ editor }: Side): unknown => (editor.selection.kind === "text" ? editor.selection.head : undefined);
+  const join: Operation = { type: "merge_block", blockId: "y", intoBlockId: "x" };
+
+  it.each([
+    { what: "line breaks in both", first: [br, { text: "-" }, br], second: [br, { text: "+" }, br], shows: "a\n-\nbc\n+\ndef" },
+    { what: "a mention in both", first: [mention("Ada")], second: [mention("Bo")], shows: "a@Adabc@Bodef" },
+    { what: "a line break in the first", first: [br], second: [{ text: "+" }], shows: "a\nbc+def" },
+    { what: "a line break in the second", first: [{ text: "-" }], second: [br], shows: "a-bc\ndef" },
+    { what: "bold in the second", first: [br], second: [{ text: "+", marks: [{ type: "bold" }] }], shows: "a\nbc+def" },
+  ] as { what: string; first: Inline[]; second: Inline[]; shows: string }[])("with $what: the text stays as it is shown, and edits after it land where they are made", ({ first, second, shows }) => {
+    const both = codeWith(first, second);
+    const [a, b] = both;
+    const content = [...storedContent(a, "x"), ...storedContent(a, "y")];
+    b.apply(join);
+    expect(textOf(sync(both)[0])).toBe(shows);
+    expect(storedContent(a, "x").map((inline) => ("text" in inline ? inline.text : inline.type)).join("")).toBe(content.map((inline) => ("text" in inline ? inline.text : inline.type)).join(""));
+    // Every place in the text still means the same to both of them, for either one's edit.
+    for (const [from, letter] of [[a, "1"], [b, "2"]] as const) {
+      for (const beside of ["c", "f"]) {
+        from.apply({ type: "insert_inline", blockId: "x", offset: textOf(from.editor.doc.blocks[0]).indexOf(beside), inlines: [{ text: letter }] });
+        shows = shows.replace(beside, `${letter}${beside}`);
+        expect(textOf(sync(both)[0])).toBe(shows);
+      }
+    }
+  });
+
+  it("a caret at every place in either block stays in the text", () => {
+    for (const [blockId, length] of [["x", 5], ["y", 8]] as const) {
+      for (let offset = 0; offset <= length; offset++) {
+        const both = codeWith([br, { text: "-" }, br], [mention("Bo"), { text: "+" }]);
+        both[0].editor.apply({ ops: [], actor: both[0].editor.actor, selectionAfter: caret(blockId, offset) });
+        expect(point(both[0])).toEqual({ blockId, offset });
+        both[1].apply(join);
+        sync(both);
+        const start = blockId === "x" ? 0 : "a\n-\nb".length;
+        expect(point(both[0])).toEqual({ blockId: "x", offset: start + offset });
+      }
+    }
+  });
+
+  it("a caret and a pending undo in the second block follow its text", () => {
+    const both = codeWith([br], [br]);
+    const [a, b] = both;
+    a.run("insertText", { text: "new" }, caret("y", 4));
+    sync(both);
+    expect(textOf(findBlock(a.editor.doc, "y"))).toBe("c\ndenewf");
+    a.editor.apply({ ops: [], actor: a.editor.actor, selectionAfter: caret("y", 6), addToHistory: false });
+    b.apply(join);
+    expect(textOf(sync(both)[0])).toBe("a\nbc\ndenewf");
+    expect(point(a)).toEqual({ blockId: "x", offset: 9 });
+    expect(a.run("undo")).toBe(true);
+    expect(textOf(sync(both)[0])).toBe("a\nbc\ndef");
+    expect(a.run("redo")).toBe(true);
+    expect(textOf(sync(both)[0])).toBe("a\nbc\ndenewf");
+  });
+
+  it("a join and an Enter further on, in one update", () => {
+    const both = codeWith([br], [mention("Bo")]);
+    const [a, b] = both;
+    a.editor.apply({ ops: [], actor: a.editor.actor, selectionAfter: caret("y", 6), addToHistory: false });
+    b.apply(join);
+    b.apply({ type: "split_block", blockId: "x", offset: "a\nbc@Bod".length, newBlockId: "n" });
+    expect(sync(both).slice(0, 2).map(textOf)).toEqual(["a\nbc@Bod", "ef"]);
+    expect(point(a)).toEqual({ blockId: "n", offset: 1 });
+  });
+
+  it("a block that is a paragraph again for one person, and then one shown as code, join a code block in one update", () => {
+    const both = sides(["x", "p", "y"].map((id) => paragraph(id, { text: `${id}1` })));
+    both[0].apply(code("x"), code("p"), code("y"));
+    both[1].apply(...["p", "y"].map((blockId): Operation => ({ type: "insert_inline", blockId, offset: 1, inlines: [br] })));
+    sync(both);
+    // A shows the line break in "p" as stored now, and the one in "y" as text; B joins both as code.
+    both[0].apply({ type: "set_block", blockId: "p", blockType: "paragraph", attrs: {} });
+    for (const id of ["p", "y"]) expect(both[1].run("joinBackward", undefined, caret(id, 0))).toBe(true);
+    expect(sync(both).map(textOf)).toEqual(["x1p\n1y\n1"]);
+  });
+
+  it("blocks shown differently join too: code into a paragraph and a paragraph into code", () => {
+    for (const isCodeFirst of [true, false]) {
+      const both = sides([paragraph("x", { text: "ab" }), paragraph("y", { text: "cdef" })]);
+      both[0].apply(code(isCodeFirst ? "x" : "y"));
+      both[1].apply(...["x", "y"].map((blockId): Operation => ({ type: "insert_inline", blockId, offset: 1, inlines: [br, { text: "+", marks: [{ type: "bold" }] }] })));
+      sync(both);
+      both[0].editor.apply({ ops: [], actor: both[0].editor.actor, selectionAfter: caret("x", 1), addToHistory: false });
+      expect(both[1].run("joinBackward", undefined, caret("y", 0))).toBe(true);
+      const [joined] = sync(both);
+      expect(textOf(joined)).toBe(isCodeFirst ? "a\n+bc\n+def" : "a?+bc?+def");
+      expect(point(both[0])).toEqual({ blockId: "x", offset: 1 });
+    }
+  });
+});
+
 describe("blocks the schema doesn't allow, from any peer", () => {
   const stored = (ydoc: Y.Doc, id: string): Y.Map<unknown> => blocksOf(ydoc).get(id)!;
 

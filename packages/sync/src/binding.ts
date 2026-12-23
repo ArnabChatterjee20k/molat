@@ -52,7 +52,7 @@ import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed,
 import { mayMoveFormatEnds, ownFormatEnds } from "./format-ends.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
-import { comesBefore, createPlacer, sortKeyAfter, type Placement, type Placer, type StoredPosition } from "./placement.ts";
+import { comesBefore, createPlacer, isSameKey, type Placement, type Placer, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 import { deltaOf } from "./text-delta.ts";
@@ -109,9 +109,12 @@ const keptFields = [field.parent, field.order, field.boundary, field.type, field
 
 const defaultRemoteActor: Actor = { kind: "system", id: "sync" };
 
+/** The most characters of keys that re-keying a run of siblings may write before it re-keys all blocks after them too. */
+const longestRekey = 1_000_000;
+
 interface Sibling {
   readonly id: BlockId;
-  order: string;
+  order: SortKey;
 }
 
 /**
@@ -147,12 +150,12 @@ interface Anchor {
   readonly position: unknown;
 }
 
-/** The offsets [from, to) of a segment as it was before a change: the text a block has in the editor's Doc. */
+/** The offsets [from, to) of a segment as it was before a change, and the block that has that text in the editor's Doc. */
 interface SegmentPart {
-  readonly blockId: BlockId;
+  blockId: BlockId;
   readonly segment: Segment;
   readonly from: number;
-  readonly to: number;
+  to: number;
 }
 
 /**
@@ -160,6 +163,9 @@ interface SegmentPart {
  * Each split costs the engine a copy of the block's inlines.
  */
 const maxSplitsPerSegment = 100;
+
+/** Most joins into one block that one remote change is written as, for the same reason; past that, the text is removed and inserted. */
+const maxJoinsPerBlock = 100;
 
 /** A shown text block as its shared text's sort keys were last worked out (see `sortText`). */
 interface ChainLink {
@@ -338,6 +344,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const shownTypes = new Map<BlockId, TypeAndAttrs>();
   /** How the editor shows the text of the blocks that can't have all of theirs. */
   const limitedTexts = new Map<BlockId, LimitedText>();
+  /** For a remote join of blocks whose text shows in another form: where the joined text starts, as stored, and its form. */
+  const joinedTexts = new WeakMap<Operation, { readonly at: number; readonly text: LimitedText | undefined }>();
   // The pending suggestion (`Block.suggestion`) of each stored block as last seen (undefined: none),
   // with the entry it was read from: a re-inserted block's new entry is read afresh.
   const suggestions = new Map<BlockId, { readonly entry: Y.Map<unknown>; readonly suggestion: BlockSuggestion | undefined }>();
@@ -430,6 +438,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       inDoubt.delete(id);
       shownKinds.delete(id);
       shownAfter.delete(id);
+      sharedKeys.delete(id);
       return;
     }
     positions.set(id, position);
@@ -716,7 +725,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return found;
   };
 
-  const place = (id: BlockId, parent: BlockId | null, order: string): number => {
+  const place = (id: BlockId, parent: BlockId | null, order: SortKey): number => {
     const list = siblingsOf(parent);
     const sibling = { id, order };
     const index = insertionIndex(list, sibling);
@@ -741,10 +750,19 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /** The key a stored block sorts by among its siblings. */
-  const sortKeyOf = (id: BlockId): string => {
+  const sortKeyOf = (id: BlockId): SortKey => (shownAfter.has(id) ? sharedKeyOf(id) : ownKeyOf(id));
+  const ownKeyOf = (id: BlockId): string => textSortKey.get(id) ?? positions.get(id)?.order ?? "";
+  /** The keys of blocks shown after another, and of those others, kept so that all blocks after one share its key. */
+  const sharedKeys = new Map<BlockId, SharedKey>();
+  const sharedKeyOf = (id: BlockId): SharedKey => {
     const other = shownAfter.get(id);
-    const order = positions.get(id)?.order ?? "";
-    return other === undefined ? (textSortKey.get(id) ?? order) : sortKeyAfter(sortKeyOf(other), order);
+    const after = other === undefined ? undefined : sharedKeyOf(other);
+    const order = other === undefined ? ownKeyOf(id) : (positions.get(id)?.order ?? "");
+    const known = sharedKeys.get(id);
+    if (known !== undefined && known.after === after && known.order === order) return known;
+    const key: SharedKey = { order, after };
+    sharedKeys.set(id, key);
+    return key;
   };
 
   /**
@@ -911,7 +929,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const shownParentOf = (id: BlockId): BlockId | null | undefined => (shownParent.has(id) && !shownAfter.has(id) ? shownParent.get(id)! : undefined);
     const pin = (id: BlockId, derived: string): string | undefined => {
       const current = shownSibling.get(id)!.order;
-      if (current === derived) return undefined;
+      if (current === derived || typeof current !== "string") return undefined;
       pinned.set(id, current);
       return current;
     };
@@ -1124,8 +1142,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const before = list[start - 1];
     let end = index;
     while (list[end] !== undefined && (!isOrderKey(list[end]!.order) || (before !== undefined && list[end]!.order === before.order))) end++;
-    const lower = start === 0 ? null : list[start - 1]!.order;
-    const upper = list[end]?.order ?? null;
+    // Both are order keys: the loops above end at one.
+    const lower = (before?.order as string | undefined) ?? null;
+    let upper = (list[end]?.order as string | undefined) ?? null;
+    // Keys between two long ones can all be as long. Re-keying every block up to the last gives short ones.
+    if (lower !== null && upper !== null && (end - start) * Math.min(lower.length, upper.length) > longestRekey) {
+      end = list.length;
+      upper = null;
+    }
     if (start === index && end === index) return keyBetween(lower, upper);
     const keys = keysBetween(lower, upper, end - start + 1);
     for (let i = start; i < end; i++) {
@@ -1213,9 +1237,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** Deletes a stored block the editor does not show, and every stored block below it. */
   const dropHidden = (id: BlockId): void => {
-    const ids = [id];
-    for (let i = 0; i < ids.length; i++) {
-      for (const child of storedChildren.get(ids[i]!) ?? []) if (!shownParent.has(child)) ids.push(child);
+    // A set: blocks can be stored under each other, or under themselves.
+    const ids = new Set([id]);
+    for (const each of ids) {
+      for (const child of storedChildren.get(each) ?? []) if (!shownParent.has(child)) ids.add(child);
     }
     for (const hidden of ids) {
       entries.delete(hidden);
@@ -1620,7 +1645,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           textPlace = { text: shared.key, token };
           // Sorts by its text: blocks split off one block stay in reading order. Its own key, the
           // original's, is used only when no block before it in the text has the same parent.
-          order = shownSibling.get(op.blockId)!.order;
+          order = shownSibling.get(op.blockId)!.order as string; // Its own key: see `settlePlaceAround`.
           sortsByText = true;
         } else {
           // At the end of a block whose text is full: an empty block in a new text, keyed after the original.
@@ -1956,6 +1981,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           }
           changed.placed.add(op.newBlockId);
           changed.written.add(op.newBlockId);
+          break;
+        }
+        case "merge_block": {
+          shown.push(op);
+          const joining = joinedTexts.get(op);
+          if (joining !== undefined) {
+            const into = limitedTexts.get(op.intoBlockId);
+            const spans = (joining.text?.spans ?? []).map((span) => ({ ...span, at: span.at + joining.at }));
+            limitedTexts.set(op.intoBlockId, { limits: (into ?? joining.text)!.limits, spans: [...(into?.spans ?? []), ...spans] });
+          }
+          changed.placed.add(op.intoBlockId);
+          changed.written.add(op.intoBlockId);
           break;
         }
         case "insert_block":
@@ -2488,6 +2525,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     };
 
     // 2. Entries.
+    // How the blocks that go were shown: reading their entries forgets it, and a join below needs it.
+    const goneForms = new Map<BlockId, { readonly type: string; readonly text: LimitedText | undefined }>();
     const previousTypes = new Map<BlockId, TypeAndAttrs | undefined>();
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousSuggestions = new Map<BlockId, BlockSuggestion | undefined>();
@@ -2500,7 +2539,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const parent = positions.get(id)?.parent;
       if (parent !== undefined && parent !== null) affectedParents.add(parent);
     }
-    for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id) || refused.has(id)) readStored(id);
+    for (const id of previousPlaces.keys()) {
+      if (!entries.has(id) && shownParent.has(id)) goneForms.set(id, { type: shownTypeOf(id).type, text: limitedTexts.get(id) });
+      if (positions.has(id) || entries.has(id) || refused.has(id)) readStored(id);
+    }
     // A block whose new parent waits keeps its last place only while its type may be there: its new
     // type, or its last parent's, can land first. Otherwise it is not placed, as `readDoc` has it,
     // until its parent lands (#736). A type that waits itself gives way instead (see settleUntyped).
@@ -2549,10 +2591,81 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     // So does a block that is of another kind now: the engine has no operation for that.
     const rekinded = new Set([...previousPlaces.keys(), ...inDoubt].filter(isKindChanged));
-    for (const id of [...retexted, ...rekinded]) {
+    // For each block that a split or join below takes text from or gives text to: the parts its text in the editor's
+    // Doc is made of, in order. And the same parts by the segment they are of.
+    const textOf = new Map<BlockId, SegmentPart[]>();
+    const partsOfSegment = new Map<Segment, SegmentPart[]>();
+    const trackText = (id: BlockId, segment: Segment): SegmentPart => {
+      const part = { blockId: id, segment, from: 0, to: segment.length };
+      textOf.set(id, [part]);
+      partsOfSegment.set(segment, [part]);
+      return part;
+    };
+    // A block that is gone, with text of it now in another block, is joined to that block, so carets, selections and
+    // undo steps follow the text (#730). After the removals: a caret in a block removed between the two goes to where
+    // they meet.
+    const joined = new Map<BlockId, { readonly into: BlockId; readonly segment: Segment }>();
+    const vanished = new Map<Segment, BlockId>();
+    for (const id of retexted) {
+      const before = segmentBefore(id, previousPlaces.get(id));
+      if (before !== undefined && !entries.has(id)) vanished.set(before, id);
+    }
+    // One form can't stand for text shown under different limits. So blocks with different ones join only while all of
+    // their text is shown as stored (the form is then worked out after the change); else the text is removed and inserted.
+    const groups = new Map<BlockId, { hasForm: boolean; isMixed: boolean }>();
+    const canJoin = (into: BlockId, gone: BlockId): boolean => {
+      // It is taken out and put back with all its text.
+      if (rekinded.has(into)) return false;
+      const [text, joining] = [limitedTexts.get(into), goneForms.get(gone)];
+      const type = shownTypes.get(into)?.type ?? (previousTypes.get(into) ?? typeAndAttrsOf(into)).type;
+      const isAlike = (text?.limits ?? forms.limitsOf(type)) === (joining?.text?.limits ?? forms.limitsOf(joining?.type ?? ""));
+      const group = groups.get(into) ?? { hasForm: text !== undefined, isMixed: false };
+      const hasForm = group.hasForm || joining?.text !== undefined;
+      const isMixed = group.isMixed || !isAlike;
+      if (hasForm && isMixed) return false;
+      groups.set(into, { hasForm, isMixed });
+      return true;
+    };
+    if (vanished.size > 0) {
+      const joinsInto = new Map<BlockId, number>();
+      for (const [segment, pieces] of rebuilt) {
+        const id = segment.boundary?.block;
+        let into = id !== undefined && textChanges.get(id)?.after === segment ? id : undefined;
+        for (const { origin } of pieces) {
+          if (origin === null) continue;
+          const from = origin.segment;
+          const gone = vanished.get(from);
+          if (gone === undefined || joined.has(gone)) {
+            // A new block has no text yet: what follows this piece joins the block the piece is in, which is split below.
+            const owner = gone === undefined ? from.boundary?.block : joined.get(gone)!.into;
+            if (into === undefined && owner !== undefined && (gone !== undefined || textChanges.get(owner)?.before === from)) into = owner;
+            continue;
+          }
+          const count = into === undefined ? 0 : (joinsInto.get(into) ?? 0);
+          if (into === undefined || count >= maxJoinsPerBlock || !canJoin(into, gone)) continue;
+          joinsInto.set(into, count + 1);
+          joined.set(gone, { into, segment: from });
+        }
+      }
+    }
+    for (const id of [...retexted.filter((each) => !joined.has(each)), ...rekinded, ...joined.keys()]) {
       if (!shownParent.has(id)) continue;
       leaves(id);
-      ops.push({ type: "remove_block", blockId: id });
+      const join = joined.get(id);
+      if (join === undefined) ops.push({ type: "remove_block", blockId: id });
+      else {
+        const merge: Operation = { type: "merge_block", blockId: id, intoBlockId: join.into };
+        ops.push(merge);
+        if (!textOf.has(join.into)) trackText(join.into, textChanges.get(join.into)!.before);
+        const text = goneForms.get(id)?.text;
+        if (text !== undefined || limitedTexts.has(join.into)) {
+          joinedTexts.set(merge, { at: textOf.get(join.into)!.reduce((length, { from, to }) => length + to - from, 0), text });
+        }
+        const part = trackText(id, join.segment);
+        part.blockId = join.into;
+        textOf.delete(id);
+        textOf.get(join.into)!.push(part);
+      }
       for (const gone of shownSubtree(id).reverse()) {
         // By identity: its place among equal keys may have changed with its text.
         const list = siblingsOf(shownParent.get(gone) ?? null);
@@ -2639,12 +2752,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       resortText(key, placedParentIn(placer));
       for (const segment of sharedTexts.get(key)?.segments.all() ?? []) {
         const id = segment.boundary?.block;
-        if (id !== undefined && !next.has(id) && shownSibling.has(id) && shownSibling.get(id)!.order !== sortKeyOf(id)) next.set(id, placer.placementOf(id));
+        if (id !== undefined && !next.has(id) && shownSibling.has(id) && !isSameKey(shownSibling.get(id)!.order, sortKeyOf(id))) next.set(id, placer.placementOf(id));
       }
     }
 
     for (const id of shownAfter.keys()) {
-      if (!next.has(id) && shownSibling.has(id) && shownSibling.get(id)!.order !== sortKeyOf(id)) next.set(id, placer.placementOf(id));
+      if (!next.has(id) && shownSibling.has(id) && !isSameKey(shownSibling.get(id)!.order, sortKeyOf(id))) next.set(id, placer.placementOf(id));
     }
 
     const inserted = new Set<BlockId>();
@@ -2655,7 +2768,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (placement.isShown && !wasShown) inserted.add(id);
       else if (!placement.isShown && wasShown) removed.add(id);
       else if (placement.isShown) {
-        if (shownParent.get(id) !== placement.parent || shownSibling.get(id)?.order !== sortKeyOf(id)) moved.push(id);
+        if (shownParent.get(id) !== placement.parent || !isSameKey(shownSibling.get(id)?.order, sortKeyOf(id))) moved.push(id);
       }
     }
     for (const id of [...moved, ...removed]) leaves(id);
@@ -2714,14 +2827,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // A new block that takes over text of a shown block is written as a split of it (then a move, when it belongs
     // somewhere else), so carets, selections and undo steps follow the text (#720).
     const splits = new Map<Segment, number>();
-    /** For each segment, the part of it that each block has in the editor's Doc at this point. */
-    const parts = new Map<Segment, SegmentPart[]>();
+    /** The parts of a segment that blocks in the editor's Doc have, or undefined when no shown block has its text. */
     const partsOf = (segment: Segment): SegmentPart[] | undefined => {
       const id = segment.boundary?.block;
-      if (!parts.has(segment) && id !== undefined && textChanges.get(id)?.before === segment && shownParent.has(id) && !inserted.has(id)) {
-        parts.set(segment, [{ blockId: id, segment, from: 0, to: segment.length }]);
-      }
-      return parts.get(segment);
+      if (!partsOfSegment.has(segment) && id !== undefined && textChanges.get(id)?.before === segment) trackText(id, segment);
+      const parts = partsOfSegment.get(segment);
+      return parts?.every(({ blockId }) => shownParent.has(blockId)) ? parts : undefined;
     };
     /** Where the first text a new block takes over was, or undefined when it takes none, or a split would cost too much. */
     const takenFrom = (id: BlockId): Origin | undefined => {
@@ -2736,21 +2847,29 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     };
     /** The ops that put a new block, already placed, where it belongs by splitting the block that has its text. */
     const splitInto = (block: Block, taken: Origin): Operation[] => {
-      const list = parts.get(taken.segment)!;
-      const at = list.findIndex((part) => taken.offset >= part.from && taken.offset < part.to);
-      const part = list[at]!;
-      list.splice(at, 1, { ...part, to: taken.offset }, { ...part, blockId: block.id, from: taken.offset });
+      const part = partsOfSegment.get(taken.segment)!.find(({ from, to }) => taken.offset >= from && taken.offset < to)!;
+      const original = part.blockId;
+      const text = textOf.get(original)!;
+      const at = text.indexOf(part);
+      const offset = text.slice(0, at).reduce((length, { from, to }) => length + to - from, taken.offset - part.from);
+      // The new block takes the rest of that part, and the parts after it.
+      const rest: SegmentPart = { ...part, from: taken.offset };
+      partsOfSegment.get(taken.segment)!.push(rest);
+      part.to = taken.offset;
+      const tail = [rest, ...text.splice(at + 1)];
+      for (const each of tail) each.blockId = block.id;
+      textOf.set(block.id, tail);
       const parentId = shownParent.get(block.id) ?? null;
       const index = indexOfShown(block.id);
-      const beside = shownParent.get(part.blockId) ?? null;
-      const original = indexOfShown(part.blockId);
+      const beside = shownParent.get(original) ?? null;
+      const place = indexOfShown(original);
       // The new block is in the list already, but not yet in the editor's Doc.
-      const from = { parentId: beside, index: (beside === parentId && index < original ? original - 1 : original) + 1 };
+      const from = { parentId: beside, index: (beside === parentId && index < place ? place - 1 : place) + 1 };
       const ops: Operation[] = [
         {
           type: "split_block",
-          blockId: part.blockId,
-          offset: taken.offset - part.from,
+          blockId: original,
+          offset,
           newBlockId: block.id,
           newBlockType: block.type,
           newBlockAttrs: block.attrs ?? {},
@@ -2866,11 +2985,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const [id, { before, after }] of textChanges) {
       if (!shownParent.has(id) || inserted.has(id)) continue;
       // A segment this change did not build (a duplicate boundary that became the first): all new.
-      if (!parts.has(before)) ops.push(...textOperations({ blockId: id, segment: before, from: 0, to: before.length }, rebuilt.get(after) ?? piecesOf(after), encoding));
+      if (!textOf.has(id)) ops.push(...textOperations(id, [{ blockId: id, segment: before, from: 0, to: before.length }], rebuilt.get(after) ?? piecesOf(after), encoding));
     }
-    for (const part of [...parts.values()].flat()) {
-      const after = segmentOf(part.blockId)!.segment;
-      ops.push(...textOperations(part, rebuilt.get(after) ?? piecesOf(after), encoding));
+    for (const [id, parts] of textOf) {
+      if (!shownParent.has(id)) continue;
+      const after = segmentOf(id)!.segment;
+      ops.push(...textOperations(id, parts, rebuilt.get(after) ?? piecesOf(after), encoding));
     }
     ops.push(...settleAwaitingTypes());
     return ops;
@@ -3012,34 +3132,55 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 }
 
 /**
- * Text ops that turn a block's text as it was (part of a segment) into its rebuilt segment's `pieces`.
- * Pieces from that part are kept, in order, with any change of marks; the rest is inserted:
- * new text, or text that joined from another block (a merge).
+ * Text ops that turn a block's text as the editor's Doc has it (`parts`, one after the other) into its rebuilt
+ * segment's `pieces`. Pieces from those parts are kept, in order, with any change of marks; the rest is inserted:
+ * new text, or text of another block that no split or join brought here.
  */
-function textOperations({ blockId, segment: before, from, to }: SegmentPart, pieces: readonly Piece[], encoding: MarkEncoding): Operation[] {
+function textOperations(blockId: BlockId, parts: readonly SegmentPart[], pieces: readonly Piece[], encoding: MarkEncoding): Operation[] {
+  /** Each part by its segment, with where it starts in the block. A block has at most one part of a segment. */
+  const starts = new Map<Segment, { readonly part: SegmentPart; readonly start: number }>();
+  let length = 0;
+  for (const part of parts) {
+    starts.set(part.segment, { part, start: length });
+    length += part.to - part.from;
+  }
+  /** Where a piece is in the block now, or undefined when it isn't. */
+  const offsetOf = ({ origin }: Piece, size: number): number | undefined => {
+    const found = origin === null ? undefined : starts.get(origin.segment);
+    if (!found || origin!.offset < found.part.from || origin!.offset + size > found.part.to) return undefined;
+    return found.start + origin!.offset - found.part.from;
+  };
   const ops: Operation[] = [];
   let markOps: MarkOperation[] = [];
   let inserting: Inline[] = [];
   let insertAt = 0;
   let at = 0;
-  let kept = from;
+  let kept = 0;
   const flush = (): void => {
     if (inserting.length > 0) ops.push({ type: "insert_inline", blockId, offset: insertAt, inlines: inserting });
     inserting = [];
     ops.push(...coalesceMarkOps(markOps));
     markOps = [];
   };
+  const joints = [...starts.values()].map(({ start }) => start);
+  let nextJoint = 0;
+  /** Removes the text up to `end`, on its own for each block it came from: an undo puts it back in each, and is known by that. */
+  const removeUpTo = (end: number): void => {
+    while (kept < end) {
+      while (nextJoint < joints.length && joints[nextJoint]! <= kept) nextJoint++;
+      const to = Math.min(end, joints[nextJoint] ?? end);
+      ops.push({ type: "remove_inline", blockId, offset: at, length: to - kept });
+      kept = to;
+    }
+  };
   for (const piece of pieces) {
     const size = piece.kind === "text" ? piece.text.length : 1;
-    if (piece.origin?.segment === before && piece.origin.offset >= kept && piece.origin.offset + size <= to) {
-      if (inserting.length > 0 || piece.origin.offset > kept) flush();
-      if (piece.origin.offset > kept) {
-        ops.push({ type: "remove_inline", blockId, offset: at, length: piece.origin.offset - kept });
-        kept = piece.origin.offset;
-      }
-      if (!sameAttributes(piece.origin.attributes, piece.attributes)) {
-        markOps.push(...markChanges(blockId, at, at + size, piece.origin.attributes, piece.attributes, encoding));
-      }
+    const offset = offsetOf(piece, size);
+    if (offset !== undefined && offset >= kept) {
+      if (inserting.length > 0 || offset > kept) flush();
+      removeUpTo(offset);
+      const { attributes } = piece.origin!;
+      if (!sameAttributes(attributes, piece.attributes)) markOps.push(...markChanges(blockId, at, at + size, attributes, piece.attributes, encoding));
       at += size;
       kept += size;
       continue;
@@ -3052,7 +3193,7 @@ function textOperations({ blockId, segment: before, from, to }: SegmentPart, pie
     at += size;
   }
   flush();
-  if (kept < to) ops.push({ type: "remove_inline", blockId, offset: at, length: to - kept });
+  removeUpTo(length);
   return ops;
 }
 

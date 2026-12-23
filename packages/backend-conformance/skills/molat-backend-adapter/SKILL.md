@@ -121,7 +121,7 @@ Skipped rules aren't passed. List them for the developer, with how to check each
 
 Tell the developer:
 
-- which contracts the adapter provides, and how to plug it in (`const backend: Backend = { identity, updates: …, presence: … }`);
+- which contracts the adapter provides, and how to plug it in (`const backend: Backend = { identity, updates: …, presence: … }`), and to connect it to `<molat-editor>` with the code in `examples/backends/editor`;
 - the kit's result: rules passed, rules skipped and why, known gaps with their issues;
 - setup the backend needs (tables, indexes, permissions, environment variables), as a README next to the adapter;
 - anything you assumed instead of asking.

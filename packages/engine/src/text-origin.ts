@@ -17,6 +17,8 @@ interface Run {
   readonly length: number;
   readonly origin: Origin | TakenText;
   readonly at: number;
+  /** The line it was in before that was joined to the one it is in. */
+  readonly joinedFrom?: BlockId;
 }
 
 /** Text that an op took out, for when it is put back. It has no runs until the op is reached. */
@@ -38,6 +40,8 @@ export class TextOrigin {
   /** What each op took out, by the op's id and the line. */
   private readonly taken = new Map<number, ReadonlyMap<BlockId, TakenText>>();
   private readonly byText = new Map<string, TakenText>();
+  /** The texts taken out of each line, also once it was joined to another. */
+  private readonly byLine = new Map<BlockId, Map<string, TakenText>>();
   /** What each line held that was removed whole. */
   private readonly removedLines = new Map<BlockId, TakenText>();
   private followed = 0;
@@ -126,7 +130,9 @@ export class TextOrigin {
         if (length > (best?.length ?? 0)) best = { from, length, isEnd };
       }
     }
-    if (best) {
+    // All of what was taken out of this very line says more than a letter or two in common with other text.
+    const ofLine = this.byLine.get(blockId)?.get(text);
+    if (best && (!ofLine || best.length === text.length)) {
       const { from, length, isEnd } = best;
       const others = moved.filter((other) => other !== from);
       const run: Run = { length, origin: from, at: isEnd ? from.text.length - length : 0 };
@@ -137,8 +143,8 @@ export class TextOrigin {
     const line = returned.has(blockId) ? this.removedLines.get(blockId) : undefined;
     if (line?.text.startsWith(text)) return [{ length: text.length, origin: line, at: 0 }];
     if (line?.text.endsWith(text)) return [{ length: text.length, origin: line, at: line.text.length - text.length }];
-    const known = this.byText.get(text);
-    if (known && text.length < RETURNED_LENGTH && known.blockId !== blockId) return [{ length: text.length, origin: "since", at: 0 }];
+    const known = ofLine ?? this.byText.get(text);
+    if (known && !ofLine && text.length < RETURNED_LENGTH && known.blockId !== blockId) return [{ length: text.length, origin: "since", at: 0 }];
     return [{ length: text.length, origin: known ?? "since", at: 0 }];
   }
 
@@ -156,7 +162,13 @@ export class TextOrigin {
     if (op.type === "remove_inline") {
       const runs = cutOut(this.lineOf(op.blockId), op.offset, op.length);
       const text = taken.get(op.blockId);
-      if (text) text.runs = runs;
+      if (text) {
+        text.runs = runs;
+        const from = runs[0]?.joinedFrom ?? op.blockId;
+        const line = runs.every(({ joinedFrom = op.blockId }) => joinedFrom === from) ? from : op.blockId;
+        const ofLine = this.byLine.get(line) ?? new Map<string, TakenText>();
+        this.byLine.set(line, ofLine.set(text.text, text));
+      }
     } else if (op.type === "remove_block") {
       for (const text of taken.values()) {
         text.runs = cutOut(this.lineOf(text.blockId), 0, text.text.length);
@@ -171,7 +183,7 @@ export class TextOrigin {
       const joined = this.lineOf(op.blockId);
       if (op.joinOffset !== undefined) into.splice(cutAt(into, op.joinOffset));
       spendWork(1 + (joined.length >> 4));
-      for (const run of joined) into.push(run);
+      for (const run of joined) into.push({ ...run, joinedFrom: run.joinedFrom ?? op.blockId });
       this.lines.delete(op.blockId);
     }
     for (const text of taken.values()) if (text.text !== "") this.byText.set(text.text, text);
