@@ -216,6 +216,10 @@ export class MolatSlashMenu extends SurfaceElement {
     if (this.controller) this.#updateItems(this.controller);
     const menu = this.#menu();
     menu.triggers = [{ char: "/" }];
+    menu.addEventListener("openchange", (event) => {
+      if ((event as CustomEvent<{ value: boolean }>).detail.value) window.addEventListener("keydown", this.#onKeyDown, true);
+      else this.#stopListening();
+    });
     menu.addEventListener("itemselect", (event) => {
       const detail = (event as CustomEvent<{ value: string; match: { start: number; end: number }; preventDefault(): void }>).detail;
       const controller = this.controller;
@@ -246,6 +250,17 @@ export class MolatSlashMenu extends SurfaceElement {
     const areMenusListed = caretMenuChoices.every((choice) => this.#choices.includes(choice) === (caretMenuFor(controller, choice.opens!) !== undefined));
     if (areMenusListed) this.#updateItems(controller);
     else this.#listChoices();
+  }
+
+  /** While no block listed can be chosen, these keys close the menu and do what they do in the text. */
+  readonly #onKeyDown = (event: KeyboardEvent): void => {
+    if (!["Enter", "Tab", "ArrowUp", "ArrowDown"].includes(event.key) || event.isComposing) return;
+    if (this.#items.some((item) => !item.hidden && !item.hasAttribute("disabled"))) return;
+    if (this.surface && event.composedPath().includes(this.surface)) this.#menu().api.setOpen(false);
+  };
+
+  #stopListening(): void {
+    if (typeof window !== "undefined") window.removeEventListener("keydown", this.#onKeyDown, true);
   }
 
   #updateItems(controller: EditorController): void {
@@ -504,6 +519,7 @@ export class MolatSlashMenu extends SurfaceElement {
   }
 
   protected override release(): void {
+    this.#stopListening();
     const menu = this.#menu();
     if (menu) menu.editor = undefined;
     this.#unwatchPaste();

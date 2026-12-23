@@ -146,6 +146,18 @@ describe("text typed in a moved block's former place, while someone else resolve
     expect(settled()).toEqual([{ bullet_list: [{ list_item: ["one", { bullet_list: [{ list_item: ["two"] }] }] }, { list_item: ["typed"] }, { list_item: ["five"] }] }, "end"]);
   });
 
+  it("stays when the list is removed on purpose, before the text arrives", () => {
+    for (const isAcceptedFirst of [false, true]) {
+      const { ana, type, settled, resolve } = moved([list("l", item("a", "one"), item("b", "two"), item("c", "five")), p("last", "end")], "b", "b-text", "indent");
+      type("typed");
+      expect(ana.run("setSuggesting", { on: false }).ok).toBe(true);
+      if (isAcceptedFirst) resolve("acceptSuggestion");
+      expect(ana.apply({ ops: [{ type: "remove_block", blockId: "l" }], actor: ana.actor }).ok).toBe(true);
+      // Once the move is accepted the line is an item's, and an item without its list shows as a quote.
+      expect(settled()).toEqual([isAcceptedFirst ? { blockquote: ["typed"] } : "typed", "end"]);
+    }
+  });
+
   it("leaves nothing to see when nobody types there", () => {
     const { settled, resolve } = moved(outline, "c", "c-text", "outdent");
     resolve("acceptSuggestion");

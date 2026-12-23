@@ -97,9 +97,10 @@ export interface BindingOptions {
 export interface YDocBinding {
   /**
    * Writes operations the editor has already applied to its Doc into the Y.Doc, in one Yjs
-   * transaction. Operations must be valid for the Doc as the binding last saw it.
+   * transaction. Operations must be valid for the Doc as the binding last saw it. With `keepsLateText`,
+   * text that others typed in the blocks these remove, and that arrives later, shows as lines of its own (see `Transaction`).
    */
-  applyOperations(ops: readonly Operation[], origin?: unknown): void;
+  applyOperations(ops: readonly Operation[], origin?: unknown, keepsLateText?: boolean): void;
   /**
    * Ties a point to the text it is in, so it follows later edits on any replica (it moves into
    * the new block when its text is split off). Returns JSON to share, e.g. through awareness.
@@ -1638,19 +1639,26 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return false;
   };
 
-  /** Where the text of a former place that is put back (undo) was: someone can still be typing there. */
-  const keptPlaceOf = (block: Block, parent: BlockId | null): TextPlace | undefined => {
-    if (block.content?.length !== 0 || !isHiddenJoin(block.id) || !keepsFormerPlace(block, parent)) return undefined;
+  /** Where the text of a block that is put back (undo, redo) was, when its removal left that open: someone can still be typing there. */
+  const keptPlaceOf = (block: Block): Located | undefined => {
+    if (block.content === undefined || !isHiddenJoin(block.id)) return undefined;
     const at = readStoredText(storedEntries.get(block.id))?.place;
-    const segment = at === undefined ? undefined : sharedTexts.get(at.text)?.segments.segmentOf(at.token);
-    return segment?.boundary?.block === block.id && segment.length === 0 && claimantOf(segment, storedText) === undefined ? at : undefined;
+    const shared = at === undefined ? undefined : sharedTexts.get(at.text);
+    const segment = shared?.segments.segmentOf(at!.token);
+    if (shared === undefined || segment?.boundary?.block !== block.id || segment.length > 0 || claimantOf(segment, storedText) !== undefined) return undefined;
+    return { shared, segment };
   };
 
   /** Writes a new block at `index` among `parent`'s children, with its content and children. */
   const writeBlock = (given: Block, parent: BlockId | null, index: number, order: string): void => {
     const block = withStoredForm(given);
-    let textPlace = keptPlaceOf(block, parent);
-    if (block.content !== undefined && textPlace === undefined) {
+    let textPlace: TextPlace | undefined;
+    const kept = keptPlaceOf(block);
+    if (kept !== undefined) {
+      const { shared, segment } = kept;
+      textPlace = { text: shared.key, token: segment.boundary!.token };
+      if (block.content!.length > 0) edit(shared, [{ retain: shared.segments.startOf(segment) + 1 }, ...inlinesToDelta(block.content!, encoding)]);
+    } else if (block.content !== undefined) {
       // Text first: a replica then never integrates the entry before the boundary it names.
       const { shared, at } = keepsFormerPlace(block, parent) ? formerPlaceText() : textPlaceFor(parent, index);
       const token = newToken();
@@ -1749,6 +1757,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (delta.length > 0) edit(shared, delta);
   };
 
+  /** Whether what the current local operations remove was nobody's choice, so that text others typed in it meanwhile stays. */
+  let isKeepingLateText = false;
+  /** The text blocks they removed that way: text typed there earlier, and hidden until now, can show again. */
+  let keptLines: BlockId[] = [];
+
   /** Whether a container holds nothing, or only containers that hold nothing (shown or not). */
   const isStoredEmpty = (id: BlockId): boolean => {
     const within = new Set([id]);
@@ -1763,6 +1776,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * A container left with nothing in it before it is removed (its blocks were moved out, or removed
    * one by one) stays stored. With no stored child it shows nowhere (see LAYOUT.md, "Containers left
    * empty"), and a block that a peer puts in it at the same time brings it back instead of going with it.
+   *
+   * While `isKeepingLateText`, a text block's entry stays as a joined one's does, so text still on its way shows it again.
    */
   const removeBlock = (id: BlockId, isJoin = false): void => {
     entryOf(id);
@@ -1782,13 +1797,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (!staysStored) {
         for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
         noteRemovedForm(removed);
+        if (isKeepingLateText) claimText(removed);
         clearText(removed, isJoin ? "copied" : "gone");
         noteWaitingType(removed);
         const entry = storedEntries.get(removed)!;
         const kind = kindNow(removed);
         if (isJoin && readKind(entry) === "text") entry.set(field.joined, true);
-        else if (keptInside.has(removed)) {
-          if (kind === "text") entry.set(field.joined, true);
+        else if (keptInside.has(removed) || (isKeepingLateText && readKind(entry) === "text")) {
+          if (readKind(entry) === "text") {
+            entry.set(field.joined, true);
+            keptLines.push(removed);
+          }
           if (suggestionOf(removed) !== undefined) {
             writeSuggestion(entry, null);
             storeSuggestion(removed, entry, undefined);
@@ -2193,6 +2212,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (!compose(edits, wellFormedOperation(op) as TextOperation)) break;
     }
     if (end - from < 2) return 0;
+    // As before each single one: without its text, a line in a removed container's place would show nowhere.
+    if (occupied.size > 0) {
+      entriesChange();
+      settleStray(id);
+    }
     const delta = edits.delta();
     if (delta.length > 0) edit(found.shared, [{ retain: found.shared.segments.startOf(found.segment) + 1 }, ...delta]);
     return end - from;
@@ -2703,8 +2727,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     sendStored(ops, origin);
   };
 
-  const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
+  const applyOperations = (ops: readonly Operation[], origin?: unknown, keepsLateText = false): void => {
     if (ops.length === 0) return;
+    isKeepingLateText = keepsLateText;
+    keptLines = [];
     restacked = new Set();
     restackedBlocks = new Set();
     editedRuns = new Map();
@@ -2776,7 +2802,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of inDoubt) if (isKindChanged(id)) storedOtherwise.add(id);
     if (occupied.size > 0 && !ops.every(isTextOperation)) for (const id of strays()) storedOtherwise.add(id);
     // The change can have made room for loose text, or taken it.
-    for (const id of settleHomes(ops.flatMap(blockIdsNamedBy).map(wellFormed))) storedOtherwise.add(id);
+    for (const id of settleHomes([...ops.flatMap(blockIdsNamedBy).map(wellFormed), ...keptLines])) storedOtherwise.add(id);
     // As for a peer's change of their types: they can also be hidden now, or no longer fit.
     const corrections = storedOtherwise.size === 0 ? [] : operationsFromYEvents([], [], new Set(), new Set());
     const changes = withPlaceholder(corrections, taken, rootsBefore);
@@ -3643,7 +3669,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const segment = shared?.segments.segmentOf(token);
       if (shared === undefined || segment === undefined || offset > segment.length) continue;
       const isShown = isShownSegment(segment);
-      if (isShown && !isStray(segment.boundary!.block)) continue;
+      // A line kept for what was typed in it (see `isKeepingLateText`) shows the joined text too.
+      if (isShown && (!isStray(segment.boundary!.block) || homes.has(segment.boundary!.block))) continue;
       const { segments, text } = shared;
       let ordinal = segments.ordinal(segment) - 1;
       let isJoinedAcross = segment.joined.length > 0;
@@ -3656,7 +3683,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (ordinal < 0 || before === undefined) continue;
       // In a removed container's place it stays, unless it was joined into the block before: that join also deleted
       // the boundaries it saw in between, where removing a block keeps them.
-      if (isShown && !isJoinedAcross) continue;
+      // Nor does it go to a line kept for what was typed in it: the join was made without knowing that this one was split off that.
+      if (isShown && (!isJoinedAcross || homes.has(before.boundary?.block ?? ""))) continue;
       // As a join does: what lies between goes, with what was typed in blocks that are gone.
       const from = segments.startOf(before) + before.size;
       // Not one of this binding's own transactions: the editor hears of it like of any other change.
