@@ -1,4 +1,6 @@
-// Image bytes: data URLs, file extensions and pixel sizes read from file headers.
+// Image bytes: data URLs, file extensions, pixel sizes read from file headers, and which images a document loads.
+import type { Block } from "@molat/engine";
+import { isExportableImageSrc } from "./url.ts";
 
 /** An image's file contents and MIME type, e.g. `image/png`. */
 export interface ImageBytes {
@@ -100,4 +102,39 @@ export function pixelSizeOf(bytes: Uint8Array): { width: number; height: number 
     }
   }
   return null;
+}
+
+/** How many images an exporter's `loadImage` fetches at once. */
+export const imageLoadConcurrency = 4;
+
+/** The distinct `src` of every image block that may be loaded or linked, in document order. */
+export function imageSourcesOf(blocks: readonly Block[]): string[] {
+  const sources = new Set<string>();
+  const collect = (list: readonly Block[]) => {
+    for (const block of list) {
+      const src = block.attrs?.src;
+      if (block.type === "image" && typeof src === "string" && src && isLoadableImageSrc(src)) sources.add(src);
+      if (block.children) collect(block.children);
+    }
+  };
+  collect(blocks);
+  return [...sources];
+}
+
+/** Whether an image block's `src` may be loaded or linked. `data:` sources are only ever embedded, so they always go to the loader. */
+function isLoadableImageSrc(src: string): boolean {
+  return /^data:/i.test(src) || isExportableImageSrc(src);
+}
+
+export async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item: T) => R | Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await map(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }

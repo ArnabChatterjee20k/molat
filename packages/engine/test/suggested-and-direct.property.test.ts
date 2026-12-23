@@ -70,6 +70,24 @@ function withoutNewIds(doc: Doc, before: Doc): Block[] {
   return doc.blocks.map(renamed);
 }
 
+/** The text that is there only because of suggestion `id`: marked as inserted by it, or unmarked in the new block nearest around it. */
+function textNewWith(doc: Doc, id: string): string {
+  const visit = (blocks: readonly Block[], around: string | undefined): string =>
+    blocks
+      .map((block): string => {
+        const own = block.suggestion?.kind === "insert" ? block.suggestion.suggestion : block.suggestion?.kind === "move" || block.suggestion?.kind === "split" ? undefined : around;
+        // Where a new block holds something that was kept, only what carries its suggestion is new.
+        const inside = block.suggestion?.kind === "insert" && block.suggestion.holdsKept ? undefined : own;
+        const text = (block.content ?? []).map((inline) => {
+          const mark = inline.marks?.find((mark) => mark.type === "insertion");
+          return (mark ? mark.attrs!.suggestion : own) === id && !inline.marks?.some((mark) => mark.type === "deletion") ? contentText([inline]) : "";
+        });
+        return text.join("") + visit(block.children ?? [], inside);
+      })
+      .join("");
+  return visit(doc.blocks, undefined);
+}
+
 function succeed(result: Result): void {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
 }
@@ -180,7 +198,10 @@ function check(shapes: readonly Shape[], edits: readonly Edit[], picks: readonly
     expect(step).toBeLessThan(200);
     const id = ids[(picks[step % Math.max(picks.length, 1)] ?? 0) % ids.length]!;
     // One that waits for another to be accepted can always be rejected.
+    const added = textNewWith(editor.doc, id);
     if (removes || !decisions[step % decisions.length] || !editor.run("acceptSuggestion", { suggestion: id }).ok) succeed(editor.run("rejectSuggestion", { suggestion: id }));
+    // Accepted text is there to stay, whatever is rejected around it afterwards.
+    else kept += added;
     expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
     for (const character of kept) expect(textOf(editor.doc), "one by one").toContain(character);
   }
@@ -203,6 +224,10 @@ describe("suggestions and direct edits in the same blocks (property)", () => {
           [["text"], [edit(false, "insertTable", 0), edit(false, "toggleList", 6, 10), edit(true, "insert", 0, 11)], [], [false]],
           // Text typed directly after a suggested Enter that is taken back into a suggested new block.
           [[{ quote: ["text"] }], [edit(false, "splitBlock", 9, 0, 1), edit(true, "insertText", 2), edit(false, "insert", 0), edit(true, "deleteSelection", 0, 26, 1), edit(false, "deleteSelection", 0, 1, 1)], [], [false]],
+          // Text typed directly in a suggested table inside a suggested quote: the table is accepted, then the quote rejected (#851).
+          [["text"], [edit(false, "insertTable", 0), edit(false, "toggleContainer", 7, 1), edit(true, "insertText", 1)], [1, 0], [true, false]],
+          // A suggested paragraph wrapped in a suggested list: the paragraph is accepted, then the list rejected.
+          [["text"], [edit(false, "insert", 0), edit(false, "toggleList", 0)], [1, 0], [true, false]],
         ],
       },
     );
