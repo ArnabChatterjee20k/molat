@@ -45,12 +45,14 @@ test("a chart selected with a click shows its outline, and no text selection ove
   await page.locator('#pane-a [data-block-id="start"]').click();
   await page.locator('#pane-a [data-block-id="title"]').click();
   await expect(chart).not.toHaveClass(/molat-selected/);
+  // Compared as pictures: the browser's own selection colour doesn't show in computed styles.
+  const words = [chart.locator("summary"), chart.locator("svg text").first()];
+  const pictures = async () => Promise.all(words.map(async (part) => (await part.screenshot()).toString("base64")));
+  const before = await pictures();
   await chart.click({ position: { x: 2, y: 40 } });
   await expect(chart).toHaveClass(/molat-selected/);
   await expect(chart).toHaveCSS("outline-style", "solid");
-  for (const part of ["svg text", "summary"]) {
-    expect(await chart.locator(part).first().evaluate((el) => getComputedStyle(el, "::selection").backgroundColor)).toBe("rgba(0, 0, 0, 0)");
-  }
+  expect(await pictures()).toEqual(before);
 });
 
 test("a keystroke in a 1,000-column table redraws the panel within the time budget", async ({ page, inputMode }) => {
