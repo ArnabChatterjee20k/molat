@@ -1445,12 +1445,12 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
-    const itemType = shellOf(view(d), itemId)!.type;
+    // Without its children: reading those here would copy the whole list again for each line of inserted text.
+    const item = shellOf(view(d), itemId)!;
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
     if (exitsEmptyItem && isEmptyLine && keptChildren(d, peekBlock(view(d), itemId)!).every((child) => child.id === target.id || isJoinedOut(d, child, itemId))) return liftItem(d, itemId);
     const listId = parentOf(d, itemId)!;
     const isAtStart = d.suggest ? skipDeletedText(target.content!, offset, -1) === 0 && target.suggestion?.kind !== "join" : offset === 0;
-    const item = block(d, itemId);
     // At the start of a ticked item the tick goes with the text: the item left above is a new, empty one to the reader.
     // Where someone else suggested a change to the item, no other can be suggested, so it stays.
     const isOthers = d.suggest && item.suggestion && !isOwnSuggestion(item.suggestion, d.suggest.actor);
@@ -1458,7 +1458,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const newItemId = newBlockId(d);
-    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
     if (movesTick) setTicked(d, item, false);
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
