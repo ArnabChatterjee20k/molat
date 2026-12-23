@@ -48,8 +48,9 @@ const maxConcurrentReads = 16;
 const maxDocumentMs = 10_000;
 /** The most bytes the CSV a chart keeps can take in UTF-8, with a byte order mark. */
 const maxCsvBytes = 3 * MAX_INLINE_CSV_LENGTH + 3;
-/** Remembered fetches. More than the schedule can make within the shortest interval, so one forgotten here is old. */
+/** Remembered fetches, and digests kept with them. More than the schedule can make within the shortest interval, so one forgotten here is old. */
 const maxRememberedFetches = 100_000;
+const maxRememberedDigests = 200_000;
 /** Older data remembered for each address, the newest: as many as the charts that can follow it, or that many refreshes of one. */
 const maxOlderData = maxUrlChartsPerDocument;
 const defaultRate: Rate = { perSecond: 4 / 60, burst: 20 };
@@ -99,32 +100,60 @@ export function createChartUrls(options: ChartUrlOptions & ChartUrlRooms): Chart
   /** Documents waiting to be refreshed, or being refreshed. */
   const waiting = new Set<Room>();
   const refreshing = new Set<Room>();
+  let digests = 0;
   let reads = 0;
 
   const fetchKey = (documentId: string, url: string): string => digestOf(`${documentId} ${url}`);
+
+  /** Keeps what is known of an address, and forgets those fetched longest ago when it is too much. */
+  function remember(key: string, fetched: Fetched): void {
+    const sizeOf = ({ older, refused }: Fetched) => older.size + refused.size;
+    const before = fetches.get(key);
+    digests += sizeOf(fetched) - (before ? sizeOf(before) : 0);
+    fetches.set(key, fetched);
+    for (const [oldest, known] of fetches) {
+      if (fetches.size <= maxRememberedFetches && digests <= maxRememberedDigests) break;
+      digests -= sizeOf(known);
+      fetches.delete(oldest);
+    }
+  }
+
+  /** `older` with more data, the newest last. */
+  function withOlder(older: ReadonlySet<string>, data: Iterable<string>): Set<string> {
+    const all = new Set(older);
+    for (const each of data) {
+      all.delete(each);
+      all.add(each);
+      if (all.size > maxOlderData) all.delete(all.values().next().value!);
+    }
+    return all;
+  }
+
+  /** Notes the data an address answered with, in the form a chart stores. */
+  function noteAnswer(documentId: string, url: string, csv: string): void {
+    const key = fetchKey(documentId, url);
+    const known = fetches.get(key);
+    if (!known) return;
+    const latest = digestOf(csv);
+    remember(key, { ...known, latest, older: known.latest === null || known.latest === latest ? known.older : withOlder(known.older, [known.latest]) });
+  }
 
   /** Notes that `charts` don't have the latest data: what they have is older, and with `isRefused` they can't take it. */
   function noteBehind(documentId: string, url: string, charts: readonly UrlChart[], isRefused = false): void {
     const key = fetchKey(documentId, url);
     const known = fetches.get(key);
-    if (!known) return;
-    const older = new Set(known.older);
-    for (const chart of charts) {
-      const data = dataDigest(chart);
-      if (data === null || data === known.latest) continue;
-      older.delete(data);
-      older.add(data);
-      if (older.size > maxOlderData) older.delete(older.values().next().value!);
-    }
-    fetches.set(key, { ...known, older, refused: isRefused ? new Set([...known.refused, ...charts.map(chartDigest)].slice(-maxUrlChartsPerDocument)) : known.refused });
+    // Before the first answer, nothing newer is known.
+    if (!known || known.latest === null) return;
+    const older = withOlder(known.older, charts.map(dataDigest).filter((data) => data !== null && data !== known.latest) as string[]);
+    remember(key, { ...known, older, refused: isRefused ? new Set([...known.refused, ...charts.map(chartDigest)].slice(-maxUrlChartsPerDocument)) : known.refused });
   }
 
   async function fetchCsv(documentId: string, url: string): Promise<string> {
     const key = fetchKey(documentId, url);
-    const { latest = null, older = new Set<string>() } = fetches.get(key) ?? {};
-    fetches.delete(key);
-    fetches.set(key, { at: now(), latest, older, refused: new Set() });
-    if (fetches.size > maxRememberedFetches) fetches.delete(fetches.keys().next().value!);
+    const { latest = null, older = new Set<string>(), refused = new Set<string>() } = fetches.get(key) ?? {};
+    // Taken out first, so that it goes to the end of the order.
+    if (fetches.delete(key)) digests -= older.size + refused.size;
+    remember(key, { at: now(), latest, older, refused: new Set() });
     const signal = AbortSignal.any([closing.signal, AbortSignal.timeout(policy.timeoutMs ?? 5000)]);
     // As for a data file: whatever the type says, the body is only read as capped CSV text, and a host may name none.
     return (await fetchPublic(new URL(url), { accept: [...CSV_CONTENT_TYPES, ""], signal }, policy)).body;
@@ -135,7 +164,14 @@ export function createChartUrls(options: ChartUrlOptions & ChartUrlRooms): Chart
     if (reads >= maxConcurrentReads) return { ok: false, error: { code: "busy", message: "The server is fetching too many charts now.", fix: "Retry in a few seconds." } };
     reads += 1;
     try {
-      return { ok: true, value: await fetchCsv(documentId, url) };
+      const csv = await fetchCsv(documentId, url);
+      try {
+        noteAnswer(documentId, url, storedCsv(csv, true).csv);
+      } catch (error) {
+        // The tool gives this error itself, with what to do about it.
+        if (!(error instanceof ChartError)) throw error;
+      }
+      return { ok: true, value: csv };
     } catch (error) {
       if (!(error instanceof UnfurlError)) throw error;
       return { ok: false, error: { code: error.code, message: error.message, fix: "Pass a public http or https address that answers with CSV, or pass the data as csv." } };
@@ -181,9 +217,7 @@ export function createChartUrls(options: ChartUrlOptions & ChartUrlRooms): Chart
       };
       try {
         const { csv, table } = storedCsv(await fetchCsv(documentId, url), true);
-        const key = fetchKey(documentId, url);
-        const known = fetches.get(key);
-        if (known) fetches.set(key, { ...known, latest: digestOf(csv) });
+        noteAnswer(documentId, url, csv);
         noteBehind(documentId, url, charts);
         for (const chart of charts) {
           const { id, attrs } = chart;

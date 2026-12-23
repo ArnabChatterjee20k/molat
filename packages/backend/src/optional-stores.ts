@@ -151,9 +151,16 @@ export function isSuggestionKind(value: unknown): value is string {
  *   `invalid`. It is the page's word, like the file's type: what is served to be shown or played is checked by its bytes,
  *   and a `file` is best served as a download (`Content-Disposition: attachment`).
  * - Over the backend's size limit: `too-large`. The file's bytes and its name are untrusted on the backend.
+ * - `remove` is optional. The editor calls it only for a file it has just uploaded and never put in a document. It
+ *   deletes the file, and resolves too when the file is already gone. It needs the access `upload` needs.
+ * - `remove` never deletes a file a saved document may use. An address `upload` didn't return for this document is
+ *   refused (`forbidden`, `invalid` or `not-found`), and so is a file the backend can tell is in use. A store that gives
+ *   two uploads of the same bytes one address must leave `remove` out.
  */
 export interface AssetStore {
   upload(file: Blob, context: { readonly documentId: string; readonly name: string; readonly kind?: AssetKind }): Promise<{ readonly url: string }>;
+  /** Deletes a file that was uploaded but never put in a document. Without it, such a file stays in the store. */
+  remove?(url: string, context: { readonly documentId: string }): Promise<void>;
 }
 
 /** What an upload is for, as the person chose it: a picture, something to play, or a file to download. */

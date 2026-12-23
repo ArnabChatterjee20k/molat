@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
+import * as Y from "yjs";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Authorization, Authorize } from "./auth.ts";
 import type { DocumentStore } from "./document-store.ts";
@@ -67,7 +68,7 @@ export interface CollabServerOptions extends RoomOptions {
   chartUrls?: ChartUrlOptions;
   /**
    * Serves `POST /assets/<documentId>` (an image upload, for callers with edit access) and
-   * `GET /assets/<documentId>/<name>` (the stored image) when set. See docs/backend/optional-stores.md.
+   * `GET /assets/<documentId>/<name>` (the stored image) when set. `DELETE` on that address takes back a recent upload the document doesn't use. See docs/backend/optional-stores.md.
    */
   assets?: AssetOptions;
   /**
@@ -254,6 +255,17 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
           ...options.assets,
           authorize,
           isDocumentId: (id) => documentIdPattern.test(id),
+          documentHolds: async (documentId, text) => {
+            if (isShuttingDown) return null;
+            const entry = enterRoom(documentId);
+            try {
+              return Buffer.from(Y.encodeStateAsUpdate((await entry.room).doc)).includes(text);
+            } catch {
+              return null;
+            } finally {
+              releaseRoom(entry);
+            }
+          },
           onRateLimited: () => countLimitHit(metrics, "asset-uploads"),
         });
   const slidesExport =

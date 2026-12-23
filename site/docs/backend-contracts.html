@@ -147,7 +147,7 @@
 <tbody>
 <tr><td data-label="Contract"><code>CommentStore</code></td><td data-label="What it does">Comment threads, anchored by a <code>comment</code> mark in the document. Experimental.</td></tr>
 <tr><td data-label="Contract"><code>SuggestionDetailsStore</code></td><td data-label="What it does">A suggestion's kind, reason, alternatives and skill, keyed by suggestion id. Experimental.</td></tr>
-<tr><td data-label="Contract"><code>AssetStore</code></td><td data-label="What it does"><code>upload(file, { documentId, name, kind })</code> resolves with an http(s) URL once the file is stored.</td></tr>
+<tr><td data-label="Contract"><code>AssetStore</code></td><td data-label="What it does"><code>upload(file, { documentId, name, kind })</code> resolves with an http(s) URL once the file is stored. The optional <code>remove(url, { documentId })</code> deletes an upload that was cancelled before it went into the document.</td></tr>
 <tr><td data-label="Contract"><code>UnfurlService</code></td><td data-label="What it does"><code>unfurl(url)</code> resolves with a link preview, or null.</td></tr>
 <tr><td data-label="Contract"><code>ai</code></td><td data-label="What it does">A <code>ModelProvider</code> from <code>@molat/ai</code>, with the host's own key.</td></tr>
 </tbody>

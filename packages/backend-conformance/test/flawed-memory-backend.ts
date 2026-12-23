@@ -3,6 +3,7 @@
 // options it is made with or by replacing calls of the contracts it returns.
 import { BackendError, commentLimits, isSuggestionKind, maxPresenceStateBytes, presenceTiming, suggestionDetailsLimits } from "@molat/backend";
 import type {
+  AssetStore,
   ChannelStatus,
   Comment,
   CommentStore,
@@ -26,6 +27,7 @@ interface Replacements {
   documents?(store: DocumentStore, actor: Actor): Partial<DocumentStore>;
   comments?(store: CommentStore, actor: Actor): Partial<CommentStore>;
   suggestionDetails?(store: SuggestionDetailsStore, actor: Actor): Partial<SuggestionDetailsStore>;
+  assets?(store: AssetStore): Partial<AssetStore>;
   /** Runs just before a restart. */
   beforeRestart?(): void;
 }
@@ -798,6 +800,44 @@ const detailsFlaws = {
   "details-reader-may-write": readersMayWrite,
 } satisfies Record<string, FlawedBackend>;
 
+// ---- Uploads ----
+
+const assetsFlaw = (replace: () => NonNullable<Replacements["assets"]>): FlawedBackend => ({ replace: () => ({ assets: replace() }) });
+
+const assetFlaws = {
+  "asset-not-stored": assetsFlaw(() => (store) => ({
+    async upload(file, about) {
+      const uploaded = await store.upload(file, about);
+      await store.remove!(uploaded.url, about);
+      return uploaded;
+    },
+  })),
+  "asset-same-bytes-one-address": assetsFlaw(() => {
+    const addresses = new Map<string, string>();
+    return (store) => ({
+      async upload(file, about) {
+        const key = `${about.documentId} ${keyOf(new Uint8Array(await file.arrayBuffer()))}`;
+        const url = addresses.get(key) ?? (await store.upload(file, about)).url;
+        addresses.set(key, url);
+        return { url };
+      },
+    });
+  }),
+  "asset-remove-ignored": assetsFlaw(() => () => ({ remove: async () => {} })),
+  "asset-remove-unchecked": assetsFlaw(() => {
+    const documentOf = new Map<string, string>();
+    return (store) => ({
+      async upload(file, about) {
+        const uploaded = await store.upload(file, about);
+        documentOf.set(uploaded.url, about.documentId);
+        return uploaded;
+      },
+      remove: (url, { documentId }) => store.remove!(url, { documentId: documentOf.get(url) ?? documentId }),
+    });
+  }),
+  "asset-reader-may-write": readersMayWrite,
+} satisfies Record<string, FlawedBackend>;
+
 // ---- Every contract ----
 
 /** An actor whose access is `from` is treated as one whose access is `to`. */
@@ -817,6 +857,7 @@ const flaws = {
   ...documentFlaws,
   ...commentFlaws,
   ...detailsFlaws,
+  ...assetFlaws,
   "no-access-as-unauthorized": mistakingAccess("none", "signed-out"),
   "signed-out-as-forbidden": mistakingAccess("signed-out", "none"),
 } satisfies Record<string, FlawedBackend>;
@@ -841,6 +882,11 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   /** The sound channel behind each flawed one, for `drop`. */
   const soundChannels = new WeakMap<PresenceChannel, PresenceChannel>();
   return {
+    assets(identity) {
+      const store = memory.assets(identity);
+      return withReplaced(store, replacements?.assets?.(store));
+    },
+    readAsset: (url) => memory.readAsset(url),
     backend(identity) {
       const { actor } = identity;
       const sound = memory.backend(identity);

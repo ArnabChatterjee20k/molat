@@ -33,6 +33,7 @@ declare module "vue" {
     "molat-mention-menu": ElementComponent<"molat-mention-menu">;
     "molat-block-menu": ElementComponent<"molat-block-menu">;
     "molat-table-menu": ElementComponent<"molat-table-menu">;
+    "molat-stream-status": ElementComponent<"molat-stream-status">;
     "molat-presentation": ElementComponent<"molat-presentation">;
   }
 }

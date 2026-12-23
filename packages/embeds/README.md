@@ -30,6 +30,8 @@ const handleUnfurl = createUnfurlHandler({ cache: memoryCache() });
 // GET /api/unfurl?url=https%3A%2F%2Fexample.com → EmbedData as JSON
 ```
 
+When your endpoint answers 429 or 503 with a `Retry-After` of at most a minute (seconds or an HTTP date), the element asks once more after that delay, plus up to 2 s chosen at random so that a page full of embeds doesn't come back all at once. Any other status, a longer or unreadable `Retry-After`, or a second refusal leaves the link card. The retry is dropped when `src` or `embed` changes or the element leaves the page. An endpoint on another origin must send `Access-Control-Expose-Headers: Retry-After`, or the element can't read the delay and doesn't retry.
+
 Store what `unfurl` returns in the block when the URL is pasted. The element then renders from the block alone, with no request and no layout shift.
 
 ## Adding a provider
@@ -52,6 +54,8 @@ export const peertube: EmbedProvider = {
 ```
 
 `frame` must re-check `embed.id`: stored attrs are untrusted.
+
+A built-in provider (one in `defaultProviders`) also needs a public sample link in `test-support/embed-providers/samples.ts`; a unit test fails without one. See [Checking that providers still work](#checking-that-providers-still-work).
 
 If `match`, `frame`, a widget or `imageSource` throws, `<molat-embed>` shows the link card instead. After the call that failed has returned, it reports the error through `reportError` (or `console.error` where that is missing) and dispatches a bubbling `molat-embed-error` event with `detail: { error, src }`. A value that keeps failing is reported once in a row, so a listener can set `embed` again without looping.
 
@@ -108,7 +112,7 @@ molat-server serves `GET /unfurl?doc=<documentId>&url=<page>` with these checks:
 - **Rate limits.** Each fetch costs one token from the actor's budget, then one from the caller's address budget. The actor's is checked first, so an actor who is over budget and keeps retrying spends only its own tokens. An address is an IPv4 address or an IPv6 /64.
 - **Free repeats.** A URL that is cached, or already being fetched for someone else, costs nothing.
 - **Fair queueing.** At most 16 fetches run at once, at most 4 of them for one actor. Each actor waits in its own line, and a freed slot goes to the actor with the fewest fetches running, so one actor's slow URLs never hold everyone else up.
-- **Bounded waiting.** An actor may have 64 unfurls running or waiting, and an address 64, so filling the server-wide queue of 1,024 takes at least 16 addresses. When the queue is full, a caller whose line is shorter than the longest still gets in, and the newest request of the longest line gets 503 instead. A request that waits 10 s without a slot gets 503.
+- **Bounded waiting.** An actor may have 64 unfurls running or waiting, and an address 256, so several people behind one office NAT can open documents full of new links at the same moment. Filling the server-wide queue of 1,024 takes at least four addresses with four actors each. When the queue is full, a caller whose line is shorter than the longest still gets in, and a request of the longest line gets 503 instead: one that nobody else is waiting for if there is one, and the newest of those. A request that waits 10 s without a slot gets 503.
 - **Cancellation.** When the client disconnects, its queued unfurl is dropped, and a running fetch nobody else is waiting for is aborted.
 - **Refusals:**
 
@@ -117,7 +121,10 @@ molat-server serves `GET /unfurl?doc=<documentId>&url=<page>` with these checks:
   | 401 | No token, or a token that doesn't authorize `doc` | — |
   | 429 | A budget is used up | `{ "error": "rate-limited", "limit": "actor" \| "address" }`, with `Retry-After` |
   | 429 | Too many unfurls in progress | `{ "error": "too-many-in-progress", "limit": "actor" \| "address" }`, with `Retry-After` |
-  | 503 | The server's line is full, or the request waited 10 s | Sent with `Retry-After` |
+  | 503 | The server's line is full, or this request made way for another in a full line | Sent with `Retry-After` of the queue limit (10 s, never over 60 s): by then everything waiting now has run or been refused |
+  | 503 | The request waited 10 s | Sent with `Retry-After` |
+
+  `<molat-embed>` retries a 429 or 503 once, after the `Retry-After` it was given.
 
 - **Metrics.** `/metrics` counts every request by how it ended, in `molat_unfurl_requests_total{result}`.
 
@@ -145,7 +152,7 @@ Settings, as environment variables:
 | `MOLAT_UNFURL_MAX_RUNNING_PER_ACTOR` | Fetches one actor runs at once | 4 |
 | `MOLAT_UNFURL_MAX_QUEUED` | Fetches waiting, server-wide | 1024 |
 | `MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ACTOR` | Fetches one actor has running or waiting | 64 |
-| `MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ADDRESS` | Fetches one address has running or waiting | 64 |
+| `MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ADDRESS` | Fetches one address has running or waiting. Lower it if one address often brings very many people with slow links: at 256 they can make a reader elsewhere wait past the 10 s queue limit | 256 |
 | `MOLAT_UNFURL_QUEUE_SECONDS` | Longest wait for a slot | 10 |
 | `MOLAT_UNFURL_CACHE_ENTRIES` | Cached results (at most 100000) | 10000 |
 | `MOLAT_UNFURL_CACHE_BYTES` | Memory the cache may hold, counted as UTF-16 JSON | 33554432 (32 MiB) |
@@ -195,6 +202,36 @@ An `<img>` can't send a token, so the route limits *what* it fetches rather than
 | `MOLAT_IMAGE_MAX_PIXELS` | Most pixels an image may declare | 40000000 |
 | `MOLAT_IMAGE_CACHE_BYTES` | Memory the image cache may hold | 67108864 (64 MiB) |
 | `MOLAT_IMAGE_CACHE_SECONDS` | How long images stay cached, and images from `/unfurl` stay allowed | 86400 |
+
+## Checking that providers still work
+
+Providers move their endpoints, players and script hosts. From the repo root, `npm run check:embeds` asks each built-in provider about one public item and compares the answers with its definition. It uses the network, so it is not part of `npm test`.
+
+| Check | Runs for providers with | Passes when |
+| --- | --- | --- |
+| `oembed` | `oembed` | The endpoint answers JSON with fields unfurl reads; its thumbnail is on a `csp.img` host; its frames and scripts are on hosts the definition allows |
+| `script` | `widget` | Each script in the widget's markup answers as JavaScript, still on a `widget.scriptSrc` host after redirects |
+| `frame` | `frame` | The frame URL answers with a page, still on a `csp.frame` host after redirects |
+| `page` | none of these | The item's own page answers |
+
+Each line of the table has one status:
+
+- `matches`: as the definition says.
+- `changed`: the provider answered, but not as the definition says. Look before editing the definition: a 404 can mean that the sample was deleted, and a web page instead of JSON can be a bot check.
+- `refused`: the provider turned the check away (403, 429, 451 or LinkedIn's 999), as many do for automated clients. This says nothing about the embed.
+- `unreachable`: no usable answer: a network error, a timeout or a 5xx, twice in a row. A retired host looks the same, so look into one that stays unreachable while others answer.
+- `no-sample`: the provider has no sample link, or its sample no longer fits its definition.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Nothing changed and everything was reached. Providers that refused are listed but don't fail the check |
+| 1 | At least one provider is `changed` or `no-sample` |
+| 2 | Nothing is known to have changed, but something was unreachable, or no provider matched at all (a blocked network, for example) |
+| 3 | The check itself failed |
+
+`npm run check:embeds -- --json report.json` also writes the results as JSON.
+
+It can't see what a browser would: a player that answers 200 with an error message, or headers that forbid framing, still count as `matches`.
 
 ## Content-Security-Policy
 

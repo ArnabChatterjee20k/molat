@@ -214,6 +214,52 @@ it("of two tabs, neither brings back or deletes the other's text", async () => {
   expect(await stored(again.conflict!.draftId!)).toBe("first !");
 });
 
+it("a tab hidden right after its first keystroke keeps its text to itself, and goes on keeping", async () => {
+  const { open, stored } = await setUp();
+  const first = await open({ save: offline });
+  type(first.editor, "x");
+  pages.hide();
+  const second = await open();
+  expect(textOf(second.editor.doc)).toBe("!");
+  type(second.editor, "second ");
+  await second.save();
+
+  type(first.editor, "more ");
+  expect(await failureOf(first.close())).toMatchObject({ isKeptInBrowser: true });
+  const again = await open();
+  expect(textOf(again.editor.doc)).toBe("more x!");
+  expect(await stored()).toBe("second !");
+});
+
+it("goes on keeping what is typed after the database was deleted, and nothing before that", async () => {
+  const { open } = await setUp();
+  const deleteDatabase = () =>
+    new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(databaseName);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  const quiet = await open({ save: offline });
+  type(quiet.editor, "gone ");
+  await vi.advanceTimersByTimeAsync(1500);
+  await deleteDatabase();
+  pages.hide();
+  expect(await failureOf(quiet.close())).toMatchObject({ isKeptInBrowser: false });
+  expect(pages.leftHere()).toEqual([]);
+  expect(textOf((await open()).editor.doc)).toBe("!");
+
+  const opened = await open({ save: offline });
+  type(opened.editor, "before ");
+  await vi.advanceTimersByTimeAsync(1500);
+  await deleteDatabase();
+  type(opened.editor, "after ");
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(await keptHere()).toEqual(["unsaved:doc"]);
+  type(opened.editor, "last ");
+  expect(await failureOf(opened.close())).toMatchObject({ isKeptInBrowser: true });
+  expect(textOf((await open()).editor.doc)).toBe("last after before !");
+});
+
 it("two tabs restored at once share out what two crashed ones left", async () => {
   const { open } = await setUp();
   for (const text of ["one ", "two "]) {

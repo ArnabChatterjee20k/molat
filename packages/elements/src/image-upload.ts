@@ -11,10 +11,18 @@ export interface ImageUploader {
   /** `kind` says what the file is for, and is left out for an image. */
   upload(file: Blob, context: { readonly documentId: string; readonly name: string; readonly kind?: "image" | "video" | "audio" | "file" }): Promise<{ readonly url: string }>;
   /**
-   * Optional. Forgets a file that was uploaded but never put in the document, because the person cancelled
-   * before the upload finished. Without it, a cancelled upload stays in the store.
+   * Optional. Deletes a file that was uploaded but never put in the document, because the person cancelled.
+   * Without it, a cancelled upload stays in the store.
    */
   remove?(url: string, context: { readonly documentId: string }): Promise<void>;
+}
+
+/** Asks the store to delete an upload that no document refers to. A store that can't, or a failure, leaves it there. */
+export function forgetUpload(assets: ImageUploader, url: string, documentId: string): void {
+  if (!assets.remove) return;
+  void Promise.resolve()
+    .then(() => assets.remove!(url, { documentId }))
+    .catch(() => {});
 }
 
 /** The image types a file can have: the raster types `isSafeImageUrl` also allows as data URLs. */

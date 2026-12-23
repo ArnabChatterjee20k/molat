@@ -1,7 +1,7 @@
 // Molat Doc → PDF with one 16:9 page per slide. Slides come from toSlides, the same split as the
 // presentation element and the PPTX export. Speaker notes are drawn only on notes pages, when asked for.
-import { resolveChartSources } from "@molat/charts";
-import { withSuggestionsResolved } from "@molat/engine";
+import { loadChartFiles, resolveChartSources } from "@molat/charts";
+import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import { createFontSet } from "./fonts/faces.ts";
@@ -51,7 +51,7 @@ const repeatedTitleRoom = 24;
 export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
   checkExportSize(input);
   // As in exportPdf: a chart that follows a table is drawn with the table's data as it is now.
-  const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"), { maxCharacters: maxTextLength });
+  const doc = withContentsWritten(resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"), { maxCharacters: maxTextLength }));
   checkExportSize(doc);
   const level = options.headingLevel;
   const slides = toSlides(doc, {
@@ -74,6 +74,7 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
     if (notes.length > 0) pageContent.push({ blocks: notes, fontSize: Math.max(4, baseSize * notesScale), title });
   }
   const { sources, decoders, embedded } = await loadImages(pageContent.flatMap((content) => content.blocks), options.loadImage ?? fromDataUrl, reportSkipped);
+  const chartFiles = await loadChartFiles(doc.blocks, options.loadChartFile);
 
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
   const root: StructNode = { role: "Document", children: [] };
@@ -82,7 +83,7 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
   for (const { blocks, fontSize: textSize, title } of pageContent) {
     // Images and charts are drawn at `share` of their size and at most that share of the page, so they shrink with the text.
     const layOut = (fontSize: number, share: number) => {
-      const laid = layoutBlocks(blocks, { fonts, images: sources, ...column, height: column.height * share, pictureScale: share, chartHeight: page.height * chartHeight, fontSize });
+      const laid = layoutBlocks(blocks, { fonts, images: sources, chartFiles, ...column, height: column.height * share, pictureScale: share, chartHeight: page.height * chartHeight, fontSize });
       return { ...laid, pages: paginate(laid.fragments, column.height) };
     };
     let laid = layOut(textSize, 1);

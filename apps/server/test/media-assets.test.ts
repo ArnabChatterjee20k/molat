@@ -71,6 +71,15 @@ describe("a video or a sound", () => {
 });
 
 describe("any other file", () => {
+  it("can be taken back by its uploader while the document doesn't use it, as a video can", async () => {
+    const base = await start();
+    const headers = { authorization: `Bearer ${signToken(secret, { sub: "ana", doc: "d1", access: "edit", exp: Math.floor(Date.now() / 1000) + 60 })}` };
+    for (const address of [`${await uploaded(base, "file", page)}?name=a.html`, await uploaded(base, "video", latin1(samples[0]![2]))]) {
+      expect((await fetch(base + address, { method: "DELETE", headers })).status).toBe(204);
+      expect((await fetch(base + address)).status).toBe(404);
+    }
+  });
+
   it("takes any bytes and is only ever a download, saved under the name its link asks for", async () => {
     const base = await start();
     const url = await uploaded(base, "file", page);

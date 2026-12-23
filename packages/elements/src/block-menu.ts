@@ -1,6 +1,8 @@
-import { calloutTone, calloutTones, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, contentsDepth, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { codeLanguageOf, codeLanguages } from "@molat/view";
+import "@ui-sdk/web/combobox";
 import "@ui-sdk/web/menu";
-import { define, EditorElement, setMarkup } from "./editor-element.ts";
+import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { imageOptions } from "./image-options.ts";
@@ -16,7 +18,7 @@ export interface BlockOptions {
   /** Settings of which one is always chosen, such as a callout's tone. */
   readonly choices?: {
     readonly label: string;
-    readonly values: readonly { readonly value: string; readonly label: string }[];
+    readonly values: readonly BlockChoice[];
     /** The value `block` has now. */
     chosen(block: Block): string;
     /** The command that gives `block` the value. */
@@ -31,7 +33,16 @@ export interface BlockOptions {
   /** The edit a click on this part of the block starts, or null. */
   editAt?(target: Element): string | null;
   /** Takes the block away, and keeps what is in it if it holds blocks. */
-  readonly remove: { readonly label: string; action(block: Block): BlockAction };
+  readonly remove?: { readonly label: string; action(block: Block): BlockAction };
+  /** For more choices than a menu can hold: they show in a list with a search field, and the button names the chosen one. */
+  readonly search?: { readonly label: string; readonly nothingFound: string };
+}
+
+interface BlockChoice {
+  readonly value: string;
+  readonly label: string;
+  /** Other names it is found by. */
+  readonly keywords?: readonly string[];
 }
 
 interface BlockAction {
@@ -70,8 +81,41 @@ const calloutOptions: BlockOptions = {
   remove: { label: "Remove callout, keep text", action: (block) => ({ command: "toggleContainer", args: { type: "callout", containerId: block.id } }) },
 };
 
+const PLAIN_TEXT = "text";
+
+const codeOptions: BlockOptions = {
+  label: "Code language",
+  choices: {
+    label: "Language",
+    values: codeLanguages.map(({ id, label, aliases }) => ({ value: id, label, keywords: [id, ...aliases] })),
+    chosen: ({ attrs }) => codeLanguageOf(attrs?.language)?.id ?? (typeof attrs?.language === "string" && attrs.language !== "" ? attrs.language : PLAIN_TEXT),
+    choose: ({ id, attrs }, value) => {
+      const { language: _language, ...others } = attrs ?? {};
+      return { command: "setBlockType", args: { type: "code_block", attrs: value === PLAIN_TEXT ? others : { ...others, language: value }, blockId: id } };
+    },
+  },
+  search: { label: "Search languages", nothingFound: "No language found." },
+};
+
+const contentsOptions: BlockOptions = {
+  label: "Table of contents options",
+  choices: {
+    label: "Headings listed",
+    values: [
+      { value: "1", label: "Heading 1" },
+      { value: "2", label: "Headings 1 and 2" },
+      { value: "3", label: "Headings 1 to 3" },
+      { value: "6", label: "All headings" },
+    ],
+    chosen: (block) => String(contentsDepth(block.attrs)),
+    choose: (block, depth) => ({ command: "setBlockAttrs", args: { blockId: block.id, attrs: { depth: Number(depth) } } }),
+  },
+  // The menu shows only while the table of contents is the one block selected.
+  remove: { label: "Remove table of contents", action: () => ({ command: "deleteSelection", args: {} }) },
+};
+
 /** The kinds of block with an options menu. */
-const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["image", imageOptions], ...mediaOptions]);
+const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["code_block", codeOptions], ["image", imageOptions], ["table_of_contents", contentsOptions], ...mediaOptions]);
 
 /** The innermost block around the selection that has options, or null. Walks up from the selection, so it costs the selection's depth. */
 export function blockWithOptions(doc: Doc, selection: Selection): { readonly block: Block; readonly options: BlockOptions } | null {
@@ -89,28 +133,42 @@ export function blockWithOptions(doc: Doc, selection: Selection): { readonly blo
 const BUTTON_SIZE = 28;
 /** How far the button sits from the block's top and end edges. */
 const INSET = 6;
+/** Longest part of a value no choice has a name for that is shown. */
+const MAX_SHOWN_VALUE = 40;
 /** A picture smaller than this has the button beside it, where it doesn't cover the picture's handles. */
 const ROOM_FOR_BUTTON = 88;
 /** Frames the menu waits for a block it can't measure before it stays hidden until the next change. */
 const MAX_UNMEASURED_FRAMES = 3;
 
-type MenuElement = HTMLElement & {
+type PopupElement = HTMLElement & {
   open: boolean;
-  api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
+  api: { open(): Promise<unknown>; close(): boolean };
 };
+const shortened = (value: string): string => (value.length > MAX_SHOWN_VALUE ? `${value.slice(0, MAX_SHOWN_VALUE)}…` : value);
+
+type SearchElement = PopupElement & { value: unknown; query: string; filter?: unknown };
+
+/** Whether a choice in the search list matches what is typed: its label, or the start of another of its names. */
+function matchesSearch(item: { readonly label: string; readonly keywords?: readonly string[] }, query: string): boolean {
+  const typed = query.trim().toLowerCase();
+  return item.label.toLowerCase().includes(typed) || (item.keywords ?? []).some((name) => name.startsWith(typed));
+}
 
 /**
- * `<molat-block-menu>`: while the selection is in a block with settings of its own, such as a callout,
- * a button in the block's top corner opens a menu of them. Each entry is one undo step.
+ * `<molat-block-menu>`: while the selection is in a block with settings of its own, such as a callout or
+ * a code block, a button in the block's top corner opens a menu of them. Each entry is one undo step.
  * Alt+F10 in the editor moves focus into the menu, and Escape gives it back to the text.
  */
 export class MolatBlockMenu extends EditorElement {
   #anchorBox!: HTMLElement;
+  #menu!: PopupElement;
+  #search!: SearchElement;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
-  #content!: HTMLElement;
+  #menuContent!: HTMLElement;
+  #searchContent!: HTMLElement;
   #current: { readonly block: Block; readonly options: BlockOptions } | null = null;
-  /** The options the menu's entries were written for. */
-  #written: BlockOptions | null = null;
+  /** The options and choices the entries were written for. */
+  #written: { readonly options: BlockOptions; readonly choices: readonly BlockChoice[] } | null = null;
   #frame = 0;
   /** Frames in a row the block couldn't be measured since the last change. */
   #unmeasuredFrames = 0;
@@ -122,6 +180,7 @@ export class MolatBlockMenu extends EditorElement {
   #element: HTMLElement | null = null;
 
   protected build(): void {
+    const searchButtonId = uniqueId("molat-block-search-button");
     setMarkup(this, `
       <div class="molat-block-menu-anchor" hidden>
         <ui-menu class="molat-block-menu">
@@ -130,17 +189,36 @@ export class MolatBlockMenu extends EditorElement {
           </ui-menu-trigger>
           <ui-menu-content class="molat-menu molat-block-menu-content" side="bottom" align="end" side-offset="4" collision-padding="8" final-focus="none"></ui-menu-content>
         </ui-menu>
+        <ui-combobox class="molat-block-search" auto-highlight="always" hidden>
+          <ui-combobox-trigger>
+            <button type="button" id="${searchButtonId}" class="molat-button molat-block-search-button"><span class="molat-block-search-value"></span>${icons.chevronDown}</button>
+          </ui-combobox-trigger>
+          <ui-combobox-content class="molat-menu molat-block-search-content" anchor="#${searchButtonId}" side="bottom" align="end" side-offset="4" collision-padding="8" hidden>
+            <ui-combobox-input><input class="molat-block-search-input" aria-label="Search" autofocus autocomplete="off" autocapitalize="off" spellcheck="false" /></ui-combobox-input>
+            <ui-combobox-empty></ui-combobox-empty>
+            <ui-combobox-list></ui-combobox-list>
+          </ui-combobox-content>
+        </ui-combobox>
       </div>
     `);
     this.#anchorBox = this.querySelector(".molat-block-menu-anchor")!;
-    this.#content = this.querySelector("ui-menu-content")!;
-    const menu = this.#menu();
+    this.#menu = this.querySelector("ui-menu")!;
+    this.#search = this.querySelector("ui-combobox")!;
+    this.#menuContent = this.querySelector("ui-menu-content")!;
+    this.#searchContent = this.querySelector("ui-combobox-content")!;
+    this.#search.filter = matchesSearch;
 
-    // Pressing the button keeps focus, and so the selection, in the text.
-    this.#anchorBox.addEventListener("mousedown", (event) => event.preventDefault());
-    menu.addEventListener("openchange", (event) => {
+    // Pressing the button or an entry keeps focus, and so the selection, where it is.
+    this.#anchorBox.addEventListener("mousedown", (event) => {
+      if (!(event.target as Element).closest("input")) event.preventDefault();
+    });
+    const choose = (value: unknown) => {
+      const at = this.#current;
+      if (at?.options.choices && this.#written?.choices.some((choice) => choice.value === value)) this.#run(at.options.choices.choose(at.block, value as string));
+    };
+    this.#menu.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
-      markInstant(this.#content);
+      markInstant(this.#menuContent);
       if (value) this.#syncEntries();
       if (!value && reason === "escape-key" && this.controller) focusText(this.controller);
       const edit = this.#chosenEdit;
@@ -148,21 +226,26 @@ export class MolatBlockMenu extends EditorElement {
       if (!value && edit) void this.#start(edit);
     });
     // ui-sdk's events don't bubble; the group is written later, so it is heard on the way down.
-    this.#content.addEventListener(
-      "valuechange",
-      (event) => {
-        const value = String((event as CustomEvent).detail.value);
-        const at = this.#current;
-        const choices = at?.options.choices;
-        if (at && choices?.values.some((choice) => choice.value === value)) this.#run(choices.choose(at.block, value));
-      },
-      { capture: true },
-    );
-    menu.addEventListener("action", (event) => {
+    this.#menuContent.addEventListener("valuechange", (event) => choose((event as CustomEvent).detail.value), { capture: true });
+    this.#menu.addEventListener("action", (event) => {
       const at = this.#current;
       const { value } = (event as CustomEvent).detail;
-      if (at && value === "remove") this.#run(at.options.remove.action(at.block));
+      if (at?.options.remove && value === "remove") this.#run(at.options.remove.action(at.block));
       else if (at?.options.edits?.some((edit) => edit.value === value)) this.#chosenEdit = value;
+    });
+    this.#search.addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      markInstant(this.#searchContent);
+      if (value) {
+        this.#syncEntries();
+        this.#search.query = "";
+        // Once the list is shown: the chosen entry can be far down it.
+        requestAnimationFrame(() => this.#showChosen());
+      } else if ((reason === "escape-key" || reason === "item-press") && this.controller) focusText(this.controller);
+    });
+    this.#search.addEventListener("valuechange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (reason === "item-press") choose(value);
     });
   }
 
@@ -182,14 +265,16 @@ export class MolatBlockMenu extends EditorElement {
     }
     const before = this.#current?.block.id;
     this.#current = isReadOnly(controller) ? null : blockWithOptions(controller.doc, controller.selection);
+    // Another block's settings: an open menu would silently change what it acts on.
+    if (before !== this.#current?.block.id) {
+      closeForReading(controller, this.#menu, this.#menuContent);
+      closeForReading(controller, this.#search, this.#searchContent);
+    }
     for (const [options, tools] of this.#tools) if (options !== this.#current?.options) tools.show(null);
     if (!this.#current) {
       this.#anchorBox.hidden = true;
-      closeForReading(controller, this.#menu(), this.#content);
       return;
     }
-    // Another block's settings: an open menu would silently change what it acts on.
-    if (before !== undefined && before !== this.#current.block.id) closeForReading(controller, this.#menu(), this.#content);
     this.#syncEntries();
     void this.#toolsOf(this.#current.options);
     // Laid out once the view has drawn the change; the button shows when the block can be measured.
@@ -231,8 +316,8 @@ export class MolatBlockMenu extends EditorElement {
   /** Opens the menu and moves focus into it, when the selection is in a block with options. Returns whether it did. */
   focusFloatingMenu(): boolean {
     if (!this.#current || this.#anchorBox.hidden) return false;
-    markInstant(this.#content, true);
-    void this.#menu().api.open();
+    markInstant(this.#current.options.search ? this.#searchContent : this.#menuContent, true);
+    void (this.#current.options.search ? this.#search : this.#menu).api.open();
     return true;
   }
 
@@ -248,10 +333,6 @@ export class MolatBlockMenu extends EditorElement {
     return false;
   }
 
-  #menu(): MenuElement {
-    return this.querySelector("ui-menu") as MenuElement;
-  }
-
   #run({ command, args }: BlockAction): void {
     const controller = this.controller;
     if (!controller) return;
@@ -265,35 +346,76 @@ export class MolatBlockMenu extends EditorElement {
     const at = this.#current;
     if (!controller || !at) return;
     const { block, options } = at;
-    const { choices } = options;
-    if (this.#written !== options) {
-      this.#written = options;
-      const values = choices?.values
-        .map(({ value, label }) => `<ui-menu-radio-item value="${escapeHtml(value)}" close-on-select>${escapeHtml(label)}<ui-menu-item-indicator>${icons.check}</ui-menu-item-indicator></ui-menu-radio-item>`)
-        .join("");
-      setMarkup(this.#content, `${choices ? `
-        <ui-menu-radio-group value="${escapeHtml(choices.chosen(block))}">
-          <ui-menu-group-label>${escapeHtml(choices.label)}</ui-menu-group-label>${values}
-        </ui-menu-radio-group>
-        <ui-menu-separator></ui-menu-separator>` : ""}
-        ${(options.edits ?? []).map(({ value }) => `<ui-menu-item value="${value}"></ui-menu-item>`).join("")}
-        <ui-menu-item value="remove">${escapeHtml(options.remove.label)}</ui-menu-item>
-      `);
-      this.#content.setAttribute("aria-label", options.label);
-      this.querySelector(".molat-block-menu-button")!.setAttribute("aria-label", options.label);
+    const chosen = options.choices?.chosen(block);
+    const values = options.choices?.values ?? [];
+    // A value from elsewhere that isn't among the choices is one of them while the block has it.
+    const choices = options.search && chosen !== undefined && !values.some(({ value }) => value === chosen) ? [{ value: chosen, label: shortened(chosen) }, ...values] : values;
+    const isWritten = this.#written?.options === options && this.#written.choices.length === choices.length && this.#written.choices[0]?.value === choices[0]?.value;
+    if (!isWritten) {
+      this.#written = { options, choices };
+      this.#menu.hidden = !!options.search;
+      this.#search.hidden = !options.search;
+      if (options.search) this.#writeSearch(options, options.search, choices);
+      else this.#writeMenu(options, choices);
     }
-    if (choices) this.#content.querySelector("ui-menu-radio-group")!.setAttribute("value", choices.chosen(block));
-    for (const item of this.#content.querySelectorAll("ui-menu-radio-item")) {
-      const { command, args } = choices!.choose(block, item.getAttribute("value")!);
+    if (options.search && chosen !== undefined) {
+      const { label } = choices.find(({ value }) => value === chosen)!;
+      if (this.#search.value !== chosen) this.#search.value = chosen;
+      this.querySelector(".molat-block-search-value")!.textContent = label;
+      this.querySelector(".molat-block-search-button")!.setAttribute("aria-label", `${options.label}: ${label}`);
+      return;
+    }
+    if (chosen !== undefined) this.#menuContent.querySelector("ui-menu-radio-group")!.setAttribute("value", chosen);
+    for (const item of this.#menuContent.querySelectorAll("ui-menu-radio-item")) {
+      const { command, args } = options.choices!.choose(block, item.getAttribute("value")!);
       item.toggleAttribute("disabled", !canEdit(controller, command, args));
     }
     for (const { value, label, isOffered } of options.edits ?? []) {
-      const item = this.#content.querySelector<HTMLElement>(`ui-menu-item[value="${value}"]`)!;
+      const item = this.#menuContent.querySelector<HTMLElement>(`ui-menu-item[value="${value}"]`)!;
       item.textContent = label(block);
       item.hidden = isOffered?.(this) === false;
     }
-    const removal = options.remove.action(block);
-    this.#content.querySelector('ui-menu-item[value="remove"]')!.toggleAttribute("disabled", !canEdit(controller, removal.command, removal.args));
+    const removal = options.remove?.action(block);
+    if (removal) this.#menuContent.querySelector('ui-menu-item[value="remove"]')!.toggleAttribute("disabled", !canEdit(controller, removal.command, removal.args));
+  }
+
+  /** Scrolls the search list, and nothing around it, until the chosen entry is in its middle. */
+  #showChosen(): void {
+    const list = this.#searchContent.querySelector("ui-combobox-list")!;
+    const chosen = list.querySelector("ui-combobox-item[data-selected]")?.getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    if (chosen) list.scrollTop += (chosen.top + chosen.bottom - box.top - box.bottom) / 2;
+  }
+
+  #writeMenu(options: BlockOptions, choices: readonly BlockChoice[]): void {
+    const items = choices
+      .map(({ value, label }) => `<ui-menu-radio-item value="${escapeHtml(value)}" close-on-select>${escapeHtml(label)}<ui-menu-item-indicator>${icons.check}</ui-menu-item-indicator></ui-menu-radio-item>`)
+      .join("");
+    const actions = [
+      ...(options.edits ?? []).map(({ value }) => `<ui-menu-item value="${escapeHtml(value)}"></ui-menu-item>`),
+      ...(options.remove ? [`<ui-menu-item value="remove">${escapeHtml(options.remove.label)}</ui-menu-item>`] : []),
+    ].join("");
+    const group = options.choices && `<ui-menu-radio-group>
+        <ui-menu-group-label>${escapeHtml(options.choices.label)}</ui-menu-group-label>${items}
+      </ui-menu-radio-group>`;
+    setMarkup(this.#menuContent, [group, actions].filter(Boolean).join("<ui-menu-separator></ui-menu-separator>"));
+    this.#menuContent.setAttribute("aria-label", options.label);
+    this.querySelector(".molat-block-menu-button")!.setAttribute("aria-label", options.label);
+  }
+
+  #writeSearch(options: BlockOptions, { label, nothingFound }: NonNullable<BlockOptions["search"]>, choices: readonly BlockChoice[]): void {
+    const items = choices
+      .map((choice) => {
+        const name = escapeHtml(choice.label);
+        return `<ui-combobox-item value="${escapeHtml(choice.value)}" label="${name}" keywords="${escapeHtml((choice.keywords ?? []).join(","))}">${name}<ui-combobox-item-indicator>${icons.check}</ui-combobox-item-indicator></ui-combobox-item>`;
+      })
+      .join("");
+    setMarkup(this.#searchContent.querySelector<HTMLElement>("ui-combobox-list")!, items);
+    this.#searchContent.querySelector("ui-combobox-list")!.setAttribute("aria-label", options.choices!.label);
+    this.#searchContent.querySelector("ui-combobox-empty")!.textContent = nothingFound;
+    const input = this.#searchContent.querySelector("input")!;
+    input.placeholder = label;
+    input.setAttribute("aria-label", label);
   }
 
   /** Lays out again after the view has drawn the change: the controller tells its listeners first. */
@@ -325,13 +447,15 @@ export class MolatBlockMenu extends EditorElement {
     }
     this.#unmeasuredFrames = 0;
     this.#anchorBox.hidden = false;
+    const isSearch = !!this.#current?.options.search;
     const end = Math.min(rect.x + rect.width, window.innerWidth);
+    // The search's button is as wide as its value and sits across the block's top edge, clear of the first line.
     this.#anchorBox.dataset.block = block.type;
     // In the middle of a block one line high, such as a file.
-    const isLine = block.type === "file_download" || (options.drawnIn === undefined && rect.height < 2 * BUTTON_SIZE);
+    const isLine = block.type === "file_download" || (!isSearch && options.drawnIn === undefined && rect.height < 2 * BUTTON_SIZE);
     const isBeside = !isLine && options.drawnIn !== undefined && Math.min(rect.width, rect.height) < ROOM_FOR_BUTTON && end + INSET + BUTTON_SIZE <= window.innerWidth;
-    this.#anchorBox.style.left = `${isBeside ? end + INSET : Math.max(0, end - BUTTON_SIZE - INSET)}px`;
-    this.#anchorBox.style.top = `${rect.y + (isLine ? Math.max(0, (rect.height - BUTTON_SIZE) / 2) : INSET)}px`;
+    this.#anchorBox.style.left = `${isBeside ? end + INSET : Math.max(0, end - (isSearch ? this.#anchorBox.offsetWidth + INSET : BUTTON_SIZE + INSET))}px`;
+    this.#anchorBox.style.top = `${rect.y + (isSearch ? -BUTTON_SIZE / 2 : isLine ? Math.max(0, (rect.height - BUTTON_SIZE) / 2) : INSET)}px`;
   }
 }
 

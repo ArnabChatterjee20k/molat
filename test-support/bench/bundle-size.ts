@@ -1,7 +1,8 @@
 // Size of the playground build in gzip, against budgets (#36). Sizes don't vary between runs. Measured on CI in December 2026:
 // - "first page", 418 KiB: what a visitor waits for when the editor opens: index.html's scripts and everything they import
-//   at once. It is the measure to protect, so its budget is only about 10% higher. An `import()` that runs as soon as the
-//   page opens isn't counted, so don't use one to get under the budget.
+//   at once. It is the measure to protect, so its budget stays close to it: about 10% higher at first (460 KiB), and 480
+//   since images, code colors and the table of contents came in, at 467. An `import()` that runs as soon as the page
+//   opens isn't counted, so don't use one to get under the budget.
 // - "all JavaScript", 504 KiB: every playground page and every part loaded on demand (exports, presentation, offline,
 //   embeds). No page waits for all of it, but the service worker fetches it in the background for offline use. Its budget
 //   is about 25% higher: room for features, not for a dependency that doubles it.
@@ -36,7 +37,7 @@ function filesLoadedBy(page: string): Set<string> {
 const firstPage = [...filesLoadedBy("index.html")].reduce((sum, file) => sum + gzipSync(readFileSync(file), { level: 9 }).length / 1024, 0);
 
 const measurements: Measurement[] = [
-  { name: "first page's JavaScript, gzip", value: firstPage, unit: "KiB", budget: 460, envName: "MOLAT_BUNDLE_FIRST_PAGE_KIB" },
+  { name: "first page's JavaScript, gzip", value: firstPage, unit: "KiB", budget: 480, envName: "MOLAT_BUNDLE_FIRST_PAGE_KIB" },
   { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 630, envName: "MOLAT_BUNDLE_JS_KIB" },
   { name: "all CSS, gzip", value: total(".css"), unit: "KiB", budget: 12, envName: "MOLAT_BUNDLE_CSS_KIB" },
   { name: "largest JavaScript file, gzip", value: largest.kib, unit: "KiB", budget: 280, envName: "MOLAT_BUNDLE_LARGEST_KIB", note: largest.name },

@@ -13,7 +13,7 @@ The package carries a skill, [`skills/molat-backend-adapter/SKILL.md`](skills/mo
 ```ts
 // my-backend.conformance.test.ts
 import { describeDocumentStore, describePresenceChannel, describeUpdateChannel } from "@molat/backend-conformance";
-// For the optional (experimental) stores: describeCommentStore, describeSuggestionDetailsStore
+// For uploads: describeAssetStore. For the optional (experimental) stores: describeCommentStore, describeSuggestionDetailsStore
 
 describeUpdateChannel("my backend", {
   open: (documentId, role) => backendFor(role).updates!(documentId),
@@ -33,6 +33,19 @@ If your backend has the optional comment or suggestion-details store (both exper
 ```ts
 describeCommentStore("my backend", { open: (role) => backendFor(role).comments!, roles: ["reader", "outsider", "signed-out"] });
 describeSuggestionDetailsStore("my backend", { open: (role) => backendFor(role).suggestionDetails!, roles: ["reader", "outsider", "signed-out"] });
+```
+
+Uploads (`AssetStore`) are checked with `describeAssetStore`. It needs one more function, which reads an address back (`null` when there is no file). Pass `file` when your backend takes only certain types:
+
+```ts
+describeAssetStore("my backend", {
+  open: (role) => backendFor(role).assets!,
+  roles: ["reader", "outsider", "signed-out"],
+  read: async (url) => {
+    const response = await fetch(url);
+    return response.status === 404 ? null : new Uint8Array(await response.arrayBuffer());
+  },
+});
 ```
 
 Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vitest 5.
