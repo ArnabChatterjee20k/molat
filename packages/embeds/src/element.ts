@@ -275,8 +275,9 @@ export class MolatEmbed extends ElementBase {
     clearTimeout(this.#retry);
     const endpoint = this.getAttribute("unfurl");
     const embed = this.#embed;
-    if (endpoint === null || embed === null || embed.title !== undefined || !this.isConnected) return;
+    // Counted even when nothing is sent, so an answer still on its way after `unfurl` was removed is dropped.
     const request = ++this.#request;
+    if (endpoint === null || embed === null || embed.title !== undefined || !this.isConnected) return;
     // Fragments never reach a server; some hold secrets (Excalidraw keeps the scene key there).
     const target = embed.url.split("#")[0]!;
     try {
@@ -293,7 +294,10 @@ export class MolatEmbed extends ElementBase {
       const data = readEmbedData(await response.json());
       if (data === null || request !== this.#request) return;
       this.#embed = data.url === target ? { ...data, url: embed.url } : data;
+      const hadFocus = this.#root.activeElement !== null;
       this.#render();
+      // Drawing replaced the focused link or button; focus goes to the new one.
+      if (hadFocus && this.#root.activeElement === null) this.#root.querySelector<HTMLElement>("a, button, iframe")?.focus({ preventScroll: true });
     } catch {
       // The link card stays; unfurl is an enhancement.
     }

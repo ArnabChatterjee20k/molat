@@ -416,6 +416,38 @@ describe("<molat-embed> retrying a refused unfurl", () => {
     }
   });
 
+  it("starts no timer when the refusal arrives after unfurl was removed", async () => {
+    let refuse: (response: Response) => void = () => {};
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => (refuse = resolve)));
+    vi.stubGlobal("fetch", fetchMock);
+    const element = mountLink();
+    element.removeAttribute("unfurl");
+    refuse(refusal(429, { "retry-after": "5" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves keyboard focus to the new link when the retry fills the card in, and takes none otherwise", async () => {
+    serve(refusal(429, { "retry-after": "1" }));
+    const element = mountLink();
+    await vi.advanceTimersByTimeAsync(0);
+    const link = shadow(element).querySelector("a")!;
+    link.focus();
+    await vi.advanceTimersByTimeAsync(1_000 + spread);
+    const filled = shadow(element).querySelector("a")!;
+    expect(filled.textContent).toContain("The article");
+    expect(filled).not.toBe(link);
+    expect(shadow(element).activeElement).toBe(filled);
+    element.remove();
+
+    serve(refusal(429, { "retry-after": "1" }));
+    const unfocused = mountLink();
+    await vi.advanceTimersByTimeAsync(1_000 + spread);
+    expect(shadow(unfocused).textContent).toContain("The article");
+    expect(shadow(unfocused).activeElement).toBeNull();
+  });
+
   it("sends nothing for an element that leaves the page while its headers are awaited", async () => {
     const fetchMock = serve();
     const element = document.createElement("molat-embed") as MolatEmbed;
