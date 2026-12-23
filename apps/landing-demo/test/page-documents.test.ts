@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { chartBlock, readChartSource, parseChartSource } from "@molat/charts";
+import { chartBlock, readChartSource, parseChartSource, type ChartTableSource } from "@molat/charts";
 import { contentText, createEditor, defaultSchemaSpec, findBlock, findBlockSuggestions, textBlocks, type Doc } from "@molat/engine";
 import { fromHTML } from "@molat/format";
 import { describe, expect, it } from "vitest";
@@ -48,7 +48,7 @@ describe("what search engines, link previews and agents read", () => {
 describe("the latency report", () => {
   it("draws its chart from its table, and starts with the same numbers", () => {
     const { attrs } = findBlock(latencyReport, "chart")!;
-    const state = readChartSource(latencyReport, parseChartSource(attrs!.source));
+    const state = readChartSource(latencyReport, parseChartSource(attrs!.source) as ChartTableSource);
     expect(state.status).toBe("ok");
     const editor = createEditor({ doc: latencyReport, blocks: [chartBlock] });
     expect(editor.run("updateChart", { blockId: "chart" }).ok).toBe(true);

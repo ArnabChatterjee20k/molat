@@ -832,6 +832,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-chart-error,
+.molat-chart-origin,
 .molat-chart-note {
   margin: 0;
   font-weight: 400;
@@ -842,6 +843,7 @@ molat-toolbar .molat-bar {
   color: var(--molat-danger);
 }
 
+.molat-chart-origin,
 .molat-chart-note {
   color: var(--molat-text-muted);
 }
