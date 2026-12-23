@@ -91,6 +91,43 @@ describe.each(["auto", "mapped", "shortened"] as const)("undoing a change to a b
     expect(settingsOf(state)).toEqual({ type: "file_download", src: "a.pdf", name: "A", size: 1, caption: "Us" });
   });
 
+  describe("a chart's data and the layout made for it", () => {
+    const chart = (x: string, csv: string, more: Attrs = {}): Attrs => ({ spec: { type: "bar", x }, csv, ...more });
+    const openChart = (attrs: Attrs) => {
+      const names = { spec: {}, csv: {}, source: { default: null }, file: { default: null }, note: { default: null } };
+      const schema = createSchema({ ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, chart: { kind: "atom", attrs: names } }, topLevel: [...defaultSchemaSpec.topLevel, "chart"] });
+      return createState({ doc: { blocks: [{ id: "b", type: "chart", attrs }] }, schema });
+    };
+    const first = chart("Region", "Region,Sales");
+    const second = chart("Month", "Month,Sales");
+
+    it.each([
+      ["corrects the data", { csv: "Month,Sales 2" }],
+      ["changes the layout", { spec: { type: "line", x: "Month" } }],
+      ["gives it a file", { csv: "", file: "b.csv" }],
+    ])("stay together when someone %s", (_, attrs) => {
+      const state = set(set(openChart(first), ana, { ...second, note: "Ana" }), ben, attrs);
+      const left = take(state);
+      expect(settingsOf(left)).toEqual({ type: "chart", ...second, ...attrs });
+      expect(settingsOf(take(left, "redo"))).toEqual({ type: "chart", ...second, ...attrs, note: "Ana" });
+    });
+
+    it("go back together when someone only changed something else", () => {
+      const state = take(set(set(openChart(first), ana, second), ben, { note: "Ben" }));
+      expect(settingsOf(state)).toEqual({ type: "chart", ...first, note: "Ben" });
+      expect(settingsOf(take(state, "redo"))).toEqual({ type: "chart", ...second, note: "Ben" });
+    });
+
+    it("go back with the address it follows, whatever data came from the other one since", () => {
+      const state = set(openChart(chart("a", "old", { source: "one" })), ana, { source: "two" });
+      const refreshed = set(set(state, ben, { csv: "new" }, undefined, "remote"), ben, { csv: "newer" }, undefined, "remote");
+      expect(settingsOf(take(refreshed))).toEqual({ type: "chart", ...chart("a", "old", { source: "one" }) });
+      // Someone who gives it their own data stops it from following.
+      const unlinked = set(refreshed, ben, { csv: "own", source: null }, undefined, "remote");
+      expect(settingsOf(take(unlinked))).toEqual({ type: "chart", ...chart("a", "own") });
+    });
+  });
+
   it("doesn't take what the editor sets by itself for someone's later change", () => {
     const system: Actor = { kind: "system", id: "chart-source" };
     for (const actor of [ana, system]) {
@@ -156,6 +193,17 @@ it("undoes in time linear in the changes since", () => {
   for (let i = 0; i < 20; i++) state = edit(state, ben, Array.from({ length: 1000 }, (_, n): Operation => ({ type: "set_block", blockId: "b", attrs: { src: "a.png", width: 200, caption: `${i} ${n}` } })), "remote");
   expect(timeFastest(() => settingsOf(must(replay(state, ana, "undo", { time })).state)).ms).toBeLessThan(timeBudgetMs());
   expect(settingsOf(must(replay(state, ana, "undo", { time })).state)).toEqual({ type: "image", src: "a.png", width: 100, caption: "19 999" });
+});
+
+it("undoes in time linear in the changes since on a block with thousands of settings", () => {
+  const attrs = (n: number): Attrs => ({ src: "a.png", width: 200, ...Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [`s${i}`, i === n % 1500 ? n : i])) });
+  const schema = createSchema({ ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, image: { ...defaultSchemaSpec.blocks.image!, attrs: Object.fromEntries(Object.keys(attrs(0)).map((name) => [name, { default: null }])) } } });
+  let state = createState({ doc: { blocks: [{ id: "b", type: "image", attrs: { ...attrs(0), width: 100 } }] }, schema });
+  state = edit(state, ana, [{ type: "set_block", blockId: "b", attrs: attrs(0) }]);
+  state = edit(state, ben, Array.from({ length: 1500 }, (_, n): Operation => ({ type: "set_block", blockId: "b", attrs: attrs(n + 5000) })), "remote");
+  const { ms, value } = timeFastest(() => settingsOf(must(replay(state, ana, "undo", { time })).state));
+  expect(ms).toBeLessThan(timeBudgetMs() / 5);
+  expect(value).toEqual({ type: "image", ...attrs(6499), width: 100 });
 });
 
 it("only ever puts back what the step changed and nobody changed since (property)", () => {
