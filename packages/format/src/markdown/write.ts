@@ -597,8 +597,15 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
     out += piece;
   });
   while (stack.length) out += stack.pop()!.close;
-  return { text: keepEdgeSpaces(out), usesDelimiters };
+  const text = keepEdgeSpaces(out);
+  if (context !== "block" || !definitionStart.test(text)) return { text, usesDelimiters };
+  // A link's own `[` can't be escaped, but readers ignore a `<wbr>`, and a definition can't come after one.
+  const isLink = inlines[0]!.marks?.some((m) => m.type === "link") ?? false;
+  return { text: `${isLink ? "<wbr>" : "\\"}${text}`, usesDelimiters };
 }
+
+/** What starts a link definition: a paragraph that does is read as one, also when the `]:` is in code or in a tag, and leaves no text. */
+const definitionStart = /^\[(?:[^[\]\\]|\\[\s\S]){0,999}\]:/;
 
 /**
  * An atom as `<span data-atom>`. The label inside is parsed as Markdown, so it is escaped as

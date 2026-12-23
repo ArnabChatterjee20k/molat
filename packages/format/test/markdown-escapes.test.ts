@@ -72,6 +72,26 @@ describe("text that would read as Markdown is escaped", () => {
     expect(reads(d, { ids: true })).toEqual(d);
   });
 
+  test("a paragraph that starts like a link definition is kept, wherever its `]:` comes from", () => {
+    const code: Mark = { type: "code" };
+    const contents: Inline[][] = [
+      [t("[key: string "), t("]: number", code)],
+      [t("[open, "), t("]:", code), { type: "hard_break" }, t("second line")],
+      [t("[open"), { type: "hard_break" }, t("a "), t("]: b", code)],
+      [t("[a "), { type: "mention", attrs: { id: "]: u", label: "Ann" } }, t(" b")],
+      [t("[a "), t("b", { type: "highlight", attrs: { color: "]: c" } }), t(" d")],
+      [t("a]: b", link, code)],
+      [t("a", link), t(" and "), t("]: b", code)],
+    ];
+    for (const content of contents) {
+      const d = doc(p(...content), p(t("end")));
+      expect(reads(d, { ids: true })).toEqual(d);
+      expect(withoutIds(reads(d, { ids: false }))).toEqual(withoutIds(d));
+    }
+    expect(written(...contents[0]!)).toBe("\\[key: string `]: number`");
+    expect(written(...contents[6]!)).toBe("[a](r/c) and `]: b`");
+  });
+
   test("what only the text after it makes Markdown", () => {
     expect(written(t("Look!"), t("here", link))).toBe("Look\\![here](r/c)");
     expect(written(t("a [b]", link), t("(c)"))).toBe("[a \\[b\\]](r/c)(c)");
@@ -158,8 +178,16 @@ const inlineArb: fc.Arbitrary<Inline> = fc.oneof(
   { weight: 1, arbitrary: fc.constant<Inline>({ type: "hard_break" }) },
   { weight: 1, arbitrary: fc.constantFrom(...pieces).map((label): Inline => ({ type: "mention", attrs: { id: "u", label: `${label}a` } })) },
 );
+/** A start of a paragraph that is a link definition when a later part of it holds the `]:`. */
+const definitionArb = fc.tuple(fc.constantFrom<Inline[]>([{ text: "[" }], [{ text: "[a " }], [{ text: "[a" }, { type: "hard_break" }], []), fc.constantFrom<Inline>(
+  { text: "]: b", marks: [{ type: "code" }] },
+  { text: "a]:", marks: [link, { type: "code" }] },
+  { type: "mention", attrs: { id: "]: u", label: "a" } },
+  { text: "b", marks: [{ type: "highlight", attrs: { color: "]: c" } }] },
+)).map(([start, end]) => [...start, end]);
 /** Neighbouring runs with the same marks as one, as every document has them. */
-const contentArb = fc.array(inlineArb, { minLength: 1, maxLength: 4 }).map((inlines) =>
+const piecesArb = fc.array(inlineArb, { minLength: 1, maxLength: 4 });
+const contentArb = fc.oneof({ weight: 4, arbitrary: piecesArb }, { weight: 1, arbitrary: definitionArb }, { weight: 1, arbitrary: fc.tuple(definitionArb, piecesArb).map(([start, rest]) => [...start, ...rest]) }).map((inlines) =>
   inlines.reduce<Inline[]>((content, inline) => {
     const last = content[content.length - 1];
     if (last && "text" in last && "text" in inline && JSON.stringify(last.marks) === JSON.stringify(inline.marks)) content[content.length - 1] = { ...last, text: `${last.text}${inline.text}` } as Inline;
