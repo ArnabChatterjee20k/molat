@@ -244,7 +244,7 @@ describe("commands (property)", () => {
   const pastedSlices: readonly (readonly Block[])[] = ["<p>x</p>", "<p>x<b>y</b></p><p>z</p>", "<ul><li><p>a</p></li></ul>", "<h2>t</h2><hr/>", "<hr/>", "<bq><p>q</p></bq><p>r</p>", "<pre>c</pre>"].map((text) => parse(text).doc.blocks);
 
   const user: Actor = { kind: "user", id: "u1" };
-  const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined> = {
+  const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> | undefined> = {
     insertText: (r) => ({ text: r.pick(["a", "bc", "😀", "x\ny"]) }),
     toggleMark: (r) => ({ type: r.pick(["bold", "italic", "code", "subscript", "superscript"]) }),
     setMark: (r) => ({ type: "link", attrs: { href: r.pick(["a", "b"]) } }),
@@ -253,6 +253,13 @@ describe("commands (property)", () => {
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     toggleContainer: () => ({ type: "blockquote" }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
+    moveContent: (r, doc) => {
+      const point = () => {
+        const block = r.pick(allBlocks(doc).filter((candidate) => candidate.content));
+        return { blockId: block.id, offset: r.int(length(block)) };
+      };
+      return { anchor: point(), head: point(), to: point(), isCopy: r.chance(0.3) };
+    },
     insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
     acceptSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
     rejectSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
@@ -311,7 +318,7 @@ describe("commands (property)", () => {
           if (!moved.ok) throw new Error(moved.error.message);
           state = moved.value.state;
           const name = r.pick(commandNames.filter((n) => n !== "undo" && n !== "redo"));
-          const args = name === "setBlockAttrs" ? { blockId: r.pick(allBlocks(state.doc)).id, attrs: { note: r.pick(["kept", null]) } } : argsFor[name]?.(r);
+          const args = argsFor[name]?.(r, state.doc);
           const possible = canRunCommand(state, name, args, user);
           time += 1000;
           const result = runCommand(state, name, args, user, { time });

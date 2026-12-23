@@ -61,8 +61,8 @@ const welcome: Doc = {
         { id: "tip-undo", type: "list_item", children: [{ id: "tip-undo-text", type: "paragraph", content: [{ text: "Undo only takes back your own edits." }] }] },
       ],
     },
-    { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
+    { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
     ...(new URLSearchParams(location.search).has("media") ? media : []),
     { id: "end", type: "paragraph", content: [] },
@@ -87,6 +87,9 @@ const assets = serverToken === null ? null : createMolatAssetStore({ url: locati
 
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
+/** What the two people are called. */
+const names = new Map([["ana", "Ana"], ["ben", "Ben"]]);
+
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
 function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): Editor {
   const element = document.getElementById(id) as MolatEditor;
@@ -96,6 +99,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
   element.controller = editor;
   element.assets = assets;
   element.documentId = documentId;
+  element.authorNames = (author) => names.get(author.id);
   const pane = element.closest(".pane")!;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-chart-panel")) {
     control.controller = editor;

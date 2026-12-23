@@ -94,6 +94,7 @@ Rules:
 Set `assets` and `documentId` on `<molat-editor>`, once. A `<molat-slash-menu>` pointed at that editor reads them: Image, Video, Audio and File then offer an upload, and an image pasted into the editor is uploaded and inserted. Images can be up to 10 MB and the others up to 100 MB, unless your backend takes less.
 
 ```ts
+const editor = document.querySelector("molat-editor")!;
 editor.assets = backend.assets;
 editor.documentId = "doc-1";
 ```
