@@ -133,8 +133,10 @@ Both texts stay where they are (`line-places.ts`). An end marker in the first on
 - The text of `p2` is shown at that marker, and `p2` has no line of its own. It can hold others in turn.
 - The entry decides which marker counts, so after two joins at the same time one of them does, the same for
   everyone. If two markers have its token, the first counts (shared texts by key, then in text order).
-- `p2` shows itself when no shown text has its marker: the other line was removed, or the join undone. So does the
-  one with the smallest id of blocks that hold each other in a ring.
+- `p2` shows itself when no shown text has its marker: the other line was removed, the join was undone, or the other
+  line isn't shown because it is stored under a missing block. Of blocks that hold each other in a ring, the one with
+  the smallest id shows itself (of those not stored under a missing block, if there are any).
+- A block stored under a held one goes where that one was, like one stored under a removed container.
 - A `joinedAt` on a block that isn't text, or that also has `joined`, counts as absent. So does a marker with values
   that aren't strings.
 - A version from before this takes the marker for a plain end marker and shows both lines.
