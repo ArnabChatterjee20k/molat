@@ -102,7 +102,7 @@ export class MolatSuggestionCard extends EditorElement {
 
   /** Moves focus to the card's Accept button (Alt+F10 in the text), when the card is showing. Returns whether it did. Escape there gives the text focus back. */
   focusFloatingMenu(): boolean {
-    if (!this.#popover().open) return false;
+    if (!this.#popover()?.open) return false;
     markInstant(this.#content, true);
     const accept = this.#content.querySelector<HTMLButtonElement>('button[data-action="accept"]');
     if (!accept || accept.disabled) return false;

@@ -91,7 +91,8 @@ the end marker where its text starts names it (`joined-text.ts`):
   the typed text, whoever's client id is lower. The second is where the text still starts when a block was added in between.
 - A joined block shows nowhere while an entry names the boundary its text is under. That block shows the text.
 - **Loose text** is a segment with text that no entry names. It goes whole to one block: the first one
-  named in it, with text after the name, that is joined and shows no other text. Shared texts are gone
+  named in it, with text after the name, that is joined and shows no other text. One with text between its name and
+  the next name comes before one with only its name there, whose own text can be elsewhere. Shared texts are gone
   through by key, segments in text order, so every replica and every fresh load picks the same block.
   Showing it writes nothing.
   - A segment whose own block was joined, and that holds text before any name (typed there while a join
@@ -113,11 +114,30 @@ the end marker where its text starts names it (`joined-text.ts`):
   the text copies the names with it. Until then a join keeps about 260 bytes,
   also when the joined block has no text or its text is deleted: someone can be typing in it at the same
   time and remove the block it is joined into.
-- Known gap: text typed in a block at the same time as a join of it can stay hidden in a rare history (#1067).
+- Known gaps when a join copies the text (#1067). A block shows one segment, so text typed in the joined block at the
+  same time hides the copy once the block it went into is removed. And when someone else splits the joined block and
+  removes its first part, the copy names a block that is gone, and the split-off part is left empty.
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.
 - Documents from before this have neither, and read as they did. A version from before this ignores both, so
   it shows an empty block for each joined one: deploy server and clients together.
+
+### Text held by another line
+
+**Not in use yet (#1067):** nothing writes this, and `readDoc` follows it only with an internal option, until the
+editors do so too. It is for joins of blocks whose texts aren't next to each other, which copy the text for now.
+
+Both texts stay where they are (`line-places.ts`). An end marker in the first one's text holds the second,
+`{ end: true, holds: "p2", at: <token> }`, and the entry of `p2` has the same token as `joinedAt`.
+
+- The text of `p2` is shown at that marker, and `p2` has no line of its own. It can hold others in turn.
+- The entry decides which marker counts, so after two joins at the same time one of them does, the same for
+  everyone. If two markers have its token, the first counts (shared texts by key, then in text order).
+- `p2` shows itself when no shown text has its marker: the other line was removed, or the join undone. So does the
+  one with the smallest id of blocks that hold each other in a ring.
+- A `joinedAt` on a block that isn't text, or that also has `joined`, counts as absent. So does a marker with values
+  that aren't strings.
+- A version from before this takes the marker for a plain end marker and shows both lines.
 
 **A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
 between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind

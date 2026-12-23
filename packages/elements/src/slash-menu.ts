@@ -136,6 +136,7 @@ export class MolatSlashMenu extends SurfaceElement {
 
   /** Asks for another picture, video, sound or file for `block`, by link or file. The block keeps its caption, and an image its width and alt text. */
   replaceSource(block: Block): void {
+    if (!this.controller) return;
     const choice = this.#choices.find((candidate) => candidate.value === block.type);
     if (!choice || !fileRules.has(block.type)) return;
     this.#ask({ ...choice, label: `Replace ${choice.label.toLowerCase()}` }, null);

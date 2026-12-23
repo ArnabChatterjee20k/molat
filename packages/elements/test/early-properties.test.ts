@@ -62,7 +62,7 @@ describe("properties set before the element is defined", () => {
   it("reach the slash menu's blocks: each entry is listed once, after the built-ins", () => {
     const poll = defineBlock({ type: "poll", spec: { kind: "atom" }, menu: { label: "Poll", command: "selectAll" } });
     const blocks = [poll];
-    const menu = defineAfterProps<MolatSlashMenu>(MolatSlashMenu, { blocks });
+    const menu = defineAfterProps<MolatSlashMenu>(MolatSlashMenu, { blocks, controller: countedController("x").controller });
     expect(menu.blocks).toBe(blocks);
     expect(Object.hasOwn(menu, "blocks")).toBe(false);
     const values = [...menu.querySelectorAll("ui-trigger-menu-item")].map((item) => item.getAttribute("value"));

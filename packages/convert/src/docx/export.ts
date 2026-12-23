@@ -129,8 +129,8 @@ interface ReviewWriting {
   breaks: TrackedBreaks | null;
   /** The changes to the paragraph being written. */
   paragraph: TrackedBlock | undefined;
-  /** The properties written for the paragraphs that a split or a join refers to. */
-  readonly propsOf: Map<Block, string>;
+  /** The properties written for the paragraphs that a split or a join refers to, and where those stand. */
+  readonly propsOf: Map<Block, { readonly props: string; readonly place: Placement }>;
   /** The ids of the ranges of moves that have started. */
   readonly moveRangeIds: Map<TrackedMove, number>;
   /** Ids of comments and tracked changes, one sequence for both. */
@@ -728,19 +728,26 @@ function trackedPropsXml(block: Block | undefined, shape: ParagraphShape, review
   let previous: { readonly props: string; readonly change: Change } | undefined;
   let mark = "";
   if (block && review.breaks) {
-    const { inserted, deleted, partnerOf } = review.breaks;
-    if (inserted.has(block) || deleted.has(block)) review.propsOf.set(block, props);
+    const { breaks } = review;
+    const { inserted, deleted, partnerOf } = breaks;
+    if (inserted.has(block) || deleted.has(block)) review.propsOf.set(block, { props, place: shape.place });
     const change = review.changes.get(block);
     mark = changeElements({ insertion: change?.insertion ?? inserted.get(block), deletion: change?.deletion ?? deleted.get(block) }, review);
     if (change?.move) mark += el(change.move.element, revisionAttrs(change.move.change, review));
     const partner = partnerOf.get(block);
-    const partnerProps = partner && review.propsOf.get(partner.block);
+    const partnerProps = partner && review.propsOf.get(partner.block)?.props;
+    const emptied = breaks.emptiedBefore.get(block);
+    const emptiedPlace = emptied && review.propsOf.get(emptied.block)?.place;
     const set = isBlockSuggestion(block.suggestion) && block.suggestion.kind === "set" ? block.suggestion : undefined;
     // The paragraph that is left of two joined ones looks as the last of them does.
     if (partner?.kind === "split" && partnerProps !== undefined) previous = { props: partnerProps, change: partner.change };
     else if (partner?.kind === "join" && partnerProps !== undefined) {
       previous = { props, change: partner.change };
       props = partnerProps;
+    } else if (emptied && emptiedPlace && shape.place.callout && !emptiedPlace.callout) {
+      // It leaves the callout, whose border would keep it one.
+      previous = { props, change: emptied.change };
+      props = paragraphProps({ ...shape, place: emptiedPlace });
     } else if (set && textStyleOf(set.previous!, shape) !== null) previous = { props: paragraphProps({ ...shape, style: textStyleOf(set.previous!, shape)! }), change: set };
     else if (shape.previousNumbering) previous = { props: paragraphProps({ ...shape, numbering: shape.previousNumbering }), change: shape.previousNumbering.change };
   }

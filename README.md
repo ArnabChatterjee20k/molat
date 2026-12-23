@@ -40,6 +40,8 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 | [`@molat/auth`](packages/auth) | OIDC and SAML sign-in, SCIM provisioning, roles for people and agents, an audit log. |
 | [`molat-server`](apps/server) | Collaboration rooms with Postgres and S3-compatible storage. |
 
+With `@molat/sync`, load Yjs with `import`, also in a CommonJS app (`await import("yjs")`). `require("yjs")` loads a second copy of it, and the first edit then fails.
+
 ## Run it locally
 
 You need Node 22 or newer.
