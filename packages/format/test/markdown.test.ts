@@ -58,6 +58,7 @@ describe("doc → Molat Markdown → doc", () => {
     ["a table cell with two paragraphs (fallback)", doc(block("table", [block("table_row", [block("table_header", [p(t("a")), p(t("b"))])])]))],
     ["a table with a | and a hard break", doc(table(["a|b", "c"], ["d", "e"]))],
     ["blocks with attrs Markdown lacks (fallback)", doc({ id: "q1", type: "paragraph", attrs: { align: "center" }, content: [t("centered")] }, block("bullet_list", [p(t("not an item"))]))],
+    ["a mention with a space after it at the end of a line, as the menu inserts it", doc(p(t("Ask "), mention("u1", "Ada Lovelace"), t(" ")), p(mention("u2", '<img src=x onerror="a()"> "q" \\ & 你好 🚀'), t(" and "), mention("u3", "[x](y)")))],
     ["an atom label with Markdown in it", doc(p(mention("u1", "a`b *c* </span>"), t(" x `y` z")))],
     ["ids with dashes and underscores", doc({ id: "-", type: "paragraph", content: [t("a")] }, { id: "a--b", type: "paragraph", content: [t("b")] }, { id: "_x_", type: "paragraph", content: [t("c")] })],
     ["a multi-line text block written with the fallback", doc({ id: "c1", type: "code_block", attrs: { language: "objective c" }, content: [t("a\n\n  b\n")] })],
