@@ -10,7 +10,9 @@ export function listenForMenuShortcut(host: Element, surface: HTMLElement, contr
     if (event.defaultPrevented || event.isComposing || event.key !== "F10") return;
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const root = host.getRootNode() as Document | ShadowRoot;
-    const menus = root.querySelectorAll?.<FloatingMenu>("molat-bubble-menu, molat-link-popover, molat-suggestion-card, molat-table-menu, molat-math-popover, molat-block-menu") ?? [];
+    const all = (selector: string): FloatingMenu[] => [...(root.querySelectorAll?.<FloatingMenu>(selector) ?? [])];
+    // The bubble menu shows for a selected equation too, wherever the two are in the page: the equation's own field comes first.
+    const menus = [...all("molat-math-popover"), ...all("molat-bubble-menu, molat-link-popover, molat-suggestion-card, molat-table-menu, molat-block-menu")];
     for (const menu of menus) {
       if (menu.controller !== controller || !menu.focusFloatingMenu?.()) continue;
       event.preventDefault();

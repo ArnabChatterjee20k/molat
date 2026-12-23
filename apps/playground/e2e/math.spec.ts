@@ -59,6 +59,20 @@ test("an equation in a line is written, changed and undone with the keyboard", a
   await expect.poll(() => written(page)).toEqual(["So <\\frac{a}{b}> holds"]);
 });
 
+test("Alt+F10 on a selected equation opens its field, not the formatting menu", async ({ page }) => {
+  await page.keyboard.type("So /inline");
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type("x^2");
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toBeHidden();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#pane-a .molat-math[data-selected], molat-bubble-menu:visible").first()).toBeVisible();
+  await page.keyboard.press("Alt+F10");
+  await expect(field(page)).toBeFocused();
+  await expect(field(page)).toHaveValue("x^2");
+});
+
 test("an equation of its own goes in and out in one undo step, and typing goes on under it", async ({ page }) => {
   await page.keyboard.type("/equation");
   await page.keyboard.press("Enter");

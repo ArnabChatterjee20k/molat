@@ -3,7 +3,7 @@
 import { createEditor, type Doc, type Inline, type Selection } from "@molat/engine";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
-import type { MolatEditor, MolatMathPopover, MolatSlashMenu } from "../src/index.ts";
+import type { MolatBubbleMenu, MolatEditor, MolatMathPopover, MolatSlashMenu } from "../src/index.ts";
 import { cleanup, settle } from "./dom.ts";
 
 afterEach(cleanup);
@@ -73,6 +73,24 @@ describe("<molat-math-popover>", () => {
     // What was drawn last stays while the TeX is half typed.
     expect(preview.querySelector("mfrac")).not.toBeNull();
     expect(preview.hasAttribute("data-stale")).toBe(true);
+  });
+
+  test("Alt+F10 on a selected equation opens its field, also when the bubble menu comes first in the page", async () => {
+    const { editor, element, popover, select, parts } = await page();
+    const bubble = document.createElement("molat-bubble-menu") as MolatBubbleMenu;
+    popover.before(bubble);
+    bubble.controller = editor;
+    await select(text(2, 3));
+    const altF10 = () => element.view!.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true, cancelable: true }));
+    altF10();
+    await settle();
+    expect(document.activeElement).toBe(parts.field);
+    await parts.press("Escape");
+    await select(text(0, 2));
+    altF10();
+    await settle();
+    expect(document.activeElement).not.toBe(parts.field);
+    expect(document.activeElement?.closest(".molat-bubble-menu, [role=toolbar]")).not.toBeNull();
   });
 
   test("Enter changes an inline equation in one undo step and keeps its marks", async () => {
