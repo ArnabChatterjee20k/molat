@@ -162,9 +162,9 @@ block always stays in its text. Moving a block never touches its text.
   they see at that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
   A client that only watches can still write, rarely: after a remote change, Yjs's own cleanup deletes
   markers it finds redundant, and that deletion is sent to everyone.
-- **Only strings, embeds and shared types are content.** A peer can store other kinds of item in a
-  shared text. Nothing shows them, but Yjs counts them in its indexes, so typing in such a text can
-  land in the wrong place (#808).
+- **Only strings, embedded objects and shared types are content.** A peer can store other kinds of item in
+  a shared text, or an embed that holds a string or number. Nothing shows them, and edits leave them where
+  they are. Yjs counts them in its indexes, so the binding counts them in when it writes to such a text.
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
   types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
   text at once, and both are stored. The text then shows only one, the same on every replica: the
