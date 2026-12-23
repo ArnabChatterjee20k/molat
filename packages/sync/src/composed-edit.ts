@@ -1,6 +1,7 @@
 // Several edits of one block's text, worked out together and written as one delta. Written one by one,
 // each would walk the shared text and take the block's segment apart again (#776).
-import { isHighSurrogate, isLowSurrogate } from "./peer-json.ts";
+import { isHighSurrogate, isLowSurrogate, isSameJson } from "./peer-json.ts";
+import { isReviewKey } from "./review-records.ts";
 import { isPlainRetain, sameAttributes, withAttributes, type Attributes, type DeltaOp, type Segment } from "./segments.ts";
 
 /** Text or an atom, as the edits so far leave it. */
@@ -10,12 +11,21 @@ interface Content {
   readonly insert: string | object;
   readonly size: number;
   readonly attributes: Attributes;
+  /** What stored content has in the shared text now, before the edits. */
+  readonly stored: Attributes;
   /** The formatting the edits changed on stored content (null: removed). */
   readonly changes: Attributes;
 }
 
 /** A stretch of the text. Only content counts in offsets. */
-type Part = Content | { readonly kind: "end" } | { readonly kind: "deleted"; readonly size: number };
+type Part = Content | { readonly kind: "end" } | Deleted;
+
+/** Stored text to delete, with the formatting it has. */
+interface Deleted {
+  readonly kind: "deleted";
+  readonly size: number;
+  readonly stored: Attributes;
+}
 
 const noChanges: Attributes = {};
 const isContent = (part: Part): part is Content => !("kind" in part);
@@ -42,7 +52,7 @@ export class ComposedEdit {
       .map((unit): Part => {
         if (unit.kind === "end") return unit;
         const insert = unit.kind === "text" ? unit.text : unit.embed;
-        return { isNew: false, insert, size: lengthOf(insert), attributes: unit.attributes, changes: noChanges };
+        return { isNew: false, insert, size: lengthOf(insert), attributes: unit.attributes, stored: unit.attributes, changes: noChanges };
       })
       .reverse();
     this.#length = segment.length;
@@ -53,11 +63,10 @@ export class ComposedEdit {
     if (content.some(({ insert }) => typeof insert === "string" && (isLowSurrogate(insert.charCodeAt(0)) || isHighSurrogate(insert.charCodeAt(insert.length - 1))))) return false;
     if (!this.#canCut(offset)) return false;
     this.#cut(offset);
-    // New text goes after what was deleted at its place, as Yjs puts it.
-    for (let next = this.#after.at(-1); next !== undefined && "kind" in next && next.kind === "deleted"; next = this.#after.at(-1)) this.#pass();
+    this.#passDeleted(content[0]?.attributes ?? noChanges);
     for (const { insert, attributes } of content) {
       const size = lengthOf(insert);
-      this.#before.push({ isNew: true, insert, size, attributes: withAttributes({}, attributes), changes: noChanges });
+      this.#before.push({ isNew: true, insert, size, attributes: withAttributes({}, attributes), stored: noChanges, changes: noChanges });
       this.#place += size;
       this.#length += size;
     }
@@ -68,14 +77,19 @@ export class ComposedEdit {
     if (length < 0 || !this.#canCut(offset + length) || !this.#canCut(offset)) return false;
     this.#cut(offset + length);
     this.#cut(offset);
-    let deleted = 0;
+    const deleted: Deleted[] = [];
     for (let left = length; left > 0; ) {
       const part = this.#after.pop()!;
       left -= sizeOf(part);
-      if (!isContent(part)) deleted += part.kind === "end" ? 1 : part.size;
-      else if (!part.isNew) deleted += part.size;
+      if (isContent(part) && part.isNew) continue;
+      const last = deleted.at(-1);
+      // An end marker's formatting is never read, so it goes with the text before it.
+      const stored = "kind" in part && part.kind === "end" ? (last?.stored ?? noChanges) : part.stored;
+      const size = "kind" in part && part.kind === "end" ? 1 : part.size;
+      if (last !== undefined && sameAttributes(last.stored, stored)) deleted[deleted.length - 1] = { ...last, size: last.size + size };
+      else deleted.push({ kind: "deleted", size, stored });
     }
-    if (deleted > 0) this.#after.push({ kind: "deleted", size: deleted });
+    this.#after.push(...deleted.reverse());
     this.#length -= length;
     return true;
   }
@@ -146,6 +160,28 @@ export class ComposedEdit {
       this.#after.push(part);
     }
     while (this.#place < offset && this.#place + sizeOf(this.#after.at(-1)!) <= offset) this.#pass();
+  }
+
+  /**
+   * Moves past the text deleted at the place, up to where its formatting changes to something that text
+   * with `attributes` doesn't have. Yjs puts an insert there too. Past the change, the insert would have
+   * to state the formatting after it again, over what someone else makes of it at the same time.
+   */
+  #passDeleted(attributes: Attributes): void {
+    let left = noChanges;
+    for (let i = this.#before.length - 1; i >= 0; i--) {
+      const part = this.#before[i]!;
+      if ("kind" in part && part.kind === "end") continue;
+      left = isContent(part) ? part.attributes : part.stored;
+      break;
+    }
+    for (let next = this.#after.at(-1); next !== undefined && !isContent(next) && next.kind === "deleted"; next = this.#after.at(-1)) {
+      const { stored } = next;
+      const isPassable = (key: string): boolean => isReviewKey(key) || isSameJson(stored[key] ?? null, left[key] ?? null) || isSameJson(stored[key] ?? null, attributes[key] ?? null);
+      if (![...Object.keys(stored), ...Object.keys(left)].every(isPassable)) return;
+      this.#pass();
+      left = stored;
+    }
   }
 
   /** Moves past the next part. */

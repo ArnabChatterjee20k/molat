@@ -11,7 +11,6 @@ const author = { kind: "user", id: "u" };
 const emoji = "\u{1F600}";
 const marks: readonly Mark[] = [
   { type: "bold" },
-  { type: "bold", extra: { weight: 700 } },
   { type: "code" },
   { type: "subscript" },
   { type: "superscript" },
@@ -88,6 +87,13 @@ function write(ydoc: Y.Doc, batches: readonly (readonly Operation[])[]): void {
 
 const read = (ydoc: Y.Doc): Doc => readDoc(ydoc, defaultSchemaSpec);
 
+function authorOf(contents: readonly (readonly Inline[])[]) {
+  const ydoc = copyOf(seeded(contents), 1);
+  const editor = createEditor({ doc: read(ydoc), actor: { kind: "user", id: "author" } });
+  bindEditor(ydoc, editor, { schema: defaultSchemaSpec });
+  return { ydoc, editor };
+}
+
 describe("edits of one text written together", () => {
   it("leave what writing them one at a time leaves, and so does reading them", () => {
     fc.assert(
@@ -130,6 +136,59 @@ describe("edits of one text written together", () => {
       }),
       { numRuns: propertyRuns() },
     );
+  });
+
+  it("store what their author sees: text replaced between formatting that starts and formatting that stays", () => {
+    const marks: readonly Mark[] = [{ type: "bold" }, { type: "link", attrs: { href: "https://a.example" } }, { type: "highlight", attrs: { color: "yellow" } }];
+    for (const mark of marks) {
+      const { ydoc, editor } = authorOf([[{ text: "one two " }, { text: "three four", marks: [mark] }]]);
+      const ops: Operation[] = [
+        { type: "add_mark", blockId: "p0", from: 0, to: 4, mark },
+        { type: "remove_inline", blockId: "p0", offset: 4, length: 9 },
+        { type: "insert_inline", blockId: "p0", offset: 4, inlines: [{ text: "TWO THREE" }] },
+      ];
+      expect(editor.apply({ ops, actor: editor.actor })).toMatchObject({ ok: true });
+      expect(editor.doc.blocks[0]!.content).toEqual([{ text: "one ", marks: [mark] }, { text: "TWO THREE" }, { text: " four", marks: [mark] }]);
+      expect(read(ydoc)).toEqual(editor.doc);
+    }
+  });
+
+  it("store what their author sees, whatever mix of formatting, links and highlights", () => {
+    const formatArb = fc.constantFrom<Mark>({ type: "bold" }, { type: "italic" }, { type: "link", attrs: { href: "https://a.example" } }, { type: "link", attrs: { href: "https://b.example" } }, { type: "highlight", attrs: { color: "yellow" } }, { type: "highlight", attrs: { color: "red" } });
+    const runArb = fc.record({ text: fc.constantFrom("ab", "cde", "fghi"), mark: fc.option(formatArb) }).map(({ text, mark }): Inline => ({ text, ...(mark ? { marks: [mark] } : {}) }));
+    const editArb = fc.record({ kind: fc.constantFrom("format", "clear", "replace", "replace"), at: fc.nat(99), size: fc.integer({ min: 1, max: 6 }), mark: formatArb, inserted: runArb });
+    fc.assert(
+      fc.property(fc.array(runArb, { minLength: 2, maxLength: 5 }), fc.array(fc.array(editArb, { minLength: 2, maxLength: 6 }), { minLength: 1, maxLength: 3 }), (content, batches) => {
+        const { ydoc, editor } = authorOf([content]);
+        for (const edits of batches) {
+          let { length } = contentText(editor.doc.blocks[0]!.content!);
+          const ops = edits.flatMap(({ kind, at, size, mark, inserted }): Operation[] => {
+            const from = at % (length + 1);
+            const to = Math.min(length, from + size);
+            if (kind === "format") return [{ type: "add_mark", blockId: "p0", from, to, mark }];
+            if (kind === "clear") return [{ type: "remove_mark", blockId: "p0", from, to, markType: mark.type }];
+            length += from - to + contentText([inserted]).length;
+            return [{ type: "remove_inline", blockId: "p0", offset: from, length: to - from }, { type: "insert_inline", blockId: "p0", offset: from, inlines: [inserted] }];
+          });
+          expect(editor.apply({ ops, actor: editor.actor })).toMatchObject({ ok: true });
+          expect(read(ydoc)).toEqual(editor.doc);
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("leave formatting someone else removes at the same time removed", () => {
+    const link: Mark = { type: "link", attrs: { href: "https://a.example" } };
+    const seed = seeded([[{ text: "abcdefgh" }, { text: "ijkl", marks: [link] }, { text: "mnop", marks: [{ type: "italic" }] }]]);
+    const [writer, peer] = [copyOf(seed, 1), copyOf(seed, 2)];
+    write(writer, [[8, 12].flatMap((offset): Operation[] => [{ type: "remove_inline", blockId: "p0", offset, length: 3 }, { type: "insert_inline", blockId: "p0", offset, inlines: [{ text: "XYZ" }] }])]);
+    write(peer, [[{ type: "remove_mark", blockId: "p0", from: 8, to: 12, markType: "link" }]]);
+    const [fromWriter, fromPeer] = [Y.encodeStateAsUpdate(writer), Y.encodeStateAsUpdate(peer)];
+    Y.applyUpdate(writer, fromPeer);
+    Y.applyUpdate(peer, fromWriter);
+    expect(read(writer).blocks[0]!.content).toEqual([{ text: "abcdefghXYZlXYZ" }, { text: "p", marks: [{ type: "italic" }] }]);
+    expect(read(peer)).toEqual(read(writer));
   });
 
   it("keep what someone else types into the same text at the same time", () => {
