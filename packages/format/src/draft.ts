@@ -193,15 +193,19 @@ function anchorTableCells(drafts: readonly Draft[]): void {
   }
 }
 
-/** Gives every draft an id, makes the drafts fit the schema, and returns the blocks. */
-export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}): Block[] {
+/**
+ * Gives every draft an id, makes the drafts fit the schema, and returns the blocks. When nothing is left, that is one
+ * empty block of the default type, as the engine refuses a document without blocks; none for `isPart`, a piece of a document.
+ */
+export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}, isPart = false): Block[] {
   const used = new Set<string>();
   // Readers check the input's nesting; these check what they built from it.
   checkDraftDepth(drafts);
   anchorTableCells(drafts);
   withReviewMarksChecked(drafts, options.keepReviewMarks === true);
   assignReadIds(drafts, used);
-  const fitted = fitBlocks(options.keepReviewMarks === true ? drafts : withoutBlockSuggestions(drafts), schema.topLevel, schema);
+  let fitted = fitBlocks(options.keepReviewMarks === true ? drafts : withoutBlockSuggestions(drafts), schema.topLevel, schema);
+  if (fitted.length === 0 && !isPart) fitted = fitBlocks([{ type: schema.defaultBlock, content: [] }], schema.topLevel, schema);
   checkDraftDepth(fitted);
   const createId = options.createId ?? randomBlockId;
   const freshId = (): BlockId => {

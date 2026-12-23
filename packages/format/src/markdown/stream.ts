@@ -1,7 +1,7 @@
 import { createBlockId, ok } from "@molat/engine";
 import type { Block, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
-import { fromMarkdown } from "./read.ts";
+import { readMarkdownPart } from "./read.ts";
 import { append } from "../append.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
@@ -75,7 +75,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     if (ready === "") return null;
     const text = ready;
     ready = "";
-    const read = fromMarkdown(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY });
+    const read = readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY });
     if (!read.ok) return read.error;
     produced += countBlocks(read.value.blocks);
     if (produced > maxBlocks) {

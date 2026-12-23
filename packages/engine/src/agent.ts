@@ -254,8 +254,8 @@ function storedIndex(siblings: readonly Block[], index: number): number {
   return siblings.length + left;
 }
 
-/** The view of a block by id, or undefined when the doc has no such block. */
-function agentBlockOf(doc: Doc, id: BlockId): AgentBlock | undefined {
+/** One block as `readDoc` gives it, or undefined when the doc has no such block. */
+export function agentBlockOf(doc: Doc, id: BlockId): AgentBlock | undefined {
   const block = findBlock(doc, id);
   const place = block && findPlace(doc, id);
   if (!block || !place) return undefined;
