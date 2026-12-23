@@ -104,9 +104,8 @@ function make(editor: Editor, edit: Edit, characters: Characters): string {
       editor.run(edit.command);
       return "";
     case "insertTable":
-      // Only as a suggestion, so none may be left once all are rejected. On an empty line it also suggests removing
-      // that line, and accepting a removal takes what was typed there since (#722).
-      if (!edit.isDirect && contentText(texts[first]!.content!) !== "") editor.run("insertTable", { rows: 2, columns: 2 });
+      // Only as a suggestion, so none may be left once all are rejected.
+      if (!edit.isDirect) editor.run("insertTable", { rows: 2, columns: 2 });
       return "";
     case "insert": {
       const containers = [null, ...all(editor.doc.blocks).filter((block) => block.type === "blockquote" || block.type === "list_item")];

@@ -21,6 +21,7 @@ import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection }
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
 import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -1952,7 +1953,8 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
       continue;
     }
     if (accept && (kind === "move" || kind === "split")) refuseInNewContainer(d, blockId, resolving);
-    if (accept && kind === "remove") removals.push(suggestion);
+    // An empty line someone has written in since stays, with their text.
+    if (accept && kind === "remove" && !wasEmptyWhenMarked(block(d, blockId))) removals.push(suggestion);
     else if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);
     else if (!accept && kind === "set" && suggestion.previous) {
       // Formatting the old type can't hold (added since the change was suggested) goes, as in a direct type change.

@@ -16,6 +16,7 @@ export type { UnknownContent } from "./unknown.ts";
 // Documents and blocks.
 export { createBlockId } from "./block-id.ts";
 export { blockHash, topLevelHash } from "./block-hash.ts";
+export { hasChangedSinceMarked, wasEmptyWhenMarked } from "./removal-changes.ts";
 export { findBlock, findPlace, textBlocks } from "./doc-index.ts";
 export { contentLength, contentText, normalizeContent, sliceContent } from "./inline.ts";
 export { checkPoint, checkSelection, mapPoint, mapSelection } from "./selection.ts";

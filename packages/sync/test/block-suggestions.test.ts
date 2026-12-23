@@ -276,11 +276,21 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
     { kind: "insert", suggestion: "not an id!", author: ann },
     { kind: "insert", suggestion: "s1", author: { kind: "user" } },
     { kind: "insert", suggestion: "s1", author: ann, from: "x" },
-    { kind: "insert", suggestion: "s1", author: ann, extra: 1 },
     { kind: "set", suggestion: "s1", author: ann, previous: { blockType: "" } },
     "insert",
     [inserted("s1")],
   ];
+
+  it("a field from a newer client, and a content hash that is none, reach peers and a reload as they are", () => {
+    for (const extra of [{ glow: { at: [1, null] } }, { contentHash: 7 }, { contentHash: "x".repeat(1000) }]) {
+      const suggestion = { ...removed("s1"), ...extra } as unknown as BlockSuggestion;
+      const { net, a, b } = pair([p("x", "text", suggestion), p("z", "end")]);
+      b.edit([{ type: "insert_inline", blockId: "x", offset: 0, inlines: [{ text: "more " }] }]);
+      net.settle();
+      expectInStep(a, b);
+      expect(suggestionOf(storedDoc(b), "x")).toEqual(suggestion);
+    }
+  });
 
   it.each(bad.map((value) => [JSON.stringify(value), value]))("a local %s is stored as none, and the editor gets none back", (_, value) => {
     const { net, a, b } = pair([p("x", "hi", inserted("s0"))]);

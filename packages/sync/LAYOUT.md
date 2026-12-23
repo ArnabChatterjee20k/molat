@@ -195,6 +195,9 @@ accepted (#540). `null` means none; so does no key on a block that never had one
   reads as none, in the binding and in `readDoc`. Keys whose value is `undefined` count as absent
   (in the suggestion, its author, its `previous` and the attrs there), as they do in attrs.
   `isSafePeerUpdate` lets every value this budget accepts through (block entry values: one budget).
+- **Fields it doesn't check are kept.** A field from a newer client on a known kind is stored and passed on as it
+  is. So is a `contentHash` (a removal's hash of what the block held when it was marked, #722) that is no hash: it
+  reads as "not known", and the removal can still be accepted or rejected.
 - **Local values are stored the same way.** One that is not valid is stored as none (`null`,
   or no key on a new entry); one that normalizes differently is stored normalized. Either way, after the batch the
   writer's editor gets a `set_block` with the stored suggestion (or `null`), as it gets the stored
@@ -559,6 +562,9 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   place, an ordinary empty paragraph in its former place, and a new quote or list as an ordinary one.
   They can't reject such a quote or list, so they can't remove the original text in it that way. If
   someone there removes the empty paragraph, rejecting the move later leaves the block where it is.
+- Replicas running a version from before `contentHash` (#722) read a removal that has one as no suggestion: the
+  block shows as an ordinary one there, and they can neither accept nor reject its removal. Opening such a
+  document as JSON is refused there. Deploy server and clients together.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.

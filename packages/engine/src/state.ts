@@ -80,7 +80,9 @@ export interface SuggestionMode {
   splitsTakenBack?: number;
   /** Whether this transaction moved a block, so `settle` has something to look at. */
   hasMoves?: boolean;
-  /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move. */
+  /** The blocks this transaction suggested removing. */
+  removed?: Set<BlockId>;
+  /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move, and suggested removals say what their blocks hold by then. */
   readonly settle: (draft: Draft) => Result;
   /** Applies an op as a suggestion. */
   readonly rewrite: (draft: Draft, op: Operation) => Result;
