@@ -6,6 +6,7 @@ import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { blockElement, focusText, screenRectOf } from "./shown-views.ts";
 import { tableAtSelection, type TableAtSelection } from "./table-reading.ts";
+import { visiblePart } from "./visible-part.ts";
 import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 /** One entry of the table menu: the command it runs, with the cell the selection is in. */
@@ -66,7 +67,8 @@ interface Drag {
  * row and column, delete the table), and each column's right edge gets a handle to drag its width.
  * Each menu entry is enabled by `canEdit()` and is one undo step. A drag only changes the
  * column on screen until it ends, then sets the width in one step; a double-click resets it.
- * Alt+F10 in the editor moves focus into the menu, as for the bubble menu.
+ * Alt+F10 in the editor moves focus into the menu, as for the bubble menu. All of it hides while the table is
+ * scrolled out of view, and is back when the table is.
  */
 export class MolatTableMenu extends EditorElement {
   #tools!: HTMLElement;
@@ -210,6 +212,14 @@ export class MolatTableMenu extends EditorElement {
       return;
     }
     this.#unmeasuredFrames = 0;
+    const element = blockElement(controller, at.table.id);
+    // One without a size isn't laid out, so nothing can tell.
+    const isSized = element !== null && element.getBoundingClientRect().height > 0;
+    const visible = isSized ? visiblePart(element) : null;
+    if (isSized && !visible) {
+      this.#hideOutOfView(controller);
+      return;
+    }
     const wanted: { cellId: string; x: number; width: number }[] = [];
     const grid = tableGrid(at.table);
     if (grid.ok) {
@@ -226,10 +236,15 @@ export class MolatTableMenu extends EditorElement {
     }
     const viewportWidth = window.innerWidth;
 
+    // The top of a table that is partly scrolled away: the button stays on the part that shows.
+    const isTopCut = visible !== null && visible.top > rect.y;
+    const top = Math.max(rect.y, visible?.top ?? rect.y);
+    const bottom = Math.min(rect.y + rect.height, visible?.bottom ?? Infinity);
+
     this.#tools.hidden = false;
     const right = Math.min(rect.x + rect.width, viewportWidth);
     this.#anchorBox.style.left = `${Math.max(0, right - BUTTON_SIZE)}px`;
-    this.#anchorBox.style.top = `${Math.max(4, rect.y - BUTTON_SIZE - 2)}px`;
+    this.#anchorBox.style.top = `${Math.max(4, isTopCut ? visible!.top + 4 : rect.y - BUTTON_SIZE - 2)}px`;
     const handles = [...this.#handles.children] as HTMLElement[];
     while (handles.length > wanted.length) handles.pop()!.remove();
     wanted.forEach((column, index) => {
@@ -242,9 +257,18 @@ export class MolatTableMenu extends EditorElement {
       handle.dataset.cellId = column.cellId;
       handle.dataset.width = String(column.width);
       handle.style.left = `${column.x - HANDLE_WIDTH / 2}px`;
-      handle.style.top = `${rect.y}px`;
-      handle.style.height = `${rect.height}px`;
+      handle.style.top = `${top}px`;
+      handle.style.height = `${bottom - top}px`;
     });
+  }
+
+  /** The table was scrolled away. Focus on the button or in the menu goes to the text, which doesn't scroll for it. */
+  #hideOutOfView(controller: EditorController): void {
+    if (this.#tools.hidden) return;
+    const hadFocus = this.#tools.contains((this.getRootNode() as Document | ShadowRoot).activeElement);
+    closeForReading(controller, this.#menu(), this.#content);
+    this.#tools.hidden = true;
+    if (hadFocus) focusText(controller);
   }
 
   #startDrag(event: Event): void {
