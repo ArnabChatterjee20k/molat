@@ -1,4 +1,4 @@
-import { type ChartHover, ChartError, fetchChartData, parseChartDataFile, type ChartDataFile, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
+import { type ChartHover, type ChartType, chartSizeIn, ChartError, fetchChartData, parseChartDataFile, type ChartDataFile, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
 import type { Attrs } from "@molat/engine";
 import { define, setMarkup } from "./editor-element.ts";
 
@@ -33,6 +33,8 @@ const STYLE = `
 .source-note { margin: 0 0 6px; padding: 6px 10px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 6px; font-size: 13px; }
 .source-note[hidden] { display: none; }
 .message { margin: 0; padding: 12px 14px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 8px; font-size: 14px; }
+/* Slides leave "Show data" out. */
+details:not([hidden]) { display: var(--molat-chart-data-display, block); }
 details { margin-top: 8px; font-size: 14px; }
 summary { cursor: pointer; width: fit-content; padding: 4px 0; }
 summary:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 2px; }
@@ -120,6 +122,9 @@ export class MolatChart extends ElementBase {
   #file: ChartElementFile = null;
   #scheme: MediaQueryList | null = null;
   readonly #schemeChanged = () => this.#draw();
+  /** The block's CSV as last read. */
+  #inline: { readonly csv: string; readonly table: Table } | null = null;
+  #frame: { readonly width: number; readonly height: number } | null = null;
   #hover: ChartHover | null = null;
   #size = { width: 1, height: 1 };
   /** The column or mark the keyboard is on, or -1. */
@@ -180,6 +185,19 @@ export class MolatChart extends ElementBase {
 
   set attrs(attrs: Attrs) {
     this.#attrs = attrs;
+    this.#draw();
+  }
+
+  /**
+   * The space the chart has on a slide, in CSS pixels: it is drawn to fill it, on the slide's own
+   * background. Null (the default) draws the chart at its own shape, as wide as its container.
+   */
+  get frame(): { readonly width: number; readonly height: number } | null {
+    return this.#frame;
+  }
+
+  set frame(frame: { readonly width: number; readonly height: number } | null) {
+    this.#frame = frame;
     this.#draw();
   }
 
@@ -283,18 +301,20 @@ export class MolatChart extends ElementBase {
     const file = this.#fileNow();
     const fileKey = file ? `${file.url} ${file.status}` : "";
     // Drawing again for the same data is skipped, so an update that changed nothing keeps the disclosure and focus.
-    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}\n${this.#sourceVersion}\n${fileKey}`;
+    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}\n${this.#sourceVersion}\n${fileKey}\n${this.#frame ? `${this.#frame.width}x${this.#frame.height}` : ""}`;
     if (key === this.#drawn) return;
     this.#drawn = key;
     this.#hideTooltip();
     this.#active = -1;
     let sourceNote = "";
+    const type = (spec as { type?: ChartType } | null | undefined)?.type;
+    const options = { theme, id: this.#id, background: this.#frame === null, ...(this.#frame ? chartSizeIn(type, this.#frame) : {}) };
     try {
       const source = this.#sourceState;
       let rendered: ReturnType<typeof renderChart> | undefined;
       if (source?.status === "ok") {
         try {
-          rendered = renderChart(source.table, spec, { theme, id: this.#id });
+          rendered = renderChart(source.table, spec, options);
           this.#lastSourceTable = source.table;
         } catch (error) {
           if (!(error instanceof ChartError)) throw error;
@@ -315,17 +335,21 @@ export class MolatChart extends ElementBase {
         if (!table) {
           if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
           if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
-          table = readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+          // Fitting a slide draws the same data at several sizes; it is read once.
+          if (this.#inline?.csv !== csv) this.#inline = { csv, table: readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }) };
+          table = this.#inline.table;
         }
-        rendered = renderChart(table, spec, { theme, id: this.#id });
+        rendered = renderChart(table, spec, options);
       }
       setMarkup(this.#chart, rendered.svg);
       setMarkup(this.#data, rendered.table);
       this.#data.parentElement!.hidden = false;
       this.#hover = rendered.hover.columns.length > 0 || rendered.hover.marks.length > 0 ? rendered.hover : null;
       this.#size = { width: rendered.width, height: rendered.height };
+      this.#stage.style.maxWidth = this.#frame ? `${(this.#frame.height * rendered.width) / rendered.height}px` : "";
     } catch (error) {
       if (!(error instanceof ChartError) && !(error instanceof LoadingData)) throw error;
+      this.#stage.style.maxWidth = "";
       const message = document.createElement("p");
       message.className = "message";
       if (error instanceof LoadingData) {

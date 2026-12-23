@@ -297,7 +297,10 @@ describe("PPTX export", () => {
     };
     const file = await timed("deeply nested", { blocks: [nested] });
     await timed("large", { blocks: many });
-    const slide = slidePart(unzipText(file), 1);
+    // The text goes on over as many slides as it needs.
+    const parts = unzipText(file);
+    const count = Object.keys(parts).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).length;
+    const slide = Array.from({ length: count }, (_, i) => slidePart(parts, i + 1)).join("");
     // Indents stop growing at PowerPoint's nine levels.
     for (const match of slide.matchAll(/marL="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(342900 * 9);
     for (const match of slide.matchAll(/lvl="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(8);

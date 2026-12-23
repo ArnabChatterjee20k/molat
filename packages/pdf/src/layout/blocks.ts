@@ -82,6 +82,10 @@ export interface BlockLayoutInput {
   readonly height: number;
   /** Body text size in points. */
   readonly fontSize: number;
+  /** Draws images and charts at this share of their size, so they shrink with the text on a slide that is too full. Default 1. */
+  readonly pictureScale?: number;
+  /** On a slide, a chart is drawn as wide as the column and this high, in points, with labels to match. By default it keeps its own size. */
+  readonly chartHeight?: number;
 }
 
 /** Where blocks go: their left edge, width, the quote bars beside them, and how they are set. */
@@ -407,8 +411,9 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
   else if (givenWidth !== undefined) [width, height] = [givenWidth, (givenWidth * natural.height) / natural.width];
   else if (givenHeight !== undefined) [width, height] = [(givenHeight * natural.width) / natural.height, givenHeight];
   else [width, height] = [natural.width, natural.height];
-  width *= pointsPerPixel;
-  height *= pointsPerPixel;
+  const share = flow.input.pictureScale ?? 1;
+  width *= pointsPerPixel * share;
+  height *= pointsPerPixel * share;
   // Scale down to fit the column, keeping the aspect ratio.
   const fit = Math.min(1, place.width / width, flow.input.height / height);
   width *= fit;
@@ -432,7 +437,10 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
  * can't be drawn (a spec the data doesn't fit, past `maxCharts`) is written as its title instead.
  */
 function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode): void {
-  let picture = flow.chartCount < maxCharts ? chartPicture(block) : null;
+  const share = flow.input.pictureScale ?? 1;
+  const { chartHeight } = flow.input;
+  const space = chartHeight === undefined ? undefined : { width: place.width, height: chartHeight * share };
+  let picture = flow.chartCount < maxCharts ? chartPicture(block, space) : null;
   if (picture && flow.chartSvgLength + picture.svg.length > maxChartSvgLength) picture = null;
   if (!picture) {
     const text = chartFallbackText(block);
@@ -442,8 +450,8 @@ function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode)
   flow.chartCount++;
   flow.chartSvgLength += picture.svg.length;
   const size = flow.input.fontSize;
-  // A chart is drawn at its natural size in points (0.75 per CSS pixel), scaled down to fit the column and the page.
-  const scale = Math.min(pointsPerPixel, place.width / picture.width, flow.input.height / picture.height);
+  // Without a space to fill, a chart is drawn at its natural size in points (0.75 per CSS pixel). It is scaled down to fit the column and the page.
+  const scale = Math.min(space ? space.height / picture.height : pointsPerPixel * share, place.width / picture.width, flow.input.height / picture.height);
   const node = child(parent, "Figure", picture.alt);
   pushFragment(flow, place, {
     height: picture.height * scale,
