@@ -7,7 +7,7 @@ import { CodeColors } from "./code-colors.ts";
 import { columnToward, type ShownColumn } from "./columns.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentsEntryAt, ContentsLists, type ContentsHost } from "./contents.ts";
-import { breaksIn, contentOf, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
+import { breaksIn, contentOf, contentOfCells, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -1728,6 +1728,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const to = this.#pointAt(event.clientX, event.clientY);
     if (!to) return;
     this.root.focus({ preventScroll: true });
+    // Cells let go on themselves stay as they are.
+    const onto = this.tree.get(to.blockId)?.dom;
+    if (dragged?.kind === "blocks" && dragged.blockIds.some((id) => onto && this.tree.get(id)?.dom.contains(onto))) return this.syncDOMSelection();
     if (dragged?.kind === "text") this.run("moveContent", { anchor: dragged.anchor, head: dragged.head, to, isCopy: event.dataTransfer?.dropEffect === "copy" });
     else {
       this.setSelection({ kind: "text", anchor: to, head: to });
@@ -1774,7 +1777,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
    * can't be had as blocks, without those in `leftOut`: part of a table, or a read-only selection that runs on into the page around the editor.
    */
   #putCopy({ range, leftOut, before, breaks }: ReturnType<typeof withoutTouchedBlocks>, data: DataTransfer): string | null {
-    const content = breaks ? breaksIn(this.root.ownerDocument, breaks) : this.#contentOf(range, before);
+    const content = breaks ? breaksIn(this.root.ownerDocument, breaks) : this.#contentOf(this.#selectedCells() ?? range, before);
     resolveAddresses(content, this.root.ownerDocument.baseURI);
     const isInside = this.root.contains(range.commonAncestorContainer);
     // Text of the page around the editor is only in the browser's own, which can leave out blocks that are off screen.
@@ -1788,15 +1791,23 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     return written;
   }
 
+  /** The selected cells of a table, in reading order. A range around them would take the cells between them along. */
+  #selectedCells(): Element[] | null {
+    const { selection } = this.controller;
+    if (selection.kind !== "blocks") return null;
+    const cells = selection.blockIds.flatMap((id) => this.tree.get(id) ?? []);
+    return cells.length > 0 && cells.every(({ block }) => isTableCellType(block.type)) ? cells.map(({ dom }) => dom) : null;
+  }
+
   /**
-   * What a DOM range covers, with the blocks behind its placeholders drawn outside the document and
+   * What a DOM range covers, or some table cells, with the blocks behind its placeholders drawn outside the document and
    * without the marking of suggestions and comments, and with the attrs of blocks an app draws
    * itself.
    */
-  #contentOf(range: Range, before?: Element): HTMLElement {
+  #contentOf(source: Range | readonly Element[], before?: Element): HTMLElement {
     // Built in a document with no window, so undrawn images don't start loading and custom elements don't upgrade.
     const doc = (this.#clipboardDocument ??= this.root.ownerDocument.implementation.createHTMLDocument(""));
-    const content = contentOf(range, this.root, doc, before);
+    const content = "commonAncestorContainer" in source ? contentOf(source, this.root, doc, before) : contentOfCells(source, this.root, doc);
     for (const placeholder of content.querySelectorAll(`[${DEFERRED_ATTR}]`)) {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
       placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
