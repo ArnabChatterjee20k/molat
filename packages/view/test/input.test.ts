@@ -511,6 +511,19 @@ describe("composition (contenteditable)", () => {
 });
 
 describe("input rules", () => {
+  it("undoes the change as one step that brings the typed marker back, for someone who wanted it as text", () => {
+    for (const [typed, type] of [["# ", "heading"], ["- ", "bullet_list"], ["```", "code_block"]] as const) {
+      const { el, controller } = mount(paragraphs(""), at("p1", 0));
+      for (const character of typed) beforeInput(el, "insertText", { data: character });
+      expect(controller.doc.blocks[0]!.type).toBe(type);
+      controller.run("undo");
+      expect(controller.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: typed }] });
+      expect(controller.selection).toEqual(at("p1", typed.length));
+      view!.destroy();
+      document.body.replaceChildren();
+    }
+  });
+
   it("turns '# ' at a block start into a heading", () => {
     const { el, controller } = mount(paragraphs("#"), at("p1", 1));
     beforeInput(el, "insertText", { data: " " });

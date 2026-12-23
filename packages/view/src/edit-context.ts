@@ -1,4 +1,5 @@
 import type { BlockId, Point } from "@molat/engine";
+import { isApplePlatform } from "./keymap.ts";
 import { blockText } from "./render.ts";
 import { positionInBlock } from "./selection.ts";
 import { diffText } from "./text-change.ts";
@@ -205,19 +206,31 @@ export function attachEditContext(host: InputHost): EditContextInput {
     editContext.updateCharacterBounds(event.rangeStart, rects);
   };
 
+  const isApple = isApplePlatform(host.root.ownerDocument.defaultView?.navigator);
+  /** Whether Backspace or Delete with these modifiers takes a word or a line on this platform. Alt+Backspace elsewhere is undo or nothing. */
+  const isWordOrLineKey = (event: KeyboardEvent) => (isApple ? event.altKey !== event.metaKey && !event.ctrlKey : event.ctrlKey && !event.altKey && !event.metaKey);
+
+  const isCaretAt = (edge: "start" | "end"): boolean => {
+    const sel = host.controller.selection;
+    if (sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset) return false;
+    const entry = host.tree.get(sel.head.blockId);
+    return sel.head.offset === (edge === "start" ? 0 : entry ? blockText(entry.block).length : 0);
+  };
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || composition) return;
     // selectionchange can land after the next key (e.g. right after a click), and textupdate edits
     // whatever the EditContext was last told: bring the model and the window up to date first.
     host.readDOMSelection();
-    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    // Deleting a word or line is the browser's, within the text it was given. At a block's edge it has none left to delete, so the blocks join.
+    const isPlain = !event.ctrlKey && !event.metaKey && !event.altKey;
     let command: string | null = null;
     // Mod+Alt+Enter belongs to the page (the suggestion shortcut), not to the editor: it never splits a block.
     const isPageShortcut = event.altKey && (event.ctrlKey || event.metaKey);
     if (event.key === "Enter" && isPageShortcut) return;
     if (event.key === "Enter") command = event.shiftKey ? "insertHardBreak" : "splitBlock";
-    else if (event.key === "Backspace" && plain) command = "deleteBackward";
-    else if (event.key === "Delete" && plain) command = "deleteForward";
+    else if (event.key === "Backspace" && (isPlain || (isWordOrLineKey(event) && isCaretAt("start")))) command = "deleteBackward";
+    else if (event.key === "Delete" && (isPlain || (isWordOrLineKey(event) && isCaretAt("end")))) command = "deleteForward";
     if (!command) return;
     event.preventDefault();
     host.run(command);

@@ -240,6 +240,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
   #selectedBlockEls: HTMLElement[] = [];
+  /** The text being dragged from here, kept in place through others' edits, and the value the drag carries as `DRAG_TYPE`. */
+  #dragged: { readonly selection: Selection; readonly key: string } | null = null;
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
@@ -289,6 +291,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
     this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
+    this.#listen(element, "dragend", () => (this.#dragged = null));
+    this.#listen(element, "drop", (e) => this.#onDrop(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
@@ -462,6 +466,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   #onChange(change: EditorChange): void {
+    for (const op of change.transaction.ops) {
+      const selection = this.#dragged && mapSelection(this.#dragged.selection, { op });
+      this.#dragged = this.#dragged && selection && { ...this.#dragged, selection };
+    }
     // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
     if (this.isComposing || this.#compositionBlock) {
       this.#transactionsDuringComposition.push(change.transaction);
@@ -1070,7 +1078,42 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #onDragStart(event: DragEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
     const range = this.#selectedRange();
-    if (range && event.target instanceof Node && event.target.nodeType === Node.TEXT_NODE && range.intersectsNode(event.target)) this.#putOwnCopy(range, event.dataTransfer);
+    if (!range || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !range.intersectsNode(event.target)) return;
+    this.readDOMSelection();
+    this.#dragged = { selection: this.controller.selection, key: Math.random().toString(36) };
+    this.#putOwnCopy(range, event.dataTransfer);
+    event.dataTransfer.setData(DRAG_TYPE, this.#dragged.key);
+  }
+
+  /** Text dragged within the editor moves (or is copied, with the platform's key for it) in one step; what comes from elsewhere is pasted where it is dropped. */
+  #onDrop(event: DragEvent): void {
+    // A drag whose text was drawn again meanwhile ends without a dragend, so what is dropped says whether it is that text.
+    const dragged = this.#dragged?.key === event.dataTransfer?.getData(DRAG_TYPE) ? this.#dragged?.selection : undefined;
+    this.#dragged = null;
+    if (event.defaultPrevented || this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
+    const html = event.dataTransfer?.getData("text/html") ?? "";
+    const text = event.dataTransfer?.getData("text/plain") ?? "";
+    if (!dragged && !html && !text) return;
+    event.preventDefault();
+    this.#commitComposition();
+    const to = this.#pointAt(event.clientX, event.clientY);
+    if (!to) return;
+    this.root.focus({ preventScroll: true });
+    if (dragged?.kind === "text") this.run("moveContent", { anchor: dragged.anchor, head: dragged.head, to, isCopy: event.dataTransfer?.dropEffect === "copy" });
+    else {
+      this.setSelection({ kind: "text", anchor: to, head: to });
+      this.#paste(html, text);
+    }
+    this.syncDOMSelection();
+  }
+
+  /** The place in the text nearest a point of the viewport. */
+  #pointAt(x: number, y: number): Point | null {
+    const doc = this.root.ownerDocument as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    const position = doc.caretPositionFromPoint?.(x, y);
+    if (position) return this.root.contains(position.offsetNode) ? this.mapping.pointFromDOM(position.offsetNode, position.offset) : null;
+    const range = doc.caretRangeFromPoint?.(x, y);
+    return range && this.root.contains(range.startContainer) ? this.mapping.pointFromDOM(range.startContainer, range.startOffset) : null;
   }
 
   #selectedRange(): Range | null {
@@ -1394,6 +1437,9 @@ function union(rects: DOMRect[]): Rect {
   const bottom = Math.max(...rects.map((r) => r.bottom));
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
+
+/** Marks a drag as text of the editor it started in. */
+const DRAG_TYPE = "application/x-molat-drag";
 
 /** Elements that act on a click themselves. */
 const CONTROLS = "a[href], button, input, select, textarea, iframe, summary, [contenteditable=''], [contenteditable='true'], [tabindex]";
