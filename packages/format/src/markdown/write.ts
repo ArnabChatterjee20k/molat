@@ -13,6 +13,7 @@ import { withoutCommentAnchors } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
 import { withSafeUrls } from "../url.ts";
 import { own } from "../own.ts";
+import { append } from "../append.ts";
 
 export interface MarkdownWriteOptions {
   /** Write each block's id as an HTML comment (Molat Markdown). Default false: plain Markdown. */
@@ -115,7 +116,7 @@ class MarkdownWriter {
       // Only a list starting at 1 can follow text without one (CommonMark's paragraph interruption rule).
       const canInterrupt = kind === "bullet" || (kind === "ordered" && (block.attrs?.start ?? 1) === 1);
       if (i > 0 && !(isInListItem && canInterrupt && followsText)) lines.push("");
-      lines.push(...this.block(block, parentType, i === 0 ? path : [], alternate));
+      append(lines, this.block(block, parentType, i === 0 ? path : [], alternate));
       previousList = kind ? { kind, alternate } : undefined;
     });
     return lines;
