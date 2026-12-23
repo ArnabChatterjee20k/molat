@@ -15,6 +15,7 @@
 //   move_block     -> the move, a "move" block suggestion on the block, and an empty block suggested for
 //                     removal (`moved`) in its former place, where rejecting puts it back. Moved back there
 //                     by the end of a transaction, it has no suggestion any more
+//                     (a list item too, so indenting and outdenting are suggested moves)
 //   add_mark, remove_mark -> formatting stays a direct edit (bold is applied, not suggested, until
 //                     format suggestions come with #352); of the review marks themselves it is
 //                     refused, since only suggestion mode and the review commands write those
@@ -533,6 +534,7 @@ function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   if (keptTextNear(view, source.id, "before")?.id !== into.id) return suggestionUnsupported("joining blocks that are not next to each other");
   // Suggested to join that block already, by anyone, as with a block already suggested for removal.
   if (pending?.kind === "join") return ok();
+  mode.mayHoldJoins = true;
   // Accepting the join moves the text into the block before. Into a suggested new block itself that
   // is safe (see mergeText in commands.ts); inside a suggested new container it is not.
   const intoInserted = insertedAround(d, into.id);
@@ -664,9 +666,12 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
     const origin = originOf(view, block);
     if (origin) return removeSplit(d, mode, block, origin);
   }
+  // The item would have to be what it was before its list is.
+  if (pending?.kind === "set" && isListItemType(d, block.type) && changesItemType(d, placeOf(view, block.id)!.parentId)) return suggestionUnsupported("removing an item from a list whose type is suggested to change");
   // A suggested type change goes with the removal: rejecting it gives back the block as it was.
   const before = pending?.kind === "set" && pending.previous ? { blockType: pending.previous.blockType, attrs: pending.previous.attrs ?? {} } : {};
-  return plain(d, { type: "set_block", blockId: block.id, ...before, suggestion: removalOf(d, block) });
+  const marked = plain(d, { type: "set_block", blockId: block.id, ...before, suggestion: removalOf(d, block) });
+  return marked.ok && pending?.kind === "set" ? fitItems(d, block.id) : marked;
 }
 
 /** Suggests removing an own suggested split: the split is taken back, and the text it moved is struck in the block it came from. */
@@ -703,6 +708,11 @@ function suggestBlockChange(d: Draft, mode: SuggestionMode, op: Extract<Operatio
     return plain(d, { ...op, suggestion: pending.kind === "move" ? move : null });
   }
   if (type === block.type && attrsEqual(attrs, block.attrs)) return plain(d, op);
+  const { listItems } = d.state.schema;
+  if (listItems.get(type) !== listItems.get(block.type) && peekBlock(view, block.id)!.children?.some((child) => child.suggestion?.kind === "remove")) {
+    // What is suggested for removal keeps its type, which the changed list can't hold.
+    return suggestionUnsupported("changing the type of a list with an item suggested to be removed or moved");
+  }
   if (block.suggestion !== undefined && !(isOwn && pending.kind === "move")) return pendingChange(block);
   const previous = { blockType: block.type, ...(block.attrs !== undefined && Object.keys(block.attrs).length > 0 ? { attrs: block.attrs } : {}) };
   // A block suggested to move keeps that suggestion, which holds both changes.
@@ -819,13 +829,13 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   if (place.parentId === target && place.index === op.index) return ok();
   mode.hasMoves = true;
   // A suggested join is to the block before it, which must stay the same one.
-  const joined = joinAcrossEdge(view, block);
+  mode.mayHoldJoins ??= findBlockSuggestions(view.doc).some(({ kind }) => kind === "join");
+  const joined = joinAcrossEdge(d, block);
   if (joined) return pendingChange(joined);
   // A block whose former place is in this one could not be put back there from inside it.
   for (let current = target; current !== null; current = placeOf(view, current)!.parentId) {
     const container = shellOf(view, current)!;
-    const spot = formerPlaceOf(view, container);
-    if (spot && isWithin(view, spot.id, block.id)) return pendingChange(container);
+    if (goesBackInto(view, container, block.id)) return pendingChange(container);
   }
   const around = target === null ? undefined : insertedAround(d, target);
   const own = ownInsertedAround(d, block.id, mode.actor);
@@ -841,9 +851,10 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     return plain(d, { type: "set_block", blockId: block.id, suggestion: { ...blockSuggestionOf(mode, "insert"), ...(own.suggestion!.holdsKept ? { holdsKept: true } : {}) } });
   }
   if (isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
-  if ([...d.state.schema.listItems.values()].includes(block.type)) return suggestionUnsupported("moving a list item");
   const inserted = insertedAround(d, block.id);
   if (inserted) return pendingChange(inserted);
+  // Once the type change is rejected, the list could not hold the item, or the place it left, as it is now.
+  if (isListItemType(d, block.type) && (changesItemType(d, place.parentId) || changesItemType(d, target))) return suggestionUnsupported("moving an item in a list whose type is suggested to change");
   const pending = pendingSuggestion(block);
   if (block.suggestion !== undefined && (pending === undefined || !isOwnSuggestion(pending, mode.actor) || pending.kind === "join")) return pendingChange(block);
   const held = holdKept(d, target);
@@ -878,16 +889,46 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   return suggestion ? plain(d, { type: "set_block", blockId: block.id, suggestion }) : ok();
 }
 
+function isListItemType(d: Draft, type: string): boolean {
+  return [...d.state.schema.listItems.values()].includes(type);
+}
+
+/** Whether a list is suggested to change to a type with other items, such as bullets to to-dos. */
+function changesItemType(d: Draft, listId: BlockId | null): boolean {
+  const list = listId === null ? undefined : shellOf(d.run.view, listId)!;
+  const previous = list && pendingSuggestion(list)?.previous;
+  const { listItems } = d.state.schema;
+  return previous !== undefined && listItems.get(previous.blockType) !== listItems.get(list!.type);
+}
+
+/** Whether a block suggested to move goes back into `containerId`: at once, or once the blocks around its former place have gone back too. */
+function goesBackInto(view: DocView, block: BlockWithSuggestion, containerId: BlockId): boolean {
+  const seen = new Set<BlockId>();
+  const stack = [block];
+  while (stack.length > 0) {
+    const spot = formerPlaceOf(view, stack.pop()!);
+    for (let id = spot?.id ?? null; id !== null && !seen.has(id); id = placeOf(view, id)!.parentId) {
+      if (id === containerId) return true;
+      seen.add(id);
+      stack.push(shellOf(view, id)!);
+    }
+  }
+  return false;
+}
+
 /** Makes a move, unless it puts the block between a block suggested to join and the one it joins. */
 function moveApart(d: Draft, op: Extract<Operation, { type: "move_block" }>, block: Block): Result {
   const moved = plain(d, op);
   if (!moved.ok) return moved;
-  const separated = joinAcrossEdge(d.run.view, block);
+  const separated = joinAcrossEdge(d, block);
   return separated ? pendingChange(separated) : ok();
 }
 
 /** The block suggested to join across an edge of `block`, if any: its first text to what is before it, or the text after it to its last. */
-function joinAcrossEdge(view: DocView, block: Block): Block | undefined {
+function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
+  // The text after a block may be far: past every place that the items of a long list left.
+  if (!d.suggest!.mayHoldJoins) return undefined;
+  const view = d.run.view;
   const first = keptTextIn(block, "first");
   if (!first) return undefined;
   if (first.suggestion?.kind === "join") return first;
@@ -898,7 +939,7 @@ function joinAcrossEdge(view: DocView, block: Block): Block | undefined {
 
 /**
  * Puts a block suggested to move back in its former place, with `suggestion` (default: none) in place
- * of the move. A type changed with the move changes back too, unless `keepsType`. When the former place
+ * of the move. A type changed with the move changes back too, unless `keepsType` or the list it is in then can't hold it. When the former place
  * is gone or can't take the block (a concurrent edit), the block stays where it is.
  */
 export function putBack(d: Draft, block: BlockWithSuggestion, { suggestion = null, keepsType = false, spot = formerPlaceOf(d.run.view, block) }: { suggestion?: BlockSuggestion | null; keepsType?: boolean; spot?: Block | undefined } = {}): Result {
@@ -908,12 +949,35 @@ export function putBack(d: Draft, block: BlockWithSuggestion, { suggestion = nul
     const to = placeOf(view, spot.id)!;
     const own = placeOf(view, block.id)!;
     const index = own.parentId === to.parentId && own.index < to.index ? to.index - 1 : to.index;
-    if (mayHold(d, to.parentId, previous?.blockType ?? block.type) && addOperation(d, { type: "move_block", blockId: block.id, parentId: to.parentId, index }).ok) {
+    if ([previous?.blockType ?? block.type, block.type].some((type) => mayHold(d, to.parentId, type)) && addOperation(d, { type: "move_block", blockId: block.id, parentId: to.parentId, index }).ok) {
       const cleared = plain(d, isFormerPlace(blockOf(view, spot.id)!) ? { type: "remove_block", blockId: spot.id } : { type: "set_block", blockId: spot.id, suggestion: null });
       if (!cleared.ok) return cleared;
     }
   }
-  return plain(d, { type: "set_block", blockId: block.id, ...(previous ? { blockType: previous.blockType, attrs: previous.attrs ?? {} } : {}), suggestion });
+  const changesBack = previous !== undefined && mayHold(d, placeOf(view, block.id)!.parentId, previous.blockType);
+  const back = plain(d, { type: "set_block", blockId: block.id, ...(changesBack ? { blockType: previous.blockType, attrs: previous.attrs ?? {} } : {}), suggestion });
+  return back.ok && changesBack ? fitItems(d, block.id) : back;
+}
+
+/** Gives the items of a list that got its former type back the type it holds: those that changed with it, and those added since. */
+export function fitItems(d: Draft, listId: BlockId): Result {
+  const list = blockOf(d.run.view, listId)!;
+  const itemType = d.state.schema.listItems.get(list.type);
+  if (itemType === undefined) return ok();
+  for (const item of list.children ?? []) {
+    const { id, type, attrs } = item;
+    const suggestion = pendingSuggestion(item);
+    if (type === itemType || !isListItemType(d, type)) continue;
+    const op = { type: "set_block", blockId: id, blockType: itemType } as const;
+    const { previous, ...change } = suggestion ?? {};
+    const fitted =
+      previous?.blockType === itemType
+        ? plain(d, { ...op, attrs: previous.attrs ?? {}, suggestion: suggestion!.kind === "set" ? null : (change as BlockSuggestion) })
+        : // One moved here has the type it goes back with.
+          plain(d, { ...op, attrs: {}, ...(suggestion?.kind === "move" && !previous ? { suggestion: { ...suggestion, previous: { blockType: type, ...(attrs ? { attrs } : {}) } } } : {}) });
+    if (!fitted.ok) return fitted;
+  }
+  return ok();
 }
 
 /** Whether only blocks that are gone lie between a block and its former place. */

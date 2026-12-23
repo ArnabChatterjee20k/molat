@@ -1,6 +1,6 @@
 // The view on the real engine, with handles for the view's e2e tests (editing.spec.ts and others).
 import { readPastedHtml, readPastedText } from "@molat/elements/paste-html";
-import { createEditor, isTextRun, type Block, type Doc, type Editor } from "@molat/engine";
+import { createEditor, isTextRun, type Block, type Doc, type Editor, type RunOptions } from "@molat/engine";
 import { mountView, type EditorView, type InputMode } from "@molat/view";
 
 /** A command the view ran, as the e2e tests read it. */
@@ -105,9 +105,9 @@ const run = editor.run.bind(editor);
 // The headless editor can't measure or focus, so the view does; every command run is recorded for the tests.
 const controller = Object.assign(editor, {
   calls,
-  run: (command: string, args?: Readonly<Record<string, unknown>>) => {
+  run: (command: string, args?: Readonly<Record<string, unknown>>, options?: RunOptions) => {
     calls.push(args ? { command, args } : { command });
-    return run(command, args);
+    return run(command, args, options);
   },
   rectOf: (target: Parameters<Editor["rectOf"]>[0]) => view.rectOf(target),
   focus: () => view.focus(),

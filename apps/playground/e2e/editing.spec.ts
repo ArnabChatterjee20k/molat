@@ -112,8 +112,10 @@ test("pastes plain text with line breaks as blocks", async ({ page }) => {
   });
   expect(await docText(page)).toBe("oA\nBne\ntwo");
   expect(await domBlocks(page)).toEqual(["oA", "Bne", "two"]);
-  // The engine has no "paste" command yet (#38), so the view inserts the lines itself; packages/view tests the command path.
-  expect((await commands(page)).slice(-3)).toEqual([{ command: "insertText", args: { text: "A" } }, { command: "splitBlock" }, { command: "insertText", args: { text: "B" } }]);
+  // One command, so one undo takes the paste back.
+  expect((await commands(page)).slice(-1)).toEqual([{ command: "insertText", args: { text: "A\nB" } }]);
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await docText(page)).toBe("one\ntwo");
 });
 
 test("'> ' starts a quote with a line beside it, and Enter twice leaves it", async ({ page }) => {

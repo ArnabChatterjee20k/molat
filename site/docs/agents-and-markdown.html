@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Agents and Markdown</title>
 <meta name="description" content="Molat Markdown: CommonMark plus GFM tables, task lists and strikethrough, with every block's id in an HTML comment, so agents can edit by id.">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -136,14 +138,14 @@ else console.error(result.error.code, result.error.fix);</pre>
 <pre id="code-26">a {++new++}{&gt;&gt;s:s1 a:user:ann&lt;&lt;}{--old--}{&gt;&gt;s:s1 a:agent:claude m:claude-1 r:run7&lt;&lt;} text {==anchored==}{&gt;&gt;t:t1&lt;&lt;}.</pre>
 </div>
 <p>A suggestion on a whole block (new, split, joined, removed, moved or retyped) is in the comment that names the block: <code>New text &lt;!-- b:p2 suggestion:{"kind":"insert","suggestion":"s1","author":{"kind":"user","id":"ann"}} --&gt;</code>. The block stands where the editor shows it, and nobody has accepted it yet.</p>
-<p>Input can come from anyone, so readers drop suggestions and comment anchors by default and keep the text and the blocks. Pass <code>{ keepReviewMarks: true }</code> to <code>fromMarkdown</code> only for text your own writer wrote. Without <code>ids</code>, <code>toMarkdown</code> writes the document as if every pending suggestion were rejected; <code>suggestions: "accepted"</code> writes it as if every one were accepted. <code>toHTML</code>, <code>exportPdf</code>, <code>exportSlidesPdf</code> and <code>exportPptx</code> take the same option and default, and <code>exportDocx</code> takes it as <code>suggestionsAs</code>; its <code>"markup"</code> writes suggested text, and the text of new and removed blocks, as Word's tracked changes.</p>
+<p>Input can come from anyone, so readers drop suggestions and comment anchors by default and keep the text and the blocks. Pass <code>{ keepReviewMarks: true }</code> to <code>fromMarkdown</code> only for text your own writer wrote. Without <code>ids</code>, <code>toMarkdown</code> writes the document as if every pending suggestion were rejected; <code>suggestions: "accepted"</code> writes it as if every one were accepted. <code>toHTML</code>, <code>exportPdf</code>, <code>exportSlidesPdf</code> and <code>exportPptx</code> take the same option and default, and <code>exportDocx</code> takes it as <code>suggestionsAs</code>; its <code>"markup"</code> writes suggestions as Word's own tracked changes, for text and for new, removed, split, joined, moved and restyled blocks. <code>importDocx</code> reads them back as suggestions.</p>
 </section>
 
 <section id="limits" class="prose">
 <h2>Limits and streaming</h2>
 <ul>
 <li><code>maxLength</code>: the longest input, in UTF-16 code units. Default 256 KiB.</li>
-<li><code>maxWork</code>: the most parsing work to accept, estimated in one pass over the text. Default 120,000, about 150 ms of parsing.</li>
+<li><code>maxWork</code>: the most parsing work to accept, estimated in one pass over the text. Default 120,000, about 150 ms of parsing. For HTML it counts elements, attributes and pieces of text, and has no default.</li>
 <li>Past either limit, the reader returns a <code>too_large</code> error instead of working on.</li>
 </ul>
 <p>For AI answers that arrive in pieces, <code>createMarkdownStreamReader</code> turns streamed Markdown into whole blocks, and <code>startStreamSession</code> inserts them into an editor as they complete. Inserts are made as the editor's actor, so one undo removes the answer, and <code>cancel()</code> takes it back.</p>

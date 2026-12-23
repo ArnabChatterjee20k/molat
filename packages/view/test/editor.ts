@@ -1,6 +1,6 @@
 // The real engine for view tests: a headless editor from @molat/engine, with the handles the
 // tests read. The view measures and focuses, so rectOf and focus go to the mounted view.
-import { createEditor, isTextRun, type Block, type Doc, type Editor, type Selection } from "@molat/engine";
+import { createEditor, isTextRun, type Block, type Doc, type Editor, type RunOptions, type Selection } from "@molat/engine";
 import type { EditorView } from "../src/index.ts";
 
 /** A command the view ran, as the tests read it. */
@@ -26,9 +26,9 @@ export function createTestEditor(doc: Doc, selection?: Selection): TestEditor {
   const testEditor: TestEditor = Object.assign(editor, {
     calls,
     view: undefined as EditorView | undefined,
-    run: (command: string, args?: Readonly<Record<string, unknown>>) => {
+    run: (command: string, args?: Readonly<Record<string, unknown>>, options?: RunOptions) => {
       calls.push(args ? { command, args } : { command });
-      return run(command, args);
+      return run(command, args, options);
     },
     rectOf: (target: Parameters<Editor["rectOf"]>[0]) => testEditor.view?.rectOf(target) ?? null,
     focus: () => testEditor.view?.focus(),

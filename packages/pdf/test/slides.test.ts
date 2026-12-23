@@ -129,6 +129,17 @@ describe("exportSlidesPdf", () => {
     }
   });
 
+  it("keeps a tall table row that fits in smaller type on one page, below the title (#871)", async () => {
+    const side: Block = { id: "side", type: "table_cell", children: [p(text("side"))] };
+    for (const count of [18, 20, 24]) {
+      const cell: Block = { id: "cell", type: "table_cell", children: rows(count) };
+      const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell, side] }] };
+      const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Title")), table)));
+      expect(read.pageCount, `${count} lines`).toBe(1);
+      expect(lineNumbers(read.text)).toHaveLength(count);
+    }
+  });
+
   it("goes on over several pages with a table row longer than a slide, and keeps its text (#871)", async () => {
     const cell: Block = { id: "cell", type: "table_cell", children: rows(80) };
     const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] };
@@ -173,6 +184,12 @@ describe("exportSlidesPdf", () => {
     const textNotes = doc(h(1, text("Only")), { id: "t", type: "aside", content: [text("Inline aside")] });
     expect((await readPdf(await exportSlidesPdf(textNotes, { notesType: "aside", notesPages: true }))).pageTexts[1]).toContain("Inline aside");
   });
+});
+
+it("pages keep their own text and order when there are more than are compressed at once", async () => {
+  const { pageTexts } = await readPdf(await exportSlidesPdf(doc(...Array.from({ length: 40 }, (_, i) => h(1, text(`Slide ${i}.`))))));
+  expect(pageTexts).toHaveLength(40);
+  pageTexts.forEach((page, i) => expect(page).toContain(`Slide ${i}.`));
 });
 
 describe("exportSlidesPdf on worst-case input", () => {
@@ -230,4 +247,53 @@ it("leaves out the empty blocks that keep the former places of blocks suggested 
   const contents = async (bytes: Uint8Array) => pageContents(bytes);
   expect(await contents(await exportSlidesPdf(doc(a, spot, moved, b)))).toEqual(await contents(await exportSlidesPdf(doc(a, moved, b))));
   expect(await contents(await exportPdf(doc(a, spot, moved, b)))).toEqual(await contents(await exportPdf(doc(a, moved, b))));
+});
+
+describe("a chart on a slide of the PDF (#864)", () => {
+  const spec = { version: 1, type: "column", x: "Region", y: ["Sales"], title: "Sales by region", alt: "The sales chart" };
+  const rows = [["Region", "Sales"], ["North", "120"], ["South", "80"], ["East", "95"], ["West", "60"]];
+  const salesTable: Block = {
+    id: "sales",
+    type: "table",
+    children: [
+      ...rows[0]!.map((_, c): Block => ({ id: `sales-c${c}`, type: "table_column" })),
+      ...rows.map((cells, r): Block => ({
+        id: `sales-r${r}`,
+        type: "table_row",
+        attrs: { header: r === 0 },
+        children: cells.map((value, c): Block => ({ id: `sales-r${r}c${c}`, type: "table_cell", attrs: { column: `sales-c${c}` }, children: [p(text(value))] })),
+      })),
+    ],
+  };
+  const chart = (attrs: Record<string, unknown> = {}): Block => ({ id: "chart", type: "chart", attrs: { spec, csv: "Region,Sales\nNorth,120\nSouth,80\n", ...attrs } as Block["attrs"] });
+  /** The first series colour of the charts package's light theme, as the PDF writes it. */
+  const bar = "0.145 0.49 0.878 rg";
+
+  it("is drawn on the slide's one page under a heading, a line of text and a table", async () => {
+    const bytes = await exportSlidesPdf(doc(h(1, text("Sales")), p(text("This quarter.")), salesTable, chart()));
+    const read = await readPdf(bytes);
+    expect(read.pageCount).toBe(1);
+    expect(read.pageTexts[0]).toContain("Sales by region");
+    expect(pageContents(bytes)[0]).toContain(bar);
+  });
+
+  it("shrinks with the text when several charts share a slide", async () => {
+    const charts = [1, 2, 3].map((n) => ({ ...chart({ spec: { ...spec, title: `Chart ${n}` } }), id: `chart${n}` }));
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Three")), ...charts)));
+    expect(read.pageCount).toBe(1);
+    for (const n of [1, 2, 3]) expect(read.pageTexts[0]).toContain(`Chart ${n}`);
+  });
+
+  it("shows its table's data as it is now, also when the table is on another slide", async () => {
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Data")), salesTable, h(1, text("Chart")), chart({ csv: "Region,Sales\nStale,1\n", source: { tableId: "sales" } }))));
+    expect(read.pageTexts[1]).toContain("West");
+    expect(read.pageTexts[1]).not.toContain("Stale");
+  });
+
+  it("draws the arrow before a KPI's change instead of a question mark", async () => {
+    const kpi = chart({ spec: { version: 1, type: "kpi", x: "Month", y: ["Sales"] }, csv: "Month,Sales\n2024-01,100\n2024-02,150\n" });
+    const read = await readPdf(await exportPdf(doc(kpi)));
+    expect(read.text).toContain("+50% vs Jan 2024");
+    expect(read.text).not.toContain("?");
+  });
 });
