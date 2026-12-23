@@ -309,6 +309,20 @@ it.each(ways)("keeps what someone typed in a pasted list after they deleted as m
   expect(session.shown).not.toMatch(/[AB]/);
 });
 
+it.each(ways.flatMap((way) => ([["splitBlock", undefined], ["toggleContainer", { type: "blockquote" }]] as const).map(([command, args]) => [command, args, ...way] as const)))("undoes an outdent that moved a line below text after its list, once %s with %j there is undone (%s, %s)", (command, args, path, sharing) => {
+  const nested: Block = { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("a", "one"), list("n", "sub"), paragraph("b", "after")] }] };
+  const session = new Session(path, sharing, nested);
+  const before = session.shown;
+  expect(session.run(ann, "outdent", undefined, [1, 0])).toBe(true);
+  expect(session.shown).toBe("list(item(one after) item(sub))");
+  for (const who of [ann, ben]) {
+    expect(session.run(who, command, args, [2, 1])).toBe(true);
+    expect(session.undo(who)).toBe("done");
+  }
+  expect(session.undo(ann)).toBe("done");
+  expect(session.shown).toBe(before);
+});
+
 describe("undo of a suggested quote that someone else pressed Enter in", () => {
   const [annSuggests, benSuggests] = actors.map((actor) => createSuggestionMode(actor, null));
   const start: readonly Block[] = [paragraph("a", "ab"), paragraph("b", "tail")];
