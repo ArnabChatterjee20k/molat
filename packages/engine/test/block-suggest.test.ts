@@ -1154,4 +1154,26 @@ describe("untrusted input", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
     expect(value).toBe(20_000);
   });
+
+  // Each new line used to read the whole document to find the splits made off the line before (#764).
+  it("inserts 4,000 lines in a document of 20,000 paragraphs within the time budget, and takes them back", () => {
+    const others = Array.from({ length: 20_000 }, (_, i) => ({ id: `o${i}`, type: "paragraph", content: [{ text: "x" }] }));
+    const { doc } = createState({ doc: { blocks: [{ id: "b0", type: "paragraph", content: [{ text: "ab" }] }, ...others] } });
+    const lines = Array.from({ length: 4000 }, (_, i) => `line ${i}`);
+    const insert = () => {
+      const editor = createEditor({ doc, selection: caretAt("b0", 1), actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.run("insertText", { text: lines.join("\n") }));
+      return editor;
+    };
+    insert(); // warm-up
+    const { ms, value: editor } = timeFastest(insert);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(editor.doc.blocks).toHaveLength(20_001 + 3999);
+    expect(contentText(editor.doc.blocks[3999]!.content!)).toBe("line 3999b");
+    const suggestions = [...new Set([...findSuggestions(editor.doc).map((found) => found.id), ...findBlockSuggestions(editor.doc).map((found) => found.suggestion)])];
+    const reviewing = createEditor({ doc: editor.doc, actor: reviewer });
+    expectOk(reviewing.run("rejectSuggestions", { suggestions }));
+    expect(reviewing.doc).toEqual(doc);
+  });
 });

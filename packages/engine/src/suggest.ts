@@ -39,6 +39,7 @@ import type { BlockPlace, Operation, Result } from "./operation.ts";
 import { removalHash } from "./removal-changes.ts";
 import { fail, ok } from "./result.ts";
 import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
+import { SplitOrigins } from "./split-origins.ts";
 import { isTableStructureType } from "./table.ts";
 import { addOperation } from "./state.ts";
 import type { Draft, SuggestionMode, SuggestionRun } from "./state.ts";
@@ -455,14 +456,7 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
 /** Points every split suggestion made off `from` at `to` instead. */
 function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
   const { view } = d.run;
-  // Only looked at before the first change: a range over many splits comes here for each of them.
-  const splits: BlockId[] = [];
-  const stack = [...peekSiblings(view, null)].reverse();
-  while (stack.length > 0) {
-    const block = stack.pop()!;
-    if (block.suggestion?.kind === "split" && block.suggestion.from === from && block.id !== to) splits.push(block.id);
-    for (let i = (block.children?.length ?? 0) - 1; i >= 0; i--) stack.push(block.children![i]!);
-  }
+  const splits = (d.splitOrigins ??= new SplitOrigins(d.run)).madeOff(from).filter((id) => id !== to);
   for (const blockId of splits) {
     const moved = plain(d, { type: "set_block", blockId, suggestion: { ...peekBlock(view, blockId)!.suggestion!, from: to } });
     if (!moved.ok) return moved;
