@@ -252,6 +252,7 @@ describe("commands (property)", () => {
     setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     toggleContainer: () => ({ type: "blockquote" }),
+    setColumns: (r) => ({ count: 1 + r.int(3) }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
     insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
     acceptSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
