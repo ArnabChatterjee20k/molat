@@ -194,6 +194,9 @@ describe("linear undo and redo (property)", () => {
           [1379245753, 25],
           [-2111769045, 20], // text put in one line of an inserted list, and as much taken out of another (#741)
           [714053767, 15], // an empty line between two that a deletion joined, typed in since: mapping puts it below both (#741)
+          [-528795497, 26], // a redone Enter that put the rest of the line below someone else's: undoing it takes that back past theirs (#771)
+          [-1522218157, 17], // a redone deletion that empties a line and then joins it: it goes, whatever is between (#771)
+          [-1247061318, 30], // the same (#771)
           [-754973703, 15], // a list that moved a line above an empty one, typed in since (#741)
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
           [-603319262, 21], // typed before text that the step put back, next to where it took some out (#682)

@@ -3680,8 +3680,8 @@ class LineOrder {
  * before the undo, `doc` the one so far, and `origin` the block that was split.
  */
 function joinInOrder(doc: DocView, lines: LineOrder, op: Extract<Operation, { type: "merge_block" }>, origin: BlockId, isMoved: boolean, isRejoined: boolean): readonly Operation[] {
-  // Without text, the line can go from anywhere.
-  if (lines.isEmpty(op.blockId)) return [op];
+  // Without text, the line can go from anywhere. The step can have taken its text out just now.
+  if (lines.isEmpty(op.blockId) || contentLength(peekBlock(doc, op.blockId)?.content ?? []) === 0) return [op];
   // Someone who moved a line past text meant to. Otherwise, undos and an empty line that left its list can have put it there (#771).
   if (op.intoBlockId === origin) return lines.isParted(origin, op.blockId) || (!isMoved && lines.isApart(origin, op.blockId)) ? [] : [op];
   // When undoing an Enter put the line back into the one above, the two are one line, whatever the step put below it.
@@ -4112,6 +4112,8 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const ownLines = new Set<BlockId>();
   const putIn = new Set<BlockId>();
   const holdsOwnLine = new Set<BlockId | null>();
+  // The lines that the step itself moved past others in their block, as redoing an Enter can: they go back past them.
+  const passedOn = new Set<BlockId>();
   for (const { applied: { op } } of own) {
     if (op.type === "split_block") {
       ownLines.add(op.newBlockId);
@@ -4120,6 +4122,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (op.type !== "move_block") continue;
     if (staying.has(op.blockId)) stayingIn.add(op.parentId);
     if (ownLines.has(op.blockId)) holdsOwnLine.add(op.parentId);
+    if (op.from?.parentId === op.parentId && op.from.index !== op.index) passedOn.add(op.blockId);
   }
   // Read only when a line is joined or a block stays: most steps do neither.
   let known: Set<BlockId> | null = null;
@@ -4190,7 +4193,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
       if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, origin, movedIn);
       lines ??= new LineOrder(state.doc, added(), putIn, placed());
-      return joinInOrder(view(draft), lines, op, reverted.blockId, isMovedSince(op.blockId) || (!lines.isEmpty(reverted.blockId) && isMovedSince(reverted.blockId)), rejoined().has(reverted.blockId));
+      return joinInOrder(view(draft), lines, op, reverted.blockId, passedOn.has(op.blockId) || isMovedSince(op.blockId) || (!lines.isEmpty(reverted.blockId) && isMovedSince(reverted.blockId)), rejoined().has(reverted.blockId));
     });
     if (rebase.isGuess) found.isGuess = true;
     // Without a line to join it to, the line can still go back to where that was.
