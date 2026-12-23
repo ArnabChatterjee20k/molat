@@ -15,12 +15,12 @@ export function slashMenuFor(element: HTMLElement, controller: unknown): MolatSl
 }
 
 /** What the tools use from modules the page has loaded already. */
-export const imageToolParts = { closeForReading, focusText, icons, imageAlign, imageCaption, markInstant, mediaName, runEdit, setMarkup, slashMenuFor };
+export const imageToolParts = { closeForReading, focusText, icons, imageAlign, imageCaption, markInstant, mediaName, runEdit, setMarkup };
 
 type BlockEdit = NonNullable<BlockOptions["edits"]>[number];
 
-export const captionEdit: BlockEdit = { value: "caption", label: (block) => (imageCaption(block.attrs) ? "Edit caption" : "Add caption") };
-export const replaceEdit: BlockEdit = { value: "replace", label: () => "Replace", isOffered: (menu) => slashMenuFor(menu, menu.controller) !== undefined };
+export const captionEdit: BlockEdit = { value: "caption", label: (block) => (imageCaption(block.attrs) ? "Edit caption" : "Add caption"), field: { label: "Caption", text: imageCaption, savesWhenLeft: true } };
+export const replaceEdit: BlockEdit = { value: "replace", label: () => "Replace", isOffered: (menu) => slashMenuFor(menu, menu.controller) !== undefined, start: (menu, block) => slashMenuFor(menu, menu.controller)?.replaceSource(block) };
 export const editCaptionAt = (target: Element): string | null => (target.closest("figure > figcaption") ? "caption" : null);
 export const loadImageTools = async () => {
   const { imageTools } = await import("./image-tools.ts");
@@ -37,8 +37,8 @@ export const imageOptions: BlockOptions = {
   },
   edits: [
     captionEdit,
-    { value: "alt", label: () => "Alt text" },
-    { value: "size", label: () => "Resize" },
+    { value: "alt", label: () => "Alt text", field: { label: "Alt text", text: (attrs) => (typeof attrs?.alt === "string" ? attrs.alt : "") } },
+    { value: "size", label: () => "Resize", field: { label: "Image width" } },
     replaceEdit,
   ],
   drawnIn: "img",
