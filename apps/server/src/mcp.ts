@@ -456,7 +456,8 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
       return failure({
         code: "comment_not_stored",
         message: kind === undefined ? "The comment store did not confirm the comment." : `The comment store refused the comment (${kind}).`,
-        fix: kind === undefined || kind === "offline" || kind === "unavailable" || kind === "rate-limited" ? "Retry later." : "Tell the operator, or the person you work for.",
+        // Without an answer, the store may still have kept it.
+        fix: kind === undefined ? "The comment may have been stored all the same: tell the person you work for, or have them look before you send it again." : kind === "offline" || kind === "unavailable" || kind === "rate-limited" ? "Retry later." : "Tell the operator, or the person you work for.",
         ...(kind === undefined ? {} : { details: { kind } }),
       });
     }

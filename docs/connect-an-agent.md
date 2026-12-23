@@ -57,14 +57,14 @@ With `suggest: true`, `insert_blocks`, `replace_text` and `patch_document` make 
 
 - Text suggested for removal stays in its block until the suggestion is accepted, and new text goes after it. The later operations of a patch count both, and so do the offsets of the next read.
 - Removing a block needs the hash of every block inside it too, as a direct removal does.
-- What the same agent suggested before and removes again goes for good.
+- What the same agent suggested before and removes again goes for good. What someone else wrote in it does not: it is suggested for removal, and a block with words someone else suggested can't be removed until those are accepted or rejected (`suggestion_unsupported`).
 - Formatting, and changes to the rows, columns and cells of a table, can't be suggested: they fail with `suggestion_unsupported`.
 - `read_document` shows pending suggestions with their ids: the `suggestion` field of a block, and `insertion` and `deletion` marks (`attrs.suggestion`, `attrs.author`) on text. A `comment` mark (`attrs.thread`) shows where a thread is anchored.
 
 `add_comment` keeps the thread in the comment store you give the server, with the agent as its author, and anchors it in the document. It returns the `thread` id. molat-server keeps no threads of its own, so without a store the tool is not listed. Besides the errors of an edit, it can fail with:
 
 - `empty_range`: the range holds no text.
-- `comment_not_stored`: the store refused the comment or did not answer; `details.kind` says why when the store does. The document did not change.
+- `comment_not_stored`: the store refused the comment or did not answer; `details.kind` says why when the store does. Without a `kind` it may have stored the comment all the same, so sending it again can make a second thread. The document did not change.
 - `comment_not_anchored`: the thread `details.thread` is stored, but the text changed in the meantime, so it is not attached to it. Do not repeat it: editors list it with the words it was about.
 
 ### Charts that follow a URL

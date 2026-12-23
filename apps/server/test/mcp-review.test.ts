@@ -180,7 +180,7 @@ describe("comments over MCP", () => {
     expect(refused.value.error).toMatchObject({ code: "comment_not_stored", details: { kind: "forbidden" } });
     refusal = new Error("internal words");
     const failed = await call("comment", "add_comment", { blockId: "a", body: "x", expectedBlocks });
-    expect(failed.value.error).toMatchObject({ code: "comment_not_stored", fix: "Retry later." });
+    expect(failed.value.error).toMatchObject({ code: "comment_not_stored", fix: expect.stringContaining("may have been stored") });
     expect(JSON.stringify([refused, failed])).not.toContain("internal words");
     expect(await hashes()).toEqual(expectedBlocks);
   });
