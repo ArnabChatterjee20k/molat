@@ -1,11 +1,12 @@
-import { calloutTone, calloutTones, findBlock, findPlace, type Attrs, type Block, type BlockId, type Doc, type EditorController, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
 import "@ui-sdk/web/menu";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
+import { imageOptions } from "./image-options.ts";
 import { markInstant } from "./input-modality.ts";
 import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
-import { focusText, screenRectOf } from "./shown-views.ts";
+import { blockElement, focusText, isInText, screenRectOf } from "./shown-views.ts";
 
 /** What someone can set on a kind of block, in its options menu. */
 export interface BlockOptions {
@@ -17,13 +18,41 @@ export interface BlockOptions {
   chosen(block: Block): string;
   /** The command that gives `block` the value. */
   choose(block: Block, value: string): BlockAction;
-  /** Takes the block away and keeps what is in it. */
+  /** What is changed on the block itself or in a field of its own, such as an image's caption. */
+  readonly edits?: readonly BlockEdit[];
+  /** Loads what does those edits, the first time a block of the kind is selected. */
+  readonly loadTools?: () => Promise<(menu: MolatBlockMenu) => BlockTools>;
+  /** The part of the block's element the button sits on, as a selector, when that isn't all of it. */
+  readonly drawnIn?: string;
+  /** The edit a click on this part of the block starts, or null. */
+  editAt?(target: Element): string | null;
+  /** Takes the block away, and keeps what is in it if it holds blocks. */
   readonly remove: { readonly label: string; action(block: Block): BlockAction };
 }
 
 interface BlockAction {
   readonly command: string;
-  readonly args: { readonly type: string; readonly attrs?: Attrs; readonly containerId: BlockId };
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+interface BlockEdit {
+  readonly value: string;
+  label(block: Block): string;
+  /** Whether the page has what the edit needs. Without it, the edit is always offered. */
+  isOffered?(menu: MolatBlockMenu): boolean;
+}
+
+/** The block a menu is for, and its element in the text. */
+export interface ShownBlock {
+  readonly block: Block;
+  readonly element: HTMLElement;
+}
+
+/** What works on a block beside its menu, such as an image's resize handles. */
+export interface BlockTools {
+  /** Puts the tools on the block, or away. Called after every change, scroll and resize. */
+  show(shown: ShownBlock | null): void;
+  start(edit: string): void;
 }
 
 const calloutOptions: BlockOptions = {
@@ -35,15 +64,17 @@ const calloutOptions: BlockOptions = {
 };
 
 /** The kinds of block with an options menu. */
-const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions]]);
+const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["image", imageOptions]]);
 
 /** The innermost block around the selection that has options, or null. Walks up from the selection, so it costs the selection's depth. */
 export function blockWithOptions(doc: Doc, selection: Selection): { readonly block: Block; readonly options: BlockOptions } | null {
   const id = selection.kind === "text" ? selection.head.blockId : selection.blockIds[0];
+  // Several selected blocks are no one image's.
+  const isSeveral = selection.kind === "blocks" && selection.blockIds.length > 1;
   for (let current: BlockId | null | undefined = id; current != null; current = findPlace(doc, current)?.parentId) {
     const block = findBlock(doc, current);
     const options = block && optionsOfType.get(block.type);
-    if (options) return { block, options };
+    if (options && !(isSeveral && current === id && !block.children)) return { block, options };
   }
   return null;
 }
@@ -75,6 +106,11 @@ export class MolatBlockMenu extends EditorElement {
   /** Frames in a row the block couldn't be measured since the last change. */
   #unmeasuredFrames = 0;
   #listening: AbortController | null = null;
+  readonly #tools = new Map<BlockOptions, BlockTools>();
+  /** The edit chosen in the menu, started once the menu has closed. */
+  #chosenEdit: string | null = null;
+  /** The current block's element, kept while it is in the page. */
+  #element: HTMLElement | null = null;
 
   protected build(): void {
     setMarkup(this, `
@@ -98,6 +134,9 @@ export class MolatBlockMenu extends EditorElement {
       markInstant(this.#content);
       if (value) this.#syncEntries();
       if (!value && reason === "escape-key" && this.controller) focusText(this.controller);
+      const edit = this.#chosenEdit;
+      this.#chosenEdit = null;
+      if (!value && edit) void this.#start(edit);
     });
     // ui-sdk's events don't bubble; the group is written later, so it is heard on the way down.
     this.#content.addEventListener(
@@ -111,7 +150,9 @@ export class MolatBlockMenu extends EditorElement {
     );
     menu.addEventListener("action", (event) => {
       const at = this.#current;
-      if (at && (event as CustomEvent).detail.value === "remove") this.#run(at.options.remove.action(at.block));
+      const { value } = (event as CustomEvent).detail;
+      if (at && value === "remove") this.#run(at.options.remove.action(at.block));
+      else if (at?.options.edits?.some((edit) => edit.value === value)) this.#chosenEdit = value;
     });
   }
 
@@ -122,9 +163,16 @@ export class MolatBlockMenu extends EditorElement {
       // The page or any scrolling box inside it moving the block; scroll events don't bubble, so capture them.
       window.addEventListener("scroll", relayout, { capture: true, passive: true, signal: events.signal });
       window.addEventListener("resize", relayout, { signal: events.signal });
+      // A picture takes its size once it has loaded.
+      window.addEventListener("load", relayout, { capture: true, signal: events.signal });
+      window.addEventListener("click", ({ target }) => {
+        const edit = target instanceof Element && this.controller && isInText(this.controller, target) ? this.#current?.options.editAt?.(target) : null;
+        if (edit) void this.#start(edit);
+      }, { signal: events.signal });
     }
     const before = this.#current?.block.id;
     this.#current = isReadOnly(controller) ? null : blockWithOptions(controller.doc, controller.selection);
+    for (const [options, tools] of this.#tools) if (options !== this.#current?.options) tools.show(null);
     if (!this.#current) {
       this.#anchorBox.hidden = true;
       closeForReading(controller, this.#menu(), this.#content);
@@ -133,6 +181,7 @@ export class MolatBlockMenu extends EditorElement {
     // Another block's settings: an open menu would silently change what it acts on.
     if (before !== undefined && before !== this.#current.block.id) closeForReading(controller, this.#menu(), this.#content);
     this.#syncEntries();
+    void this.#toolsOf(this.#current.options);
     // Laid out once the view has drawn the change; the button shows when the block can be measured.
     this.#unmeasuredFrames = 0;
     this.#scheduleLayout();
@@ -141,8 +190,32 @@ export class MolatBlockMenu extends EditorElement {
   protected override release(): void {
     this.#listening?.abort();
     this.#listening = null;
+    for (const tools of this.#tools.values()) tools.show(null);
     if (this.#frame) cancelAnimationFrame(this.#frame);
     this.#frame = 0;
+  }
+
+  /** Puts the button and the block's tools where the block is now. */
+  relayout(): void {
+    if (this.controller && this.#current) this.#layout(this.controller, this.#current);
+  }
+
+  async #toolsOf(options: BlockOptions): Promise<BlockTools | undefined> {
+    if (!this.#tools.has(options) && options.loadTools) {
+      // Without a connection the menu still works; the next change to the page tries again.
+      const create = await options.loadTools().catch(() => null);
+      if (create && !this.#tools.has(options)) this.#tools.set(options, create(this));
+      this.#scheduleLayout();
+    }
+    return this.#tools.get(options);
+  }
+
+  async #start(edit: string): Promise<void> {
+    const at = this.#current;
+    const tools = at && (await this.#toolsOf(at.options));
+    if (at?.block.id !== this.#current?.block.id) return;
+    this.relayout();
+    tools?.start(edit);
   }
 
   /** Opens the menu and moves focus into it, when the selection is in a block with options. Returns whether it did. */
@@ -180,6 +253,7 @@ export class MolatBlockMenu extends EditorElement {
           <ui-menu-group-label>${escapeHtml(options.choices.label)}</ui-menu-group-label>${values}
         </ui-menu-radio-group>
         <ui-menu-separator></ui-menu-separator>
+        ${(options.edits ?? []).map(({ value }) => `<ui-menu-item value="${value}"></ui-menu-item>`).join("")}
         <ui-menu-item value="remove">${escapeHtml(options.remove.label)}</ui-menu-item>
       `);
       this.#content.setAttribute("aria-label", options.label);
@@ -190,15 +264,20 @@ export class MolatBlockMenu extends EditorElement {
       const { command, args } = options.choose(block, item.getAttribute("value")!);
       item.toggleAttribute("disabled", !canEdit(controller, command, args));
     }
+    for (const { value, label, isOffered } of options.edits ?? []) {
+      const item = this.#content.querySelector<HTMLElement>(`ui-menu-item[value="${value}"]`)!;
+      item.textContent = label(block);
+      item.hidden = isOffered?.(this) === false;
+    }
     const removal = options.remove.action(block);
-    this.#content.querySelector("ui-menu-item")!.toggleAttribute("disabled", !canEdit(controller, removal.command, removal.args));
+    this.#content.querySelector('ui-menu-item[value="remove"]')!.toggleAttribute("disabled", !canEdit(controller, removal.command, removal.args));
   }
 
   /** Lays out again after the view has drawn the change: the controller tells its listeners first. */
   #scheduleLayout(): void {
     const layout = () => {
       this.#frame = 0;
-      if (this.controller && this.#current) this.#layout(this.controller, this.#current.block.id);
+      this.relayout();
     };
     if (this.#frame) return;
     if (typeof requestAnimationFrame === "undefined") return layout();
@@ -206,8 +285,16 @@ export class MolatBlockMenu extends EditorElement {
   }
 
   /** Puts the button in the block's top end corner; past the top of the window while the block is taller than what shows of it. */
-  #layout(controller: EditorController, id: BlockId): void {
-    const rect = screenRectOf(controller, id);
+  #layout(controller: EditorController, { block, options }: { readonly block: Block; readonly options: BlockOptions }): void {
+    const { id } = block;
+    let rect: Rect | null = screenRectOf(controller, id);
+    if (rect && options.drawnIn) {
+      if (!isInText(controller, this.#element) || this.#element?.dataset.blockId !== id) this.#element = blockElement(controller, id);
+      const drawn = this.#element?.querySelector(options.drawnIn)?.getBoundingClientRect();
+      if (drawn?.width) rect = drawn;
+    }
+    const tools = this.#tools.get(options);
+    tools?.show(rect && this.#element?.dataset.blockId === id ? { block, element: this.#element } : null);
     if (!rect) {
       this.#anchorBox.hidden = true;
       if (this.#unmeasuredFrames++ < MAX_UNMEASURED_FRAMES) this.#scheduleLayout();
@@ -216,6 +303,7 @@ export class MolatBlockMenu extends EditorElement {
     this.#unmeasuredFrames = 0;
     this.#anchorBox.hidden = false;
     const end = Math.min(rect.x + rect.width, window.innerWidth);
+    this.#anchorBox.dataset.block = block.type;
     this.#anchorBox.style.left = `${Math.max(0, end - BUTTON_SIZE - INSET)}px`;
     this.#anchorBox.style.top = `${rect.y + INSET}px`;
   }

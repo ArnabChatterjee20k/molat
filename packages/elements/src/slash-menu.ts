@@ -9,7 +9,7 @@ import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
-import { imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
+import { fitWidth, imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader, type PictureSize } from "./image-upload.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { isNetworkPath, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
@@ -67,6 +67,8 @@ export class MolatSlashMenu extends EditorElement {
   #asking: BlockChoice | null = null;
   /** The "/query" typed for the choice being asked about, removed when its value is submitted. */
   #askedQuery: TypedQuery | null = null;
+  /** The image block the picture asked for goes in, instead of a new one. */
+  #replacedImage: BlockId | null = null;
   readonly #anchor = selectionAnchor(() => this.controller);
   readonly #errorId = uniqueId("molat-slash-prompt-error");
   #assets: ImageUploader | null = null;
@@ -142,6 +144,14 @@ export class MolatSlashMenu extends EditorElement {
       this.#surface = surface;
     }
     if (this.controller && this.isConnected) this.#connectEditor(this.controller);
+  }
+
+  /** Asks for another picture for the image block `blockId`, by link or file. The block keeps its width, caption and alt text. */
+  replaceImage(blockId: BlockId): void {
+    const choice = this.#choices.find((candidate) => candidate.value === "image");
+    if (!choice) return;
+    this.#ask({ ...choice, label: "Replace image" }, null);
+    this.#replacedImage = blockId;
   }
 
   protected build(): void {
@@ -282,6 +292,7 @@ export class MolatSlashMenu extends EditorElement {
     const label = choice.input!.label;
     this.#asking = choice;
     this.#askedQuery = query;
+    this.#replacedImage = null;
     // A popover opened to report a background failure leaves focus in the text.
     if (keepsFocus) content.setAttribute("initial-focus", "none");
     else content.removeAttribute("initial-focus");
@@ -342,6 +353,7 @@ export class MolatSlashMenu extends EditorElement {
       return;
     }
     const documentId = this.documentId;
+    const replaced = this.#replacedImage;
     const count = ++this.#uploadCount;
     this.#showError(null);
     this.#setUploading(true);
@@ -362,7 +374,7 @@ export class MolatSlashMenu extends EditorElement {
       return;
     }
     const attrs = { src, width, height };
-    const isInserted = pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
+    const isInserted = replaced ? replacePicture(controller, replaced, src, result.image) : pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
     if (!isInserted) {
       forgetUpload(assets, src, documentId);
       if (isShown) this.#showError(messages.refused);
@@ -456,14 +468,16 @@ export class MolatSlashMenu extends EditorElement {
       // The "/query" goes with the value, unless someone changed it while the field was open.
       const query = this.#queryStillThere(controller, this.#askedQuery);
       const insertedImage = choice.value === "image" ? watchInsertedImage(controller) : null;
-      const result = runEdit(controller, choice.command, args, removing(query));
-      const imageId = insertedImage?.stop() ?? null;
+      const replaced = this.#replacedImage;
+      const width = replaced ? findBlock(controller.doc, replaced)?.attrs?.width : undefined;
+      const result = replaced ? runEdit(controller, "setBlockAttrs", { blockId: replaced, attrs: { src: value, width: null, height: null } }) : runEdit(controller, choice.command, args, removing(query));
+      const imageId = insertedImage?.stop() ?? replaced;
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
         return;
       }
       // The page doesn't wait for the size: it is set on the block once the picture has loaded.
-      if (imageId) void sizeLinkedImage(controller, imageId);
+      if (imageId) void sizeLinkedImage(controller, imageId, typeof width === "number" ? width : undefined);
     }
     this.#asking = null;
     this.#askedQuery = null;
@@ -585,6 +599,12 @@ function watchInsertedImage(controller: EditorController): { stop(): BlockId | n
       return imageId;
     },
   };
+}
+
+/** Puts another picture in an image block. Returns whether it did. */
+function replacePicture(controller: EditorController, blockId: BlockId, src: string, size: PictureSize): boolean {
+  const width = findBlock(controller.doc, blockId)?.attrs?.width;
+  return runEdit(controller, "setBlockAttrs", { blockId, attrs: { src, ...fitWidth(size, typeof width === "number" ? width : undefined) } }).ok;
 }
 
 /** Inserts an image block after the block `anchorId` (or after its nearest ancestor that takes one), else at the end of the document. */

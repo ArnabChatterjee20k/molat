@@ -1370,6 +1370,113 @@ molat-sync-status {
   display: none;
 }
 
+/* Images use the whole text column. */
+molat-editor figure {
+  margin-inline: 0;
+}
+
+molat-editor figcaption,
+.molat-slide-body figcaption,
+.molat-image-caption {
+  margin-top: 6px;
+  color: var(--molat-text-muted);
+  font-size: 0.875em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+molat-editor figcaption {
+  cursor: text;
+}
+
+.molat-slide-body figcaption {
+  color: inherit;
+  opacity: 0.75;
+}
+
+/* A selected image is outlined itself, not the column it is in. */
+molat-editor .molat-view figure.molat-selected {
+  outline: none;
+}
+
+molat-editor figure.molat-selected ::selection {
+  background: transparent;
+}
+
+molat-editor figure.molat-selected img {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -2px;
+}
+
+/* On a selected image: handles at its sides, and the line its caption is typed in over the caption's own place. */
+.molat-image-frame,
+.molat-image-caption {
+  position: fixed;
+  z-index: 9;
+}
+
+.molat-image-frame {
+  pointer-events: none;
+}
+
+.molat-image-frame[hidden],
+.molat-image-caption[hidden] {
+  display: none;
+}
+
+.molat-image-handle {
+  position: absolute;
+  top: calc(50% - 20px);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 40px;
+  outline: none;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ew-resize;
+}
+
+.molat-image-handle[data-side="left"] {
+  left: 0;
+}
+
+.molat-image-handle[data-side="right"] {
+  right: 0;
+}
+
+.molat-image-handle::after {
+  width: 4px;
+  height: 28px;
+  border: 1px solid #ffffff;
+  border-radius: 4px;
+  /* Seen on light and dark pictures alike. */
+  background: var(--molat-accent);
+  box-shadow: 0 0 2px rgb(0 0 0 / 0.4);
+  content: "";
+}
+
+.molat-image-handle:focus-visible::after {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: 1px;
+}
+
+.molat-image-caption {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  background: transparent;
+  resize: none;
+}
+
+.molat-image-alt .molat-image-hint {
+  margin: 0;
+  padding: 0 12px 8px;
+}
+
 /* An image with a known size keeps its shape at any width, before and after it loads. */
 molat-editor figure img {
   display: block;
@@ -1726,6 +1833,15 @@ molat-editor figure img {
 
 .molat-block-menu-button {
   color: var(--molat-text-muted);
+}
+
+.molat-block-menu-anchor[data-block="image"] .molat-block-menu-button {
+  border: 1px solid var(--molat-border);
+  background: var(--molat-surface);
+}
+
+.molat-block-menu-content [data-slot="menu-item"][hidden] {
+  display: none;
 }
 
 .molat-block-menu-content [data-slot="menu-group-label"] {

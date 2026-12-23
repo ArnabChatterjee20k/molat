@@ -42,6 +42,17 @@ export interface UploadedImage {
 
 export type ImageUploadResult = { readonly ok: true; readonly image: UploadedImage } | { readonly ok: false; readonly message: string };
 
+export interface PictureSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A picture's size when it is shown at most `width` wide, in its own shape. */
+export function fitWidth(size: PictureSize, width = size.width): PictureSize {
+  if (width >= size.width) return { width: size.width, height: size.height };
+  return { width, height: Math.max(1, Math.round((width * size.height) / size.width)) };
+}
+
 /** The message for a file that can't be taken, or null when it can. Checks the type and size the page reports. */
 export function imageFileProblem(file: Blob): string | null {
   if (!imageFileTypes.includes(file.type.toLowerCase())) return imageFileMessages.type;
@@ -146,9 +157,9 @@ export function readLinkedImageSize(src: string): Promise<{ readonly width: numb
  * Gives the image block `blockId` the size of the picture its `src` names, once that is known. The page
  * doesn't wait for it. The change stays out of undo history, so one undo still takes back the whole
  * insert. Does nothing when the size can't be read, the block is gone, its `src` changed meanwhile, or it
- * already has a size.
+ * already has a size. With `width`, the picture is shown at most that wide.
  */
-export async function sizeLinkedImage(controller: EditorController, blockId: BlockId): Promise<void> {
+export async function sizeLinkedImage(controller: EditorController, blockId: BlockId, width?: number): Promise<void> {
   const src = findBlock(controller.doc, blockId)?.attrs?.src;
   if (typeof src !== "string") return;
   const size = await readLinkedImageSize(src);
@@ -156,5 +167,5 @@ export async function sizeLinkedImage(controller: EditorController, blockId: Blo
   const block = findBlock(controller.doc, blockId);
   const attrs = block?.attrs;
   if (!block || block.type !== "image" || !attrs || attrs.src !== src || attrs.width !== undefined || attrs.height !== undefined) return;
-  controller.apply({ ops: [{ type: "set_block", blockId, attrs: { ...attrs, width: size.width, height: size.height } }], actor: controller.actor, selectionBefore: controller.selection, addToHistory: false });
+  controller.apply({ ops: [{ type: "set_block", blockId, attrs: { ...attrs, ...fitWidth(size, width) } }], actor: controller.actor, selectionBefore: controller.selection, addToHistory: false });
 }
