@@ -150,7 +150,8 @@ function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, as?: string): B
 function withNewColumns(sources: readonly Block[], clones: readonly Block[]): Block[] {
   const columnIds = new Map<string, BlockId>();
   sources.forEach((source, i) => {
-    if (source.type === "table_column") columnIds.set(source.id, clones[i]!.id);
+    // The first of two columns with one id is the one a table's grid uses.
+    if (source.type === "table_column" && !columnIds.has(source.id)) columnIds.set(source.id, clones[i]!.id);
   });
   if (columnIds.size === 0) return [...clones];
   const retarget = (cell: Block): Block => {

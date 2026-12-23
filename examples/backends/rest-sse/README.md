@@ -21,6 +21,8 @@ Pair it with a `DocumentStore` (the [REST example](../rest/README.md), for insta
 | `POST /documents/:id/compact?upTo=<cursor>` | body: the merged update. `204` |
 | `POST /documents/:id/presence` | `{ peerId, state }`, where `state: null` leaves. `204` |
 
+Both take `&replaces=<peerId>`: a client that lost its connection names the stream it had, and the server closes that one if it is the same user's on the same document. A server can take many minutes to notice that a client has gone (a network switch, a laptop asleep). Until then the old stream would count against the limits below, and its peer would still show.
+
 `hello` is `{ peerId, isReadOnly, maxUpdateBytes }`, so the editor knows the access and the limit before anyone types. The adapter reads the stream with `fetch`, not `EventSource`, because `EventSource` can't send the `Authorization` header and the token must never go in a URL.
 
 Refusals: `401` signed out, `403` no access or read-only, `413` over a limit, `400` a malformed request or a cursor the server didn't issue (the adapter reports it as `invalid`), `410` a presence `peerId` whose stream is gone (the adapter reports it as `offline`; the reconnected stream's `hello` brings a new id and the adapter publishes again), `429` (too many open streams, or writes too fast; always with `Retry-After`, in seconds) and `5xx` with an optional `Retry-After`.
@@ -52,7 +54,7 @@ The server caps what one signed-in user can hold or send, so a copy of it has th
 | writes per second on average (`writesPerSecond`), over `POST` updates, presence and compact | 20 | `429`, `Retry-After` the seconds until the next write is allowed |
 | writes at once (`writeBurst`), the size of the token bucket | 100 | the same |
 
-A stream counts until its connection closes. The write allowance is a token bucket per user, on the server's own monotonic clock (not the injected `clock`). The adapters report a `429` as `rate-limited` with `retryAfterMs`, and the stream reader waits at least that long before it connects again. The allowances are in memory, per process: behind a load balancer, keep them in the shared store, or cap at the proxy. They don't cover `GET /updates` or a stream's own traffic, and limit nothing by IP address: put a proxy limit in front for that, and for users who haven't signed in.
+A stream counts until its connection closes or its client replaces it. At the limit the new stream is refused; the oldest isn't closed to make room, because with that many tabs open each one would keep closing another. The write allowance is a token bucket per user, on the server's own monotonic clock (not the injected `clock`). The adapters report a `429` as `rate-limited` with `retryAfterMs`, and the stream reader waits at least that long before it connects again. The allowances are in memory, per process: behind a load balancer, keep them in the shared store, or cap at the proxy. They don't cover `GET /updates` or a stream's own traffic, and limit nothing by IP address: put a proxy limit in front for that, and for users who haven't signed in.
 
 ## Presence
 
@@ -86,7 +88,7 @@ createSyncServer({
 }).listen(8080);
 ```
 
-Then open a document in `<molat-editor>` with `openCollaborative(backend, documentId, { starter })` from the [editor example](../editor/README.md).
+Then open a document in `<molat-editor>` with `connectBackend(backend, documentId, element)`: see [Connect a backend to the editor](../../../docs/backend/connect.md).
 
 ## Run the kit
 
