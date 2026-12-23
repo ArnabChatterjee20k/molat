@@ -41,14 +41,14 @@ async function setUp(options: { create?: undefined } = {}) {
   const store = memory.backend(ada).documents!;
   const others = memory.backend(grace).documents!;
   await others.save("doc", docOf("!"), null);
-  const open = async (network: { save?: Save; isDown?: boolean } = {}, documentId = "doc") => {
+  const open = async (network: { save?: Save; isDown?: boolean; isSamePage?: boolean } = {}, documentId = "doc") => {
     const documents: DocumentStore = {
       load: (id) => (network.isDown ? offline() : store.load(id)),
       save: (id, doc, version) => (network.isDown ? offline() : (network.save ?? store.save.bind(store))(id, doc, version)),
       create: (doc) => (network.isDown ? offline() : store.create!(doc)),
       ...options,
     };
-    vi.resetModules();
+    if (!network.isSamePage) vi.resetModules();
     const { openSaved } = await import("../../src/backend/open-saved.ts");
     return openSaved({ identity: ada, documents }, documentId);
   };
@@ -180,6 +180,27 @@ it("two tabs restored at once share out what two crashed ones left", async () =>
   const restored = await Promise.all([open({ save: offline }), open({ save: offline }), open({ save: offline })]);
   expect(restored.map(({ editor }) => textOf(editor.doc)).sort()).toEqual(["!", "one !", "two !"]);
 });
+
+for (const isDown of [false, true]) {
+  it(`opened twice at once in one page, the one that stays has the kept text, with the store ${isDown ? "offline" : "online"}`, async () => {
+    const { open, stored } = await setUp();
+    type((await open({ save: offline })).editor, "mine ");
+    pages.hide();
+    pages.crash();
+    vi.resetModules();
+
+    // As React does in StrictMode: the first is closed as soon as it is open.
+    const network = { isSamePage: true, ...(isDown ? { save: (async () => (await new Promise((resolve) => setTimeout(resolve, 20)), offline())) as Save } : {}) };
+    const first = open(network).then((opened) => failureOf(opened.close()));
+    const opened = await open(network);
+    await first;
+    expect(textOf(opened.editor.doc)).toBe("mine !");
+    delete network.save;
+    type(opened.editor, "more ");
+    await opened.save();
+    expect([opened.conflict, await stored()]).toEqual([null, "more mine !"]);
+  });
+}
 
 it("a save that arrived without an answer before the crash is no conflict, also with newer edits", async () => {
   const { open, store, stored } = await setUp();

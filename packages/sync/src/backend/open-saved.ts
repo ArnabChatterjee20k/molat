@@ -53,7 +53,7 @@ export interface SavedDocument {
 /** How long after a save was refused for lack of access it is tried again. */
 const retryAccessMs = 30_000;
 
-/** The saves going on, per user and document: opening a document again waits for them, so it loads what they store. */
+/** The saves and closings going on, per user and document: opening it again waits for them, so it loads what they store. */
 const running = new Map<string, Set<Promise<void>>>();
 
 function track(key: string, work: Promise<void>): Promise<void> {
@@ -71,14 +71,30 @@ const isSameDoc = (left: Doc, right: Doc): boolean => JSON.stringify(left) === J
 
 const answer = <T>(call: Promise<T>): Promise<T> => answerWithin(defaultTimeoutMs, call);
 
-export async function openSaved(backend: Backend, documentId: string, options: SavedOptions = {}): Promise<SavedDocument> {
+/** The last opening, per user and document. One at a time, so two at once don't share out the document and its kept text. */
+const openings = new Map<string, Promise<unknown>>();
+
+export function openSaved(backend: Backend, documentId: string, options: SavedOptions = {}): Promise<SavedDocument> {
+  const runningKey = JSON.stringify([localDatabaseName(backend.identity.actor), documentId]);
+  const opening = Promise.resolve(openings.get(runningKey)).then(async () => {
+    while (running.has(runningKey)) await Promise.allSettled(running.get(runningKey)!);
+    return openInTurn(backend, documentId, options, runningKey);
+  });
+  const done = opening
+    .catch(() => {})
+    .then(() => {
+      if (openings.get(runningKey) === done) openings.delete(runningKey);
+    });
+  openings.set(runningKey, done);
+  return opening;
+}
+
+async function openInTurn(backend: Backend, documentId: string, options: SavedOptions, runningKey: string): Promise<SavedDocument> {
   const store = backend.documents;
   if (!store) throw new TypeError("openSaved needs backend.documents");
   const saveAfterMs = options.saveAfterMs ?? 1000;
   const { actor } = backend.identity;
   const databaseName = localDatabaseName(actor);
-  const runningKey = JSON.stringify([databaseName, documentId]);
-  await Promise.allSettled(running.get(runningKey) ?? []);
   const loaded = await answer(store.load(documentId));
   const isLoadedReadOnly = loaded?.isReadOnly === true;
   let isReadOnly = isLoadedReadOnly;
@@ -234,7 +250,8 @@ export async function openSaved(backend: Backend, documentId: string, options: S
     if (!isWaiting()) saveIn(saveAfterMs);
     notify();
   });
-  if (restored) saveIn(0);
+  // Now, so an opening after this one waits for it.
+  if (restored) void save();
 
   return {
     kind: "saved",
