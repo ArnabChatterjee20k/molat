@@ -274,7 +274,7 @@ test.describe("plain REST, save and load only", () => {
     await expect(status(page)).toHaveText("waiting");
     // Typed on, so the text is kept again after the failed save.
     await type(page, " here");
-    await page.waitForFunction(isKept, "crashed here");
+    await expect.poll(() => page.evaluate(isKept, "crashed here")).toBe(true);
 
     const other = await context.newPage();
     await other.goto(url("ada", inputMode));
