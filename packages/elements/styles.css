@@ -833,6 +833,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-chart-error,
+.molat-chart-origin,
 .molat-chart-note {
   margin: 0;
   font-weight: 400;
@@ -843,6 +844,7 @@ molat-toolbar .molat-bar {
   color: var(--molat-danger);
 }
 
+.molat-chart-origin,
 .molat-chart-note {
   color: var(--molat-text-muted);
 }
@@ -1439,6 +1441,7 @@ molat-editor figure img {
   overflow: hidden;
   padding: 6cqh 7cqw;
   background: var(--molat-slide-background);
+  color: var(--molat-slide-color);
   font: 400 4.2cqh/1.4 var(--molat-slide-font);
   user-select: text;
 }
@@ -1458,6 +1461,92 @@ molat-editor figure img {
 
 .molat-slide-body a {
   color: var(--molat-slide-accent);
+}
+
+.molat-slide-body {
+  --molat-chart-data-display: none;
+}
+
+.molat-slide-body molat-chart {
+  margin: 0.6em 0;
+  padding: 0;
+}
+
+.molat-slide-body .molat-table > table {
+  min-width: 50%;
+}
+
+.molat-slide-body :is(td, th) > :first-child {
+  margin-top: 0;
+}
+
+.molat-slide-body :is(td, th) > :last-child {
+  margin-bottom: 0;
+}
+
+/* The editor skips drawing blocks that are off screen; a slide is measured and shown whole. */
+.molat-slide-body.molat-view > .molat-top {
+  content-visibility: visible;
+}
+
+.molat-slide-body :is(ul, ol) {
+  padding-inline-start: 1.6em;
+}
+
+.molat-slide-body li > p {
+  margin: 0.4em 0;
+}
+
+.molat-slide-body blockquote {
+  margin: 0.8em 0;
+  padding-inline-start: 0.8em;
+  border-inline-start: 0.15em solid color-mix(in srgb, currentColor 25%, transparent);
+  color: var(--molat-slide-muted);
+}
+
+.molat-slide-body blockquote > :first-child {
+  margin-top: 0;
+}
+
+.molat-slide-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* The boxes can't be ticked here, but they are content, so they aren't greyed out. */
+.molat-slide-body [data-task-box] {
+  appearance: none;
+  border: 0.1em solid var(--molat-slide-muted);
+  border-radius: 0.2em;
+}
+
+.molat-slide-body [data-task-box]:checked {
+  border-color: var(--molat-slide-accent);
+  background: var(--molat-slide-accent);
+}
+
+.molat-slide-body [data-task-box]:checked::before {
+  content: "";
+  display: block;
+  width: 0.25em;
+  height: 0.5em;
+  margin: 0.05em auto 0;
+  border: solid var(--molat-slide-background);
+  border-width: 0 0.12em 0.12em 0;
+  transform: rotate(45deg);
+}
+
+.molat-slide-body pre {
+  padding: 0.6em 0.8em;
+  border-radius: 0.3em;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: 0.85em;
+}
+
+.molat-slide-body :not(pre) > code {
+  padding: 0.05em 0.25em;
+  border-radius: 0.2em;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 0.9em;
 }
 
 .molat-slide-body img {
@@ -1785,6 +1874,97 @@ molat-editor figure img {
 
 molat-editor {
   display: block;
+  /* The other people's carets are placed from here, so they scroll with the text. */
+  position: relative;
+}
+
+/* Where the other people in the document are. A caret never glides: it is where the text says, at once.
+   Their colour is anyone's choice, so it is kept dark enough on a light page and light enough on a dark one. */
+.molat-peers {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  pointer-events: none;
+}
+
+/* Inside @supports for the same reason as the colours at the top. */
+@supports (color: light-dark(#000, #fff)) {
+  .molat-peer,
+  .molat-peer-tint {
+    --molat-peer-shown: light-dark(oklch(from var(--molat-peer-color) min(l, 0.62) c h / 1), oklch(from var(--molat-peer-color) max(l, 0.72) c h / 1));
+    --molat-peer-name-text: light-dark(#fff, #1c1c1e);
+  }
+}
+
+.molat-peer,
+.molat-peer-tint {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.molat-peer[data-away] {
+  visibility: hidden;
+}
+
+.molat-peer::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--molat-peer-shown);
+}
+
+.molat-peer[data-without-caret]::before {
+  content: none;
+}
+
+.molat-peer-tint {
+  box-sizing: border-box;
+  border: 2px solid var(--molat-peer-shown);
+  background: color-mix(in srgb, var(--molat-peer-shown) 15%, transparent);
+}
+
+/* The name comes at once and fades away. */
+.molat-peer-name {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--molat-peer-shown);
+  color: var(--molat-peer-name-text);
+  font: 600 11px/1.3 var(--molat-font);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 150ms var(--molat-ease-out);
+}
+
+.molat-peer-name::before {
+  content: attr(data-name);
+}
+
+.molat-peer[data-name-below] .molat-peer-name {
+  top: 100%;
+  bottom: auto;
+}
+
+.molat-peer[data-named] .molat-peer-name {
+  opacity: 1;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .molat-peer-name {
+    transition: none;
+  }
+}
+
+@media print {
+  .molat-peers {
+    display: none;
+  }
 }
 
 /* Content the schema doesn't know: a quiet, static note below the text box, so appearing or
@@ -1804,6 +1984,28 @@ molat-editor {
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* What of a paste was left out: kept in sight in a long document until the next edit. No motion. */
+.molat-paste-notice {
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  box-shadow: var(--molat-shadow);
+  color: var(--molat-text);
+  font: 13px/1.4 var(--molat-font);
+}
+
+.molat-paste-notice:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
 }
 
 /* The answer still arriving: the unfinished text and a Cancel button, under the editor. No motion. */

@@ -124,18 +124,35 @@ function isSuggestedIn(root: Block): boolean {
 }
 
 /**
- * The slides (by index) with a pending suggestion among their blocks as the document has them now. A block that
- * is only suggested counts for the slide before it. `original` is the document without them. Linear in the document.
+ * The slides (by index) with a pending suggestion among their blocks as the document has them now. A suggested block
+ * counts for its own slide and for those of the blocks that were moved into it or away from it (a suggested quote around
+ * a slide's heading, say); one that has none of them, for the slide before it. `original` is the document without
+ * suggestions. Linear in the document.
  */
 function slidesWithSuggestions(doc: Doc, original: Doc, slides: readonly Slide[]): ReadonlySet<number> {
   const suggested = new Set<number>();
   if (original === doc) return suggested;
   const slideOf = new Map<BlockId, number>();
   for (const slide of slides) for (const id of slide.blockIds) slideOf.set(id, slide.index);
+  /** The slide of a block, or of the moved block whose former place it keeps. */
+  const slideWith = ({ id, suggestion }: Block): number | undefined => slideOf.get(id) ?? (suggestion?.moved === undefined ? undefined : slideOf.get(suggestion.moved));
   let index = 0;
   for (const block of doc.blocks) {
-    index = slideOf.get(block.id) ?? index;
-    if (isSuggestedIn(block)) suggested.add(index);
+    // A moved block stands among another slide's blocks; its former place is still in its own.
+    if (block.suggestion?.kind !== "move") index = slideWith(block) ?? index;
+    if (!isSuggestedIn(block)) continue;
+    let isOnSlide = false;
+    const stack: Block[] = [block];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      const slide = slideWith(next);
+      if (slide !== undefined) {
+        suggested.add(slide);
+        isOnSlide = true;
+      }
+      for (const child of next.children ?? []) stack.push(child);
+    }
+    if (!isOnSlide) suggested.add(index);
   }
   return suggested;
 }
@@ -321,8 +338,11 @@ export function planSlideUpdate(doc: Doc, request: Readonly<Record<string, unkno
   // A title someone suggested to break in two is only part of what the slide shows, and has no suggestion on it itself.
   const titleNow = slide.title ? findBlock(doc, slide.title.id) : undefined;
   const isTitleSuggested = titleNow !== undefined && (isSuggestedIn(titleNow) || contentText(titleNow.content ?? []) !== contentText(slide.title!.content ?? []));
-  const isBodyMoved = slide.body[0] !== undefined && !doc.blocks.some((block) => block.id === slide.body[0]!.id);
-  if ((title !== undefined && (slide.title ? isTitleSuggested : isBodyMoved)) || (body !== undefined && slidesWithSuggestions(doc, original, slides).has(slide.index))) {
+  // A new title goes before the slide's first block, which isn't in its place on the slide while it is suggested to move.
+  const firstId = slide.body[0]?.id ?? slide.blockIds[0]!;
+  const firstNow = doc.blocks.find((block) => block.id === firstId);
+  const isFirstMoved = firstNow === undefined || firstNow.suggestion?.kind === "move";
+  if ((title !== undefined && (slide.title ? isTitleSuggested : isFirstMoved)) || (body !== undefined && slidesWithSuggestions(doc, original, slides).has(slide.index))) {
     return fail("suggestions_pending", `Slide ${slide.index} has pending suggestions, which this update would remove.`, "Have them accepted or rejected first, or read the blocks with readDoc and edit them one by one.", { index: slide.index });
   }
 

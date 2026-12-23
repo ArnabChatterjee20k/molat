@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { createEditor, findBlock, findBlockSuggestions, textBlocks, type Actor, type Block, type Doc, type Editor, type Operation, type Point, type Selection, type Transaction } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { bindEditor, bindYDoc, createPresence, readDoc, type YDocBinding } from "../src/index.ts";
 
 interface Person {
@@ -525,48 +525,52 @@ describe("any edits", () => {
 });
 
 describe("many Enters or joins in one block at once", () => {
+  /** Someone who opened the document as `state` has it. */
+  const openedWith = (state: Uint8Array): Person => {
+    const ydoc = new Y.Doc();
+    ydoc.clientID = 3;
+    Y.applyUpdate(ydoc, state);
+    const editor = createEditor({ doc: readDoc(ydoc), actor: { kind: "user", id: "ana" } });
+    return { editor, ydoc, binding: bindEditor(ydoc, editor), heard: [] };
+  };
+
+  /** The fastest of three times one person takes to receive what `edit` does to `author`'s document, each from a fresh start. */
+  const timeReceiving = (author: Person, edit: Operation[], blocks: number): number => {
+    const before = Y.encodeStateAsUpdate(author.ydoc);
+    const seen = Y.encodeStateVector(author.ydoc);
+    expect(author.editor.apply({ ops: edit, actor: author.editor.actor }).ok).toBe(true);
+    const update = Y.encodeStateAsUpdate(author.ydoc, seen);
+    const receivers = [openedWith(before), openedWith(before), openedWith(before)];
+    let run = 0;
+    const { ms } = timeFastest(() => Y.applyUpdate(receivers[run++]!.ydoc, update), receivers.length);
+    for (const { editor } of receivers) {
+      expect(lines(editor.doc)).toHaveLength(blocks);
+      expect(editor.doc).toEqual(author.editor.doc);
+    }
+    return ms;
+  };
+
   it("are written within the time budget", () => {
-    const build = (count: number): (() => void) => {
+    const receiveSplits = (count: number): number => {
       const content = Array.from({ length: count * 2 }, (_, i) => ({ text: "ab", ...(i % 2 === 0 ? { marks: [{ type: "bold" }] } : {}) }));
-      const { people, deliver } = together([{ id: "p", type: "paragraph", content }], "ana", "ben");
-      const [ana, ben] = people as [Person, Person];
-      const ops = Array.from({ length: count - 1 }, (_, i) => ({ type: "split_block" as const, blockId: "p", offset: (count - 1 - i) * 4, newBlockId: `n${count - 1 - i}` }));
-      expect(ben.editor.apply({ ops, actor: ben.editor.actor }).ok).toBe(true);
-      return () => {
-        deliver();
-        expect(lines(ana.editor.doc)).toHaveLength(count);
-        expect(ana.editor.doc).toEqual(ben.editor.doc);
-      };
+      const [ben] = together([{ id: "p", type: "paragraph", content }], "ben").people as [Person];
+      return timeReceiving(ben, Array.from({ length: count - 1 }, (_, i) => ({ type: "split_block", blockId: "p", offset: (count - 1 - i) * 4, newBlockId: `n${count - 1 - i}` })), count);
     };
-    build(50)();
-    const deliverMany = build(2000);
-    const start = performance.now();
-    deliverMany();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    receiveSplits(50); // warm-up
+    expect(receiveSplits(2000)).toBeLessThan(timeBudgetMs());
   });
 
   it("joining them all again is written within the time budget", () => {
-    const build = (count: number): (() => void) => {
+    const receiveJoins = (count: number): number => {
       const content = (i: number) => [{ text: `a${i}` }, { text: "b", marks: [{ type: "bold" }] }];
-      const { people, deliver } = together([{ id: "p", type: "paragraph", content: content(0) }], "ana", "ben");
-      const [ana, ben] = people as [Person, Person];
+      const [ben] = together([{ id: "p", type: "paragraph", content: content(0) }], "ben").people as [Person];
       const whole = Array.from({ length: count }, (_, i) => content(i)).flat();
       expect(ben.editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 3, inlines: whole }], actor: ben.editor.actor }).ok).toBe(true);
       const splits = Array.from({ length: count - 1 }, (_, i) => ({ type: "split_block" as const, blockId: "p", offset: (count - 1 - i) * 3, newBlockId: `n${count - 1 - i}` }));
       expect(ben.editor.apply({ ops: splits, actor: ben.editor.actor }).ok).toBe(true);
-      deliver();
-      const joins = splits.map(({ newBlockId }) => newBlockId).reverse().map((blockId) => ({ type: "merge_block" as const, blockId, intoBlockId: "p" }));
-      expect(ben.editor.apply({ ops: joins, actor: ben.editor.actor }).ok).toBe(true);
-      return () => {
-        deliver();
-        expect(lines(ana.editor.doc)).toHaveLength(1);
-        expect(ana.editor.doc).toEqual(ben.editor.doc);
-      };
+      return timeReceiving(ben, splits.map(({ newBlockId }) => newBlockId).reverse().map((blockId) => ({ type: "merge_block", blockId, intoBlockId: "p" })), 1);
     };
-    build(50)();
-    const deliverMany = build(2000);
-    const start = performance.now();
-    deliverMany();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    receiveJoins(50); // warm-up
+    expect(receiveJoins(2000)).toBeLessThan(timeBudgetMs());
   }, 60_000);
 });

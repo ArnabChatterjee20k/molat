@@ -1,5 +1,6 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
 import { markSuggestedBlock } from "./suggested-blocks.ts";
@@ -26,6 +27,8 @@ export interface Renderers {
   readonly blocks: Readonly<Record<string, BlockRenderer>>;
   readonly marks: Readonly<Record<string, MarkRenderer>>;
   readonly atoms: Readonly<Record<string, AtomRenderer>>;
+  /** Names the authors of block suggestions; those of marks are named by their renderers. */
+  readonly authorNames?: AuthorNames;
 }
 
 /** Text being composed by an input method, shown in place of `from..to` of a block until it is committed. */
@@ -553,6 +556,16 @@ export class BlockTree {
     return placeholder ? this.blocksBehind(placeholder) : [];
   }
 
+  /** The placeholder holding the place of the undrawn top-level block at `index` of `blocks`, if there is one. */
+  placeholderAt(blocks: readonly Block[], index: number): HTMLElement | undefined {
+    // A placeholder goes by the first block it stands for, at most BLOCKS_PER_PLACEHOLDER back.
+    for (let i = index; i >= 0 && i > index - BLOCKS_PER_PLACEHOLDER && this.#deferred.has(blocks[i]!.id); i--) {
+      const placeholder = this.#placeholders.get(blocks[i]!.id);
+      if (placeholder) return placeholder;
+    }
+    return undefined;
+  }
+
   /**
    * Draws `blocks` into a new element of `doc`, as this tree would (for the clipboard). Pass a
    * document with no window (`implementation.createHTMLDocument`) so images don't load and custom
@@ -768,7 +781,7 @@ export class BlockTree {
       }
     }
     // A block just drawn has no marking yet; one kept is marked again only when its suggestion, type or attrs changed.
-    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) markSuggestedBlock(entry.dom, block);
+    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) markSuggestedBlock(entry.dom, block, this.#renderers.authorNames);
     entry.block = block;
     if (kind === "container" && walksChildren) {
       if (block.type === "table" && entry.contentDOM.tagName === "TABLE") this.#layoutTable(entry.contentDOM, block, force, preview, dropped);

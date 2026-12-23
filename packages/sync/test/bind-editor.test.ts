@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { contentText, createEditor, findBlock, type Operation } from "@molat/engine";
+import { contentText, createEditor, findBlock, type Actor, type EditorChange, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 
@@ -224,5 +224,103 @@ describe("bindEditor", () => {
     expect(readDoc(a)).toEqual(readDoc(b));
     bindingA.destroy();
     bindingB.destroy();
+  });
+});
+
+describe("who made a remote change", () => {
+  const agent: Actor = { kind: "agent", id: "writer-bot", model: "some-model", runId: "run-1" };
+  const ana: Actor = { kind: "user", id: "ana" };
+  const unknown: Actor = { kind: "system", id: "sync" };
+  const insert = (text: string): Operation[] => [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text }] }];
+
+  function watched(actors: ReadonlyMap<number, Actor>, editorActor: Actor = { kind: "user", id: "me" }) {
+    const { a, b } = connected();
+    const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
+    peer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "p", type: "paragraph", content: [{ text: "ab" }] } }]);
+    const editor = createEditor({ doc: readDoc(b), actor: editorActor });
+    const binding = bindEditor(b, editor, { actorOf: (clientId) => actors.get(clientId) });
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+    return { a, b, peer, editor, binding, changes };
+  }
+
+  it("a remote transaction from an agent's replica arrives with that agent's actor, and stays out of undo", () => {
+    const { peer, editor, changes } = watched(new Map([[1, agent]]));
+    peer.applyOperations(insert("hi "));
+    expect(changes.map((change) => [change.actor, change.isRemote])).toEqual([[agent, true]]);
+    expect(editor.can("undo")).toBe(false);
+  });
+
+  it("the same person's other tab is remote too, and its edits can't be undone here", () => {
+    const me: Actor = { kind: "user", id: "me" };
+    const { peer, editor, changes } = watched(new Map([[1, me]]), me);
+    peer.applyOperations(insert("hi "));
+    expect(changes.map((change) => [change.actor, change.isRemote])).toEqual([[me, true]]);
+    expect(editor.can("undo")).toBe(false);
+  });
+
+  it("falls back to remoteActor for an unknown id, for several actors at once and for a change that only deletes", () => {
+    const actors = new Map([[1, agent]]);
+    const { b, peer, changes } = watched(actors);
+    peer.applyOperations([{ type: "remove_inline", blockId: "p", offset: 0, length: 1 }]);
+    expect(changes.at(-1)!.actor).toEqual(unknown);
+
+    // Two people's edits in one update, as after being offline.
+    const c = new Y.Doc();
+    c.clientID = 3;
+    Y.applyUpdate(c, Y.encodeStateAsUpdate(b));
+    const third = bindYDoc(c, { onRemoteTransaction: () => {} });
+    third.applyOperations(insert("c"));
+    const d = new Y.Doc();
+    d.clientID = 4;
+    Y.applyUpdate(d, Y.encodeStateAsUpdate(c));
+    bindYDoc(d, { onRemoteTransaction: () => {} }).applyOperations(insert("d"));
+    actors.set(3, agent).set(4, ana);
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(d), fromPeer);
+    expect(changes.at(-1)!.actor).toEqual(unknown);
+
+    actors.delete(1);
+    peer.applyOperations(insert("x"));
+    expect(changes.at(-1)!.actor).toEqual(unknown);
+  });
+
+  it("one update with one person's text and another's deletion has the actor of the text: nothing in it says who deleted", () => {
+    const { a, b, peer, changes } = watched(new Map([[1, agent], [3, ana]]));
+    const c = new Y.Doc();
+    c.clientID = 3;
+    Y.applyUpdate(c, Y.encodeStateAsUpdate(b));
+    bindYDoc(c, { onRemoteTransaction: () => {} }).applyOperations(insert("c"));
+    const missed: Uint8Array[] = [];
+    const other = new Y.Doc();
+    other.clientID = 1;
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(a));
+    other.on("update", (update: Uint8Array) => missed.push(update));
+    bindYDoc(other, { onRemoteTransaction: () => {} }).applyOperations([{ type: "remove_inline", blockId: "p", offset: 1, length: 1 }]);
+    peer.destroy();
+    Y.applyUpdate(b, Y.mergeUpdates([Y.encodeStateAsUpdate(c), ...missed]), fromPeer);
+    expect(changes.at(-1)!.transaction.ops.map((op) => op.type).sort()).toEqual(["insert_inline", "remove_inline"]);
+    expect(changes.at(-1)!.actor).toEqual(ana);
+  });
+
+  it("one update with edits of one actor under two ids has that actor", () => {
+    const { b, changes } = watched(new Map([[3, ana], [4, ana]]));
+    const c = new Y.Doc();
+    c.clientID = 3;
+    Y.applyUpdate(c, Y.encodeStateAsUpdate(b));
+    bindYDoc(c, { onRemoteTransaction: () => {} }).applyOperations(insert("c"));
+    const d = new Y.Doc();
+    d.clientID = 4;
+    Y.applyUpdate(d, Y.encodeStateAsUpdate(c));
+    bindYDoc(d, { onRemoteTransaction: () => {} }).applyOperations(insert("d"));
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(d), fromPeer);
+    expect(changes.at(-1)!.actor).toEqual(ana);
+  });
+
+  it("stops listening when the binding is destroyed", () => {
+    const { a, peer, binding, changes } = watched(new Map([[1, agent]]));
+    binding.destroy();
+    peer.applyOperations(insert("x"));
+    expect(changes).toEqual([]);
+    expect(readDoc(a).blocks).toHaveLength(1);
   });
 });

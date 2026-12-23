@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isBackendError } from "@molat/backend";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../../test-support/time-budget.ts";
 import { followEventStream, type Hello } from "../src/event-stream.ts";
 import { deleteReplacedUpdates } from "../src/operator.ts";
 import { createSseUpdateChannel } from "../src/index.ts";
@@ -71,9 +71,9 @@ describe("REST+SSE example server", () => {
   it("refuses deep JSON in a presence body within the time budget", async () => {
     const deep = `{"peerId":"p","state":${"[".repeat(4000)}`;
     await call("POST", "/documents/deep/presence", deep);
-    const started = performance.now();
-    expect((await call("POST", "/documents/deep/presence", deep)).status).toBe(400);
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms, value: response } = await timeFastestAsync(() => call("POST", "/documents/deep/presence", deep));
+    expect(response.status).toBe(400);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("refuses ids outside [A-Za-z0-9_-]{1,64}, and treats built-in names as plain ids", async () => {
@@ -115,51 +115,60 @@ describe("REST+SSE example server", () => {
 });
 
 describe("the event stream reader", () => {
-  function streamOf(body: string, chunkSize: number): typeof fetch {
-    return async () =>
-      new Response(
+  /** `body` in chunks of `chunkSize`, encoded up front so that only the reading is timed. */
+  function chunksOf(body: string, chunkSize: number): Uint8Array[] {
+    const bytes = new TextEncoder().encode(body);
+    return Array.from({ length: Math.ceil(bytes.length / chunkSize) }, (_, index) => bytes.subarray(index * chunkSize, (index + 1) * chunkSize));
+  }
+
+  /** A stream that hands over the next chunk each time the reader asks for one. */
+  function streamOf(chunks: Uint8Array[]): typeof fetch {
+    return async () => {
+      let next = 0;
+      return new Response(
         new ReadableStream({
-          start(controller) {
-            for (let index = 0; index < body.length; index += chunkSize) controller.enqueue(new TextEncoder().encode(body.slice(index, index + chunkSize)));
-            controller.close();
+          pull(controller) {
+            if (next < chunks.length) controller.enqueue(chunks[next++]!);
+            else controller.close();
           },
         }),
       );
+    };
   }
 
-  async function firstDrop(body: string, chunkSize: number, maxEventBytes: number): Promise<{ kind: string; events: number; ms: number }> {
+  async function firstDrop(chunks: Uint8Array[], maxEventBytes: number): Promise<{ kind: string; events: number }> {
     let events = 0;
-    const started = performance.now();
     return new Promise((resolve) => {
-      const stop = followEventStream({ baseUrl: "https://backend.test", fetch: streamOf(body, chunkSize) }, "/events", {
+      const stop = followEventStream({ baseUrl: "https://backend.test", fetch: streamOf(chunks) }, "/events", {
         onHello: () => {},
         onEvent: () => void events++,
         onDown(error) {
           stop();
-          resolve({ kind: isBackendError(error) ? error.kind : "not a BackendError", events, ms: performance.now() - started });
+          resolve({ kind: isBackendError(error) ? error.kind : "not a BackendError", events });
         },
       }, maxEventBytes);
     });
   }
 
   it("refuses a line that never ends, in small chunks, within the time budget", async () => {
-    await firstDrop("data: " + "x".repeat(50_000), 7, 64 * 1024);
-    const { kind, ms } = await firstDrop("data: " + "x".repeat(400_000), 7, 64 * 1024);
-    expect(kind).toBe("invalid");
+    const chunks = chunksOf("data: " + "x".repeat(400_000), 7);
+    await firstDrop(chunks, 512 * 1024); // warm-up, under the cap: every chunk is read
+    const { ms, value } = await timeFastestAsync(() => firstDrop(chunks, 390_000));
+    expect(value.kind).toBe("invalid");
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("refuses an event made of many data lines over the cap", async () => {
-    const { kind } = await firstDrop("data: xxxxxxxxxx\n".repeat(20_000), 4096, 64 * 1024);
+    const { kind } = await firstDrop(chunksOf("data: xxxxxxxxxx\n".repeat(20_000), 4096), 64 * 1024);
     expect(kind).toBe("invalid");
   });
 
   it("reads many small events in linear time", async () => {
-    const body = "event: update\ndata: AQID\n\n".repeat(20_000);
-    await firstDrop(body, 1024, 64 * 1024);
-    const { kind, events, ms } = await firstDrop(body, 1024, 64 * 1024);
-    expect(kind).toBe("offline");
-    expect(events).toBe(20_000);
+    const chunks = chunksOf("event: update\ndata: AQID\n\n".repeat(20_000), 1024);
+    await firstDrop(chunks, 64 * 1024);
+    const { ms, value } = await timeFastestAsync(() => firstDrop(chunks, 64 * 1024));
+    expect(value.kind).toBe("offline");
+    expect(value.events).toBe(20_000);
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
