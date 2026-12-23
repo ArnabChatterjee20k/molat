@@ -39,7 +39,7 @@ const undo = (editor: Editor): void => {
 describe("a long paste into a shared document", () => {
   it("takes steps that grow linearly with its lines, and so does its undo", () => {
     const [small, large] = [sharedEditor(), sharedEditor()];
-    const pasting = measureGrowth(() => paste(small, 500), () => paste(large, 4000));
+    const pasting = measureGrowth(() => paste(small, 1000), () => paste(large, 8000));
     expect(pasting.ratio, pasting.text).toBeLessThan(LINEAR_LIMIT);
     const undoing = measureGrowth(() => undo(small), () => undo(large));
     expect(undoing.ratio, undoing.text).toBeLessThan(LINEAR_LIMIT);

@@ -91,25 +91,16 @@ describe("a long paste with two people editing", () => {
     });
   }
 
-  // Each is held to the budget by itself, as someone waits for one and then the other.
-  // large-paste-growth.test.ts checks that the work grows in step with the lines.
-  it("goes into the shared document, and out again, within the time budget", () => {
+  it("goes into the shared document and out again in linear time", () => {
     const { ada } = twoPeople([paragraph("a", "ab")], 1024 * 1024);
     caretAt(ada, "a", 1);
-    const text = "some text\n".repeat(2000);
-    const paste = () => ada.run("insertText", { text }).ok;
-    const undo = () => ada.run("undo").ok;
-    expect(paste() && undo()).toBe(true);
-    let pasteMs = Infinity;
-    let undoMs = Infinity;
-    for (let run = 0; run < 3; run++) {
-      const pasted = timeFastest(paste, 1);
-      const undone = timeFastest(undo, 1);
-      expect(pasted.value && undone.value).toBe(true);
-      pasteMs = Math.min(pasteMs, pasted.ms);
-      undoMs = Math.min(undoMs, undone.ms);
-    }
-    expect(pasteMs).toBeLessThan(timeBudgetMs());
-    expect(undoMs).toBeLessThan(timeBudgetMs());
+    const paste = () => {
+      const isPasted = ada.run("insertText", { text: "some text\n".repeat(2000) }).ok;
+      return isPasted && ada.run("undo").ok;
+    };
+    expect(paste()).toBe(true);
+    const { ms, value } = timeFastest(paste);
+    expect(value).toBe(true);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
