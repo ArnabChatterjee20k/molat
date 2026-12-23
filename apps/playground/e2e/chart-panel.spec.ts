@@ -31,6 +31,28 @@ test("inserts the sample chart, opens its panel, changes the type and applies it
   expect(await chartType()).toBe("line");
 });
 
+test("a chart selected with a click shows its outline, and no text selection over its labels", async ({ page, inputMode }) => {
+  await page.goto(`/?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const caret = { blockId: "start", offset: 0 };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+    editor.run("insertChart", { sample: true });
+  });
+  const chart = page.locator("#pane-a molat-chart");
+  await expect(chart.locator("svg").first()).toBeVisible();
+  await page.locator('#pane-a [data-block-id="start"]').click();
+  await page.locator('#pane-a [data-block-id="title"]').click();
+  await expect(chart).not.toHaveClass(/molat-selected/);
+  await chart.click({ position: { x: 2, y: 40 } });
+  await expect(chart).toHaveClass(/molat-selected/);
+  await expect(chart).toHaveCSS("outline-style", "solid");
+  for (const part of ["svg text", "summary"]) {
+    expect(await chart.locator(part).first().evaluate((el) => getComputedStyle(el, "::selection").backgroundColor)).toBe("rgba(0, 0, 0, 0)");
+  }
+});
+
 test("a keystroke in a 1,000-column table redraws the panel within the time budget", async ({ page, inputMode }) => {
   await page.goto(`/?input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);

@@ -12,7 +12,8 @@ export const MAX_LISTED_THREADS = 500;
 /**
  * `<molat-comment-panel>`: the document's comment threads in a list. Open threads come first, in the order
  * their words appear, then those whose words were deleted ("detached", shown with the words they were
- * started on); resolved threads are in a collapsible section. Choosing one selects its words. Give it the
+ * started on); resolved threads are in a collapsible section. Choosing one selects its words and opens it in
+ * the editor's comment popover, if there is one, ready for a reply. Give it the
  * document's `CommentStore`, a `documentId` and a `controller`.
  */
 export class MolatCommentPanel extends EditorElement {
@@ -204,7 +205,7 @@ export class MolatCommentPanel extends EditorElement {
     return items;
   }
 
-  /** Selects a thread's words: where its mark is, or, for a thread whose words were deleted, where they were. */
+  /** Selects a thread's words (where its mark is, or, for a thread whose words were deleted, where they were) and opens it. */
   #select(id: string): void {
     const controller = this.controller;
     const thread = this.#source?.list.threads.find((listed) => listed.id === id);
@@ -213,8 +214,7 @@ export class MolatCommentPanel extends EditorElement {
     const target = isAnchored ? threadSelection(controller.doc, id) : detachedSelection(controller.doc, thread.anchor);
     if (target) controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: target, addToHistory: false });
     focusText(controller);
-    // With its words gone, this list is the only way back to a reply that wasn't sent.
-    if (!isAnchored) findCommentPopover(this, controller, false)?.openUnsentReply(id);
+    findCommentPopover(this, controller, false)?.openThread(id);
   }
 }
 
