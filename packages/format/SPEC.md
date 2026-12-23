@@ -102,7 +102,7 @@ only when the schema has a `callout` container:
 ```
 
 **Table of contents.** The block says where the list of headings goes, not what is in it, so Markdown holds only
-`[TOC]`, alone on its line, as several Markdown tools write it. `[toc]` and GitLab's `[[_TOC_]]` are read too.
+`[TOC]`, alone on its line, as several Markdown tools write it. `[toc]` and GitLab's `[[_TOC_]]` are read too, unless the text defines it as a link (`[toc]: https://…`).
 `depth` is the deepest heading level listed; 3 when it isn't set. Any other depth uses the fallback syntax. A
 paragraph that holds just that text is written `\[TOC]`. It is read only when the schema has the type. `toHTML` writes a
 `<nav data-type="table_of_contents" data-rendition>` with the list as it is then, and gives each heading it lists an

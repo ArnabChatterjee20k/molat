@@ -59,8 +59,21 @@ export class ContentsLists {
     }
   }
 
-  /** Changes only the lines that differ, so the focus stays on a line while others edit. */
+  /** Shows the lines and keeps the focus on the heading it was on while others edit; once that is gone, on the line in its place. */
   #show(nav: HTMLElement, entries: readonly ContentsEntry[]): void {
+    const focused = nav.querySelector(`.${ENTRY_CLASS}:focus`);
+    const id = focused?.getAttribute(HEADING_ATTR);
+    const place = focused ? [...nav.querySelectorAll(`.${ENTRY_CLASS}`)].indexOf(focused) : -1;
+    this.#write(nav, entries);
+    if (!focused) return;
+    const links = [...nav.querySelectorAll<HTMLElement>(`.${ENTRY_CLASS}`)];
+    const link = links.find((each) => each.getAttribute(HEADING_ATTR) === id) ?? links[Math.min(place, links.length - 1)];
+    if (!link) this.#host?.focus();
+    else if (!link.matches(":focus")) link.focus({ preventScroll: true });
+  }
+
+  /** Changes only the lines that differ. */
+  #write(nav: HTMLElement, entries: readonly ContentsEntry[]): void {
     const document = nav.ownerDocument;
     if (entries.length === 0) {
       if (nav.firstElementChild?.tagName === "P") return;

@@ -259,7 +259,10 @@ class MarkdownReader {
     if (this.lineBlocks.length === 0 || this.linesOff > 0) return null;
     const found = this.paragraphLine(node);
     if (!found) return null;
+    // `[toc]` with a definition for it further on is a link.
+    const isLink = node.type === "paragraph" && node.children.some((child) => child.type === "link");
     for (const definition of this.lineBlocks) {
+      if (isLink && definition === contentsLineBlock) continue;
       const attrs = readBlockLine(definition, found.line);
       if (attrs) {
         // The paragraph stays as the fallback until the schema says the block fits (see fitsSchema).

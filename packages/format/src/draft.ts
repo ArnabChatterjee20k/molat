@@ -403,7 +403,8 @@ function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: Schem
   if (spec && !attrs && !fitted.extra && lacksAttr(attrs, spec.attrs)) {
     // The engine refuses such a block, and it says nothing: what it holds takes its place. One with other attrs or
     // `extra`, or whose content the parent can't take, is kept, so nothing is lost unseen: loading the document says what is wrong.
-    const held = draft.children
+    // A block without content of its own, such as an image, could only drop what it holds, so that is unwrapped as far as it has to be.
+    const held = draft.children && spec.kind === "atom" ? fitBlocks(draft.children, allowed, schema) : draft.children
       ? draft.children.flatMap((child) => fitBlock(child, allowed, schema))
       : draft.content && draft.type !== schema.defaultBlock ? fitBlock({ type: schema.defaultBlock, content: draft.content }, allowed, schema) : [];
     if (held.every((child) => hasPlace(child, allowed, schema))) return held;

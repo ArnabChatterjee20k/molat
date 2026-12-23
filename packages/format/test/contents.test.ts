@@ -26,6 +26,8 @@ describe("in Markdown", () => {
   });
 
   test("every depth and place reads back as it was, as does text that looks like one", () => {
+    const [line] = read("[toc]\n\n[toc]: https://a.b/contents\n");
+    expect(line).toMatchObject({ type: "paragraph", content: [{ text: "toc", marks: [{ type: "link", attrs: { href: "https://a.b/contents" } }] }] });
     const quoted = [toc(), toc({ depth: 1 }), toc({ depth: 6 }), p(t("[TOC]")), p(t("[[_TOC_]]")), p(t("[toc]", { type: "bold" }))];
     for (const inside of quoted) {
       for (const blocks of [[inside], [p(t("a")), inside, p(t("b"))], [block("blockquote", [inside])], [ul(li(p(t("a")), inside))], [ul(li(inside))], [block("callout", [inside], { tone: "tip" })]]) {

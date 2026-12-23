@@ -45,6 +45,19 @@ describe("a table of contents", () => {
     expect(lines()).toEqual(["a", "  new", "  bee", "    d"]);
   });
 
+  it("keeps the focus on its heading while others edit, and in the list once the heading is gone", () => {
+    const { el, editor, links } = mount(doc(toc(), h("a", 1), h("b", 1)));
+    const other = { kind: "user", id: "ben" } as const;
+    links()[1]!.focus();
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: h("n", 1) }], actor: other });
+    expect(document.activeElement).toBe(links()[2]);
+    expect(links()[2]!.textContent).toBe("b");
+    editor.apply({ ops: [{ type: "remove_block", blockId: "b" }], actor: other });
+    expect(document.activeElement).toBe(links()[1]);
+    editor.apply({ ops: [{ type: "remove_block", blockId: "a" }, { type: "remove_block", blockId: "n" }], actor: other });
+    expect(document.activeElement).toBe(el);
+  });
+
   it("says what it will list while there are no headings", () => {
     const { editor, nav, lines } = mount(doc(toc(), p("x")));
     expect(nav().textContent).toBe("The headings of this document will be listed here.");
@@ -94,9 +107,9 @@ describe("a table of contents", () => {
     expect(document.activeElement).toBe(links()[2]);
     press(links()[2]!, "ArrowDown");
     expect(document.activeElement).toBe(links()[2]);
-    // The line it was on goes away: Tab still finds the list.
+    // The line it was on goes away: the focus and the Tab stop go to the one that is last now.
     editor.apply({ ops: [{ type: "remove_block", blockId: "c" }], actor: { kind: "user", id: "ben" } });
-    expect(stops()).toEqual([0, -1]);
+    expect([document.activeElement, stops()]).toEqual([links()[1], [-1, 0]]);
     links()[0]!.focus();
     press(links()[0]!, "Escape");
     expect(document.activeElement).toBe(el);
