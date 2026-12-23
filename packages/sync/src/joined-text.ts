@@ -45,6 +45,8 @@ export function isLoose(segment: Segment, storedText: StoredTextLookup): boolean
  * The place of the loose text each block shows, given all loose texts. Every replica goes through them in
  * one order. A segment goes whole to one block: the one its boundary names if it was joined and has text
  * typed into it, else the first of the blocks joined into it that shows no other text, else the first again.
+ * Of the blocks joined into it, those with text of their own there come before those with a name only: such a
+ * block's text can be elsewhere, where a second join put it (#1067).
  * A block that isn't joined takes it only while it has no text of its own: its join was undone, but its text
  * had gone to a block someone else added in between, or two people undid it at once. Or its text was under another
  * block's boundary, and someone else joined that block at the same time, which deletes the boundary (#1223). If its
@@ -76,15 +78,28 @@ export function homesOf(loose: readonly LooseText[], storedText: StoredTextLooku
   const inOrder = [...loose].sort((a, b) => (a.text !== b.text ? (a.text < b.text ? -1 : 1) : a.ordinal - b.ordinal));
   const leftOver: LooseText[] = [];
   for (const one of inOrder) {
-    const { boundary, joined, startsWithText } = one.segment;
+    const { boundary, startsWithText } = one.segment;
     const home = { text: one.text, token: boundary!.token };
     // Without a join nothing changes: text left at the boundary of a block that was put back elsewhere stays hidden.
     if (startsWithText && isFree(boundary!.block) && take(boundary!.block, home)) continue;
-    if (!joined.some((id) => take(id, home))) leftOver.push(one);
+    if (!ownTextFirst(one.segment).some((id) => take(id, home))) leftOver.push(one);
   }
   // Text of others that are gone, once every block has its own.
   for (const { text, segment } of leftOver) if (isFree(segment.boundary!.block)) take(segment.boundary!.block, { text, token: segment.boundary!.token });
   return homes;
+}
+
+/** The blocks joined into a segment: first those with text right after a name of theirs, then the others. */
+function ownTextFirst(segment: Segment): readonly BlockId[] {
+  if (segment.joined.length < 2) return segment.joined;
+  const withText = new Set<BlockId>();
+  let last: BlockId | undefined;
+  for (const unit of segment.units) {
+    if (unit.kind !== "end") {
+      if (last !== undefined) withText.add(last);
+    } else if (unit.block !== undefined) last = unit.block;
+  }
+  return withText.size === 0 ? segment.joined : [...withText, ...segment.joined.filter((id) => !withText.has(id))];
 }
 
 /** Whether a segment has text before the first end marker that names a block other than `id`. */

@@ -91,7 +91,8 @@ the end marker where its text starts names it (`joined-text.ts`):
   the typed text, whoever's client id is lower. The second is where the text still starts when a block was added in between.
 - A joined block shows nowhere while an entry names the boundary its text is under. That block shows the text.
 - **Loose text** is a segment with text that no entry names. It goes whole to one block: the first one
-  named in it, with text after the name, that is joined and shows no other text. Shared texts are gone
+  named in it, with text after the name, that is joined and shows no other text. One with text between its name and
+  the next name comes before one with only its name there, whose own text can be elsewhere. Shared texts are gone
   through by key, segments in text order, so every replica and every fresh load picks the same block.
   Showing it writes nothing.
   - A segment whose own block was joined, and that holds text before any name (typed there while a join
@@ -113,7 +114,9 @@ the end marker where its text starts names it (`joined-text.ts`):
   the text copies the names with it. Until then a join keeps about 260 bytes,
   also when the joined block has no text or its text is deleted: someone can be typing in it at the same
   time and remove the block it is joined into.
-- Known gap: text typed in a block at the same time as a join of it can stay hidden in a rare history (#1067).
+- Known gaps when a join copies the text (#1067). A block shows one segment, so text typed in the joined block at the
+  same time hides the copy once the block it went into is removed. And when someone else splits the joined block and
+  removes its first part, the copy names a block that is gone, and the split-off part is left empty.
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.
 - Documents from before this have neither, and read as they did. A version from before this ignores both, so

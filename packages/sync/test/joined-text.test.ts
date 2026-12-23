@@ -288,7 +288,39 @@ describe("no history of joins, splits, moves, removals and new blocks loses text
       { person: 0, kind: "join", at: 0, to: 0 },
       { person: 1, kind: "remove", at: 13, to: 0 },
     ]],
+    ["a line is joined into two others, and the first is left with only its name (#1067)", 3, [
+      { person: 2, kind: "remove", at: 3, to: 0 },
+      { person: 2, kind: "join", at: 1, to: 0 },
+      { person: 1, kind: "remove", at: 0, to: 0 },
+      { person: 1, kind: "move", at: 0, to: 2 },
+      { person: 1, kind: "join", at: 2, to: 0 },
+      { person: 0, kind: "join", at: 2, to: 0 },
+    ]],
   ])("loses nothing when %s", (_, people, history) => {
+    expect(lostWords(people, history, [0])).toEqual([]);
+  });
+
+  // Known gap (#1067): a join copies a line's text, and someone else splits that line and removes its first part. The
+  // copy then names a line that is gone, and the split-off part is left empty.
+  it.fails.each<[string, number, Step[]]>([
+    ["the one with the copy is removed too", 2, [
+      { person: 1, kind: "move", at: 1, to: 0 },
+      { person: 1, kind: "join", at: 1, to: 0 },
+      { person: 0, kind: "split", at: 0, to: 0 },
+      { person: 0, kind: "remove", at: 0, to: 0 },
+      { person: 0, kind: "remove", at: 1, to: 0 },
+    ]],
+    ["the split-off part shows joined text (seed 1595928080)", 2, [
+      { person: 1, kind: "join", at: 1, to: 0 },
+      { person: 1, kind: "join", at: 1, to: 0 },
+      { person: 0, kind: "move", at: 0, to: 1 },
+      { person: 0, kind: "move", at: 11, to: 1 },
+      { person: 0, kind: "join", at: 10, to: 0 },
+      { person: 1, kind: "remove", at: 7, to: 0 },
+      { person: 1, kind: "split", at: 0, to: 0 },
+      { person: 1, kind: "remove", at: 0, to: 0 },
+    ]],
+  ])("keeps the split-off part of a line that was joined elsewhere, when %s", (_, people, history) => {
     expect(lostWords(people, history, [0])).toEqual([]);
   });
 
