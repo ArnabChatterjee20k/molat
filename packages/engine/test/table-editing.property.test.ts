@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { applyTransaction, canRunCommand, commandNames, createState, runCommand, tableGrid, validateDoc } from "../src/index.ts";
+import { applyTransaction, canRunCommand, commandNames, createState, findText, runCommand, tableGrid, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc, Selection } from "../src/index.ts";
 import { randomFrom, randomTable } from "./table-doc.ts";
 import type { Random } from "./table-doc.ts";
@@ -28,7 +28,7 @@ const length = (block: Block) => (block.content ?? []).reduce((sum, inline) => s
 /** Slices a paste may bring, written like documents; their ids (b1, b2, ...) collide with the document's on purpose. */
 const pastedSlices: readonly (readonly Block[])[] = ["<p>x</p>", "<p>x<b>y</b></p><p>z</p>", "<ul><li><p>a</p></li></ul>", "<h2>t</h2><hr/>", "<hr/>", "<bq><p>q</p></bq><p>r</p>", "<pre>c</pre>"].map((text) => parse(text).doc.blocks);
 
-const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined> = {
+const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> | undefined> = {
   insertText: (r) => ({ text: r.pick(["a", "bc", "x\ny"]) }),
   toggleMark: (r) => ({ type: r.pick(["bold", "code"]) }),
   setMark: () => ({ type: "link", attrs: { href: "a" } }),
@@ -38,6 +38,7 @@ const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined
   toggleContainer: () => ({ type: "blockquote" }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
+  replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),
   insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
   acceptSuggestion: () => ({ suggestion: "s1" }),
@@ -105,7 +106,8 @@ describe("text commands around tables (property)", () => {
           if (!moved.ok) throw new Error(moved.error.message);
           state = moved.value.state;
           const name = r.pick(names);
-          const args = argsFor[name]?.(r);
+          const args = argsFor[name]?.(r, state.doc);
+          if (Array.isArray(args?.ranges) && args.ranges.length === 0) continue;
           const possible = canRunCommand(state, name, args, user);
           const result = runCommand(state, name, args, user, { time: i * 1000 });
           const detail = `${name} ${JSON.stringify(args)} on ${JSON.stringify(state.selection)}`;
