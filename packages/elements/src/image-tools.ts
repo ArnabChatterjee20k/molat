@@ -217,7 +217,7 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       slider.setAttribute("aria-valuetext", `${Math.round(width)} pixels`);
       drawCaption();
     },
-    start(edit) {
+    start(edit, typed) {
       if (!at) return;
       const { block, element } = at;
       if (edit === "size") slider.focus({ preventScroll: true });
@@ -231,10 +231,11 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       else if (edit === "caption") {
         endCaption(true);
         captioning = { id: block.id, before: imageCaption(block.attrs) };
-        field.value = captioning.before;
+        field.value = typed?.value ?? captioning.before;
         field.hidden = false;
         drawCaption();
         field.focus();
+        if (typed) field.setSelectionRange(typed.selectionStart, typed.selectionEnd);
       } else {
         const { label, placeholder, hint } = fields[edit]!;
         writing = { id: block.id, attr: edit };
