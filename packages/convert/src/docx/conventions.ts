@@ -39,3 +39,9 @@ export const chartPictureName = "Molat chart";
 
 /** Whether a picture's name is one export gives a chart's picture: the name, a space and the drawing's number. */
 export const isChartPictureName = (name: string | undefined): boolean => new RegExp(`^${chartPictureName} \\d+$`).test(name ?? "");
+
+/** The hidden bookmark around one stretch of a comment's text, when the comment is on more than one. `group` counts the comments, `index` their stretches. */
+export const commentStretchName = (group: number, index: number): string => `_MolatComment_${group}_${index}`;
+
+/** Which comment a bookmark of ours belongs to, or undefined for any other bookmark. */
+export const commentStretchGroup = (name: string | undefined): string | undefined => /^_MolatComment_(\d{1,9})_\d{1,9}$/.exec(name ?? "")?.[1];
