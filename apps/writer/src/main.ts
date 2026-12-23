@@ -1,7 +1,7 @@
 // Molat Writer: an agent drafts with you, rewrites on request, and checks the document with suggestions.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
+import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor, Point, Result } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
@@ -71,6 +71,7 @@ byId<MolatFindBar>("find-bar").controller = editor;
 byId<MolatLinkPopover>("links").controller = editor;
 byId<MolatTableMenu>("table-menu").controller = editor;
 byId<MolatBlockMenu>("block-menu").controller = editor;
+byId<MolatMathPopover>("math-popover").controller = editor;
 const panel = byId<MolatSuggestionsPanel>("panel");
 panel.controller = editor;
 // A press on the panel leaves the focus where it was. When that was nowhere, undo should work right after accepting.

@@ -30,6 +30,7 @@ const typeNames: ReadonlyMap<string, string> = new Map([
   ["horizontal_rule", "Divider"],
   ["image", "Image"],
   ["table", "Table"],
+  ["math_block", "Equation"],
   ["table_of_contents", "Table of contents"],
 ]);
 

@@ -1,6 +1,7 @@
 // What the document writers share: sizes of pictures and columns, and the text an inline shows.
 import type { Block, Inline, TableGrid } from "@molat/engine";
 import { isTextRun } from "@molat/engine";
+import { texOf } from "@molat/engine/math";
 import { emuPerPixel, maxImageHeight, maxImageWidth } from "./docx/conventions.ts";
 
 export function headingLevel(block: Pick<Block, "attrs">): number {
@@ -8,9 +9,10 @@ export function headingLevel(block: Pick<Block, "attrs">): number {
   return typeof level === "number" && level >= 1 && level <= 6 ? Math.floor(level) : 1;
 }
 
-/** The text an inline shows: a run's text, a mention's "@label", another atom's label. */
+/** The text an inline shows: a run's text, a mention's "@label", a formula's TeX, another atom's label. */
 export function inlineText(inline: Inline): string {
   if (isTextRun(inline)) return inline.text;
+  if (inline.type === "math") return texOf(inline.attrs);
   const { text, label } = inline.attrs ?? {};
   const shown = typeof text === "string" ? text : typeof label === "string" ? label : "";
   return shown && inline.type === "mention" ? `@${shown}` : shown;

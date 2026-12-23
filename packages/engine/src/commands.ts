@@ -183,6 +183,7 @@ export interface CommandArgs {
   indent: undefined;
   outdent: undefined;
   insertHardBreak: undefined;
+  /** Puts an atom in place of the selection. One put in place of an inline atom of its own type keeps that one's marks. */
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
   /**
    * Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. `isCopied`: they are from
@@ -2451,6 +2452,15 @@ function insertHardBreakCommand(d: Draft): void {
   setCaret(d, { blockId: target.id, offset: offset + 1 });
 }
 
+/** The inline atom of `type` that is all that is selected, or null. */
+function selectedAtom(d: Draft, type: string): Inline | null {
+  if (d.selection?.kind !== "text") return null;
+  const { from, to } = selectedRange(d, d.selection.anchor, d.selection.head);
+  if (from.blockId !== to.blockId || to.offset !== from.offset + 1) return null;
+  const inline = inlineAt(block(d, from.blockId).content ?? [], from.offset);
+  return inline && "type" in inline && inline.type === type ? inline : null;
+}
+
 function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   const type = args.type;
   const attrs = args.attrs;
@@ -2463,11 +2473,12 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
     return badArgs("insertAtom", `${JSON.stringify(type)} is not an atom type.`, `Use one of: ${names.join(", ")}.`);
   }
   const attrsField = attrs && Object.keys(attrs).length ? { attrs } : {};
+  const replaced = isInlineAtom ? selectedAtom(d, type) : null;
   replaceSelectionWithCaret(d);
   const point = requireCaret(d);
   if (isInlineAtom) {
     const offset = snapOffset(textOf(d, point.blockId), point.offset);
-    const marks = typingMarks(d, { blockId: point.blockId, offset });
+    const marks = replaced ? withoutSuggestionMarks(replaced.marks ?? []) : typingMarks(d, { blockId: point.blockId, offset });
     step(d, { type: "insert_inline", blockId: point.blockId, offset, inlines: [{ type, ...attrsField, ...(marks.length ? { marks } : {}) }] });
     setCaret(d, { blockId: point.blockId, offset: offset + 1 });
     return;

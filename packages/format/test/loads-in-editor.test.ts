@@ -34,6 +34,12 @@ describe("names without an attr their type requires", () => {
     }
   });
 
+  test("an equation without TeX is left out, and what the fallback comment holds stays", () => {
+    const read = (text: string) => shown(loaded(unwrap(fromMarkdown(text, defaultSchemaSpec))).blocks);
+    expect(read("a\n\n<!-- block:math_block -->\nx\n<!-- /block:math_block -->\n")).toEqual(["paragraph(a)", "paragraph(x)"]);
+    expect(read("a\n\n<!-- block:math_block -->\n<!-- block:table_cell -->\n<!-- /block:math_block -->\n")[0]).toBe("paragraph(a)");
+  });
+
   test("an image without an address is left out, and what the fallback comment holds stays", () => {
     const read = (text: string) => shown(loaded(unwrap(fromMarkdown(text, defaultSchemaSpec))).blocks);
     expect(read("a\n\n<!-- block:image /-->\n\nb\n")).toEqual(["paragraph(a)", "paragraph(b)"]);
@@ -110,8 +116,8 @@ test("text that only a block without its required attr can hold stays in that bl
 
 describe("random text", () => {
   const types = [...Object.keys(defaultSchemaSpec.blocks), "nope"];
-  // An image, a video, a sound or a file with other attrs but no address stays as it is, and doesn't load.
-  const attrsOf = (type: string) => (["image", "video_player", "audio_player", "file_download"].includes(type) ? ["", ' {"src":"x"}', ' {"src":7}'] : ["", ' {"id":1}', ' {"level":9}', ' {"checked":7}']);
+  // An image, a video, a sound or a file with other attrs but no address, or an equation without its TeX, stays as it is, and doesn't load.
+  const attrsOf = (type: string) => (["image", "video_player", "audio_player", "file_download"].includes(type) ? ["", ' {"src":"x"}', ' {"src":7}'] : type === "math_block" ? ["", ' {"tex":"x"}', ' {"tex":7}'] : ["", ' {"id":1}', ' {"level":9}', ' {"checked":7}']);
   const inlines = [...Object.keys(defaultSchemaSpec.marks).map((type) => `<span data-mark="${type}">`), ...Object.keys(defaultSchemaSpec.atoms).map((type) => `<span data-atom="${type}">`), "</span>", "a", "**b**", "![x](y)", "[l](m)"];
   const markdown = [
     ...types.flatMap((type) => [...attrsOf(type).map((attr) => `<!-- block:${type}${attr} -->`), `<!-- /block:${type} -->`, `<!-- block:${type} /-->`]),
