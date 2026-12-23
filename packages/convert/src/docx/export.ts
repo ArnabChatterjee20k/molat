@@ -41,7 +41,7 @@ import {
   type PeopleWritten,
   type WrittenComment,
 } from "./review.ts";
-import { trackedBreaks, trackedDoc, withoutSuggestions, type Change, type TrackedBlock, type TrackedBreaks, type TrackedMove } from "./tracked-writing.ts";
+import { goneWithContent, trackedBreaks, trackedDoc, withoutSuggestions, type Change, type TrackedBlock, type TrackedBreaks, type TrackedMove } from "./tracked-writing.ts";
 import { blockquoteTag, calloutTag, chartPictureName, commentKey, commentStretchName, maxTagLength, mentionTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
@@ -210,9 +210,10 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
   };
   const capped = withLinesHoldingNothing(withNestingCapped(doc.blocks));
   const tracked = suggestionsAs === "markup" ? trackedDoc(capped, (current) => withLinesHoldingNothing(withNestingCapped(resolveChartSources(withoutSuggestions(current)).blocks))) : undefined;
-  // A caption is new, removed or moved with its image, and the line that names a tone with its callout.
+  // A caption is new, removed or moved with its image. The line that names a tone is so with its callout, and comes and goes with all that is in it.
+  const goneWith = goneWithContent(tracked?.changes ?? new Map());
   const replaced = (made: Block, from: Block) => {
-    const change = tracked?.changes.get(from);
+    const change = tracked?.changes.get(from) ?? (tracked && made.type === calloutLabelType ? goneWith(from) : undefined);
     if (change) tracked?.changes.set(made, change);
     if (from.type === "image") ctx.captions.set(made, from);
   };

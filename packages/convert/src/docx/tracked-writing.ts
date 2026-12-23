@@ -176,6 +176,33 @@ function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly
   return { moves: planned, isWrittenBefore: ({ id }) => leftBehind.has(id) || planned.has(rootOf(id)) };
 }
 
+/**
+ * What takes everything in a block away: `insertion` when that is rejected, `deletion` when it is accepted. Remembers the
+ * blocks it was asked about, so asking for blocks inside each other stays linear.
+ */
+export function goneWithContent(changes: ReadonlyMap<Block, TrackedBlock>): (block: Block) => TrackedBlock {
+  const known = new Map<Block, TrackedBlock>();
+  const goneWith = (block: Block): TrackedBlock => {
+    const found = known.get(block);
+    if (found) return found;
+    const own = changes.get(block);
+    const { suggestion } = block;
+    const isNew = isBlockSuggestion(suggestion) && suggestion.kind === "insert";
+    let insertion = own?.insertion ?? (own?.move?.element === "w:moveTo" ? own.move.change : undefined) ?? (isNew ? suggestion : undefined);
+    let deletion = own?.deletion ?? (own?.move?.element === "w:moveFrom" ? own.move.change : undefined);
+    // A table stays when all in its cells goes.
+    if (block.children?.length && block.type !== "table") {
+      const inside = block.children.map(goneWith);
+      if (inside.every((child) => child.insertion)) insertion ??= inside[0]!.insertion;
+      if (inside.every((child) => child.deletion)) deletion ??= inside[0]!.deletion;
+    }
+    const gone: TrackedBlock = { ...(insertion ? { insertion } : {}), ...(deletion ? { deletion } : {}) };
+    known.set(block, gone);
+    return gone;
+  };
+  return goneWith;
+}
+
 /** Visits every block in document order; what `visit` returns is passed on to the block's children. */
 function eachBlock<T>(blocks: readonly Block[], start: T, visit: (block: Block, passed: T) => T): void {
   const stack: [Block, T][] = blocks.map((block): [Block, T] => [block, start]).reverse();
