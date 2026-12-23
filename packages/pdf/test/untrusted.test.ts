@@ -281,8 +281,11 @@ describe("worst-case input", () => {
     const png = screenshotPng(1024, 1024, 6, 8);
     const decoded = (await decodeImage(png)) as { alpha: Uint8Array | null };
     expect(decoded.alpha && softMask(decoded.alpha, 1024, 1024).bits).toBe(8); // partial alpha, so an 8-bit soft mask
-    const { ms, result } = await timed(() => exportPdf(doc(image("https://img.example/alpha.png", null)), { loadImage: () => ({ bytes: png, mime: "image/png" }) }));
+    // Drawn, not a placeholder, which would take no time at all.
+    const skipped: SkippedImage[] = [];
+    const { ms, result } = await timed(() => exportPdf(doc(image("https://img.example/alpha.png", null)), { loadImage: () => ({ bytes: png, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) }));
     expect(result).toBeInstanceOf(Uint8Array);
+    expect(skipped).toEqual([]);
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 

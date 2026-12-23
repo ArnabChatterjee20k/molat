@@ -214,3 +214,15 @@ describe("column widths from a <colgroup>", () => {
     expect(widths(`<table><colgroup span="999999999" width="40"></colgroup><tr><td>a</td><td>b</td></tr></table>`)).toEqual([40, 40]);
   });
 });
+
+test("code stays code in bold text and in a bold cell", () => {
+  const runs = [{ text: "z ", marks: [{ type: "bold" }] }, { text: "c", marks: [{ type: "code" }] }, { text: " d", marks: [{ type: "bold" }] }];
+  const contents = (html: string): unknown[] => {
+    const found: unknown[] = [];
+    const visit = (blocks: readonly Block[]): void => blocks.forEach((block) => (block.content ? found.push(block.content) : visit(block.children ?? [])));
+    visit(unwrap(fromHTML(html, defaultSchemaSpec)).blocks);
+    return found;
+  };
+  expect(contents('<table><tr><td style="font-weight:bold">z <code>c</code> d</td></tr></table>')).toEqual([runs]);
+  expect(contents("<p><b>z <code>c</code> d</b></p>")).toEqual([runs]);
+});

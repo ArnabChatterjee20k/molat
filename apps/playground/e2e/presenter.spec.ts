@@ -18,7 +18,7 @@ const audience = (presenter: Page) => presenter.locator(".molat-presenter-audien
 test("the presenter view follows the deck, and moving there moves the deck", async ({ context }) => {
   const { deck, presenter } = await openPages(context);
   await expect(audience(presenter)).toHaveText("Audience screen: not presenting");
-  await expect(position(presenter)).toHaveText("Slide 1 of 4: Molat");
+  await expect(position(presenter)).toHaveText("Slide 1 of 5: Molat");
   await expect(presenter.locator(".molat-presenter-notes-body")).toHaveText("Welcome everyone. Introduce the editor in one sentence.");
   await expect(presenter.locator(".molat-presenter-next-slide h1")).toHaveText("Plan");
 
@@ -30,17 +30,17 @@ test("the presenter view follows the deck, and moving there moves the deck", asy
 
   // Presenter → deck.
   await presenter.keyboard.press("ArrowRight");
-  await expect(position(presenter)).toHaveText("Slide 2 of 4: Plan");
-  await expect.poll(() => deckLabel(deck)).toBe("Slide 2 of 4: Plan");
+  await expect(position(presenter)).toHaveText("Slide 2 of 5: Plan");
+  await expect.poll(() => deckLabel(deck)).toBe("Slide 2 of 5: Plan");
   await presenter.getByRole("button", { name: "Next" }).click();
-  await expect.poll(() => deckLabel(deck)).toBe("Slide 3 of 4");
+  await expect.poll(() => deckLabel(deck)).toBe("Slide 3 of 5");
 
   // Deck → presenter.
   await deck.bringToFront();
   await deck.keyboard.press("ArrowLeft");
-  await expect(position(presenter)).toHaveText("Slide 2 of 4: Plan");
+  await expect(position(presenter)).toHaveText("Slide 2 of 5: Plan");
   await deck.keyboard.press("End");
-  await expect(position(presenter)).toHaveText("Slide 4 of 4: A long slide");
+  await expect(position(presenter)).toHaveText("Slide 5 of 5: A long slide");
   await expect(presenter.locator(".molat-presenter-next-slide .molat-presenter-empty")).toHaveText("End of the deck");
   await expect(presenter.locator(".molat-presenter-notes .molat-presenter-empty")).toHaveText("No notes for this slide");
 
@@ -54,7 +54,7 @@ test("the timer starts when the deck opens, and nothing animates on a key", asyn
   await deck.getByRole("button", { name: "Present" }).click();
   await expect(presenter.getByRole("button", { name: "Pause" })).toBeVisible();
   await presenter.keyboard.press("ArrowRight");
-  await expect(position(presenter)).toHaveText("Slide 2 of 4: Plan");
+  await expect(position(presenter)).toHaveText("Slide 2 of 5: Plan");
   expect(await presenter.evaluate(() => document.getAnimations().length)).toBe(0);
   await presenter.getByRole("button", { name: "Pause" }).click();
   await expect(presenter.getByRole("button", { name: "Resume" })).toBeVisible();

@@ -47,6 +47,16 @@ export function mimeOfExtension(extension: string): string {
   return "application/octet-stream";
 }
 
+/** The type of a picture browsers show, by its first bytes; null for any other bytes, and for SVG, which has no fixed start. */
+export function pictureMimeOfBytes(bytes: Uint8Array): string | null {
+  const startsWith = (signature: string, at = 0) => bytes.length >= at + signature.length && [...signature].every((char, index) => bytes[at + index] === char.charCodeAt(0));
+  if (startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (startsWith("GIF87a") || startsWith("GIF89a")) return "image/gif";
+  if (startsWith("RIFF") && startsWith("WEBP", 8)) return "image/webp";
+  return null;
+}
+
 export function toBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunk = 0x8000;

@@ -7,15 +7,16 @@ import { chartBlock } from "@molat/charts";
 import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
 import type { CommentStore } from "@molat/backend";
 import { createMolatAssetStore } from "@molat/backend-molat";
-import { createMemoryBackend } from "@molat/backend-conformance/memory";
-import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource } from "@molat/elements";
+import { createMemoryBackend } from "@molat/backend/memory";
+import { startStreamSession, type MolatEditor, type MolatMentionMenu, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type Person, type SyncStatusSource } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
-import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
+import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "@molat/sync";
 import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
 import { OfflineComments } from "./offline-comments.ts";
 import { offerFile } from "./save-file.ts";
+import { shareCarets } from "./shared-carets.ts";
 
 declare global {
   interface Window {
@@ -78,25 +79,46 @@ const documentId = "playground-welcome";
 const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
 const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
 
+/** A made-up picture: a plain square of one color, so nothing is loaded from elsewhere. */
+function picture(color: string): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 8;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = color;
+  context.fillRect(0, 0, 8, 8);
+  return canvas.toDataURL("image/png");
+}
+
+/** The people "@" offers in both panes. */
+const samplePeople: readonly Person[] = [
+  { id: "ana", label: "Ana Pereira", description: "Design" },
+  { id: "ben", label: "Ben Okafor", description: "Engineering" },
+  { id: "chitra", label: "Chitra Nair", description: "Product", avatar: picture("#7c5cff") },
+  { id: "jose", label: "José Martín", description: "Support" },
+  { id: "mei", label: "Mei Lin", description: "Engineering", avatar: picture("#12a37f") },
+];
+
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
 /** What the two people are called. */
 const names = new Map([["ana", "Ana"], ["ben", "Ben"]]);
 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
-function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): Editor {
+function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): { editor: Editor; binding: YDocBinding } {
   const element = document.getElementById(id) as MolatEditor;
   const editor = createEditor({ doc: readDoc(ydoc), actor, blocks: [chartBlock] });
-  bindEditor(ydoc, editor, { canWrite: true });
+  const binding = bindEditor(ydoc, editor, { canWrite: true });
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   element.assets = assets;
   element.documentId = documentId;
   element.authorNames = (author) => names.get(author.id);
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-chart-panel")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-find-bar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-chart-panel")) {
     control.controller = editor;
   }
+  // Typing "@" lists these people. An app would pass a function that asks its server instead.
+  pane.querySelector<MolatMentionMenu>("molat-mention-menu")!.people = samplePeople;
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).
   pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
   for (const control of pane.querySelectorAll<MolatCommentPopover | MolatCommentPanel>("molat-comment-popover, molat-comment-panel")) {
@@ -104,7 +126,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
     control.store = comments;
     control.documentId = documentId;
   }
-  return editor;
+  return { editor, binding };
 }
 
 const ydocA = new Y.Doc();
@@ -116,10 +138,15 @@ const ana: Actor = { kind: "user", id: "ana" };
 const ben: Actor = { kind: "user", id: "ben" };
 const anaComments = new OfflineComments(memoryBackend.backend({ actor: ana }).comments!, documentId, ana, connection);
 
-window.molatDemo = {
-  a: mountPane("pane-a", ydocA, ana, anaComments),
-  b: mountPane("pane-b", ydocB, ben, memoryBackend.backend({ actor: ben }).comments!),
-};
+const paneA = mountPane("pane-a", ydocA, ana, anaComments);
+const paneB = mountPane("pane-b", ydocB, ben, memoryBackend.backend({ actor: ben }).comments!);
+window.molatDemo = { a: paneA.editor, b: paneB.editor };
+// Each pane shows where the other person is, by name.
+shareCarets(
+  { ...paneA, ydoc: ydocA, name: "Ana", element: document.querySelector<MolatEditor>("#pane-a")! },
+  { ...paneB, ydoc: ydocB, name: "Ben", element: document.querySelector<MolatEditor>("#pane-b")! },
+  connection,
+);
 document.getElementById("mode")!.textContent = document.querySelector<MolatEditor>("#pane-a")!.view?.inputMode ?? "";
 
 /** What Ana's badge shows: the connection between the two copies, as an OfflineProvider would report it. */
@@ -142,6 +169,7 @@ const syncSource: SyncStatusSource & { lastSyncedAt: number } = {
 const readOnlyToggle = document.getElementById("read-only-toggle") as HTMLInputElement;
 const showReadOnly = () => {
   document.querySelector<MolatEditor>("#pane-a")!.readOnly = readOnlyToggle.checked;
+  (document.getElementById("open-odt") as HTMLButtonElement).disabled = readOnlyToggle.checked;
 };
 readOnlyToggle.addEventListener("change", showReadOnly);
 // A browser can bring the box back checked after a reload.
@@ -209,3 +237,32 @@ document.getElementById("stream-sample")!.addEventListener("click", () => {
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
 offerFile("download-epub", "document.epub", "application/epub+zip", async () => (await import("@molat/convert")).exportEpub(window.molatDemo.a.doc));
+offerFile("download-odt", "document.odt", "application/vnd.oasis.opendocument.text", async () => (await import("@molat/convert")).exportOdt(window.molatDemo.a.doc, { blocks: [chartBlock] }));
+
+// "Open ODT": the file's document takes the place of this one, as one edit of Ana's: Ben sees it, and one undo brings the old one back.
+const odtFile = document.getElementById("odt-file") as HTMLInputElement;
+const fileStatus = document.getElementById("file-status")!;
+document.getElementById("open-odt")!.addEventListener("click", () => odtFile.click());
+odtFile.addEventListener("change", async () => {
+  const file = odtFile.files?.[0];
+  // Emptied, so choosing the same file again opens it again.
+  odtFile.value = "";
+  if (!file) return;
+  fileStatus.textContent = `Opening ${file.name}…`;
+  try {
+    const { importOdt } = await import("@molat/convert");
+    const { blocks } = await importOdt(await file.arrayBuffer());
+    if (readOnlyToggle.checked) {
+      fileStatus.textContent = "";
+      return;
+    }
+    const editor = window.molatDemo.a;
+    const result = editor.apply({
+      ops: [...editor.doc.blocks.map((block) => ({ type: "remove_block" as const, blockId: block.id })), ...blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))],
+      actor: editor.actor,
+    });
+    fileStatus.textContent = result.ok ? `Opened ${file.name}` : `${result.error.message} ${result.error.fix}`;
+  } catch (error) {
+    fileStatus.textContent = error instanceof Error && "fix" in error ? `${error.message} ${error.fix}` : `${file.name} could not be opened.`;
+  }
+});
