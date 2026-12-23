@@ -1,6 +1,7 @@
 import type * as Y from "yjs";
 import type { Editor, MolatError, Operation, Transaction } from "@molat/engine";
 import { bindYDoc, type BindingOptions, type YDocBinding } from "./binding.ts";
+import { tableRepair } from "./table-repair.ts";
 
 export interface EditorBindingOptions extends Omit<BindingOptions, "onRemoteTransaction"> {
   /**
@@ -10,8 +11,9 @@ export interface EditorBindingOptions extends Omit<BindingOptions, "onRemoteTran
   readonly onRemoteRefused?: (error: MolatError, transaction: Transaction) => void;
   /**
    * Whether the shared document accepts changes from this client. Only then does the binding repair
-   * tables that concurrent edits left with hidden cells (when it is made, and after a peer's change),
-   * since a repair is a change to the document. A client that can't write shows the document exactly as
+   * tables that concurrent edits left with hidden cells (when it is made, and after a change by a peer
+   * or this user), since a repair is a change to the document. It waits a few seconds at most for a
+   * column or an earlier update still on its way. A client that can't write shows the document exactly as
    * it is shared, and gets the repair from the next client that can. Default false: a server may
    * disconnect a reader that sends a change. Change it later with `setCanWrite`.
    */
@@ -39,10 +41,14 @@ const textOnlyOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "r
  * With `canWrite`, it also has the editor repair tables. Repair ids come from the table's, so
  * replicas repairing the same doc at once write the same blocks and agree.
  */
-export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "repairTables">>, options: EditorBindingOptions = {}): EditorBinding {
-  const { onRemoteRefused, canWrite: canWriteAtFirst = false, ...bindingOptions } = options;
-  let canWrite = canWriteAtFirst;
+export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "doc" | "repairTables">>, options: EditorBindingOptions = {}): EditorBinding {
+  const { onRemoteRefused, canWrite = false, ...bindingOptions } = options;
   let isDestroyed = false;
+  // The listener below writes the repair to the Y.Doc. A table that can't be repaired stays as it is.
+  const repair = tableRepair(ydoc, editor, canWrite);
+  const repairAfter = ({ ops }: Transaction): void => {
+    if (!isDestroyed && !ops.every((op) => textOnlyOps.has(op.type))) repair.afterChange();
+  };
   // True from the start of applyRemote until listeners hear its change, which is then the next one they hear.
   let isAwaitingRemoteChange = false;
   // Remote changes heard after applyRemote returned: when applyRemote runs inside a listener, its change is queued.
@@ -59,7 +65,7 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
       }
       if (result.ok) {
         remoteTransactions.add(result.value);
-        if (!result.value.ops.every((op) => textOnlyOps.has(op.type))) repairTables();
+        repairAfter(result.value);
         return;
       }
       if (!onRemoteRefused) throw new Error(`The editor refused a remote transaction (${result.error.code}): ${result.error.message}`);
@@ -72,19 +78,19 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
       return;
     }
     if (remoteTransactions.has(change.transaction)) return;
-    if (change.docChanged) binding.applyOperations(change.transaction.ops);
+    if (!change.docChanged) return;
+    binding.applyOperations(change.transaction.ops);
+    // An undo can bring back a cell whose column someone deleted in the meantime. A repair needs no other.
+    if (change.actor.kind !== "system" || change.actor.id !== "table-repair") repairAfter(change.transaction);
   });
   function destroy(): void {
     isDestroyed = true;
+    repair.destroy();
     unsubscribe();
     binding.destroy();
   }
-  /** The listener above writes the repair to the Y.Doc. A table that can't be repaired stays as it is. */
-  function repairTables(): void {
-    if (canWrite && !isDestroyed) editor.repairTables?.();
-  }
   try {
-    repairTables();
+    repair.afterLoad();
   } catch (error) {
     // The caller gets no binding to destroy, so nothing may be left listening.
     destroy();
@@ -93,8 +99,7 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
   return {
     ...binding,
     setCanWrite(value) {
-      canWrite = value;
-      repairTables();
+      if (!isDestroyed) repair.setCanWrite(value);
     },
     destroy,
   };
