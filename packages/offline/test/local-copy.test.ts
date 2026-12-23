@@ -115,6 +115,17 @@ function editsOf(texts: string[]): Uint8Array[] {
   return updates;
 }
 
+/** A document given `count` entries in one edit, and the updates it makes from there on. */
+function documentWithLines(count: number): { doc: Y.Doc; updates: Uint8Array[] } {
+  const doc = new Y.Doc();
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array) => updates.push(update));
+  doc.transact(() => {
+    for (let i = 0; i < count; i++) doc.getMap("lines").set(`line-${i}`, `text ${i}`);
+  });
+  return { doc, updates };
+}
+
 function textOf(updates: readonly Uint8Array[]): string {
   const doc = new Y.Doc();
   for (const update of updates) Y.applyUpdate(doc, update);
@@ -145,6 +156,30 @@ describe("withLocalCopy: sending under the limit", () => {
     expect(channel.sent.length).toBeLessThan(30);
     expect(channel.sent.every((update) => update.byteLength <= 2000)).toBe(true);
     expect(textOf(channel.sent)).toBe(texts.join(""));
+  });
+
+  it("sends one large edit in parts under the limit, before the edits made after it", async () => {
+    const channel = new FakeChannel(1000);
+    channel.setState("online");
+    const copy = await open(channel);
+    const { doc, updates } = documentWithLines(200);
+    const large = updates.at(-1)!;
+    expect(large.byteLength).toBeGreaterThan(3000);
+    expect(copy.checkUpdate(large)).toBeNull();
+    doc.getText("t").insert(0, "after");
+
+    await Promise.all(updates.map((update) => copy.send(update)));
+    expect(channel.sent.length).toBeGreaterThan(3);
+    expect(channel.sent.every((update) => update.byteLength <= 1000)).toBe(true);
+    expect(copy.copyStatus).toMatchObject({ isSendingStopped: false, unsentCount: 0 });
+    // Each part can be applied when it arrives: nothing waits for a later one.
+    const peer = new Y.Doc();
+    for (const update of channel.sent) {
+      Y.applyUpdate(peer, update);
+      expect(peer.store.pendingStructs).toBeNull();
+    }
+    expect(peer.getMap("lines").toJSON()).toEqual(doc.getMap("lines").toJSON());
+    expect(peer.getText("t").toString()).toBe("after");
   });
 
   it("keeps an update that is over the limit on its own: it is never sent, and sending stops", async () => {

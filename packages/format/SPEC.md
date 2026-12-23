@@ -210,8 +210,9 @@ An opener pairs with the nearest following close of the same type that no inner 
 claimed, as brackets do. An opener with no close reads as the self-closing form: it never takes
 in the blocks after it.
 
-JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
-plus `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
+JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them
+(`3 * 4`, `[1]`, `a | b`, `-5` and `Done!` are written as they are; `*a*`, `[a](b)` and `- a` aren't), and writing what was read
+gives the same Markdown again. It uses `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
 is written `\|` in text, code spans and link targets, and `&#124;` in a tag's attributes. Code a span can't
 hold (a carriage return, or in a cell a `\` right before a `|`) is written with `<code>`. In a code fence a
 carriage return is a line ending, so it reads back as a line feed. A NUL character reads back as U+FFFD, as
@@ -384,7 +385,7 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 
 | code | when |
 |---|---|
-| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or, for Markdown, needs more parsing work than the `maxWork` read option allows (default 120000: roughly a few thousand list items, table rows or paragraphs, or 70 KB of prose with a link or emphasis every few words; prose in ordinary lines up to 256 KiB fits; a backend that writes Markdown it reads back checks the same estimate on save), or a table has more than 1000 columns or 20,000 cells, or one read's tables have more than 50,000 cells together (padding and spans counted; §6 Tables) |
+| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or, for Markdown, needs more parsing work than the `maxWork` read option allows (default 120000: roughly a few thousand list items, table rows or paragraphs, or 70 KB of prose with a link or emphasis every few words; prose in ordinary lines up to 256 KiB fits; a backend that writes Markdown it reads back checks the same estimate on save), or, for HTML, has more elements, attributes and pieces of text than `maxWork` when it is set, or a table has more than 1000 columns or 20,000 cells, or one read's tables have more than 50,000 cells together (padding and spans counted; §6 Tables) |
 | `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included), or tables nest more than 16 deep in each other's cells |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |

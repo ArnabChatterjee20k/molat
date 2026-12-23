@@ -113,6 +113,13 @@ const linkedSales = (): Block[] => [
     expect(toMarkdown(doc(linkedSales()[1]!))).toContain("Stale,1");
   });
 
+  test("a chart that follows a URL keeps its address and its data in Markdown and JSON", () => {
+    const d = doc({ ...linkedSales()[1]!, attrs: { ...linkedSales()[1]!.attrs, source: { url: "https://data.example/sales.csv?a=1&b=--%3E", refreshMinutes: 30 } } });
+    expect(read(toMarkdown(d, { ids: true }))).toEqual(d);
+    expect(unwrap(validateDoc(JSON.parse(JSON.stringify(d)), schema))).toEqual(d);
+    expect(toHTML(d, { blocks: [chartBlock] })).toContain("Stale");
+  });
+
   test("a header of only years stays the header in the fence", () => {
     const d = doc(chart("y", { type: "scatter", x: "2020", y: ["2021"] }, "2020,2021\n1,2\n3,5\n"));
     const markdown = toMarkdown(d, { ids: true });

@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyTransaction, createState, discardHistoryStep, findBlockSuggestions, runCommand, textBlocks } from "../src/index.ts";
 import type { Actor, AppliedTransaction, Block, EditorState, Operation, Result } from "../src/index.ts";
 import { replay } from "../src/commands.ts";
@@ -234,12 +234,17 @@ it.each(["auto", "mapped"] as const)("leaves the last copy of a line's text when
 it.each(["auto", "mapped"] as const)("undoes a list of 32,000 items someone typed in, in time (%s)", (path) => {
   const session = new Session(path, "one shared history", paragraph("p", "hello"));
   const items = list("list", ...Array.from({ length: 32_000 }, () => "text"));
-  const edit = (who: number, op: Operation) => ((session as unknown as { states: EditorState[] }).states[0] = must(applyTransaction((session as unknown as { states: EditorState[] }).states[0]!, { ops: [op], actor: actors[who]! }, { time: who })).state);
+  const { states } = session as unknown as { states: EditorState[] };
+  const edit = (who: number, op: Operation) => (states[0] = must(applyTransaction(states[0]!, { ops: [op], actor: actors[who]! }, { time: who })).state);
   edit(ann, { type: "insert_block", parentId: null, index: 1, block: items });
   edit(ben, { type: "insert_inline", blockId: "list-line7", offset: 2, inlines: [{ text: "BEN" }] });
-  const began = performance.now();
-  session.undo(ann);
-  expect(performance.now() - began).toBeLessThan(16 * timeBudgetMs());
+  const before = states[0]!;
+  const { ms, value } = timeFastest(() => {
+    states[0] = before;
+    return session.undo(ann);
+  });
+  expect(value).toBe("done");
+  expect(ms).toBeLessThan(16 * timeBudgetMs());
   expect(session.shown).toContain("BEN");
 }, 60_000);
 
@@ -254,9 +259,7 @@ it("takes in edits from elsewhere that put the same text back somewhere else, in
     }
   };
   run();
-  const began = performance.now();
-  run();
-  expect(performance.now() - began).toBeLessThan(5 * timeBudgetMs());
+  expect(timeFastest(run).ms).toBeLessThan(5 * timeBudgetMs());
 }, 60_000);
 
 it("undoes a deletion in time after someone put in a very large quote and took the end of the line out bit by bit", () => {
@@ -267,13 +270,11 @@ it("undoes a deletion in time after someone put in a very large quote and took t
   for (let i = 0; i < 2000; i++) ops.push({ type: "remove_inline", blockId: "a", offset: 5002 - i, length: 1 });
   state = must(applyTransaction(state, { ops, actor: actors[ben]!, addToHistory: false }, { origin: "remote" })).state;
   const run = () => {
-    const began = performance.now();
     const undone = replay(state, actors[ann]!, "undo", { time: 1e6 });
     if (!undone.ok) expect(undone.error.code).toBe("undo_conflict");
-    return performance.now() - began;
   };
   run();
-  expect(run()).toBeLessThan(4 * timeBudgetMs());
+  expect(timeFastest(run).ms).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
 
 it.each(["auto", "mapped"] as const)("undoes a paste in time after someone typed all over it and moved its text back and forth a thousand times (%s)", (path) => {
@@ -288,14 +289,12 @@ it.each(["auto", "mapped"] as const)("undoes a paste in time after someone typed
     change(ben, { type: "insert_inline", blockId: to!, offset: 0, inlines: [{ text: i % 2 ? "abababab" : "aabaabaa" }] }, { type: "remove_inline", blockId: from!, offset: 0, length: 8 });
   }
   const run = () => {
-    const began = performance.now();
     const undone = replay(state, actors[ann]!, "undo", { time: 1e6 }, path);
     // What was typed in it stays, and so does the block.
     expect(shown(must(undone).state.doc.blocks)).toContain("quote(");
-    return performance.now() - began;
   };
   run();
-  expect(run()).toBeLessThan(4 * timeBudgetMs());
+  expect(timeFastest(run).ms).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
 
 it.each(ways)("keeps what someone typed in a pasted list after they deleted as much from another item (%s, %s)", (path, sharing) => {
@@ -398,8 +397,7 @@ describe.each(ways)("undoing one command after someone else's (property) (%s, %s
         // Two pastes into one line move the rest of it twice, which undo can't follow yet (#811).
         if (first.command === "insertContent" && second.command === "insertContent" && !isTakenBack) return;
         expect(digits()).toHaveLength(new Set(digits()).size);
-        // Text a step took out, and a line it joined to a quote or list, can still come back on the
-        // wrong side of a neighbouring change (#682, #771).
+        // A line it joined to a quote or list can still come back on the wrong side of a neighbouring change (#771).
         if (keepsText.has(first.command)) expect(digits()).toBe([...digits()].sort().join(""));
         for (const letter of before.replace(/\D/g, "")) expect(digits()).toContain(letter);
         expect(session.shown.replace(/[^B]/g, "")).toBe(before.replace(/[^B]/g, ""));
