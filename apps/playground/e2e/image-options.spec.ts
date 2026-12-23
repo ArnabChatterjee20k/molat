@@ -43,6 +43,7 @@ test.beforeEach(async ({ page, inputMode }) => {
 
 test("dragging a handle resizes the picture in its own shape, live, in one undo step", async ({ page }) => {
   await picture(page).click();
+  await expect(slider(page)).toBeVisible();
   const handle = (await pane(page).locator(".molat-image-handle[data-side=right]").boundingBox())!;
   const [x, y] = [handle.x + handle.width / 2, handle.y + handle.height / 2];
   await page.mouse.move(x, y);
@@ -67,6 +68,17 @@ test("dragging a handle resizes the picture in its own shape, live, in one undo 
   await page.mouse.up();
   expect(await widthOf(page)).toBe(320);
   expect(await attrsIn(page, "a")).toMatchObject({ width: 320 });
+});
+
+test("the handles never show away from the picture, however late the page draws", async ({ page }) => {
+  await page.evaluate(() => {
+    const draw = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) => window.setTimeout(() => draw(callback), 300);
+  });
+  await picture(page).click();
+  await expect(slider(page)).toBeVisible();
+  const [handle, box] = [(await slider(page).boundingBox())!, (await picture(page).boundingBox())!];
+  expect(Math.abs(handle.x + handle.width - box.x - box.width)).toBeLessThan(2);
 });
 
 test("everything with the keyboard alone: size, place, caption and alt text", async ({ page }) => {
