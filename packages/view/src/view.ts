@@ -30,7 +30,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
-import { isSelectingFile } from "./media.ts";
+import { isPlayer, isSelectingFile } from "./media.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -137,6 +137,8 @@ const ASSUMED_EM_PX = 16;
 /** The only command keys run in a read-only view: it moves the selection and nothing else. */
 const READING_COMMAND = "selectAll";
 
+/** Keys that move the selection by themselves. */
+const movingKeys = /^(?:Arrow|Home$|End$|Page)/;
 /** Blocks without text that an arrow beside them selects. */
 const ARROW_STOPS: ReadonlySet<string> = new Set(["image", ...Object.keys(mediaTypes)]);
 
@@ -250,6 +252,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #transactionsDuringComposition: Transaction[] = [];
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
+  /** Whether the DOM selection isn't where the model's is, because Chrome moved it (see #wasDisplaced). */
+  #isSelectionDisplaced = false;
+  /** Whether someone may have moved the DOM selection, with a pointer or a key, since it was last set. */
+  #hasMovedSelection = false;
   #selectedBlockEls: HTMLElement[] = [];
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
@@ -297,6 +303,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.render();
 
     this.#listen(element, "keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
+    this.#listen(element, "pointerdown", () => (this.#hasMovedSelection = true));
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
@@ -530,16 +537,32 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   syncDOMSelection(): void {
     if (this.isComposing || !this.hasFocus()) return;
+    this.#isSelectionDisplaced = false;
+    this.#hasMovedSelection = false;
     this.mapping.setDOMSelection(this.controller.selection);
   }
 
   /** Brings the model selection in line with the DOM selection (selectionchange fires late, so handlers call this first). */
   readDOMSelection(): void {
-    if (this.isComposing) return;
+    if (this.isComposing || (this.#isSelectionDisplaced && !this.mapping.hasUnreadDOMSelection())) return;
+    this.#isSelectionDisplaced = this.#wasDisplaced();
+    if (this.#isSelectionDisplaced) return this.mapping.markDOMSelectionRead();
     const sel = this.mapping.selectionFromDOM();
     if (!sel) return;
     this.mapping.markDOMSelectionRead();
     if (!sameSelection(sel, this.controller.selection)) this.setSelection(sel);
+  }
+
+  /**
+   * Whether Chrome took the selection off the selected blocks by itself. With no text right beside them, it puts a caret at the
+   * start of the text around any key, some time before or after the page hears of the key. Nobody chose that place.
+   */
+  #wasDisplaced(): boolean {
+    if (this.#hasMovedSelection || this.controller.selection.kind !== "blocks" || !this.mapping.hasLeftBlocks()) return false;
+    const { anchorNode, anchorOffset } = this.root.ownerDocument.getSelection()!;
+    const point = this.mapping.pointFromDOM(anchorNode!, anchorOffset);
+    const first = this.controller.doc.blocks.find((block) => textEnds(block));
+    return !point || !first || (point.offset === 0 && point.blockId === textEnds(first)!.first.id);
   }
 
   setSelection(selection: Selection): void {
@@ -555,6 +578,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const active = this.root.ownerDocument.activeElement;
     if (active && active !== this.root.ownerDocument.body && !this.hasFocus()) return;
     this.readDOMSelection();
+    // Not with contenteditable: around such blocks Chrome sends no input for a key, but it does from where it put the caret.
+    if (this.#isSelectionDisplaced && this.#editContext) this.syncDOMSelection();
   }
 
   #onFocus(): void {
@@ -573,12 +598,12 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
     const { block: pressed } = block;
     const select = () => {
-      if (!this.hasFocus()) this.root.focus({ preventScroll: true });
+      if (!this.hasFocus() || isPlayer(this.root.ownerDocument.activeElement)) this.root.focus({ preventScroll: true });
       this.setSelection({ kind: "blocks", blockIds: [pressed.id] });
-      this.mapping.setDOMSelection(this.controller.selection);
+      this.syncDOMSelection();
     };
     // A player's own controls need the press (dragging its time or volume), which takes the focus: it comes back once let go.
-    if (event.target instanceof Element && event.target.matches("video, audio")) {
+    if (isPlayer(event.target)) {
       this.root.ownerDocument.addEventListener("mouseup", () => this.tree.get(pressed.id) && this.root.isConnected && select(), { capture: true, once: true });
     }
     else event.preventDefault();
@@ -1078,6 +1103,14 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
+    // A player that was used has the focus, and keys of its own.
+    if (isPlayer(event.target)) return;
+    if (movingKeys.test(event.key)) {
+      this.readDOMSelection();
+      // A key that moves the selection starts from the selected blocks.
+      if (this.#isSelectionDisplaced) this.syncDOMSelection();
+      this.#hasMovedSelection = true;
+    }
     this.#commitComposition();
     if (this.#handleTableKey(event) || this.#arrowToImage(event)) return;
     if (this.handleShortcut(event)) return;

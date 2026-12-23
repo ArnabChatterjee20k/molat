@@ -456,6 +456,11 @@ export class SelectionMapping {
     return !read || sel.anchorNode !== read.anchorNode || sel.anchorOffset !== read.anchorOffset || sel.focusNode !== read.focusNode || sel.focusOffset !== read.focusOffset;
   }
 
+  /** Whether the DOM selection was last put around whole blocks, and is now a caret somewhere else. */
+  hasLeftBlocks(): boolean {
+    return this.#blockRange !== null && this.#root.ownerDocument.getSelection()?.isCollapsed === true && this.hasUnreadDOMSelection();
+  }
+
   /** Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. */
   setDOMSelection(selection: Selection): void {
     this.#moveDOMSelection(selection);

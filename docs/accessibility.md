@@ -116,16 +116,18 @@ Keys an app binds itself with the view's `keymap` option win over these. Merged 
 widths and the caption are changed through commands (`mergeCells`, `toggleHeaderRow`, …) until the table menu
 lands (#269).
 
-### Images
+### Images, videos, sounds and files
 
 | Keys | Does |
 | --- | --- |
 | Arrow at the edge of the text beside an image | Selects the image. The next arrow goes on to the text on its other side |
+| Arrow at the edge of the text beside a video, a sound or a file | Selects it, as an image |
 | Alt+F10 with an image selected | Opens its options: alignment, caption, alt text, Resize, Replace, Remove |
+| Alt+F10 with one of the others selected | Opens its options: Play or pause (or Download and Rename for a file), caption, Replace, Remove |
 | Arrows on the "Image width" slider (Resize focuses it) | 10 px narrower or wider; with Shift, 50 px. Home and End: the narrowest, and the width of the text |
 | Enter, Escape on the slider | Saves the width, or takes it back, and returns to the text |
 | Enter, Escape in the caption | Saves the caption and returns to the text |
-| Enter, Escape in the alt text field | Saves the alt text, or leaves it as it was, and returns to the text |
+| Enter, Escape in the alt text or file name field | Saves the text, or leaves it as it was, and returns to the text |
 
 ### Read-only
 

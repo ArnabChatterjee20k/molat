@@ -173,7 +173,7 @@ if (!result.ok &amp;&amp; result.error.code === &quot;version_conflict&quot;) {
 <div class="rule"><span class="rule-number">02</span><p><strong>Address blocks by id.</strong> Ids are stable across edits and sessions; positions are not.</p></div>
 <div class="rule"><span class="rule-number">03</span><p><strong>Guard edits from an old read.</strong> Pass expectedBlocks with each block’s blockHash. A change underneath you fails with version_conflict instead of landing in the wrong place.</p></div>
 <div class="rule"><span class="rule-number">04</span><p><strong>One change, one transaction.</strong> A transaction is undone as one step, so the user can take back your change in one go.</p></div>
-<div class="rule"><span class="rule-number">05</span><p><strong>Check every URL.</strong> Run links through isSafeLinkUrl and images through isSafeImageUrl before inserting them.</p></div>
+<div class="rule"><span class="rule-number">05</span><p><strong>Check every URL.</strong> Run links through isSafeLinkUrl and images through isSafeImageUrl, and videos, sounds and files through isSafeMediaSrc before inserting them.</p></div>
 </div>
 </section>
 

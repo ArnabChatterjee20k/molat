@@ -100,3 +100,7 @@ function iconOf(d: string, document: Document): SVGElement {
 export function isSelectingFile(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(".molat-file") !== null && target.closest(`.${DOWNLOAD_CLASS}`) === null;
 }
+
+export function isPlayer(target: EventTarget | null): boolean {
+  return target instanceof Element && target.matches("video, audio");
+}

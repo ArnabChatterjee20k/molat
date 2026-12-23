@@ -136,7 +136,7 @@ document.querySelector(&quot;molat-toolbar&quot;)!.controller = opened.editor;</
 <ul>
 <li>With <code>updates</code> the document is edited in realtime, and offline edits are kept and sent later. With only <code>documents</code> it is saved as people type, and nobody's version is overwritten. With neither, it stays in this browser.</li>
 <li>The editor is read-only for people your backend takes no edits from, also when that changes while the document is open.</li>
-<li>Pasted and chosen images are uploaded to the backend's <code>assets</code>.</li>
+<li>Images, videos, sounds and files someone chooses, and pasted images, are uploaded to the backend's <code>assets</code>.</li>
 <li><code>await opened.close()</code> saves the last edit before you leave the document. When it can't, it rejects, and says whether the edits are kept in this browser.</li>
 </ul>
 <p>Comments, suggestion details, link previews and AI are connected on their own. <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/connect.md">Connect a backend to the editor</a> covers sync status, conflicts, sign-out and React.</p>

@@ -27,7 +27,7 @@ when reading.
 
 | Anchor | Placement |
 |---|---|
-| paragraph, heading, image | end of the block's line: `Text <!-- b:p1 -->` |
+| paragraph, heading, image, video, audio, file | end of the block's line: `Text <!-- b:p1 -->` |
 | code block | after the info string on the opening fence: ```` ```ts <!-- b:c1 --> ```` |
 | horizontal rule | on its own line right before it: `<!-- b:r1 -->` then `---` |
 | empty paragraph | `<p></p> <!-- b:p1 -->` (Markdown has no empty paragraph) |
@@ -84,6 +84,8 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | horizontal_rule | `---` |
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
 | image (src, alt, title, width, height, align, caption) | `![alt](src "title")`; `<img …>` when it has any of the others, with `align` ("left", "center", "right") and `caption` in `data-attrs`: `<img src="a.png" width="320" data-attrs='{"align":"center","caption":"A cat"}'>` |
+| video, audio (src, name, caption) | one line: `<video src="a.mp4" title="Take two" controls><a href="a.mp4">Take two</a></video>`, or `<audio …>`, with `title` for a given name and `caption` in `data-attrs`. The link shows where players don't |
+| file (src, name, size, caption) | one line: `<a href="a.pdf" download="Report.pdf" rel="noopener" data-attrs='{"size":1200}'>Report.pdf</a>`, with a bare `download` when it has no name of its own |
 | table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
 
 **Callout.** A callout is a quote whose first line is `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or
@@ -330,6 +332,17 @@ the same way, from any app: the place is its `text-align`, or a class such as `a
 formatting and links in it are dropped. A `<figure>` holding anything else, or a caption holding more than
 lines of text (a list, another image), is read as its blocks in order.
 
+**Videos, sounds and files.** `toHTML` writes the same elements as Markdown has, with `<figure>` and `<figcaption>`
+around one with a caption, and a file without a caption in a `<p>`. `fromHTML` reads any app's:
+
+- `<video>` and `<audio>`, wherever they are, as a block: the address is their `src`, or that of the first `<source>`
+  whose address is allowed, and the name is their `title`. What is inside is for browsers without players and is left
+  out. `autoplay`, `loop`, sizes and tracks aren't kept.
+- `<a download>` as a file when it is all of a paragraph, named by `download`, or by its text when `download` is empty.
+  Beside other text, or in a heading, it stays a link.
+
+Markdown reads them the same way from a line that holds nothing else. A schema without these blocks reads the link.
+
 **Tables.** `toHTML` writes an anchored table as `<table>` with `<caption>`, a `<colgroup>` of
 `<col width align>` (one per column, with the column's id; `header` and any other attr in
 `data-attrs`), a `<thead>` around the leading header rows (which also carry `header` in
@@ -366,7 +379,8 @@ which case it is kept exactly.
 URLs are checked against an allowlist, the same one as `isSafeLinkUrl` / `isSafeImageUrl` in
 `@molat/engine`. Links (`href`, `url`): http, https, mailto, tel or relative. Images (`src`): http,
 https, blob, relative, or a base64 `data:image/` URL of a raster type (png, jpeg, gif, webp, avif;
-never SVG). Control characters and whitespace are ignored when reading the scheme. The schema can't
+never SVG). The `src` of a video, a sound or a file takes no `data:` URL at all, and the `href` of an
+`<a download>` is held to the same rule (`isSafeMediaSrc`). Control characters and whitespace are ignored when reading the scheme. The schema can't
 mark an attr as a URL yet, so the attrs checked are those named `href`, `url` and `src` on any block,
 mark or atom.
 
