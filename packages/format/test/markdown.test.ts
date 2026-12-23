@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { defaultSchemaSpec } from "@molat/engine";
+import { createEditor, defaultSchemaSpec } from "@molat/engine";
 import { fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, br, code, doc, everything, h, hr, image, li, link, mention, ol, p, t, table, task, ul, withoutIds , unwrap } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
@@ -164,6 +164,13 @@ describe("fromMarkdown reads what agents write", () => {
     const d = read("- [x] done\n- plain\n");
     expect(withoutIds(d)).toEqual(withoutIds(doc(block("task_list", [task(true, p(t("done"))), task(false, p(t("plain")))]))));
   });
+});
+
+test("a numbered checklist that doesn't start at 1 reads as a task list the schema allows", () => {
+  const read = unwrap(fromMarkdown("3. [x] done\n4. plain\n", defaultSchemaSpec));
+  const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [] }] } });
+  expect(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: read.blocks[0]! }], actor: editor.actor }).ok).toBe(true);
+  expect(withoutIds(read)).toEqual(withoutIds(doc(block("task_list", [task(true, p(t("done"))), task(false, p(t("plain")))]))));
 });
 
 describe("headings with the default schema", () => {

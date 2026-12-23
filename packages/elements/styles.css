@@ -56,8 +56,12 @@ molat-table-picker {
   display: contents;
 }
 
+/* Kept in sight at the bottom of a long document, wherever in it the answer is written. */
 molat-stream-status {
   display: block;
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
 }
 
 .molat-visually-hidden {
@@ -1127,11 +1131,28 @@ molat-find-bar {
   color: var(--molat-text-muted);
 }
 
+.molat-comment-thread[data-deleted] > :not(.molat-comment-deleted) {
+  display: none;
+}
+
+.molat-comment-deleted {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+.molat-comment-deleted p {
+  margin: 0;
+}
+
 /* No comments read yet. */
 .molat-comment-list:empty,
 .molat-comment-status[hidden],
 .molat-comment-button[hidden],
 .molat-comment-form[hidden],
+.molat-comment-deleted[hidden],
 .molat-comment-threads[hidden],
 .molat-comment-error[hidden],
 .molat-comment-empty[hidden],
@@ -2461,6 +2482,7 @@ molat-editor {
 
 /* The answer still arriving: the unfinished text and a Cancel button, under the editor. No motion. */
 .molat-stream-status-body {
+  box-shadow: var(--molat-shadow);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
