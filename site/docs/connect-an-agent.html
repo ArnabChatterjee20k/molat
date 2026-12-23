@@ -166,7 +166,7 @@ Content-Type: application/json</pre>
 <p>The shipped molat-server serves the endpoint unless it is started with <code>MOLAT_MCP=off</code>. When you embed the server yourself, it is off until you pass <code>mcp</code>:</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">server.ts</span><button type="button" class="copy-button" data-copy-target="code-8" data-js-only hidden>Copy</button></div>
-<pre id="code-8">createCollabServer({ /* ... */, mcp: { blocks: [pollBlock] } }); <span class="c">// `mcp: {}` for the built-in tools only</span></pre>
+<pre id="code-8">createCollabServer({ ...options, mcp: { blocks: [pollBlock] } }); <span class="c">// `mcp: {}` for the built-in tools only</span></pre>
 </div>
 </section>
 

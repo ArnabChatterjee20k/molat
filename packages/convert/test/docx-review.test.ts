@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { strToU8 } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import type { Actor, Block, Doc, Mark } from "@molat/engine";
-import { exportDocx, importDocxWithReview, type DocxSuggestion, type DocxThread } from "../src/index.ts";
+import { exportDocx, importDocx, importDocxWithReview, type DocxSuggestion, type DocxThread } from "../src/index.ts";
+import { commentKey } from "../src/docx/conventions.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { bold, buildDocx, doc, p, pngBytes, text, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
 
@@ -93,6 +94,42 @@ describe("DOCX comments and tracked changes: round trip", () => {
     expect(parts["word/people.xml"]).toContain('w15:author="Ana Lima"');
   });
 
+  it("keeps a comment on several stretches of text as one comment in Word, and reads the same stretches back", async () => {
+    const input = doc(
+      p(text("a", comment("t1")), text("b"), text("c", comment("t1"), comment("t2")), text("d", comment("t2")), text("e")),
+      p(text("f", comment("t1")), text("g")),
+      p(text("h", comment("t3"))),
+      p(text("i"), text("j", comment("t3"))),
+    );
+    const together = doc(p(text("a", comment("t1"), comment("t2")), text("b"), text("c", comment("t1")), text("d"), text("e", comment("t2"))));
+    const again = await importDocxWithReview(await exportDocx(together, { threads }), { createReviewId: counter() });
+    expect(withoutIds(again.doc)).toEqual(withoutIds(renamed(together, { t1: "r1", t2: "r2" })));
+    const file = await exportDocx(input, { threads });
+    const body = unzipText(file)["word/document.xml"]!;
+    // Thread t1 has a reply, which is a comment of its own.
+    expect(body.match(/<w:commentRangeStart/g)).toHaveLength(4);
+    expect([...body.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="([^"]+)"/g)].map(([, id, name]) => [body.split(`<w:bookmarkEnd w:id="${id}"/>`).length - 1, name!.replace(/_[0-9a-z]+$/, "")])).toEqual([
+      [1, "_MolatComment_0_0"],
+      [1, "_MolatComment_0_1"],
+      [1, "_MolatComment_0_2"],
+      [1, "_MolatComment_2_0"],
+      [1, "_MolatComment_2_1"],
+    ]);
+    const back = await importDocxWithReview(file, { createReviewId: counter() });
+    expect(withoutIds(back.doc)).toEqual(withoutIds(renamed(input, { t1: "r1", t2: "r2", t3: "r3" })));
+  });
+
+  it("keeps each comment on its own stretches when a program writes the bookmark before the comment's start", async () => {
+    const input = doc(p(text("start ", comment("t2")), text("aa", comment("t2"), comment("t1")), text(" mid ", comment("t2")), text("bb", comment("t2"), comment("t1")), text(" end", comment("t2"))));
+    const parts = unzipSync(await exportDocx(input, { threads }));
+    const body = strFromU8(parts["word/document.xml"]!);
+    const swapped = body.replace(/((?:<w:commentRangeStart w:id="\d+"\/>)+)(<w:bookmarkStart [^>]*\/>)/g, "$2$1");
+    expect(swapped).not.toBe(body);
+    const back = await importDocxWithReview(zipSync({ ...parts, "word/document.xml": strToU8(swapped) }), { createReviewId: counter() });
+    const names = Object.fromEntries(back.threads.map(({ id, comments }) => [id, threads.find((thread) => thread.comments[0]!.body === comments[0]!.body)!.id]));
+    expect(withoutIds(renamed(back.doc, names))).toEqual(withoutIds(input));
+  });
+
   it("leaves out comment marks whose thread it was not given, and writes no comment parts", async () => {
     const parts = unzipText(await exportDocx(doc(p(text("a", comment("missing")), text("b", ins("s1", ana)))), { suggestionsAs: "markup" }));
     expect(parts["word/document.xml"]).not.toContain("commentRange");
@@ -171,7 +208,7 @@ describe("DOCX comments and tracked changes: files from Word", () => {
     ]);
   });
 
-  it("leaves out pictures deleted or moved away with Track Changes, and keeps inserted ones (#606)", async () => {
+  it("suggests to remove or insert the pictures that Track Changes shows as deleted, moved away or inserted (#606)", async () => {
     const drawing = `<w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>`;
     const vml = `<w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict>`;
     const body =
@@ -186,8 +223,10 @@ describe("DOCX comments and tracked changes: files from Word", () => {
         return "https://cdn.example.com/p.png";
       },
     });
-    expect(result.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "image", "paragraph"]);
-    expect(result.doc.blocks[0]!.content).toEqual([text("Before "), text("gone", del("r1", { kind: "user", id: "Jane" }))]);
+    expect(result.doc.blocks.map((block) => [block.type, block.suggestion?.kind, block.suggestion?.suggestion])).toEqual([["paragraph", undefined, undefined], ["image", "remove", "r1"], ["paragraph", undefined, undefined], ["image", "insert", "r1"], ["image", "remove", "r2"]]);
+    expect(result.doc.blocks[0]!.content).toEqual([text("Before ")]);
+    expect(result.doc.blocks[2]!.content).toEqual([text("gone", del("r1", { kind: "user", id: "Jane" }))]);
+    // The same picture is uploaded once.
     expect(uploads).toBe(1);
   });
 
@@ -290,5 +329,154 @@ describe("DOCX comments and tracked changes: hostile files", () => {
     expect(result.threads).toHaveLength(1);
     expect(result.threads[0]!.comments).toHaveLength(count);
     await timed(file);
+  });
+});
+
+describe("DOCX tracked paragraphs: files from Word", () => {
+  const jane: Actor = { kind: "user", id: "Jane" };
+  const by = `w:author="Jane" w:date="2026-03-01T10:00:00Z"`;
+  const run = (value: string, name = "t") => `<w:r><w:${name} xml:space="preserve">${value}</w:${name}></w:r>`;
+  const marked = (kind: string, props = "") => `<w:pPr>${props}<w:rPr><w:${kind} w:id="1" ${by}/></w:rPr></w:pPr>`;
+  /** Each block as `type kind text`, indented by its depth. */
+  const read = async (body: string, numbering?: string) => {
+    const { doc: result, suggestions: found } = await importDocxWithReview(buildDocx({ body, ...(numbering ? { numbering } : {}) }), { createReviewId: counter() });
+    const names = new Map<string, number>();
+    const lines: string[] = [];
+    const visit = (block: Block, depth: number): void => {
+      names.set(block.id, names.size);
+      const { suggestion } = block;
+      if (suggestion) expect(suggestion.author).toEqual(jane);
+      const inner = (block.content ?? []).map((inline) => `${"text" in inline ? inline.text : ""}${inline.marks?.length ? `(${inline.marks.map((mark) => mark.type).join()})` : ""}`).join("");
+      lines.push(`${"  ".repeat(depth)}${[`${block.type}${block.attrs?.level ?? ""}`, suggestion && `[${suggestion.kind}${suggestion.moved ? " place" : ""}${suggestion.holdsKept ? " holds" : ""}${suggestion.previous ? ` ${suggestion.previous.blockType}` : ""} ${suggestion.suggestion}]`, inner].filter(Boolean).join(" ")}`);
+      block.children?.forEach((child) => visit(child, depth + 1));
+    };
+    result.blocks.forEach((block) => visit(block, 0));
+    return { lines, found };
+  };
+  const bullets = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>`;
+  const numbered = (numId: number) => `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr>`;
+
+  it("reads a paragraph split with Enter, and one added after another", async () => {
+    // Word marks the first half's end as inserted.
+    expect((await read(`<w:p>${marked("ins")}${run("First ")}</w:p><w:p>${run("half")}</w:p>`)).lines).toEqual(["paragraph First ", "paragraph [split r1] half"]);
+    // Enter at the end of a line and typing: the old mark moves on to the new line.
+    expect((await read(`<w:p>${marked("ins")}${run("Old")}</w:p><w:p><w:ins w:id="2" ${by}>${run("new")}</w:ins></w:p>`)).lines).toEqual(["paragraph Old", "paragraph [insert r1] new"]);
+    expect((await read(`<w:p>${run("Old")}</w:p><w:p>${marked("ins")}<w:ins w:id="2" ${by}>${run("new")}</w:ins></w:p><w:p>${run("Next")}</w:p>`)).lines).toEqual(["paragraph Old", "paragraph [insert r1] new", "paragraph Next"]);
+  });
+
+  it("reads removed paragraphs, and lines joined by removing the break between them", async () => {
+    const deleted = (value: string) => `<w:p>${marked("del")}<w:del w:id="2" ${by}>${run(value, "delText")}</w:del></w:p>`;
+    expect((await read(`${deleted("One")}${deleted("Two")}<w:p>${run("Three")}</w:p>`)).lines).toEqual(["paragraph [remove r1] One", "paragraph [remove r1] Two", "paragraph Three"]);
+    expect((await read(`<w:p>${marked("del")}${run("One")}</w:p><w:p>${run("Two")}</w:p>`)).lines).toEqual(["paragraph One", "paragraph [join r1] Two"]);
+  });
+
+  it("reads a changed style and kind of list, and leaves tracked formatting alone", async () => {
+    const changed = (now: string, before: string) => `<w:pPr>${now}<w:pPrChange w:id="1" ${by}><w:pPr>${before}</w:pPr></w:pPrChange></w:pPr>`;
+    const { lines, found } = await read(
+      `<w:p>${changed(`<w:pStyle w:val="Heading2"/>`, "")}${run("Now a heading")}</w:p><w:p>${changed(`<w:jc w:val="center"/>`, "")}${run("Centered")}</w:p>` +
+        `<w:p>${changed(numbered(2), numbered(1))}${run("a")}</w:p><w:p>${changed(numbered(2), numbered(1))}${run("b")}</w:p>`,
+      bullets,
+    );
+    expect(lines).toEqual(["heading2 [set paragraph r1] Now a heading", "paragraph Centered", "ordered_list [set bullet_list r2]", "  list_item", "    paragraph a", "  list_item", "    paragraph b"]);
+    expect(found).toEqual(["r1", "r2"].map((suggestion) => ({ suggestion, createdAt: Date.UTC(2026, 2, 1, 10) })));
+  });
+
+  it("reads a moved paragraph as a move, and one that was changed by hand as a removal and an insertion of one suggestion", async () => {
+    const moved = (there: string, here: string) =>
+      `<w:moveFromRangeStart w:id="7" w:name="move1" ${by}/><w:p>${marked("moveFrom")}<w:moveFrom w:id="2" ${by}>${run(there)}</w:moveFrom></w:p><w:moveFromRangeEnd w:id="7"/><w:p>${run("Between")}</w:p>` +
+      `<w:moveToRangeStart w:id="8" w:name="move1" ${by}/><w:p>${marked("moveTo")}<w:moveTo w:id="3" ${by}>${run(here)}</w:moveTo></w:p><w:moveToRangeEnd w:id="8"/><w:p>${run("End")}</w:p>`;
+    expect((await read(moved("Moved", "Moved"))).lines).toEqual(["paragraph [remove place r1]", "paragraph Between", "paragraph [move r1] Moved", "paragraph End"]);
+    expect((await read(moved("Moved", "Other"))).lines).toEqual(["paragraph [remove r1] Moved", "paragraph Between", "paragraph [insert r1] Other", "paragraph End"]);
+  });
+
+  it("keeps a comment on text that was moved away", async () => {
+    const comments = strToU8(`<?xml version="1.0"?><w:comments ${wordNamespaces}><w:comment w:id="0"><w:p>${run("Why?")}</w:p></w:comment></w:comments>`);
+    const body =
+      `<w:p>${marked("moveFrom")}<w:moveFromRangeStart w:id="7" w:name="m"/><w:commentRangeStart w:id="0"/><w:moveFrom w:id="2" ${by}>${run("Moved")}</w:moveFrom><w:commentRangeEnd w:id="0"/><w:moveFromRangeEnd w:id="7"/></w:p>` +
+      `<w:p>${marked("moveTo")}<w:moveToRangeStart w:id="8" w:name="m"/><w:moveTo w:id="3" ${by}>${run("Moved")}</w:moveTo><w:moveToRangeEnd w:id="8"/></w:p><w:p>${run("End")}</w:p>`;
+    const result = await importDocxWithReview(buildDocx({ body, media: { "word/comments.xml": comments }, rels: { rIdC: ["comments", "comments.xml"] } }), { createReviewId: counter() });
+    expect(result.doc.blocks.map(({ suggestion, content }) => [suggestion?.kind, content])).toEqual([
+      ["remove", [text("Moved", comment("r1"))]],
+      ["insert", [text("Moved")]],
+      [undefined, [text("End")]],
+    ]);
+  });
+
+  it("reads a table whose rows are all new or removed as a new or removed table", async () => {
+    const row = (kind: string) => `<w:tr><w:trPr><w:${kind} w:id="1" ${by}/></w:trPr><w:tc><w:p>${marked(kind)}<w:${kind} w:id="2" ${by}>${run("x", kind === "del" ? "delText" : "t")}</w:${kind}></w:p></w:tc></w:tr>`;
+    for (const [kind, block] of [["ins", "insert"], ["del", "remove"]] as const) {
+      const { lines } = await read(`<w:tbl>${row(kind)}${row(kind)}</w:tbl><w:p/>`);
+      expect(lines.filter((line) => /\[|\(/.test(line))).toEqual([`table [${block} r1]`]);
+    }
+    // One new row can't be suggested, so its text is.
+    const { lines } = await read(`<w:tbl><w:tr><w:tc><w:p>${run("old")}</w:p></w:tc></w:tr>${row("ins")}</w:tbl><w:p/>`);
+    expect(lines.filter((line) => line.includes("x"))).toEqual(["      paragraph x(insertion)"]);
+  });
+});
+
+describe("DOCX moves and emptied documents", () => {
+  const by = `w:author="Jane"`;
+  const range = (kind: "From" | "To", inner: string) => `<w:move${kind}RangeStart w:id="${kind}" w:name="m"/>${inner}<w:move${kind}RangeEnd w:id="${kind}"/>`;
+  const moved = (kind: "From" | "To", inner: string) => `<w:p><w:pPr><w:rPr><w:move${kind} ${by}/></w:rPr></w:pPr><w:move${kind} ${by}><w:r>${inner}</w:r></w:move${kind}></w:p>`;
+
+  it("keeps both places of a move when only one of them is bold, so rejecting it gives the bold text", async () => {
+    const between = `<w:p><w:r><w:t>Between</w:t></w:r></w:p>`;
+    const bold = `<w:rPr><w:b/></w:rPr>`;
+    const [there, , here] = (await importDocx(buildDocx({ body: range("From", moved("From", `${bold}<w:t>Moved</w:t>`)) + between + range("To", moved("To", `<w:t>Moved</w:t>`)) }))).blocks;
+    expect([there!.suggestion!.kind, there!.content]).toEqual(["remove", [{ text: "Moved", marks: [{ type: "bold" }] }]]);
+    expect([here!.suggestion!.kind, here!.suggestion!.suggestion]).toEqual(["insert", there!.suggestion!.suggestion]);
+    const both = (await importDocx(buildDocx({ body: range("From", moved("From", `${bold}<w:t>Moved</w:t>`)) + between + range("To", moved("To", `${bold}<w:t>Moved</w:t>`)) }))).blocks;
+    expect(both[2]!.suggestion).toMatchObject({ kind: "move", from: both[0]!.id });
+  });
+
+  it("gives an empty paragraph when all there is was new and removed", async () => {
+    const { blocks } = await importDocx(buildDocx({ body: `<w:p><w:pPr><w:rPr><w:ins ${by}/><w:del ${by}/></w:rPr></w:pPr></w:p>` }));
+    expect(withoutIds({ blocks })).toEqual([{ type: "paragraph", content: [] }]);
+  });
+
+  it("reads one large picture that is moved many times in bounded time", async () => {
+    const picture = `<w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict>`;
+    const large = new Uint8Array(2_000_000);
+    large.set(pngBytes);
+    const file = buildDocx({
+      body: range("From", moved("From", picture).repeat(800)) + `<w:p><w:r><w:t>Between</w:t></w:r></w:p>` + range("To", moved("To", picture).repeat(800)),
+      rels: { rIdImg: ["image", "media/image1.png"] },
+      media: { "word/media/image1.png": large },
+    });
+    const { blocks } = await importDocx(file);
+    expect(blocks.filter((block) => block.type === "image" && block.suggestion?.kind === "move")).toHaveLength(800);
+    const { ms } = await timeFastestAsync(() => importDocx(file));
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("DOCX tracked paragraphs: hostile files", () => {
+  const timed = async (body: string) => {
+    const file = buildDocx({ body });
+    await importDocxWithReview(file);
+    const { ms } = await timeFastestAsync(() => importDocxWithReview(file));
+    expect(ms).toBeLessThan(timeBudgetMs());
+  };
+  const change = `w:author="a"`;
+
+  it.each<[string, string]>([
+    ["paragraphs that are all to join the next", `<w:p><w:pPr><w:rPr><w:ins ${change}/><w:del ${change}/></w:rPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`.repeat(3_000)],
+    ["empty paragraphs that are new and removed", `<w:p><w:pPr><w:rPr><w:ins ${change}/><w:del ${change}/></w:rPr></w:pPr></w:p>`.repeat(4_000)],
+    ["moves that name each other's range", Array.from({ length: 1_500 }, (_, i) => `<w:moveFromRangeStart w:id="${i}" w:name="m${i % 7}"/><w:p><w:pPr><w:rPr><w:moveFrom ${change}/></w:rPr></w:pPr><w:moveFrom ${change}><w:r><w:t>x</w:t></w:r></w:moveFrom></w:p><w:moveToRangeStart w:id="${i}" w:name="m${(i + 1) % 7}"/><w:p><w:pPr><w:rPr><w:moveTo ${change}/></w:rPr></w:pPr><w:moveTo ${change}><w:r><w:t>x</w:t></w:r></w:moveTo></w:p>`).join("")],
+    ["ranges of moves that never end", `<w:p>${Array.from({ length: 6_000 }, (_, i) => `<w:moveToRangeStart w:id="${i}" w:name="m${i}"/><w:moveTo ${change}><w:r><w:t>x</w:t></w:r></w:moveTo>`).join("")}</w:p>`],
+    ["bookmarks named like those of comments", `<w:p>${Array.from({ length: 6_000 }, (_, i) => `<w:bookmarkStart w:id="${i}" w:name="_MolatComment_${i}_0_${commentKey("")}"/><w:r><w:t>x</w:t></w:r>`).join("")}</w:p>`],
+  ])("reads %s in bounded time", async (_name, body) => {
+    await timed(body);
+  });
+
+  it("reads thousands of comments with stretches of their own in bounded time", async () => {
+    const count = 4_000;
+    const comments = Array.from({ length: count }, (_, i) => `<w:comment w:id="${i}"/>`).join("");
+    const body = `<w:p>${Array.from({ length: count }, (_, i) => `<w:commentRangeStart w:id="${i}"/><w:bookmarkStart w:id="b${i}" w:name="_MolatComment_${i}_0_${commentKey("")}"/><w:r><w:t>x</w:t></w:r><w:bookmarkEnd w:id="b${i}"/><w:r><w:t>y</w:t></w:r><w:commentRangeEnd w:id="${i}"/>`).join("")}</w:p>`;
+    const file = reviewDocx(body, comments);
+    const { doc: result } = await importDocxWithReview(file);
+    expect(result.blocks[0]!.content!.map((inline) => inline.marks?.length ?? 0)).toEqual(Array.from({ length: count * 2 }, (_, i) => 1 - (i % 2)));
+    const { ms } = await timeFastestAsync(() => importDocxWithReview(file));
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });

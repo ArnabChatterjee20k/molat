@@ -358,7 +358,8 @@ export function parseBlocks(text: string, onClose: (block: Block) => unknown): B
   return parser.finish();
 }
 
-class BlockParser {
+/** Reads blocks line by line, for a text that arrives in parts; `parseBlocks` reads a whole one. */
+export class BlockParser {
   private readonly onClose: (block: Block) => unknown;
   private readonly document = new Block("document", null, 0);
   private tip: Block = this.document;
@@ -388,6 +389,16 @@ class BlockParser {
 
   constructor(onClose: (block: Block) => unknown) {
     this.onClose = onClose;
+  }
+
+  /** The top-level block that later lines may still go into; null when the last one has closed. */
+  get openTop(): Block | null {
+    return this.document.lastChild;
+  }
+
+  /** Whether the next line would be text of an open code or HTML block, where a blank line counts. */
+  get isInLiteralText(): boolean {
+    return acceptsLines(this.tip.kind);
   }
 
   finish(): BlockTree {
