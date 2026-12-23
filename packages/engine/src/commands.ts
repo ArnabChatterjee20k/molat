@@ -3759,7 +3759,8 @@ function blocksAddedIn(links: readonly ChainLink[], start: number): Set<BlockId>
 
 /**
  * The blocks that changes since `start` in the log moved to another place with what they held. A move
- * and its undo cancel out, but undoing a move from before `start` does move the block. Moves into a
+ * and its undo cancel out, but undoing a move from before `start` does move the block, unless it goes
+ * back into a list or quote it had left: that isn't someone's choice of a new place. Moves into a
  * block that the same change put in don't count, nor do those of a line that was empty then. `doc` is
  * the document after the changes: what a line held is worked out from there, last change first.
  */
@@ -3794,7 +3795,7 @@ function blocksPlacedIn(links: readonly ChainLink[], start: number, doc: DocView
       lengths.set(op.intoBlockId, at);
     } else if (op.type === "remove_block" && op.removed) {
       for (const leaf of leavesOf([op.removed.block])) if (leaf.content) lengths.set(leaf.id, contentLength(leaf.content));
-    } else if (op.type === "move_block" && (mirror === undefined || mirror < start) && !movedBack.has(id) && !isMoveToSamePlace(op) && lengthOf(op.blockId) !== 0) {
+    } else if (op.type === "move_block" && (mirror === undefined || (mirror < start && op.from?.parentId === op.parentId)) && !movedBack.has(id) && !isMoveToSamePlace(op) && lengthOf(op.blockId) !== 0) {
       if (op.parentId === null || !parentsPutIn.get(change ?? -1)?.has(op.parentId)) placed.add(op.blockId);
     }
   }
