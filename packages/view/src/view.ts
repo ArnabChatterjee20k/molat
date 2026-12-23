@@ -483,7 +483,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
    */
   #keepUnreadSelection(change: EditorChange): void {
     // This person's own edits start from the selection they read, and say where it ends up.
-    const isOwn = change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
+    const isOwn = !change.isRemote && change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
     if (!change.docChanged || isOwn || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
     let moved = this.mapping.selectionFromDOM();
     for (const op of change.transaction.ops) moved = moved && mapSelection(moved, { op });

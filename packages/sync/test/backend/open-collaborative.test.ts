@@ -177,3 +177,16 @@ it("rejects with the backend's own error for someone without access", async () =
   const memory = createMemoryBackend({ accessFor: () => "none" });
   await expect(open(memory, "outsider")).rejects.toMatchObject({ kind: "forbidden" });
 });
+
+it.each([true, false])("an edit arrives with the actor of whoever made it only when the backend checked who they are (%s)", async (isIdentityVerified) => {
+  newDocument();
+  const memory = createMemoryBackend({ isIdentityVerified });
+  const ada = await open(memory, "ada");
+  const grace = await open(memory, "grace");
+  await vi.waitFor(() => expect([ada.status, grace.status, ada.peers.length]).toEqual(["synced", "synced", 1]));
+  const heard: unknown[] = [];
+  ada.editor.subscribe((change) => heard.push([change.actor, change.isRemote]));
+  type(grace.editor, "g ");
+  await vi.waitFor(() => expect(textOf(ada)).toEqual(["g Start"]));
+  expect(heard).toEqual([[isIdentityVerified ? { kind: "user", id: "grace" } : { kind: "system", id: "sync" }, true]]);
+});

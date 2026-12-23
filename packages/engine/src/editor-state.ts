@@ -56,4 +56,6 @@ export interface EditorChange {
   readonly docChanged: boolean;
   readonly selectionChanged: boolean;
   readonly actor: Actor;
+  /** True for a change from another replica (`applyRemote`). Its actor can still be this editor's own: one person can have two tabs. */
+  readonly isRemote?: boolean;
 }

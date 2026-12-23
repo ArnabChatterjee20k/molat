@@ -6,6 +6,7 @@ import { withLocalCopy, type LocalCopyChannel, type SyncError, type SyncStatus }
 import * as Y from "yjs";
 import { bindEditor } from "../bind-editor.ts";
 import { readDoc } from "../read-doc.ts";
+import { ChangeAuthors } from "./change-authors.ts";
 import { followPeers, type PeerCaret } from "./peers.ts";
 import { emptyDocument, hasContent, writeStarter } from "./starter.ts";
 
@@ -172,9 +173,10 @@ export async function openCollaborative(backend: Backend, documentId: string, op
   }
 
   const editor = createEditor({ doc: readDoc(ydoc), actor });
-  const binding = bindEditor(ydoc, editor, { canWrite: !isReadOnly() });
+  const authors = new ChangeAuthors();
+  const binding = bindEditor(ydoc, editor, { canWrite: !isReadOnly(), actorOf: (clientId) => authors.actorOf(clientId) });
   const presence = backend.presence?.(documentId);
-  const peers = presence && followPeers(presence, editor, binding, notify);
+  const peers = presence && followPeers(presence, editor, binding, ydoc, authors, notify);
 
   let lastState: ChannelStatus["state"] | undefined;
   function onStatus(): void {

@@ -68,7 +68,7 @@ export interface BindingOptions {
    * allowed anywhere.
    */
   readonly schema?: SchemaSpec;
-  /** Actor given to remote transactions. Yjs updates do not say who made them. */
+  /** Actor given to remote transactions. Yjs updates do not say who made them; `bindEditor`'s `actorOf` can. */
   readonly remoteActor?: Actor;
   /**
    * Blocks per shared Y.Text before new text blocks start another one (default 128). A remote

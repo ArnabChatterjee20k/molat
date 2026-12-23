@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { defineBlock, fail, MAX_NESTING, ok, type Operation } from "@molat/engine";
+import { createEditor, defineBlock, fail, MAX_NESTING, ok, type EditorChange, type Operation } from "@molat/engine";
 import { readCsv, writeCsv } from "@molat/charts";
-import { bindYDoc, readDoc } from "@molat/sync";
+import { bindEditor, bindYDoc, createPresence, readDoc, type Presence } from "@molat/sync";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { createCollabServer, type CollabServer, type CollabServerOptions } from "../src/server.ts";
@@ -340,6 +340,61 @@ describe("MCP tools", () => {
       expect(edit.documentId).toBe("d1");
       expect(edit.actor).toEqual({ kind: "agent", id: "writer-bot", model: "test-model", runId: "run-7" });
     }
+  });
+
+  it("a connected editor hears each agent's edit with that agent's actor, and sees the agent in the document", async () => {
+    const { base } = await start();
+    const client = await editorWith(base, "d1", [paragraph("p1", "one")]);
+    const editor = createEditor({ doc: readDoc(client.doc), actor: { kind: "user", id: "alice" } });
+    let presence: Presence | undefined;
+    const binding = bindEditor(client.doc, editor, { actorOf: (clientId) => presence?.actorOf(clientId) });
+    presence = createPresence(client.awareness, { actor: editor.actor, binding });
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+
+    const add = async (text: string, bot: string, runId: string) => {
+      const count = changes.length;
+      const patched = await tool(base, "d1", "patch_document", { ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text }] }], expectedBlocks: { p1: (await tool(base, "d1", "read_document", {})).value.blocks[0].hash } }, token("d1", "edit", bot), { "molat-agent-model": "m", "molat-run-id": runId });
+      expect(patched.isError).toBe(false);
+      await waitFor(() => changes.length > count);
+    };
+    await add("a ", "writer-bot", "run-1");
+    await add("b ", "other-bot", "run-2");
+    await add("c ", "writer-bot", "run-3");
+    const bot = (id: string, runId: string) => ({ kind: "agent", id, model: "m", runId });
+    expect(changes.map((change) => [change.actor, change.isRemote])).toEqual([
+      [bot("writer-bot", "run-1"), true],
+      [bot("other-bot", "run-2"), true],
+      [bot("writer-bot", "run-3"), true],
+    ]);
+    // One id per agent, however many runs: each id stays in the document's state for good.
+    expect(presence.peers().map((peer) => [peer.actor, peer.selection])).toEqual([[bot("writer-bot", "run-3"), null], [bot("other-bot", "run-2"), null]]);
+    presence.destroy();
+    binding.destroy();
+  });
+
+  it("takes neither content nor presence from a client under an agent's id", async () => {
+    const { base } = await start();
+    const client = await editorWith(base, "d1", [paragraph("p1", "one")]);
+    const other = new TestClient(`ws://${base}/collab/d1?token=${token("d1", "edit", "bo", "user")}`);
+    clients.push(other);
+    await other.synced;
+    await tool(base, "d1", "insert_blocks", { at: { after: "p1" }, blocks: [paragraph("n1", "by the agent")], expectedBlocks: { p1: (await tool(base, "d1", "read_document", {})).value.blocks[0].hash } });
+    await waitFor(() => textOf(client).length === 2 && client.awareness.getStates().size > 1);
+    const [agentId] = [...client.awareness.getStates()].find(([, state]) => state.actor?.id === "writer-bot")!;
+
+    // An id has one owner, so what a client says under it is left out.
+    client.awareness.clientID = agentId;
+    client.doc.clientID = agentId;
+    client.setPresence({ note: "from a client" });
+    const next = await tool(base, "d1", "read_document", {});
+    expect(next.isError).toBe(false);
+    expect(other.awareness.getStates().get(agentId)).toMatchObject({ actor: { kind: "agent", id: "writer-bot" } });
+    expect(other.awareness.getStates().get(agentId)!.note).toBeUndefined();
+
+    client.doc.getMap("elsewhere").set("a", 1);
+    expect((await client.closed).code).toBe(4400);
+    expect(other.doc.getMap("elsewhere").size).toBe(0);
   });
 
   it("reads and edits a block the schema doesn't allow where it is as editors show it, and leaves the rest of it stored", async () => {
