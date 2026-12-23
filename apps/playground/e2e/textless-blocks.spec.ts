@@ -39,6 +39,8 @@ const outline = (page: Page): Promise<string[]> =>
 
 const block = (page: Page, id: string) => page.locator(`#pane-a [data-block-id="${id}"]`);
 
+const commentButton = (page: Page) => page.locator('molat-toolbar[comment-popover="pane-a-comments"] ui-toolbar-button[data-action="comment"]');
+
 /** Whether the browser's caret is in the block the document's caret is in, not beside it. */
 const isCaretInItsBlock = (page: Page): Promise<boolean> =>
   page.evaluate(() => {
@@ -267,3 +269,114 @@ test("Mod+A in a large document that ends with an image off screen selects the i
   await page.keyboard.press("Backspace");
   expect(await page.evaluate(() => window.bench.editor.doc.blocks.map((part) => part.content?.length))).toEqual([0]);
 });
+
+for (const [where, blocks] of [
+  ["starts", [textless.divider, ...lines]],
+  ["ends", [...lines, textless.image]],
+] as const) {
+  for (const how of ["the shortcut", "the button"]) {
+    test(`Mod+A and then ${how} comments on all the text when the document ${where} without any`, async ({ page, inputMode }) => {
+      await openWith(page, inputMode, blocks);
+      const whole = await outline(page);
+      await block(page, "a").click();
+      await page.keyboard.press("ControlOrMeta+a");
+      if (how === "the shortcut") await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+      else await commentButton(page).click();
+      const compose = page.getByRole("textbox", { name: "Comment" });
+      await expect(compose).toBeFocused();
+      await page.keyboard.type("note");
+      await expect(compose).toHaveValue("note");
+      expect(await outline(page)).toEqual(whole);
+      await page.keyboard.press("ControlOrMeta+Enter");
+      await expect(compose).toBeHidden();
+      await expect(page.locator("#pane-a .molat-view [data-comment-thread]")).toHaveText(["One", "Two words", "Three"]);
+      await expect(page.locator("#pane-a-panel .molat-comment-item")).toContainText(["note"]);
+      expect(await outline(page)).toEqual(whole);
+    });
+  }
+}
+
+test("Comment is off when what is selected has no text", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [textless.divider, paragraph("a", "")]);
+  await block(page, "a").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect.poll(() => page.evaluate(() => window.molatDemo.a.selection.kind)).toBe("blocks");
+  await expect(commentButton(page)).toHaveAttribute("disabled");
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await settle(page);
+  await expect(page.getByRole("textbox", { name: "Comment" })).toBeHidden();
+
+  await block(page, "a").click();
+  await page.keyboard.type("One");
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(commentButton(page)).not.toHaveAttribute("disabled");
+});
+
+/** Every text in the document in order, and every block without text by its type. */
+const flatOutline = (page: Page): Promise<string> =>
+  page.evaluate(() => {
+    const read = (block: Block): string[] =>
+      block.content ? [block.content.map((inline) => ("text" in inline ? inline.text : "")).join("")] : block.children ? block.children.flatMap(read) : [`<${block.type}>`];
+    return window.molatDemo.a.doc.blocks.flatMap(read).join("|");
+  });
+
+/** Selects everything, does each thing in turn, types Q, and expects the text it gives. Undoes it before the next. */
+async function expectTyped(page: Page, start: string, steps: readonly (readonly [name: string, act: () => Promise<void>, typed: string])[]): Promise<void> {
+  const whole = await flatOutline(page);
+  for (const [name, act, typed] of steps) {
+    await block(page, start).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await settle(page);
+    await act();
+    await settle(page);
+    await page.keyboard.type("Q");
+    expect(await flatOutline(page), name).toBe(typed);
+    await page.keyboard.press("ControlOrMeta+z");
+    expect(await flatOutline(page), name).toBe(whole);
+  }
+}
+
+const clickRightOf = async (page: Page, id: string): Promise<void> => {
+  const line = (await block(page, id).boundingBox())!;
+  await page.mouse.click(line.x + line.width - 4, line.y + line.height / 2);
+};
+
+for (const where of ["first", "last"]) {
+  test(`clicks and arrows leave everything selected in a document that is one quote with an image ${where}`, async ({ page, inputMode }) => {
+    const text = [paragraph("a", "One"), paragraph("b", "Two")];
+    await openWith(page, inputMode, [{ id: "q", type: "blockquote", children: where === "first" ? [textless.image, ...text] : [...text, textless.image] }]);
+    const typed = (words: string): string => (where === "first" ? `<image>|${words}` : `${words}|<image>`);
+    await expectTyped(page, "a", [
+      ["click", () => clickRightOf(page, "b"), typed("One|TwoQ")],
+      ["left", () => page.keyboard.press("ArrowLeft"), typed("QOne|Two")],
+      ["right", () => page.keyboard.press("ArrowRight"), typed("One|TwoQ")],
+    ]);
+  });
+
+  test(`Mod+A with an image at one end and a closed toggle ${where}`, async ({ page, inputMode }) => {
+    const toggle: Block = { id: "t", type: "toggle", children: [paragraph("name", "Title"), paragraph("hidden", "Hidden")] };
+    await openWith(page, inputMode, where === "first" ? [toggle, paragraph("a", "One"), textless.image] : [textless.image, paragraph("a", "One"), toggle]);
+    // Blocks put in by this editor show open.
+    await block(page, "t").getByRole("button").first().click();
+    await expect(block(page, "hidden")).toBeHidden();
+    const whole = await flatOutline(page);
+    const typed = (from: string, to: string): string => whole.replace(from, to);
+    await expectTyped(page, "a", [
+      ["click on the title", () => clickRightOf(page, "name"), typed("Title", "TitleQ")],
+      ["click on a line", () => clickRightOf(page, "a"), typed("One", "OneQ")],
+      ["left", () => page.keyboard.press("ArrowLeft"), where === "first" ? typed("Title", "QTitle") : typed("One", "QOne")],
+      ["right", () => page.keyboard.press("ArrowRight"), where === "first" ? typed("One", "OneQ") : typed("Title", "TitleQ")],
+    ]);
+    await expect(block(page, "hidden")).toBeHidden();
+
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ControlOrMeta+c");
+    const html = await page.evaluate(async () => (await (await navigator.clipboard.read())[0]!.getType("text/html")).text());
+    for (const part of ["<img", "One", "Title", "Hidden"]) expect(html).toContain(part);
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect.poll(() => flatOutline(page)).toBe("");
+    await page.keyboard.press("ControlOrMeta+v");
+    // Under an image that comes last, the paste leaves a paragraph to type in.
+    await expect.poll(() => flatOutline(page)).toBe(where === "first" ? `${whole}|` : whole);
+  });
+}

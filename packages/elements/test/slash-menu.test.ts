@@ -57,6 +57,7 @@ describe("<molat-slash-menu>", () => {
       "heading-3",
       "blockquote",
       "callout",
+      "toggle",
       "code_block",
       "bullet_list",
       "ordered_list",
@@ -346,7 +347,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
       element.blocks = [poll, quiet];
       return element;
     });
-    expect(new Set(session.values()).size).toBe(17);
+    expect(new Set(session.values()).size).toBe(18);
     await expectKeyboardWorks(session);
   });
 
