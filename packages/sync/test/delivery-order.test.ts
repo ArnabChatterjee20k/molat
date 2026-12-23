@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import { createEditor, defaultSchemaSpec, findBlock, validateDoc, type Attrs, type Block, type Doc, type Editor, type Operation } from "@molat/engine";
+import { contentText, createEditor, defaultSchemaSpec, findBlock, validateDoc, type Attrs, type Block, type Doc, type Editor, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { heldBackValues } from "../src/layout.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
@@ -737,7 +737,7 @@ describe("several peers' updates delivered in any order (property)", () => {
 
   /**
    * The type a replica holds back for a block: the one a copy ends with once it gets the updates still
-   * on their way. Undefined when that type comes from one of those updates instead.
+   * on their way. Undefined when that type, or one it was set on, comes from one of those updates instead.
    */
   function typeOnItsWay(replica: Replica, queue: readonly Uint8Array[], id: string): unknown {
     const copy = new Y.Doc();
@@ -747,9 +747,15 @@ describe("several peers' updates delivered in any order (property)", () => {
     for (const update of queue) Y.applyUpdate(copy, update);
     const stored = entry?._map.get("type");
     if (stored === undefined || stored.deleted) return undefined;
-    const { client, clock } = stored.id;
-    const isFromQueue = queue.some((update) => Y.decodeUpdate(update).structs.some((struct) => struct.id.client === client && struct.id.clock <= clock && clock < struct.id.clock + struct.length));
-    return isFromQueue ? undefined : entry!.get("type");
+    const structs = queue.flatMap((update) => Y.decodeUpdate(update).structs);
+    // Nor can a replica tell that it ends with this one while it lacks a type this one was set on.
+    for (let id: Y.ID | null = stored.lastId; id !== null; ) {
+      const { client, clock: last } = id;
+      const item: Y.Item | Y.GC = Y.getItem(copy.store, id);
+      if (structs.some((struct) => struct.id.client === client && struct.id.clock <= last && item.id.clock < struct.id.clock + struct.length)) return undefined;
+      id = item instanceof Y.Item ? item.origin : null;
+    }
+    return entry!.get("type");
   }
 
   /** The items of lists shown with no type that no one type takes together: once such a list gets a type, some show in another form. */
@@ -757,6 +763,17 @@ describe("several peers' updates delivered in any order (property)", () => {
     blocksIn(editor.doc)
       .filter(({ type, children }) => type === "" && new Set(children?.map((child) => child.type)).size > 1)
       .flatMap(({ children }) => children!.map(({ id }) => `${id} ${String(ydoc.getMap<Y.Map<unknown>>("blocks").get(id)?.get("type") ?? "")}`));
+
+  /** The items of lists whose type is on its way, as they show, each with its list. */
+  const itemsBeforeRetype = ({ editor, ydoc }: Replica): string[] => {
+    const entries = ydoc.getMap<Y.Map<unknown>>("blocks");
+    return blocksIn(editor.doc)
+      .filter(({ id, type }) => type.endsWith("_list") && entries.get(id)?.has("type") === false)
+      .flatMap((list) => list.children!.map(({ id, type }) => `${id} ${type} in ${list.id}`));
+  };
+
+  /** The container a block, given as `storedOtherwise` does, is stored in. */
+  const parentOf = ({ ydoc }: Replica, block: string): unknown => ydoc.getMap<Y.Map<unknown>>("blocks").get(block.slice(0, block.indexOf(" ")))!.get("parent");
 
   /** The blocks shown as another type than they are stored with, with that stored type. An empty document's placeholder isn't stored. */
   const storedOtherwise = ({ ydoc }: Replica): string[] => {
@@ -767,6 +784,8 @@ describe("several peers' updates delivered in any order (property)", () => {
       return stored === type ? [] : [`${id} ${String(stored)}`];
     });
   };
+
+  const textsIn = (doc: Doc): string[] => blocksIn(doc).flatMap(({ id, content }) => (content ? [`${id} ${contentText(content)}`] : []));
 
   /** One edit by a replica, on what its editor shows now. An edit its editor refuses (emptying a list) is left out. */
   function run(replica: Replica, each: Extract<Step, { kind: "edit" }>, id: string, queue: readonly Uint8Array[]): void {
@@ -802,12 +821,17 @@ describe("several peers' updates delivered in any order (property)", () => {
       const parent = entries.get(removed.id)!.get("parent") as string | null;
       // The parent's type can be on its way too; when that isn't known, neither is what fits.
       const parentType = typeof parent === "string" ? entries.get(parent)!.get("type") ?? typeOnItsWay(replica, queue, parent) : null;
+      // Two people can have retyped a list and its items: then the type it ends with need not take the one an item ends with.
+      const childTypes = (removed.children ?? []).map((child) => entries.get(child.id)!.get("type") ?? typeOnItsWay(replica, queue, child.id));
+      const texts = textsIn(replica.editor.doc);
       if (!replica.apply([{ type: "remove_block", blockId: removed.id }]) || each.to % 2 === 1) return;
-      if (!replica.editor.run("undo").ok || typeof onItsWay !== "string" || parentType === undefined) return;
-      // The type on its way is stored, unless the block's parent or a child doesn't allow it.
+      if (!replica.editor.run("undo").ok) return;
+      expect(textsIn(replica.editor.doc)).toEqual(texts);
+      if (typeof onItsWay !== "string" || parentType === undefined) return;
+      // The type on its way is stored, unless the block's parent or a child doesn't allow it, with the types on their way for those.
       const entry = entries.get(removed.id)!;
       const allows = (parentType: unknown, type: unknown): boolean => (parentType === null ? schema.topLevel : schema.blocks[parentType as string]?.children)?.includes(type as string) ?? true;
-      const isFitting = allows(parentType, onItsWay) && (removed.children ?? []).every((child) => allows(onItsWay, entries.get(child.id)!.get("type")));
+      const isFitting = allows(parentType, onItsWay) && childTypes.every((type) => type !== undefined && allows(onItsWay, type));
       if (isFitting) expect(entry.get("type")).toBe(onItsWay);
     } else if (each.edit === "rewrite") {
       const container = pickFrom([...lists, ...items], each.pick);
@@ -874,6 +898,90 @@ describe("several peers' updates delivered in any order (property)", () => {
     expect(compared).toBeGreaterThan(deliveries / 2);
   }, 60_000);
 
+  /** Plays the steps for three people, then delivers everything. Returns the document they all end with, and how many deliveries there were and could be compared. */
+  function play(all: readonly Step[]): { readonly doc: Doc; readonly deliveries: number; readonly compared: number } {
+    let deliveries = 0;
+    let compared = 0;
+    const replicas = createReplicas(3, [
+      { id: "L0", type: "bullet_list", children: [item("a")] },
+      { id: "L1", type: "task_list", children: ["b", "c"].map((id) => ({ ...item(id), type: "task_item", attrs: { checked: false } })) },
+      { id: "L2", type: "ordered_list", attrs: { start: 1 }, children: [item("e")] },
+    ]);
+    const clashed = replicas.map(() => new Set<string>());
+    const beforeRetype = replicas.map(() => new Set<string>());
+    // The types somebody gave each list.
+    const chosen = new Map([["L0", new Set(["bullet_list"])], ["L1", new Set(["task_list"])], ["L2", new Set(["ordered_list"])]]);
+    const waiting: Uint8Array[][] = replicas.map(() => []);
+    const deliver = (to: number, pick: number): void => {
+      const queue = waiting[to]!;
+      if (queue.length === 0) return;
+      const replica = replicas[to]!;
+      // Mostly the newest first, so that values often wait for an update before them.
+      const at = pick % 3 === 0 ? pick % queue.length : queue.length - 1;
+      Y.applyUpdate(replica.ydoc, queue.splice(at, 1)[0]!, fromPeer);
+      deliveries++;
+      if (expectInStep(replica)) compared++;
+    };
+    all.forEach((each, i) => {
+      if (each.kind === "deliver") return deliver(each.to, each.pick);
+      const replica = replicas[each.replica]!;
+      const before = storedOtherwise(replica);
+      for (const block of [...before, ...mixedItems(replica)]) clashed[each.replica]!.add(block);
+      for (const block of itemsBeforeRetype(replica)) beforeRetype[each.replica]!.add(block);
+      const lists = new Map(blocksIn(replica.editor.doc).map(({ id, type }) => [id, type]));
+      run(replica, each, `n${i}`, waiting[each.replica]!);
+      if (each.edit === "retype" || each.edit === "nest") {
+        for (const { id, type } of blocksIn(replica.editor.doc)) if (type.endsWith("_list") && lists.get(id) !== type) chosen.set(id, (chosen.get(id) ?? new Set()).add(type));
+      }
+      // Only edits that clash leave a block stored as the schema doesn't allow: one alone never does.
+      // Only undo and redo can bring back a block that was stored so when this person removed it, or an item of a mix.
+      // They can also put an item back in a list as it was before someone retyped that list, when that arrived only in part.
+      const isUndoing = each.edit === "undo" || each.edit === "redo" || each.edit === "remove waiting";
+      if (before.length === 0) expect(storedOtherwise(replica).filter((block) => !isUndoing || !(clashed[each.replica]!.has(block) || beforeRetype[each.replica]!.has(`${block} in ${parentOf(replica, block)}`)))).toEqual([]);
+      expectInStep(replica);
+      for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
+    });
+    waiting.forEach((queue, to) => {
+      while (queue.length > 0) deliver(to, queue.length - 1);
+    });
+    for (const from of replicas) for (const to of replicas) if (from !== to) Y.applyUpdate(to.ydoc, Y.encodeStateAsUpdate(from.ydoc), fromPeer);
+    const expected = readDoc(replicas[0]!.ydoc, schema);
+    for (const replica of replicas) {
+      expect(readDoc(replica.ydoc, schema)).toEqual(expected);
+      expectInStep(replica);
+      expect(replica.editor.doc).toEqual(expected);
+      // Nobody gave a block the empty type, so none was stored for one whose type was on its way.
+      expect(blocksIn(expected).filter((block) => block.type === "")).toEqual([]);
+    }
+    for (const { id, type } of blocksIn(expected)) if (type.endsWith("_list")) expect([...chosen.get(id)!]).toContain(type);
+    return { doc: expected, deliveries, compared };
+  }
+
+  const edit = (replica: number, kind: Edit, pick = 0, to = 0): Step => ({ kind: "edit", replica, edit: kind, pick, to });
+  const deliver = (to: number, pick: number): Step => ({ kind: "deliver", to, pick });
+  /** Each list with its items: `L0 bullet_list: a list_item 'text'`. */
+  const listsOf = (doc: Doc): string[] => doc.blocks.map(({ id, type, children }) => `${id} ${type}: ${children!.map((each) => `${each.id} ${each.type} '${contentText(each.children![0]!.content!)}'`).join(", ")}`);
+
+  it.each<[string, Step[], string[]]>([
+    [
+      "an item whose move out of a list is undone while someone retypes that list shows as an item of the new kind",
+      [edit(2, "move", 2), edit(0, "type"), edit(1, "remove", 1), edit(2, "undo"), deliver(1, 0), edit(1, "move"), deliver(1, 0), deliver(1, 0), edit(1, "retype", 0, 1), deliver(2, 1), deliver(2, 0), deliver(2, 0), edit(2, "redo"), edit(2, "undo")],
+      ["L0 bullet_list: a list_item 'xa'", "L1 bullet_list: c list_item 'c'", "L2 ordered_list: e list_item 'e'"],
+    ],
+    [
+      "a list removed and brought back while an earlier change of the last one to retype it is missing has a type somebody gave it",
+      [edit(0, "type"), edit(0, "retype", 0, 2), deliver(1, 1), edit(2, "retype", 0, 2), edit(2, "undo"), deliver(1, 1), edit(1, "remove waiting")],
+      ["L0 bullet_list: a list_item 'xa'", "L1 task_list: b task_item 'b', c task_item 'c'", "L2 bullet_list: e list_item 'e'"],
+    ],
+    [
+      "a list removed and brought back while two people retype it keeps its type when the new one doesn't take the item type of the other",
+      [edit(2, "type"), edit(2, "retype", 0, 2), deliver(1, 1), edit(0, "type"), edit(0, "retype", 1, 2), deliver(1, 1), edit(1, "remove waiting")],
+      ["L0 bullet_list: a list_item 'xxa'", "L1 task_list: b task_item 'b', c task_item 'c'", "L2 ordered_list: e list_item 'e'"],
+    ],
+  ])("%s (#991)", (_name, steps, lists) => {
+    expect(listsOf(play(steps).doc)).toEqual(lists);
+  });
+
   // Four tests that share the runs, so each has a time limit of its own: a run takes 10 to 20 ms in CI, spread over its steps.
   const parts = [1, 2, 3, 4];
   it.each(parts)("does so too with retypes, moves between kinds of list, and local removals and undo (#736, #748), part %s", () => {
@@ -881,48 +989,9 @@ describe("several peers' updates delivered in any order (property)", () => {
     let compared = 0;
     fc.assert(
       fc.property(fc.array(stepOf(retypingEdits), { minLength: 20, maxLength: 40 }), (all) => {
-        const replicas = createReplicas(3, [
-          { id: "L0", type: "bullet_list", children: [item("a")] },
-          { id: "L1", type: "task_list", children: ["b", "c"].map((id) => ({ ...item(id), type: "task_item", attrs: { checked: false } })) },
-          { id: "L2", type: "ordered_list", attrs: { start: 1 }, children: [item("e")] },
-        ]);
-        const clashed = replicas.map(() => new Set<string>());
-        const waiting: Uint8Array[][] = replicas.map(() => []);
-        const deliver = (to: number, pick: number): void => {
-          const queue = waiting[to]!;
-          if (queue.length === 0) return;
-          const replica = replicas[to]!;
-          // Mostly the newest first, so that values often wait for an update before them.
-          const at = pick % 3 === 0 ? pick % queue.length : queue.length - 1;
-          Y.applyUpdate(replica.ydoc, queue.splice(at, 1)[0]!, fromPeer);
-          deliveries++;
-          if (expectInStep(replica)) compared++;
-        };
-        all.forEach((each, i) => {
-          if (each.kind === "deliver") return deliver(each.to, each.pick);
-          const replica = replicas[each.replica]!;
-          const before = storedOtherwise(replica);
-          for (const block of [...before, ...mixedItems(replica)]) clashed[each.replica]!.add(block);
-          run(replica, each, `n${i}`, waiting[each.replica]!);
-          // Only edits that clash leave a block stored as the schema doesn't allow: one alone never does.
-          // Only undo and redo can bring back a block that was stored so when this person removed it, or an item of a mix.
-          const isUndoing = each.edit === "undo" || each.edit === "redo" || each.edit === "remove waiting";
-          if (before.length === 0) expect(storedOtherwise(replica).filter((block) => !isUndoing || !clashed[each.replica]!.has(block))).toEqual([]);
-          expectInStep(replica);
-          for (const update of replica.sent.splice(0)) waiting.forEach((queue, to) => to !== each.replica && queue.push(update));
-        });
-        waiting.forEach((queue, to) => {
-          while (queue.length > 0) deliver(to, queue.length - 1);
-        });
-        for (const from of replicas) for (const to of replicas) if (from !== to) Y.applyUpdate(to.ydoc, Y.encodeStateAsUpdate(from.ydoc), fromPeer);
-        const expected = readDoc(replicas[0]!.ydoc, schema);
-        for (const replica of replicas) {
-          expect(readDoc(replica.ydoc, schema)).toEqual(expected);
-          expectInStep(replica);
-          expect(replica.editor.doc).toEqual(expected);
-          // Nobody gave a block the empty type, so none was stored for one whose type was on its way.
-          expect(blocksIn(expected).filter((block) => block.type === "")).toEqual([]);
-        }
+        const played = play(all);
+        deliveries += played.deliveries;
+        compared += played.compared;
       }),
       { numRuns: Math.ceil(propertyRuns() / parts.length) },
     );
