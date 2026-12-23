@@ -180,6 +180,27 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe("0123");
   });
 
+  it("puts the rest of a line back after the Enter above a paste was undone (#811)", () => {
+    const session = start(paragraph("a", "0127"));
+    session.run(ann, "splitBlock", undefined, [0, 1]);
+    session.run(ben, "insertContent", { blocks: [list("x", "AA", "BB")] }, [1, 2]);
+    expect(session.shown).toBe("0 12 list(item(AA) item(BB)) 7");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("012 list(item(AA) item(BB)) 7");
+    expect(session.undo(ben)).toBe("done");
+    expect(session.shown).toBe("0127");
+  });
+
+  it("doesn't join lines that someone brought next to each other with a pasted one", () => {
+    const session = start(paragraph("a", "0123"), paragraph("b", "4567"));
+    session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), { id: "r", type: "blockquote", children: [paragraph("y", "BB")] }] }, [1, 0]);
+    expect(session.shown).toBe("0123 AA quote(BB) 4567");
+    session.run(ben, "joinBackward", undefined, [1, 0]);
+    expect(session.shown).toBe("0123AA quote(BB) 4567");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("0123 4567");
+  });
+
   it("keeps the rest of a line when someone deleted the line it came from", () => {
     const session = start(paragraph("a", "0123"), paragraph("b", "4567"));
     session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), paragraph("y", "BB")] }, [1, 2]);
