@@ -534,8 +534,8 @@ what is stored; `applyShown` translates the editor's operations before they are 
   the last 1000 removed blocks that had any).
 
 While a block's type is on its way, an open editor keeps the last one it saw (see "Out-of-order updates") and shows the
-blocks inside it to match, where `readDoc` has no type for it yet and shows them as stored. They agree again when the
-type arrives.
+blocks inside it to match, where `readDoc` has no type for it yet and shows them as stored. A block in a removed container's
+place can be somewhere else meanwhile too, as the types around it decide where it goes. They agree again when the type arrives.
 
 When a change gives a block another form, the operations for it follow in the same transaction, after those of
 the change: `set_block`, or removals and insertions in its text. The engine checks the schema at the end
