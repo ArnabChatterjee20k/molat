@@ -501,20 +501,106 @@ test("keys act on each image of a row, also at the start and end of the document
   }
 });
 
-test("Shift with an arrow goes on from an image of a row to the text beside it", async ({ page, inputMode }) => {
+test("Shift with an arrow or a click goes on from an image of a row to the text beside it, without the images between", async ({ page, inputMode }) => {
+  const images = ["<image>", "<image>", "<image>"];
   await openWith(page, inputMode, [paragraph("top", "zero"), paragraph("above", "one"), image("1"), image("2"), image("3"), paragraph("below", "two")]);
-  await block(page, "2").click();
-  await page.keyboard.press("Shift+ArrowUp");
+  const before = await outline(page);
+  const extendAndDelete = async (id: string, extend: () => Promise<void>): Promise<string[]> => {
+    await block(page, id).click();
+    await settle(page);
+    await extend();
+    await settle(page);
+    await page.keyboard.press("Backspace");
+    await settle(page);
+    const now = await outline(page);
+    await page.keyboard.press("ControlOrMeta+z");
+    expect(await outline(page)).toEqual(before);
+    return now;
+  };
+  for (const id of ["2", "3"]) {
+    expect(await extendAndDelete(id, () => page.keyboard.press("Shift+ArrowRight")), id).toEqual(["zero", "one", ...images, "wo"]);
+    expect(await extendAndDelete(id, () => page.keyboard.press("Shift+ArrowLeft")), id).toEqual(["zero", "on", ...images, "two"]);
+    expect((await extendAndDelete(id, () => page.keyboard.press("Shift+ArrowDown"))).slice(0, 5), id).toEqual(["zero", "one", ...images]);
+    const up = await extendAndDelete(id, () => page.keyboard.press("Shift+ArrowUp"));
+    expect(up.filter((text) => text === "<image>"), id).toHaveLength(3);
+    expect(up.at(-1), id).toBe("two");
+    const line = (await block(page, "below").boundingBox())!;
+    expect(await extendAndDelete(id, () => page.keyboard.down("Shift").then(() => page.mouse.click(line.x + line.width - 4, line.y + line.height / 2)).then(() => page.keyboard.up("Shift"))), id).toEqual(["zero", "one", ...images, ""]);
+  }
+  // With no text on that side, nothing more is selected.
+  await openWith(page, inputMode, [paragraph("above", "one"), image("1"), image("2"), image("3")]);
+  for (const key of ["Shift+ArrowRight", "Shift+ArrowDown", "Shift+End"]) {
+    await block(page, "3").click();
+    await page.keyboard.press(key);
+    await settle(page);
+    expect(await selected(page), key).toBe("3");
+  }
+});
+
+for (const [name, comeBack] of [
+  ["Tab", (page: Page) => page.locator("#before").click().then(() => page.keyboard.press("Tab"))],
+  ["Shift+Tab", (page: Page) => page.locator("#after").click().then(() => page.keyboard.press("Shift+Tab"))],
+  ["a call to focus()", (page: Page) => page.locator("#before").click().then(() => page.evaluate(() => document.querySelector<HTMLElement>("#pane-a .molat-view")!.focus()))],
+] as const) {
+  test(`an image is still selected after coming back from another field with ${name}`, async ({ page, inputMode }) => {
+    await openWith(page, inputMode, [paragraph("heading", "Title"), paragraph("above", "one"), image("1"), image("2"), image("3"), paragraph("below", "two")]);
+    await page.evaluate(() => {
+      const view = document.querySelector("#pane-a .molat-view")!;
+      for (const [id, where] of [["before", "beforebegin"], ["after", "afterend"]] as const) {
+        const field = document.createElement("input");
+        field.id = id;
+        view.insertAdjacentElement(where, field);
+      }
+    });
+    const before = await outline(page);
+    for (const id of ["1", "2", "3"]) {
+      await block(page, id).click();
+      await settle(page);
+      await comeBack(page);
+      await settle(page);
+      expect(await selected(page)).toBe(id);
+      await page.keyboard.press("Q");
+      await settle(page);
+      const now = await outline(page);
+      expect([now[0], now[1], now.at(-1)], id).toEqual(["Title", "one", "two"]);
+      expect(now.filter((text) => text === "<image>"), id).toHaveLength(2);
+      await page.keyboard.press("ControlOrMeta+z");
+      expect(await outline(page)).toEqual(before);
+    }
+    // A click in the text on the way back goes where it was made.
+    await block(page, "2").click();
+    await page.locator("#before").click();
+    const words = (await block(page, "below").boundingBox())!;
+    await page.mouse.click(words.x + words.width - 4, words.y + words.height / 2);
+    await settle(page);
+    expect(await selected(page)).toBe("below:3");
+  });
+}
+
+test("a field inside a selected block shows its caret", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [paragraph("above", "one"), image("1")]);
+  await block(page, "1").click();
+  const colors = await page.evaluate(() => {
+    const view = document.querySelector("#pane-a .molat-view")!;
+    const field = view.querySelector("[data-block-id='1']")!.appendChild(document.createElement("input"));
+    const colors = [view, field].map((element) => getComputedStyle(element).caretColor);
+    field.remove();
+    return colors;
+  });
+  expect(colors[0]).toBe("rgba(0, 0, 0, 0)");
+  expect(colors[1]).not.toBe("rgba(0, 0, 0, 0)");
+});
+
+test("a click at the end of the line above a selected image puts the caret there", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [paragraph("above", "one"), image("1"), image("2"), paragraph("below", "two")]);
+  await block(page, "1").click();
   await settle(page);
-  await page.keyboard.press("Backspace");
-  expect((await outline(page)).filter((text) => text === "<image>")).toHaveLength(3);
-  await page.keyboard.press("ControlOrMeta+z");
-  await block(page, "2").click();
-  await page.keyboard.press("Shift+ArrowDown");
+  const line = (await block(page, "above").boundingBox())!;
+  await page.mouse.click(line.x + line.width - 4, line.y + line.height / 2);
   await settle(page);
-  await page.keyboard.press("Backspace");
-  const [first, second] = await outline(page);
-  expect([first, second]).toEqual(["zero", expect.stringMatching(/^one/)]);
+  expect(await selected(page)).toBe("above:3");
+  await page.keyboard.type("!");
+  expect(await outline(page)).toEqual(["one!", "<image>", "<image>", "two"]);
 });
 
 test("an image stays selected while someone else writes in the text beside the row", async ({ page, inputMode }) => {

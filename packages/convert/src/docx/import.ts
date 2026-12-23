@@ -28,9 +28,9 @@ import {
 } from "../reading.ts";
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
-import { equationPieces } from "./equation.ts";
+import { equationPieces, type EquationPiece } from "./equation.ts";
 import { LeftOut, plainTextOf, type DocxLeftOut } from "./left-out.ts";
-import { addParagraph, readBlockSuggestions, type ParagraphFlow, type Revision, type TrackedParagraph } from "./tracked-reading.ts";
+import { addParagraph, placeBoxesAfterJoined, readBlockSuggestions, type ParagraphFlow, type Revision, type TrackedParagraph } from "./tracked-reading.ts";
 import {
   authorAttrs,
   maxComments,
@@ -170,6 +170,7 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
   ctx.review.flows.push(ctx.review.flow);
   await uploadImages(ctx.pendingImages, options.uploadImage ?? ((bytes, mime) => toDataUrl({ bytes, mime })));
   readBlockSuggestions(blocks, ctx.review);
+  placeBoxesAfterJoined(blocks, ctx.boxBlocks);
   if (blocks.length === 0) blocks.push(textBlock(ctx, "paragraph", undefined, []));
   return { doc: { blocks }, threads, suggestions: suggestionsIn(blocks, ctx.review.suggestions), leftOut: ctx.leftOut.items };
 }
@@ -1466,10 +1467,8 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
 function equationInlines(element: XmlElement, ctx: ReadContext): Inline[] {
   const inlines: Inline[] = [];
   const sink: InlineSink = { push: (inline) => inlines.push(inline), block: () => undefined, checkbox: () => undefined };
-  for (const { text, changes } of equationPieces(element)) {
-    const push = changes.reduceRight<() => void>((read, change) => () => withRevision(change, ctx.review, read), () => pushMarked({ text }, sink, ctx));
-    push();
-  }
+  const read = (piece: EquationPiece): void => ("text" in piece ? pushMarked(piece, sink, ctx) : withRevision(piece.change, ctx.review, () => piece.pieces.forEach(read)));
+  equationPieces(element).forEach(read);
   return inlines;
 }
 
