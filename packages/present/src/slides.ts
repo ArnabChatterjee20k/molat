@@ -1,4 +1,4 @@
-import { contentText, withoutFormerPlaces, type Block, type BlockId, type Doc } from "@molat/engine";
+import { contentText, withSuggestionsResolved, type Block, type BlockId, type Doc } from "@molat/engine";
 
 /** One slide of a deck made from a document. */
 export interface Slide {
@@ -17,7 +17,8 @@ export interface Slide {
   readonly notes: readonly Block[];
   /**
    * Every top-level block that belongs to the slide, in document order: the title, the body, the
-   * notes and the rules around it. Each block of the document is in exactly one slide.
+   * notes and the rules around it. Each block of the document is in exactly one slide, but for blocks
+   * that are only suggested.
    */
   readonly blockIds: readonly BlockId[];
 }
@@ -35,12 +36,13 @@ export interface SlideOptions {
 }
 
 /**
- * Splits a document into slides. A heading at `headingLevel` or above, or a horizontal rule, starts
+ * Splits a document into slides, as it is without its pending suggestions: nobody has accepted them yet, so the
+ * audience doesn't see them. For a deck with all of them made, pass `withSuggestionsResolved(doc, "accepted")`. A heading at `headingLevel` or above, or a horizontal rule, starts
  * a slide; the heading becomes its title. Blocks before the first split form a slide without a title.
  * Only top-level blocks split. The audience never gets a blank slide: rules with nothing after them
  * join the slide before, and notes with nothing to show join the next slide (the previous one at the
  * end). A document with nothing on screen at all gives one slide that holds every block.
- * Linear in the number of top-level blocks, so it suits very large documents.
+ * Linear in the document, so it suits very large documents.
  */
 export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
   const headingLevel = options.headingLevel ?? 1;
@@ -53,7 +55,7 @@ export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
   // First pass: split as written. A part can hold only rules and notes, which shows nothing.
   const parts: OpenSlide[] = [];
   let current = openSlide();
-  for (const block of withoutFormerPlaces(doc).blocks) {
+  for (const block of withSuggestionsResolved(doc, "original").blocks) {
     if (isSplitHeading(block, headingLevel)) {
       // A rule followed straight by a heading starts one slide, not an empty one and then another.
       if (current.title || current.body.length > 0 || current.notes.length > 0) {

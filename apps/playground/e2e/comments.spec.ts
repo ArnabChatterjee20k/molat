@@ -450,3 +450,23 @@ test("after Resolve the next key goes after the commented words, not into them",
   await page.keyboard.type("k");
   await expect(title(page)).toHaveText("Welcomek to Molat");
 });
+
+test("when Ben answers or resolves a thread, Ana's panel follows without an edit of hers", async ({ page }) => {
+  await selectInAna(page, "title", 0, 7);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await page.keyboard.type("Is a rename better?");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const anaPanel = page.locator("#pane-a-panel");
+  await expect(anaPanel.locator("[data-open] .molat-comment-item")).toHaveCount(1);
+
+  await page.locator('#pane-b [data-block-id="title"] [data-comment-thread]').click();
+  const thread = page.locator(".molat-comment-popover-content[data-open]");
+  await thread.getByRole("textbox", { name: "Reply" }).fill("Yes");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(anaPanel.locator(".molat-comment-replies")).toHaveText("1 reply");
+
+  await thread.getByRole("button", { name: "Resolve" }).click();
+  await expect(page.locator("#pane-b-panel [data-count]")).toHaveText("1");
+  await expect(anaPanel.locator("[data-count]")).toHaveText("1");
+  await expect(anaPanel.locator("[data-open] .molat-comment-item")).toHaveCount(0);
+});

@@ -16,7 +16,7 @@ Give `<molat-editor>` a document and it makes its own editor, with undo history:
 
 - **`doc`**: a Molat document (`{ blocks: [...] }`), set as a property.
 - **`value`**: the same document as Molat JSON, as a property or an attribute. An attribute survives server rendering; `value=""` is an empty document.
-- **`controller`**: an `EditorController` you made yourself (for collaboration, or to share one editor with the toolbar and menus). It wins over `doc` and `value`; setting it back to `null` returns to the element's own editor.
+- **`controller`**: an `EditorController` you made yourself (to share one editor with the toolbar and menus), or the one `connectBackend` sets for [a document from your backend](backend/connect.md). It wins over `doc` and `value`; setting it back to `null` returns to the element's own editor.
 
 With none of them, the element shows nothing, so a server-rendered tag stays empty until the browser takes over. A `doc` or `value` set before the element first joins the page loads when it does, so `schema` can be set before or after it; until then `editor.doc` and `editor.controller` are null.
 
@@ -29,7 +29,6 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | `viewOptions` | none | `@molat/view` options (renderers, keymap, input rules). Read when the view mounts. |
 | `docChangeDelay` | `doc-change-delay` | Milliseconds the document must stay unchanged before `molat-doc-change`. Default 300. The property wins over the attribute. |
 | `readOnly` | `readonly` | People can read, select and copy the text but not change it, and the toolbar and menus disable their commands. Switch it at any time; the selection stays. Commands your own code runs on the controller still apply. See [Read-only](accessibility.md#read-only). |
-| `backend` | none | Coming with #104. Set it the same way as `controller`. |
 
 | Event | `detail` | When |
 |---|---|---|
@@ -221,4 +220,4 @@ This example isn't tested in this repo: Angular isn't one of its dependencies.
 </script>
 ```
 
-A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward. When two `<molat-editor>` elements show the same controller, the one the user last focused places the menus and gets focus back after a toolbar or menu press. Before either has had focus, the element that made the controller (its own editor) answers, and otherwise the newest one does. Both elements show the same document and selection, so the menus act on the same content whichever element answers.
+A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. The toolbar and bubble menu show their Link button only while the page has a `<molat-link-popover>`. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward. When two `<molat-editor>` elements show the same controller, the one the user last focused places the menus and gets focus back after a toolbar or menu press. Before either has had focus, the element that made the controller (its own editor) answers, and otherwise the newest one does. Both elements show the same document and selection, so the menus act on the same content whichever element answers.

@@ -30,7 +30,8 @@ An Obsidian vault is a folder of Markdown files, so the store reads it as it is:
 - **Front matter is kept** exactly as written. Molat reads and writes only the Markdown after it.
 - **Block ids are added on the first save.** A file Molat hasn't saved yet has no ids; it opens normally, and its first save adds an id comment (`<!-- b:… -->`) to each block, as one commit named "Add block ids to …". Later saves change only the lines of the blocks that changed.
 - **Syntax Molat Markdown doesn't have** (wiki links, callouts, embeds) is read as plain Markdown, which can change how it is written back. Try the store on a copy of the vault first.
-- **Review marks are dropped by default.** Comment anchors and suggestions in a file are untrusted input, so they are read as plain text unless you pass `keepReviewMarks: true`.
+- **Pending suggestions and comment anchors are part of the file.** While a suggestion is pending, the file holds both sides of it: suggested text as `{++new++}` and `{--old--}`, and each block where the editor shows it now, with what is suggested for it in the comment that names it (`<!-- b:p2 suggestion:{"kind":"insert",…} -->`). An empty `<p></p>` with such a comment keeps the former place of a moved block. Obsidian and GitHub hide the comments, so there a suggested new block looks like any other. A load gives the suggestions back, so they can still be accepted or rejected.
+- **Who suggested a change is what the file says**, and anyone who can write to the repository can write that. Pass `keepReviewMarks: false` to drop suggestions and anchors when loading: the text and the blocks stay, also those that were only suggested, and the next save writes them without their suggestions.
 
 The vault must be inside a Git working tree. Run `git init` in it once if it isn't.
 

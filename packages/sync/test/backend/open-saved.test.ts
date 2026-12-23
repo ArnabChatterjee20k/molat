@@ -3,7 +3,7 @@ import { BackendError, type DocumentStore, type Identity } from "@molat/backend"
 import { createMemoryBackend } from "@molat/backend-conformance";
 import type { Doc, Editor } from "@molat/engine";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openSaved } from "../src/index.ts";
+import { openSaved } from "../../src/backend/index.ts";
 
 const ada: Identity = { actor: { kind: "user", id: "ada" } };
 const grace: Identity = { actor: { kind: "user", id: "grace" } };
@@ -132,7 +132,7 @@ it("saves everything typed before save() was called, also after a save that fail
   type(opened.editor, "two ");
   isDown = false;
   await opened.save();
-  opened.close();
+  await opened.close();
   expect(textOf((await store.load("doc"))!.doc)).toContain("two one !");
 });
 

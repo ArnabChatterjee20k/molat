@@ -55,7 +55,7 @@ export interface GitHubStoreOptions {
   readonly limits?: Partial<GitHubLimits>;
   /** The schema files are read against. Default: the engine's default schema. */
   readonly schema?: SchemaSpec;
-  /** Keep comment anchors and suggestions when reading a file. Default false, as in the local store. */
+  /** Keep comment anchors and pending suggestions when reading a file. Default true, as in the local store. */
   readonly keepReviewMarks?: boolean;
   /** The clock, in milliseconds since 1970, used to turn the API's rate-limit reset time into a wait. Default `Date.now`. */
   readonly now?: () => number;
@@ -524,7 +524,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     schema,
     maxLength: limits.maxFileBytes,
     maxWork: limits.maxMarkdownWork,
-    ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
+    ...(options.keepReviewMarks !== undefined ? { keepReviewMarks: options.keepReviewMarks } : {}),
   };
 
   function parse(bytes: Uint8Array): Doc {
