@@ -9,6 +9,7 @@ import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
+import { append } from "../append.ts";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
@@ -158,7 +159,7 @@ class HtmlReader {
     const flush = (): void => {
       // Whitespace between block elements is layout, not text.
       const isBlank = pieces.every((piece) => "text" in piece && !piece.text.trim());
-      if (!isBlank) drafts.push(...this.textBlocks("paragraph", undefined, pieces, false));
+      if (!isBlank) append(drafts, this.textBlocks("paragraph", undefined, pieces, false));
       pieces = [];
     };
     for (const node of nodes) {
@@ -168,7 +169,7 @@ class HtmlReader {
         const inner = isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks));
         // Taken over, not copied: nested elements would copy all their blocks once per level.
         if (drafts.length === 0) drafts = inner;
-        else drafts.push(...inner);
+        else append(drafts, inner);
       } else {
         this.inline(node, marks, pieces);
       }
@@ -214,7 +215,7 @@ class HtmlReader {
     if (drafts.length === 1 && declared === type && (type !== undefined || !transparentBlocks.has(name))) withIdentity(drafts[0]!, element);
     // Text in an element from elsewhere that names a block which can't hold it comes after the block.
     if (type !== undefined && own(this.schema?.blocks, type)?.kind === "atom" && element.attribs["data-block-id"] === undefined && element.attribs["data-rendition"] === undefined) {
-      drafts.push(...this.blocks(element.children, marks));
+      append(drafts, this.blocks(element.children, marks));
     }
     return drafts;
   }
@@ -419,7 +420,7 @@ class HtmlReader {
       const nested = this.blocks([child], marks);
       if (!nested.length) continue;
       const last = items[items.length - 1];
-      if (last && !last.isTyped) last.draft.children!.push(...nested);
+      if (last && !last.isTyped) append(last.draft.children!, nested);
       else items.push({ draft: { type: "list_item", children: nested }, checked: undefined });
     }
     const isTask = element.attribs["data-type"] === "task_list" || items.some((item) => item.checked !== undefined);
