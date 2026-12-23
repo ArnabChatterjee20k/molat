@@ -452,3 +452,36 @@ test("Download EPUB saves the document as a book", async ({ page }) => {
   expect(content.slice(30, 58)).toBe("mimetypeapplication/epub+zip");
   expect(content).toContain("EPUB/chapter-1.xhtml");
 });
+
+test("Download ODT saves a file that Open ODT brings back, and one undo takes that away", async ({ page }) => {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download ODT" }).click()]);
+  expect(download.suggestedFilename()).toBe("document.odt");
+  const saved = { name: "document.odt", mimeType: "application/vnd.oasis.opendocument.text", buffer: readFileSync((await download.path())!) };
+  expect(saved.buffer.toString("latin1").slice(30, 77)).toBe("mimetypeapplication/vnd.oasis.opendocument.text");
+
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    editor.apply({ ops: [{ type: "remove_block", blockId: "title" }], actor: editor.actor });
+  });
+  const title = (id: PaneId) => page.locator(`#pane-${id}`).getByRole("heading", { name: "Welcome to Molat" });
+  await expect(title("a")).toHaveCount(0);
+
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Open ODT" }).click()]);
+  await chooser.setFiles(saved);
+  await expect(page.locator("#file-status")).toHaveText("Opened document.odt");
+  await expect(title("a")).toBeVisible();
+  await expect(title("b")).toBeVisible();
+  await expect(page.locator("#pane-a").getByText("Undo only takes back your own edits.")).toBeVisible();
+
+  await page.evaluate(() => void window.molatDemo.a.command("undo"));
+  await expect(title("a")).toHaveCount(0);
+  await expect(page.locator("#pane-b").getByText("Undo only takes back your own edits.")).toBeVisible();
+});
+
+test("Open ODT says what is wrong with a file it can't read, and is off while the pane is read-only", async ({ page }) => {
+  await page.locator("#odt-file").setInputFiles({ name: "notes.odt", mimeType: "text/plain", buffer: Buffer.from("not a zip") });
+  await expect(page.locator("#file-status")).toContainText("The file is not a readable zip package");
+  await expect(page.locator("#pane-a").getByRole("heading", { name: "Welcome to Molat" })).toBeVisible();
+  await page.getByLabel("Read-only").check();
+  await expect(page.getByRole("button", { name: "Open ODT" })).toBeDisabled();
+});
