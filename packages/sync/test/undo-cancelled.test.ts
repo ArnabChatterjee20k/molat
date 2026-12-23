@@ -65,3 +65,48 @@ it("undo through sync gives what mapping around everything gives, or what it giv
   // About 1 session of 4,000 puts text back somewhere else than both of them.
   expect(differing).toBeLessThanOrEqual(2);
 }, 60_000);
+
+it.each([
+  { name: "before what Ann typed ends", line: "Buy milk today", bens: [4, 9], typed: "Please ", at: 0, anns: [0, 11] },
+  { name: "right after what Ann deleted", line: "Buy tea today", bens: [7, 13], typed: "green ", at: 4, anns: [4, 13] },
+])("takes typing back after someone's deletion came back $name", ({ line, bens, typed, at, anns }) => {
+  const pair = new Pair([p("p", line)]);
+  const [ann, ben] = pair.sides.map(({ editor }) => editor);
+  const run = (editor: typeof ann, [from, to]: readonly number[], name: string, args?: { text: string }): void => {
+    editor!.apply({ ops: [], actor: editor!.actor, selectionAfter: { kind: "text", anchor: { blockId: "p", offset: from! }, head: { blockId: "p", offset: to! } } });
+    expect(editor!.run(name, args).ok).toBe(true);
+    pair.settle();
+  };
+  run(ben, bens, "deleteBackward");
+  run(ann, [at, at], "insertText", { text: typed });
+  run(ann, anns, "deleteBackward");
+  for (const editor of [ben, ann, ann]) {
+    expect(editor!.run("undo").ok).toBe(true);
+    pair.settle();
+  }
+  expect(pair.sides.map(({ editor }) => linesOf(editor.doc))).toEqual([line, line]);
+});
+
+it.each([
+  { name: "inside", line: "Buy milk today", anns: [0, 9], typed: "xx", at: 4, undone: [0, 1, 0], end: "Buy milk today" },
+  { name: "right after", line: "Buy milk", anns: [0, 4], typed: "!", at: 6, undone: [0, 0], end: "!Buy milk" },
+])("takes typing back after someone typed $name it once it came back", ({ line, anns, typed, at, undone, end }) => {
+  const pair = new Pair([p("p", line)]);
+  const [ann, ben] = pair.sides.map(({ editor }) => editor);
+  const run = (editor: typeof ann, [from, to]: readonly number[], name: string, args?: { text: string }): void => {
+    editor!.apply({ ops: [], actor: editor!.actor, selectionAfter: { kind: "text", anchor: { blockId: "p", offset: from! }, head: { blockId: "p", offset: to! } } });
+    expect(editor!.run(name, args).ok).toBe(true);
+    pair.settle();
+  };
+  const undo = (editor: typeof ann): void => {
+    expect(editor!.run("undo").ok).toBe(true);
+    pair.settle();
+  };
+  run(ann, [0, 0], "insertText", { text: "Please " });
+  run(ben, [0, 7], "deleteBackward");
+  run(ann, anns, "deleteBackward");
+  undo(ben);
+  run(ben, [at, at], "insertText", { text: typed });
+  for (const who of undone) undo(who === 0 ? ann : ben);
+  expect(pair.sides.map(({ editor }) => linesOf(editor.doc))).toEqual([end, end]);
+});

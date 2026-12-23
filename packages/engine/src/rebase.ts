@@ -39,6 +39,8 @@ interface TextPos {
   isPlace?: true;
   /** Set on a place past the start of text that looks to be back since: it may belong further on in it. */
   isGuess?: true;
+  /** Set on an edge made inside a range: by which change. It doesn't know what the range waited for before. */
+  cutBy?: number;
   /** The removal whose undo last brought its block back. */
   backFrom?: number;
   /** Set on a caret or an end of a selection. */
@@ -128,7 +130,8 @@ export function spendWork(units: number): void {
 export function withReplayLimits<T>(ids: ReadonlySet<number>, budget: number, replay: () => T, log: ((id: number) => ChainLink | undefined) | null = null): T | null {
   const outer = { mirrored, workLeft, logged, probes, movedAtJoin, logIndex };
   mirrored = ids;
-  workLeft = budget;
+  const workLimit = attempt?.keepsReturned ? Math.max(0, Math.min(budget, attempt.limit - attempt.spent)) : budget;
+  workLeft = workLimit;
   logged = log;
   probes = new Map();
   movedAtJoin = new Map();
@@ -139,12 +142,44 @@ export function withReplayLimits<T>(ids: ReadonlySet<number>, budget: number, re
     if (error instanceof WorkExhausted) return null;
     throw error;
   } finally {
+    if (attempt) attempt.spent += workLimit - Math.max(0, workLeft);
     mirrored = outer.mirrored;
     workLeft = outer.workLeft;
     logged = outer.logged;
     probes = outer.probes;
     movedAtJoin = outer.movedAtJoin;
     logIndex = outer.logIndex;
+  }
+}
+
+/** One way of working a step out, with or without the text of its own that following alone loses (`textLeftBehind`). */
+interface Attempt {
+  readonly keepsReturned: boolean;
+  readonly limit: number;
+  spent: number;
+  /** Whether keeping that text would have made a difference. */
+  isTextMissed: boolean;
+}
+
+let attempt: Attempt | null = null;
+
+/**
+ * Works a step out without the text that following alone loses, and once more with it if that makes
+ * a difference and fits in what is left of `limit`. The first way always counts in full, so the
+ * second can never be why a step is refused. `isBetter` says whether to take the second.
+ */
+export function replayBothWays<T>(limit: number, replay: () => T, isBetter: (plain: T, kept: T) => boolean): T {
+  const outer = attempt;
+  const first: Attempt = { keepsReturned: false, limit, spent: 0, isTextMissed: false };
+  try {
+    attempt = first;
+    const plain = replay();
+    if (!first.isTextMissed || first.spent >= limit) return plain;
+    attempt = { keepsReturned: true, limit, spent: first.spent, isTextMissed: false };
+    const kept = replay();
+    return isBetter(plain, kept) ? kept : plain;
+  } finally {
+    attempt = outer;
   }
 }
 
@@ -918,6 +953,7 @@ function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): 
     ...(pos.anchorOf !== undefined ? { anchorOf: pos.anchorOf } : {}),
     ...(pos.isPlace ? { isPlace: pos.isPlace } : {}),
     ...(pos.madeBy !== undefined ? { madeBy: pos.madeBy } : {}),
+    ...(pos.cutBy !== undefined ? { cutBy: pos.cutBy } : {}),
     // Only for the same position again: a new edge was not there then.
     ...(pos.born && blockId === pos.blockId && offset === pos.offset && bias === pos.bias ? { born: pos.born } : {}),
     ...(pos.isGuess ? { isGuess: pos.isGuess } : {}),
@@ -931,8 +967,9 @@ function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): 
  * edge waits for at its own offset. An edge ending the first piece never goes back into a merged
  * block: text from there starts after it, so an undone merge takes it along only from past the seam.
  */
-function seamPos(edge: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
+function seamPos(edge: TextPos, blockId: BlockId, offset: number, bias: -1 | 1, link: ChainLink): TextPos {
   const pos = copyPos(edge, blockId, offset, bias);
+  pos.cutBy = link.id;
   // What the range's start waits for comes back before a piece that starts further on (#682).
   if (bias > 0) for (const r of edge.recoveries) if (r.kind === "inline") (pos.removedBefore ??= new Set()).add(r.link);
   pos.recoveries = pos.recoveries.filter((r) => r.kind !== "inline" && !(bias < 0 && r.kind === "merge"));
@@ -959,6 +996,76 @@ function handOver(from: TextPos, to: TextPos, isPast: (anchor: TextPos) => boole
   }
 }
 
+/**
+ * The text that following a range through an undone removal alone can lose. That is what comes back
+ * away from where the range waits for it: a step that someone undid and redid is left out of the
+ * chain, and it can have been what tells that their text goes in between (#1100). And it is what the
+ * range held already when one of its edges goes back into its text.
+ */
+function textLeftBehind({ start, end }: Range, link: ChainLink): Range[] {
+  const op = link.applied.op;
+  if (link.mirror === undefined || op.type !== "insert_inline" || start.gone || end.gone) return [];
+  const length = contentLength(op.inlines);
+  const waits = (r: Recovery): r is Extract<Recovery, { kind: "inline" }> => r.kind === "inline" && r.link === link.mirror && r.length === length;
+  const first = start.recoveries.find(waits);
+  const last = end.recoveries.find(waits);
+  if (!first && !last) return [];
+  const at = (last ?? first)?.at;
+  const held = textHeld(start, end, op.blockId, op.offset, length, link);
+  if (!at || (!at.gone && at.blockId === op.blockId && at.offset === op.offset)) return held;
+  // An edge made since by a split doesn't say how much of the removed text was the range's.
+  if ((!first && isCutSince(start, link.mirror)) || (!last && isCutSince(end, link.mirror))) return held;
+  const from = first?.delta ?? 0;
+  const to = last?.delta ?? length;
+  return from < to ? [...held, { start: seamPos(start, op.blockId, op.offset + from, 1, link), end: seamPos(end, op.blockId, op.offset + to, -1, link) }] : held;
+}
+
+function isCutSince({ cutBy }: TextPos, id: number): boolean {
+  return cutBy !== undefined && cutBy > id;
+}
+
+/** The text a range holds, where it is once `length` more is put in at a place. */
+function textHeld(start: TextPos, end: TextPos, blockId: BlockId, offset: number, length: number, link: ChainLink): Range[] {
+  if (start.blockId !== blockId || end.blockId !== blockId || start.offset >= end.offset) return [];
+  const pieces = offset <= start.offset ? [[start.offset + length, end.offset + length]] : offset >= end.offset ? [[start.offset, end.offset]] : [[start.offset, offset], [offset + length, end.offset + length]];
+  return pieces.map(([from, to]) => ({ start: seamPos(start, blockId, from!, 1, link), end: seamPos(end, blockId, to!, -1, link) }));
+}
+
+function isEmptyRange({ start, end }: Range): boolean {
+  return start.gone || end.gone || (start.blockId === end.blockId && start.offset >= end.offset);
+}
+
+/** Whether undoing this removal brings back text of the range, not only text that was right next to it. */
+function waitsFor({ start, end }: Range, removal: number | undefined): boolean {
+  const waits = (r: Recovery): r is Extract<Recovery, { kind: "inline" }> => r.kind === "inline" && r.link === removal;
+  const first = start.recoveries.find(waits);
+  const last = end.recoveries.find(waits);
+  return (first !== undefined || last !== undefined) && (first?.delta ?? 0) < (last?.delta ?? first!.length);
+}
+
+/** Brings the edges of a range together where its own text comes back, when other text came between them. */
+function closeRange({ start, end }: Range): void {
+  spendWork(start.recoveries.length + end.recoveries.length);
+  // From where to where in each removed text the range was. Without text of its own there, that says nothing.
+  const waited = new Map<number, { from: number; to: number; at: TextPos }>();
+  for (const [edge, isStart] of [[start, true], [end, false]] as const) for (const r of edge.recoveries) {
+    if (r.kind !== "inline" || !r.at) continue;
+    const { from, to } = waited.get(r.link) ?? { from: 0, to: r.length };
+    waited.set(r.link, { from: isStart ? r.delta : from, to: isStart ? to : r.delta, at: r.at });
+  }
+  let offset = start.offset;
+  for (const { from, to, at } of waited.values()) {
+    if (from < to && !at.gone && at.blockId === start.blockId && at.offset >= start.offset && at.offset <= end.offset) offset = at.offset;
+  }
+  start.offset = end.offset = offset;
+}
+
+/** Whether two ranges share text. */
+function overlaps(a: Range, b: Range): boolean {
+  if (a.start.gone || a.end.gone || a.start.blockId !== b.start.blockId || a.end.blockId !== b.end.blockId) return false;
+  return a.start.offset < b.end.offset && b.start.offset < a.end.offset;
+}
+
 function mapRange(range: Range, link: ChainLink): Range[] {
   const op = link.applied.op;
   const { start, end } = range;
@@ -977,6 +1084,7 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset ? { ...r, delta: r.length } : r));
     const afterStart = op.type === "insert_inline" ? followedPos(op.blockId, op.offset + contentLength(op.inlines), 1) : followedPos(op.newBlockId, 0, 1);
     // Text removed from the range after the start comes back in the second piece.
+    afterStart.cutBy = link.id;
     handOver(start, afterStart, () => true, link);
     mapText(start, link);
     mapText(end, link);
@@ -992,8 +1100,8 @@ function mapRange(range: Range, link: ChainLink): Range[] {
   // redo too: undoing it brings the text back just the same (#375).
   if (op.type === "remove_inline" && canKeep(link) && !start.gone && !end.gone && start.blockId === op.blockId && end.blockId === op.blockId && op.offset > start.offset && op.offset + op.length < end.offset) {
     const seam = op.offset + op.length;
-    const before: Range = { start, end: seamPos(end, op.blockId, seam, -1) };
-    const after: Range = { start: seamPos(start, op.blockId, seam, 1), end };
+    const before: Range = { start, end: seamPos(end, op.blockId, seam, -1, link) };
+    const after: Range = { start: seamPos(start, op.blockId, seam, 1, link), end };
     // Text removed earlier from past the seam comes back in the second piece. The start of the
     // first piece stays before this removal's text when it comes back, wherever later removals
     // bring the start (#230).
@@ -1012,8 +1120,8 @@ function mapRange(range: Range, link: ChainLink): Range[] {
   // an old edge waits for, or undoing that removal pulls the second piece back over the first.
   const madeBy = end.madeBy ?? start.madeBy;
   if ((link.mirror === undefined || (madeBy !== undefined && link.mirror < madeBy)) && !start.gone && !end.gone && start.blockId === end.blockId && (op.type === "insert_inline" || op.type === "split_block") && op.blockId === start.blockId && op.offset > start.offset && op.offset < end.offset) {
-    const before: Range = { start, end: seamPos(end, start.blockId, op.offset, -1) };
-    const afterStart = op.type === "insert_inline" ? seamPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : seamPos(start, op.newBlockId, 0, 1);
+    const before: Range = { start, end: seamPos(end, start.blockId, op.offset, -1, link) };
+    const afterStart = op.type === "insert_inline" ? seamPos(start, start.blockId, op.offset + contentLength(op.inlines), 1, link) : seamPos(start, op.newBlockId, 0, 1, link);
     // Text removed from past the insertion comes back in the second piece (#230).
     handOver(start, afterStart, (anchor) => anchor.blockId !== op.blockId || anchor.offset > op.offset, link);
     mapText(end, link);
@@ -1250,7 +1358,39 @@ class Tracked {
     for (const pos of this.blocks) mapBlock(pos, link);
     if (this.op.type === "merge_block") this.mapJoin(this.op, link);
     else for (const pos of this.texts) mapText(pos, link);
-    if (this.ranges.length) this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
+    if (this.ranges.length) {
+      const keepsReturned = attempt?.keepsReturned === true;
+      if (link.mirror === undefined || link.applied.op.type !== "insert_inline" || !attempt || (!keepsReturned && attempt.isTextMissed)) this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
+      else this.mapReturn(link, attempt);
+    }
+  }
+
+  /** Maps the ranges through text that comes back, and keeps what they would lose with it, or notes that they do. */
+  private mapReturn(link: ChainLink, attempt: Attempt): void {
+    const spend = (units: number) => {
+      if (attempt.keepsReturned) spendWork(units);
+      else attempt.spent += units;
+    };
+    const back = this.ranges.flatMap((range) => {
+      spend(1 + range.start.recoveries.length + range.end.recoveries.length);
+      return textLeftBehind(range, link);
+    });
+    this.ranges = this.ranges.flatMap((range) => {
+      const staysEmpty = isEmptyRange(range) && !waitsFor(range, link.mirror);
+      const pieces = mapRange(range, link);
+      if (staysEmpty) for (const piece of pieces) if (!isEmptyRange(piece)) {
+        if (attempt.keepsReturned) closeRange(piece);
+        else attempt.isTextMissed = true;
+      }
+      return pieces;
+    });
+    for (const part of back) {
+      if (!attempt.keepsReturned && (attempt.isTextMissed || attempt.spent >= attempt.limit)) return;
+      spend(this.ranges.length);
+      if (this.ranges.some((range) => overlaps(range, part))) continue;
+      if (attempt.keepsReturned) this.ranges.push(part);
+      else attempt.isTextMissed = true;
+    }
   }
 
   /**
