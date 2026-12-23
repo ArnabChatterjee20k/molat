@@ -63,7 +63,7 @@ import { ComposedEdit } from "./composed-edit.ts";
 import { claimantOf, homesOf, isLoose, type LooseText, type StoredText } from "./joined-text.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, joinEmbed, isPlainRetain, joinedRetains, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
-import { deltaOf, isShownContent } from "./text-delta.ts";
+import { deltaOf, inYjsIndexes, isShownContent } from "./text-delta.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -1269,7 +1269,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const { formatting, writes } = splitReviewMarks(ops);
     const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
     // Yjs cuts its string wherever a retain ends. Without the review marks, that can be between the halves of an emoji.
-    const changes = joinedRetains(formatting);
+    const changes = joinedRetains(inYjsIndexes(text, formatting));
     const plainAt = plainInsertAt(changes, !text._hasFormatting);
     if (plainAt !== undefined) {
       // Only boundaries and end markers at one place (a split), or typing without marks: Yjs finds the place through its
@@ -1299,7 +1299,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
     }
     if (mayMoveFormatEnds(text, changes, Y.getState(ydoc.store, ydoc.clientID) - clockBefore)) ydoc.transact((transaction) => ownFormatEnds(transaction, text, changes, clockBefore));
-    writeReviewMarks(text, writes, clockBefore, firstInsertAt(changes));
+    writeReviewMarks(text, writes, clockBefore, firstInsertAt(formatting));
     const change = segments.apply(ops);
     let runs = editedRuns.get(key);
     if (runs === undefined) editedRuns.set(key, (runs = []));
@@ -3780,12 +3780,13 @@ function markChanges(blockId: BlockId, from: number, to: number, before: Attribu
   const now = attributesToMarks(after as Record<string, unknown>, encoding);
   const oldIds = new Set(old.map(identity));
   const nowIds = new Set(now.map(identity));
+  const typesNow = new Set(now.map((mark) => mark.type));
   const ops: MarkOperation[] = [];
   for (const mark of old) {
     if (nowIds.has(identity(mark))) continue;
     if (encoding.overlapping.has(mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type, attrs: mark.attrs ?? {} });
     // Otherwise a mark of the same type that is still shown replaces it through add_mark.
-    else if (!now.some((other) => other.type === mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type });
+    else if (!typesNow.has(mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type });
   }
   for (const mark of now) if (!oldIds.has(identity(mark))) ops.push({ type: "add_mark", blockId, from, to, mark });
   return ops;

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import fc from "fast-check";
-import { createEditor } from "@molat/engine";
+import { createEditor, type Operation } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { ReviewIndex, readContent } from "../src/review-records.ts";
@@ -23,6 +23,7 @@ const kinds: Record<string, () => Content> = {
   ContentString: () => new Y.ContentString("xyz"),
   ContentEmbed: () => new Y.ContentEmbed({ type: "mention", attrs: { id: "m" } }),
   "ContentEmbed null": () => new Y.ContentEmbed(null as unknown as object),
+  "ContentEmbed string": () => new Y.ContentEmbed("plain" as unknown as object),
   "ContentEmbed number": () => new Y.ContentEmbed(1 as unknown as object),
   "ContentType map": () => new Y.ContentType(new Y.Map()),
   "ContentType text": () => new Y.ContentType(new Y.Text("inner")),
@@ -82,6 +83,22 @@ describe("one update that puts an item in a shared text", () => {
     isSame();
     text.delete(1, 4);
     isSame();
+    // Then someone edits in the open editor.
+    const length = editor.doc.blocks[0]!.content!.reduce((size, inline) => size + ("text" in inline ? (inline.text as string).length : 1), 0);
+    const edits: Operation[] = [
+      { type: "insert_inline", blockId: "a", offset: length, inlines: [{ text: "typed" }] },
+      { type: "insert_inline", blockId: "a", offset: 1, inlines: [{ text: "bold", marks: [{ type: "bold" }] }] },
+      { type: "add_mark", blockId: "a", from: 0, to: length, mark: { type: "comment", attrs: { thread: "t" } } },
+      { type: "add_mark", blockId: "a", from: 0, to: 3, mark: { type: "italic" } },
+      { type: "remove_inline", blockId: "a", offset: 1, length: 2 },
+      { type: "split_block", blockId: "a", offset: 1, newBlockId: "b" },
+      { type: "merge_block", blockId: "b", intoBlockId: "a" },
+    ];
+    for (const op of edits) {
+      expect(editor.apply({ ops: [op], actor: editor.actor })).toMatchObject({ ok: true });
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+      isSame();
+    }
   });
 });
 

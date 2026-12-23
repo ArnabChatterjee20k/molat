@@ -3,11 +3,11 @@ import { addToIndex, commitView, depthOf, editableChildren, entryOf, MAX_BLOCK_D
 import type { DocView } from "./doc-index.ts";
 import { quotedId } from "./quoted-id.ts";
 import { characterAround, contentBetween, cutContent, joinContent, lengthOf, markSpansBetween, replaceContent } from "./edit-content.ts";
-import { contentLength, normalizeContent, withMarks } from "./inline.ts";
+import { canonicalMarks, contentLength, MarkSpans, normalizeContent, withMarks, withSpan } from "./inline.ts";
 import { isTextRun } from "./model.ts";
-import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point } from "./model.ts";
+import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point, TextRun } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
-import { attrsEqual, MAX_NESTING, nestingProblem } from "./json.ts";
+import { attrsEqual, canonicalJson, MAX_NESTING, nestingProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
 
 /** An operation as applied: filled in, plus what selection mapping and history rebasing need. */
@@ -195,6 +195,136 @@ function conflictsWith(schema: Schema, type: string): ReadonlySet<string> {
 /** Applies one operation to the run's working doc. */
 function tooDeep(): Result<never> {
   return fail("too_deep", `Blocks may nest at most ${MAX_BLOCK_DEPTH} levels deep.`, "Insert or move the block at a shallower level.");
+}
+
+export type MarkOperation = Extract<Operation, { type: "add_mark" | "remove_mark" }>;
+
+export const isMarkOperation = (op: Operation): op is MarkOperation => isObject(op) && (op.type === "add_mark" || op.type === "remove_mark");
+
+/** Fewer than this are as quick one by one. */
+const MIN_MARK_RUN = 8;
+
+/**
+ * Applies the mark operations at the start of `ops` that are on one block, with the same result as one by
+ * one, and returns how many it applied. Each run of text gets its list of marks once, not once for every
+ * operation: a small change from a peer can put hundreds of marks on text in hundreds of runs. It stops
+ * before an operation that can't be applied, is on no text or cuts a character in two, for `runOperation`.
+ */
+export function runMarkOperations(run: OperationRun, ops: readonly Operation[], start: number): number {
+  const first = ops[start]!;
+  if (!isMarkOperation(first)) return 0;
+  const { view, schema } = run;
+  const block = typeof first.blockId === "string" ? peekBlock(view, first.blockId) : undefined;
+  if (!block?.content) return 0;
+  const length = lengthOf(view, block);
+  const isPlain = (attrs: unknown): boolean => attrs === undefined || (isObject(attrs) && Object.values(attrs).every((value) => value !== undefined));
+  const edges = new Map<number, boolean>();
+  const isEdge = (offset: unknown): offset is number => {
+    if (!isOffset(offset, length)) return false;
+    if (!edges.has(offset)) edges.set(offset, characterAround(view, block, offset) === undefined);
+    return edges.get(offset)!;
+  };
+  const batch: MarkOperation[] = [];
+  for (let i = start; i < ops.length; i++) {
+    const op = ops[i]!;
+    if (!isMarkOperation(op) || op.blockId !== block.id || nestingProblem(op) || !isEdge(op.from) || !isEdge(op.to) || op.to <= op.from) break;
+    if (op.type === "add_mark" ? !isMark(op.mark) || !isPlain(op.mark.attrs) : typeof op.markType !== "string" || !isPlain(op.attrs)) break;
+    batch.push(op);
+  }
+  if (batch.length < MIN_MARK_RUN) return 0;
+
+  // The text cut at every edge, so each operation is on whole pieces.
+  const cuts = [...edges].flatMap(([offset, isWhole]) => (isWhole ? [offset] : [])).sort((a, b) => a - b);
+  const [from, to] = [cuts[0]!, cuts.at(-1)!];
+  const pieces: MarkedPiece[] = [];
+  const startingAt = new Map<number, number>();
+  let at = from;
+  let nextCut = 0;
+  for (const inline of contentBetween(view, block, from, to)) {
+    const end = at + (isTextRun(inline) ? inline.text.length : 1);
+    while (at < end) {
+      while (nextCut < cuts.length && cuts[nextCut]! <= at) nextCut++;
+      const pieceEnd = Math.min(end, cuts[nextCut] ?? end);
+      const isWhole = !isTextRun(inline) || pieceEnd - at === inline.text.length;
+      const pieceStart = isTextRun(inline) ? inline.text.length - (end - at) : 0;
+      startingAt.set(at, pieces.length);
+      pieces.push({ from: at, to: pieceEnd, inline: isWhole ? inline : { ...inline, text: (inline as TextRun).text.slice(pieceStart, pieceStart + pieceEnd - at) }, marks: marksByType(inline.marks ?? []) });
+      at = pieceEnd;
+    }
+  }
+  startingAt.set(to, pieces.length);
+
+  /** Where marks of these types are on some pieces. With `key`, only those with its attrs. */
+  const spansOf = (inRange: readonly MarkedPiece[], types: readonly string[], key?: string): readonly MarkSpan[] => {
+    const spans = new MarkSpans();
+    for (const piece of inRange) {
+      for (const each of types) {
+        const byAttrs = piece.marks.get(each);
+        if (byAttrs === undefined) continue;
+        for (const marks of key === undefined ? byAttrs.values() : [byAttrs.get(key) ?? []]) for (const mark of marks) spans.add(piece.from, piece.to, mark);
+      }
+    }
+    return spans.sorted();
+  };
+  /** The last mark added of a type that text can have more than one of: the next one finds the same marks, and it. */
+  let last: { readonly span: MarkSpan; readonly previous: readonly MarkSpan[]; readonly isNew: boolean } | undefined;
+  for (const op of batch) {
+    const inRange = pieces.slice(startingAt.get(op.from)!, startingAt.get(op.to)!);
+    if (op.type === "remove_mark") {
+      last = undefined;
+      const key = op.attrs === undefined ? undefined : canonicalJson(op.attrs);
+      const removed = spansOf(inRange, [op.markType], key);
+      for (const { marks } of inRange) {
+        if (key === undefined) marks.delete(op.markType);
+        else marks.get(op.markType)?.delete(key);
+      }
+      run.applied.push({ op: { type: "remove_mark", blockId: block.id, from: op.from, to: op.to, markType: op.markType, ...(op.attrs !== undefined ? { attrs: op.attrs } : {}), removed } });
+      continue;
+    }
+    const mark = canonicalMarks([op.mark])![0]!;
+    const key = canonicalJson(mark.attrs ?? {});
+    const conflicts = conflictsWith(schema, mark.type);
+    const overlaps = schema.marks.get(mark.type)?.allowsOverlap === true;
+    const isNext = last !== undefined && last.isNew && last.span.mark.type === mark.type && last.span.from === op.from && last.span.to === op.to;
+    const previous = isNext ? withSpan(last!.previous, last!.span) : spansOf(inRange, [mark.type, ...conflicts]);
+    let isNew = overlaps;
+    for (const { marks } of inRange) {
+      for (const type of conflicts) marks.delete(type);
+      let byAttrs = marks.get(mark.type);
+      // Text that already has this mark (same type and attrs) keeps it, with its extra.
+      const same = byAttrs?.get(key)?.[0];
+      if (same !== undefined) isNew = false;
+      if (byAttrs === undefined || !overlaps) marks.set(mark.type, (byAttrs = new Map()));
+      byAttrs.set(key, [same ?? mark]);
+    }
+    // What was in conflict with it is gone from there now.
+    last = { span: { from: op.from, to: op.to, mark }, previous: isNext ? previous : previous.filter((span) => span.mark.type === mark.type), isNew };
+    run.applied.push({ op: { type: "add_mark", blockId: block.id, from: op.from, to: op.to, mark: op.mark, previous } });
+  }
+  replaceContent(view, block.id, from, to, pieces.map(({ inline, marks }) => withMarks(inline, [...marks.values()].flatMap((byAttrs) => [...byAttrs.values()].flat()))));
+  run.touched.blocks.add(block.id);
+  return batch.length;
+}
+
+/** A stretch of a block's text with one set of marks, by type and then by attrs. More than one with the same attrs differ in their extra. */
+interface MarkedPiece {
+  readonly from: number;
+  readonly to: number;
+  readonly inline: Inline;
+  readonly marks: Map<string, Map<string, Mark[]>>;
+}
+
+function marksByType(marks: readonly Mark[]): Map<string, Map<string, Mark[]>> {
+  const byType = new Map<string, Map<string, Mark[]>>();
+  for (const mark of marks) {
+    let byAttrs = byType.get(mark.type);
+    if (byAttrs === undefined) byType.set(mark.type, (byAttrs = new Map()));
+    const key = canonicalJson(mark.attrs ?? {});
+    const same = byAttrs.get(key);
+    if (same === undefined) byAttrs.set(key, [mark]);
+    else same.push(mark);
+  }
+  return byType;
 }
 
 export function runOperation(run: OperationRun, op: Operation): Result<AppliedOperation> {
