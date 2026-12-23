@@ -1,7 +1,7 @@
 // A chart block as vector paint. The charts package draws the chart as a self-contained SVG; this reads that
 // SVG back (only the elements and attributes the charts package writes) and turns each shape and text into paint.
 // The SVG is always the charts package's own output for the block's data and spec, never SVG from a document.
-import { ChartError, MAX_INLINE_CSV_LENGTH, readCsv, renderChart } from "@molat/charts";
+import { ChartError, chartSizeIn, type ChartType, MAX_INLINE_CSV_LENGTH, readCsv, renderChart } from "@molat/charts";
 import type { Block } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines } from "./lines.ts";
@@ -23,12 +23,12 @@ export interface ChartPicture {
   readonly alt: string;
 }
 
-/** The chart a block holds drawn by the charts package, or null when its data or spec can't be drawn. Other errors are not hidden. */
-export function chartPicture(block: Block): ChartPicture | null {
+/** The chart a block holds drawn by the charts package, to fill `space` when given, or null when its data or spec can't be drawn. Other errors are not hidden. */
+export function chartPicture(block: Block, space?: { readonly width: number; readonly height: number }): ChartPicture | null {
   const { spec, csv } = block.attrs ?? {};
   if (typeof csv !== "string" || csv.length > MAX_INLINE_CSV_LENGTH) return null;
   try {
-    const rendered = renderChart(readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), spec);
+    const rendered = renderChart(readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), spec, space ? chartSizeIn((spec as { type?: ChartType } | null | undefined)?.type, space) : {});
     return { svg: rendered.svg, width: rendered.width, height: rendered.height, alt: rendered.alt.replace(/[⁨⁩]/g, "") };
   } catch (error) {
     if (error instanceof ChartError) return null;
@@ -293,6 +293,17 @@ function arcSteps(from: { x: number; y: number }, to: { x: number; y: number }, 
 
 /** One SVG text element as text paint: set in the standard sans (bold from weight 600), placed by its anchor, turned a quarter turn when it says so. */
 function textPaints(text: string, attrs: Map<string, string>, scale: number, x: number, fonts: FontSet): Paint[] {
+  // The arrow before a KPI's change: the standard fonts have no such character, so it is drawn.
+  const arrow = /^[▲▼] /.exec(text)?.[0];
+  if (arrow) {
+    const size = Number(attrs.get("font-size") ?? 16) * scale;
+    const left = Number(attrs.get("x") ?? 0) * scale + x;
+    const baseline = Number(attrs.get("y") ?? 0) * scale;
+    const side = size * 0.75;
+    const [tip, base] = arrow[0] === "▲" ? [baseline - side, baseline] : [baseline, baseline - side];
+    const steps: ShapeStep[] = [["m", left, base], ["l", left + side, base], ["l", left + side / 2, tip], ["h"]];
+    return [shape(steps, attrs, scale), ...textPaints(text.slice(arrow.length), attrs, scale, x + size, fonts)];
+  }
   const color = colorOf(attrs.get("fill")) ?? [0, 0, 0];
   const size = Number(attrs.get("font-size") ?? 16) * scale;
   const weight = attrs.get("font-weight");

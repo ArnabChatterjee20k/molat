@@ -1,3 +1,4 @@
+import { chartBlock } from "@molat/charts";
 import { createEditor, type Editor } from "@molat/engine";
 import "@molat/elements";
 import "@molat/elements/styles.css";
@@ -12,7 +13,7 @@ declare global {
 }
 
 // Its own editor for the same document: only the position in the deck travels between windows.
-const editor = createEditor({ schema: deckSchema, doc: deck });
+const editor = createEditor({ schema: deckSchema, blocks: [chartBlock], doc: deck });
 const element = document.querySelector<MolatPresenter>("molat-presenter")!;
 element.controller = editor;
 window.molatPresenter = { editor, element };
