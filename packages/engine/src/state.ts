@@ -78,6 +78,8 @@ export interface SuggestionMode {
   rangeDeletion?: string;
   /** How many own suggested splits this transaction has joined back to suggest removing them (each reads the whole document). */
   splitsTakenBack?: number;
+  /** The blocks suggested as split off each block, kept from split to split so each needn't read the whole document. Absent when an edit since may have changed them. */
+  splitsOff?: Map<BlockId, BlockId[]>;
   /** Whether this transaction moved a block, so `settle` has something to look at. */
   hasMoves?: boolean;
   /** The blocks this transaction suggested removing. */

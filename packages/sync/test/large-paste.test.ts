@@ -13,7 +13,7 @@ afterEach(() => {
 const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
 
 /** Two editors on one shared document; each one's edits reach the other in updates of at most `limit` bytes. */
-function twoPeople(blocks: readonly Block[], limit: number): { ada: Editor; grace: Editor; exchange: () => number } {
+function twoPeople(blocks: readonly Block[], limit: number): { ada: Editor; grace: Editor; exchange: (onPart?: (part: Uint8Array) => void) => number } {
   const start = new Y.Doc();
   const writer = bindYDoc(start, { onRemoteTransaction: () => {} });
   writer.applyOperations(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
@@ -29,11 +29,12 @@ function twoPeople(blocks: readonly Block[], limit: number): { ada: Editor; grac
     });
     return editor;
   });
-  const exchange = (): number => {
+  const exchange = (onPart?: (part: Uint8Array) => void): number => {
     let sent = 0;
     waiting.forEach((updates, i) => {
       for (const update of updates.splice(0).flatMap((whole) => splitUnderLimit(whole, limit))) {
         expect(update.byteLength).toBeLessThanOrEqual(limit);
+        onPart?.(update);
         Y.applyUpdate(ydocs[1 - i]!, update, "peer");
         sent++;
       }
@@ -73,6 +74,20 @@ describe("a long paste with two people editing", () => {
       expect(lines(ada.doc)).toEqual(["ab", "end!"]);
       expect(lines(grace.doc)).toEqual(["ab", "end!"]);
       expect(ada.can("undo")).toBe(false);
+    });
+  }
+
+  for (const [name, paste] of pastes) {
+    it(`${name}: takes as much of the shared document for each line however long the paste is`, () => {
+      const bytesPerLine = (count: number): number => {
+        const { ada, exchange } = twoPeople([paragraph("a", "ab"), paragraph("z", "end")], 1024 * 1024);
+        caretAt(ada, "a", 1);
+        expect(paste(ada, count)).toBe(true);
+        const parts: number[] = [];
+        exchange((part) => parts.push(part.byteLength));
+        return parts.reduce((sum, bytes) => sum + bytes, 0) / count;
+      };
+      expect(bytesPerLine(4000)).toBeLessThan(bytesPerLine(400) * 1.2);
     });
   }
 

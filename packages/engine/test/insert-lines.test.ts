@@ -50,6 +50,20 @@ describe("insertText with several lines", () => {
     });
   }
 
+  it("is undone with what others typed in its lines since kept, joined to the text around it", () => {
+    for (const [before, after] of [["<p>a|b</p><p>z</p>", "<p>aAb</p><p>z</p>"], ["<ul><li><p>a|b</p></li><li><p>z</p></li></ul>", "<ul><li><p>aAb</p></li><li><p>z</p></li></ul>"]] as const) {
+      for (const line of ["two", "three", "four"]) {
+        const editor = editorOn(before);
+        editor.run("insertText", { text: "one\ntwo\nthree\nfour" });
+        const blocks = editor.doc.blocks[0]!.children?.map((item) => item.children![0]!) ?? editor.doc.blocks;
+        const edited = blocks.find((block) => JSON.stringify(block.content).includes(`"${line}`))!;
+        expect(editor.apply({ ops: [{ type: "insert_inline", blockId: edited.id, offset: 0, inlines: [{ text: "A" }] }], actor: { kind: "user", id: "someone-else" } }).ok).toBe(true);
+        expect(editor.run("undo").ok).toBe(true);
+        expect(textOf(editor.doc)).toBe(after);
+      }
+    }
+  });
+
   it("keeps empty lines, the first and last included", () => {
     const editor = editorOn("<p>a|b</p>");
     editor.run("insertText", { text: "\none\n\ntwo\n" });

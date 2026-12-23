@@ -152,8 +152,12 @@ function plain(d: Draft, op: Operation): Result {
   return result.ok ? ok() : result;
 }
 
+/** Edits that suggest no split and point none elsewhere, beside splits themselves, which note theirs. */
+const keepsSplits: ReadonlySet<string> = new Set<Operation["type"]>(["insert_inline", "insert_block", "move_block", "split_block"]);
+
 function rewriteOperation(d: Draft, op: Operation): Result {
   const mode = d.suggest!;
+  if (!keepsSplits.has(op.type)) delete mode.splitsOff;
   switch (op.type) {
     case "insert_inline":
     case "remove_inline": {
@@ -449,25 +453,48 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   // Inside a new container the new block is new already; split off a new block it is part of that block's suggestion.
   if (inserted && inserted.id !== target.id) return ok();
   const suggestion = inserted ? inserted.suggestion! : blockSuggestionOf(mode, "split", { from: target.id });
+  if (suggestion.kind === "split") noteSplit(mode, target.id, op.newBlockId);
   return plain(d, { type: "set_block", blockId: op.newBlockId, suggestion });
 }
 
 /** Points every split suggestion made off `from` at `to` instead. */
 function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
   const { view } = d.run;
-  // Only looked at before the first change: a range over many splits comes here for each of them.
-  const splits: BlockId[] = [];
+  const mode = d.suggest!;
+  const splitsOff = (mode.splitsOff ??= readSplits(view));
+  const splits = splitsOff.get(from) ?? [];
+  splitsOff.delete(from);
+  for (const blockId of splits) {
+    const suggestion = peekBlock(view, blockId)?.suggestion;
+    // A move since may have changed what is suggested for it.
+    if (blockId === to || suggestion?.kind !== "split" || suggestion.from !== from) continue;
+    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...suggestion, from: to } });
+    if (!moved.ok) return moved;
+    noteSplit(mode, to, blockId);
+  }
+  return ok();
+}
+
+function noteSplit(mode: SuggestionMode, from: BlockId, blockId: BlockId): void {
+  const splits = mode.splitsOff?.get(from);
+  if (splits) splits.push(blockId);
+  else mode.splitsOff?.set(from, [blockId]);
+}
+
+/** Every suggested split in the document, by the block it was made off, in document order. */
+function readSplits(view: DocView): Map<BlockId, BlockId[]> {
+  const splitsOff = new Map<BlockId, BlockId[]>();
   const stack = [...peekSiblings(view, null)].reverse();
   while (stack.length > 0) {
     const block = stack.pop()!;
-    if (block.suggestion?.kind === "split" && block.suggestion.from === from && block.id !== to) splits.push(block.id);
+    if (block.suggestion?.kind === "split" && block.suggestion.from !== undefined) {
+      const splits = splitsOff.get(block.suggestion.from);
+      if (splits) splits.push(block.id);
+      else splitsOff.set(block.suggestion.from, [block.id]);
+    }
     for (let i = (block.children?.length ?? 0) - 1; i >= 0; i--) stack.push(block.children![i]!);
   }
-  for (const blockId of splits) {
-    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...peekBlock(view, blockId)!.suggestion!, from: to } });
-    if (!moved.ok) return moved;
-  }
-  return ok();
+  return splitsOff;
 }
 
 /** A join made for real: split suggestions that point at the joined block now point at the block it joined. */

@@ -1186,11 +1186,15 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   };
   insertLine(lines[0]!);
   if (lines.length > 1) {
-    // Split once, as Enter does, so the text after the caret isn't moved again for every line.
+    // Split at the caret once, so the text after it isn't moved again for every line.
     setCaret(d, point);
     splitBlockCommand(d, false);
-    point = requireCaret(d);
-    insertLinesBefore(d, point.blockId, lines.slice(1, -1), marks);
+    const rest = requireCaret(d);
+    // Enter at the start of a block puts an empty one above it instead of splitting it.
+const place = placeOf(view(d), rest.blockId)!;
+    const above = rest.blockId === point.blockId ? peekSiblings(view(d), place.parentId)[place.index - 1]!.id : point.blockId;
+    insertLinesAfter(d, above, block(d, rest.blockId), lines.slice(1, -1), marks);
+    point = rest;
     insertLine(lines[lines.length - 1]!);
   }
   setCaret(d, point);
@@ -1198,18 +1202,33 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
 
 const textRun = (text: string, marks: readonly Mark[]): Inline => (marks.length > 0 ? { text, marks } : { text });
 
-/** Puts each line in a block of its own before the text block `id`, of its type; in a list, each in an item of its own before that block's item. */
-function insertLinesBefore(d: Draft, id: BlockId, lines: readonly string[], marks: readonly Mark[]): void {
+/**
+ * Puts each line in a text block of its own after the block `id`, of the type of `like`; in a list, each in an
+ * item of its own. Each block is split off the end of the one before, as when the lines are typed, so an undo
+ * joins them again with what others typed in them since.
+ */
+function insertLinesAfter(d: Draft, id: BlockId, like: Block, lines: readonly string[], marks: readonly Mark[]): void {
   if (lines.length === 0) return;
-  const { type, attrs } = block(d, id);
   const { parentId } = placeOf(view(d), id)!;
   const itemId = isItem(d, parentId) ? parentId! : null;
   const itemType = itemId === null ? null : shellOf(view(d), itemId)!.type;
-  const place = placeOf(view(d), itemId ?? id)!;
-  lines.forEach((line, i) => {
-    const text: Block = { id: newBlockId(d), type, ...(attrs ? { attrs } : {}), content: line.length > 0 ? [textRun(line, marks)] : [] };
-    step(d, { type: "insert_block", parentId: place.parentId, index: place.index + i, block: itemType === null ? text : { id: newBlockId(d), type: itemType, children: [text] } });
-  });
+  const listId = itemId === null ? null : parentOf(d, itemId);
+  let itemIndex = itemId === null ? 0 : placeOf(view(d), itemId)!.index;
+  let above = block(d, id);
+  let offset = contentLength(above.content!);
+  for (const line of lines) {
+    const newId = newBlockId(d);
+    const typeChange = above.type === like.type && attrsEqual(above.attrs, like.attrs) ? {} : { newBlockType: like.type, newBlockAttrs: like.attrs ?? {} };
+    step(d, { type: "split_block", blockId: above.id, offset, newBlockId: newId, ...typeChange });
+    if (itemType !== null) {
+      const newItemId = newBlockId(d);
+      step(d, { type: "insert_block", parentId: listId, index: ++itemIndex, block: { id: newItemId, type: itemType, children: [] } });
+      step(d, { type: "move_block", blockId: newId, parentId: newItemId, index: 0 });
+    }
+    if (line.length > 0) step(d, { type: "insert_inline", blockId: newId, offset: 0, inlines: [textRun(line, marks)] });
+    above = { id: newId, type: like.type, ...(like.attrs ? { attrs: like.attrs } : {}) };
+    offset = line.length;
+  }
 }
 
 function refuseWhileSuggesting(what: string): never {
