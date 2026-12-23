@@ -268,6 +268,12 @@ accepted (#540). `null` means none; so does no key on a block that never had one
   Clearing writes `null`, so an edit never deletes the key; a server restore can, and then nothing
   is held back (see below). A new entry (a re-inserted id) is always read as it is. `readDoc`
   reads the key as it is.
+- **Text that two changes at once leave in a suggested new block** (#786). A join, and an Enter or a paste that is
+  suggested at the same moment, can put text that was there before into a block suggested as new. Nothing stored says so,
+  and rejecting would remove the text with the block. Whoever hears of the other's change sees the text move. With
+  `canWrite`, `bindEditor` then has the editor keep it (`keepMovedText`), as a direct join does: the block's `insert`
+  suggestion is cleared, and the rest of its text gets insertion marks. Replicas that do so at once write the same. The
+  format doesn't change, so a document in which this happened before stays as it is.
 
 ## Extra fields and content the schema does not know
 
