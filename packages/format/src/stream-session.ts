@@ -62,7 +62,8 @@ export interface StreamSession {
   finish(): Result;
   /**
    * Takes out what this session inserted. A block that someone changed, moved or joined with another since stays as it is,
-   * whoever that was, and is in `keptBlockIds`: their words are in it. Works while streaming and after a failure.
+   * whoever that was, and is in `keptBlockIds`: their words are in it. What someone typed in one that
+   * goes, and arrives only later, stays as a line of its own. Works while streaming and after a failure.
    */
   cancel(): Result;
   /**
@@ -325,13 +326,13 @@ class Session implements StreamSession {
     if (this.blockIds.length === 0) return ok();
     const controller = this.#controller;
     if (this.#writer === undefined && this.#isOneStep && !this.#hasSuggested && controller.doc === this.#docAfterInsert) {
-      const undone = controller.run("undo");
+      const undone = controller.run("undo", undefined, { keepsLateText: true });
       if (undone.ok) return undone;
     }
     const ops: Operation[] = this.blockIds.filter((id) => this.#inserted.isUntouched(controller.doc, id)).map((blockId) => ({ type: "remove_block", blockId }));
     if (ops.length === 0) return ok();
     // What was suggested must not come back through the person's undo, so the removal is not a history step.
-    const removed = this.#applyOwn({ ops, actor: this.#actorFor(this.#writer === undefined && controller.isActive("suggesting")), ...(this.#hasSuggested ? { addToHistory: false } : {}) });
+    const removed = this.#applyOwn({ ops, actor: this.#actorFor(this.#writer === undefined && controller.isActive("suggesting")), keepsLateText: true, ...(this.#hasSuggested ? { addToHistory: false } : {}) });
     return removed.ok ? ok() : removed;
   }
 }
