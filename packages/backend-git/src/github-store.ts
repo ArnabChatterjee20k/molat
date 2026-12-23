@@ -73,6 +73,15 @@ export interface GitHubStoreOptions {
   readonly blockConflicts?: "reject" | "keep-both";
 }
 
+/** A pull request on GitHub that asks to merge the store's branch into another. */
+export interface GitHubPullRequest {
+  readonly number: number;
+  /** Its page on GitHub, an https address. */
+  readonly url: string;
+  /** False when it was open already. */
+  readonly isNew: boolean;
+}
+
 /** A DocumentStore that also lists documents, reads a document's history, and restores an old version as a new commit. */
 export interface GitHubDocumentStore extends DocumentStore {
   /**
@@ -91,6 +100,17 @@ export interface GitHubDocumentStore extends DocumentStore {
   loadAt(documentId: string, commit: string): Promise<LoadedDocument | null>;
   /** Saves the document as it was in `commit` on top of `baseVersion`, as one new commit. `baseVersion: null` re-creates a deleted document. */
   restore(documentId: string, commit: string, baseVersion: string | null): Promise<{ readonly version: string }>;
+  /**
+   * Makes the store's branch where the branch `from` is now, so documents can be opened and saved on it. A branch that is
+   * there already is left as it is, and `isNew` is false. `not-found` when there is no branch `from`.
+   */
+  startBranch(from: string): Promise<{ readonly isNew: boolean }>;
+  /**
+   * Asks to merge the store's branch into the branch `into`, after the saves already on their way. If that is asked in an
+   * open pull request, that one is returned as it is. `invalid` when the store's branch has no commit that `into` doesn't
+   * have. The token also needs the repository permission "Pull requests: read and write", else this is `forbidden`.
+   */
+  openPullRequest(into: string, text: { readonly title: string; readonly body?: string }): Promise<GitHubPullRequest>;
 }
 
 const maxHistoryEntries = 100;
@@ -106,6 +126,9 @@ const branchMovedRetryMs = 500;
 const accessKnownForMs = 60_000;
 /** How long opening a document waits to hear about access. The document itself has usually arrived by then. */
 const accessWaitMs = 1_500;
+/** The longest title and text GitHub takes for a pull request, in characters. */
+const maxPullRequestTitle = 256;
+const maxPullRequestBody = 65_536;
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ownerOrRepoName = /^[A-Za-z0-9_.-]{1,100}$/;
 /** How the token of a GitHub App installation starts. */
@@ -209,6 +232,13 @@ function encodedPath(segments: readonly string[]): string {
   return segments.map(encodeURIComponent).join("/");
 }
 
+/** What is wrong with a branch name, or null: Git's own rules for a name. */
+function branchNameProblem(name: unknown): string | null {
+  if (typeof name !== "string" || name.length < 1 || name.length > 255 || /[\u0000-\u0020\u007f~^:?*[\\]|\.\.|\/\/|^[-/]|[/.]$|@\{/.test(name) || /\p{Surrogate}/u.test(name)) return "is not a valid branch name";
+  if (name.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock"))) return "is not a valid branch name (a part can't start with . or end with .lock)";
+  return null;
+}
+
 interface ApiAnswer {
   readonly status: number;
   /** The JSON body, or undefined when the answer has none (a 404 that the call allows). */
@@ -216,13 +246,15 @@ interface ApiAnswer {
 }
 
 interface RequestSpec {
-  readonly method: "GET" | "PUT";
+  readonly method: "GET" | "PUT" | "POST";
   /** Starts with `/`, already encoded. */
   readonly path: string;
   readonly query?: Readonly<Record<string, string>>;
   readonly body?: unknown;
   /** A 404 is an answer (the file isn't there), not an error. */
   readonly allowsNotFound?: boolean;
+  /** What a 409 or 422 means for a call that isn't about a document. */
+  readonly refusedBecause?: string;
 }
 
 interface FileAtRef {
@@ -253,12 +285,8 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
   if (!ownerOrRepoName.test(options.owner) || options.owner === "." || options.owner === "..") throw new RangeError("owner is not a GitHub user or organization name");
   if (!ownerOrRepoName.test(options.repo) || options.repo === "." || options.repo === "..") throw new RangeError("repo is not a GitHub repository name");
   const branch = options.branch;
-  if (typeof branch !== "string" || branch.length < 1 || branch.length > 255 || /[\u0000-\u0020\u007f~^:?*[\\]|\.\.|\/\/|^[-/]|[/.]$|@\{/.test(branch)) {
-    throw new RangeError("branch is not a valid branch name");
-  }
-  if (branch.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock"))) {
-    throw new RangeError("branch is not a valid branch name (a part can't start with . or end with .lock)");
-  }
+  const branchProblem = branchNameProblem(branch);
+  if (branchProblem !== null) throw new RangeError(`branch ${branchProblem}`);
   const folderSegments = options.folder === undefined || options.folder === "" ? [] : segmentsOfDocumentId(options.folder);
   const base = new URL(options.apiBaseUrl ?? "https://api.github.com");
   if (base.protocol !== "https:" || base.username !== "" || base.password !== "" || base.search !== "" || base.hash !== "") {
@@ -369,6 +397,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
       case 413:
         return new BackendError("too-large", "GitHub refused the content as too large (413)");
       case 422:
+        if (/no commits between/i.test(message)) return new BackendError("invalid", "the branch has no commits to propose (422)");
         return isSave && /sha|already exists/i.test(message)
           ? new BackendError("conflict", "the document changed since it was loaded (422)")
           : new BackendError("invalid", "GitHub refused the request as malformed (422)");
@@ -443,10 +472,20 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
           const parsed = parseJson(await readText(response, maxErrorBodyBytes, timeout.signal));
           const text = isRecord(parsed) ? field(parsed, "message") : undefined;
           if (typeof text === "string") message = text.slice(0, 500);
+          // For a pull request the message is only "Validation Failed", and the reason is in the list.
+          const reasons = isRecord(parsed) && spec.method === "POST" ? field(parsed, "errors") : undefined;
+          for (const reason of Array.isArray(reasons) ? (reasons.slice(0, 10) as unknown[]) : []) {
+            const why = isRecord(reason) ? field(reason, "message") : undefined;
+            if (typeof why === "string") message += ` ${why.slice(0, 500)}`;
+          }
         } catch {
           // The status says enough.
         }
         if (response.status === 404 && spec.allowsNotFound === true) return { status: 404, json: undefined };
+        const isNothingToPropose = /no commits between/i.test(message);
+        if (spec.refusedBecause !== undefined && (response.status === 409 || response.status === 422) && !isNothingToPropose) {
+          throw new BackendError("invalid", `${spec.refusedBecause} (${response.status})`);
+        }
         throw errorFor(response.status, response.headers, message, spec.method === "PUT");
       } finally {
         clearTimeout(timer);
@@ -749,6 +788,86 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     throw new BackendError("unavailable", "no free draft id after 5 tries");
   }
 
+  /** The commit a branch is at, or null when there is no such branch. */
+  async function commitOfBranch(name: string): Promise<string | null> {
+    const answer = await send({ method: "GET", path: `${repositoryPath}/git/ref/heads/${refOf(name)}`, allowsNotFound: true, refusedBecause: "the repository has no commits yet, so it has no branch to use" });
+    if (answer.status === 404) return null;
+    const target = isRecord(answer.json) ? field(answer.json, "object") : undefined;
+    const commit = isRecord(target) ? field(target, "sha") : undefined;
+    if (typeof commit !== "string" || !objectId.test(commit)) throw badAnswer("no commit for a branch");
+    return commit;
+  }
+
+  function assertOtherBranch(name: string): void {
+    const problem = branchNameProblem(name);
+    if (problem !== null) throw new BackendError("invalid", `the other branch's name ${problem}`);
+    if (name === branch) throw new BackendError("invalid", "the other branch is the store's own");
+  }
+
+  async function startBranch(from: string): Promise<{ readonly isNew: boolean }> {
+    assertOtherBranch(from);
+    if ((await commitOfBranch(branch)) !== null) return { isNew: false };
+    const commit = await commitOfBranch(from);
+    if (commit === null) throw new BackendError("not-found", "GitHub has no branch to start from by that name, or the token can't see it (404)");
+    try {
+      await send({ method: "POST", path: `${repositoryPath}/git/refs`, body: { ref: `refs/heads/${branch}`, sha: commit }, refusedBecause: "GitHub didn't make the branch: a branch with the name of one of its folders may exist, or a rule of the repository forbids it" });
+    } catch (error) {
+      // Refused because someone made it meanwhile, or made by a request whose answer was lost.
+      if (isBackendError(error) && error.kind === "invalid" && (await commitOfBranch(branch)) !== null) return { isNew: false };
+      throw error;
+    }
+    return { isNew: true };
+  }
+
+  function pullRequestOf(item: unknown): Omit<GitHubPullRequest, "isNew"> | null {
+    if (!isRecord(item)) return null;
+    const number = field(item, "number");
+    const url = field(item, "html_url");
+    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) return null;
+    if (typeof url !== "string" || url.length > 2000 || !URL.canParse(url) || new URL(url).protocol !== "https:") return null;
+    return { number, url };
+  }
+
+  /** The open pull request from the store's branch into `into`, or null. */
+  async function openPullRequestInto(into: string): Promise<GitHubPullRequest | null> {
+    const answer = await send({ method: "GET", path: `${repositoryPath}/pulls`, query: { state: "open", head: `${options.owner}:${branch}`, base: into } });
+    if (!Array.isArray(answer.json)) throw badAnswer("no list of pull requests");
+    for (const item of answer.json as unknown[]) {
+      if (!isRecord(item) || field(item, "state") !== "open") continue;
+      // GitHub lists every pull request when it can't use the filter, and a fork can have a branch of the same name.
+      const [head, target] = [field(item, "head"), field(item, "base")];
+      if (!isRecord(head) || !isRecord(target) || field(head, "ref") !== branch || field(target, "ref") !== into) continue;
+      const [headRepository, targetRepository] = [field(head, "repo"), field(target, "repo")];
+      if (!isRecord(headRepository) || !isRecord(targetRepository) || field(headRepository, "id") !== field(targetRepository, "id")) continue;
+      const found = pullRequestOf(item);
+      if (found) return { ...found, isNew: false };
+    }
+    return null;
+  }
+
+  async function openPullRequest(into: string, text: { readonly title: string; readonly body?: string }): Promise<GitHubPullRequest> {
+    assertOtherBranch(into);
+    const title = text.title.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+    if (title === "") throw new BackendError("invalid", "a pull request needs a title");
+    if ([...title].length > maxPullRequestTitle) throw new BackendError("too-large", `the title is over ${maxPullRequestTitle} characters`);
+    const body = text.body ?? "";
+    if (body.length > maxPullRequestBody) throw new BackendError("too-large", `the text is over ${maxPullRequestBody} characters`);
+    const open = await openPullRequestInto(into);
+    if (open) return open;
+    let answer: ApiAnswer;
+    try {
+      answer = await send({ method: "POST", path: `${repositoryPath}/pulls`, body: { title, body, head: branch, base: into }, refusedBecause: "GitHub didn't open the pull request: a branch it names may be missing, or a rule of the repository forbids it" });
+    } catch (error) {
+      // Refused because someone opened it meanwhile, or opened by a request whose answer was lost.
+      const opened = isBackendError(error) && error.kind === "invalid" ? await openPullRequestInto(into) : null;
+      if (opened) return opened;
+      throw error;
+    }
+    const made = pullRequestOf(answer.json);
+    if (!made) throw badAnswer("no pull request after opening it");
+    return { ...made, isNew: true };
+  }
+
   /** Every failure leaves as a BackendError, never as a raw runtime or parser error. */
   async function asBackendError<T>(task: () => Promise<T>): Promise<T> {
     try {
@@ -774,5 +893,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
           return write(documentId, old.doc, baseVersion, { subject: singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`), replaces: true });
         }),
       ),
+    startBranch: (from) => asBackendError(() => inSaveOrder(() => startBranch(from))),
+    openPullRequest: (into, text) => asBackendError(() => inSaveOrder(() => openPullRequest(into, text))),
   };
 }

@@ -146,7 +146,7 @@ document.querySelector(&quot;molat-toolbar&quot;)!.controller = opened.editor;</
 
 <section id="conformance" class="prose">
 <h2>Check your adapter</h2>
-<p><code>@molat/backend-conformance</code> runs every rule of the contracts as a Vitest test against your adapter, in process. It also ships <code>createMemoryBackend</code>, an in-memory backend that keeps every rule.</p>
+<p><code>@molat/backend-conformance</code> runs every rule of the contracts as a Vitest test against your adapter, in process. For a demo or a test, <code>createMemoryBackend</code> from <code>@molat/backend/memory</code> is a backend that keeps every rule and needs no server.</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">my-backend.conformance.test.ts</span><button type="button" class="copy-button" data-copy-target="code-24" data-js-only hidden>Copy</button></div>
 <pre id="code-24">import { describeDocumentStore, describePresenceChannel, describeUpdateChannel } from &quot;@molat/backend-conformance&quot;;

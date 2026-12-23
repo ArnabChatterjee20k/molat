@@ -11,6 +11,8 @@ import {
   connectControls,
   connectTooltip,
   escapeHtml,
+  findButtonHtml,
+  findHint,
   keyshortcutsAttribute,
   linkButtonHtml,
   linkHint,
@@ -39,12 +41,13 @@ const containerIcons: Record<string, string> = {
 
 /**
  * Each control's name and shortcut, for its tooltip and `aria-keyshortcuts`. Every shortcut here is
- * bound: by `defaultKeymap` in @molat/view, or Mod+K by `<molat-editor>` (test/shortcuts.test.ts).
+ * bound: by `defaultKeymap` in @molat/view, or Mod+K, Mod+Alt+M and Mod+F by `<molat-editor>` (test/shortcuts.test.ts).
  */
 export const toolbarHints: Record<string, Hint> = {
   ...markHints,
   link: linkHint,
   comment: commentHint,
+  find: findHint,
   undo: { label: "Undo", shortcut: "mod+z" },
   // The tooltip shows the first; aria-keyshortcuts lists both.
   redo: { label: "Redo", shortcut: "mod+shift+z mod+y" },
@@ -63,6 +66,7 @@ type SelectElement = HTMLElement & { value: string | null; disabled: boolean; op
  * `<molat-toolbar>`: the editor's formatting bar. Set its `controller`; it shows
  * the selection's marks and block type, and runs commands when pressed.
  * Its Link button shows while the page has a `<molat-link-popover>`; name one with `link-popover="id"` when there are several.
+ * Its Find button shows while its editor has a `<molat-find-bar>` (or the one named with `find-bar="id"`).
  */
 export class MolatToolbar extends EditorElement {
   #disconnectControls: (() => void) | null = null;
@@ -121,6 +125,7 @@ export class MolatToolbar extends EditorElement {
           "suggest",
           `<ui-toggle data-suggesting><button type="button" class="molat-button" aria-label="${suggestHint.label}"${keyshortcutsAttribute(suggestHint)}>${icons.suggest}</button></ui-toggle>`,
         )}
+        ${findButtonHtml(tooltipId)}
       </ui-toolbar>
       ${tooltipHtml(tooltipId)}
     `);

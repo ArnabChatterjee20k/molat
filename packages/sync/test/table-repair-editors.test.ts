@@ -1,9 +1,12 @@
 // Editors bound to Y.Docs repair tables on load and after a peer's change (#668): the text of a
 // hidden cell becomes reachable on every replica, and the replicas end with the same doc.
-import { describe, expect, it } from "vitest";
+import fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createEditor, findBlock, tableGrid, type Block, type Doc, type Editor } from "@molat/engine";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { bindEditor, bindYDoc, readDoc, type EditorBinding } from "../src/index.ts";
+import { longestRepairWaitMs } from "../src/table-repair.ts";
 
 const cell = (id: string, column: string, text: string): Block => ({ id, type: "table_cell", attrs: { column }, children: [{ id: `p${id}`, type: "paragraph", content: text ? [{ text }] : [] }] });
 const row = (id: string, cells: Block[]): Block => ({ id, type: "table_row", children: cells });
@@ -246,5 +249,182 @@ describe("a client that can't write (#688 review)", () => {
     updates.own = 0;
     peer.binding.setCanWrite(true);
     expect(updates.own).toBe(0);
+  });
+});
+
+/** The cells of table t that are in it but not shown. */
+function hiddenCells(doc: Doc): string[] {
+  const table = findBlock(doc, "t");
+  const grid = table && tableGrid(table);
+  return grid?.ok ? grid.value.problems.flatMap((problem) => (problem.kind === "gap" ? [] : [problem.cellId])) : [];
+}
+
+describe("an undo that brings back a cell whose column someone deleted (#707)", () => {
+  /** Ann removes the second row while Ben removes the second column; Cy only watches. */
+  function rowAndColumnGone() {
+    const update = storedUpdate(tableDoc());
+    const [ann, ben, cy] = [load(update, 1), load(update, 2), load(update, 3, false)] as const;
+    expect(ann.editor.run("deleteRow", { cellId: "c" }).ok).toBe(true);
+    expect(ben.editor.run("deleteColumn", { cellId: "b" }).ok).toBe(true);
+    exchange([ann, ben, cy]);
+    return { ann, ben, cy };
+  }
+
+  it("shows the cell at once, without waiting for anyone, and everyone gets it", () => {
+    const { ann, ben, cy } = rowAndColumnGone();
+    expect(ann.editor.run("undo").ok).toBe(true);
+    expect(isShown(ann.editor.doc, "d")).toBe(true);
+    expect(ann.editor.doc).toEqual(readDoc(ann.ydoc));
+    exchange([ann, ben, cy]);
+    expect(isShown(expectConverged([ann, ben, cy]), "d")).toBe(true);
+  });
+
+  it.each([["at once", false], ["after everyone has the repair", true]])("undo and redo go on working %s", (_when, isShared) => {
+    const { ann, ben, cy } = rowAndColumnGone();
+    for (const [command, rows] of [["undo", 2], ["redo", 1], ["undo", 2], ["redo", 1], ["undo", 2]] as const) {
+      expect(ann.editor.run(command).ok).toBe(true);
+      expect(findBlock(ann.editor.doc, "t")!.children!.filter(({ type }) => type === "table_row")).toHaveLength(rows);
+      expect(hiddenCells(ann.editor.doc)).toEqual([]);
+      if (isShared) exchange([ann, ben, cy]);
+    }
+    exchange([ann, ben, cy]);
+    expect(isShown(expectConverged([ann, ben, cy]), "d")).toBe(true);
+  });
+
+  it("writes nothing for a client that can't write", () => {
+    const { ann, ben, cy } = rowAndColumnGone();
+    ann.binding.setCanWrite(false);
+    ann.editor.run("undo");
+    expect(hiddenCells(ann.editor.doc)).toEqual(["d"]);
+    exchange([ann, ben, cy]);
+    expect(isShown(expectConverged([ann, ben, cy]), "d")).toBe(true);
+  });
+
+  it("no edit, undo or redo leaves a cell hidden, and all end the same (property)", () => {
+    const step = fc.record({
+      who: fc.nat({ max: 1 }),
+      command: fc.constantFrom("insertColumnAfter", "insertRowBefore", "insertRowAfter", "deleteColumn", "deleteRow", "type", "undo", "undo", "redo", "exchange", "exchange"),
+      cell: fc.nat(),
+    });
+    fc.assert(
+      fc.property(fc.array(step, { maxLength: 14 }), (steps) => {
+        const update = storedUpdate(tableDoc());
+        const peers = [load(update, 1), load(update, 2), load(update, 3, false)] as const;
+        for (const { who, command, cell: pick } of steps) {
+          const { editor, ydoc } = peers[who as 0 | 1];
+          const cells = (findBlock(editor.doc, "t")?.children ?? []).flatMap(({ type, children }) => (type === "table_row" ? children! : []));
+          const target = cells[pick % cells.length];
+          if (command === "exchange") exchange(peers);
+          else if (command === "undo" || command === "redo") editor.run(command);
+          else if (target === undefined) continue;
+          else if (command === "type") editor.apply({ ops: [{ type: "insert_inline", blockId: target.children![0]!.id, offset: 0, inlines: [{ text: "x" }] }], actor: editor.actor });
+          else editor.run(command, { cellId: target.id });
+          expect(hiddenCells(editor.doc)).toEqual([]);
+          expect(editor.doc).toEqual(readDoc(ydoc));
+        }
+        exchange(peers);
+        expect(hiddenCells(expectConverged(peers))).toEqual([]);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+describe("a row that arrives before its column (#709)", () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => void vi.useRealTimers());
+
+  /** Ann adds a third column, and Ben a row above with "typed" in it. Cy, who can write, has neither. */
+  function columnThenRow() {
+    const update = storedUpdate(tableDoc());
+    const [ann, ben, cy] = [load(update, 1), load(update, 2), load(update, 3)] as const;
+    const sentBy = (peer: Peer): Uint8Array[] => {
+      const sent: Uint8Array[] = [];
+      peer.ydoc.on("update", (each: Uint8Array, _origin: unknown, _doc: Y.Doc, { local }: Y.Transaction) => void (local && sent.push(each)));
+      return sent;
+    };
+    const [column, row] = [sentBy(ann), sentBy(ben)];
+    expect(ann.editor.run("insertColumnAfter", { cellId: "b" }).ok).toBe(true);
+    for (const each of column) Y.applyUpdate(ben.ydoc, each);
+    expect(ben.editor.run("insertRowBefore", { cellId: "b" }).ok).toBe(true);
+    const typedCell = findBlock(ben.editor.doc, "t")!.children!.find(({ type }) => type === "table_row")!.children![2]!;
+    ben.editor.apply({ ops: [{ type: "insert_inline", blockId: typedCell.children![0]!.id, offset: 0, inlines: [{ text: "typed" }] }], actor: ben.editor.actor });
+    return { update, ann, ben, cy, column, row, typedCell: typedCell.id, columnId: String(typedCell.attrs!.column) };
+  }
+  const columnsOf = ({ editor }: Peer): number => findBlock(editor.doc, "t")!.children!.filter(({ type }) => type === "table_column").length;
+
+  it("ends in that column, with no extra one", () => {
+    const { ann, ben, cy, column, row, typedCell, columnId } = columnThenRow();
+    const updates = countUpdates(cy.ydoc);
+    for (const each of row) Y.applyUpdate(cy.ydoc, each);
+    expect(hiddenCells(cy.editor.doc)).toEqual([typedCell]);
+    for (const each of column) Y.applyUpdate(cy.ydoc, each);
+    expect(updates.own).toBe(0);
+    expect(findBlock(cy.editor.doc, typedCell)!.attrs).toEqual({ column: columnId });
+    vi.advanceTimersByTime(2 * longestRepairWaitMs);
+    expect(updates.own).toBe(0);
+    exchange([ann, ben, cy]);
+    expectConverged([ann, ben, cy]);
+    expect(columnsOf(cy)).toBe(3);
+  });
+
+  it("goes on waiting when the host says again that the client can write", () => {
+    const { cy, column, row, typedCell, columnId } = columnThenRow();
+    for (const each of row) Y.applyUpdate(cy.ydoc, each);
+    cy.binding.setCanWrite(true);
+    expect(hiddenCells(cy.editor.doc)).toEqual([typedCell]);
+    for (const each of column) Y.applyUpdate(cy.ydoc, each);
+    expect(findBlock(cy.editor.doc, typedCell)!.attrs).toEqual({ column: columnId });
+    expect(columnsOf(cy)).toBe(3);
+  });
+
+  it("is shown after a while when the column never comes, and all agree when it comes after that", () => {
+    const { ann, ben, cy, row, typedCell } = columnThenRow();
+    for (const each of row) Y.applyUpdate(cy.ydoc, each);
+    // More changes don't put the repair off.
+    vi.advanceTimersByTime(longestRepairWaitMs - 1);
+    cy.editor.apply({ ops: [{ type: "set_block", blockId: "above", blockType: "heading", attrs: { level: 1 } }], actor: cy.editor.actor });
+    expect(hiddenCells(cy.editor.doc)).toEqual([typedCell]);
+    vi.advanceTimersByTime(1);
+    expect(isShown(cy.editor.doc, typedCell)).toBe(true);
+    expect(cy.editor.doc).toEqual(readDoc(cy.ydoc));
+    exchange([ann, ben, cy]);
+    expect(hiddenCells(expectConverged([ann, ben, cy]))).toEqual([]);
+  });
+
+  it("waits for updates the document already held back when it was opened", () => {
+    const { update, ben, column, row, typedCell, columnId } = columnThenRow();
+    // Another row, next to text of the new column: Yjs holds it back until the column is there.
+    expect(ben.editor.run("insertRowAfter", { cellId: "b" }).ok).toBe(true);
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, update);
+    for (const each of row) Y.applyUpdate(ydoc, each);
+    ydoc.clientID = 4;
+    expect(ydoc.store.pendingStructs).not.toBeNull();
+    const editor = createEditor({ doc: readDoc(ydoc), actor: { kind: "user", id: "dee" } });
+    const dee: Peer = { ydoc, editor, binding: bindEditor(ydoc, editor, { canWrite: true }) };
+    const updates = countUpdates(ydoc);
+    expect(hiddenCells(editor.doc)).toEqual([typedCell]);
+    for (const each of column) Y.applyUpdate(ydoc, each);
+    expect(ydoc.store.pendingStructs).toBeNull();
+    expect(updates.own).toBe(0);
+    expect(findBlock(editor.doc, typedCell)!.attrs).toEqual({ column: columnId });
+    vi.advanceTimersByTime(2 * longestRepairWaitMs);
+    exchange([ben, dee]);
+    expectConverged([ben, dee]);
+    expect(columnsOf(dee)).toBe(3);
+  });
+
+  it("is left alone once the client can't write, or its binding is gone", () => {
+    for (const end of [(peer: Peer) => peer.binding.setCanWrite(false), (peer: Peer) => peer.binding.destroy()]) {
+      const { cy, row } = columnThenRow();
+      const updates = countUpdates(cy.ydoc);
+      for (const each of row) Y.applyUpdate(cy.ydoc, each);
+      expect(vi.getTimerCount()).toBe(1);
+      end(cy);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(2 * longestRepairWaitMs);
+      expect(updates.own).toBe(0);
+    }
   });
 });

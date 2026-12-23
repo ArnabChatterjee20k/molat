@@ -1,5 +1,5 @@
 import { commentLimits, type CommentStore } from "@molat/backend";
-import { createMemoryBackend } from "@molat/backend-conformance/memory";
+import { createMemoryBackend } from "@molat/backend/memory";
 import { expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";

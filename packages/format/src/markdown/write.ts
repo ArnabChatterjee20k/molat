@@ -1,10 +1,11 @@
 import { resolveChartSources } from "@molat/charts";
-import { findBlockSuggestions, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, findBlockSuggestions, isCalloutTone, isTextRun, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { isPortableId, writeColumnsComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
 import { blockTypeToken, idsToken, suggestionTokens } from "./block-comment.ts";
+import { calloutMarker, readCalloutMarker } from "./callout-marker.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
 import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
@@ -63,6 +64,7 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   paragraph: noAttrs,
   heading: ["level"],
   blockquote: noAttrs,
+  callout: ["tone"],
   bullet_list: noAttrs,
   ordered_list: ["start"],
   task_list: noAttrs,
@@ -189,7 +191,9 @@ class MarkdownWriter {
         return [isTakenLine(this.customBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
       }
       case "blockquote":
-        return this.blocks(block.children!, block.type, path).map((line) => (line ? `> ${line}` : ">"));
+        return this.quote(block, path);
+      case "callout":
+        return this.callout(block, path);
       case "bullet_list":
       case "ordered_list":
       case "task_list":
@@ -199,6 +203,22 @@ class MarkdownWriter {
       default:
         return this.fallback(block, path);
     }
+  }
+
+  private quote(quote: Block, path: readonly Block[]): string[] {
+    const lines = this.blocks(quote.children!, quote.type, path);
+    // Text that would read as the first line of a callout.
+    if (readCalloutMarker(lines[0]!)) lines[0] = `\\${lines[0]}`;
+    return quoted(lines);
+  }
+
+  /** A quote whose first line names the tone. The names of the blocks that start here go on a line before it, as that line has to stand alone. */
+  private callout(callout: Block, path: readonly Block[]): string[] {
+    const names = this.idComment(path);
+    const lines = this.blocks(callout.children!, callout.type, []);
+    // Right after the marker a line of plain words is a paragraph; anything else could join the marker's line into something else.
+    const isPlainText = callout.children![0]!.type === "paragraph" && /^[\p{L}\p{N}]/u.test(lines[0]!);
+    return [...(names ? [names] : []), ...quoted([calloutMarker(calloutTone(callout.attrs)), ...(isPlainText ? [] : [""]), ...lines])];
   }
 
   private list(list: Block, path: readonly Block[], alternate: boolean): string[] {
@@ -307,6 +327,10 @@ class MarkdownWriter {
   }
 }
 
+function quoted(lines: readonly string[]): string[] {
+  return lines.map((line) => (line ? `> ${line}` : ">"));
+}
+
 function listKind(block: Block): ListKind | undefined {
   if (block.type === "bullet_list" || block.type === "task_list") return "bullet";
   if (block.type === "ordered_list") return "ordered";
@@ -346,6 +370,8 @@ function isNative(block: Block, parentType: string | null): boolean {
       return !block.content && !block.children && typeof attrs.src === "string";
     case "blockquote":
       return hasChildren(block);
+    case "callout":
+      return hasChildren(block) && (attrs.tone === undefined || isCalloutTone(attrs.tone));
     case "bullet_list":
     case "ordered_list":
     case "task_list":

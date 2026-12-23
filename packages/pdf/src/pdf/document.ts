@@ -5,7 +5,6 @@ import { deflate } from "../flate.ts";
 import type { PdfImage } from "../image.ts";
 import type { Fragment, StructNode } from "../layout/blocks.ts";
 import type { LinkTarget, Paint, Rgb } from "../layout/paint.ts";
-import { colors } from "../layout/paint.ts";
 import { writeFonts } from "./fonts.ts";
 import { byteString, latin1, name, num, PdfFile, ref, textString } from "./syntax.ts";
 
@@ -82,7 +81,7 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
         x2: bar.x,
         y2: fragment.height,
         width: 2.5,
-        color: colors.quoteBar,
+        color: bar.color,
         isArtifact: true,
       }));
       if (bars.length > 0) ops.push(artifact(bars, top, input.height));
