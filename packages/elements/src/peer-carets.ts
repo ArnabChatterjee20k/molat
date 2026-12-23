@@ -23,6 +23,8 @@ const MAX_DRAWN_PEERS = 100;
 /** The most selected blocks (cells, images) tinted for one person. */
 const MAX_TINTED_BLOCKS = 200;
 const MAX_NAME_LENGTH = 40;
+/** What passes as a colour but takes it from elsewhere, or shows nothing: the caret would be invisible. */
+const NOT_ITS_OWN_COLOR = /\\|--|\b(?:var|env|attr|if|inherit|initial|unset|revert|transparent)\b/i;
 /** How close to a caret, in pixels, the mouse shows its name. */
 const HOVER_DISTANCE = 6;
 
@@ -200,7 +202,7 @@ export class PeerCarets {
   /** The colour comes from someone else: it is only ever set as the value of a property, and only when it is a colour. */
   #paint(drawn: DrawnPeer, color: string): void {
     const css = this.#layer.ownerDocument.defaultView?.CSS;
-    const isColor = typeof color === "string" && color.length <= 64 && css?.supports?.("color", color) === true;
+    const isColor = typeof color === "string" && color.length <= 64 && css?.supports?.("color", color) === true && !NOT_ITS_OWN_COLOR.test(color);
     const shown = isColor ? color : "gray";
     const isPainted = drawn.element.style.getPropertyValue("--molat-peer-color") === shown;
     if (!isPainted) drawn.element.style.setProperty("--molat-peer-color", shown);

@@ -239,6 +239,14 @@ test("names and colours are other people's text: shown as text, and never copied
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Only this text");
 });
 
+test("a colour that is taken from elsewhere, or shows nothing, is drawn grey", async ({ page, inputMode }) => {
+  const colors = ["inherit", "unset", "var(--missing)", "v\\61r(--missing)", "transparent", "#c81e1e", "oklch(60% 0.2 30)"];
+  const peers = colors.map((color, index) => ({ peerId: String(index), name: "Ben", color, caret: caretAt("one", index) }));
+  const editor = await openWith(page, inputMode, { blocks: [paragraph("one", "Only this text")] }, peers);
+  await expect(editor.locator(".molat-peer")).toHaveCount(colors.length);
+  expect(await editor.locator(".molat-peer").evaluateAll((all) => all.map((peer) => (peer as HTMLElement).style.getPropertyValue("--molat-peer-color")))).toEqual([...Array(5).fill("gray"), ...colors.slice(5)]);
+});
+
 test("a selection stays tinted when the page moves the editor", async ({ page, inputMode }) => {
   const selected: Selection = { kind: "text", anchor: caretAt("one", 0), head: caretAt("one", 5) };
   const editor = await openWith(page, inputMode, { blocks: [paragraph("one", "First line")] }, [ben(caretAt("one", 5), selected)]);
