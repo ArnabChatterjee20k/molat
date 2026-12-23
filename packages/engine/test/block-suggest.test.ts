@@ -201,9 +201,10 @@ describe("a paste of several blocks where other changes are suggested", () => {
     ["over all of the text of a block (#702)", "<p>a</p><p>[bc]</p><p>d</p>", [["deleteSelection"], paste(list)]],
     ["over all of the text of a block, with a heading first (#702)", "<p>a</p><p>[bc]</p>", [["deleteSelection"], paste({ ...paragraph("t"), type: "heading", attrs: { level: 2 } }, rule)]],
     ["over all of the text of two blocks (#702)", "<p>[ab</p><p>cd]</p>", [["deleteSelection"], paste(rule, list)]],
-    ["in formatted text that joins code (#713)", "<pre>x</pre><p>|a<b>b</b></p>", [["deleteBackward"], ["insertText", { text: "y" }], paste(list, rule, paragraph("last"))]],
-    ["Enter in formatted text that joins code (#713)", "<pre>x</pre><p>|a<b>b</b></p>", [["deleteBackward"], ["insertText", { text: "y" }], ["splitBlock"], ["insertText", { text: "z" }]]],
-    ["lines of text in formatted text that joins code (#713)", "<pre>x</pre><p>|a<b>b</b></p>", [["deleteBackward"], ["insertText", { text: "y\n\nz" }]]],
+    ["in a list item (#699)", "<ul><li><p>a|b</p></li><li><p>c</p></li></ul>", [paste(list)]],
+    ["in a list item, with a paragraph last (#699)", "<ul><li><p>a|<b>b</b></p></li></ul>", [paste(list, paragraph("last"))]],
+    ["in a list item with a sub-list (#699)", "<ul><li><p>a|b</p><ul><li><p>c</p></li></ul></li></ul>", [paste(paragraph("first"), list)]],
+    ["over a selection across two list items (#702)", "<ul><li><p>a[b</p></li><li><p>c]d</p></li></ul>", [paste(list)]],
   ];
   for (const [name, text, steps] of cases) {
     it(`${name}: accepting all gives the direct paste, rejecting all the original`, () => {
@@ -212,6 +213,43 @@ describe("a paste of several blocks where other changes are suggested", () => {
       expect(resolveAll(suggested.doc, false)).toEqual(original);
     });
   }
+
+  const inCode: [string, Step][] = [
+    ["a list and a rule", paste(list, rule, paragraph("last"))],
+    ["Enter", ["splitBlock"]],
+    ["lines of text", ["insertText", { text: "y\n\nz" }]],
+  ];
+  for (const [name, [command, args]] of inCode) {
+    it(`${name} in formatted text suggested to join code: accepting all gives the direct edit, rejecting all the original (#713)`, () => {
+      const text = "<pre>x</pre><p>|a<b>b</b></p>";
+      const original = editorOn(text, user, false).doc;
+      const results = [true, false].map((isSuggesting) => {
+        const editor = editorOn(text, user, isSuggesting);
+        const { id } = findText(editor.doc, "ab");
+        expectOk(editor.run("deleteBackward"));
+        const point = isSuggesting ? { blockId: id, offset: 1 } : { blockId: editor.doc.blocks[0]!.id, offset: 2 };
+        expectOk(editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: point, head: point } }));
+        expectOk(editor.run(command, args));
+        return editor.doc;
+      });
+      expect(render(resolveAll(results[0]!, true))).toBe(render(results[1]!));
+      expect(resolveAll(results[0]!, false)).toEqual(original);
+    });
+  }
+
+  it("keeps who suggested the text after the caret when it moves to an item of its own (#699)", () => {
+    const first = editorOn("<ul><li><p>ab|</p></li></ul>", agent);
+    expectOk(first.run("insertText", { text: "new" }));
+    const [theirs] = suggestionIds(first.doc);
+    const { id } = first.doc.blocks[0]!.children![0]!.children![0]!;
+    const point = { blockId: id, offset: 1 };
+    const editor = createEditor({ doc: first.doc, selection: { kind: "text", anchor: point, head: point }, actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertContent", { blocks: [list] }));
+    const review = createEditor({ doc: editor.doc, actor: reviewer });
+    expectOk(review.run("rejectSuggestions", { suggestions: [theirs!] }));
+    expect(render(resolveAll(review.doc, true))).toBe("<ul><li><p>a</p></li><li><p>item</p></li><li><p>b</p></li></ul>");
+  });
 
   it("keeps text someone else struck after the caret in the actor's own new block (#713)", () => {
     const first = editorOn("<p>a|</p>");

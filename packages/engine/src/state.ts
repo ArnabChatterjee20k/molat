@@ -83,6 +83,8 @@ export interface SuggestionMode {
   hasMoves?: boolean;
   /** Whether the document may hold a suggested join: looked up at the transaction's first move, and set when it suggests one. */
   mayHoldJoins?: boolean;
+  /** Set while the text after the caret moves on with all that follows it in its item: what joins it still joins the same text then. */
+  isMovingLineEnd?: boolean;
   /** The blocks this transaction suggested removing. */
   removed?: Set<BlockId>;
   /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move, and suggested removals say what their blocks hold by then. */

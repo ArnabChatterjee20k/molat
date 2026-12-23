@@ -28,6 +28,7 @@
 // previous edit of this actor ended, when nothing else changed the document since (any other
 // transaction that changes it, a peer's included, ends the run), and text typed between two pieces
 // of one of the actor's own pending insertions. Anything else starts a new suggestion.
+import { step } from "./command-draft.ts";
 import { createBlockId } from "./block-id.ts";
 import { blockOf, isWithin, peekBlock, peekSiblings, placeOf, shellOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
@@ -130,7 +131,7 @@ function ownInsertionIds(inline: Inline | undefined, actor: Actor): string[] {
   return ids;
 }
 
-function isDeleted(inline: Inline): boolean {
+export function isStruck(inline: Inline): boolean {
   return (inline.marks ?? []).some((mark) => mark.type === DELETION_MARK);
 }
 
@@ -433,6 +434,14 @@ export function joinHost(view: DocView, block: Block): Block | undefined {
   return current;
 }
 
+/** Whether the line goes on after `block`, in text that is suggested to join it. */
+export function isJoinedByTextAfter(view: DocView, block: Block): boolean {
+  for (let next = keptTextNear(view, block.id, "after"); next?.suggestion?.kind === "join"; next = keptTextNear(view, next.id, "after")) {
+    if (!next.content!.every(isStruck)) return true;
+  }
+  return false;
+}
+
 /** The text blocks that make one line with `block` once every join is accepted, in order. */
 export function joinedRun(view: DocView, block: Block): Block[] {
   const run: Block[] = [block];
@@ -702,7 +711,7 @@ function removeSplit(d: Draft, mode: SuggestionMode, split: Block, origin: Block
   const struck = strikeAll(d, mode, split, mode.blockSuggestion);
   if (!struck.ok) return struck;
   // An inline atom the schema doesn't know is never struck, so it can't be suggested for removal this way.
-  if (!blockOf(d.run.view, split.id)!.content!.every(isDeleted)) return pendingChange(split);
+  if (!blockOf(d.run.view, split.id)!.content!.every(isStruck)) return pendingChange(split);
   return joinForReal(d, { type: "merge_block", blockId: split.id, intoBlockId: origin.id });
 }
 
@@ -943,10 +952,20 @@ function moveApart(d: Draft, op: Extract<Operation, { type: "move_block" }>, blo
   return separated ? pendingChange(separated) : ok();
 }
 
+/** Moves the text after the caret, and what follows it in its item, into the new, empty item right after it (or after what was pasted there). */
+export function moveLineEnd(d: Draft, ids: readonly BlockId[], itemId: BlockId): void {
+  if (d.suggest) d.suggest.isMovingLineEnd = true;
+  try {
+    ids.forEach((id, index) => step(d, { type: "move_block", blockId: id, parentId: itemId, index }));
+  } finally {
+    if (d.suggest) delete d.suggest.isMovingLineEnd;
+  }
+}
+
 /** The block suggested to join across an edge of `block`, if any: its first text to what is before it, or the text after it to its last. */
 function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
   // The text after a block may be far: past every place that the items of a long list left.
-  if (!d.suggest!.mayHoldJoins) return undefined;
+  if (!d.suggest!.mayHoldJoins || d.suggest!.isMovingLineEnd) return undefined;
   const view = d.run.view;
   const first = keptTextIn(block, "first");
   if (!first) return undefined;
@@ -1144,7 +1163,7 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
     if (start >= to) break;
     const own = ownInsertionIds(inline, actor);
     // An inline atom the schema doesn't know is never struck or removed.
-    const kind: PieceKind = !isTextRun(inline) && !isKnownAtom(inline.type) ? "skip" : isNew || own.length > 0 ? "remove" : isDeleted(inline) ? "skip" : "mark";
+    const kind: PieceKind = !isTextRun(inline) && !isKnownAtom(inline.type) ? "skip" : isNew || own.length > 0 ? "remove" : isStruck(inline) ? "skip" : "mark";
     const piece: Piece = { from: Math.max(from, start), to: Math.min(to, pos), kind, ...(kind === "remove" && own.length > 0 ? { insertion: own[0]! } : {}) };
     const last = pieces[pieces.length - 1];
     if (last && last.kind === kind && last.to === piece.from) {
@@ -1216,7 +1235,7 @@ export function skipDeletedText(content: readonly Inline[], offset: number, dire
     for (const inline of content) {
       if (pos >= offset) break;
       const end = pos + inlineLength(inline);
-      if (isDeleted(inline)) {
+      if (isStruck(inline)) {
         if (stretch < 0) stretch = pos;
       } else stretch = -1;
       if (end >= offset) return stretch < 0 ? offset : stretch;
@@ -1229,7 +1248,7 @@ export function skipDeletedText(content: readonly Inline[], offset: number, dire
     const end = pos + inlineLength(inline);
     pos = end;
     if (end <= offset) continue;
-    if (!isDeleted(inline)) return stretchEnd < 0 ? offset : stretchEnd;
+    if (!isStruck(inline)) return stretchEnd < 0 ? offset : stretchEnd;
     stretchEnd = end;
   }
   return stretchEnd < 0 ? offset : stretchEnd;

@@ -216,15 +216,32 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
   });
 });
 
-it.each(["auto", "mapped"] as const)("leaves the last copy of a line's text when a suggested paste is undone (%s)", (path) => {
+it.each(["auto", "mapped"] as const)("leaves a line's text that a suggested paste moved to an item of its own, when the paste is undone (%s)", (path) => {
   const actor = actors[ann]!;
   let state = createState({ doc: { blocks: [list("list", "0123", "4567")] } });
   const caret = { blockId: "list-line0", offset: 1 };
   state = must(applyTransaction(state, { ops: [], actor, selectionAfter: { kind: "text", anchor: caret, head: caret } })).state;
   state = must(runCommand(state, "insertContent", { blocks: [list("l", "A", "A")] }, actor, { suggesting: createSuggestionMode(actor, null) })).state;
   const lines = [...textBlocks(state.doc)].map((block) => block.id);
-  expect(shown(state.doc.blocks)).toBe("list(item(0123) item(A) item(A) item(123) item(4567))");
+  expect(shown(state.doc.blocks)).toBe("list(item(0) item(A) item(A) item(123) item(4567))");
   state = must(applyTransaction(state, { ops: [], actor: actors[ben]!, selectionAfter: { kind: "text", anchor: { blockId: lines[0]!, offset: 1 }, head: { blockId: lines[3]!, offset: 2 } } })).state;
+  state = must(runCommand(state, "deleteBackward", undefined, actors[ben]!)).state;
+  expect(shown(state.doc.blocks)).toBe("list(item(03) item(4567))");
+  const undone = replay(state, actor, "undo", {}, path);
+  if (undone.ok) expect(shown(undone.value.state.doc.blocks)).toContain("03");
+});
+
+it.each(["auto", "mapped"] as const)("leaves the last copy of a line's text when a suggested paste is undone (%s)", (path) => {
+  const actor = actors[ann]!;
+  // Bold text can't go in the pasted code block with its formatting, so it is copied there.
+  const bold = (block: Block): Block => ({ ...block, ...(block.content ? { content: block.content.map((inline) => ({ ...inline, marks: [{ type: "bold" }] })) } : {}), ...(block.children ? { children: block.children.map(bold) } : {}) });
+  let state = createState({ doc: { blocks: [bold(list("list", "0123", "4567"))] } });
+  const caret = { blockId: "list-line0", offset: 1 };
+  state = must(applyTransaction(state, { ops: [], actor, selectionAfter: { kind: "text", anchor: caret, head: caret } })).state;
+  state = must(runCommand(state, "insertContent", { blocks: [list("l", "A"), { id: "c", type: "code_block", content: [{ text: "A" }] }] }, actor, { suggesting: createSuggestionMode(actor, null) })).state;
+  const lines = [...textBlocks(state.doc)].map((block) => block.id);
+  expect(shown(state.doc.blocks)).toBe("list(item(0123) item(A) item(A123) item(4567))");
+  state = must(applyTransaction(state, { ops: [], actor: actors[ben]!, selectionAfter: { kind: "text", anchor: { blockId: lines[0]!, offset: 1 }, head: { blockId: lines[2]!, offset: 3 } } })).state;
   state = must(runCommand(state, "deleteBackward", undefined, actors[ben]!)).state;
   expect(shown(state.doc.blocks)).toBe("list(item(03) item(4567))");
   const undone = replay(state, actor, "undo", {}, path);

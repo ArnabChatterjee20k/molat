@@ -103,12 +103,14 @@ import {
   holdsOnlyRemoved,
   insertedAround,
   isGone,
+  isJoinedByTextAfter,
   isOwnSuggestion,
   joinHost,
   joinsFormerPlace,
   keepText,
   keptTextNear,
   liftOut,
+  moveLineEnd,
   notNewIn,
   otherInsertionIn,
   putBack,
@@ -1637,7 +1639,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   }
   const place = placeOf(view(d), target.id)!;
   // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
-  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length : offset === text.length;
+  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length && !isJoinedByTextAfter(view(d), target) : offset === text.length;
   const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
   const newType = isAtEnd ? spec?.next ?? target.type : target.type;
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
@@ -1652,7 +1654,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const newItemId = newBlockId(d);
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, children: [] } });
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
-    moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
+    moveLineEnd(d, moving, newItemId);
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
   }
