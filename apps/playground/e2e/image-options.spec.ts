@@ -13,15 +13,15 @@ const options = (page: Page) => pane(page).getByRole("button", { name: "Image op
 const slider = (page: Page) => pane(page).getByRole("slider", { name: "Image width" });
 const widthOf = async (page: Page) => Math.round((await picture(page).boundingBox())!.width);
 
-/** Puts the caret at the end of the text before the picture and arrows on to it. */
+/** Puts the caret in the empty line after the picture and arrows up to it. */
 async function arrowToPicture(page: Page) {
   await page.evaluate(() => {
     const editor = window.molatDemo.a;
     (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
-    const start = { blockId: "start", offset: "Start writing here: ".length };
+    const start = { blockId: "end", offset: 0 };
     editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: start, head: start } });
   });
-  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
   await expect.poll(() => page.evaluate(() => window.molatDemo.a.selection)).toEqual({ kind: "blocks", blockIds: ["photo"] });
   await expect(slider(page)).toBeVisible();
 }

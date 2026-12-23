@@ -39,7 +39,7 @@ async function pick(page: Page, name: string) {
 }
 
 test.beforeEach(async ({ page, inputMode }) => {
-  await page.goto(`/?input=${inputMode}`);
+  await page.goto(`/?media&input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);
 });
 
@@ -175,7 +175,7 @@ test("a video and a file are uploaded and go in with their names, and another on
     await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ url: `${pathname}/${uploads.length}` }) });
   });
   await page.goto("about:blank");
-  await page.goto(`/?input=${inputMode}#token=t`);
+  await page.goto(`/?media&input=${inputMode}#token=t`);
   await page.waitForFunction(() => !!window.molatDemo);
   // Listening from here on: Playwright needs a moment to catch file choosers, and one opened before that is cancelled.
   page.on("filechooser", () => {});

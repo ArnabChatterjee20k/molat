@@ -30,6 +30,13 @@ if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
   if (liveDemo) liveDemo.href = `${location.protocol}//${location.hostname}:5198/`;
 }
 
+// Shown at `./?media`, so the page everyone opens first stays short.
+const media: Doc["blocks"] = [
+  { id: "clip", type: "video", attrs: { src: "./dusk.webm", name: "Dusk", caption: "A video plays when you press play, never before." } },
+  { id: "sound", type: "audio", attrs: { src: "./chime.mp3", name: "Chime" } },
+  { id: "list", type: "file", attrs: { src: "./packing-list.txt", name: "Packing list.txt", size: 71 } },
+];
+
 const welcome: Doc = {
   blocks: [
     { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Welcome to Molat" }] },
@@ -57,9 +64,7 @@ const welcome: Doc = {
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
     { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
-    { id: "clip", type: "video", attrs: { src: "./dusk.webm", name: "Dusk", caption: "A video plays when you press play, never before." } },
-    { id: "sound", type: "audio", attrs: { src: "./chime.mp3", name: "Chime" } },
-    { id: "list", type: "file", attrs: { src: "./packing-list.txt", name: "Packing list.txt", size: 71 } },
+    ...(new URLSearchParams(location.search).has("media") ? media : []),
     { id: "end", type: "paragraph", content: [] },
   ],
 };
