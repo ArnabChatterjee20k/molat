@@ -36,6 +36,11 @@ export const DEFAULT_SURFACE_LABEL = "Editor";
  */
 const NOTICE_FILL_DELAY = 150;
 
+/** Said when a paste is too large to go in as it was copied, by what of it did go in. */
+const PASTE_NOTICES = {
+  text: "What you pasted is too large or complex to keep its formatting, so it was pasted as plain text. To keep the formatting, undo and paste it in smaller parts.",
+  nothing: "What you copied is too large to paste at once. Paste it in smaller parts.",
+} as const;
 /** Shown below the text box while the document holds content the schema doesn't know. */
 const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
 
@@ -136,6 +141,8 @@ export class MolatEditor extends ElementBase {
   #viewSchema: Schema | undefined;
   /** Says, as a polite live region, that the document holds content the schema doesn't know. */
   #notice: HTMLElement | null = null;
+  /** Says, as a polite live region, what of a paste was left out, until the next edit. */
+  #pasteNotice: HTMLElement | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** The document the view was mounted in: its listeners and styles live there. */
   #mountedIn: Document | null = null;
@@ -467,12 +474,20 @@ export class MolatEditor extends ElementBase {
     this.#notice = notice;
     const announcements = createAnnouncementRegion(this.ownerDocument);
     // Below the text box: appearing or going moves none of the text being read or typed.
-    this.replaceChildren(surface, notice, announcements);
+    const pasteNotice = this.ownerDocument.createElement("p");
+    pasteNotice.className = "molat-paste-notice";
+    pasteNotice.setAttribute("role", "status");
+    this.#pasteNotice = pasteNotice;
+    this.replaceChildren(surface, notice, announcements, pasteNotice);
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
     // Pasted HTML is read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
-    const options: ViewOptions = withSchema.readPastedHtml ? withSchema : { ...withSchema, readPastedHtml: (html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? [])) };
+    const options: ViewOptions = {
+      ...withSchema,
+      readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? []))),
+      onPasteTooLarge: withSchema.onPasteTooLarge ?? ((kept) => void (pasteNotice.textContent = PASTE_NOTICES[kept])),
+    };
     this.#viewSchema = schema;
     this.#view = mountView(surface, controller, options);
     // Menus given this controller measure and focus through this view, whoever made the controller.
@@ -533,6 +548,8 @@ export class MolatEditor extends ElementBase {
     this.#noticeTimer = undefined;
     this.#notice?.remove();
     this.#notice = null;
+    this.#pasteNotice?.remove();
+    this.#pasteNotice = null;
     const isPending = this.#docChangeTimer !== undefined;
     clearTimeout(this.#docChangeTimer);
     this.#docChangeTimer = undefined;
@@ -543,6 +560,8 @@ export class MolatEditor extends ElementBase {
     this.#announce?.(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
+      // A collaborator's edit leaves it up: the person may not have read it yet.
+      if (this.#pasteNotice?.textContent && change.transaction.addToHistory !== false) this.#pasteNotice.textContent = "";
       this.#chartSources?.update(change);
       // Checked once the document settles, not on every keystroke: it reads the whole document.
       this.#scheduleNotice(this.docChangeDelay);

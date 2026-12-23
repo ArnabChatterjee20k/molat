@@ -1,7 +1,7 @@
 import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
-import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { finishDrafts, maxDepth, ReadFailure, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
@@ -15,27 +15,50 @@ import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge,
  * elements nest more than `maxDepth` levels; never throws.
  */
 export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema, undefined, options.readsUnknownByTag), schema, options));
+  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema, undefined, options.readsUnknownByTag, options.maxWork), schema, options));
 }
 
-export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget(), readsUnknownByTag = false): Draft[] {
-  const dom = parseShallow(html);
+export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget(), readsUnknownByTag = false, maxWork = Number.POSITIVE_INFINITY): Draft[] {
+  const work = new WorkBudget(maxWork);
+  const dom = parseShallow(html, work);
   const holdsBlocks = elementsHoldingBlocks(dom.children);
   // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
   const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
-  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, schema, readsUnknownByTag).blocks(dom.children, []);
+  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, work, schema, readsUnknownByTag).blocks(dom.children, []);
+}
+
+/** What one read may still cost (see ReadOptions.maxWork). */
+class WorkBudget {
+  private used = 0;
+  private readonly max: number;
+
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  /** Counts `amount` more work, failing with `too_large` past the most accepted. */
+  spend(amount: number): void {
+    this.used += amount;
+    if (this.used <= this.max) return;
+    throw new ReadFailure({ code: "too_large", message: `The HTML takes more than ${this.max} steps to read, counting its elements, attributes, comments and pieces of text.`, fix: "Read it in smaller parts, or raise the maxWork read option.", details: { maxWork: this.max } });
+  }
 }
 
 /**
  * The HTML parsed into a tree, stopping with `too_deep` as soon as more than `maxDepth` elements
- * are open: the parser's cost per element grows with the number open.
+ * are open (the parser's cost per element grows with the number open), and with `too_large` once
+ * `work` is used up, before the tree outgrows memory.
  */
-function parseShallow(html: string): Document {
+function parseShallow(html: string, work: WorkBudget): Document {
   const handler = new DomHandler();
   let open = 0;
+  const spendOne = (): void => work.spend(1);
   const openTag = handler.onopentag.bind(handler);
   const closeTag = handler.onclosetag.bind(handler);
+  const text = handler.ontext.bind(handler);
+  const comment = handler.oncomment.bind(handler);
   handler.onopentag = (name, attribs) => {
+    spendOne();
     if (++open > maxDepth) throw tooDeep("The HTML");
     openTag(name, attribs);
   };
@@ -43,7 +66,16 @@ function parseShallow(html: string): Document {
     open--;
     closeTag();
   };
-  new Parser(handler).end(html);
+  handler.ontext = (data) => {
+    spendOne();
+    text(data);
+  };
+  handler.oncomment = (data) => {
+    spendOne();
+    comment(data);
+  };
+  // Counted as they are read: one tag can hold as many as the whole input.
+  new Parser(Object.assign(handler, { onattribute: spendOne })).end(html);
   return handler.root;
 }
 
@@ -104,12 +136,14 @@ class HtmlReader {
   private readonly holdsBlocks: WeakSet<Element>;
   private readonly schema: SchemaSpec | undefined;
   private readonly budget: TableBudget;
+  private readonly work: WorkBudget;
   private readonly readsUnknownByTag: boolean;
 
-  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
+  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, work: WorkBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
     this.keepsWhitespace = keepsWhitespace;
     this.holdsBlocks = holdsBlocks;
     this.budget = budget;
+    this.work = work;
     this.schema = schema;
     this.readsUnknownByTag = readsUnknownByTag;
   }
@@ -316,6 +350,8 @@ class HtmlReader {
 
   /** The marks inside an element: its tag's mark, then what its style adds or turns off. */
   private marksOf(element: Element, outer: readonly Mark[]): Mark[] {
+    // Every element copies the marks around it, so many short runs under many marks cost their product.
+    this.work.spend(outer.length);
     let marks = [...outer];
     const tagMark = markOfElement(element.name, element.attribs);
     if (tagMark) marks = tagMark.type === "link" ? [...marks.filter((m) => m.type !== "link"), tagMark] : [...marks, tagMark];

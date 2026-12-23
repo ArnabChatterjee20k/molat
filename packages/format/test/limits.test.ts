@@ -88,6 +88,39 @@ describe("readers stay linear and never throw on hostile input", () => {
   });
 });
 
+describe("maxWork for HTML", () => {
+  const read = (html: string, maxWork: number) => fromHTML(html, schema, { maxWork, maxLength: 20_000_000 });
+
+  test("counts elements, attributes, comments and pieces of text", () => {
+    // One element, three attributes, one comment, one text.
+    const html = '<p a="1" b c>x<!-- y --></p>';
+    expect(read(html, 6).ok).toBe(true);
+    expect(read(html, 5)).toMatchObject({ ok: false, error: { code: "too_large", details: { maxWork: 5 } } });
+  });
+
+  test("counts the marks around each element", () => {
+    const html = `<p>${"<b><i><u>".repeat(5)}${"<s>x</s>".repeat(100)}`;
+    expect(read(html, 1000)).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(read(html, 2000).ok).toBe(true);
+  });
+
+  test("is not limited by default", () => {
+    expect(fromHTML("<p>x</p>".repeat(20_000), schema).ok).toBe(true);
+  });
+
+  test.each([
+    ["elements", "<b>x</b>".repeat(1_250_000)],
+    ["comments", "<!--x-->".repeat(1_250_000)],
+    ["attributes of one element", `<p ${"a b ".repeat(2_500_000)}`],
+    ["short runs under many marks", `<p>${Array.from({ length: 190 }, (_, i) => `<span data-mark="m${i}">`).join("")}${"<i>x</i>".repeat(190_000)}`],
+    ["table cells", `<table><tr>${"<td>x".repeat(2_000_000)}`],
+  ])("stops within budget on 10 MB of %s", (_, html) => {
+    const { result, ms } = timed(() => read(html, 400_000));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+});
+
 /** `unit` repeated to exactly 16 KB. */
 const kb16 = (unit: string): string => unit.repeat(Math.ceil(16_384 / unit.length)).slice(0, 16_384);
 /**

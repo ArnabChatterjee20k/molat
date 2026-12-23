@@ -289,7 +289,7 @@ describe("insertContent on hostile slices", () => {
   it("refuses over-nested, over-wide and over-long slices at once, with a code", () => {
     const deep = nested(MAX_INSERT_DEPTH + 1);
     const wide: Block[] = Array.from({ length: MAX_INSERT_BLOCKS + 1 }, (_, i) => ({ id: `w${i}`, type: "horizontal_rule" }));
-    const long: Block = { id: "t", type: "paragraph", content: Array.from({ length: 300_000 }, () => ({ text: "abcd" })) };
+    const long: Block = { id: "t", type: "paragraph", content: Array.from({ length: MAX_INSERT_TEXT / 4 + 1 }, () => ({ text: "abcd" })) };
     for (const blocks of [[deep], wide, [long]]) {
       const state = stateOf("<p>a|</p>");
       const { ms, value } = timed(() => runCommand(state, "insertContent", { blocks }, user));

@@ -25,10 +25,11 @@ export interface ReadOptions {
   /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 256 KiB: larger documents should be read in parts, or off the main thread with a larger limit. */
   readonly maxLength?: number;
   /**
-   * Markdown only: the most parsing work to accept, as estimated by one pass over the text (lines, line starts that
-   * are not plain text, and emphasis, link, table and tag delimiters). More is a `too_large` error. Default 120000, about
-   * 150 ms of parsing on a development machine; a 70 KB document with a link or emphasis every few words is under it.
-   * Raise it for input you read off the main thread.
+   * The most parsing work to accept. More is a `too_large` error. For Markdown it is estimated by one pass over the
+   * text (lines, line starts that are not plain text, and emphasis, link, table and tag delimiters); default 120000,
+   * about 150 ms of parsing on a development machine; a 70 KB document with a link or emphasis every few words is
+   * under it. For HTML it is the number of elements (each with the marks around it), attributes, comments and pieces of
+   * text, and there is no default: set it along with a larger `maxLength`. Raise it for input you read off the main thread.
    */
   readonly maxWork?: number;
   /**

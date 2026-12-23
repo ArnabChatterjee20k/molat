@@ -68,6 +68,12 @@ export interface ViewOptions {
    * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
+  /**
+   * Called when something pasted can't go in as it was copied because it is too large or can't be read:
+   * `kept` is "text" when its plain text was pasted without the formatting, "nothing" when none of it
+   * was. Tell the person. @molat/elements shows a notice.
+   */
+  readonly onPasteTooLarge?: (kept: "text" | "nothing") => void;
 }
 
 /** A document rendered into an element and kept editable through an EditorController. */
@@ -200,6 +206,7 @@ class View implements EditorView, InputHost {
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
+  readonly #onPasteTooLarge: ((kept: "text" | "nothing") => void) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
@@ -239,6 +246,7 @@ class View implements EditorView, InputHost {
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
+    this.#onPasteTooLarge = options.onPasteTooLarge;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
@@ -630,7 +638,7 @@ class View implements EditorView, InputHost {
     else if (change.from < change.to) this.run("deleteSelection");
   }
 
-  /** Pastes clipboard data: with a "paste" command, through it; else pasted HTML as blocks (when it can be read and fits), else the plain text line by line. */
+  /** Pastes clipboard data: with a "paste" command, through it; else pasted HTML as blocks (when it can be read and fits), else the plain text, each line a block, in one step. */
   #paste(html: string, text: string): void {
     if (this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
     const args = { html, text };
@@ -638,34 +646,40 @@ class View implements EditorView, InputHost {
       this.run("paste", args);
       return;
     }
-    if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html)) return;
-    // Stops at the first refused command: what follows would land somewhere unintended (or, over a
-    // selection the editor won't replace, take its place another way).
-    const lines = text.replace(/\r\n?/g, "\n").split("\n");
-    for (const [i, line] of lines.entries()) {
-      if (i > 0 && !this.run("splitBlock")) return;
-      if (line && !this.run("insertText", { text: line })) return;
+    let isTooLarge = false;
+    if (html && this.#readPastedHtml && !this.#isCaretInCode()) {
+      const result = this.#pasteBlocks(html);
+      if (result === "pasted") return;
+      isTooLarge = result === "too large";
     }
+    if (text) {
+      const pasted = this.controller.run("insertText", { text: text.replace(/\r\n?/g, "\n") });
+      if (!pasted.ok && pasted.error.code === "too_large") return this.#onPasteTooLarge?.("nothing");
+      if (!pasted.ok) return;
+    }
+    if (isTooLarge) this.#onPasteTooLarge?.(text ? "text" : "nothing");
   }
 
   /**
    * Inserts the blocks pasted HTML reads as. A block refused where the caret is gives what is in it.
-   * False, with the document untouched, when there are none or nothing in them fits.
+   * Unless "pasted", the document is untouched: the HTML can't be read or holds too much ("too large"),
+   * or there is nothing in it that fits.
    */
-  #pasteBlocks(html: string): boolean {
+  #pasteBlocks(html: string): "pasted" | "too large" | "nothing fits" {
     let blocks: readonly Block[] | null;
     try {
       blocks = this.#readPastedHtml!(html);
     } catch {
-      return false;
+      return "too large";
     }
-    if (!blocks || blocks.length === 0) return false;
+    if (!blocks) return "too large";
+    if (blocks.length === 0) return "nothing fits";
     const pasted = this.controller.run("insertContent", { blocks });
-    if (pasted.ok) return true;
-    if (pasted.error.code === "too_large") return false;
+    if (pasted.ok) return "pasted";
+    if (pasted.error.code === "too_large") return "too large";
     const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some }), this.#schema?.defaultBlock ?? "paragraph");
     const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
-    return saysSomething && this.run("insertContent", { blocks: fitting });
+    return saysSomething && this.run("insertContent", { blocks: fitting }) ? "pasted" : "nothing fits";
   }
 
   handleShortcut(event: KeyboardEvent): boolean {

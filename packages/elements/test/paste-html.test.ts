@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { toHTML } from "@molat/format";
-import { defaultSchemaSpec, tableGrid } from "@molat/engine";
+import { defaultSchemaSpec, MAX_INSERT_BLOCKS, tableGrid } from "@molat/engine";
 import { MolatEditor } from "../src/editor.ts";
 import { readPastedHtml, withoutUnknownNames } from "../src/paste-html.ts";
 
@@ -182,6 +182,60 @@ describe("pasting an unknown container and a table", () => {
   });
 });
 
+/** `count` paragraphs as Google Docs puts them on the clipboard: every piece of text with a long style. */
+function googleDocsHtml(count: number): string {
+  const style = (weight: number) => `font-size:11pt;font-family:Arial,sans-serif;color:#000000;background-color:transparent;font-weight:${weight};font-style:normal;font-variant:normal;text-decoration:none;vertical-align:baseline;white-space:pre;white-space:pre-wrap;`;
+  const line = (i: number) => `<p dir="ltr" style="line-height:1.38;margin-top:0pt;margin-bottom:0pt;"><span style="${style(400)}">Paragraph ${i} has </span><span style="${style(700)}">bold text</span><span style="${style(400)}"> in it.</span></p>`;
+  return `<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1">${Array.from({ length: count }, (_, i) => line(i)).join("")}</b>`;
+}
+
+const pasteNotice = (element: MolatEditor) => element.querySelector<HTMLElement>(".molat-paste-notice")!;
+
+describe("pasting a long document", () => {
+  it("keeps the formatting of 3,000 paragraphs from Google Docs, as one undo step", () => {
+    const { element, controller } = mount();
+    const source = googleDocsHtml(3000);
+    expect(source.length).toBeGreaterThan(2_000_000);
+    paste(element, { "text/html": source, "text/plain": "plain" });
+    expect(controller.doc.blocks).toHaveLength(3000);
+    expect(marksIn(controller.doc.blocks)).toHaveLength(3000);
+    expect(pasteNotice(element).textContent).toBe("");
+    controller.run("undo");
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
+  });
+
+  it("reads 10,000 of them within the time budget", () => {
+    const source = googleDocsHtml(10_000);
+    readPastedHtml(source);
+    const { ms, value } = timeFastest(() => readPastedHtml(source));
+    expect(value).toHaveLength(10_000);
+    // Forty times the length the budget is meant for (a few hundred KB).
+    expect(ms).toBeLessThan(4 * timeBudgetMs());
+  });
+
+  it("says so when the formatting had to be left out, until the next edit", () => {
+    const { element, controller } = mount();
+    const notice = pasteNotice(element);
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toBe("");
+    paste(element, { "text/html": "<div>".repeat(300) + "x", "text/plain": "x" });
+    expect(textOf(controller.doc.blocks[0]!)).toBe("abx");
+    expect(notice.textContent).toContain("pasted as plain text");
+    // A collaborator's edit leaves it up.
+    controller.applyRemote({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "r" }] }], actor: { kind: "user", id: "peer" }, addToHistory: false });
+    expect(notice.textContent).toContain("pasted as plain text");
+    controller.run("insertText", { text: "y" });
+    expect(notice.textContent).toBe("");
+  });
+
+  it("says so when nothing could be pasted", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/plain": "\n".repeat(MAX_INSERT_BLOCKS) });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+  });
+});
+
 describe("pasting hostile HTML", () => {
   /** Runs `work` once to warm up, then times the fastest of three runs. */
   function timed<T>(work: () => T): { ms: number; value: T } {
@@ -194,7 +248,11 @@ describe("pasting hostile HTML", () => {
     ["repeated open tags", "<b>".repeat(80_000) + "x"],
     ["unclosed comments", "<!--".repeat(60_000)],
     ["unmatched markup", "<a href=".repeat(20_000) + "<p>".repeat(20_000)],
-    ["very many blocks", "<p>a</p>".repeat(30_000)],
+    ["very many blocks", "<p>a</p>".repeat(MAX_INSERT_BLOCKS + 1)],
+    ["many short runs under many marks", Array.from({ length: 190 }, (_, i) => `<span data-mark="m${i}">`).join("") + "<i>x</i>".repeat(200_000)],
+    ["one tag with very many attributes", `<p ${Array.from({ length: 700_000 }, (_, i) => `a${i}`).join(" ")}>x</p>`],
+    ["markup up to the longest read", "<b>x</b>".repeat(1_249_999)],
+    ["HTML longer than is read", "<p>a</p>".repeat(1_250_001)],
     ["many items in one list", "<ul>" + "<li>a</li>".repeat(20_000) + "</ul>"],
   ];
 

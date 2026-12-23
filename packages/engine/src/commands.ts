@@ -19,7 +19,7 @@ import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
-import { insertContentAt, readSlice } from "./insert-content.ts";
+import { insertContentAt, MAX_INSERT_BLOCKS, MAX_INSERT_TEXT, readSlice, tooLarge } from "./insert-content.ts";
 import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
@@ -1167,6 +1167,7 @@ function focusPoint(d: Draft): Point {
 function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const text = args.text;
   if (typeof text !== "string" || text.length === 0) return badArgs("insertText", "text must be a non-empty string.", 'Pass { text: "..." }.');
+  if (text.length > MAX_INSERT_TEXT) return tooLarge(`text is longer than ${MAX_INSERT_TEXT} characters.`);
   replaceSelectionWithCaret(d);
   let point = requireCaret(d);
   const target = block(d, point.blockId);
@@ -1175,17 +1176,38 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const marks = typingMarks(d, point);
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
-  lines.forEach((line, i) => {
-    if (i > 0) {
-      setCaret(d, point);
-      splitBlockCommand(d, false);
-      point = requireCaret(d);
-    }
+  if (lines.length > MAX_INSERT_BLOCKS) return tooLarge(`text has more than ${MAX_INSERT_BLOCKS} lines.`);
+  const insertLine = (line: string): void => {
     if (line.length === 0) return;
-    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [marks.length ? { text: line, marks } : { text: line }] });
+    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [textRun(line, marks)] });
     point = { blockId: point.blockId, offset: point.offset + line.length };
-  });
+  };
+  insertLine(lines[0]!);
+  if (lines.length > 1) {
+    // Split once, as Enter does, so the text after the caret isn't moved again for every line.
+    setCaret(d, point);
+    splitBlockCommand(d, false);
+    point = requireCaret(d);
+    insertLinesBefore(d, point.blockId, lines.slice(1, -1), marks);
+    insertLine(lines[lines.length - 1]!);
+  }
   setCaret(d, point);
+}
+
+const textRun = (text: string, marks: readonly Mark[]): Inline => (marks.length > 0 ? { text, marks } : { text });
+
+/** Puts each line in a block of its own before the text block `id`, of its type; in a list, each in an item of its own before that block's item. */
+function insertLinesBefore(d: Draft, id: BlockId, lines: readonly string[], marks: readonly Mark[]): void {
+  if (lines.length === 0) return;
+  const { type, attrs } = block(d, id);
+  const { parentId } = placeOf(view(d), id)!;
+  const itemId = isItem(d, parentId) ? parentId! : null;
+  const itemType = itemId === null ? null : shellOf(view(d), itemId)!.type;
+  const place = placeOf(view(d), itemId ?? id)!;
+  lines.forEach((line, i) => {
+    const text: Block = { id: newBlockId(d), type, ...(attrs ? { attrs } : {}), content: line.length > 0 ? [textRun(line, marks)] : [] };
+    step(d, { type: "insert_block", parentId: place.parentId, index: place.index + i, block: itemType === null ? text : { id: newBlockId(d), type: itemType, children: [text] } });
+  });
 }
 
 function refuseWhileSuggesting(what: string): never {
