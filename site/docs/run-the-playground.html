@@ -87,6 +87,7 @@
 <p>The first page shows two <code>&lt;molat-editor&gt;</code> panes, Ana and Ben, on one document. Each keeps its own Yjs copy, and the copies send each other every change, as two people would through a server.</p>
 <ul>
 <li>Select text for the bubble menu, type <kbd>/</kbd> on an empty line for blocks, and use the toolbar for marks, lists, links and tables.</li>
+<li>Type <kbd>:</kbd> and a letter or two of a name, such as <code>:roc</code>, to pick an emoji at the caret, or write its whole name, <code>:rocket:</code>. The slash menu's <strong>Emoji</strong> opens the same list.</li>
 <li>Press <kbd>Ctrl/⌘ Alt M</kbd> on a selection to comment. Threads show in the comment panel under each pane.</li>
 <li>Undo with <kbd>Ctrl/⌘ Z</kbd>: each pane undoes only its own edits.</li>
 <li><strong>Go offline</strong> cuts Ana's connection: neither pane gets the other's edits, the sync status badge (<code>&lt;molat-sync-status&gt;</code>) says so, and the number of Ana's changes waiting shows beside it. She can still read comment threads, reply and resolve; those wait too, but a new thread needs the connection. Go back online, and the two copies merge and her replies are sent. <a href="offline-sync.html">Offline sync</a> covers the provider that does this with a server.</li>

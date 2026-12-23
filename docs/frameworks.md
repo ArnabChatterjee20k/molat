@@ -1,6 +1,6 @@
 # Molat in React, Vue, Svelte, Angular and plain HTML
 
-Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-table-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
+Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-emoji-menu>`, `<molat-link-popover>`, `<molat-table-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
 
 Every React, Vue and Svelte example below is copied from a test fixture in `packages/elements/test/frameworks/fixtures/`. A test fails if this page and the fixture drift apart.
 
@@ -202,6 +202,19 @@ export class EditorComponent {
 ```
 
 This example isn't tested in this repo: Angular isn't one of its dependencies.
+
+## Emoji menu
+
+Add `<molat-emoji-menu>` beside the slash menu, with the same `surface` and `controller`:
+
+```html
+<molat-slash-menu surface="notes"></molat-slash-menu>
+<molat-emoji-menu surface="notes"></molat-emoji-menu>
+```
+
+Typing `:` and at least two letters at the start of a word lists the emoji whose name or keywords match; the arrow keys and Enter (or Tab, or a click) put one in place of what was typed, and one undo brings that back. A name written in full with both colons, such as `:tada:` or `:+1:`, becomes its emoji at once. `:)`, `10:30`, `http://` and `a:b` are left alone, and nothing happens in code. While the page has this menu, the slash menu also lists "Emoji", which opens it.
+
+An emoji is plain text in the document, so every format and older client reads it. The list of about 1,400 emoji is a separate chunk that loads the first time the menu opens. Names are in English.
 
 ## Plain HTML
 
