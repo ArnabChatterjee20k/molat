@@ -519,10 +519,10 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   return { blockId: targetId, offset: joinOffset };
 }
 
-/** The index of the block before `index`, or -1; while suggesting or resolving, what is suggested for removal is gone already. */
+/** The index of the block before `index`, or -1. A former place is none; while suggesting or resolving, what is suggested for removal is gone already. */
 function indexBefore(d: Draft, siblings: readonly Block[], index: number): number {
   let before = index - 1;
-  while ((d.suggest || d.isResolving) && before >= 0 && isGone(siblings[before]!)) before--;
+  while (before >= 0 && (d.suggest || d.isResolving ? isGone : isFormerPlace)(siblings[before]!)) before--;
   return before;
 }
 
@@ -2271,8 +2271,13 @@ function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
     if (!current) continue;
     // One new container may be in another.
     for (let around = goingContainer(d, id, resolving); around; around = goingContainer(d, id, resolving)) {
-      const from = parentOf(d, id);
-      const lifted = liftOut(d, id, around.id, before.get(id));
+      // A line someone made directly in a new list stays an item, when what it follows went back to a list.
+      const itemId = parentOf(d, id)!;
+      const isOwnItem = isItem(d, itemId) && isWithin(view(d), itemId, around.id) && shellOf(view(d), itemId)!.suggestion === undefined;
+      const follows = isOwnItem ? itemToFollow(d, itemId, around.id, before.get(id)) : null;
+      const lifting = follows === null ? id : itemId;
+      const from = parentOf(d, lifting);
+      const lifted = liftOut(d, lifting, around.id, follows ?? before.get(id));
       if (!lifted.ok) throw new Abort(lifted.error);
       if (!lifted.value) break;
       removeEmptyAncestors(d, from);
@@ -2281,6 +2286,15 @@ function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
     // What it was split off is gone, so there is nothing left to join it to.
     else if (current.suggestion?.kind === "split") step(d, { type: "set_block", blockId: id, suggestion: null });
   }
+}
+
+/** The item that `after` is or is right in, when it is in a list outside `containerId` that can hold the item `itemId` too. */
+function itemToFollow(d: Draft, itemId: BlockId, containerId: BlockId, after: BlockId | undefined): BlockId | null {
+  if (after === undefined) return null;
+  const item = isItem(d, after) ? after : parentOf(d, after);
+  if (item === null || !isItem(d, item) || isWithin(view(d), item, containerId)) return null;
+  const list = shellOf(view(d), parentOf(d, item)!)!;
+  return d.state.schema.listItems.get(list.type) === shellOf(view(d), itemId)!.type ? item : null;
 }
 
 /** The text block a suggested split came from, when it is still a text block, and isn't a new one that goes too. */

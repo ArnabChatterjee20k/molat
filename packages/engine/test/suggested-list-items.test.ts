@@ -164,6 +164,42 @@ describe("a suggested change to a list item", () => {
   });
 });
 
+describe("direct edits by someone else next to a suggested Tab", () => {
+  const list = (...lines: string[]): Doc => ({ blocks: [bullets("l", ...lines.map((line) => item(`${line}-item`, p(line, line)))), p("end", "the end")] });
+  const lines = (doc: Doc) => {
+    const found: string[] = [];
+    const visit = (blocks: readonly Block[], depth: number) => {
+      for (const block of blocks) {
+        if (block.content) found.push(`${"  ".repeat(depth)}${block.content.map((inline) => ("text" in inline ? inline.text : "")).join("")}`);
+        visit(block.children ?? [], block.type === "list_item" ? depth + 1 : depth);
+      }
+    };
+    visit(doc.blocks, 0);
+    return found;
+  };
+  const tabbed = () => {
+    const editor = editorOn(list("apple", "banana", "papaya"), true);
+    take(editor, [caret("banana"), ["indent"]]);
+    return editor.doc;
+  };
+
+  it("Tab on the item after it goes under the item before, not under the former place", () => {
+    const direct = editorOn(tabbed(), false, bo);
+    take(direct, [caret("papaya"), ["indent"]]);
+    expect(lines(resolve(direct.doc, true))).toEqual(["  apple", "    banana", "    papaya", "the end"]);
+    expect(lines(resolve(direct.doc, false))).toEqual(["  apple", "  banana", "  papaya", "the end"]);
+  });
+
+  it("items made in it with Enter stay items after it, accepted or rejected", () => {
+    const direct = editorOn(tabbed(), false, bo);
+    take(direct, [caret("banana", 6), ["splitBlock"], ["insertText", { text: "bread" }], ["splitBlock"], ["insertText", { text: "pear" }]]);
+    expect(lines(resolve(direct.doc, true))).toEqual(["  apple", "    banana", "    bread", "    pear", "  papaya", "the end"]);
+    const rejected = resolve(direct.doc, false);
+    expect(lines(rejected)).toEqual(["  apple", "  banana", "  bread", "  pear", "  papaya", "the end"]);
+    expect(rejected.blocks[0]!.children).toHaveLength(5);
+  });
+});
+
 describe("accepting a join that empties an item with someone else's change (#722)", () => {
   function joinedOutOfMoved(): { doc: Doc; join: string; move: string } {
     const moving = editorOn(shopping(), true, bo);
