@@ -241,8 +241,10 @@ An emoji is plain text in the document, so every format and older client reads i
 `<molat-mention-menu>` lists people when someone types `@` at the start of a word. Set `people` from your code; until then the menu never opens and the slash menu doesn't offer it.
 
 ```ts
+import type { MolatEditor } from "@molat/elements";
+
 const mentions = document.querySelector("molat-mention-menu")!;
-mentions.controller = controller;
+mentions.controller = document.querySelector<MolatEditor>("#notes")!.controller;
 mentions.surface = "notes";
 
 // Everyone, when the list is short.
