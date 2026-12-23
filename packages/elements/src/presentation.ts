@@ -1,12 +1,12 @@
 import { findPlace, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
-import type { Doc, EditorChange, EditorController } from "@molat/engine";
+import type { BlockDefinition, Doc, EditorChange, EditorController } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
-import { renderReadOnly, type ReadOnlyBlocks } from "@molat/view";
 import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/listbox";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts";
+import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
 import { clampIndex as clamp, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
 
 type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
@@ -51,6 +51,7 @@ export class MolatPresentation extends EditorElement {
   #slides: Slide[] = [];
   #index = 0;
   #doc: Doc | null = null;
+  #customBlocks: readonly BlockDefinition[] = [];
   #digits = "";
   #pointer: { x: number; y: number; type: string } | null = null;
   #enteredFullscreen = false;
@@ -69,7 +70,7 @@ export class MolatPresentation extends EditorElement {
     status: HTMLElement;
     overview: HTMLElement;
     list: ListboxElement;
-    blocks: ReadOnlyBlocks;
+    blocks: SlideBlocks;
   };
 
   /** The deck as it is now. */
@@ -80,6 +81,18 @@ export class MolatPresentation extends EditorElement {
   /** The slide on screen, from 0. */
   get index(): number {
     return this.#index;
+  }
+
+  /** The app's own blocks (from `defineBlock`), drawn on slides by their elements, as the editor's `viewOptions.customBlocks`. Charts need no entry here. */
+  get customBlocks(): readonly BlockDefinition[] {
+    return this.#customBlocks;
+  }
+
+  set customBlocks(blocks: readonly BlockDefinition[]) {
+    this.#customBlocks = blocks;
+    if (!this.#parts) return;
+    this.#parts.blocks.setCustomBlocks(blocks);
+    this.#fit();
   }
 
   get isOpen(): boolean {
@@ -196,7 +209,10 @@ export class MolatPresentation extends EditorElement {
   attributeChangedCallback(name: string): void {
     if (name === "presenter-channel" && this.isConnected) this.#connectPresenter();
     if (!this.#parts) return;
-    if (name === "theme") this.#parts.content.dataset.theme = this.getAttribute("theme") ?? "light";
+    if (name === "theme") {
+      this.#parts.content.dataset.theme = this.getAttribute("theme") ?? "light";
+      this.#parts.blocks.setTheme(this.getAttribute("theme"));
+    }
     if (name === "heading-level" || name === "notes-type") {
       this.#doc = null;
       this.#readDoc();
@@ -232,7 +248,7 @@ export class MolatPresentation extends EditorElement {
       status: this.querySelector<HTMLElement>("[role=status]")!,
       overview: this.querySelector<HTMLElement>(".molat-overview")!,
       list: this.querySelector<ListboxElement>("ui-listbox")!,
-      blocks: renderReadOnly(body),
+      blocks: slideBlocks(body, { customBlocks: this.#customBlocks, theme: this.getAttribute("theme") }),
     };
     const { dialog, content, stage, list } = this.#parts;
     body.addEventListener("click", (event) => this.#followBlockLink(event));
@@ -406,13 +422,13 @@ export class MolatPresentation extends EditorElement {
     const slide = this.#slides[this.#index];
     const total = this.#slides.length;
     if (!slide) {
-      blocks.update([]);
+      blocks.update([], { blocks: [] });
       section.setAttribute("aria-label", "No slides");
       counter.textContent = "";
       if (announce) status.textContent = "Nothing to present";
       return;
     }
-    blocks.update(slide.title ? [slide.title, ...slide.body] : slide.body);
+    blocks.update(slide.title ? [slide.title, ...slide.body] : slide.body, this.#doc ?? { blocks: [] });
     const title = slideTitleText(slide);
     const label = `Slide ${this.#index + 1} of ${total}${title ? `: ${title}` : ""}`;
     section.setAttribute("aria-label", label);
@@ -546,3 +562,9 @@ export interface MolatPresentation {
 }
 
 define("molat-presentation", MolatPresentation);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-presentation": MolatPresentation;
+  }
+}

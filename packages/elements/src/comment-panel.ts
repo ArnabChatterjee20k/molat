@@ -2,9 +2,10 @@ import type { CommentStore, CommentThread } from "@molat/backend";
 import { findCommentThreads, type EditorChange, type EditorController } from "@molat/engine";
 import { detachedSelection, threadSelection } from "./comment-text.ts";
 import { documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
-import { authorLabel, textElement, timeElement } from "./comment-view.ts";
+import { commentAuthorName, type AuthorNames } from "@molat/view";
+import { textElement, timeElement } from "./comment-view.ts";
 import { define, EditorElement, findCommentPopover, setMarkup } from "./editor-element.ts";
-import { focusText } from "./shown-views.ts";
+import { authorNamesOf, focusText } from "./shown-views.ts";
 
 /** The most threads one list shows; a document can hold far more, and one list stays quick to build. */
 export const MAX_LISTED_THREADS = 500;
@@ -20,6 +21,8 @@ export class MolatCommentPanel extends EditorElement {
   protected static override readonly earlyProperties = ["controller", "store", "documentId"];
 
   #store: CommentStore | null = null;
+  /** What the authors shown were named with. */
+  #names: AuthorNames | null = null;
   #documentId: string | null = null;
   #source: { readonly list: DocumentThreads; readonly stop: () => void } | null = null;
   /** The thread ids the document's text carries now, and their order; null before the first look. */
@@ -85,8 +88,12 @@ export class MolatCommentPanel extends EditorElement {
     });
   }
 
-  protected update(_controller: EditorController, change?: EditorChange): void {
+  protected update(controller: EditorController, change?: EditorChange): void {
+    const names = authorNamesOf(controller);
+    const isRenamed = names !== this.#names;
+    this.#names = names;
     this.#attachSource();
+    if (isRenamed) this.#render();
     // The first look is at once; after that, one look per burst of typing.
     if (!change) this.#scan();
     else if (change.docChanged && !this.#isScanQueued) {
@@ -204,7 +211,7 @@ export class MolatCommentPanel extends EditorElement {
       if (first) button.append(textElement(doc, "span", "molat-comment-excerpt", first.body));
       const meta = doc.createElement("span");
       meta.className = "molat-comment-meta";
-      if (first) meta.append(textElement(doc, "span", "molat-comment-author", authorLabel(first.author)));
+      if (first) meta.append(textElement(doc, "span", "molat-comment-author", commentAuthorName(first.author, this.#names)));
       const time = first ? timeElement(doc, first.createdAt) : null;
       if (time) meta.append(time);
       const replies = thread.comments.length - 1;

@@ -1,7 +1,7 @@
 // The views each controller is shown in. A controller a host made itself (createEditor, bound to
 // Yjs) can't measure or focus; the <molat-editor> showing it can, so menus ask through here.
 import type { BlockId, EditorController, Rect, Selection } from "@molat/engine";
-import type { EditorView } from "@molat/view";
+import type { AuthorNames, EditorView } from "@molat/view";
 
 interface Showing {
   /** Every view showing the controller, oldest first. */
@@ -31,12 +31,12 @@ export function startShowing(controller: EditorController, view: EditorView, own
   stopListening.get(view)?.();
   const onFocus = () => {
     record.focused = view;
-    tellReadOnlyChange(controller);
+    tellAnswersChange(controller);
   };
   view.dom.addEventListener("focusin", onFocus);
   stopListening.set(view, () => view.dom.removeEventListener("focusin", onFocus));
   if (view.dom.contains(view.dom.ownerDocument.activeElement)) record.focused = view;
-  tellReadOnlyChange(controller);
+  tellAnswersChange(controller);
 }
 
 export function stopShowing(controller: EditorController, view: EditorView): void {
@@ -49,32 +49,46 @@ export function stopShowing(controller: EditorController, view: EditorView): voi
   if (showing.focused === view) showing.focused = null;
   if (showing.owner === view) showing.owner = null;
   if (showing.views.length === 0) showings.delete(controller);
-  tellReadOnlyChange(controller);
+  tellAnswersChange(controller);
 }
 
-/** Who to tell when a controller's text becomes read-only or editable, and what they were told last. */
-const readOnlyWatches = new WeakMap<EditorController, { readonly listeners: Set<() => void>; isReadOnly: boolean }>();
+/** What the controls of a controller draw differently for: whether its text is read-only, and what its authors are called. */
+interface Answers {
+  readonly isReadOnly: boolean;
+  readonly authorNames: AuthorNames | null;
+}
+
+/** Who to tell when a controller's answers change, and what they were told last. */
+const answerWatches = new WeakMap<EditorController, { readonly listeners: Set<() => void>; last: Answers }>();
+
+const answersOf = (controller: EditorController): Answers => ({ isReadOnly: isReadOnly(controller), authorNames: authorNamesOf(controller) });
 
 /** Whether the view answering for a controller is read-only. False when none shows it. */
 export function isReadOnly(controller: EditorController): boolean {
   return viewOf(controller)?.isReadOnly ?? false;
 }
 
-/** Calls `listener` whenever `isReadOnly(controller)` has changed, until the returned function is called. */
-export function onReadOnlyChange(controller: EditorController, listener: () => void): () => void {
-  let watch = readOnlyWatches.get(controller);
-  if (!watch) readOnlyWatches.set(controller, (watch = { listeners: new Set(), isReadOnly: isReadOnly(controller) }));
+/** How the view answering for a controller finds the names of authors, or null when it shows their ids. */
+export function authorNamesOf(controller: EditorController): AuthorNames | null {
+  return viewOf(controller)?.authorNames ?? null;
+}
+
+/** Calls `listener` whenever `isReadOnly` or `authorNamesOf` has changed for the controller, until the returned function is called. */
+export function onAnswersChange(controller: EditorController, listener: () => void): () => void {
+  let watch = answerWatches.get(controller);
+  if (!watch) answerWatches.set(controller, (watch = { listeners: new Set(), last: answersOf(controller) }));
   const { listeners } = watch;
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/** Tells the controls of a controller when its answer changed: another view answers for it, or its view was switched. */
-export function tellReadOnlyChange(controller: EditorController): void {
-  const watch = readOnlyWatches.get(controller);
-  const now = isReadOnly(controller);
-  if (!watch || watch.isReadOnly === now) return;
-  watch.isReadOnly = now;
+/** Tells the controls of a controller when its answers changed: another view answers for it, or its view was switched. */
+export function tellAnswersChange(controller: EditorController): void {
+  const watch = answerWatches.get(controller);
+  if (!watch) return;
+  const now = answersOf(controller);
+  if (watch.last.isReadOnly === now.isReadOnly && watch.last.authorNames === now.authorNames) return;
+  watch.last = now;
   for (const listener of [...watch.listeners]) listener();
 }
 

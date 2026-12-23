@@ -50,6 +50,9 @@ interface OutlineEntry {
   readonly children: OutlineEntry[];
 }
 
+/** How many pages are compressed at the same time. */
+const pagesAtOnce = 16;
+
 export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
   const file = new PdfFile();
   const catalog = file.allocate();
@@ -122,9 +125,12 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
   resources += ">>";
   const resourcesId = file.add(resources);
 
+  let compressed: Uint8Array[] = [];
   for (let pageIndex = 0; pageIndex < input.pages.length; pageIndex++) {
+    const inBatch = pageIndex % pagesAtOnce;
+    if (inBatch === 0) compressed = await Promise.all(contents.slice(pageIndex, pageIndex + pagesAtOnce).map((page) => deflate(latin1(page))));
     const content = file.allocate();
-    file.setStream(content, " /Filter /FlateDecode", await deflate(latin1(contents[pageIndex]!)));
+    file.setStream(content, " /Filter /FlateDecode", compressed[inBatch]!);
     const annots: number[] = [];
     for (const link of pageLinks) {
       if (link.page !== pageIndex) continue;

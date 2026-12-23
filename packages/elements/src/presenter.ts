@@ -1,10 +1,10 @@
 import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
-import type { Block, Doc, EditorChange, EditorController } from "@molat/engine";
+import type { Block, BlockDefinition, Doc, EditorChange, EditorController } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
-import { renderReadOnly, type ReadOnlyBlocks } from "@molat/view";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts";
+import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
 import { clampIndex, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
 
 /** How long the presenter window trusts its own move over what the deck last said. */
@@ -17,7 +17,7 @@ export type AudienceState = "unknown" | "showing" | "closed";
 interface Frame {
   readonly slide: HTMLElement;
   readonly body: HTMLElement;
-  readonly blocks: ReadOnlyBlocks;
+  readonly blocks: SlideBlocks;
 }
 
 /**
@@ -32,6 +32,7 @@ export class MolatPresenter extends EditorElement {
   #slides: Slide[] = [];
   #index = 0;
   #doc: Doc | null = null;
+  #customBlocks: readonly BlockDefinition[] = [];
   #channel: PresenterChannel | null = null;
   #audience: AudienceState = "unknown";
   /** A move made here that the deck hasn't confirmed yet, so older news from the deck doesn't undo it. */
@@ -49,7 +50,7 @@ export class MolatPresenter extends EditorElement {
     current: Frame;
     next: Frame;
     nextEmpty: HTMLElement;
-    notes: ReadOnlyBlocks;
+    notes: SlideBlocks;
     notesEmpty: HTMLElement;
   };
 
@@ -63,6 +64,18 @@ export class MolatPresenter extends EditorElement {
 
   get audience(): AudienceState {
     return this.#audience;
+  }
+
+  /** The app's own blocks (from `defineBlock`), drawn on slides by their elements, as the editor's `viewOptions.customBlocks`. Charts need no entry here. */
+  get customBlocks(): readonly BlockDefinition[] {
+    return this.#customBlocks;
+  }
+
+  set customBlocks(blocks: readonly BlockDefinition[]) {
+    this.#customBlocks = blocks;
+    if (!this.#parts) return;
+    for (const shown of [this.#parts.current.blocks, this.#parts.next.blocks, this.#parts.notes]) shown.setCustomBlocks(blocks);
+    this.#fit();
   }
 
   /** Time on the timer, in milliseconds. */
@@ -120,7 +133,10 @@ export class MolatPresenter extends EditorElement {
   attributeChangedCallback(name: string): void {
     if (name === "channel" && this.isConnected) this.#connectChannel();
     if (!this.#parts) return;
-    if (name === "theme") this.#parts.root.dataset.theme = this.getAttribute("theme") ?? "light";
+    if (name === "theme") {
+      this.#parts.root.dataset.theme = this.getAttribute("theme") ?? "light";
+      for (const shown of [this.#parts.current.blocks, this.#parts.next.blocks]) shown.setTheme(this.getAttribute("theme"));
+    }
     if (name === "heading-level" || name === "notes-type") {
       this.#doc = null;
       this.#readDoc();
@@ -164,7 +180,7 @@ export class MolatPresenter extends EditorElement {
     const frameParts = (section: string): Frame => {
       const slide = this.querySelector<HTMLElement>(`.molat-presenter-${section} .molat-slide`)!;
       const body = slide.querySelector<HTMLElement>(".molat-slide-body")!;
-      return { slide, body, blocks: renderReadOnly(body) };
+      return { slide, body, blocks: slideBlocks(body, { customBlocks: this.#customBlocks, theme: this.getAttribute("theme") }) };
     };
     const notesBody = this.querySelector<HTMLElement>(".molat-presenter-notes-body")!;
     this.#parts = {
@@ -177,7 +193,7 @@ export class MolatPresenter extends EditorElement {
       next: frameParts("next-slide"),
       nextEmpty: this.querySelector<HTMLElement>(".molat-presenter-next-slide .molat-presenter-empty")!,
       // A notes block shows as a plain group; its children render as usual.
-      notes: renderReadOnly(notesBody, { blocks: { notes: (_block, doc) => ({ dom: doc.createElement("div") }) } }),
+      notes: slideBlocks(notesBody, { customBlocks: this.#customBlocks, theme: "dark", blocks: { notes: (_block, doc) => ({ dom: doc.createElement("div") }) } }),
       notesEmpty: this.querySelector<HTMLElement>(".molat-presenter-notes .molat-presenter-empty")!,
     };
     this.querySelector('[data-step="previous"]')!.addEventListener("click", () => this.previous());
@@ -281,11 +297,12 @@ export class MolatPresenter extends EditorElement {
     const slide = this.#slides[this.#index];
     const following = this.#slides[this.#index + 1];
     const total = this.#slides.length;
-    current.blocks.update(slide ? onScreen(slide) : []);
-    next.blocks.update(following ? onScreen(following) : []);
+    const doc = this.#doc ?? { blocks: [] };
+    current.blocks.update(slide ? onScreen(slide) : [], doc);
+    next.blocks.update(following ? onScreen(following) : [], doc);
     next.slide.hidden = !following;
     nextEmpty.hidden = !!following || !slide;
-    notes.update(slide ? slide.notes : []);
+    notes.update(slide ? slide.notes : [], doc);
     notesEmpty.hidden = !slide || slide.notes.length > 0;
     if (slide) {
       const title = slideTitleText(slide);
@@ -341,3 +358,9 @@ export function formatElapsed(ms: number): string {
 }
 
 define("molat-presenter", MolatPresenter);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-presenter": MolatPresenter;
+  }
+}

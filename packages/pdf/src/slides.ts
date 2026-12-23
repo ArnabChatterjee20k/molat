@@ -1,12 +1,13 @@
 // Molat Doc → PDF with one 16:9 page per slide. Slides come from toSlides, the same split as the
 // presentation element and the PPTX export. Speaker notes are drawn only on notes pages, when asked for.
-import { withSuggestionsResolved, withContentsWritten } from "@molat/engine";
+import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
+import { resolveChartSources } from "@molat/charts";
 import type { Block, Doc } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import { createFontSet } from "./fonts/faces.ts";
-import { checkExportSize, imageAlts, loadImages, marginsOf, pageText, type PdfExportOptions } from "./export.ts";
+import { checkExportSize, imageAlts, loadImages, marginsOf, maxTextLength, pageText, type PdfExportOptions } from "./export.ts";
 import { fromDataUrl } from "./image.ts";
-import { layoutBlocks, type ImageSkipReason, type StructNode } from "./layout/blocks.ts";
+import { checkTallRowPages, layoutBlocks, type ImageSkipReason, type StructNode } from "./layout/blocks.ts";
 import { paginate } from "./layout/pages.ts";
 import { writeDocument, type PageItem } from "./pdf/document.ts";
 
@@ -30,6 +31,8 @@ const smallestSlideFontSize = 8;
 /** A slide that takes several pages anyway is set in this easier size. */
 const continuedFontSize = 12;
 const slideMargin = 48;
+/** The share of the page a chart is high, as on screen. */
+const chartHeight = 0.62;
 /** A slide taller than this many pages goes on over several without trying to fit one. */
 const maxOverflow = 6;
 /** Longest title repeated above a slide's later pages. */
@@ -47,7 +50,8 @@ const repeatedTitleRoom = 24;
  */
 export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
   checkExportSize(input);
-  const doc = withContentsWritten(withSuggestionsResolved(input, options.suggestions ?? "original"));
+  // As in exportPdf: a chart that follows a table is drawn with the table's data as it is now.
+  const doc = withContentsWritten(resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"), { maxCharacters: maxTextLength }));
   checkExportSize(doc);
   const level = options.headingLevel;
   const slides = toSlides(doc, {
@@ -74,13 +78,14 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
   const root: StructNode = { role: "Document", children: [] };
   const pageItems: PageItem[][] = [];
+  let tallRowPages = 0;
   for (const { blocks, fontSize: textSize, title } of pageContent) {
-    // Images are scaled down to `imageHeight`, so a picture does not push the title off the page.
-    const layOut = (fontSize: number, imageHeight: number) => {
-      const laid = layoutBlocks(blocks, { fonts, images: sources, ...column, height: imageHeight, fontSize });
+    // Images and charts are drawn at `share` of their size and at most that share of the page, so they shrink with the text.
+    const layOut = (fontSize: number, share: number) => {
+      const laid = layoutBlocks(blocks, { fonts, images: sources, ...column, height: column.height * share, pictureScale: share, chartHeight: page.height * chartHeight, fontSize });
       return { ...laid, pages: paginate(laid.fragments, column.height) };
     };
-    let laid = layOut(textSize, column.height);
+    let laid = layOut(textSize, 1);
     if (laid.pages.length > 1) {
       // Shrink everything in one step: height grows at least in step with the size, so this ratio fits.
       const height = laid.fragments.reduce((sum, fragment) => sum + fragment.spaceBefore + fragment.height, 0);
@@ -89,11 +94,13 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
       // Text more than six times too tall would not fit even at the smallest size.
       if (height <= maxOverflow * column.height) {
         const fitted = Math.max(smallest, textSize * Math.min(ratio, 1));
-        laid = layOut(fitted, column.height * Math.max(Math.min(ratio, 1), 0.1));
+        laid = layOut(fitted, Math.max(Math.min(ratio, 1), 0.1));
       }
       // Smaller type that still takes several pages is only hard to read.
-      if (laid.pages.length > 1) laid = layOut(Math.min(continuedFontSize, textSize), column.height);
+      if (laid.pages.length > 1) laid = layOut(Math.min(continuedFontSize, textSize), 1);
     }
+    tallRowPages += laid.tallRowPages;
+    checkTallRowPages(tallRowPages);
     for (const node of laid.root.children) root.children.push(node);
     laid.pages.forEach((placed, index) => {
       const items: PageItem[] = placed.map((item) => ({ ...item, top: margins.top + item.top }));

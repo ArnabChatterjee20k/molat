@@ -245,8 +245,9 @@ before ids meant the syntax above have one), in order, to the `fromMarkdown` of 
 throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
 returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
 or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
-as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or, when a block still takes that line, as it is with a `<wbr>` after it: readers ignore that tag, and a line with a tag is never offered. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
-don't offer lines.
+as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or, when a block still takes that line, as it is with a `<wbr>` after it: readers ignore that tag, and a line with a tag is never offered. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. A streaming read offers lines too,
+to the blocks its `blocks` option names, and reads the same blocks as `fromMarkdown` does. One difference is left: a
+link reference works only when its definition has arrived before it, in the text that is read with it.
 
 ## 5. Schema
 

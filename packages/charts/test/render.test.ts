@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ChartError, CHART_TYPES, readCsv, renderChart } from "../src/index.ts";
+import { ChartError, CHART_TYPES, chartSizeIn, readCsv, renderChart } from "../src/index.ts";
 import { gallery, monthlyCsv, regionsCsv, v } from "./fixtures.ts";
 import { LIGHT_THEME } from "../src/theme.ts";
 import { allText, readMarkup, walk } from "./markup-check.ts";
@@ -69,6 +69,16 @@ describe("rendering rules", () => {
     expect(out.table).toContain("<th scope=\"col\" dir=\"auto\">Team 6</th><th scope=\"col\" dir=\"auto\">Other</th>");
     expect(out.table).toContain("<td class=\"number\">50</td>");
     expect(out.svg).toContain("#8a8a8a");
+  });
+
+  it("sizes a chart to a wide space, and leaves charts with their own shape alone", () => {
+    const { width, height } = chartSizeIn("line", { width: 1100, height: 440 });
+    expect(width! / height!).toBeCloseTo(2.5, 2);
+    expect(width).toBeCloseTo(640);
+    // A very low space keeps room for labels.
+    expect(chartSizeIn("column", { width: 1200, height: 100 }).height).toBeGreaterThanOrEqual(220);
+    expect(chartSizeIn("pie", { width: 1100, height: 440 })).toEqual({});
+    expect(chartSizeIn("line", { width: 0, height: 440 })).toEqual({});
   });
 
   it("aggregates rows that share an x value", () => {

@@ -1,5 +1,7 @@
-import type { Block, SchemaSpec } from "@molat/engine";
+import type { Block, BlockDefinition, SchemaSpec } from "@molat/engine";
 import { ContentsLists } from "./contents.ts";
+import { installStyles } from "./style.ts";
+import { customBlockRenderers } from "./custom-blocks.ts";
 import {
   BlockTree,
   defaultAtomRenderers,
@@ -12,6 +14,8 @@ import {
 
 export interface ReadOnlyBlocksOptions {
   readonly schema?: SchemaSpec;
+  /** Blocks drawn by their own element, as in the editor (`ViewOptions.customBlocks`). `blocks` wins where both name a type. */
+  readonly customBlocks?: readonly BlockDefinition[];
   readonly blocks?: Readonly<Record<string, BlockRenderer>>;
   readonly marks?: Readonly<Record<string, MarkRenderer>>;
   readonly atoms?: Readonly<Record<string, AtomRenderer>>;
@@ -25,12 +29,14 @@ export interface ReadOnlyBlocks {
   clear(): void;
 }
 
-/** Renders blocks into `container` with the same renderers as the editor, but nothing is editable. */
+/** Renders blocks into `container` with the same renderers and base styles as the editor, but nothing is editable. */
 export function renderReadOnly(container: HTMLElement, options: ReadOnlyBlocksOptions = {}): ReadOnlyBlocks {
+  installStyles(container.ownerDocument);
+  container.classList.add("molat-view");
   const tree = new BlockTree(
     container,
     {
-      blocks: { ...defaultBlockRenderers, ...options.blocks },
+      blocks: { ...defaultBlockRenderers, ...customBlockRenderers(options.customBlocks ?? []), ...options.blocks },
       marks: { ...defaultMarkRenderers, ...options.marks },
       atoms: { ...defaultAtomRenderers, ...options.atoms },
     },
