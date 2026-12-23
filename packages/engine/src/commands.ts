@@ -110,6 +110,7 @@ import {
   keptTextNear,
   liftOut,
   MAX_BLOCK_WORK,
+  markAsNew,
   notNewIn,
   otherInsertionIn,
   putBack,
@@ -118,6 +119,9 @@ import {
   startRangeDeletion,
   suggestionUnsupported,
 } from "./suggest.ts";
+import { KeptSince } from "./kept-since.ts";
+import type { TextRange } from "./kept-since.ts";
+import type { BlockWithSuggestion } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
@@ -2348,7 +2352,7 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
 function keepAcceptedText(d: Draft, blockId: BlockId, resolving: ReadonlySet<string>): void {
   const inserted = insertedAround(d, blockId);
   if (!inserted || resolving.has(inserted.suggestion!.suggestion)) return;
-  const kept = keepText(d, blockId, inserted, 0, 0);
+  const kept = keepText(d, blockId, inserted, []);
   if (!kept.ok) throw new Abort(kept.error);
 }
 
@@ -2871,15 +2875,23 @@ function replayUnmapped(
 ): Result<AppliedTransaction> {
   const draft = startDraft(state, actor);
   draft.origin = "restore";
-  const mirrors: number[] = [];
+  const mirrors: (number | undefined)[] = [];
+  const undone: ChainLink[] = [];
   for (let i = own.length - 1; i >= 0; i--) {
     const inverse = invertOperation(own[i]!.applied.op);
     if (!inverse.ok) return conflict(inverse.error);
     for (const op of inverse.value) {
       const applied = addOperation(draft, op);
       if (!applied.ok) return conflict(applied.error);
+      undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
       mirrors.push(own[i]!.id);
     }
+  }
+  if (later.length > 0) {
+    const held = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => holdKeptAgain(draft, own, later, undone));
+    if (!held) return tooComplex(conflict);
+    if (!held.ok) return conflict(held.error);
+    for (const _ of held.value) mirrors.push(undefined);
   }
   // The step and its inverses cancel out, so the selection before the step only needs to follow
   // the later edits. Only recoveries for later links that are themselves undone or redone later on
@@ -3211,7 +3223,7 @@ export function replayAroundLater(
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
   if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
-  const held = holdKeptAgain(draft, undone.map((link) => link.applied.op));
+  const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
     undone.push({ id: state.history.length + undone.length, applied });
@@ -3558,38 +3570,82 @@ function emptiedBy(op: Operation): BlockId | null {
 }
 
 /**
- * Taking a step back can leave a suggested quote or list for what others put in it, but no longer
- * say that it `holdsKept`: rejecting the suggestion would then remove their blocks too. Says so again
- * where it does, and which blocks are new with it. Returns the ops that took.
+ * Taking a step back can make a block a suggestion again (undoing an accept or a rejection), or leave one that no longer says that
+ * it `holdsKept`. Rejecting it would then remove what others wrote, put or accepted in it since, and
+ * what was there before the step. Keeps that apart from the suggestion, as a direct edit in it does. Returns the ops that took.
  */
-function holdKeptAgain(draft: Draft, undone: readonly Operation[]): Result<AppliedOperation[]> {
-  const applied: AppliedOperation[] = [];
-  const unmarked = new Map<BlockId, BlockSuggestion>();
-  const noLongerHolding: BlockId[] = [];
-  for (const op of undone) {
-    const was = op.type === "set_block" && op.suggestion !== undefined ? op.previous?.suggestion : undefined;
-    if (op.type !== "set_block" || was?.kind !== "insert") continue;
-    if (op.suggestion === null) unmarked.set(op.blockId, was);
-    else if (was.holdsKept && !op.suggestion?.holdsKept) noLongerHolding.push(op.blockId);
+function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly ChainLink[], undone: readonly ChainLink[]): Result<AppliedOperation[]> {
+  const again = new Set<BlockId>();
+  const suggestions = new Set<string>();
+  const look = (block: BlockWithSuggestion | undefined) => {
+    if (block?.suggestion?.kind !== "insert") return;
+    again.add(block.id);
+    suggestions.add(block.suggestion.suggestion);
+  };
+  for (const { applied: { op } } of undone) {
+    if (op.type === "set_block" && op.suggestion !== undefined) look(peekBlock(view(draft), op.blockId));
+    else if (op.type === "insert_block") for (const id of subtreeIds(op.block, new Set())) look(peekBlock(view(draft), id));
+    // Others can have written in what goes back there since.
+    else if (op.type === "merge_block") look(insertedAround(draft, op.intoBlockId));
+    else if (op.type === "move_block") look(insertedAround(draft, op.blockId));
   }
-  // From the inside out: what one holds is in those around it too.
-  const aroundHolding = new Set<BlockId>();
-  for (const id of noLongerHolding.reverse()) {
-    const container = peekBlock(view(draft), id);
-    const insert = container?.suggestion;
-    if (!container || insert?.kind !== "insert" || insert.holdsKept) continue;
-    const isNew = (block: Block) => block.suggestion === undefined && unmarked.get(block.id)?.suggestion === insert.suggestion;
-    const others = notNewIn(draft, { ...container, suggestion: { ...insert, holdsKept: true } });
-    if (!aroundHolding.has(id) && others.every(isNew)) continue;
-    const marks = others.filter(isNew).map((block): Operation => ({ type: "set_block", blockId: block.id, suggestion: unmarked.get(block.id)! }));
-    for (const op of [...marks, { type: "set_block", blockId: id, suggestion: { ...insert, holdsKept: true } } satisfies Operation]) {
-      const result = addOperation(draft, op);
-      if (!result.ok) return result;
-      applied.push(result.value);
+  if (again.size === 0) return ok([]);
+  const before = startDraft(draft.state, draft.actor);
+  const since = new KeptSince(own, later, undone, suggestions, (id) => suggestions.has(insertedAround(before, id)?.suggestion!.suggestion ?? ""), (id) => placeOf(view(draft), id)?.parentId ?? null);
+  const keptBlocks = new Set<BlockId>();
+  // New ones that were put into something that is kept, with the suggested block they are new with.
+  const newInKept = new Map<BlockId, BlockId>();
+  const keptTexts = new Map<BlockId, TextRange[]>();
+  for (const id of again) {
+    const container = peekBlock(view(draft), id)!;
+    const stack = [{ block: container as Block, isInKept: false }];
+    for (let next = stack.pop(); next; next = stack.pop()) {
+      const { block } = next;
+      let { isInKept } = next;
+      if (block !== container) {
+        const kind = block.suggestion?.kind;
+        // Whatever is suggested on its own in there is told apart already.
+        if (kind === "insert" || kind === "move" || kind === "split") continue;
+        const isNew = since.isNewWith(block.id, id);
+        if (!isNew && !isInKept) keptBlocks.add(block.id);
+        else if (isNew && isInKept) newInKept.set(block.id, id);
+        isInKept = !isNew;
+      }
+      if (!block.content) {
+        if (!block.suggestion?.holdsKept) for (const child of block.children ?? []) stack.push({ block: child, isInKept });
+      } else if (!isInKept) keptTexts.set(block.id, since.keptText(block, id));
     }
-    for (let parentId = placeOf(view(draft), id)!.parentId; parentId !== null && !aroundHolding.has(parentId); parentId = placeOf(view(draft), parentId)!.parentId) aroundHolding.add(parentId);
   }
-  return ok(applied);
+  const count = draft.run.applied.length;
+  for (const [id, container] of newInKept) {
+    const marked = markAsNew(draft, [peekBlock(view(draft), id)!], peekBlock(view(draft), container)!.suggestion!, (blockId) => keptBlocks.has(blockId));
+    if (!marked.ok) return marked;
+  }
+  for (const id of keptBlocks) {
+    const held = holdKept(draft, placeOf(view(draft), id)!.parentId, (blockId) => keptBlocks.has(blockId));
+    if (!held.ok) return held;
+  }
+  for (const [id, ranges] of keptTexts) {
+    const inserted = insertedAround(draft, id);
+    // Text that is a suggestion itself stays one.
+    if (!inserted || !hasPlainText(peekBlock(view(draft), id)!, ranges)) continue;
+    const kept = keepText(draft, id, inserted, ranges);
+    if (!kept.ok) return kept;
+  }
+  return ok(draft.run.applied.slice(count));
+}
+
+/** Whether any text at `ranges` (in order) isn't marked as inserted. */
+function hasPlainText(line: Block, ranges: readonly TextRange[]): boolean {
+  let at = 0;
+  let next = 0;
+  for (const inline of line.content ?? []) {
+    const end = at + inlineLength(inline);
+    while (next < ranges.length && ranges[next]!.to <= at) next++;
+    if (next < ranges.length && ranges[next]!.from < end && !inline.marks?.some((mark) => mark.type === INSERTION_MARK)) return true;
+    at = end;
+  }
+  return false;
 }
 
 /** How many texts of a step that weren't found are looked for in the document. */
@@ -3744,7 +3800,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     undone.push({ id: history.length + undone.length, applied: applied.value });
     mirrors.push(undefined);
   }
-  const held = holdKeptAgain(draft, undone.map((link) => link.applied.op));
+  const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
     undone.push({ id: history.length + undone.length, applied });
