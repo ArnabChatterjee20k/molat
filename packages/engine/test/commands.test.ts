@@ -88,6 +88,11 @@ table("splitBlock", [
   ["<ul><li><p>a</p></li><li><p>|</p></li></ul>", "<ul><li><p>a</p></li></ul><p>|</p>"],
   ["<ul><li><p>a</p><ul><li><p>|</p></li></ul></li></ul>", "<ul><li><p>a</p></li><li><p>|</p></li></ul>"],
   ["<tl><ti checked=true><p>a|</p></ti></tl>", "<tl><ti checked=true><p>a</p></ti><ti><p>|</p></ti></tl>"],
+  // Enter at the start opens an empty item above; the item keeps its tick and what is nested in it.
+  ["<tl><ti checked=true><p>|a</p></ti></tl>", "<tl><ti><p></p></ti><ti checked=true><p>|a</p></ti></tl>"],
+  ["<ul><li><p>|a</p><ul><li><p>b</p></li></ul></li></ul>", "<ul><li><p></p></li><li><p>|a</p><ul><li><p>b</p></li></ul></li></ul>"],
+  ["<ul><li><p>a</p><p>|b</p></li></ul>", "<ul><li><p>a</p><p></p></li><li><p>|b</p></li></ul>"],
+  ["<tl><ti checked=true><p>|</p><tl><ti><p>b</p></ti></tl></ti></tl>", "<tl><ti checked=true><p></p></ti><ti><p>|</p><tl><ti><p>b</p></ti></tl></ti></tl>"],
   ["<pre>a|</pre>", "<pre>a\n|</pre>"],
   ["<pre>a\n|</pre>", "<pre>a</pre><p>|</p>"],
 ]);
@@ -210,6 +215,31 @@ describe("insertAtom in an empty list item", () => {
 });
 
 table("selectAll", [["<p>a|</p><ul><li><p>b</p></li></ul>", "<p>[a</p><ul><li><p>b]</p></li></ul>"]]);
+
+describe("setBlockType with a blockId", () => {
+  const blocks: Block[] = [
+    { id: "a", type: "paragraph", content: [{ text: "one" }] },
+    { id: "b", type: "code_block", attrs: { language: "js" }, content: [{ text: "two" }] },
+  ];
+  const start = () => createEditor({ doc: { blocks }, selection: { kind: "text", anchor: { blockId: "a", offset: 1 }, head: { blockId: "b", offset: 1 } } });
+
+  it("changes that block alone, keeps the selection, and is one undo step", () => {
+    const editor = start();
+    const { selection } = editor;
+    expect(editor.run("setBlockType", { type: "code_block", attrs: { language: "go" }, blockId: "b" }).ok).toBe(true);
+    expect(editor.doc.blocks).toEqual([blocks[0], { ...blocks[1], attrs: { language: "go" } }]);
+    expect(editor.selection).toEqual(selection);
+    editor.run("undo");
+    expect(editor.doc.blocks).toEqual(blocks);
+  });
+
+  it("refuses an id that isn't a text block's", () => {
+    for (const blockId of ["none", "constructor", 7, null]) {
+      const refused = createState({ doc: { blocks } });
+      expect(runCommand(refused, "setBlockType", { type: "paragraph", blockId }, user)).toMatchObject({ ok: false, error: { code: "invalid_arguments" } });
+    }
+  });
+});
 
 describe("command preconditions", () => {
   it("can() is false where a command does not apply", () => {

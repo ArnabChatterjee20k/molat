@@ -1,5 +1,6 @@
 export {
   mountView,
+  takesPaste,
   type EditorView,
   type InputMode,
   type PasteLoss,
@@ -36,3 +37,4 @@ export {
 } from "./suggested-blocks.ts";
 export { authorName, commentAuthorName, type AuthorNames } from "./author-names.ts";
 export { shownText, textPreview } from "./shown-text.ts";
+export { codeLanguageOf, codeLanguages, type CodeLanguage } from "./code-language.ts";

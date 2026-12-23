@@ -18,7 +18,10 @@ export interface SlidesWriterLimits {
   maxOutputBytes?: number;
 }
 
-export type SlidesOptions = Pick<PptxExportOptions, "headingLevel" | "notesType">;
+export interface SlidesOptions extends Pick<PptxExportOptions, "headingLevel" | "notesType"> {
+  /** Fetches the data of charts that keep it in an uploaded file, from public addresses. Without it they are written as their title. */
+  readonly hasChartFiles?: boolean;
+}
 
 /** Why no deck was written. `stalled`: time ran out in `readState` or `confirm`. `cancelled`: the caller's signal aborted. `closed`: the server is shutting down. */
 export type SlidesWriteFailure = "too_large" | "too_deep" | "output_too_large" | "too_slow" | "stalled" | "out_of_memory" | "crashed" | "busy" | "cancelled" | "closed";

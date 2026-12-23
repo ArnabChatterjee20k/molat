@@ -25,6 +25,7 @@ import {
   removeEmptied,
 } from "./suggest.ts";
 import { isTableStructureType } from "./table.ts";
+import { outermostUnknownBlock } from "./unknown.ts";
 
 /** Most blocks, counting nested ones, a slice (or the lines of one inserted text) may hold: about what one shared document can. */
 export const MAX_INSERT_BLOCKS = 30_000;
@@ -40,6 +41,8 @@ export interface Slice {
   readonly hasTableStructure: boolean;
   /** The blocks were moved here from this document, so their comments and suggestions come along. */
   readonly isMoved?: boolean;
+  /** The blocks were copied in an editor: a block of a type the schema doesn't know goes in as it is, and a whole block takes an empty line's place. */
+  readonly isCopied?: boolean;
 }
 
 /**
@@ -149,6 +152,7 @@ function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | unde
 function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, isMoved = false, as?: string): Block {
   const schema = d.state.schema;
   const sourceSpec = schema.blocks.get(source.type);
+  if (!sourceSpec && d.bringsUnknown) return cloneUnknown(d, used, source);
   if (!sourceSpec) return doesNotFit(`Block type "${source.type}" is not in the schema.`, "Insert only block types the schema has.", { type: source.type });
   const type = as ?? source.type;
   const hasContent = source.content !== undefined;
@@ -165,6 +169,16 @@ function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, isMoved = false
     return { id, type, ...attrs, children: source.type === "table" ? withNewColumns(source.children ?? [], children) : children, ...extra };
   }
   return { id, type, ...attrs, ...extra };
+}
+
+/** A copy of a block of unknown type with new ids, and nothing else changed in it. */
+function cloneUnknown(d: Draft, used: Set<BlockId>, { suggestion: _, ...source }: Block): Block {
+  return {
+    ...source,
+    id: freshId(d, used),
+    ...(source.content ? { content: source.content.map((inline) => (inline.marks ? withMarks(inline, inline.marks.filter((mark) => !isReviewMark(mark.type))) : inline)) } : {}),
+    ...(source.children ? { children: source.children.map((child) => cloneUnknown(d, used, child)) } : {}),
+  };
 }
 
 /**
@@ -300,8 +314,11 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
   if (!target.content) return notApplicable("The caret is not in a text block.");
   const targetSpec = schema.blocks.get(target.type);
   const used = new Set<BlockId>();
+  // An unknown block can't be suggested: accepting it would be an edit in content that is read-only here.
+  if (slice.isCopied && !d.suggest) d.bringsUnknown = true;
   for (const piece of pieces) {
     const spec = schema.blocks.get(piece.type);
+    if (!spec && d.bringsUnknown) continue;
     if (!spec) return doesNotFit(`Block type "${piece.type}" is not in the schema.`, "Insert only block types the schema has.", { type: piece.type });
     if (spec.kind === "text" && piece.children !== undefined && piece.children.length > 0) return doesNotFit(`Text block "${piece.type}" has children.`, "Give text blocks content and container blocks children.", { type: piece.type });
   }
@@ -332,21 +349,24 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
 
   const kindOf = (piece: Block) => schema.blocks.get(piece.type)?.kind;
   const only = pieces[0]!;
-  if (pieces.length === 1 && kindOf(only) === "text") {
+  const place = placeOf(view(d), target.id)!;
+  const parentId = place.parentId;
+  const canHold = (containerId: BlockId | null, type: string) =>
+    (d.bringsUnknown && !schema.blocks.has(type)) || (containerId === null ? schema.topLevel.has(type) : (schema.blocks.get(block(d, containerId).type)?.children?.includes(type) ?? false));
+  const isEmptyLine = target.type === schema.defaultBlock && contentLength(target.content) === 0;
+  const takesPlace = slice.isCopied && !d.suggest && isEmptyLine && kindOf(only) === "text" && (only.type !== target.type || only.extra !== undefined) && canHold(parentId, only.type);
+  if (pieces.length === 1 && kindOf(only) === "text" && !takesPlace) {
     const inlines = fitContent(d, only.content ?? [], targetSpec, true, slice.isMoved);
     if (inlines.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines });
     setCaret(d, { blockId: target.id, offset: point.offset + contentLength(inlines) });
     return [];
   }
 
-  const place = placeOf(view(d), target.id)!;
-  const parentId = place.parentId;
   if (slice.hasTableStructure) {
     for (let id: BlockId | null = parentId; id !== null; id = placeOf(view(d), id)?.parentId ?? null) {
       if (block(d, id).type === "table") return doesNotFit("A table's rows and cells can't be pasted into a table.", "Paste them outside the table.", { blockId: target.id });
     }
   }
-  const canHold = (containerId: BlockId | null, type: string) => (containerId === null ? schema.topLevel.has(type) : (schema.blocks.get(block(d, containerId).type)?.children?.includes(type) ?? false));
   const grandparentId = parentId === null ? null : (placeOf(view(d), parentId)?.parentId ?? null);
   const itemId = grandparentId !== null && schema.blocks.get(block(d, grandparentId).type)?.list === true ? parentId : null;
   const isListMode = itemId !== null && pieces.some((piece) => schema.blocks.get(piece.type)?.list === true);
@@ -360,7 +380,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
   const isJoinedByText = d.suggest !== undefined && isJoinedByTextAfter(view(d), target);
   // Struck text that the first pasted block's type can't hold, such as bold in code, would keep the line from becoming one.
   const takesHeadType = !wasEmpty || !canHold(parentId, only.type) || line.every((part) => fitsIn(d, part.content!, schema.blocks.get(only.type)));
-  const isHeadMerged = kindOf(only) === "text" && takesHeadType;
+  const isHeadMerged = kindOf(only) === "text" && !takesPlace && takesHeadType;
   const rest = isHeadMerged ? pieces.slice(1) : pieces;
 
   // The text after the caret waits until the pasted blocks are in.
@@ -416,9 +436,9 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
   };
   for (const piece of splitsTail && tailStart ? rest.slice(0, -1) : rest) {
     const spec = schema.blocks.get(piece.type);
-    if (!spec) return doesNotFit(`Block type "${piece.type}" is not in the schema.`, "Insert only block types the schema has.", { type: piece.type });
+    if (!spec && !d.bringsUnknown) return doesNotFit(`Block type "${piece.type}" is not in the schema.`, "Insert only block types the schema has.", { type: piece.type });
     if (isListMode) {
-      if (spec.list) {
+      if (spec?.list) {
         for (const item of piece.children ?? []) insert(cloneBlock(d, used, item, slice.isMoved, hostType));
       } else {
         insert({ id: freshId(d, used), type: hostType, children: [cloneBlock(d, used, piece, slice.isMoved)] });
@@ -462,17 +482,17 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
 
   const last = inserted[inserted.length - 1]!;
   const lastPiece = rest[rest.length - 1]!;
-  const lastTextBlock = lastTextIn(block(d, last.id));
+  const lastText = lastTextIn(block(d, last.id));
+  const lastTextBlock = lastText && outermostUnknownBlock(view(d), schema, lastText.id) === null ? lastText : undefined;
   const mergesTail = kindOf(lastPiece) === "text" && lastTextBlock !== undefined;
   const hasTailWork = tail.length > 0 || laterSiblings.length > 0;
   let after: Point;
   if (mergesTail || (!hasTailWork && lastTextBlock !== undefined)) {
-    const lastText = lastTextBlock!;
-    const end = contentLength(lastText.content!);
-    const back = fitContent(d, tail, schema.blocks.get(lastText.type), false);
-    if (back.length > 0) step(d, { type: "insert_inline", blockId: lastText.id, offset: end, inlines: back });
+    const end = contentLength(lastTextBlock.content!);
+    const back = fitContent(d, tail, schema.blocks.get(lastTextBlock.type), false);
+    if (back.length > 0) step(d, { type: "insert_inline", blockId: lastTextBlock.id, offset: end, inlines: back });
     for (const sibling of laterSiblings) step(d, { type: "move_block", blockId: sibling.id, parentId: last.id, index: block(d, last.id).children!.length });
-    after = { blockId: lastText.id, offset: end };
+    after = { blockId: lastTextBlock.id, offset: end };
   } else {
     // The text after the caret starts a block of its own after the pasted ones.
     const textId = freshId(d, used);

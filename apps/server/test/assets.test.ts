@@ -5,7 +5,7 @@ import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budge
 import { createMemoryAssetStorage, type AssetStorage } from "../src/assets.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { createCollabServer, type CollabServer } from "../src/server.ts";
-import { createMemoryStore } from "./collab-client.ts";
+import { createMemoryStore, TestClient } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
 const servers: CollabServer[] = [];
@@ -196,7 +196,7 @@ describe("GET /assets/<documentId>/<name>", () => {
     for (const name of ["evil.svg", "..%2Fx.png", "00000000000000000000000000000000.png", "../d1/x", "short.png"]) {
       expect((await fetch(`${base}/assets/d1/${name}`)).status, name).toBe(404);
     }
-    expect((await fetch(`${base}/assets/d2/${"0".repeat(32)}.png`, { method: "DELETE" })).status).toBe(405);
+    expect((await fetch(`${base}/assets/d2/${"0".repeat(32)}.png`, { method: "PUT" })).status).toBe(405);
   });
 
   it("does not serve one document's upload under another document's id", async () => {
@@ -596,5 +596,71 @@ describe("clients that hang up", () => {
     } finally {
       watch.stop();
     }
+  });
+});
+
+describe("DELETE /assets/<documentId>/<name>", () => {
+  const remove = (base: string, url: string, bearer: string | null = token("d1")) => fetch(base + url, { method: "DELETE", headers: bearer === null ? {} : { authorization: `Bearer ${bearer}` } });
+  const uploaded = async (base: string, doc = "d1", bearer = token(doc)) => ((await (await upload(base, doc, png, bearer)).json()) as { url: string }).url;
+
+  it("deletes a recent upload of the caller, once and again", async () => {
+    const { base, storage } = await start();
+    const url = await uploaded(base);
+    const kept = await uploaded(base);
+    expect((await remove(base, url)).status).toBe(204);
+    expect((await fetch(base + url)).status).toBe(404);
+    expect((await fetch(base + kept)).status).toBe(200);
+    expect((await remove(base, url)).status).toBe(204);
+    expect(storage.objects.size).toBe(1);
+  });
+
+  it("keeps the file for anyone but its uploader with edit access", async () => {
+    const { base } = await start();
+    const url = await uploaded(base);
+    expect((await remove(base, url, null)).status).toBe(401);
+    expect((await remove(base, url, token("d2"))).status).toBe(401);
+    expect((await remove(base, url, token("d1", "read"))).status).toBe(403);
+    expect((await remove(base, url, token("d1", "edit", "bob"))).status).toBe(403);
+    // The same name under another document is not this upload.
+    expect((await remove(base, url.replace("/d1/", "/d2/"), token("d2"))).status).toBe(403);
+    expect((await fetch(base + url)).status).toBe(200);
+  });
+
+  it("keeps an image the document uses, and one uploaded more than an hour ago", async () => {
+    const { base, port } = await start();
+    const used = await uploaded(base);
+    const client = new TestClient(`ws://127.0.0.1:${port}/collab/d1?token=${token("d1")}`);
+    await client.synced;
+    const received = client.doc.getMap("blocks");
+    received.set("image", { src: base + used });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await remove(base, used)).status).toBe(403);
+    await client.close();
+    // Also with nobody connected: the stored document is read.
+    expect((await remove(base, used)).status).toBe(403);
+    expect((await fetch(base + used)).status).toBe(200);
+    const old = await uploaded(base);
+    const later = Date.now() + 61 * 60_000;
+    const lateToken = signToken(secret, { sub: "alice", doc: "d1", access: "edit", exp: Math.floor(later / 1000) + 60 });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      expect((await remove(base, old, lateToken)).status).toBe(403);
+    } finally {
+      clock.mockRestore();
+    }
+    expect((await fetch(base + old)).status).toBe(200);
+  });
+
+  it("gives up on a storage that never answers, with 504", async () => {
+    const { base } = await start({ storage: { ...createMemoryAssetStorage(), remove: () => new Promise(() => {}) }, putTimeoutMs: 100 });
+    expect((await remove(base, await uploaded(base))).status).toBe(504);
+  });
+
+  it("is not offered with a storage that can't delete", async () => {
+    const { remove: _remove, ...storage } = createMemoryAssetStorage();
+    const { base } = await start({ storage });
+    const url = await uploaded(base);
+    expect((await remove(base, url)).status).toBe(405);
+    expect((await fetch(base + url)).status).toBe(200);
   });
 });

@@ -1,9 +1,10 @@
-// Image uploads: `POST /assets/<documentId>` stores an image, `GET /assets/<documentId>/<name>` serves it back.
+// Image uploads: `POST /assets/<documentId>` stores an image, `GET /assets/<documentId>/<name>` serves it back, and
+// `DELETE` takes back a recent upload that its document doesn't use.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { imageSizeOf, imageTypeOf } from "@molat/embeds/server";
 import { canEdit, type Authorize } from "./auth.ts";
 import { defaultImageLimits } from "./image.ts";
@@ -17,6 +18,8 @@ export interface AssetStorage {
   sizeOf(key: string): Promise<number | null>;
   /** The stored image as a stream, or null when there is none under `key`. Stopping the iteration early releases it. */
   open(key: string): Promise<StoredAsset | null>;
+  /** Deletes what is stored under `key`; nothing there is no error. Without it, uploads can't be taken back. */
+  remove?(key: string): Promise<void>;
 }
 
 /** A stored image being read: its size, known before the first byte, and its content in order. */
@@ -39,14 +42,16 @@ export interface AssetOptions {
   maxConcurrentPerActor?: number;
   /** Largest image a header may claim, in pixels (width × height). Past it: HTTP 413. Default 40 million, as for `/image`. */
   maxPixels?: number;
-  /** Longest storing an image may take, in ms. Past it the upload is refused with 504 and its slot is freed. Default 30 s. */
+  /** Longest storing or removing an image may take, in ms. Past it the request is refused with 504, and an upload's slot is freed. Default 30 s. */
   putTimeoutMs?: number;
 }
 
 export interface AssetRouteOptions extends AssetOptions {
   authorize: Authorize;
   isDocumentId(id: string): boolean;
-  /** Called when an upload is refused for its rate. */
+  /** Whether the live document holds `text` anywhere, or null when it can't be read now. */
+  documentHolds(documentId: string, text: string): Promise<boolean | null>;
+  /** Called when an upload or a removal is refused for its rate. */
   onRateLimited?(): void;
 }
 
@@ -58,6 +63,10 @@ export const defaultMaxAssetBytes = 10 * 1024 * 1024;
 /** Longest side a header may claim, as for `/image`. */
 const maxSide = 16_384;
 export const defaultAssetRate: Rate = { perSecond: 1, burst: 20 };
+
+/** How long after an upload its uploader may take it back, and how many uploads are remembered for that. */
+const removableForMs = 60 * 60_000;
+const maxRemovable = 10_000;
 
 /** The extension of each type served; the type of a stored image is read back from it. */
 const extensionOf: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif" };
@@ -81,6 +90,8 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
   const runningByActor = new Map<string, number>();
   /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
   const buckets = new Map<string, TokenBucket>();
+  /** Recent uploads by key, oldest first: only these can be removed. In memory, so a restart keeps every file. */
+  const recent = new Map<string, { readonly actor: string; readonly until: number }>();
   const takeUpload = (actor: string): boolean => {
     if (buckets.size > 1000) for (const [key, bucket] of buckets) if (bucket.isFull()) buckets.delete(key);
     let bucket = buckets.get(actor);
@@ -88,15 +99,44 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
     return bucket.take(1);
   };
 
-  async function upload(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void> {
-    // Every refusal ends the connection, so what the client still sends is not read.
+  /** Who asks, when their token gives edit access to the document; null once the request is refused. */
+  async function editorOf(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<string | null> {
     const given = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
     const authorization = given === undefined ? null : await authorize(given, documentId);
     if (!authorization || (authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt)) {
-      return void refuseAndClose(request, response, 401, "A valid bearer token for this document is required.", { "www-authenticate": "Bearer" });
+      refuseAndClose(request, response, 401, "A valid bearer token for this document is required.", { "www-authenticate": "Bearer" });
+      return null;
     }
-    if (!canEdit(authorization.access)) return void refuseAndClose(request, response, 403, "Uploading needs edit access to the document.");
-    const { actor } = authorization;
+    if (canEdit(authorization.access)) return authorization.actor;
+    refuseAndClose(request, response, 403, "Uploading needs edit access to the document.");
+    return null;
+  }
+
+  /**
+   * Deletes an upload that was dropped before it was put in the document. Only its uploader can, within an hour, and only
+   * while the document doesn't hold its name. The caller promises that it never did, so no saved version uses it either.
+   */
+  async function remove(request: IncomingMessage, response: ServerResponse, documentId: string, name: string, discard: (key: string) => Promise<void>): Promise<void> {
+    const actor = await editorOf(request, response, documentId);
+    if (actor === null) return;
+    if (!takeUpload(actor)) {
+      options.onRateLimited?.();
+      return void refuseAndClose(request, response, 429, "Too many uploads; retry later.", { "retry-after": String(Math.max(1, Math.ceil(1 / rate.perSecond))) });
+    }
+    const key = `${documentId}/${name}`;
+    const uploaded = recent.get(key);
+    if (uploaded?.actor !== actor || uploaded.until < Date.now()) return void refuseAndClose(request, response, 403, "Only a recent upload of yours can be removed.");
+    const isUsed = await options.documentHolds(documentId, name);
+    if (isUsed === null) return void refuseAndClose(request, response, 503, "The document could not be read; retry later.", { "retry-after": "1" });
+    if (isUsed) return void refuseAndClose(request, response, 403, "The document uses this image.");
+    if ((await within(putTimeoutMs, () => discard(key))) === "too-slow") return void refuseAndClose(request, response, 504, "Removing the image took too long; retry later.");
+    response.writeHead(204, { "cache-control": "no-store" }).end();
+  }
+
+  async function upload(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void> {
+    // Every refusal ends the connection, so what the client still sends is not read.
+    const actor = await editorOf(request, response, documentId);
+    if (actor === null) return;
     // The cap on uploads in flight comes before the budget, so a refused request spends nothing.
     if ((runningByActor.get(actor) ?? 0) >= maxConcurrentPerActor) {
       return void refuseAndClose(request, response, 429, "Too many of your uploads are in progress; retry later.", { "retry-after": "1" });
@@ -127,9 +167,11 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
         return void refuseAndClose(request, response, 413, `The image is ${size.width}×${size.height} pixels, more than is accepted.`);
       }
       const name = `${randomBytes(16).toString("hex")}.${extensionOf[type]}`;
-      if ((await putWithin(putTimeoutMs, (signal) => storage.put(`${documentId}/${name}`, body, signal))) === "too-slow") {
+      if ((await within(putTimeoutMs, (signal) => storage.put(`${documentId}/${name}`, body, signal))) === "too-slow") {
         return void refuseAndClose(request, response, 504, "Storing the image took too long; retry later.");
       }
+      recent.set(`${documentId}/${name}`, { actor, until: Date.now() + removableForMs });
+      if (recent.size > maxRemovable) recent.delete(recent.keys().next().value!);
       response
         .writeHead(201, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" })
         .end(JSON.stringify({ url: `/assets/${documentId}/${name}` }));
@@ -177,7 +219,8 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
         if (request.method !== "POST") return void refuse(response, 405, "Use POST.", { allow: "POST" });
         return upload(request, response, documentId);
       }
-      if (request.method !== "GET" && request.method !== "HEAD") return void refuse(response, 405, "Use GET.", { allow: "GET, HEAD" });
+      if (request.method === "DELETE" && storage.remove) return remove(request, response, documentId, name, (key) => storage.remove!(key));
+      if (request.method !== "GET" && request.method !== "HEAD") return void refuse(response, 405, "Use GET.", { allow: storage.remove ? "GET, HEAD, DELETE" : "GET, HEAD" });
       return serve(request, response, documentId, name);
     },
   };
@@ -189,6 +232,9 @@ export function createS3AssetStorage(s3: S3Client, bucket: string): AssetStorage
   return {
     async put(key, bytes, signal) {
       await s3.send(new PutObjectCommand({ Bucket: bucket, Key: `assets/${key}`, Body: bytes }), signal === undefined ? {} : { abortSignal: signal });
+    },
+    async remove(key) {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: `assets/${key}` }));
     },
     async sizeOf(key) {
       try {
@@ -225,6 +271,9 @@ export function createMemoryAssetStorage(): AssetStorage & { readonly objects: M
     async put(key, bytes) {
       objects.set(key, bytes);
     },
+    async remove(key) {
+      objects.delete(key);
+    },
     async sizeOf(key) {
       return objects.get(key)?.byteLength ?? null;
     },
@@ -241,14 +290,14 @@ async function sizeOnly(storage: AssetStorage, key: string): Promise<{ size: num
   return size === null ? null : { size, body: null };
 }
 
-/** Runs `store` with a signal that aborts after `ms`; "too-slow" when it hasn't finished by then, whether or not `store` heeds the signal. */
-async function putWithin(ms: number, store: (signal: AbortSignal) => Promise<void>): Promise<"stored" | "too-slow"> {
+/** Runs `work` with a signal that aborts after `ms`; "too-slow" when it hasn't finished by then, whether or not `work` heeds the signal. */
+async function within(ms: number, work: (signal: AbortSignal) => Promise<void>): Promise<"done" | "too-slow"> {
   const signal = AbortSignal.timeout(ms);
-  const stored = store(signal).then(() => "stored" as const);
-  // If the deadline wins, the store's own failure (usually the abort) is not news.
-  stored.catch(() => {});
+  const done = work(signal).then(() => "done" as const);
+  // If the deadline wins, the work's own failure (usually the abort) is not news.
+  done.catch(() => {});
   const late = new Promise<"too-slow">((resolve) => signal.addEventListener("abort", () => resolve("too-slow"), { once: true }));
-  return Promise.race([stored, late]);
+  return Promise.race([done, late]);
 }
 
 /** The declared body length; null when absent (chunked), "invalid" when it isn't a plain number. */

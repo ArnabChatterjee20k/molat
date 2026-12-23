@@ -113,6 +113,9 @@ describe("block suggestions: reject all gives the original, accept all gives the
     ["<ul><li><p>a|b</p></li></ul>", [["toggleList", { type: "bullet_list" }]]],
     ["<ul><li><p>a|b</p></li><li><p>cd</p></li></ul>", [["splitBlock"], ["insertText", { text: "x" }]]],
     ["<ul><li><p>a|b</p><ul><li><p>cd</p></li></ul></li></ul>", [["splitBlock"]]],
+    ["<tl><ti checked=true><p>|ab</p><tl><ti><p>cd</p></ti></tl></ti></tl>", [["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<tl><ti checked=true><p>a|b</p></ti></tl>", [["deleteBackward"], ["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<tl><ti><p>ef</p></ti><ti checked=true><p>|ab</p></ti></tl>", [["deleteBackward"], ["splitBlock"]]],
     ["<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", [["outdent"]]],
     ["<bq><p>|ab</p><p>cd</p></bq>", [["deleteBackward"]]],
     ["<bq><p>ab</p><p>|</p></bq>", [["splitBlock"], ["insertText", { text: "x" }]]],
@@ -960,6 +963,44 @@ describe("resolving block suggestions one at a time", () => {
 });
 
 describe("text joined into a suggested new block is never removed with it", () => {
+  for (const [name, before] of [
+    ["the first item", "<tl><ti checked=true><p>|ab</p></ti></tl>"],
+    ["an item between others", "<tl><ti><p>ef</p></ti><ti checked=true><p>|ab</p></ti><ti checked=true><p>gh</p></ti></tl>"],
+    ["a nested item", "<tl><ti><p>ef</p><tl><ti checked=true><p>|ab</p></ti></tl></ti></tl>"],
+    ["an item with a nested list", "<tl><ti><p>ef</p></ti><ti checked=true><p>|ab</p><tl><ti><p>cd</p></ti></tl></ti></tl>"],
+  ] as const) {
+    for (const isSuggesting of [true, false]) {
+      it(`Backspace after Enter at the start of ${name}, ticked, gives the list and the tick back (${isSuggesting ? "suggesting" : "directly"}) (#850)`, () => {
+        const editor = editorOn(before);
+        expectOk(editor.run("setSuggesting", { on: isSuggesting }));
+        const original = editor.doc;
+        expectOk(editor.run("splitBlock"));
+        expect(render(resolveAll(editor.doc, false))).toBe(render(isSuggesting ? original : editor.doc));
+        const empty = editor.doc;
+        expectOk(editor.run("deleteBackward"));
+        expect(render(editor.doc)).toBe(render(original));
+        expect(editor.selection).toMatchObject({ head: { offset: 0 } });
+        // Delete in the empty item above does the same.
+        const line = [...textBlocks(empty)].find((block) => contentLength(block.content!) === 0)!.id;
+        const above = createEditor({ doc: empty, selection: caretAt(line, 0), actor: user, now: () => 0 });
+        expectOk(above.run("setSuggesting", { on: isSuggesting }));
+        expectOk(above.run("deleteForward"));
+        expect(render(above.doc)).toBe(render(original));
+      });
+    }
+  }
+
+  it("Enter at the start of an item someone else suggested to tick still splits it, and rejecting all gives it back (#850)", () => {
+    const editor = editorOn("<tl><ti><p>|ab</p></ti></tl>");
+    const original = editor.doc;
+    expectOk(editor.run("toggleChecked"));
+    const other = createEditor({ doc: editor.doc, selection: editor.selection, actor: { kind: "user", id: "other" }, now: () => 0 });
+    expectOk(other.run("setSuggesting", { on: true }));
+    expectOk(other.run("splitBlock"));
+    expect(render(resolveAll(other.doc, true))).toBe("<tl><ti checked=true><p></p></ti><ti><p>ab</p></ti></tl>");
+    expect(resolveAll(other.doc, false)).toEqual(original);
+  });
+
   it("Backspace after the actor's own suggested empty line takes the line back", () => {
     const editor = editorOn("<p>|ab</p>");
     const original = editor.doc;

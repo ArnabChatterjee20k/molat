@@ -61,6 +61,7 @@ declare global {
   const describeUpdateChannel: typeof conformanceModule.describeUpdateChannel;
   const describeCommentStore: typeof conformanceModule.describeCommentStore;
   const describeSuggestionDetailsStore: typeof conformanceModule.describeSuggestionDetailsStore;
+  const describeAssetStore: typeof conformanceModule.describeAssetStore;
   const connectBackend: typeof syncBackend.connectBackend;
   const opened: syncBackend.OpenedDocument;
   const documentId: string;

@@ -320,7 +320,7 @@ test("blocks with an image, tasks, code, a table and a mention copied from the e
   expect(after).toEqual([
     { type: "heading", attrs: { level: 3 }, content: [{ text: "Title" }] },
     { type: "image", attrs: { src, alt: "A map", width: 20, height: 10 } },
-    { type: "task_list", attrs: {}, children: [{ type: "task_item", attrs: { checked: true }, children: [text("do")] }, { type: "task_item", attrs: {}, children: [text("do")] }] },
+    { type: "task_list", attrs: {}, children: [{ type: "task_item", attrs: { checked: true }, children: [text("do")] }, { type: "task_item", attrs: { checked: false }, children: [text("do")] }] },
     { type: "code_block", attrs: { language: "ts" }, content: [{ text: "if (a)\n  b();" }] },
     { type: "table", attrs: {}, children: [{ type: "table_column", attrs: { width: 120, header: true } }, { type: "table_column", attrs: {} }, { type: "table_row", attrs: {}, children: [cell, cell] }] },
     { type: "paragraph", attrs: {}, content: [{ text: "ask " }, { type: "mention", attrs: { id: "u1", label: "Ana" } }, { text: " now" }] },

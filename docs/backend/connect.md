@@ -119,7 +119,7 @@ While someone types, the edits that aren't saved yet are also written to this br
 - **Two tabs** of one document each keep their own edits. A tab never shows or deletes the edits of another one that is still open. If several tabs crashed, each time the document is opened it brings back the edits of one of them.
 - **They are deleted** once a save succeeds, and by `opened.discard()`.
 - **Only over HTTPS** (or on localhost): on other pages the browser has no Web Locks to tell open tabs from closed ones, so there the edits are kept by `close()` only.
-- **Sign-out.** They are in the same database as a realtime copy (`molat-user-<actor id>`). Delete them with `clearLocalCopy("all", { databaseName })`, or with `{ documentId }` for one document, as [for realtime](#realtime). It also deletes what a page left in `localStorage` while it was going away, which deleting the database yourself doesn't. A document that is still open keeps nothing in this browser after that.
+- **Sign-out.** They are in the same database as a realtime copy (`molat-user-<actor id>`). Delete them with `clearLocalCopy("all", { databaseName })`, or with `{ documentId }` for one document, as [for realtime](#realtime). It also deletes what a page left in `localStorage` while it was going away, which deleting the database yourself doesn't. After you delete the database, a document that is still open keeps what is typed from then on. A document that is still open keeps nothing in this browser after that.
 
 ## No server
 

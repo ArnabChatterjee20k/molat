@@ -3,6 +3,7 @@
 //
 // The workspace's key is a JSON secret (see `encodeBedrockCredentials`), not a single API key.
 
+import { cachedTokens } from "./cached-tokens.ts";
 import { codeForStatus, ModelProviderError, type ModelProviderErrorCode } from "./errors.ts";
 import { readEventStream, type EventStreamMessage } from "./event-stream.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
@@ -328,6 +329,7 @@ async function* translate(messages: AsyncIterable<EventStreamMessage>, scrub: (t
             // Cache writes and reads are input tokens too; budgets count them.
             inputTokens: count(usage.inputTokens) + count(usage.cacheReadInputTokens) + count(usage.cacheWriteInputTokens),
             outputTokens: count(usage.outputTokens),
+            ...cachedTokens(usage.cacheReadInputTokens, usage.cacheWriteInputTokens),
           };
         }
         break;

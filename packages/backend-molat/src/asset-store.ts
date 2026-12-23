@@ -1,11 +1,12 @@
-// The AssetStore of a molat-server: uploads an image with `POST /assets/<documentId>` and returns the address it can be read at.
+// The AssetStore of a molat-server: uploads an image with `POST /assets/<documentId>` and returns the address it can be
+// read at; `DELETE` on that address takes back an upload that was dropped.
 import { BackendError, type AssetStore, type Identity } from "@molat/backend";
 import { isSafeImageUrl } from "@molat/engine";
 
 /** molat-server's default `MOLAT_ASSETS_MAX_BYTES`. */
 export const defaultMaxAssetBytes = 10 * 1024 * 1024;
 
-/** How long an upload may take, from sending it to the server's answer. */
+/** How long an upload or a removal may take, from sending it to the server's answer. */
 const defaultUploadTimeoutMs = 60_000;
 
 export interface MolatAssetStoreOptions {
@@ -25,6 +26,7 @@ export interface MolatAssetStoreOptions {
  * An AssetStore over molat-server's `POST /assets/<documentId>`.
  * - `upload` resolves with an absolute http(s) address on the server's own origin, which passes `isSafeImageUrl`.
  * - Over `maxBytes`, or refused by the server for size: `too-large`. Not a PNG, JPEG, GIF, WebP or AVIF: `invalid`.
+ * - `remove` deletes an upload of this identity from the last hour that the document doesn't use. Any other is `forbidden`.
  * - No edit access: `forbidden`. A token the server doesn't accept is asked for again once, then `unauthorized`.
  */
 export function createMolatAssetStore(options: MolatAssetStoreOptions): AssetStore {
@@ -35,34 +37,44 @@ export function createMolatAssetStore(options: MolatAssetStoreOptions): AssetSto
   const timeoutMs = options.timeoutMs ?? defaultUploadTimeoutMs;
   const fetchFrom = options.fetch ?? globalThis.fetch.bind(globalThis);
 
-  const send = async (base: URL, file: Blob, documentId: string, bearer: string): Promise<Response> => {
-    try {
-      return await fetchFrom(new URL(`/assets/${encodeURIComponent(documentId)}`, base), {
-        method: "POST",
-        headers: { authorization: `Bearer ${bearer}` },
-        body: file,
-        redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch (cause) {
-      throw new BackendError("offline", "couldn't reach molat-server to upload", { cause });
-    }
+  /** Sends with a token, and once more with a new one when the server doesn't accept it. */
+  const send = async (address: URL, request: { method: "POST"; body: Blob } | { method: "DELETE" }): Promise<Response> => {
+    const attempt = async (): Promise<Response> => {
+      const bearer = await tokenOf(token);
+      try {
+        return await fetchFrom(address, { ...request, headers: { authorization: `Bearer ${bearer}` }, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+      } catch (cause) {
+        throw new BackendError("offline", "couldn't reach molat-server's uploads", { cause });
+      }
+    };
+    const response = await attempt();
+    if (response.status !== 401) return response;
+    void response.body?.cancel();
+    return attempt();
   };
 
   return {
     async upload(file, context) {
       if (file.size > maxBytes) throw new BackendError("too-large", `the file is over ${maxBytes} bytes`);
       const base = serverUrl(options.url);
-      let response = await send(base, file, context.documentId, await tokenOf(token));
-      if (response.status === 401) {
-        void response.body?.cancel();
-        response = await send(base, file, context.documentId, await tokenOf(token));
-      }
-      if (response.status !== 201) throw await errorFor(response);
+      const response = await send(new URL(assetsPath(context.documentId), base), { method: "POST", body: file });
+      if (response.status !== 201) throw errorFor(response, "upload");
       return { url: await readUrl(response, base) };
+    },
+    async remove(url, context) {
+      const base = serverUrl(options.url);
+      const address = URL.canParse(url, base) ? new URL(url, base) : null;
+      // The token goes only to this server, and only for a file of this document.
+      if (address?.origin !== base.origin || !address.pathname.startsWith(`${assetsPath(context.documentId)}/`)) {
+        throw new BackendError("invalid", "not an address of a file of this document");
+      }
+      const response = await send(address, { method: "DELETE" });
+      if (response.status !== 204) throw errorFor(response, "removal");
     },
   };
 }
+
+const assetsPath = (documentId: string): string => `/assets/${encodeURIComponent(documentId)}`;
 
 function serverUrl(url: string): URL {
   try {
@@ -80,10 +92,10 @@ async function tokenOf(token: () => Promise<string>): Promise<string> {
   }
 }
 
-async function errorFor(response: Response): Promise<BackendError> {
+function errorFor(response: Response, what: "upload" | "removal"): BackendError {
   void response.body?.cancel();
   const { status } = response;
-  const message = `molat-server refused the upload (${status})`;
+  const message = `molat-server refused the ${what} (${status})`;
   if (status === 401) return new BackendError("unauthorized", message);
   if (status === 403) return new BackendError("forbidden", message);
   if (status === 404) return new BackendError("not-found", message);

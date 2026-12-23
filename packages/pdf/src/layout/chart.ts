@@ -1,5 +1,5 @@
 // A chart block as vector paint: the shapes and text of the charts package's own drawing, scaled onto the page.
-import { chartDrawing, ChartError, chartSizeIn, type DrawnShape, type DrawnText, type ChartType, MAX_INLINE_CSV_LENGTH, readCsv, renderChart } from "@molat/charts";
+import { chartDrawing, ChartError, chartSizeIn, chartTableOf, type DrawnShape, type DrawnText, type ChartType, type LoadedChartFiles, renderChart } from "@molat/charts";
 import type { Block } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines } from "./lines.ts";
@@ -24,12 +24,11 @@ export interface ChartPicture {
 }
 
 /** The chart a block holds drawn by the charts package, to fill `space` when given, or null when its data or spec can't be drawn. Other errors are not hidden. */
-export function chartPicture(block: Block, space?: { readonly width: number; readonly height: number }): ChartPicture | null {
-  const { spec, csv } = block.attrs ?? {};
-  if (typeof csv !== "string" || csv.length > MAX_INLINE_CSV_LENGTH) return null;
+export function chartPicture(block: Block, space?: { readonly width: number; readonly height: number }, files?: LoadedChartFiles): ChartPicture | null {
+  const spec = block.attrs?.spec;
   try {
     const size = space ? chartSizeIn((spec as { type?: ChartType } | null | undefined)?.type, space) : {};
-    const rendered = renderChart(readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), spec, size);
+    const rendered = renderChart(chartTableOf(block, files), spec, size);
     return { svg: rendered.svg, width: rendered.width, height: rendered.height, alt: rendered.alt.replace(/[⁨⁩]/g, ""), isFixedShape: size.width === undefined };
   } catch (error) {
     if (error instanceof ChartError) return null;

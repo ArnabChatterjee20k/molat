@@ -2,6 +2,7 @@ import type { Block } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportPptx } from "../src/index.ts";
+import { slideTable, splitTable, tableHeight } from "../src/pptx/table.ts";
 import { parseXml, type XmlElement } from "../src/xml.ts";
 import { bold, code, doc, h, image, p, pngDataUrl, text, unzipText } from "./kit.ts";
 
@@ -271,5 +272,102 @@ describe("a slide with more text than fits (#958)", () => {
     await exportPptx(doc(...blocks));
     const { ms } = await timeFastestAsync(() => exportPptx(doc(...blocks)));
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("crowded PowerPoint slides (the review of #933)", () => {
+  const slidesOf = async (...blocks: Block[]) => {
+    const files = unzipText(await exportPptx(doc(...blocks)));
+    const count = Object.keys(files).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).length;
+    return Array.from({ length: count }, (_, i) => parseXml(files[`ppt/slides/slide${i + 1}.xml`]!));
+  };
+  const rows = (count: number) => Array.from({ length: count }, (_, i) => [`Region ${i + 1}`, `${i}`, "Yes"]);
+  const long = (count: number) => table("long", [["Region", "Sales", "Open"], ...rows(count)]);
+
+  it.each([
+    ["alone", []],
+    ["below a line of text", [p(text("Every region."))]],
+    ["with a chart", [chart()]],
+    ["below much text", Array.from({ length: 12 }, (_, i) => p(text(`Line ${i} of the text above the table.`)))],
+  ] as [string, Block[]][])("goes on over more slides with a long table %s: every row once, under its header", async (_, others) => {
+    const slides = await slidesOf(h(1, text("Regions")), ...others, long(40));
+    expect(slides.length).toBeGreaterThan(2);
+    for (const slide of slides) expectNoOverlap(slide);
+    const tables = slides.flatMap((slide) => all(slide, "a:tbl"));
+    for (const each of tables) expect(textOf(all(each, "a:tr")[0]!)).toBe("RegionSalesOpen");
+    expect(tables.flatMap((each) => all(each, "a:tr").slice(1).map((row) => textOf(all(row, "a:tc")[0]!)))).toEqual(rows(40).map(([name]) => name));
+    expect(new Set(tables.flatMap((each) => all(each, "a:rPr").map((run) => run.attrs.sz)))).toEqual(new Set(["1200"]));
+    expect(textOf(slides[slides.length - 1]!)).toContain(`Regions (${slides.length}/${slides.length})`);
+  });
+
+  it("doesn't cut a long table through a cell that covers several rows", async () => {
+    const cells: Cell[][] = [["Region", "Sales"]];
+    for (let i = 0; i < 12; i++) cells.push([{ text: `Group ${i}`, rowspan: 3 }, "1"], [{ text: "2", column: 1 }], [{ text: "3", column: 1 }]);
+    const slides = await slidesOf(h(1, text("Groups")), table("groups", cells, 2));
+    expect(slides.length).toBeGreaterThan(1);
+    for (const slide of slides) {
+      expectNoOverlap(slide);
+      const shown = all(all(slide, "a:tbl")[0]!, "a:tr").slice(1);
+      expect(shown.length % 3).toBe(0);
+      shown.forEach((row, i) => expect(all(row, "a:tc")[0]!.attrs.vMerge).toBe(i % 3 === 0 ? undefined : "1"));
+    }
+  });
+
+  it("leaves the repeated header out above a row that only fits without it", () => {
+    const lines: Record<string, number> = { tall: 4, last: 1 };
+    const read = slideTable(table("t", [["Head"], ["a"], ["tall"], ["last"]]), 100, (cell) => {
+      const name = cell.children![0]!.content!.map((part) => ("text" in part ? part.text : "")).join("");
+      return { lines: [name], lengths: Array.from({ length: lines[name] ?? 1 }, () => 1) };
+    })!;
+    // At 12 points a row of one line is 274,320 high and one of four lines 822,960.
+    const parts = splitTable(read, 5_000_000, 1200, 1_000_000, 1_000_000);
+    expect(parts.map((part) => part!.rows)).toEqual([[0, 1], [2], [0, 3]]);
+    expect(parts.map((part) => tableHeight(part!, 5_000_000, 1200) <= 1_000_000)).toEqual([true, true, true]);
+    expect(parts.map((part) => [...part!.texts.values()].flatMap((text) => text.lines))).toEqual([["Head", "a"], ["tall"], ["Head", "last"]]);
+  });
+
+  it("gives a table its own slide when it is too high for its place beside a chart", async () => {
+    // At 10 points it fits the slide's full width, but not half of it.
+    const tall = table("tall", [["A", "B"], ["word ".repeat(350), "x"]]);
+    for (const above of [[], [p(text("Above."))]]) {
+      const slides = await slidesOf(h(1, text("Title")), ...above, tall, chart());
+      expect(slides.map((slide) => [all(slide, "a:tbl").length, all(slide, "p:grpSp").length])).toEqual([[0, 1], [1, 0]]);
+      for (const slide of slides) expectNoOverlap(slide);
+    }
+  });
+
+  it("writes many headings in a row on a few slides", async () => {
+    const headings = Array.from({ length: 30 }, (_, i) => h(2, text(`Heading ${i}`)));
+    const slides = await slidesOf(h(1, text("Contents")), ...headings);
+    expect(slides.length).toBeLessThanOrEqual(5);
+    const found = slides.map(textOf).join(" ").match(/Heading \d+/g)!;
+    expect(new Set(found).size).toBe(30);
+  });
+
+  it("counts Chinese and Japanese characters as wide", async () => {
+    const slides = await slidesOf(h(1, text("Title")), ...Array.from({ length: 10 }, () => p(text("日本語の文章".repeat(35)))));
+    const first = all(slides[0]!, "a:p").filter((paragraph) => /日本/.test(textOf(paragraph)));
+    // At 12 points a line holds about 69 of them, so 210 take 4 lines; the box has room for 21 lines or fewer.
+    expect(first.length).toBeLessThanOrEqual(6);
+    expect(slides.map(textOf).join("").match(/日本語の文章/g)).toHaveLength(350);
+  });
+
+  it("cuts between words when the cut falls in a bold run, and keeps every word", async () => {
+    // The first word grows, so that some cut falls inside a bold word.
+    for (let length = 1; length <= 12; length++) {
+      const content = [text("a".repeat(length)), ...Array.from({ length: 300 }, (_, i) => (i % 2 ? text(`boldword${i}`, bold) : text(` plain${i} text `)))];
+      const slides = await slidesOf(h(1, text("Title")), p(...content));
+      expect(slides.length).toBeGreaterThan(1);
+      const bodies = slides.map((slide) => all(slide, "p:sp").slice(1).map(textOf).join("").trim());
+      expect(bodies.flatMap((body) => body.split(/\s+/)), `${length}`).toEqual(content.map((run) => ("text" in run ? run.text : "")).join("").trim().split(/\s+/));
+    }
+  });
+
+  it("repeats a very long title shortened, so the file stays small", async () => {
+    const bytes = await exportPptx(doc(h(1, text("Title ".repeat(4_000))), { id: "code", type: "code_block", content: [{ text: "x\n".repeat(4_000) }] }));
+    const files = unzipText(bytes);
+    const total = Object.values(files).reduce((sum, file) => sum + file.length, 0);
+    expect(total).toBeLessThan(3_000_000);
+    expect(textOf(parseXml(files["ppt/slides/slide2.xml"]!))).toContain("…");
   });
 });

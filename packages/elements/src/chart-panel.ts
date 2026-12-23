@@ -4,7 +4,7 @@ import "@ui-sdk/web/popover";
 import { CHART_EDIT_EVENT } from "./chart.ts";
 import { findBlock } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
-import type { ImageUploader } from "./image-upload.ts";
+import { forgetUpload, type ImageUploader } from "./image-upload.ts";
 import { markInstant } from "./input-modality.ts";
 import { screenRectOf, focusText } from "./shown-views.ts";
 import { closeForReading, isReadOnly, runEdit } from "./read-only.ts";
@@ -138,6 +138,10 @@ export class MolatChartPanel extends EditorElement {
   #fileRead: { table: Table | null; message: string | null } | null = null;
   #fileAbort: AbortController | null = null;
   #isUploading = false;
+  /** Counts the times the panel opened or closed: an upload that finishes in another count is dropped. */
+  #opening = 0;
+  /** The file uploaded here that is not in the document yet. */
+  #unsavedUpload: { readonly assets: ImageUploader; readonly url: string; readonly documentId: string } | null = null;
   /** The host of the address the chart follows, or null when it follows none. */
   #sourceHost: string | null = null;
   #table: Table | null = null;
@@ -228,6 +232,8 @@ export class MolatChartPanel extends EditorElement {
     const block = id === undefined ? undefined : findBlock(controller.doc, id);
     const attrs = block?.attrs;
     if (!block || block.type !== "chart" || !attrs || typeof attrs.csv !== "string" || !isRecord(attrs.spec)) return false;
+    this.#opening++;
+    this.#dropUpload();
     this.#blockId = block.id;
     this.#csv = attrs.csv;
     this.#spec = copyOf(attrs.spec) as SpecDraft;
@@ -359,6 +365,8 @@ export class MolatChartPanel extends EditorElement {
       if (value) return;
       clearTimeout(this.#timer);
       this.#abortFile();
+      this.#opening++;
+      this.#dropUpload();
       this.#blockId = null;
       if (reason === "imperative") return;
       markInstant(content);
@@ -373,6 +381,10 @@ export class MolatChartPanel extends EditorElement {
   }
 
   protected override release(): void {
+    // The draft is of the old controller's chart, and its upload goes, so Apply must not stay possible.
+    if (this.#blockId !== null) this.#parts.popover.api.close();
+    this.#opening++;
+    this.#dropUpload();
     this.#unbind();
   }
 
@@ -798,14 +810,16 @@ export class MolatChartPanel extends EditorElement {
       this.#paint({});
       return;
     }
-    const blockId = this.#blockId;
+    const opening = this.#opening;
+    const documentId = this.documentId;
     this.#isUploading = true;
     this.#paint({});
     let url: string;
     try {
       if (chosen.size <= MAX_INLINE_CSV_LENGTH) {
         const text = await chosen.text();
-        if (this.#blockId === blockId && text.length <= MAX_INLINE_CSV_LENGTH) {
+        if (this.#opening !== opening) return;
+        if (text.length <= MAX_INLINE_CSV_LENGTH) {
           this.#isUploading = false;
           this.#csv = text;
           this.#parts.csv.value = text;
@@ -813,16 +827,16 @@ export class MolatChartPanel extends EditorElement {
           return;
         }
       }
-      url = (await assets.upload(chosen, { documentId: this.documentId, name: chosen.name })).url;
+      url = (await assets.upload(chosen, { documentId, name: chosen.name })).url;
     } catch (error) {
-      if (this.#blockId !== blockId) return;
+      if (this.#opening !== opening) return;
       const kind = typeof error === "object" && error !== null ? (error as { kind?: unknown }).kind : undefined;
       this.#isUploading = false;
       this.#applyError = kind === "too-large" ? "The server refused that file as too large. Choose a smaller one." : "Couldn't upload that file. Try again.";
       this.#paint({});
       return;
     }
-    if (this.#blockId !== blockId) return;
+    if (this.#opening !== opening) return forgetUpload(assets, url, documentId);
     this.#isUploading = false;
     try {
       // A server may answer with an address on its own origin; the chart keeps the full address.
@@ -830,10 +844,13 @@ export class MolatChartPanel extends EditorElement {
       this.#file = parseChartDataFile({ url: absolute, name: chosen.name.slice(0, 200) });
     } catch (error) {
       if (!(error instanceof ChartError)) throw error;
+      forgetUpload(assets, url, documentId);
       this.#applyError = "The server returned a file address that can't be used.";
       this.#paint({});
       return;
     }
+    this.#dropUpload();
+    this.#unsavedUpload = { assets, url, documentId };
     this.#csv = "";
     this.#readFile();
     this.#check();
@@ -844,9 +861,17 @@ export class MolatChartPanel extends EditorElement {
     if (hadFocus) detach.focus();
   }
 
+  /** Deletes the file uploaded here from the store, unless Apply put it in the document. */
+  #dropUpload(): void {
+    const upload = this.#unsavedUpload;
+    this.#unsavedUpload = null;
+    if (upload) forgetUpload(upload.assets, upload.url, upload.documentId);
+  }
+
   /** Takes the attached file off; the CSV box takes its place, empty. */
   #detachFile(): void {
     this.#abortFile();
+    this.#dropUpload();
     this.#file = null;
     this.#csv = "";
     this.#parts.csv.value = "";
@@ -875,6 +900,8 @@ export class MolatChartPanel extends EditorElement {
         this.#paint({});
         return;
       }
+      // In the document now, and so in its history: it stays, whatever happens to the chart.
+      this.#unsavedUpload = null;
     }
     this.#finish(controller);
   }
