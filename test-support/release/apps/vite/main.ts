@@ -1,4 +1,4 @@
-// The sample app for Vite: an editor with its menus, a chart, a picture and code, and its document as Markdown and PDF.
+// The sample app for Vite: an editor with its menus, a chart, a picture, code and equations, and its document as Markdown and PDF.
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
@@ -22,6 +22,14 @@ Region,Sales
 North,10
 South,20
 \`\`\`
+
+${Array.from({ length: 60 }, (_, line) => `Line ${line + 1}`).join("\n\n")}
+
+In a line: $E = mc^2$
+
+$$
+\\frac{1}{2}
+$$
 `;
 const blocks = [chartBlock];
 const read = fromMarkdown(written, schemaWithBlocks(defaultSchemaSpec, blocks), { blocks });
