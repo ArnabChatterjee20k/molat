@@ -1,7 +1,7 @@
 // Callouts, and where a picture stands and what its caption is, through Word and EPUB files.
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { calloutTones, type Block, type CalloutTone } from "@molat/engine";
+import { calloutTones, createEditor, withSuggestionsResolved, type Block, type CalloutTone, type Editor } from "@molat/engine";
 import { exportDocx, exportEpub, importDocx } from "../src/index.ts";
 import { parseXml, textOf } from "../src/xml.ts";
 import { bold, buildDocx, codeBlock, doc, h, image, li, link, ol, p, pngBytes, pngDataUrl, quote, text, ul, unzipText, withoutIds } from "./kit.ts";
@@ -53,7 +53,7 @@ describe("callouts in Word", () => {
   it("reads one without a tone as a note, and keeps a first line that was changed in Word", async () => {
     const [plain] = await through({ id: "c", type: "callout", attrs: { tone: "from-a-newer-version" }, children: [p(text("x"))] });
     expect(plain).toMatchObject({ type: "callout", attrs: { tone: "note" }, children: [{ content: [{ text: "x" }] }] });
-    const control = (tag: string, ...lines: string[]) => `<w:sdt><w:sdtPr><w:tag w:val="${tag}"/></w:sdtPr><w:sdtContent>${lines.map((line) => `<w:p><w:r><w:t>${line}</w:t></w:r></w:p>`).join("")}</w:sdtContent></w:sdt>`;
+    const control = (tag: string, ...lines: string[]) => `<w:sdt><w:sdtPr><w:tag w:val="${tag}"/></w:sdtPr><w:sdtContent>${lines.map((line) => `<w:p><w:pPr><w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="176F31"/></w:pBdr></w:pPr><w:r><w:t>${line}</w:t></w:r></w:p>`).join("")}</w:sdtContent></w:sdt>`;
     const read = await importDocx(buildDocx({ body: control("molat:callout:tip", "Read this first", "x") + control("molat:callout:tip", "Tip") + control("molat:callout:tip") + control("molat:callout:constructor", "Note", "y") + control("molat:callouts", "Note", "z") }));
     expect(outline(read.blocks)).toEqual([["callout", "Read this first", "x"], ["callout", ""], ["callout", "y"], "Note", "z"]);
     expect(read.blocks.slice(0, 3).map((block) => block.attrs)).toEqual([{ tone: "tip" }, { tone: "tip" }, { tone: "note" }]);
@@ -96,6 +96,33 @@ describe("callouts in Word", () => {
     expect(await linesIn([callout("tip", ul(li({ ...p(text("b")), ...suggested("insert") })))])).toEqual([["a", ["callout", ["bullet_list", ["list_item", "b"]]], "c"], ["a", "c"]]);
     // Something in it stays, so its tone does.
     expect(await linesIn([callout("tip", p(text("b")), { ...p(text("x")), ...suggested("insert") })])).toEqual([["a", ["callout", "b", "x"], "c"], kept]);
+  });
+
+  it("leaves no callout behind when one is deleted in suggestion mode, as in the editor", async () => {
+    const [a, b, c, d] = ["aa", "bb", "cc", "dd"].map((words) => p(text(words))) as [Block, Block, Block, Block];
+    const outer = (...children: Block[]): Block => ({ ...callout("note", ...children), id: "outer" });
+    const select = (editor: Editor, start: number, end: number) => {
+      editor.apply({ ops: [], actor: author, selectionAfter: { kind: "text", anchor: { blockId: a.id, offset: start }, head: { blockId: b.id, offset: end } } });
+      editor.run("deleteSelection", {});
+    };
+    const remove = (editor: Editor) => editor.apply({ ops: [{ type: "remove_block", blockId: "outer" }], actor: author });
+    const cases: [Block[], (editor: Editor) => void, unknown[]][] = [
+      [[a, outer(b), d], (editor) => select(editor, 0, 2), ["", "dd"]],
+      [[a, outer(b), d], (editor) => select(editor, 1, 1), ["ab", "dd"]],
+      [[a, outer(b), d], (editor) => select(editor, 0, 1), ["b", "dd"]],
+      [[a, outer(b, callout("tip", c)), d], remove, ["aa", "dd"]],
+      [[a, quote(outer(callout("tip", c))), d], remove, ["aa", "dd"]],
+    ];
+    for (const [blocks, change, accepted] of cases) {
+      const editor = createEditor({ doc: doc(...blocks), actor: author });
+      editor.run("setSuggesting", { on: true });
+      change(editor);
+      expect(outline(withSuggestionsResolved(editor.doc, "accepted").blocks)).toEqual(accepted);
+      const file = await exportDocx(editor.doc, { suggestionsAs: "markup" });
+      expect(trackedChangeProblems(file)).toEqual([]);
+      expect(outline((await importDocx(resolvedInWord(file, true))).blocks)).toEqual(accepted);
+      expect(outline((await importDocx(resolvedInWord(file, false))).blocks)).toEqual(outline(blocks));
+    }
   });
 
   it("joins no text with the line that names the tone", async () => {

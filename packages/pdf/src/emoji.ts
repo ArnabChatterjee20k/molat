@@ -3,13 +3,15 @@
 import type { LoadedChartFiles } from "@molat/charts";
 import type { Doc } from "@molat/engine";
 import type { FontSet, GlyphPicture } from "./fonts/faces.ts";
-import { decodeImage, readImageHeader, type ImageBytes } from "./image.ts";
+import { decodeImage, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
 
 /** Returns a picture (PNG or JPEG) of one emoji, or null to leave it to the fonts. */
 export type LoadEmoji = (emoji: string) => ImageBytes | null | Promise<ImageBytes | null>;
 
 /** Different emoji drawn as pictures in one export; the fonts draw the rest. */
 export const maxEmoji = 500;
+/** How long one export waits for all its emoji pictures, in milliseconds; the fonts draw those not there by then. */
+export const emojiTimeoutMs = 15_000;
 /** How many pictures are drawn or loaded at the same time. */
 const loadedAtOnce = 8;
 /** Pixels in one emoji's picture, and in all of them together. Larger ones are left to the fonts. */
@@ -68,22 +70,50 @@ export async function loadEmojiPictures(fonts: FontSet, doc: Doc, chartFiles: Lo
   }
 
   const pictures: GlyphPicture[] = [];
-  let pixels = 0;
+  if (wanted.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let isOver = false;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      isOver = true;
+      resolve(null);
+    }, emojiTimeoutMs);
+  });
   const emojis = [...wanted];
-  let loaded: (Uint8Array | null)[] = [];
-  for (const [i, emoji] of emojis.entries()) {
-    if (i % loadedAtOnce === 0) loaded = await Promise.all(emojis.slice(i, i + loadedAtOnce).map((each) => bytesOf(each, load ?? drawEmoji)));
-    const bytes = loaded[i % loadedAtOnce];
-    const header = bytes && readImageHeader(bytes);
-    if (!header) continue;
-    const { width, height } = header;
-    if (width * height > maxPicturePixels || pixels + width * height > maxPicturesPixels || width > height * maxPictureStretch || height > width * maxPictureStretch) continue;
-    const image = await decodeImage(bytes);
+  const images: (PdfImage | null)[] = [];
+  let next = 0;
+  let loadedPixels = 0;
+  // Each starts the next emoji as soon as its last one is there, so one that never comes costs only itself.
+  const loadInTurn = async (): Promise<void> => {
+    while (next < emojis.length && !isOver && loadedPixels <= maxPicturesPixels) {
+      const at = next++;
+      const bytes = await Promise.race([bytesOf(emojis[at]!, load ?? drawEmoji), timeout]);
+      const image = bytes && (await decodePicture(bytes));
+      images[at] = image;
+      if (image) loadedPixels += image.width * image.height;
+    }
+  };
+  await Promise.all(Array.from({ length: loadedAtOnce }, loadInTurn));
+  clearTimeout(timer);
+  // The first in the document, whichever came first.
+  let pixels = 0;
+  for (const [at, emoji] of emojis.entries()) {
+    const image = images[at];
     if (!image) continue;
-    pixels += width * height;
+    pixels += image.width * image.height;
+    if (pixels > maxPicturesPixels) break;
     pictures.push({ text: emoji, image });
   }
   fonts.addPictures(pictures);
+}
+
+/** The picture, or null when it isn't one or its size is out of bounds. The size is read before anything is decoded. */
+async function decodePicture(bytes: Uint8Array): Promise<PdfImage | null> {
+  const header = readImageHeader(bytes);
+  if (!header) return null;
+  const { width, height } = header;
+  if (width * height > maxPicturePixels || width > height * maxPictureStretch || height > width * maxPictureStretch) return null;
+  return decodeImage(bytes);
 }
 
 async function bytesOf(emoji: string, load: LoadEmoji): Promise<Uint8Array | null> {

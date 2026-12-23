@@ -319,6 +319,25 @@ describe("the first edit to the paragraph of an emptied document (#754)", () => 
     expect(b.ydoc.clientID).toBe(ownId);
   });
 
+  it("applies what was waiting at once, also when a listener of the app throws (#781)", () => {
+    const { sides, sync } = emptied(3);
+    const [a, b, c] = [sides[0]!, sides[1]!, sides[2]!];
+    // A stores the paragraph, so C's text comes without it.
+    apply(a.editor, { type: "set_block", blockId: a.editor.doc.blocks[0]!.id, blockType: "heading", attrs: { level: 1 } });
+    deliver(c, a.writes.at(-1)!);
+    type(c.editor, "CCCC");
+    deliver(b, c.writes.at(-1)!);
+    expect(b.ydoc.store.pendingStructs).not.toBeNull();
+    b.ydoc.once("afterTransaction", () => {
+      throw new Error("the app's");
+    });
+    expect(() => type(b.editor, "B")).toThrow("the app's");
+    expect(b.ydoc.store.pendingStructs).toBeNull();
+    expect(b.editor.doc).toEqual(readDoc(b.ydoc));
+    expect(["BCCCC", "CCCCB"]).toContain(textOf(b.editor.doc)[0]);
+    sync();
+  });
+
   it("keeps what was waiting when storing the paragraph fails", () => {
     const { ydoc } = emptied().sides[0]!;
     const held = { missing: new Map([[1, 0]]), update: new Uint8Array([0]) };

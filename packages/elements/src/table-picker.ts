@@ -44,6 +44,7 @@ type PopoverElement = HTMLElement & {
  * Set its `controller`; `<molat-toolbar>` does so for its own.
  */
 export class MolatTablePicker extends EditorElement {
+  protected static override readonly isPart = true;
   #size: TableSize = defaultTableSize;
   /** Run options for the next insert, set by `openAt` (the slash menu's removal of "/table"). */
   #runOptions: RunOptions = {};

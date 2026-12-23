@@ -33,6 +33,7 @@ import { step } from "./command-draft.ts";
 import { createBlockId } from "./block-id.ts";
 import { blockOf, isWithin, peekBlock, peekSiblings, placeOf, shellOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
+import { inlinesAcross, lengthOf } from "./edit-content.ts";
 import { isFormerPlace } from "./former-place.ts";
 import { contentLength, inlineAt, inlineLength, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
@@ -1259,10 +1260,10 @@ interface Piece {
   insertion?: string;
 }
 
-/** The part of [from, to) in each kind of treatment, in order, with neighbours of one kind joined. In an own new block (`isNew`) everything known goes for real, but for what someone else suggested there. */
-function piecesOf(content: readonly Inline[], from: number, to: number, actor: Actor, isKnownAtom: (type: string) => boolean, isNew: boolean): Piece[] {
+/** The part of [from, to) in each kind of treatment, in order (`content` starts at offset `at`), with neighbours of one kind joined. In an own new block (`isNew`) everything known goes for real, but for what someone else suggested there. */
+function piecesOf(content: readonly Inline[], from: number, to: number, actor: Actor, isKnownAtom: (type: string) => boolean, isNew: boolean, at = 0): Piece[] {
   const pieces: Piece[] = [];
-  let pos = 0;
+  let pos = at;
   for (const inline of content) {
     const start = pos;
     pos += inlineLength(inline);
@@ -1295,16 +1296,19 @@ export const MAX_BLOCK_WORK = 50_000_000;
 const MAX_SPLITS_TAKEN_BACK = 1000;
 
 function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "remove_inline" }>): Result {
-  const target = typeof op.blockId === "string" ? blockOf(d.run.view, op.blockId) : undefined;
+  // Only looked at before the first edit, so many removals in one long block needn't copy or walk it each time.
+  const target = typeof op.blockId === "string" ? peekBlock(d.run.view, op.blockId) : undefined;
   const content = target?.content;
   mode.removedCount = 0;
-  if (!content || !Number.isInteger(op.offset) || !Number.isInteger(op.length) || op.offset < 0 || op.length <= 0 || op.offset + op.length > contentLength(content)) return plain(d, op);
+  if (!target || !content || !Number.isInteger(op.offset) || !Number.isInteger(op.length) || op.offset < 0 || op.length <= 0 || op.offset + op.length > lengthOf(d.run.view, target)) return plain(d, op);
   if (isRemovedBy(d.run.view, op.blockId, mode.actor)) {
     // Deleting inside a block the actor has suggested removing: it is going already.
     mode.run = null;
     return ok();
   }
-  const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor, (type) => d.state.schema.atoms.has(type), ownInsertedAround(d, op.blockId, mode.actor) !== undefined);
+  const end = op.offset + op.length;
+  const across = inlinesAcross(d.run.view, target, op.offset, end);
+  const pieces = piecesOf(across.inlines, op.offset, end, mode.actor, (type) => d.state.schema.atoms.has(type), ownInsertedAround(d, op.blockId, mode.actor) !== undefined, across.start);
   const edits = pieces.filter((piece) => piece.kind !== "skip").length;
   if (pieces.length > MAX_REMOVAL_PIECES || edits * content.length > MAX_BLOCK_WORK) {
     return fail("suggestion_unsupported", "The range holds too many separate stretches of suggested and plain text for a block this long to suggest removing at once.", "Delete a smaller range, or resolve some suggestions first.", { pieces: pieces.length, inlines: content.length });
@@ -1326,11 +1330,11 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
     removed += piece.to - piece.from;
   }
   mode.removedCount = removed;
-  const end = op.offset + op.length - removed;
-  if (deletion !== undefined) mode.run = { suggestion: deletion, blockId: op.blockId, offset: end, isInsertion: false };
+  const cursor = end - removed;
+  if (deletion !== undefined) mode.run = { suggestion: deletion, blockId: op.blockId, offset: cursor, isInsertion: false };
   else if (removals.length > 0) {
     const insertion = removals[removals.length - 1]!.insertion;
-    mode.run = insertion !== undefined ? { suggestion: insertion, blockId: op.blockId, offset: end, isInsertion: true } : null;
+    mode.run = insertion !== undefined ? { suggestion: insertion, blockId: op.blockId, offset: cursor, isInsertion: true } : null;
   }
   return ok();
 }

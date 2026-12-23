@@ -39,6 +39,12 @@ const outline = (page: Page): Promise<string[]> =>
 
 const block = (page: Page, id: string) => page.locator(`#pane-a [data-block-id="${id}"]`);
 
+/** Where a block is, once every image is drawn: until then, one takes the height of its alt text, also right after an undo brings it back. */
+async function boxOf(page: Page, id: string): Promise<{ x: number; y: number; width: number; height: number }> {
+  await page.evaluate(() => Promise.all([...document.querySelectorAll<HTMLImageElement>("#pane-a img")].map((image) => image.decode())));
+  return (await block(page, id).boundingBox())!;
+}
+
 const commentButton = (page: Page) => page.locator('molat-toolbar[comment-popover="pane-a-comments"] ui-toolbar-button[data-action="comment"]');
 
 /** Whether the browser's caret is in the block the document's caret is in, not beside it. */
@@ -186,7 +192,7 @@ for (const kind of ["image", "divider"] as const) {
       const surface = page.locator("#pane-a .molat-view");
       /** Clicks at the height of a block: on what is in it, or right of it. */
       const clickLine = async (id: string, side: "on" | "right of"): Promise<void> => {
-        const line = (await block(page, id).boundingBox())!;
+        const line = await boxOf(page, id);
         const around = (await surface.boundingBox())!;
         await page.mouse.click(side === "on" ? line.x + 1 : around.x + around.width - 30, line.y + line.height / 2);
       };
@@ -337,7 +343,7 @@ async function expectTyped(page: Page, start: string, steps: readonly (readonly 
 }
 
 const clickRightOf = async (page: Page, id: string): Promise<void> => {
-  const line = (await block(page, id).boundingBox())!;
+  const line = await boxOf(page, id);
   await page.mouse.click(line.x + line.width - 4, line.y + line.height / 2);
 };
 
@@ -404,7 +410,7 @@ for (const [name, row] of Object.entries(rows)) {
   test(`the middle one of ${name} can be selected, and keys act on it`, async ({ page, inputMode }) => {
     await openWith(page, inputMode, blocks);
     const select = async () => {
-      const box = (await block(page, "2").boundingBox())!;
+      const box = await boxOf(page, "2");
       await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
       await settle(page);
       expect(await selected(page)).toBe("2");
@@ -436,7 +442,7 @@ for (const [name, row] of Object.entries(rows)) {
     }
     // A click in the text the browser's caret is held in is only a click.
     await select();
-    const words = (await block(page, "above").boundingBox())!;
+    const words = await boxOf(page, "above");
     await page.mouse.click(words.x + words.width - 4, words.y + words.height / 2);
     await settle(page);
     expect(await selected(page)).toBe("above:10");
@@ -524,7 +530,7 @@ test("Shift with an arrow or a click goes on from an image of a row to the text 
     const up = await extendAndDelete(id, () => page.keyboard.press("Shift+ArrowUp"));
     expect(up.filter((text) => text === "<image>"), id).toHaveLength(3);
     expect(up.at(-1), id).toBe("two");
-    const line = (await block(page, "below").boundingBox())!;
+    const line = await boxOf(page, "below");
     expect(await extendAndDelete(id, () => page.keyboard.down("Shift").then(() => page.mouse.click(line.x + line.width - 4, line.y + line.height / 2)).then(() => page.keyboard.up("Shift"))), id).toEqual(["zero", "one", ...images, ""]);
   }
   // With no text on that side, nothing more is selected.
@@ -570,7 +576,7 @@ for (const [name, comeBack] of [
     // A click in the text on the way back goes where it was made.
     await block(page, "2").click();
     await page.locator("#before").click();
-    const words = (await block(page, "below").boundingBox())!;
+    const words = await boxOf(page, "below");
     await page.mouse.click(words.x + words.width - 4, words.y + words.height / 2);
     await settle(page);
     expect(await selected(page)).toBe("below:3");
@@ -595,7 +601,7 @@ test("a click at the end of the line above a selected image puts the caret there
   await openWith(page, inputMode, [paragraph("above", "one"), image("1"), image("2"), paragraph("below", "two")]);
   await block(page, "1").click();
   await settle(page);
-  const line = (await block(page, "above").boundingBox())!;
+  const line = await boxOf(page, "above");
   await page.mouse.click(line.x + line.width - 4, line.y + line.height / 2);
   await settle(page);
   expect(await selected(page)).toBe("above:3");
@@ -689,7 +695,7 @@ test("Mod+A takes an image that ends what a closed toggle hides at the end", asy
 test("Mod+A right after a click in an empty line between two images selects everything", async ({ page, inputMode }) => {
   await openWith(page, inputMode, [textless.image, paragraph("a", ""), { ...textless.image, id: "y" }]);
   const selected = () => page.evaluate(() => window.molatDemo.a.selection);
-  const line = (await block(page, "a").boundingBox())!;
+  const line = await boxOf(page, "a");
   // More than once: whether the key comes before the browser is done with the click is a matter of milliseconds.
   for (let time = 0; time < 5; time++) {
     await page.mouse.click(line.x + 5, line.y + line.height / 2);
