@@ -267,25 +267,176 @@ test("Mod+K with the caret in a link focuses the address field, and Escape retur
   await expect.poll(() => focusIsIn(page, "#pane-a .molat-editor-surface")).toBe(true);
 });
 
+/** Records why the link popover `selector` closes from here on; the returned function reads the reasons so far. */
+async function recordCloses(page: Page, selector: string): Promise<() => Promise<string[]>> {
+  const closes = await page.evaluateHandle((selector) => {
+    const closes: string[] = [];
+    document.querySelector(`${selector} ui-popover`)!.addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (!value && !event.defaultPrevented) closes.push(String(reason));
+    });
+    return closes;
+  }, selector);
+  return () => closes.jsonValue();
+}
+
 test("clicking inside the link again keeps the preview open", async ({ page }) => {
   const preview = page.locator('.molat-link-popover-content[data-mode="preview"]');
   const link = pane(page, "a").block("intro").locator("a");
   await link.click({ position: { x: 4, y: 6 } });
   await expect(preview).toBeVisible();
-  // Count every close of pane A's link popover from here on.
-  await page.evaluate(() => {
-    const closes: string[] = [];
-    (window as unknown as { linkCloses: string[] }).linkCloses = closes;
-    document.querySelector("#pane-a-links ui-popover")!.addEventListener("openchange", (event) => {
-      const { value, reason } = (event as CustomEvent).detail;
-      if (!value && !event.defaultPrevented) closes.push(String(reason));
-    });
-  });
+  const closes = await recordCloses(page, "#pane-a-links");
   await link.click({ position: { x: 14, y: 6 } });
   await link.click({ position: { x: 14, y: 6 } });
   await page.waitForTimeout(400);
-  expect(await page.evaluate(() => (window as unknown as { linkCloses: string[] }).linkCloses)).toEqual([]);
+  expect(await closes()).toEqual([]);
   await expect(preview).toBeVisible();
+});
+
+test("clicking twice in a link keeps the preview open in an editor put into a dialog that was already open", async ({ page, inputMode: mode }) => {
+  await page.evaluate(async (input) => {
+    const dialog = document.createElement("ui-dialog") as HTMLElement & { open: boolean };
+    dialog.innerHTML = `<ui-dialog-content aria-label="Notes" style="width: 480px; height: 320px"></ui-dialog-content>`;
+    document.body.append(dialog);
+    dialog.open = true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const editor = document.createElement("molat-editor");
+    editor.id = "notes";
+    editor.viewOptions = { actor: { kind: "user", id: "ana" }, input };
+    editor.doc = { blocks: [{ id: "n1", type: "paragraph", content: [{ text: "Read " }, { text: "the whole guide", marks: [{ type: "link", attrs: { href: "https://example.com/guide" } }] }] }] };
+    const links = document.createElement("molat-link-popover");
+    links.id = "notes-links";
+    dialog.querySelector("ui-dialog-content")!.append(editor, links);
+    links.controller = editor.controller;
+  }, mode);
+  const link = page.locator("#notes a");
+  const preview = page.getByRole("dialog", { name: "Link preview" });
+  await link.click({ position: { x: 4, y: 6 } });
+  await expect(preview).toBeVisible();
+  const closes = await recordCloses(page, "#notes-links");
+  await link.click({ position: { x: 30, y: 6 } });
+  await link.click({ position: { x: 30, y: 6 } });
+  await page.waitForTimeout(400);
+  expect(await closes()).toEqual([]);
+  await expect(preview).toBeVisible();
+  // A press in the dialog but outside the text still closes the preview, and only that.
+  await page.mouse.click(...(await cornerOf(page.getByRole("dialog", { name: "Notes" }))));
+  await expect(preview).toBeHidden();
+  expect(await closes()).toEqual(["outside-press"]);
+  await expect(page.getByRole("dialog", { name: "Notes" })).toBeVisible();
+});
+
+/** A point just inside the bottom right corner of an element. */
+async function cornerOf(element: Locator): Promise<[number, number]> {
+  const box = (await element.boundingBox())!;
+  return [box.x + box.width - 6, box.y + box.height - 6];
+}
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  test("tapping twice in a link keeps the preview open, and a tap outside the text closes it", async ({ page }) => {
+    // Chrome sometimes runs timers set at pointerup before it sends the tap's click, and sometimes after.
+    // Holding the click back for a moment makes it always the first.
+    await page.addInitScript(() => {
+      window.addEventListener("click", (event) => {
+        if (!event.isTrusted) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const { clientX, clientY, detail, target } = event;
+        setTimeout(() => target!.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, composed: true, clientX, clientY, detail, pointerType: "touch" })), 20);
+      }, true);
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!window.molatDemo);
+    const preview = page.locator('.molat-link-popover-content[data-mode="preview"]');
+    const link = pane(page, "a").block("intro").locator("a");
+    await link.tap({ position: { x: 4, y: 6 } });
+    await expect(preview).toBeVisible();
+    const closes = await recordCloses(page, "#pane-a-links");
+    // Far enough apart that no two taps are a double tap, which selects the word.
+    for (const x of [14, 24]) {
+      await page.waitForTimeout(700);
+      await link.tap({ position: { x, y: 6 } });
+    }
+    await page.waitForTimeout(400);
+    expect(await closes()).toEqual([]);
+    await expect(preview).toBeVisible();
+    await page.locator("#pane-a-title").tap();
+    await expect(preview).toBeHidden();
+  });
+});
+
+test("a link address with a name before its host is refused with what to take out, and an email address becomes a link", async ({ page }) => {
+  await pane(page, "a").select("title", 0);
+  await page.keyboard.press("ControlOrMeta+k");
+  const field = page.getByRole("textbox", { name: "Link address" });
+  await expect(field).toBeFocused();
+  const links = pane(page, "a").block("title").locator("a");
+  for (const address of ["//example.com@other.example/a", "https://ada:secret@example.com"]) {
+    await field.fill("");
+    await page.keyboard.type(address);
+    await page.keyboard.press("Enter");
+    await expect(field).toHaveAccessibleDescription(/Remove the part before the @/);
+    await expect(links).toHaveCount(0);
+  }
+  await field.fill("");
+  await page.keyboard.type("ada@example.com");
+  await page.keyboard.press("Enter");
+  await expect(links).toHaveAttribute("href", "mailto:ada@example.com");
+});
+
+test("at phone width, a refused address's message wraps inside the popover and keeps it off the screen's edge", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const edges = (selector: string) =>
+    page.locator(selector).filter({ visible: true }).evaluate((popup) => {
+      const { left, right } = popup.getBoundingClientRect();
+      return { left, rightGap: document.documentElement.clientWidth - right };
+    });
+  await caretInLink(page, 2);
+  await page.keyboard.press("ControlOrMeta+k");
+  const field = page.getByRole("textbox", { name: "Link address" });
+  await expect(field).toBeFocused();
+  await field.fill("//example.com@other.example/a");
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveAccessibleDescription(/Remove the part before the @/);
+  const link = await edges(".molat-link-popover-content");
+  expect(Math.min(link.left, link.rightGap)).toBeGreaterThanOrEqual(7);
+  await page.keyboard.press("Escape");
+
+  await pane(page, "a").select("start");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/img");
+  await expect(page.getByRole("option", { name: "Image" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  const image = page.getByLabel("Paste an image link");
+  await expect(image).toBeFocused();
+  await image.fill("//example.com@other.example/x.png");
+  await page.keyboard.press("Enter");
+  await expect(image).toHaveAccessibleDescription(/Remove the part before the @/);
+  const prompt = await edges(".molat-slash-prompt-content");
+  expect(Math.min(prompt.left, prompt.rightGap)).toBeGreaterThanOrEqual(7);
+});
+
+test("an image address with a name before its host is refused with what to take out", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(request.url()));
+  await pane(page, "a").select("start");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/img");
+  await expect(page.getByRole("option", { name: "Image" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  const field = page.getByLabel("Paste an image link");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("//example.com@other.example/x.png");
+  await page.keyboard.press("Enter");
+  await expect(field).toHaveAccessibleDescription(/Remove the part before the @/);
+  await expect(page.locator("#pane-a figure img")).toHaveCount(0);
+  expect(requests.filter((url) => url.includes("other.example"))).toEqual([]);
+  await field.fill("");
+  await page.keyboard.type("//example.com/x.png");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", "https://example.com/x.png");
 });
 
 test("Go offline holds both sides' edits back, and they merge when Ana is back online", async ({ page }) => {

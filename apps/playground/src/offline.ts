@@ -1,4 +1,5 @@
 // A document kept in this browser by @molat/offline, in a page the service worker keeps available offline.
+import { readPastedHtml } from "@molat/elements/paste-html";
 import { createEditor, isTextRun, type Editor } from "@molat/engine";
 import { OfflineProvider } from "@molat/offline";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
@@ -33,7 +34,7 @@ async function open(): Promise<void> {
   const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
   // The headless editor can't measure or focus, so the view does.
   const controller = Object.assign(editor, { rectOf: (target: Parameters<Editor["rectOf"]>[0]) => view.rectOf(target), focus: () => view.focus() });
-  const view = mountView(document.getElementById("editor")!, controller, { input });
+  const view = mountView(document.getElementById("editor")!, controller, { input, readPastedHtml: (html) => readPastedHtml(html) });
   const text = (): string => editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => (isTextRun(inline) ? inline.text : "")).join("")).join("\n");
   window.molatOffline = { editor, provider, text };
 }

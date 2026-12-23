@@ -17,9 +17,9 @@ export function leadingPartOf(text: string): string {
     while (lineStart > 0 && lineStart < text.length && lineStart - start <= maxFrontMatterLength) {
       let lineEnd = text.indexOf("\n", lineStart);
       if (lineEnd === -1) lineEnd = text.length;
-      const line = text.slice(lineStart, lineEnd).replace(/[ \t\r]+$/, "");
+      const isEnd = /^(?:---|\.\.\.)[ \t\r]*$/.test(text.slice(lineStart, lineEnd));
       lineStart = lineEnd + 1;
-      if (line === "---" || line === "...") {
+      if (isEnd) {
         closed = true;
         break;
       }
