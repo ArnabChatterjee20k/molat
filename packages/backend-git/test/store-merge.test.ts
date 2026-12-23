@@ -292,6 +292,15 @@ describe("merging into a file that was emptied outside the editor", () => {
     expect((await store.load("note"))!.doc).toEqual({ blocks: [para("c", "three")] });
   });
 
+  test.each([["#\n", "heading"], ["```\n```\n", "code_block"]])("an empty block written there, %j, stays", async (written, type) => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", { blocks: [para("a", "one"), para("b", "two")] }, null);
+    editOutside(repo, "note.md", readFileSync(join(repo.root, "note.md"), "utf8"), written);
+    await store.save("note", notes("one", "two", "three"), version);
+    expect((await store.load("note"))!.doc.blocks.map((block) => block.type)).toEqual([type, "paragraph"]);
+  });
+
   test("with nothing new in the editor, the document is empty and can be opened", async () => {
     const repo = newRepo();
     const store = storeFor(repo);

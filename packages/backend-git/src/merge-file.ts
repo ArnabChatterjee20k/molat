@@ -26,7 +26,7 @@ export function mergeIntoFile(baseText: string, ours: Doc, currentText: string, 
 /** The merge without the empty block that reading a file with nothing in it gives, when other blocks are left. */
 function withoutStandIn(merge: BlockMerge, theirs: Doc, currentText: string): BlockMerge {
   const [only] = theirs.blocks;
-  const isStandIn = theirs.blocks.length === 1 && only!.content?.length === 0 && !only!.attrs && !currentText.includes(only!.id);
+  const isStandIn = theirs.blocks.length === 1 && only!.type === "paragraph" && only!.content?.length === 0 && !only!.attrs && !currentText.includes(only!.id);
   if (!isStandIn || merge.doc.blocks.length < 2) return merge;
   return { ...merge, doc: { ...merge.doc, blocks: merge.doc.blocks.filter((block) => block.id !== only!.id) } };
 }
