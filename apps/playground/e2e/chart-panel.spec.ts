@@ -31,6 +31,30 @@ test("inserts the sample chart, opens its panel, changes the type and applies it
   expect(await chartType()).toBe("line");
 });
 
+test("a chart selected with a click shows its outline, and no text selection over its labels", async ({ page, inputMode }) => {
+  await page.goto(`/?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const caret = { blockId: "start", offset: 0 };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+    editor.run("insertChart", { sample: true });
+  });
+  const chart = page.locator("#pane-a molat-chart");
+  await expect(chart.locator("svg").first()).toBeVisible();
+  await page.locator('#pane-a [data-block-id="start"]').click();
+  await page.locator('#pane-a [data-block-id="title"]').click();
+  await expect(chart).not.toHaveClass(/molat-selected/);
+  // Compared as pictures: the browser's own selection colour doesn't show in computed styles.
+  const words = [chart.locator("summary"), chart.locator("svg text").first()];
+  const pictures = async () => Promise.all(words.map(async (part) => (await part.screenshot()).toString("base64")));
+  const before = await pictures();
+  await chart.click({ position: { x: 2, y: 40 } });
+  await expect(chart).toHaveClass(/molat-selected/);
+  await expect(chart).toHaveCSS("outline-style", "solid");
+  expect(await pictures()).toEqual(before);
+});
+
 test("a keystroke in a 1,000-column table redraws the panel within the time budget", async ({ page, inputMode }) => {
   await page.goto(`/?input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);

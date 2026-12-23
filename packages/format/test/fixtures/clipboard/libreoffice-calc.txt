@@ -1,0 +1,5 @@
+Team		
+Name	Hours	Notes
+Ann	12.5	Mondays Tuesdays
+Bo	8	Part-time
+Total	20.5	

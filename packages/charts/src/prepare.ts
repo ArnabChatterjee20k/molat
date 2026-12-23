@@ -8,13 +8,24 @@ import type { ValueKind } from "./format.ts";
 import type { Aggregate, ChartSpec, DateFormat, FilterSpec } from "./spec.ts";
 import type { Column, NumericColumn, Table } from "./table.ts";
 
-/** The palette slot of the folded "Other" series, drawn in the muted colour. */
+/** The palette slot of the folded rest, drawn in the muted colour. */
 export const OTHER_SLOT = -1;
-export const OTHER = "Other";
+
+/** A name for the folded rest that no name in the data reads as, whatever its case or outer spaces: "Other", else "All others", else "All others 2" and up. */
+export function nameOfFoldedRest(names: Iterable<string>): string {
+  const taken = new Set<string>();
+  for (const name of names) taken.add(name.trim().toLowerCase());
+  if (!taken.has("other")) return "Other";
+  let name = "All others";
+  for (let i = 2; taken.has(name.toLowerCase()); i++) name = `All others ${i}`;
+  return name;
+}
 
 export interface Category {
   /** The x value: a number for numeric and date columns, else the label text. */
   value: number | string;
+  /** Set on the category the rest are folded into, whatever it is named. */
+  isFoldedRest?: true;
 }
 
 export interface Series {
@@ -238,7 +249,7 @@ export function groupRows(table: Table, spec: ChartSpec, options: GroupOptions):
       keyIndex.set(key, i);
       sources.push({ name: key, slot: i, y: yColumns[0], key });
     });
-    if (kept.length < keys.length) sources.push({ name: OTHER, slot: OTHER_SLOT, y: yColumns[0], key: undefined });
+    if (kept.length < keys.length) sources.push({ name: nameOfFoldedRest(keys), slot: OTHER_SLOT, y: yColumns[0], key: undefined });
   } else if (yColumns.length === 0) {
     sources.push({ name: "Count", slot: 0, y: undefined, key: undefined });
   } else {
@@ -364,7 +375,7 @@ export function groupRows(table: Table, spec: ChartSpec, options: GroupOptions):
   }
   const isFolding = options.foldCategories === true && folded.length > 0;
   const finalCategories = kept.map((c) => categories[c]!);
-  if (isFolding) finalCategories.push({ value: OTHER });
+  if (isFolding) finalCategories.push({ value: nameOfFoldedRest(categories.map((category) => String(category.value))), isFoldedRest: true });
   // "Other" aggregates the rows of every folded category, so a mean stays a mean.
   const target = new Int32Array(categories.length).fill(-1);
   kept.forEach((c, i) => {
@@ -435,7 +446,7 @@ export function pointRows(table: Table, spec: ChartSpec, maxNamed: number): Poin
   }
   const named = keys.slice(0, maxNamed);
   const series: PointSeries[] = splitBy ? named.map((name, i) => ({ name, slot: i, points: [] })) : [{ name: y.name, slot: 0, points: [] }];
-  if (named.length < keys.length) series.push({ name: OTHER, slot: OTHER_SLOT, points: [] });
+  if (named.length < keys.length) series.push({ name: nameOfFoldedRest(keys), slot: OTHER_SLOT, points: [] });
   for (const row of selectRows(table, columns, spec.filter)) {
     const xValue = x.values[row];
     const yValue = y.values[row];

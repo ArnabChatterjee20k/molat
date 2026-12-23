@@ -115,6 +115,13 @@ describe("the Markdown parser alone grows linearly", () => {
     expectLinear(measureGrowth(parse(shape(131_072)), parse(shape(1_048_576))));
   });
 
+  // Extended autolinks (#648), which fromMarkdown leaves off. Whole units, so that the end of a
+  // URL's path is always trimmed.
+  test.each([["", "www.a_"], ["www.a.b/", ")"], ["www.a.b/", ")&a;."], ["", "a@b_"]])("extended autolinks in %j then %j grow linearly from 4 KB to 32 KB", (start, unit) => {
+    const read = (size: number) => () => parseMarkdown(start + unit.repeat(Math.ceil(size / unit.length)), { maxDelimiters, hasAutolinkLiterals: true });
+    expectLinear(measureGrowth(read(4096), read(32_768)));
+  });
+
   // The marker chain above has the same 99 markers on every line at both sizes, so its growth can't
   // see a rescan of the line at every nesting level. Its steps against those of two markers a line can.
   test("a line of 99 nested list markers takes about the steps per character of a line of two", () => {

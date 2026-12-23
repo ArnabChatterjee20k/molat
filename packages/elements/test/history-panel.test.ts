@@ -237,6 +237,14 @@ describe("<molat-history-panel>", () => {
     expect(history.restored).toEqual([]);
   });
 
+  test("a history without restore lists the versions without Restore buttons", async () => {
+    const versions = new FakeHistory();
+    const panel = await mountPanel({ listHistory: (documentId, options) => versions.listHistory(documentId, options) });
+    expect(rows(panel)).toHaveLength(3);
+    expect(textOf(rows(panel)[0]!, ".molat-history-subject")).toBe("Update notes");
+    expect(panel.querySelector(".molat-history-restore")).toBeNull();
+  });
+
   test("Refresh reads the versions again", async () => {
     const history = new FakeHistory();
     const panel = await mountPanel(history);
@@ -287,6 +295,12 @@ describe("<molat-history-panel>", () => {
 
     test("a store that can't read past versions has no Changes button", async () => {
       expect(button(rows(await mountPanel(new FakeHistory()))[0]!)).toBeNull();
+    });
+
+    test("someone who may only read gets Changes without Restore", async () => {
+      const panel = await mountPanel({ listHistory: async () => [entry(1, "First")], loadAt: async () => null });
+      expect(panel.querySelector(".molat-history-changes-button")).not.toBeNull();
+      expect(panel.querySelector(".molat-history-restore")).toBeNull();
     });
 
     test("a failure says so, and opening it again tries again", async () => {

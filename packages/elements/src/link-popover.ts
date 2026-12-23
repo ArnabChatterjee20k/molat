@@ -15,6 +15,8 @@ type PopoverElement = HTMLElement & {
 
 const messages = {
   invalid: "Enter a web address, like example.com",
+  nameBeforeHost: "Remove the part before the @. It can hide which site this address goes to.",
+  tooLong: "This address is too long. Enter a shorter one.",
   refused: "Couldn't change the link here. Select the text and try again.",
 };
 
@@ -23,8 +25,15 @@ const messages = {
  * Returns "" for empty text and null for text that isn't a link we allow, like a script URL, also
  * when its scheme is spelled with character references ("javascript&#58;…").
  * The engine's `isSafeLinkUrl` and `isSafeHref` decide what's allowed, the same rules every package uses.
+ * A web address with a name before its host ("//example.com@other.net") is refused too: it reads as another site.
  */
 export function normalizeHref(text: string): string | null {
+  const href = completeHref(text);
+  return href !== null && hasNameBeforeHost(href) ? null : href;
+}
+
+/** `normalizeHref` for a link the document already has: a name before the host is kept. */
+function completeHref(text: string): string | null {
   const href = text.trim();
   if (!href) return "";
   if (href.length > MAX_LINK_LENGTH) return null;
@@ -41,8 +50,32 @@ export function normalizeHref(text: string): string | null {
   return isSafeLinkUrl(href) && (hasScheme(href) || isRelative(href)) ? href : withScheme(href);
 }
 
-/** The longest address the field takes, in UTF-16 code units: well past real links, and bounds the work on a paste. */
+/** The longest address a link or image field takes, in UTF-16 code units: well past real links, and bounds the work on a paste. */
 const MAX_LINK_LENGTH = 16_384;
+
+/**
+ * What to change in a typed address, in words for the person, or null when neither its length nor a
+ * name before its host is the trouble. `address` is the typed text completed with its scheme.
+ */
+export function addressProblem(typed: string, address: string): string | null {
+  if (typed.trim().length > MAX_LINK_LENGTH) return messages.tooLong;
+  return hasNameBeforeHost(address) ? messages.nameBeforeHost : null;
+}
+
+/** `addressProblem` for typed text that becomes a link. */
+export function linkProblem(typed: string): string | null {
+  return addressProblem(typed, completeHref(typed) ?? typed.trim());
+}
+
+/**
+ * Whether an http(s) address has a user name or password part ("ada@", "ada:secret@") before its host,
+ * as written or with character references decoded. Read as a page reads it: any number of slashes or
+ * backslashes, or none, may follow the scheme, and the host ends at the next one, "?" or "#".
+ */
+function hasNameBeforeHost(address: string): boolean {
+  const pattern = /^https?:[\\/]*[^\\/?#]*@/i;
+  return pattern.test(address) || pattern.test(decodeCharacterReferences(address).replace(/[\u0000- \u007f]/g, ""));
+}
 
 /** Whether the address starts with two slashes or backslashes: another host, with no scheme. */
 export function isNetworkPath(href: string): boolean {
@@ -106,8 +139,6 @@ export class MolatLinkPopover extends EditorElement {
   /** The selection the person closed the preview over, so it stays closed until the selection moves. */
   #dismissedOver: string | null = null;
   #stopWatchingFocus: (() => void) | null = null;
-  /** Whether a pointer press that started in the text is still going on. */
-  #isPressingText = false;
   /** The page or shadow root the popover is in, kept so it can be told when the popover leaves. */
   #page: Node | null = null;
 
@@ -182,7 +213,7 @@ export class MolatLinkPopover extends EditorElement {
     url.textContent = href ?? "";
     content.toggleAttribute("data-has-link", this.#hadLink);
     // A link someone pasted or an agent wrote may not be safe to open.
-    const safeHref = href === null ? null : normalizeHref(href);
+    const safeHref = href === null ? null : completeHref(href);
     if (safeHref) open.href = safeHref;
     else open.removeAttribute("href");
     open.hidden = !safeHref;
@@ -230,9 +261,9 @@ export class MolatLinkPopover extends EditorElement {
     });
     this.#parts.content.dataset["mode"] = "edit";
     this.#parts.popover.addEventListener("openchange", (event) => {
-      const { value, reason } = (event as CustomEvent).detail;
+      const { value, reason, event: cause } = (event as CustomEvent<{ value: boolean; reason: string; event?: Event }>).detail;
       // A press in the text is the person placing the caret, not leaving the preview: it follows the caret.
-      if (!value && reason === "outside-press" && this.#mode === "preview" && this.#isPressingText) {
+      if (!value && reason === "outside-press" && this.#mode === "preview" && this.controller && isInText(this.controller, cause?.target as Node | null)) {
         event.preventDefault();
         return;
       }
@@ -246,13 +277,7 @@ export class MolatLinkPopover extends EditorElement {
   }
 
   protected update(controller: EditorController): void {
-    this.#stopWatchingFocus ??= watchFocus(
-      this.ownerDocument,
-      () => this.controller && this.#placePreview(this.controller),
-      (target) => {
-        this.#isPressingText = this.controller !== null && isInText(this.controller, target);
-      },
-    );
+    this.#stopWatchingFocus ??= watchFocus(this.ownerDocument, () => this.controller && this.#placePreview(this.controller));
     this.#placePreview(controller);
   }
 
@@ -277,7 +302,7 @@ export class MolatLinkPopover extends EditorElement {
     // Read-only, the preview only opens the link.
     this.#parts.edit.hidden = readOnly;
     this.#parts.remove.hidden = readOnly;
-    const canPreview = !readOnly || normalizeHref(link?.href ?? "");
+    const canPreview = !readOnly || completeHref(link?.href ?? "");
     const shows = link?.target != null && canPreview && this.#dismissedOver === null && hasFocus && screenRectOf(controller, selection) !== null;
     if (!shows) {
       if (popover.open) {
@@ -299,9 +324,10 @@ export class MolatLinkPopover extends EditorElement {
   #apply(): void {
     const controller = this.controller;
     if (!controller) return;
-    const href = normalizeHref(this.#parts.input.value);
+    const typed = this.#parts.input.value;
+    const href = normalizeHref(typed);
     if (href === null) {
-      this.#showError(messages.invalid);
+      this.#showError(linkProblem(typed) ?? messages.invalid);
       return;
     }
     if (href === "" && !this.#hadLink) {
@@ -381,17 +407,9 @@ function showSelection(controller: EditorController): void {
   if (start) blockElement(controller, start.blockId)?.scrollIntoView({ block: "center" });
 }
 
-/** Calls `onChange` whenever focus moves on the page, once the move has settled, and `onPress` with each pointer press's target (null once it ends). */
-function watchFocus(document: Document, onChange: () => void, onPress: (target: Node | null) => void): () => void {
+/** Calls `onChange` whenever focus moves on the page, once the move has settled. */
+function watchFocus(document: Document, onChange: () => void): () => void {
   const events = new AbortController();
-  const options = { signal: events.signal, capture: true };
-  // On the window, which ui-sdk's outside-press check may run on before the document sees the press.
-  const top: EventTarget = document.defaultView ?? document;
-  top.addEventListener("pointerdown", (event) => onPress(event.target as Node | null), options);
-  // Cleared after the click that follows, which is when the popover decides.
-  const release = () => setTimeout(() => onPress(null));
-  top.addEventListener("pointerup", release, options);
-  top.addEventListener("pointercancel", release, options);
   document.addEventListener("focusin", onChange, { signal: events.signal });
   document.addEventListener("focusout", () => queueMicrotask(onChange), { signal: events.signal });
   return () => events.abort();

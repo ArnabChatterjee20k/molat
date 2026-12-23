@@ -685,6 +685,10 @@ molat-toolbar .molat-bar {
 .molat-link-error,
 .molat-prompt-error {
   margin: 0;
+  /* Wraps to the width of the field's row, so a long message never widens the popover past the screen. */
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
   padding: 0 12px 8px;
   color: var(--molat-danger);
   font-weight: 400;
