@@ -312,6 +312,8 @@ describe("exportEpub", () => {
   it.each([
     ["unfinished addresses", `<style>${"url(  ".repeat(50_000)}</style><g fill="${"url( ".repeat(50_000)}"/>`],
     ["CSS comments that never end", `<style>a{}${"/*".repeat(150_000)}</style><script/>`],
+    ["comments that never end", `${"<!-- &a; -->".repeat(20_000)}${"<!--".repeat(60_000)}`],
+    ["CDATA that never ends", `<text>${"<![CDATA[".repeat(30_000)}`],
     ["bare ampersands", `<text>${"&a".repeat(150_000)}</text><script/>`],
     ["many attributes with CSS", `${'<g style="a:/**/b"/>'.repeat(15_000)}<script/>`],
   ])("checks an SVG with %s in linear time", async (_name, inner) => {

@@ -241,8 +241,11 @@ export function textOf(element: XmlElement): string {
 // XML 1.0 forbids most C0 control characters, lone surrogates and U+FFFE/U+FFFF.
 const invalidXmlChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
+/** The text without the characters XML can't hold, which is what gets written of it. */
+export const writableText = (text: string): string => text.replace(invalidXmlChars, "");
+
 export function escapeText(text: string): string {
-  return text.replace(invalidXmlChars, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return writableText(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function escapeAttr(text: string): string {
