@@ -87,4 +87,17 @@ describe("callout", () => {
     expect(editor.run("rejectSuggestion", { suggestion }).ok).toBe(true);
     expect(editor.doc).toEqual(before);
   });
+
+  it("while suggesting, one whose blocks are all suggested to leave can't be removed or restyled again", () => {
+    const editor = editorWith([callout("k", [p("a")])], caret("a"));
+    editor.run("setSuggesting", { on: true });
+    expect(editor.run("toggleContainer", { type: "callout", containerId: "k" }).ok).toBe(true);
+    const before = editor.doc;
+    for (const args of [{ type: "callout", containerId: "k" }, { type: "callout", containerId: "k", attrs: { tone: "tip" } }]) {
+      expect(editor.can("toggleContainer", args)).toBe(false);
+      const result = editor.run("toggleContainer", args);
+      expect(!result.ok && result.error.code).toBe("command_not_applicable");
+    }
+    expect(editor.doc).toBe(before);
+  });
 });

@@ -53,6 +53,13 @@ test("written with the keyboard: slash menu, style, and out again", async ({ pag
   await expect(page.getByRole("button", { name: "Callout options" })).toHaveCount(0);
 });
 
+test("found by a style's name, it has that style", async ({ page }) => {
+  await page.keyboard.type("/warning");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Mind the gap");
+  await expect.poll(() => written(page)).toEqual([{ warning: ["Mind the gap"] }]);
+});
+
 test("restyled and removed with the pointer, one undo step each", async ({ page }) => {
   await page.locator("#pane-a [data-block-id=note-text]").click();
   const pane = page.locator("section.pane:has(#pane-a)");
