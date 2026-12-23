@@ -192,8 +192,10 @@ interface Step {
 
 const wordsIn = (blocks: readonly Block[]): string[] => blocks.flatMap((block) => textOf(block).match(/\w+;/g) ?? []);
 
+const lostWords = (people: number, steps: readonly Step[], order: readonly number[]): string[] => play(people, steps, order).lost;
+
 /** Plays a history of unique words. A word counts as deleted when a person's own step makes it go from what they see. */
-function lostWords(people: number, steps: readonly Step[], order: readonly number[]): string[] {
+function play(people: number, steps: readonly Step[], order: readonly number[]): { readonly lost: string[]; readonly ydoc: Y.Doc } {
   const start = ["a", "b", "c", "d"].map((id) => paragraph(id, `${id}1;${id}2;`));
   const session = new Session(people, start);
   const written = new Set(wordsIn(start));
@@ -227,7 +229,25 @@ function lostWords(people: number, steps: readonly Step[], order: readonly numbe
   }
   session.sync(pick);
   const left = new Set(wordsIn(session.blocks(0)));
-  return [...written].filter((word) => !left.has(word) && !deleted.has(word));
+  return { lost: [...written].filter((word) => !left.has(word) && !deleted.has(word)), ydoc: session.people[0]!.ydoc };
+}
+
+/** Says whether words were lost in the way #1067 knows: they are in a copy that a join made of a line that is gone since. */
+function whyLost(lost: readonly string[], ydoc: Y.Doc): string {
+  const inCopyOfGoneLine = new Set<string>();
+  for (const text of ydoc.getMap<Y.Text>("texts").values()) {
+    let name: string | undefined;
+    for (const { insert } of text.toDelta() as { insert: string | { end?: true; block?: string } }[]) {
+      if (typeof insert !== "string") {
+        // A boundary starts another line's text; an end marker without a name changes nothing.
+        if (insert.end !== true) name = undefined;
+        else name = insert.block ?? name;
+      } else if (name !== undefined && !ydoc.getMap("blocks").has(name)) for (const word of insert.match(/\w+;/g) ?? []) inCopyOfGoneLine.add(word);
+    }
+  }
+  return lost.some((word) => inCopyOfGoneLine.has(word))
+    ? "known, see #1067: a join copied a line that was apart, while someone else split that line and removed its first part. Probably not from your change, unless it touches joins"
+    : "not the loss that #1067 describes";
 }
 
 const steps = (kinds: readonly Step["kind"][]) =>
@@ -288,7 +308,39 @@ describe("no history of joins, splits, moves, removals and new blocks loses text
       { person: 0, kind: "join", at: 0, to: 0 },
       { person: 1, kind: "remove", at: 13, to: 0 },
     ]],
+    ["a line is joined into two others, and the first is left with only its name (#1067)", 3, [
+      { person: 2, kind: "remove", at: 3, to: 0 },
+      { person: 2, kind: "join", at: 1, to: 0 },
+      { person: 1, kind: "remove", at: 0, to: 0 },
+      { person: 1, kind: "move", at: 0, to: 2 },
+      { person: 1, kind: "join", at: 2, to: 0 },
+      { person: 0, kind: "join", at: 2, to: 0 },
+    ]],
   ])("loses nothing when %s", (_, people, history) => {
+    expect(lostWords(people, history, [0])).toEqual([]);
+  });
+
+  // Known gap (#1067): a join copies a line's text, and someone else splits that line and removes its first part. The
+  // copy then names a line that is gone, and the split-off part is left empty.
+  it.fails.each<[string, number, Step[]]>([
+    ["the one with the copy is removed too", 2, [
+      { person: 1, kind: "move", at: 1, to: 0 },
+      { person: 1, kind: "join", at: 1, to: 0 },
+      { person: 0, kind: "split", at: 0, to: 0 },
+      { person: 0, kind: "remove", at: 0, to: 0 },
+      { person: 0, kind: "remove", at: 1, to: 0 },
+    ]],
+    ["the split-off part shows joined text (seed 1595928080)", 2, [
+      { person: 1, kind: "join", at: 1, to: 0 },
+      { person: 1, kind: "join", at: 1, to: 0 },
+      { person: 0, kind: "move", at: 0, to: 1 },
+      { person: 0, kind: "move", at: 11, to: 1 },
+      { person: 0, kind: "join", at: 10, to: 0 },
+      { person: 1, kind: "remove", at: 7, to: 0 },
+      { person: 1, kind: "split", at: 0, to: 0 },
+      { person: 1, kind: "remove", at: 0, to: 0 },
+    ]],
+  ])("keeps the split-off part of a line that was joined elsewhere, when %s", (_, people, history) => {
     expect(lostWords(people, history, [0])).toEqual([]);
   });
 
@@ -300,11 +352,27 @@ describe("no history of joins, splits, moves, removals and new blocks loses text
   ] as const)("%s", (_, people, kinds) => {
     fc.assert(
       fc.property(steps(kinds), fc.array(fc.nat(50), { minLength: 1, maxLength: 30 }), (history, order) => {
-        expect(lostWords(people, history, order)).toEqual([]);
+        const { lost, ydoc } = play(people, history, order);
+        expect(lost, lost.length > 0 ? whyLost(lost, ydoc) : undefined).toEqual([]);
       }),
       { numRuns: propertyRuns() },
     );
   }, 60_000);
+
+  it("says when a loss is the known one (#1067)", () => {
+    const { lost, ydoc } = play(2, [
+      { person: 1, kind: "move", at: 1, to: 0 },
+      { person: 1, kind: "join", at: 1, to: 0 },
+      { person: 0, kind: "split", at: 0, to: 0 },
+      { person: 0, kind: "remove", at: 0, to: 0 },
+      { person: 0, kind: "remove", at: 1, to: 0 },
+    ], [0]);
+    // Once #1067 is fixed nothing is lost here, and this test and `whyLost` can go.
+    expect(lost).toEqual(["a1;", "a2;"]);
+    expect(whyLost(lost, ydoc)).toContain("known, see #1067");
+    // Words that are in no copy of a line that is gone.
+    expect(whyLost(["b1;", "c1;"], ydoc)).toBe("not the loss that #1067 describes");
+  });
 });
 
 // ---- Older and malformed documents ----------------------------------------------------------------

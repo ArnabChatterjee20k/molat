@@ -1,11 +1,12 @@
 import { defaultSchemaSpec, type Block, type BlockId, type Doc, type SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, field, isBlockId, isContainerType, hasOwnContent, isChildAllowed, isJoined, isKindInDoubt, isRemovedContainer, kindByContent, leftOutBlocks, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readStoredText, readTextPlace, readType, segmentInlines, textsOf, type BlockKind, type TextPlace } from "./layout.ts";
+import { blocksOf, field, isBlockId, isContainerType, hasOwnContent, isChildAllowed, isJoined, isKindInDoubt, isRemovedContainer, kindByContent, leftOutBlocks, markEncodingFor, readJoinedAt, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readStoredText, readTextPlace, readType, textsOf, unitInlines, type BlockKind, type TextPlace } from "./layout.ts";
 import { claimantOf, homesOf, type LooseText, type StoredText } from "./joined-text.ts";
+import { heldTexts, lineUnits } from "./line-places.ts";
 import { comesBefore, createPlacer, textSortKeys, type SharedKey, type SortKey, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { placeholderOf } from "./placeholder.ts";
 import { shownContent, shownFormsOf } from "./shown-form.ts";
-import { SegmentedText, type Segment } from "./segments.ts";
+import { SegmentedText, type Segment, type Unit } from "./segments.ts";
 import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
 
 export interface ReadDocOptions {
@@ -14,6 +15,12 @@ export interface ReadDocOptions {
    * with those ids and the ids of all blocks stored under them. They stay stored. Molat never writes such ids.
    */
   readonly onLeftOut?: (ids: readonly BlockId[]) => void;
+  /**
+   * Shows the text of joined blocks where a marker holds it (see line-places.ts). Off until editors do so too (#1067):
+   * until then nothing writes such markers, and reading them here only would show another document than the editors.
+   * @internal
+   */
+  readonly showsHeldText?: boolean;
 }
 
 /**
@@ -26,7 +33,7 @@ export interface ReadDocOptions {
  * when two marks that exclude each other were added concurrently, and which containers left with
  * no stored child are hidden (with none, the engine's default schema decides all three; see LAYOUT.md).
  */
-export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDocOptions = {}): Doc {
+export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeldText = false }: ReadDocOptions = {}): Doc {
   const entries = blocksOf(ydoc);
   const encoding = markEncodingFor(schema);
   const texts = new Map<string, SegmentedText>();
@@ -78,6 +85,29 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     const segment = place === undefined ? undefined : segmentAt(place);
     if (place !== undefined && segment !== undefined && shownBy.get(segment) === id) segments.set(id, { text: place.text, segment });
   }
+  const shownSegmentOf = (id: BlockId): Segment | undefined => segments.get(id)?.segment;
+  const holders: BlockId[] = [];
+  if (showsHeldText) {
+    // By key: the map's own order depends on how the updates arrived.
+    for (const key of [...texts.keys()].sort()) {
+      for (const segment of texts.get(key)!.all()) {
+        const id = segment.holds.length > 0 ? shownBy.get(segment) : undefined;
+        if (id !== undefined && shownSegmentOf(id) === segment) holders.push(id);
+      }
+    }
+  }
+  const held = heldTexts(holders, { segmentOf: shownSegmentOf, joinedAt: (id) => readJoinedAt(entries.get(id)) });
+  // A held block is part of another's line: it has no place of its own.
+  for (const id of held.holderOf.keys()) positions.delete(id);
+  const unitsOf = (id: BlockId): Iterable<Unit> => {
+    const segment = shownSegmentOf(id);
+    return segment === undefined ? [] : segment.holds.length === 0 ? segment.units : lineUnits(segment, held, shownSegmentOf);
+  };
+  /** Whether a line has text, its own or held. */
+  const hasText = (id: BlockId): boolean => {
+    for (const unit of unitsOf(id)) if (unit.kind !== "end") return true;
+    return false;
+  };
   const rankOf = (id: BlockId): { text: string; ordinal: number } | undefined => {
     const found = segments.get(id);
     return found === undefined ? undefined : { text: found.text, ordinal: texts.get(found.text)!.ordinal(found.segment) };
@@ -104,7 +134,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     {
       has: (id) => removedPlaces.has(id),
       strays: () => [...removedPlaces.keys()].flatMap((id) => storedChildren.get(id) ?? []),
-      hasContent: (id) => hasOwnContent(kindOf(id), typeOf(id), segments.get(id)?.segment.length ?? 0, schema),
+      hasContent: (id) => hasOwnContent(kindOf(id), typeOf(id), hasText(id) ? 1 : 0, schema),
       takes: (holder, id) => isChildAllowed(schema ?? defaultSchemaSpec, typeOf(holder), typeOf(id)),
     },
   );
@@ -113,7 +143,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     const shown: TextBlockPosition[] = [];
     for (const segment of text.all()) {
       const id = shownBy.get(segment);
-      const placement = id === undefined ? undefined : placer.placementOf(id);
+      const placement = id === undefined || held.holderOf.has(id) ? undefined : placer.placementOf(id);
       if (id === undefined || placement?.isShown !== true || placement.after !== undefined || segments.get(id)?.segment !== segment || segments.get(id)?.text !== key) continue;
       shown.push({ id, parent: placement.parent, order: positions.get(id)!.order, sortsByText: readSortsByText(entries.get(id)!) });
     }
@@ -148,7 +178,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     siblings.sort((a, b) => (comesBefore(a, b, rankOf) ? -1 : comesBefore(b, a, rankOf) ? 1 : 0));
     return siblings.map(({ id }) => {
       const entry = entries.get(id)!;
-      const { type: storedType, attrs: storedAttrs, content, ...rest } = readShallowBlock(id, entry, kindOf(id), segmentInlines(segments.get(id)?.segment, encoding));
+      const { type: storedType, attrs: storedAttrs, content, ...rest } = readShallowBlock(id, entry, kindOf(id), unitInlines(unitsOf(id), encoding));
       const { type, attrs } = forms.typeUnder(parentType, { type: storedType, attrs: storedAttrs }, kindOf(id));
       const limits = content === undefined ? undefined : forms.limitsOf(type);
       const block: Block = {
