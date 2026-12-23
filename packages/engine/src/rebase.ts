@@ -39,6 +39,8 @@ interface TextPos {
   isPlace?: true;
   /** Set on a place past the start of text that looks to be back since: it may belong further on in it. */
   isGuess?: true;
+  /** Where it was when it came to be, and the link it stands for: it is in the text as that link left it. */
+  readonly born?: { readonly link: number; readonly blockId: BlockId; readonly offset: number };
   /** Set on an anchor: the removal whose text its undo puts back here. */
   readonly anchorOf?: number;
   /** Removals it was past, whose text goes back before it when undone. Unset for a later edit's position, which is moved past plain inverses only. */
@@ -198,6 +200,24 @@ function satBeforeJoin(removalId: number, join: Join): boolean {
     probes.set(key, probe);
   }
   return probe !== null && answerAt(probe, join.link);
+}
+
+/**
+ * Whether the text that `mirror` puts back was before a position when that came to be, and had been
+ * removed already: its anchor is followed from the removal to there. What was removed since has
+ * brought the two together, but the text still goes back before the position (#682).
+ */
+function wasRemovedBefore({ born, anchorOf }: TextPos, mirror: number): boolean {
+  if (!born || !logged || mirror >= born.link || mirror === anchorOf) return false;
+  const key = `born:${mirror}:${born.link}`;
+  let probe = probes.get(key);
+  if (probe === undefined) {
+    const removal = logged(mirror)?.applied.op;
+    probe = removal?.type === "remove_inline" ? logProbe({ ...followedPos(removal.blockId, removal.offset, -1), anchorOf: mirror }, mirror, () => false) : null;
+    if (probe && born.link > probe.next) followLog(probe, born.link);
+    probes.set(key, probe);
+  }
+  return probe !== null && probe.next !== Infinity && !probe.pos.gone && probe.pos.blockId === born.blockId && probe.pos.offset < born.offset;
 }
 
 /**
@@ -598,7 +618,7 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (waitsAfter(pos, op.blockId, op.offset)) return;
       // Text removed from before the point comes back before it, even where later removals brought
       // the point to it. So does text removed from a block before the point was merged into it.
-      const isTextBefore = link.mirror !== undefined && (pos.removedBefore?.delete(link.mirror) === true || (pos.offset === op.offset && isRemovedBeforeJoin(pos, link.mirror)));
+      const isTextBefore = link.mirror !== undefined && (pos.removedBefore?.delete(link.mirror) === true || (pos.offset === op.offset && (isRemovedBeforeJoin(pos, link.mirror) || wasRemovedBefore(pos, link.mirror))));
       if (isTextBefore && pos.offset === op.offset) {
         pos.offset += length;
         return;
@@ -611,7 +631,7 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (op.blockId !== pos.blockId || pos.offset < op.offset) return;
       // Positions at either edge of the removed text, or inside it, return exactly when it does.
       if (pos.offset <= op.offset + op.length) {
-        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.anchorOf !== undefined ? null : { ...followedPos(op.blockId, op.offset, -1), anchorOf: link.id } });
+        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.anchorOf !== undefined ? null : { ...followedPos(op.blockId, op.offset, -1), anchorOf: link.id, born: { link: link.id, blockId: op.blockId, offset: op.offset } } });
         pos.offset = op.offset;
       } else {
         if (canKeep(link)) pos.removedBefore?.add(link.id);
@@ -1052,25 +1072,26 @@ class Tracked {
 
   /** `reverts` is the link this op undoes, when it is an inverse: a split undoing a merge sits at its join point. */
   constructor(op: Operation, reverts?: ChainLink) {
+    const followed = (blockId: BlockId, offset: number, bias: -1 | 1): TextPos => (reverts ? { ...followedPos(blockId, offset, bias), born: { link: reverts.id, blockId, offset } } : followedPos(blockId, offset, bias));
     this.op = op;
     this.moved = op.type === "move_block" && op.from ? { parentId: op.from.parentId, index: op.from.index, isGone: false } : null;
     switch (op.type) {
       case "insert_inline":
-        this.texts.push({ ...followedPos(op.blockId, op.offset, -1), isPlace: true });
+        this.texts.push({ ...followed(op.blockId, op.offset, -1), isPlace: true });
         break;
       case "split_block": {
-        const pos = followedPos(op.blockId, op.offset, -1);
+        const pos = followed(op.blockId, op.offset, -1);
         // It splits at the merge's join point, so it goes past text put back there that the into-block lost before the merge.
         if (reverts?.applied.op.type === "merge_block" && reverts.applied.op.intoBlockId === op.blockId) pos.joins = { link: reverts.id, intoBlockId: op.blockId, earlier: null };
         this.texts.push({ ...pos, isPlace: true });
         break;
       }
       case "remove_inline":
-        this.ranges.push({ start: followedPos(op.blockId, op.offset, 1), end: followedPos(op.blockId, op.offset + op.length, -1) });
+        this.ranges.push({ start: followed(op.blockId, op.offset, 1), end: followed(op.blockId, op.offset + op.length, -1) });
         break;
       case "add_mark":
       case "remove_mark":
-        this.ranges.push({ start: followedPos(op.blockId, op.from, 1), end: followedPos(op.blockId, op.to, -1) });
+        this.ranges.push({ start: followed(op.blockId, op.from, 1), end: followed(op.blockId, op.to, -1) });
         break;
       case "insert_block":
         this.places.push({ parent: op.parentId === null ? null : this.block(op.parentId, true), index: op.index, recoveries: [] });
@@ -1087,7 +1108,7 @@ class Tracked {
         this.block(op.blockId);
         this.block(op.intoBlockId);
         // Where the two blocks met. A split before it takes it along, so they join there again (#741).
-        this.texts.push(followedPos(op.intoBlockId, op.joinOffset ?? 0, 1));
+        this.texts.push(followed(op.intoBlockId, op.joinOffset ?? 0, 1));
         break;
     }
   }
