@@ -127,6 +127,12 @@ describe("blocks with the same text that can't all be told by an id", () => {
         const merged = mergeIntoFile(fileOf(base), { blocks: docOf(ours).blocks.map(asLoaded) }, fileOf(theirs), options);
         if (!merged || merged.conflicts.length > 0) return;
 
+        // What was deleted in the editor is gone.
+        const idsOf = (blocks: readonly Block[]): string[] => blocks.flatMap(({ id, children }) => [id, ...idsOf(children ?? [])]);
+        const inEditorNow = new Set(idsOf(docOf(ours).blocks.map(asLoaded)));
+        const inMerge = new Set(idsOf(merged.doc.blocks));
+        expect([...loadedIds.values()].filter((id) => !inEditorNow.has(id) && inMerge.has(id))).toEqual([]);
+
         // The same merge when every block is known by an id. A list that starts with another item may be the same list or a new one.
         const startOf = new Map(base.map(({ listId, items }) => [listId, items[0]!.id]));
         const withNewLists = theirs.map((section) => (startOf.has(section.listId) && startOf.get(section.listId) !== section.items[0]!.id ? { ...section, listId: `${section.listId}-new` } : section));
@@ -151,7 +157,30 @@ describe("blocks with the same text that can't all be told by an id", () => {
         }
         merges++;
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // A line typed at the top of a list took the list's id away, and the list stayed when its section was deleted in the editor.
+        examples: [
+          [
+            {
+              first: [{ heading: "Today", items: ["eggs", "milk"] }, { heading: "Today", items: ["milk"] }],
+              isSaved: true,
+              hasEditorIds: false,
+              typed: [],
+              outside: [
+                { kind: "add item", section: 1, item: 0, texts: { heading: "Today", items: ["eggs"] } },
+                { kind: "add item", section: 0, item: 0, texts: { heading: "Today", items: ["eggs"] } },
+                { kind: "add section", section: 0, item: 0, texts: { heading: "Today", items: ["standup"] } },
+              ],
+              isSavedOutside: true,
+              inEditor: [
+                { kind: "delete item", section: 0, item: 0, texts: { heading: "Today", items: ["milk"] } },
+                { kind: "delete section", section: 3, item: 0, texts: { heading: "Today", items: ["milk"] } },
+              ],
+            },
+          ],
+        ],
+      },
     );
     // Not everything may be a conflict.
     expect(merges).toBeGreaterThan(propertyRuns() / 10);

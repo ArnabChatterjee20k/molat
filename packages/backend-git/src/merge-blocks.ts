@@ -11,7 +11,7 @@ export const maxMergeGridSlots = 3_000_000;
 export type BlockConflictKind =
   /** Both sides changed the block, differently. Theirs stays in place and our version follows it as a copy with a new id. */
   | "edited-on-both-sides"
-  /** One side changed the block and the other deleted it. The changed block stays. */
+  /** One side changed the block and the other deleted it, or something in it that the first side moved there. The changed block stays. */
   | "edited-and-deleted";
 
 export interface BlockConflict {
@@ -321,7 +321,8 @@ function mergeChildren(base: readonly Block[], ours: readonly Block[], theirs: r
 
 /**
  * Merges `ours` and `theirs`, two edits of `base`, block by block, by id. A block changed on one side only, added or
- * deleted on one side only, takes that side. A block both sides changed the same way is that change. A container
+ * deleted on one side only, takes that side. A block both sides changed the same way is that change. A block one side
+ * deleted and the other has in another container is a conflict of the top-level block it is in now. A container
  * (list, table, quote) both sides changed is merged inside, child by child, when that is clean: different items or
  * cells changed on each side, or items added to the same list (see `mergeInside`). Otherwise a block both sides changed differently, or one changed and
  * one deleted, is a top-level block conflict, reported in `conflicts`, and both texts stay (see `BlockConflictKind`),
@@ -412,5 +413,13 @@ export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc, schema: SchemaSp
   const doc: Doc = { blocks };
   // A block that moved between levels on one side can leave the same id twice.
   if (idsInTree(blocks) === null) return null;
+  // A block one side deleted can still be there when the other side has it in another container: that is never undone without saying so.
+  const isReported = new Set(conflicts.map(({ blockId }) => blockId));
+  for (const block of blocks) {
+    if (isReported.has(block.id)) continue;
+    const ids = [...idsInTree([block])!].filter((id) => baseSide.ids.has(id));
+    const isDeletedByUs = ids.some((id) => !oursSide.ids.has(id));
+    if (isDeletedByUs || ids.some((id) => !theirsSide.ids.has(id))) conflicts.push({ blockId: block.id, kind: "edited-and-deleted", keptSide: isDeletedByUs ? "theirs" : "ours" });
+  }
   return { doc, conflicts };
 }

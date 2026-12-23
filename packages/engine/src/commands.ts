@@ -105,6 +105,7 @@ import {
   holdsOnlyRemoved,
   insertedAround,
   isGone,
+  isJoinedByTextAfter,
   isOwnSuggestion,
   joinHost,
   joinsFormerPlace,
@@ -113,6 +114,7 @@ import {
   liftOut,
   MAX_BLOCK_WORK,
   markAsNew,
+  moveLineEnd,
   notNewIn,
   otherInsertionIn,
   putBack,
@@ -1466,6 +1468,11 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
   if (lines.length > MAX_INSERT_BLOCKS) return tooLarge(`text has more than ${MAX_INSERT_BLOCKS} lines.`);
+  if (lines.length > 1 && joinsCode(d, target)) {
+    const inlines = lines.flatMap((line, i): Inline[] => [...(i > 0 ? [{ type: "hard_break" }] : []), ...(line.length > 0 ? [textRun(line, marks)] : [])]);
+    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines });
+    return setCaret(d, { blockId: point.blockId, offset: point.offset + contentLength(inlines) });
+  }
   const insertLine = (line: string): void => {
     if (line.length === 0) return;
     step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [textRun(line, marks)] });
@@ -1485,6 +1492,14 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
     insertLine(lines[lines.length - 1]!);
   }
   setCaret(d, point);
+}
+
+/** Whether a text block is suggested to join a code block, where a new line is a line break: accepting the join makes it one. */
+function joinsCode(d: Draft, target: Block): boolean {
+  const spec = specOf(d, target.type);
+  if (target.suggestion?.kind !== "join" || !d.suggest || !spec || spec.code || !d.state.schema.atoms.has("hard_break") || (spec.atoms && !spec.atoms.includes("hard_break"))) return false;
+  const host = joinHost(view(d), target);
+  return host !== undefined && specOf(d, host.type)?.code === true;
 }
 
 /** How much work one replaceText may do, about a second: ranges times the runs of the block they are in. */
@@ -1799,9 +1814,14 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     setCaret(d, { blockId: target.id, offset: offset + 1 });
     return;
   }
+  if (joinsCode(d, target)) {
+    step(d, { type: "insert_inline", blockId: target.id, offset, inlines: [{ type: "hard_break" }] });
+    setCaret(d, { blockId: target.id, offset: offset + 1 });
+    return;
+  }
   const place = placeOf(view(d), target.id)!;
   // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
-  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length : offset === text.length;
+  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length && !isJoinedByTextAfter(view(d), target) : offset === text.length;
   const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
   const newType = isAtEnd ? spec?.next ?? target.type : target.type;
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
@@ -1823,7 +1843,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
     if (movesTick) setTicked(d, item, false);
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
-    moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
+    moveLineEnd(d, moving, newItemId);
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
   }

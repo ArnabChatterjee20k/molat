@@ -103,7 +103,8 @@ the end marker where its text starts names it (`joined-text.ts`):
 - The first local operation that names it makes it an ordinary block: its entry takes the `text` and
   `boundary` of the segment it shows, and `joined` goes. That boundary embed keeps the other block's id.
   So an entry's boundary is valid when the embed names the block **or an end marker in the segment does**.
-  If several entries name one segment that way, the first of them in the segment has it.
+  If several entries name one segment that way, the first of them in the segment has it. When a split takes the
+  text such a name comes after, the original's part gets another name for it instead of a plain end marker.
 - Removing the block that shows a joined block's text also deletes the end marker that names it and its
   entry, unless there is a single name with no text after it: a block added in between has the text. A join that copies
   the text copies the names with it. Until then a join keeps about 260 bytes,

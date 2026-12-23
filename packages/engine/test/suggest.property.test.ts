@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { createEditor, findBlockSuggestions, findSuggestions, isTextRun, normalizeDoc, validateDoc } from "../src/index.ts";
+import { createEditor, findBlockSuggestions, findSuggestions, isTextRun, normalizeDoc, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Attrs, Block, Doc, Editor, Inline, Mark, Operation } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 
@@ -373,13 +373,8 @@ describe("suggestion mode with block edits (property)", () => {
         const runs = logicalBlocks(suggested);
         const index = blockPick % runs.length;
         const units = unitsOf(runs[index]!);
-        // A paste replaces an empty block. One whose text is only struck isn't empty yet, and replacing it takes a suggested removal (#543).
-        if (units.length === 0 && runs[index]!.some((block) => block.content!.length > 0 || runs[index]!.length > 1)) return;
         const at = atPick % (units.length + 1);
         const point = at === 0 ? { blockId: runs[index]![0]!.id, offset: 0 } : { blockId: units[at - 1]!.blockId, offset: units[at - 1]!.offset + 1 };
-        // Pasted at the end of a block that another is suggested to join, the blocks land between the two, so the join reaches them instead (#702).
-        const block = runs[index]!.find((candidate) => candidate.id === point.blockId)!;
-        if (block !== runs[index]!.at(-1) && !unitsOf([block]).some((unit) => unit.offset >= point.offset)) return;
         const caretAt = (place: UnitPlace) => ({ kind: "text" as const, anchor: place, head: place });
         const editor = createEditor({ doc: suggested, selection: caretAt(point), actor: user, now: () => 0 });
         expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
@@ -391,7 +386,12 @@ describe("suggestion mode with block edits (property)", () => {
         const plain = createEditor({ doc: direct, selection: caretAt({ blockId: direct.blocks[index]!.id, offset: at }), actor: user, now: () => 0 });
         expect(plain.run("insertContent", { blocks: pasted }).ok).toBe(true);
         expect(resolveOneByOne(editor.doc, [], () => false)).toEqual(original);
-        expect(withoutIds(resolveOneByOne(editor.doc, [], () => true))).toEqual(withoutIds(plain.doc));
+        const accepted = resolveOneByOne(editor.doc, [], () => true);
+        // A line with nothing left in it that has someone else's change pending can't have a second one: it stays, as it is.
+        const isOthersEmptied = units.length === 0 && runs[index]!.slice(0, runs[index]!.findIndex(({ id }) => id === point.blockId) + 1).some(({ suggestion }) => suggestion && suggestion.author.id !== user.id);
+        const linesOf = (doc: Doc) => [...textBlocks(doc)].map((block) => JSON.stringify(block.content)).filter((line) => line !== "[]");
+        if (isOthersEmptied) expect(linesOf(accepted)).toEqual(linesOf(plain.doc));
+        else expect(withoutIds(accepted)).toEqual(withoutIds(plain.doc));
       }),
       { numRuns: propertyRuns() },
     );
