@@ -172,6 +172,18 @@ describe.each(paths)("undoing an Enter others edited around (%s)", (path) => {
     expect(lines(must(undo(state, bob)).state)).toEqual(["34"]);
   });
 
+  it("doesn't take a line that left the list back past text someone added above it (#771)", () => {
+    let state = pressEnter(stateOf(listOf(paragraph("p", "012"), paragraph("q", "3a4"), paragraph("r", ""))), ann, 2, 0);
+    expect(state.doc.blocks.map((block) => block.type)).toEqual(["bullet_list", "paragraph"]);
+    state = typeOn(state, bob, 2, 0, "b");
+    state = pressEnter(pressEnter(state, cy, 2, 0), cy, 3, 0);
+    state = typeOn(state, cy, 3, 0, "d");
+    expect(lines(state)).toEqual(["012", "3a4", "", "d", "b"]);
+    const undone = undo(state, ann);
+    if (undone.ok) expect(lines(undone.value.state).filter(Boolean)).toEqual(["012", "3a4", "d", "b"]);
+    else expect(undone.error.code).toBe("undo_conflict");
+  });
+
   it("puts an item back in its list without the emptied one when that one's line was joined since", () => {
     let state = pressEnter(stateOf(listOf(paragraph("p", "12"), paragraph("q", "34"))), ann, 0, 2);
     // Enter in the empty item lifts it out of the list, which splits the list around it.
@@ -240,10 +252,6 @@ function firstProblem(start: readonly Block[], seed: number, count: number, path
 }
 
 describe("three people typing, pressing Enter and undoing (property)", () => {
-  it.each(paths)("leaves a new line where it is when text since would be passed, joining it back (#771) (%s)", (path) => {
-    expect(firstProblem([listOf(paragraph("p", "012"), paragraph("q", "34"))], 1720802276, 10, path)).toBeNull();
-  });
-
   it.each(paths)("no one's text is lost or changes order (%s)", (path) => {
     fc.assert(
       fc.property(fc.integer(), fc.integer({ min: 1, max: 20 }), (seed, count) => {
@@ -253,15 +261,16 @@ describe("three people typing, pressing Enter and undoing (property)", () => {
     );
   }, 60_000);
 
-  it.each(paths)("no one's text is lost in a list (%s)", (path) => {
+  it.each(paths)("no one's text is lost or changes order in a list (%s)", (path) => {
     fc.assert(
       fc.property(fc.integer(), fc.integer({ min: 1, max: 20 }), (seed, count) => {
-        const problem = firstProblem([listOf(paragraph("p", "012"), paragraph("q", "34"))], seed, count, path);
-        // Undoing an Enter that moved an empty item out of the list can put it back at another place.
-        const [text, wanted] = (problem?.match(/: (.*) instead of (.*)$/) ?? ["", "", ""]).slice(1).map((letters) => [...letters.replaceAll("/", "")].sort().join(""));
-        if (problem && (text === "" || text !== wanted)) expect(problem).toBeNull();
+        expect(firstProblem([listOf(paragraph("p", "012"), paragraph("q", "34"))], seed, count, path)).toBeNull();
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // Lines that went past text of others (#771).
+        examples: [[1720802276, 10], [97167233, 18], [103565785, 16], [332939620, 16], [429796909, 7]],
+      },
     );
   }, 60_000);
 });
