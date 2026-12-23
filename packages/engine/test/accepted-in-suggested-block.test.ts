@@ -1,7 +1,7 @@
 // What was accepted, or typed directly, inside a suggested new block stays when that block is rejected afterwards (#851).
 import { describe, expect, it } from "vitest";
 import { contentText, createEditor, findBlock, findBlockSuggestions, findSuggestions, textBlocks, validateDoc } from "../src/index.ts";
-import type { Actor, Block, Doc, Editor } from "../src/index.ts";
+import type { Actor, Block, Doc, MolatError } from "../src/index.ts";
 
 const ann: Actor = { kind: "user", id: "ann" };
 const bob: Actor = { kind: "user", id: "bob" };
@@ -9,7 +9,7 @@ const bob: Actor = { kind: "user", id: "bob" };
 const p = (id: string, text = id): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 const texts = (doc: Doc) => [...textBlocks(doc)].map((block) => contentText(block.content!));
 
-function succeed(result: ReturnType<Editor["run"]>): void {
+function succeed(result: { ok: true } | { ok: false; error: MolatError }): void {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
 }
 
