@@ -86,6 +86,10 @@ describe("ODT round trip (doc → odt → doc)", () => {
     await expectKept(doc(ol(li(p(text("a")), ul(li(p(text("b")), smallTable("x"))))), smallTable("outside")));
   });
 
+  it("keeps the tables of two lists in one item", async () => {
+    await expectKept(doc(ul(li(p(text("top")), ul(li(p(text("a")), smallTable("x"))), ol(li(p(text("b")), smallTable("y")), li(p(text("b2"))))))));
+  });
+
   it("keeps the alignment of a column with code, a list or an empty cell in it", async () => {
     const rows = [[p(text("a"))], [codeBlock("b", "ts")], [ul(li(p(text("c"))))], [p()]].map((blocks) => ({ cells: [{ column: 0, blocks }] }));
     await expectKept(doc(table([column(120, { align: "right" })], rows)));
