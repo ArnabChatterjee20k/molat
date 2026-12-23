@@ -351,7 +351,7 @@ describe("two people act on one block at the same time, and its text stays (#543
     }
   }
 
-  it("an undo refused because someone put a block in the emptied quote leaves each person's earlier undo working", () => {
+  it("undoing a move into a quote someone emptied works, and undoing that emptying is refused, and each leaves the earlier undo working", () => {
     for (const undoer of [0, 1] as const) {
       const pair = new Pair([p("x", "x"), { id: "q", type: "blockquote", children: [p("b", "b")] }, p("y", "y")]);
       const [first, second] = pair.sides.map((side) => side.editor) as [Editor, Editor];
@@ -365,9 +365,11 @@ describe("two people act on one block at the same time, and its text stays (#543
       expect(first.apply({ ops: [{ type: "move_block", blockId: "y", parentId: "q", index: 1 }], actor: first.actor }).ok).toBe(true);
       expect(textOf(settled(pair))).toBe("12x|y|b");
       const { editor } = pair.sides[undoer];
-      expect(editor.run("undo").ok).toBe(false);
+      // The quote is left empty when "y" goes back below "b", and goes with it.
+      expect(editor.run("undo").ok).toBe(undoer === 0);
+      expect(textOf(settled(pair))).toBe(undoer === 0 ? "12x|b|y" : "12x|y|b");
       expect(editor.run("undo").ok).toBe(true);
-      expect(textOf(settled(pair))).toBe(undoer === 0 ? "2x|y|b" : "1x|y|b");
+      expect(textOf(settled(pair))).toBe(undoer === 0 ? "2x|b|y" : "1x|y|b");
     }
   });
 });
