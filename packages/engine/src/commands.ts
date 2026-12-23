@@ -4214,6 +4214,8 @@ function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly 
   // New ones that were put into something that is kept, with the suggested block they are new with.
   const newInKept = new Map<BlockId, BlockId>();
   const keptTexts = new Map<BlockId, KeptRange[]>();
+  // Blocks suggested to move, with the suggested block they are in.
+  const movedIn = new Map<BlockId, BlockWithSuggestion>();
   for (const id of again) {
     const container = peekBlock(view(draft), id)!;
     const stack = [{ block: container as Block, isInKept: false }];
@@ -4222,8 +4224,10 @@ function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly 
       let { isInKept } = next;
       if (block !== container) {
         const kind = block.suggestion?.kind;
-        // Whatever is suggested on its own in there is told apart already.
-        if (kind === "insert" || kind === "move" || kind === "split") continue;
+        // Whatever is suggested on its own in there is told apart already. A suggested move isn't: rejecting it leaves
+        // the block here, as part of the container, when its former place is gone.
+        if (kind === "insert" || kind === "split") continue;
+        if (kind === "move") movedIn.set(block.id, container);
         const isNew = since.isNewWith(block.id, id);
         if (!isNew && !isInKept) keptBlocks.add(block.id);
         else if (isNew && isInKept) newInKept.set(block.id, id);
@@ -4244,7 +4248,7 @@ function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly 
     if (!held.ok) return held;
   }
   for (const [id, ranges] of keptTexts) {
-    const inserted = insertedAround(draft, id);
+    const inserted = movedIn.get(id) ?? insertedAround(draft, id);
     // Text that is a suggestion itself stays one.
     if (!inserted || !hasPlainText(peekBlock(view(draft), id)!, ranges)) continue;
     const kept = keepText(draft, id, inserted, ranges);

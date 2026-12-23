@@ -51,6 +51,7 @@ export { copiedBlocks } from "./copied-blocks.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
 export { skipDeletedText } from "./suggest.ts";
+export type { MovedText } from "./moved-text.ts";
 export { holdsOnlyFormerPlaces, isFormerPlace, withoutFormerPlaces } from "./former-place.ts";
 export { withSuggestionsResolved } from "./resolved-doc.ts";
 export type { SuggestionsMode } from "./resolved-doc.ts";

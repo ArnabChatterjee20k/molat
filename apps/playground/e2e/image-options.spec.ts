@@ -38,6 +38,9 @@ async function pick(page: Page, name: string) {
 }
 
 test.beforeEach(async ({ page, inputMode }) => {
+  // Before the page opens: Chrome can drop a request that is made soon after the first route is added (#1183).
+  await page.route("**/tall.svg", (route) => route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"/>` }));
+  await page.route("**/gone.png", (route) => route.fulfill({ status: 404 }));
   await page.goto(`/?input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);
 });
@@ -154,7 +157,6 @@ test("another picture by link keeps the width, the caption and the alt text; Rem
   await options(page).click();
   await page.getByRole("menuitem", { name: "Replace" }).click();
   await page.getByLabel("Paste an image link").fill("/tall.svg");
-  await page.route("**/tall.svg", (route) => route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"/>` }));
   await page.keyboard.press("Enter");
   await expect.poll(() => attrsIn(page)).toMatchObject({ src: "/tall.svg", width: 320, height: 400, alt: "Green hills under a low sun", align: "center" });
   await page.keyboard.press("ControlOrMeta+z");
@@ -173,7 +175,6 @@ test("a link to something that never loads keeps the width too", async ({ page }
   await options(page).click();
   await page.getByRole("menuitem", { name: "Replace" }).click();
   await page.getByLabel("Paste an image link").fill("/gone.png");
-  await page.route("**/gone.png", (route) => route.fulfill({ status: 404 }));
   await page.keyboard.press("Enter");
   await expect.poll(() => attrsIn(page)).toMatchObject({ src: "/gone.png", width: 320 });
 });
