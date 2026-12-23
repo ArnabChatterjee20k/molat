@@ -1,6 +1,7 @@
 // Anthropic Messages API over plain fetch.
 // Docs: https://platform.claude.com/docs/en/build-with-claude/streaming
 
+import { cachedTokens } from "./cached-tokens.ts";
 import { ModelProviderError } from "./errors.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
@@ -190,5 +191,6 @@ function usageEvent(usage: AnthropicUsage): ModelEvent {
     // Cache writes and reads are input tokens too; budgets count them.
     inputTokens: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0),
     outputTokens: usage.output_tokens ?? 0,
+    ...cachedTokens(usage.cache_read_input_tokens, usage.cache_creation_input_tokens),
   };
 }
