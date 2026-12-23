@@ -284,6 +284,35 @@ test("accepting with the keyboard from the panel moves focus to the next suggest
   await expect(panel.locator('[data-suggestion="s-filler"]').getByRole("button", { name: "Accept", exact: true })).toBeFocused();
 });
 
+test("undo and redo work in the panel after accepting with the keyboard, and the focus goes back to what was pressed", async ({ page }) => {
+  const panel = page.locator("#panel");
+  const accept = (id: string) => panel.locator(`[data-suggestion="${id}"]`).getByRole("button", { name: "Accept", exact: true });
+  await accept("s-leap").focus();
+  await page.keyboard.press("Enter");
+  await expect(accept("s-leap")).toHaveCount(0);
+  await expect(accept("s-tone")).toBeFocused();
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(accept("s-leap")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(accept("s-leap")).toHaveCount(0);
+  await expect(accept("s-tone")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(accept("s-leap")).toBeVisible();
+
+  // Accept all leaves an empty list: the focus is on the panel, and one undo brings everything back.
+  const count = await panel.locator("[data-suggestion]").count();
+  const acceptAll = panel.getByRole("button", { name: "Accept all", exact: true });
+  await acceptAll.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toContainText("No suggestions.");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(panel.locator("[data-suggestion]")).toHaveCount(count);
+  await expect(acceptAll).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+y");
+  await expect(panel).toContainText("No suggestions.");
+});
+
 test("blocks with an image, tasks, code, a table and a mention copied from the editor paste back as themselves", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

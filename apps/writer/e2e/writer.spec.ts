@@ -120,6 +120,22 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
   await expect(surface.locator('[data-block-id]', { hasText: "To keep writing on a plane" })).toHaveCount(1);
 });
 
+test("Accept all of a kind from the keyboard, then undo, brings that kind back and keeps the focus in the panel", async ({ page }) => {
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await page.getByRole("button", { name: "Check" }).click();
+  await waitUntilIdle(page);
+  const added = page.locator(".molat-editor-surface ins");
+  await expect(added).toHaveCount(6);
+  const acceptGrammar = page.getByRole("button", { name: "Accept all grammar" });
+  await acceptGrammar.focus();
+  await page.keyboard.press("Enter");
+  await expect(added).toHaveCount(4);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(added).toHaveCount(6);
+  await expect(acceptGrammar).toBeFocused();
+});
+
 test("Rewrite on the block with the caret suggests a replacement that the panel can reject", async ({ page }) => {
   const surface = page.locator(".molat-editor-surface");
   await page.getByRole("button", { name: "Draft" }).click();

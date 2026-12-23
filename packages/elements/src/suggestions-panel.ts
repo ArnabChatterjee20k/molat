@@ -1,5 +1,6 @@
 import { findBlock, type Doc, type EditorController, type Suggestion } from "@molat/engine";
 import { blockTypeName, textPreview, type AuthorNames } from "@molat/view";
+import { matchesShortcut } from "@ui-sdk/core";
 import { appendBlockChanges } from "./suggestion-changes.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
@@ -26,7 +27,7 @@ const MAX_LISTED_KINDS = 20;
  * starts in with a count for each block. A suggestion that only adds, removes or changes blocks is
  * listed too, in words. "Accept all" and "Reject all" (and the same for each
  * author) resolve what they cover in one transaction, so one undo takes it back. Pressing a
- * suggestion puts the caret at its start. Set `kinds` to show each suggestion's kind, and to accept or
+ * suggestion puts the caret at its start. The text's undo and redo keys work in the panel too, and the focus stays in it. Set `kinds` to show each suggestion's kind, and to accept or
  * reject every suggestion of a kind at once.
  */
 export class MolatSuggestionsPanel extends EditorElement {
@@ -45,6 +46,8 @@ export class MolatSuggestionsPanel extends EditorElement {
   #listed = new Map<string, ListedBlock>();
   /** Whether a press on one of the list's buttons is resolving suggestions right now. */
   #isResolving = false;
+  /** The button that last resolved something from the keyboard (see `keyOf`): where the focus goes when undo brings it back. */
+  #resolvedWith: string | null = null;
   #list!: HTMLElement;
 
   /**
@@ -74,6 +77,7 @@ export class MolatSuggestionsPanel extends EditorElement {
       </section>
     `);
     this.#list = this.querySelector(".molat-suggestions-list")!;
+    this.querySelector<HTMLElement>(".molat-suggestions-panel")!.addEventListener("keydown", (event) => this.#onHistoryKey(event));
     // Pressing a button with a pointer keeps focus, and so the caret, in the text.
     this.#list.addEventListener("mousedown", (event) => {
       if ((event.target as Element).closest("button")) event.preventDefault();
@@ -256,6 +260,25 @@ export class MolatSuggestionsPanel extends EditorElement {
     (next ?? this.querySelector<HTMLElement>(".molat-suggestions-panel"))?.focus();
   }
 
+  /** Undo and redo from the panel, so what was just accepted from the keyboard can be taken back without leaving the list. */
+  #onHistoryKey(event: KeyboardEvent): void {
+    const controller = this.controller;
+    const command = historyCommandOf(event);
+    if (!controller || !command || event.defaultPrevented) return;
+    event.preventDefault();
+    this.#isResolving = true;
+    try {
+      if (!runEdit(controller, command).ok || command === "redo") return;
+    } finally {
+      this.#isResolving = false;
+    }
+    const buttons = [...this.#list.querySelectorAll<HTMLElement>("button[data-action]:not([disabled])")];
+    const isInList = this.#list.contains(this.ownerDocument.activeElement);
+    const back = buttons.find((button) => keyOf(button) === this.#resolvedWith) ?? (isInList ? undefined : buttons[0]);
+    this.#resolvedWith = null;
+    back?.focus();
+  }
+
   #onClick(event: Event): void {
     const controller = this.controller;
     const button = (event.target as Element).closest?.("button[data-action]");
@@ -282,6 +305,7 @@ export class MolatSuggestionsPanel extends EditorElement {
       ids = suggestions.filter((suggestion) => authorKey(suggestion.author) === author).map((suggestion) => suggestion.id);
     }
     if (ids.length === 0) return;
+    this.#resolvedWith = button === this.ownerDocument.activeElement ? keyOf(button) : null;
     this.#isResolving = true;
     try {
       runEdit(controller, action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
@@ -309,6 +333,12 @@ function sourcesOf(doc: Doc, blockId: string, suggestions: readonly PendingSugge
     for (const part of [...insertions, ...deletions, ...blocks]) sources.push(findBlock(doc, part.blockId));
   }
   return sources;
+}
+
+/** What this key does in the text, when that is undo or redo: the keys `defaultKeymap` in @molat/view has for them. */
+function historyCommandOf(event: KeyboardEvent): "undo" | "redo" | null {
+  if (matchesShortcut(event, "mod+z")) return "undo";
+  return matchesShortcut(event, "mod+shift+z") || matchesShortcut(event, "mod+y") ? "redo" : null;
 }
 
 function isSameList(a: readonly unknown[], b: readonly unknown[]): boolean {
