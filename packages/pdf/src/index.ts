@@ -14,6 +14,7 @@ export {
   type PdfMargins,
   type SkippedImage,
 } from "./export.ts";
+export { drawEmoji, maxEmoji, type LoadEmoji } from "./emoji.ts";
 export { exportSlidesPdf, slidePageSize, type SlidesPdfOptions } from "./slides.ts";
 export type { ImageSkipReason } from "./layout/blocks.ts";
 export { maxCharts } from "./layout/chart.ts";
