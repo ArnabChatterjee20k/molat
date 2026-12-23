@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { applyTransaction, createState, discardHistoryStep, runCommand, textBlocks } from "../src/index.ts";
+import { applyTransaction, createState, discardHistoryStep, findBlockSuggestions, runCommand, textBlocks } from "../src/index.ts";
 import type { Actor, AppliedTransaction, Block, EditorState, Operation, Result } from "../src/index.ts";
 import { replay } from "../src/commands.ts";
 import { historyOf } from "../src/history.ts";
@@ -275,6 +275,76 @@ it("undoes a deletion in time after someone put in a very large quote and took t
   run();
   expect(run()).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
+
+it.each(["auto", "mapped"] as const)("undoes a paste in time after someone typed all over it and moved its text back and forth a thousand times (%s)", (path) => {
+  let state = createState({ doc: { blocks: [paragraph("a", "one")] } });
+  const change = (who: number, ...ops: Operation[]) => (state = must(applyTransaction(state, { ops, actor: actors[who]!, addToHistory: who === ann }, { origin: who === ann ? "local" : "remote" })).state);
+  const text = "ab".repeat(4000);
+  change(ann, { type: "insert_block", parentId: null, index: 1, block: quote("quote", paragraph("x", text), paragraph("y", "end")) });
+  for (let i = 0; i < 100; i++) change(ben, { type: "insert_inline", blockId: "x", offset: 80 * i + 1, inlines: [{ text: "a" }] });
+  // The same text goes from one line to the other and back, as sync tells of a join and its undo.
+  for (let i = 0; i < 1000; i++) {
+    const [from, to] = i % 2 ? ["y", "x"] : ["x", "y"];
+    change(ben, { type: "insert_inline", blockId: to!, offset: 0, inlines: [{ text: i % 2 ? "abababab" : "aabaabaa" }] }, { type: "remove_inline", blockId: from!, offset: 0, length: 8 });
+  }
+  const run = () => {
+    const began = performance.now();
+    const undone = replay(state, actors[ann]!, "undo", { time: 1e6 }, path);
+    // What was typed in it stays, and so does the block.
+    expect(shown(must(undone).state.doc.blocks)).toContain("quote(");
+    return performance.now() - began;
+  };
+  run();
+  expect(run()).toBeLessThan(4 * timeBudgetMs());
+}, 60_000);
+
+it.each(ways)("keeps what someone typed in a pasted list after they deleted as much from another item (%s, %s)", (path, sharing) => {
+  const session = new Session(path, sharing, paragraph("a", "one"), paragraph("b", "end"));
+  session.run(ann, "insertContent", { blocks: [list("new", "AA", "BBB")] }, [0, 3]);
+  const [first, second] = session.lineLengths[0] === 3 ? [1, 2] : [0, 1];
+  session.run(ben, "insertText", { text: "x" }, [first!, 2]);
+  session.run(ben, "deleteBackward", undefined, [second!, 2]);
+  session.undo(ann);
+  expect(session.shown).toContain("x");
+  expect(session.shown).not.toMatch(/[AB]/);
+});
+
+describe("undo of a suggested quote that someone else pressed Enter in", () => {
+  const [annSuggests, benSuggests] = actors.map((actor) => createSuggestionMode(actor, null));
+  const start: readonly Block[] = [paragraph("a", "ab"), paragraph("b", "tail")];
+
+  /** Runs a command as someone, with a selection in one block. */
+  function runIn(state: EditorState, who: number, command: string, args: Readonly<Record<string, unknown>> | undefined, blockId: string, from: number, to: number, suggesting?: typeof annSuggests): EditorState {
+    const selected = must(applyTransaction(state, { ops: [], actor: actors[who]!, selectionAfter: { kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: to } } })).state;
+    return must(runCommand(selected, command, args, actors[who]!, { time: state.history.length * 5000, ...(suggesting ? { suggesting } : {}) })).state;
+  }
+  const rejected = (state: EditorState, suggestions = [...new Set(findBlockSuggestions(state.doc).map((found) => found.suggestion))]) => shown(must(runCommand(state, "rejectSuggestions", { suggestions }, { kind: "user", id: "reviewer" })).state.doc.blocks);
+
+  it.each([
+    ["directly", undefined, "a b tail"],
+    ["as a suggestion", benSuggests, "ab tail"],
+  ] as const)("keeps the text when the suggestion is rejected after that (Enter %s)", (_, suggesting, left) => {
+    for (const path of ["auto", "mapped"] as const) {
+      let state = runIn(createState({ doc: { blocks: start } }), ann, "toggleContainer", { type: "blockquote" }, "a", 0, 2, annSuggests);
+      state = runIn(state, ben, "splitBlock", undefined, "a", 1, 1, suggesting);
+      state = must(replay(state, actors[ann]!, "undo", { time: 1e6 }, path)).state;
+      expect(shown(state.doc.blocks)).toBe("quote(a b) tail");
+      expect(rejected(state)).toBe(left);
+    }
+  });
+
+  it("still takes out what is new in it, when the undone step moved a line into a suggested quote", () => {
+    for (const path of ["auto", "mapped"] as const) {
+      const apply = (state: EditorState, op: Operation, time: number) => must(applyTransaction(state, { ops: [op], actor: actors[ann]! }, { time, suggesting: annSuggests! })).state;
+      let state = apply(createState({ doc: { blocks: start } }), { type: "insert_block", parentId: null, index: 2, block: quote("quote", paragraph("new", "new")) }, 0);
+      const suggestion = findBlockSuggestions(state.doc)[0]!.suggestion;
+      state = apply(state, { type: "move_block", blockId: "a", parentId: "quote", index: 1 }, 5000);
+      state = runIn(state, ben, "splitBlock", undefined, "a", 1, 1);
+      state = must(replay(state, actors[ann]!, "undo", { time: 1e6 }, path)).state;
+      expect(rejected(state, [suggestion])).toBe("a tail b");
+    }
+  });
+});
 
 const commands = ["deleteBackward", "insertText", "splitBlock", "insertContent", "toggleList", "toggleContainer", "outdent"] as const;
 const keepsText: ReadonlySet<string> = new Set(["splitBlock", "toggleList", "toggleContainer", "outdent"]);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync } from "fflate";
 import { defineBlock } from "@molat/engine";
-import type { Block } from "@molat/engine";
+import type { Block, Doc } from "@molat/engine";
 import { exportDocx } from "../src/index.ts";
 import { bold, doc, image, link, p, prettyXml, quote, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
@@ -261,4 +261,12 @@ describe("DOCX export of custom blocks", () => {
     expect(parts["word/document.xml"]).not.toContain("<w:hyperlink");
     expect(parts["word/_rels/document.xml.rels"]).not.toContain("javascript:");
   });
+});
+
+it("leaves out the empty blocks that keep the former places of blocks suggested to move (#543)", async () => {
+  const moved: Block = { ...p(text("moved")), suggestion: { kind: "move", suggestion: "s1", author: { kind: "user", id: "u1" }, from: "spot" } };
+  const spot = (id: string): Block => ({ ...p(), id, suggestion: { kind: "remove", suggestion: "s1", author: { kind: "user", id: "u1" }, moved: moved.id } });
+  const [a, b] = [p(text("a")), p(text("b"))];
+  const exported = async (value: Doc) => unzipText(await exportDocx(value))["word/document.xml"];
+  expect(await exported(doc(spot("spot"), a, quote(spot("spot2")), moved, b))).toBe(await exported(doc(a, moved, b)));
 });

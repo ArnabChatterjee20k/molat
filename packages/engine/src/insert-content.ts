@@ -200,7 +200,7 @@ function copiedTail(d: Draft, tail: readonly Inline[]): Inline[] {
  */
 function canSplitTail(d: Draft, target: Block, tail: readonly Inline[], last: Block | null): boolean {
   if (last === null || (last.type === target.type && attrsEqual(last.attrs, target.attrs) && !last.extra)) return true;
-  const inserted = insertedAround(view(d), target.id);
+  const inserted = insertedAround(d, target.id);
   if (last.extra || (inserted && !isOwnSuggestion(inserted.suggestion!, d.suggest!.actor))) return false;
   // What fits is kept one to one, so anything left out shows as a missing inline or fewer marks.
   const fitted = fitContent(d, tail, d.state.schema.blocks.get(last.type), false);

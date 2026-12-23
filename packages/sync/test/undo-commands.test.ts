@@ -116,17 +116,6 @@ describe("undo after someone else's command", () => {
     expect(session.shown).toBe("hello");
   });
 
-  it("removes all of a paste after someone joined two other lines, pasted into it and took that back", () => {
-    const session = new Session(paragraph("a", "0123"), paragraph("b", "45"), paragraph("c", "89"));
-    session.run(ann, "insertContent", lines("AA", "BB"), [2, 2]);
-    session.run(ben, "deleteBackward", undefined, [1, 0]);
-    session.run(ben, "insertContent", { blocks: [paragraph("x", "CC"), quote("q", paragraph("y", "DD"))] }, [2, 0]);
-    session.undo(ben);
-    expect(session.shown).toBe("012345 89AA BB");
-    expect(session.undo(ann)).toBe("done");
-    expect(session.shown).toBe("012345 89");
-  });
-
   it.each([
     { what: "part of its last line", from: [2, 0], to: [2, 1], text: "X" },
     { what: "its last line and some of the next", from: [2, 0], to: [3, 1], text: "X" },
@@ -139,6 +128,67 @@ describe("undo after someone else's command", () => {
     expect(session.shown).toBe("one twoAA BC 89");
     expect(session.undo(ann)).toBe("done");
     expect(session.shown).toBe("one two 89");
+  });
+
+  describe("a paste of ordinary words", () => {
+    const start = () => {
+      const session = new Session(paragraph("a", "Plans for today"), paragraph("b", "Write the report"));
+      session.run(ann, "insertContent", lines("Buy some milk", "Call the bank"), [0, 15]);
+      expect(session.shown).toBe("Plans for todayBuy some milk Call the bank Write the report");
+      return session;
+    };
+
+    it("goes completely after someone pasted into it and took that back", () => {
+      const session = start();
+      session.run(ben, "insertContent", lines("Send the notes", "Book a room"), [1, 0]);
+      session.undo(ben);
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe("Plans for today Write the report");
+    });
+
+    it("goes completely after someone typed over a line of it and took that back", () => {
+      const session = start();
+      session.run(ben, "insertText", { text: "note" }, [1, 0], [1, 13]);
+      session.undo(ben);
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe("Plans for today Write the report");
+    });
+
+    it("goes, but not what someone typed in it, after they pressed Enter there and took that back", () => {
+      const session = start();
+      session.run(ben, "insertText", { text: "fresh " }, [0, 15]);
+      session.run(ben, "splitBlock", undefined, [1, 5]);
+      session.undo(ben);
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe("Plans for todayfresh  Write the report");
+    });
+
+    it("goes completely after someone typed in another line, pressed Enter in it and took that back", () => {
+      const session = start();
+      session.run(ben, "insertText", { text: " and send it" }, [2, 16]);
+      session.run(ben, "splitBlock", undefined, [1, 5]);
+      session.undo(ben);
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe("Plans for today Write the report and send it");
+    });
+
+    it("leaves what someone typed over a line of it, though it has the same letters", () => {
+      const session = start();
+      session.run(ben, "insertText", { text: "Call the tank" }, [1, 0], [1, 13]);
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe("Plans for today Call the tank Write the report");
+    });
+  });
+
+  it("removes all of a paste after someone joined two other lines, pasted into it and took that back", () => {
+    const session = new Session(paragraph("a", "0123"), paragraph("b", "45"), paragraph("c", "89"));
+    session.run(ann, "insertContent", lines("AA", "BB"), [2, 2]);
+    session.run(ben, "deleteBackward", undefined, [1, 0]);
+    session.run(ben, "insertContent", { blocks: [paragraph("x", "CC"), quote("q", paragraph("y", "DD"))] }, [2, 0]);
+    session.undo(ben);
+    expect(session.shown).toBe("012345 89AA BB");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("012345 89");
   });
 
   it("removes a pasted list after someone joined two of its items and took that back", () => {
@@ -179,13 +229,13 @@ const step = fc.record({ command: fc.constantFrom(...commands), line: fc.nat(20)
 type Step = typeof step extends fc.Arbitrary<infer T> ? T : never;
 const keepsText: ReadonlySet<string> = new Set(["splitBlock", "toggleList", "toggleContainer", "outdent"]);
 
-/** Runs a random command that puts in only `letter`s. */
-function runStep(session: Session, who: number, { command, line, offset, lines: count, end, kind }: Step, letter: string): boolean {
+/** Runs a random command that puts in only these texts. */
+function runStep(session: Session, who: number, { command, line, offset, lines: count, end, kind }: Step, [text, next = text]: readonly string[]): boolean {
   const lengths = session.lineLengths;
   const from = line % lengths.length;
   const to = Math.min(from + count, lengths.length - 1);
-  const pasted = [lines(letter, letter).blocks, [paragraph("x", letter), quote("q", paragraph("y", letter))], [list("l", letter, letter)], [paragraph("x", letter)]][kind]!;
-  const args: Partial<Record<(typeof commands)[number], Record<string, unknown>>> = { insertText: { text: letter }, insertContent: { blocks: pasted }, toggleList: { type: "bullet_list" }, toggleContainer: { type: "blockquote" } };
+  const pasted = [lines(text!, next!).blocks, [paragraph("x", text!), quote("q", paragraph("y", next!))], [list("l", text!, next!)], [paragraph("x", text!)]][kind]!;
+  const args: Partial<Record<(typeof commands)[number], Record<string, unknown>>> = { insertText: { text: text! }, insertContent: { blocks: pasted }, toggleList: { type: "bullet_list" }, toggleContainer: { type: "blockquote" } };
   const isCaret = command === "splitBlock" || command === "insertContent";
   return session.run(who, command, args[command], [from, offset % (lengths[from]! + 1)], isCaret ? undefined : [to, end % (lengths[to]! + 1)]);
 }
@@ -194,8 +244,8 @@ it("keeps what was there and what someone else did when a command is undone afte
   fc.assert(
     fc.property(fc.constantFrom(...starts), step, step, fc.boolean(), (blocks, first, second, isTakenBack) => {
       const session = new Session(...blocks());
-      if (!runStep(session, ann, first, "A")) return;
-      runStep(session, ben, second, "B");
+      if (!runStep(session, ann, first, ["A"])) return;
+      runStep(session, ben, second, ["B"]);
       if (isTakenBack) session.undo(ben);
       const before = session.shown;
       const digits = () => session.shown.replace(/\D/g, "");
@@ -208,6 +258,35 @@ it("keeps what was there and what someone else did when a command is undone afte
       // back twice (#811). Removed text can come back on the wrong side of a neighbour (#682).
       if (first.command !== "insertContent") expect(digits()).toHaveLength(new Set(digits()).size);
       if (keepsText.has(first.command)) expect(digits()).toBe([...digits()].sort().join(""));
+    }),
+    { numRuns: propertyRuns() },
+  );
+}, 120_000);
+
+/** Ordinary words: people's texts share letters, and undo may not go by those. */
+const annsWords = ["milk and tea", "the bank"];
+const bensWords = ["note", "a book at ten"];
+
+it("removes all of a paste after someone changed its later lines and took that back, or changes nothing (property)", () => {
+  fc.assert(
+    fc.property(fc.constantFrom(...starts), step, step, (blocks, paste, change) => {
+      const session = new Session(...blocks());
+      const start = session.shown;
+      const line = paste.line % session.lineLengths.length;
+      // At the end of a line: the rest of a line that a paste moves down can stay there (#816).
+      if (!runStep(session, ann, { ...paste, command: "insertContent", line, offset: session.lineLengths[line]! }, annsWords)) return;
+      const pasted = session.shown;
+      const below = session.lineLengths.length - line - 1;
+      if (below === 0) return;
+      const changed = line + 1 + (change.line % below);
+      // Backspace at the start of a line only joins it to the one above: then that line can stay too (#816).
+      if (change.command === "deleteBackward" && change.offset % (session.lineLengths[changed]! + 1) === 0) return;
+      if (!runStep(session, ben, { ...change, line: changed }, bensWords)) return;
+      session.undo(ben);
+      // What someone's own undo doesn't bring back isn't about this one.
+      if (session.shown !== pasted) return;
+      const outcome = session.undo(ann);
+      expect(session.shown).toBe(outcome === "done" ? start : pasted);
     }),
     { numRuns: propertyRuns() },
   );

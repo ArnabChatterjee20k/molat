@@ -1,5 +1,5 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun } from "@molat/engine";
+import { isTextRun, withoutFormerPlaces } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
 import { isPortableId, writeColumnsComment, writeIdComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
@@ -46,7 +46,7 @@ export function toMarkdown(doc: Doc, options: MarkdownWriteOptions = {}): string
   const withIds = options.ids ?? false;
   const reviewOptions = { suggestions: options.suggestions ?? (withIds ? "markup" : "original"), commentAnchors: options.commentAnchors ?? withIds };
   const writesReviewMarkup = reviewOptions.suggestions === "markup" || reviewOptions.commentAnchors;
-  const lines = new MarkdownWriter(withIds, writesReviewMarkup, options.blocks ?? []).blocks(withReviewMarksResolved(withSafeUrls(resolveChartSources(doc).blocks), reviewOptions), null, []);
+  const lines = new MarkdownWriter(withIds, writesReviewMarkup, options.blocks ?? []).blocks(withReviewMarksResolved(withSafeUrls(resolveChartSources(withoutFormerPlaces(doc)).blocks), reviewOptions), null, []);
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
 

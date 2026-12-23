@@ -2,7 +2,7 @@
 // commands over a wide parent were quadratic (#643). V8's coverage doesn't see inside `slice`
 // (test-support/step-count.ts), so this counts the blocks in the lists it copies.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createState, redo, runCommand, undo } from "../src/index.ts";
+import { createState, findBlockSuggestions, redo, runCommand, undo } from "../src/index.ts";
 import type { Actor, Block, EditorState, Result } from "../src/index.ts";
 import { createSuggestionMode } from "../src/suggest.ts";
 
@@ -74,6 +74,20 @@ describe("commands over a wide parent", () => {
           expect(after / before, `${step}: ${after} blocks copied for 1,600 blocks, ${before} for 200`).toBeLessThan(LINEAR_LIMIT);
           [small, large] = [apply(small), apply(large)];
         }
+      });
+    }
+  }
+
+  // Each of these moves every paragraph, as one suggestion (#543).
+  for (const [name, command, type] of [["a quote", "toggleContainer", "blockquote"], ["a list", "toggleList", "bullet_list"]] as const) {
+    for (const resolve of ["acceptSuggestions", "rejectSuggestions"]) {
+      it(`copies lists that grow linearly with the blocks: ${resolve} of ${name} put around paragraphs`, () => {
+        const copied = [200, 1_600].map((count) => {
+          const state = must(runCommand(selected(count, paragraphs(count)), command, { type }, user, { suggesting: createSuggestionMode(user, null) }));
+          const suggestions = [...new Set(findBlockSuggestions(state.doc).map((found) => found.suggestion))];
+          return countCopied(() => must(runCommand(state, resolve, { suggestions }, user)));
+        });
+        expect(copied[1]! / copied[0]!, `${copied[1]} blocks copied for 1,600 blocks, ${copied[0]} for 200`).toBeLessThan(LINEAR_LIMIT);
       });
     }
   }
