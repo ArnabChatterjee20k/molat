@@ -537,7 +537,17 @@ describe("editors that keep emptying a small document", () => {
       { side: 2, kind: "type", at: 0, delivers: [] },
       { side: 0, kind: "type", at: 0, delivers: [279499190] },
     ]],
+    // The same after a split that was undone.
+    [false, [
+      { side: 2, kind: "split", at: 0, delivers: [] },
+      { side: 0, kind: "type", at: 0, delivers: [0, -1] },
+      { side: 2, kind: "undo", at: 0, delivers: [] },
+      { side: 0, kind: "remove", at: 0, delivers: [0, -1, 1431156365] },
+      { side: 0, kind: "type", at: 0, delivers: [1292871313] },
+    ]],
   ];
+  /** Several times each: whether they fail can depend on the Yjs client ids, which are random. */
+  const repeated = Array.from({ length: 10 }, () => found).flat();
   let emptiedTimes = 0;
   let editsWhileHeld = 0;
   it.each(parts)("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same, part %s", (part) => {
@@ -596,7 +606,7 @@ describe("editors that keep emptying a small document", () => {
         for (const { editor } of sides) expect(editor.doc).toEqual(sides[0]!.editor.doc);
         expect(sides.map(({ ydoc }) => ydoc.clientID)).toEqual(clients);
       }),
-      { numRuns: Math.ceil(propertyRuns() / parts.length), examples: part === 1 ? found : [] },
+      { numRuns: Math.ceil(propertyRuns() / parts.length) + (part === 1 ? repeated.length : 0), examples: part === 1 ? repeated : [] },
     );
     if (part !== parts.length) return;
     expect(emptiedTimes).toBeGreaterThan(0);
