@@ -438,9 +438,8 @@ describe("text lengths after a block is created and edited in one local transact
 });
 
 describe("a split delivered before the merge it was made after", () => {
-  // Yjs deletions carry no dependencies, so a reordering network can deliver B's split before
-  // B's earlier merge. See LAYOUT.md, Known limits: text order is not guaranteed then, but every
-  // character survives once and replicas converge. Over one ordered connection the order holds.
+  // A join writes whose text it takes over, so Yjs holds the split back until the join is there, also on a
+  // network that reorders one sender's updates.
   const setup = (inOrder: boolean): string => {
     const net = new Network();
     const r0 = net.add("r0", 1);
@@ -470,9 +469,8 @@ describe("a split delivered before the merge it was made after", () => {
     expect(setup(true)).toBe("DCabcdefghijklmnopXqrstuvwx");
   });
 
-  it("out of order: replicas converge and every character survives once, out of reading order", () => {
-    // The documented limit: r0's merge of p2 into p1 copies text past n0. If this changes, update LAYOUT.md.
-    expect(setup(false)).toBe("DCabcdefghiXqrstuvwxjklmnop");
+  it("out of order: the text keeps its reading order too", () => {
+    expect(setup(false)).toBe("DCabcdefghijklmnopXqrstuvwx");
   });
 });
 

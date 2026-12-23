@@ -503,7 +503,13 @@ function fitHeld(draft: Draft, allowed: readonly string[] | null, schema: Schema
 
 function fitBlockOnce(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec, seen: FittedBlocks | undefined): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
-  if (hasUnsafeUrl(draft.attrs)) return [];
+  if (hasUnsafeUrl(draft.attrs)) {
+    const caption = draft.type === "image" ? own(draft.attrs, "caption") : undefined;
+    if (typeof caption !== "string" || !caption.trim()) return [];
+    // An image we refuse still leaves its caption.
+    const held = fitBlock({ type: schema.defaultBlock, content: [{ text: caption }] }, allowed, schema);
+    return held.every((child) => hasPlace(child, allowed, schema)) ? held : [];
+  }
   const spec = own(schema.blocks, draft.type);
   const fitted: Draft = { type: draft.type };
   if (draft.id !== undefined) fitted.id = draft.id;

@@ -40,6 +40,12 @@ describe("names without an attr their type requires", () => {
     expect(read("a\n\n<!-- block:image -->\nx\n<!-- /block:image -->\n")).toEqual(["paragraph(a)", "paragraph(x)"]);
   });
 
+  test("an image without an address around a table cell is left out, and the cell's text stays", () => {
+    const read = (inside: string) => shown(loaded(unwrap(fromMarkdown(`a\n\n<!-- block:image -->\n${inside}\n<!-- /block:image -->\n`, defaultSchemaSpec))).blocks);
+    expect(read("<!-- block:table_cell -->\nx\n<!-- /block:table_cell -->")).toEqual(["paragraph(a)", "paragraph(x)"]);
+    expect(read("<!-- block:table_cell /-->")).toEqual(["paragraph(a)", "paragraph()"]);
+  });
+
   test("a block with other attrs is kept, so what it says isn't lost unseen", () => {
     const { blocks } = unwrap(fromMarkdown('<!-- block:image {"alt":"A chart"} /-->\n', defaultSchemaSpec));
     expect(blocks).toEqual([{ id: expect.any(String), type: "image", attrs: { alt: "A chart" } }]);

@@ -1,4 +1,5 @@
 import type { Block, BlockDefinition, SchemaSpec } from "@molat/engine";
+import { ContentsLists } from "./contents.ts";
 import { installStyles } from "./style.ts";
 import { customBlockRenderers } from "./custom-blocks.ts";
 import {
@@ -41,8 +42,12 @@ export function renderReadOnly(container: HTMLElement, options: ReadOnlyBlocksOp
     },
     options.schema,
   );
+  const contents = new ContentsLists(container);
   return {
-    update: (blocks) => tree.update(blocks),
+    update: (blocks) => {
+      tree.update(blocks);
+      contents.update(blocks);
+    },
     clear: () => tree.reset(),
   };
 }

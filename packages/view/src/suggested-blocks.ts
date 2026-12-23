@@ -29,6 +29,7 @@ const typeNames: ReadonlyMap<string, string> = new Map([
   ["horizontal_rule", "Divider"],
   ["image", "Image"],
   ["table", "Table"],
+  ["table_of_contents", "Table of contents"],
 ]);
 
 /** What a block type is called on screen: "Heading 1", "Quote", or a custom block's type as words. */

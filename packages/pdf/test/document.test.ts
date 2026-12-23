@@ -68,6 +68,13 @@ describe("links", () => {
     expect(pdf.pageTexts[0]!.split("\n")[1]).toBe("jump missing script relative");
   });
 
+  it("writes a table of contents as links to its headings", async () => {
+    const filler = Array.from({ length: 60 }, (_, i) => p(text(`Filler ${i + 1}`)));
+    const pdf = await readPdf(await exportPdf(doc({ id: "toc", type: "table_of_contents" }, withId("one", h(1, text("One"))), ...filler, withId("two", h(2, text("Two"))))));
+    expect(pdf.links.map(({ destPage }) => destPage)).toEqual([1, 3]);
+    expect(pdf.pageTexts[0]!.match(/\b(One|Two)\b/g)).toEqual(["One", "Two", "One"]);
+  });
+
   it("covers a link that wraps onto two lines with one area per line", async () => {
     const words = Array.from({ length: 30 }, (_, i) => `linked${i}`).join(" ");
     const pdf = await readPdf(await exportPdf(doc(p(text(words, link("https://example.com/long"))))));

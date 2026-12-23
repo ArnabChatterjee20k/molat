@@ -86,6 +86,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | `> ` | Quote |
 | ```` ``` ```` | Code block |
+| Alt+F10 in a code block | Opens the list of languages (when the page has a `<molat-block-menu>` for this editor). Type part of a name, or a short name such as `js`, then Enter; Escape goes back to the text |
 | `/` | Opens the slash menu |
 | `@` | Opens the list of people (when the page has a mention menu with `people` for this editor) |
 | `:` and two letters | Opens the emoji menu (when the page has one for this editor); `:name:` written in full becomes the emoji |
@@ -138,6 +139,19 @@ shortcut in its tooltip and in `aria-keyshortcuts`.
 Keys an app binds itself with the view's `keymap` option win over these. Merged cells, header rows and columns,
 widths and the caption are changed through commands (`mergeCells`, `toggleHeaderRow`, …) until the table menu
 lands (#269).
+
+### Images
+
+| Keys | Does |
+| --- | --- |
+| Arrow at the edge of the text beside an image or a table of contents | Selects it. The next arrow goes on to the text on its other side |
+| Tab with a table of contents selected | Goes to its first line. Arrow Down and Up, Home and End move between lines, Enter goes to the heading, Escape back to the text. Read-only, each table of contents is one Tab stop |
+| Alt+F10 with a table of contents selected | Opens its options: how deep its headings go, Remove |
+| Alt+F10 with an image selected | Opens its options: alignment, caption, alt text, Resize, Replace, Remove |
+| Arrows on the "Image width" slider (Resize focuses it) | 10 px narrower or wider; with Shift, 50 px. Home and End: the narrowest, and the width of the text |
+| Enter, Escape on the slider | Saves the width, or takes it back, and returns to the text |
+| Enter, Escape in the caption | Saves the caption and returns to the text |
+| Enter, Escape in the alt text field | Saves the alt text, or leaves it as it was, and returns to the text |
 
 ### Read-only
 

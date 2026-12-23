@@ -198,6 +198,7 @@ describe("chart tools with a URL source", () => {
       ["create_chart", { at: { after: "p1" }, source, expectedBlocks: { p1: "old" } }, "version_conflict"],
       ["create_chart", { at: { parentId: null, index: 0 }, source, expectedBlocks: { $root: "old" } }, "version_conflict"],
       ["create_chart", { at: { after: "gone" }, source, expectedBlocks: { p1 } }, "expected_blocks_missing"],
+      ["create_chart", { at: { after: "p1" }, source, spec: "x", expectedBlocks: { p1 } }, "invalid_request"],
       ["update_chart", { blockId: "c", source, expectedBlocks: { c: "old" } }, "version_conflict"],
       ["update_chart", { blockId: "p1", source, expectedBlocks: { p1 } }, "block_not_found"],
     ];
@@ -335,6 +336,31 @@ describe("the schedule of charts that follow a URL", () => {
     expect(attrsOf(editor, "c").spec).toEqual(spec);
     await someChecks();
     expect(hitsOf("/sales.csv")).toBe(fetched + 1);
+  });
+
+  it("fetches again when an undo puts back the data from before a chart tool brought in newer", async () => {
+    const { connect, tool } = await start();
+    const editor = await connect([paragraph, urlChart("c", "/sales.csv")]);
+    await waitFor(() => attrsOf(editor, "c").csv.includes("10"));
+    const before = attrsOf(editor, "c");
+    answers.set("/sales.csv", { body: "Region,Sales\nNorth,20\n" });
+    expect((await tool("update_chart", { blockId: "c", source: before.source, expectedBlocks: { c: await hashOf(tool, "c") } })).isError).toBe(false);
+    await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
+    setAttrs(editor, "c", before);
+    await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
+  });
+
+  it("doesn't fetch again for a restyle when the address has never answered", async () => {
+    const { connect } = await start();
+    answers.set("/sales.csv", { status: 503 });
+    const editor = await connect([paragraph, urlChart("c", "/sales.csv")]);
+    await waitFor(() => hitsOf("/sales.csv") === 1);
+    await someChecks();
+    for (const type of ["bar", "line"]) {
+      setAttrs(editor, "c", { ...attrsOf(editor, "c"), spec: { ...spec, type } });
+      await someChecks();
+    }
+    expect(hitsOf("/sales.csv")).toBe(1);
   });
 
   it("waits for the next fetch when the data put back can't be replaced", async () => {

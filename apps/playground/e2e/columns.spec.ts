@@ -61,6 +61,7 @@ test("written with the keyboard: slash menu, both columns, and out below them", 
 test("a third column from the menu by keyboard, then none, one undo step each", async ({ page }) => {
   await putCaret(page, right, 3);
   const columns = page.locator("#pane-b [data-block-id=sides] [data-type=layout_column]");
+  await expect(page.getByRole("button", { name: "Column options" })).toBeVisible();
   await page.keyboard.press("Alt+F10");
   await expect(page.getByRole("menuitemradio", { name: "2 columns" })).toHaveAttribute("aria-checked", "true");
   await page.keyboard.type("3");
@@ -136,17 +137,25 @@ test("a selection across columns copies both and is deleted without breaking the
   await putCaret(page, "start", 20);
   await page.keyboard.press("Enter");
   await page.keyboard.press("ControlOrMeta+v");
-  await expect.poll(() => written(page)).toEqual(["columns keep things side by side.", "Type "]);
+  await expect.poll(() => written(page)).toEqual([[["columns keep things side by side."], ["Type "]]]);
 
-  // With text around them the columns come along.
   for (let i = 0; i < 2; i++) await undo(page);
-  await putCaret(page, "note-text", 10, "last", 0);
+
+  // Columns can't go in a callout, so what they hold does.
+  await putCaret(page, "note-text", 0);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(page.locator("#pane-b [data-block-id=note] p")).toHaveText(["", "columns keep things side by side.", /^Type This is a callout/]);
+  for (let i = 0; i < 2; i++) await undo(page);
+
+  // Copied from the line before to the line after, the whole columns come along.
+  await putCaret(page, "end", 0, "last", 0);
   await page.keyboard.press("ControlOrMeta+c");
   await putCaret(page, "start", 20);
   await page.keyboard.press("Enter");
   await page.keyboard.press("ControlOrMeta+v");
   const whole = [["Two columns keep things side by side."], ["Type /columns to make some. In a narrow window they stack."]];
-  await expect.poll(() => written(page)).toEqual([["callout. Click in it, then use the button in its corner to change its style."], "", whole, ""]);
+  await expect.poll(() => written(page)).toEqual([whole]);
 });
 
 test("one takes the columns away while the other types in one: both keep the text", async ({ page }) => {
