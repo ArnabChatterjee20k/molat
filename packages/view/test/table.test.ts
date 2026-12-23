@@ -100,6 +100,40 @@ describe("table rendering", () => {
     expect(rendered(el)).toEqual(["h1 h2", "a b"]);
   });
 
+  it("draws every cell of a header row or header column as a header, whatever its type, and back when that is turned off", () => {
+    const { el, editor } = mount(docWith(grid2x2()), caret("pa"));
+    const cells = () => [...el.querySelectorAll("tr")].map((tr) => [...tr.children].map((c) => `${c.tagName}${c.getAttribute("scope") ? `:${c.getAttribute("scope")}` : ""}`).join(" "));
+    expect(cells()).toEqual(["TD TD", "TD TD"]);
+    const paragraphEl = el.querySelector('[data-block-id="pa"]');
+
+    expect(editor.run("toggleHeaderRow").ok).toBe(true);
+    expect(cells()).toEqual(["TH:col TH:col", "TD TD"]);
+    // What the cell holds is moved, not drawn again.
+    expect(el.querySelector('[data-block-id="pa"]')).toBe(paragraphEl);
+    expect(el.querySelector('[data-block-id="a"]')!.getAttribute("data-type")).toBe("table_cell");
+
+    expect(editor.run("insertColumnAfter").ok).toBe(true);
+    expect(cells()).toEqual(["TH:col TH:col TH:col", "TD TD TD"]);
+    expect(editor.run("undo").ok).toBe(true);
+
+    expect(editor.run("toggleHeaderColumn", { cellId: "a" }).ok).toBe(true);
+    expect(cells()).toEqual(["TH:col TH:col", "TH:row TD"]);
+    expect(editor.run("toggleHeaderRow", { cellId: "a" }).ok).toBe(true);
+    expect(cells()).toEqual(["TH:row TD", "TH:row TD"]);
+    expect(editor.run("toggleHeaderColumn", { cellId: "a" }).ok).toBe(true);
+    expect(cells()).toEqual(["TD TD", "TD TD"]);
+    expect(rendered(el)).toEqual(["a b", "c d"]);
+  });
+
+  it("typing in a cell still shows after the cell became a header", () => {
+    const { el, editor } = mount(docWith(grid2x2()), caret("pa", 1));
+    editor.run("toggleHeaderRow");
+    editor.run("insertText", { text: "!" });
+    expect(rendered(el)).toEqual(["a! b", "c d"]);
+    editor.run("splitBlock");
+    expect(el.querySelector('th[data-block-id="a"]')!.children.length).toBe(2);
+  });
+
   it("draws merged cells with their spans, and cells in column order whatever their order in the row", () => {
     const t = table(3, [[["a/c2r2", 0], ["b", 2]], [["d", 2]], [["f", 2], ["e", 0], ["g", 1]]]);
     const { el } = mount(docWith(t));
