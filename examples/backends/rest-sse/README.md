@@ -86,7 +86,7 @@ createSyncServer({
 }).listen(8080);
 ```
 
-Then open a document in `<molat-editor>` with `openCollaborative(backend, documentId, { starter })` from the [editor example](../editor/README.md).
+Then open a document in `<molat-editor>` with `connectBackend(backend, documentId, element)`: see [Connect a backend to the editor](../../../docs/backend/connect.md).
 
 ## Run the kit
 
