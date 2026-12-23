@@ -94,16 +94,15 @@ export function logRange(history: History, from: number, to: number = history.le
   return history.log.entries.slice(from - history.log.base, to - history.log.base);
 }
 
-function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, unrecordedBy: string | undefined): OperationLog {
+function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, isFromElsewhere: boolean, made: Pick<ChainLink, "isFromElsewhere" | "unrecordedBy">): OperationLog {
   let log = history.log;
-  const isFromElsewhere = unrecordedBy !== undefined;
   // Another state built on the same log already appended past this one: branch off a copy.
   if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
   applied.forEach((op, i) => {
     const known = mirrors?.[i];
     const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...(isFromElsewhere ? { unrecordedBy } : {}) });
+    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...made });
   });
   return log;
 }
@@ -249,13 +248,14 @@ export type HistoryMode = "record" | "skip" | "undo" | "redo";
  * The history after a transaction: logs its applied operations and records (or extends) the
  * actor's undo step. "skip" only logs them (remote changes); "undo" and "redo" move the step across.
  * `mirrors[i]` is the id of the log entry that `applied[i]` reverts, for undo and redo.
+ * `isRemote` tells skipped changes from elsewhere from those made here.
  */
-export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly (number | undefined)[], joinsPreviousStep = false): History {
+export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly (number | undefined)[], joinsPreviousStep = false, isRemote = false): History {
   // Undo and redo always pop their step, even when it applied nothing, so a step can never get stuck on top.
   if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
   const start = history.length;
   const length = start + applied.length;
-  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip" ? actorKey(actor) : undefined) : history.log;
+  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip", mode !== "skip" ? {} : isRemote ? { isFromElsewhere: true } : { unrecordedBy: actorKey(actor) }) : history.log;
   if (mode === "skip") return { ...history, ...trim(log, history.actors, length), length };
 
   const key = actorKey(actor);

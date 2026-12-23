@@ -23,8 +23,8 @@ let time = 0;
 const open = (block: Block): EditorState => createState({ doc: { blocks: [block, { id: "z", type: "paragraph", content: [{ text: "end" }] }] } });
 const blockIn = (state: EditorState): Block => state.doc.blocks.find(({ id }) => id === "b")!;
 const settingsOf = (state: EditorState): Record<string, unknown> => ({ type: blockIn(state).type, ...blockIn(state).attrs });
-const edit = (state: EditorState, actor: Actor, ops: readonly Operation[], isRemote = false): EditorState =>
-  must(applyTransaction(state, { ops, actor, ...(isRemote ? { addToHistory: false } : {}) }, { time: (time += 5000) })).state;
+const edit = (state: EditorState, actor: Actor, ops: readonly Operation[], by: "hand" | "remote" | "editor" = "hand"): EditorState =>
+  must(applyTransaction(state, { ops, actor, ...(by === "hand" ? {} : { addToHistory: false }) }, { time: (time += 5000), ...(by === "remote" ? { origin: "remote" } : {}) })).state;
 /** Changes some of the block's attrs, and its type when given. Null takes an attr away. */
 const setOp = (state: EditorState, attrs: Attrs, blockType?: string): Operation => ({
   type: "set_block",
@@ -32,14 +32,14 @@ const setOp = (state: EditorState, attrs: Attrs, blockType?: string): Operation 
   ...(blockType ? { blockType } : {}),
   attrs: Object.fromEntries(Object.entries({ ...(blockType ? {} : blockIn(state).attrs), ...attrs }).filter(([, value]) => value !== null)),
 });
-const set = (state: EditorState, actor: Actor, attrs: Attrs, blockType?: string, isRemote = false) => edit(state, actor, [setOp(state, attrs, blockType)], isRemote);
+const set = (state: EditorState, actor: Actor, attrs: Attrs, blockType?: string, by?: "hand" | "remote" | "editor") => edit(state, actor, [setOp(state, attrs, blockType)], by);
 
 describe.each(["auto", "mapped", "shortened"] as const)("undoing a change to a block's settings (%s)", (path) => {
   const take = (state: EditorState, mode: "undo" | "redo" = "undo", actor = ana): EditorState => must(replay(state, actor, mode, { time: (time += 5000) }, path)).state;
 
-  it.each([["here", false], ["from elsewhere", true]])("keeps a caption written since %s, and redo gives the size back", (_, isRemote) => {
+  it.each([["here", "hand"], ["from elsewhere", "remote"]] as const)("keeps a caption written since %s, and redo gives the size back", (_, by) => {
     let state = set(open(image({ width: 100, height: 50 })), ana, { width: 200, height: 100 });
-    state = set(state, ben, { caption: "Us" }, undefined, isRemote);
+    state = set(state, ben, { caption: "Us" }, undefined, by);
     state = take(state);
     expect(settingsOf(state)).toEqual({ type: "image", src: "a.png", width: 100, height: 50, caption: "Us" });
     state = take(state, "redo");
@@ -73,15 +73,32 @@ describe.each(["auto", "mapped", "shortened"] as const)("undoing a change to a b
     expect(settingsOf(take(state, "redo"))).toEqual({ type: "image", src: "c.png", alt: "A cat", width: 100 });
   });
 
-  it("takes back what her own editor added without recording it, like the size of a picture once it loads", () => {
-    const start = open(image({ width: 320 }));
-    const loaded = set(set(start, ana, { src: "b.png" }), ana, { height: 400 }, undefined, true);
-    expect(settingsOf(take(loaded))).toEqual({ type: "image", src: "a.png", width: 320 });
-    const uploaded = set(set(start, ana, { src: "blob:1" }), ana, { src: "b.png" }, undefined, true);
-    expect(settingsOf(take(uploaded))).toEqual({ type: "image", src: "a.png", width: 320 });
-    // Someone else's size stays, and so does what the step didn't touch.
-    expect(settingsOf(take(set(loaded, ben, { width: 500, height: 625 })))).toEqual({ type: "image", src: "a.png", width: 500, height: 625 });
-    expect(settingsOf(take(set(loaded, ana, { caption: "Us" }, undefined, true)))).toEqual({ type: "image", src: "a.png", width: 320, caption: "Us" });
+  it("brings a picture back in its own size, whoever sized the other one since", () => {
+    const start = open(image({ width: 320, height: 180 }));
+    const replaced = set(start, ana, { src: "b.png", height: null });
+    // The editor gives a picture its height once it loads.
+    const loaded = set(replaced, ana, { height: 400 }, undefined, "editor");
+    for (const state of [loaded, set(replaced, ben, { height: 400 }, undefined, "remote"), set(loaded, ben, { width: 160, height: 200 })]) {
+      const back = take(set(state, ben, { caption: "Us" }));
+      expect(settingsOf(back)).toEqual({ type: "image", src: "a.png", width: 320, height: 180, caption: "Us" });
+      expect(settingsOf(take(back, "redo"))).toMatchObject({ src: "b.png", caption: "Us" });
+    }
+  });
+
+  it("brings a file back with its own name and size", () => {
+    let state = set(open({ id: "b", type: "file_download", attrs: { src: "a.pdf", name: "A", size: 1 } }), ana, { src: "b.pdf", name: null, size: null });
+    state = take(set(state, ben, { name: "B", size: 2, caption: "Us" }));
+    expect(settingsOf(state)).toEqual({ type: "file_download", src: "a.pdf", name: "A", size: 1, caption: "Us" });
+  });
+
+  it("doesn't take what the editor sets by itself for someone's later change", () => {
+    const system: Actor = { kind: "system", id: "chart-source" };
+    for (const actor of [ana, system]) {
+      const state = set(set(open(image({ alt: "one" })), ana, { alt: "two" }), actor, { alt: "three" }, undefined, "editor");
+      expect(settingsOf(take(state))).toEqual({ type: "image", src: "a.png", alt: "one" });
+    }
+    const typed = set(set(open(text("heading", { level: 1 })), ana, { level: 2 }), ana, {}, "paragraph", "editor");
+    expect(settingsOf(take(typed))).toEqual({ type: "heading", level: 1 });
   });
 
   it("leaves the type someone else gave the block when the step only changed a setting", () => {
@@ -103,13 +120,13 @@ describe.each(["auto", "mapped", "shortened"] as const)("undoing a change to a b
     const here = take(set(start, ben, { align: "center" }), "undo", ben);
     expect(settingsOf(take(here)).align).toBe("left");
     // From elsewhere, the undo doesn't say that it is one.
-    const elsewhere = set(set(start, ben, { align: "center" }, undefined, true), ben, { align: "right" }, undefined, true);
+    const elsewhere = set(set(start, ben, { align: "center" }, undefined, "remote"), ben, { align: "right" }, undefined, "remote");
     expect(settingsOf(take(elsewhere)).align).toBe("left");
   });
 
   it("leaves what someone else set, in the steps before as well", () => {
     let state = set(set(open(image({ width: 100 })), ana, { width: 200 }), ana, { width: 300 });
-    state = set(state, ben, { width: 200 }, undefined, true);
+    state = set(state, ben, { width: 200 }, undefined, "remote");
     state = take(state);
     expect(settingsOf(state).width).toBe(200);
     state = take(state);
@@ -136,7 +153,7 @@ describe.each(["auto", "mapped", "shortened"] as const)("undoing a change to a b
 
 it("undoes in time linear in the changes since", () => {
   let state = set(open(image({ width: 100 })), ana, { width: 200 });
-  for (let i = 0; i < 20; i++) state = edit(state, ben, Array.from({ length: 1000 }, (_, n): Operation => ({ type: "set_block", blockId: "b", attrs: { src: "a.png", width: 200, caption: `${i} ${n}` } })), true);
+  for (let i = 0; i < 20; i++) state = edit(state, ben, Array.from({ length: 1000 }, (_, n): Operation => ({ type: "set_block", blockId: "b", attrs: { src: "a.png", width: 200, caption: `${i} ${n}` } })), "remote");
   expect(timeFastest(() => settingsOf(must(replay(state, ana, "undo", { time })).state)).ms).toBeLessThan(timeBudgetMs());
   expect(settingsOf(must(replay(state, ana, "undo", { time })).state)).toEqual({ type: "image", src: "a.png", width: 100, caption: "19 999" });
 });
@@ -151,6 +168,7 @@ it("only ever puts back what the step changed and nobody changed since (property
       const writes = new Map<string, Write[]>(names.map((name) => [name, []]));
       const stacks = { ana: { undo: [] as number[], redo: [] as number[] }, ben: { undo: [] as number[], redo: [] as number[] } };
       const wanted = new Map<number, ReadonlyMap<string, unknown>>();
+      const takenAway = new Map<number, Record<string, unknown>>();
       let state = open(image());
       let count = 0;
       for (const { who, what, values } of acts) {
@@ -176,13 +194,15 @@ it("only ever puts back what the step changed and nobody changed since (property
         state = must(results[0]!).state;
         own[mode === "undo" ? "redo" : "undo"].push(step);
         const after = settingsOf(state);
+        if (mode === "undo") takenAway.set(step, before);
         for (const name of names) {
           const list = writes.get(name)!;
           const isLast = list.at(-1)?.change === step;
           if (mode === "undo") writes.set(name, list.filter(({ change }) => change !== step));
           if (mode === "undo" ? !isLast : !wanted.get(step)!.has(name)) expect(after[name], name).toEqual(before[name]);
           if (mode === "redo" && after[name] !== before[name]) {
-            expect(after[name] ?? null).toBe(wanted.get(step)!.get(name));
+            // A value that someone else's undo brought back can be another than the step gave. Its undo took that one away, so redo gives that one back.
+            expect([wanted.get(step)!.get(name), takenAway.get(step)![name] ?? null]).toContain(after[name] ?? null);
             writes.get(name)!.push({ change: step, value: after[name] });
           }
         }
