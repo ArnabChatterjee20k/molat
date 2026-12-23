@@ -454,10 +454,17 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
 
 /** Points every split suggestion made off `from` at `to` instead. */
 function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
-  for (const found of findBlockSuggestions(d.run.view.doc)) {
-    if (found.kind !== "split" || found.from !== from || found.blockId === to) continue;
-    const { blockId, ...suggestion } = found;
-    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...suggestion, from: to } });
+  const { view } = d.run;
+  // Only looked at before the first change: a range over many splits comes here for each of them.
+  const splits: BlockId[] = [];
+  const stack = [...peekSiblings(view, null)].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (block.suggestion?.kind === "split" && block.suggestion.from === from && block.id !== to) splits.push(block.id);
+    for (let i = (block.children?.length ?? 0) - 1; i >= 0; i--) stack.push(block.children![i]!);
+  }
+  for (const blockId of splits) {
+    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...peekBlock(view, blockId)!.suggestion!, from: to } });
     if (!moved.ok) return moved;
   }
   return ok();
