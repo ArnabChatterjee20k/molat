@@ -86,7 +86,8 @@ export function formatNumber(value: number, kind: ValueKind, format: NumberForma
   if (kind.type === "currency") return currency(value, kind.unit ?? "$", plain, decimals, from);
   if (kind.isYearLike && Number.isInteger(value)) return String(value);
   if (Math.abs(value) >= from) return compactNumber(value, decimals);
-  return plain(value);
+  // Half a year, such as the edge of a histogram bin: no separator either.
+  return kind.isYearLike ? plain(value).replaceAll(",", "") : plain(value);
 }
 
 function currency(value: number, symbol: string, plain: (value: number) => string, decimals: number | undefined, compactFrom: number): string {
@@ -101,7 +102,9 @@ function currency(value: number, symbol: string, plain: (value: number) => strin
  */
 export function distinctLabels(values: readonly number[], step: number, text: (value: number, options: NumberTextOptions) => string, usual: NumberTextOptions = {}): string[] {
   const written = (options: NumberTextOptions) => values.map((value) => text(value, options));
-  const isDistinct = (labels: readonly string[]) => labels.every((label, i) => i === 0 || label !== labels[i - 1]);
+  // "2,002" and "2002" are the same number to a reader.
+  const digits = (label: string) => label.replaceAll(",", "");
+  const isDistinct = (labels: readonly string[]) => labels.every((label, i) => i === 0 || digits(label) !== digits(labels[i - 1]!));
   const labels = written(usual);
   if (isDistinct(labels)) return labels;
   const largest = values.reduce((high, value) => Math.max(high, Math.abs(value)), 0);
