@@ -210,7 +210,7 @@ export async function fetchPublic(url: URL, request: PublicRequest, policy: Fetc
     const mediaType = contentType.split(";")[0]!.trim();
     if (!types.includes(mediaType)) {
       response.destroy();
-      throw new UnfurlError("unsupported-content", `Unsupported content type ${mediaType || "(none)"}`);
+      throw new UnfurlError("unsupported-content", `Unsupported content type ${mediaType.slice(0, 100) || "(none)"}`);
     }
     const length = Number(response.headers["content-length"]);
     const maxBytes = policy.maxBytes ?? 1_000_000;

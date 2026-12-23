@@ -10,6 +10,7 @@ import {
   defaultSchema,
   findBlock,
   findPlace,
+  findText,
   invertOperation,
   normalizeDoc,
   runCommand,
@@ -253,6 +254,7 @@ describe("commands (property)", () => {
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     toggleContainer: () => ({ type: "blockquote" }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
+    replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),
     moveContent: (r, doc) => {
       const point = () => {
         const block = r.pick(allBlocks(doc).filter((candidate) => candidate.content));
@@ -319,6 +321,7 @@ describe("commands (property)", () => {
           state = moved.value.state;
           const name = r.pick(commandNames.filter((n) => n !== "undo" && n !== "redo"));
           const args = argsFor[name]?.(r, state.doc);
+          if (Array.isArray(args?.ranges) && args.ranges.length === 0) continue;
           const possible = canRunCommand(state, name, args, user);
           time += 1000;
           const result = runCommand(state, name, args, user, { time });

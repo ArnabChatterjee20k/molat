@@ -1,14 +1,35 @@
 // .docx (WordprocessingML) → Molat Doc.
-import type { Block, BlockId, BlockSuggestion, Doc, Inline, JsonValue, Mark } from "@molat/engine";
+import type { Block, BlockId, Doc, Inline, JsonValue, Mark } from "@molat/engine";
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isTextRun } from "@molat/engine";
-import { isExportableHref, isExportableImageSrc } from "../url.ts";
-import { childElements, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
-import { mimeOfExtension, toDataUrl } from "../image.ts";
+import { isExportableImageSrc } from "../url.ts";
+import { childElements, decodeXmlBytes, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
+import { toDataUrl } from "../image.ts";
+import { normalizeInlines } from "../inline-runs.ts";
+import {
+  codeCharStyle,
+  codeStyle,
+  dropLeadingSpace,
+  headingStyle,
+  isElement,
+  leadingCheckbox,
+  linkStyle,
+  marksOf,
+  monospaceFont,
+  quoteStyle,
+  randomIds,
+  safeHref,
+  tableFromCells,
+  titleStyle,
+  uploadImages,
+  type DraftCell,
+  type MutableBlock,
+  type PendingImage,
+  type RunLook,
+} from "../reading.ts";
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
 import { equationText } from "./equation.ts";
 import { LeftOut, plainTextOf, type DocxLeftOut } from "./left-out.ts";
-import { normalizeInlines } from "./inline-runs.ts";
 import { addParagraph, readBlockSuggestions, type ParagraphFlow, type Revision, type TrackedParagraph } from "./tracked-reading.ts";
 import {
   authorAttrs,
@@ -355,17 +376,11 @@ function fileAt({ byName, byLowerCaseName }: PackageFiles, path: string): Uint8A
   return byName.get(path) ?? byLowerCaseName.get(path.toLowerCase());
 }
 
-function decodeText(bytes: Uint8Array): string {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
-  return new TextDecoder("utf-8").decode(bytes);
-}
-
 function readXml(files: PackageFiles, path: string): XmlElement | undefined {
   const bytes = fileAt(files, path);
   if (!bytes) return undefined;
   try {
-    return parseXml(decodeText(bytes));
+    return parseXml(decodeXmlBytes(bytes));
   } catch (error) {
     if (error instanceof XmlSyntaxError) {
       throw new DocxImportError("invalid_xml", `${path} is not well-formed XML: ${error.message}.`, "Open and re-save the file in Word or LibreOffice to repair it.");
@@ -404,7 +419,7 @@ function partText(bytes: Uint8Array): string {
 /** A part the document can do without, or undefined when its XML is broken: that is no reason to refuse the document. */
 function parseTolerantly(bytes: Uint8Array): XmlElement | undefined {
   try {
-    return parseXml(decodeText(bytes));
+    return parseXml(decodeXmlBytes(bytes));
   } catch (error) {
     if (error instanceof XmlSyntaxError) return undefined;
     throw error;
@@ -436,19 +451,6 @@ function readRelationships(files: PackageFiles, path: string, baseDir: string): 
 }
 
 // ---- Styles ----
-
-/** Run formatting a style or a run sets. Undefined means "not set here". */
-interface RunLook {
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  strike?: boolean;
-  code?: boolean;
-  superscript?: boolean;
-  subscript?: boolean;
-  /** null: highlighted with the default color. */
-  highlight?: string | null | false;
-}
 
 interface NumberingRef {
   readonly numId: string;
@@ -501,15 +503,6 @@ function styleChain(styles: Styles, id: string | undefined): StyleDef[] {
   }
   return chain;
 }
-
-const headingStyle = /^heading\s*([1-9])$/i;
-const titleStyle = /^title$/i;
-const codeStyle = /^(code|code ?block|source ?code|html ?preformatted|preformatted ?text|macro ?text|verbatim)$/i;
-const quoteStyle = /^(quote|intense ?quote|block ?text|block ?quote|quotations)$/i;
-const linkStyle = /^(hyperlink|followed ?hyperlink|internet ?link|visited ?internet ?link)$/i;
-const codeCharStyle = /code|verbatim/i;
-const monospaceFont =
-  /^(courier|courier new|consolas|menlo|monaco|lucida console|source code pro|fira code|fira mono|jetbrains mono|dejavu sans mono|liberation mono|roboto mono|sf mono|cascadia code|cascadia mono|ubuntu mono|monospace)$/i;
 
 type ParagraphRole = { readonly kind: "heading"; readonly level: number } | { readonly kind: "code" | "quote" | "paragraph" };
 
@@ -660,14 +653,6 @@ function twips(value: string | undefined): number | undefined {
 }
 
 // ---- Reading the body ----
-
-export type MutableBlock = { id: BlockId; type: string; attrs?: Record<string, JsonValue>; content?: Inline[]; children?: MutableBlock[]; suggestion?: BlockSuggestion };
-
-interface PendingImage {
-  readonly attrs: Record<string, JsonValue>;
-  readonly path: string;
-  readonly bytes: Uint8Array;
-}
 
 /** A field (`HYPERLINK`, `PAGE`, `TOC`…) open across runs; text before `separate` is its instruction. */
 interface OpenField {
@@ -957,8 +942,6 @@ interface Line {
   readonly previousList?: { readonly type: string; readonly change: XmlElement } | undefined;
 }
 
-const isElement = (node: XmlElement | string): node is XmlElement => typeof node !== "string";
-
 function readBody(elements: readonly XmlElement[], ctx: ReadContext, quoteDepth: number): MutableBlock[] {
   const lines: Line[] = [];
   collectLines(elements, ctx, quoteDepth, lines);
@@ -1099,14 +1082,6 @@ function boundedCount(value: string | undefined, fallback: number, max: number):
   return Number.isFinite(number) && number >= 1 ? Math.min(number, max) : fallback;
 }
 
-/** A cell as read from a row, before empty slots are filled. */
-interface DraftCell {
-  readonly column: number;
-  readonly colspan: number;
-  rowspan: number;
-  readonly children: MutableBlock[];
-}
-
 /**
  * Reads a `w:tbl` into an anchored table: columns from `w:tblGrid` (and from the widest row), `w:gridSpan` as colspan,
  * `w:vMerge` runs as rowspan, leading `w:tblHeader` rows as header rows. A merge that does not line up with the cell
@@ -1173,71 +1148,12 @@ function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: R
   // Slots, merged ones too, are what the empty cells below fill; refuse before making any.
   if (columnCount * byRow.length > maxTableCells) throw tableTooLarge(`it has more than ${maxTableCells} cells, counting merged ones`);
 
-  const columnIds = Array.from({ length: columnCount }, () => ctx.createId());
-  const columns: MutableBlock[] = columnIds.map((id, index) => ({
-    id,
-    type: "table_column",
-    attrs: { width: gridWidths[index] ?? null, header: false, align: null },
-  }));
-  let headerEnd = 0;
-  while (headerEnd < headerRows.length && headerRows[headerEnd]) headerEnd++;
-
-  // Cells in column order, with an empty cell wherever a short row leaves a slot nobody covers.
-  const coveredRows = new Array<number>(columnCount).fill(0);
-  // The cell covering each column while it has rows left to cover.
-  const coverers = new Array<MutableBlock | undefined>(columnCount);
-  const rows: MutableBlock[] = [];
-  byRow.forEach((cells, rowIndex) => {
-    const children: MutableBlock[] = [];
-    let next = 0;
-    for (let column = 0; column < columnCount; ) {
-      if (coveredRows[column]! > 0) {
-        column++;
-        continue;
-      }
-      while (cells[next] && cells[next]!.column < column) next++;
-      const draft = cells[next];
-      if (draft && draft.column === column) {
-        next++;
-        const colspan = Math.min(draft.colspan, columnCount - column);
-        const block: MutableBlock = { id: ctx.createId(), type: "table_cell", attrs: { column: columnIds[column]!, colspan, rowspan: draft.rowspan }, children: draft.children };
-        children.push(block);
-        for (let covered = column; covered < column + colspan; covered++) {
-          coveredRows[covered] = draft.rowspan;
-          coverers[covered] = block;
-        }
-        column += colspan;
-      } else {
-        if (++ctx.tableCellCount > maxTableCells) throw tableTooLarge(`the document has more than ${maxTableCells} table cells`);
-        children.push({
-          id: ctx.createId(),
-          type: "table_cell",
-          attrs: { column: columnIds[column]!, colspan: 1, rowspan: 1 },
-          children: [textBlock(ctx, "paragraph", undefined, [])],
-        });
-        coveredRows[column] = 1;
-        coverers[column] = children[children.length - 1];
-        column++;
-      }
-    }
-    if (children.length === 0) {
-      // Every slot of the row is covered from above, and a row needs a cell: the row goes, and the cells that covered it get shorter.
-      const shortened = new Set<MutableBlock>();
-      for (let column = 0; column < columnCount; column++) {
-        const block = coverers[column];
-        if (coveredRows[column]! > 0 && block && !shortened.has(block)) {
-          shortened.add(block);
-          block.attrs!.rowspan = (block.attrs!.rowspan as number) - 1;
-        }
-      }
-    }
-    for (let column = 0; column < columnCount; column++) if (coveredRows[column]! > 0) coveredRows[column]!--;
-    if (children.length > 0) rows.push({ id: ctx.createId(), type: "table_row", attrs: { header: rowIndex < headerEnd }, children });
+  let headerRowCount = 0;
+  while (headerRowCount < headerRows.length && headerRows[headerRowCount]) headerRowCount++;
+  const columns = Array.from({ length: columnCount }, (_, index) => ({ width: gridWidths[index] ?? null, header: false, align: null }));
+  const table = tableFromCells({ caption: captionContent ?? [], columns, headerRowCount, cellsByRow: byRow }, ctx.createId, () => {
+    if (++ctx.tableCellCount > maxTableCells) throw tableTooLarge(`the document has more than ${maxTableCells} table cells`);
   });
-
-  const caption = captionContent ?? [];
-  const parts: MutableBlock[] = caption.length > 0 ? [{ id: ctx.createId(), type: "table_caption", content: caption }] : [];
-  const table: MutableBlock = { id: ctx.createId(), type: "table", children: [...parts, ...columns, ...rows] };
   const change = rowChanges[0];
   if (change && rowChanges.every((other) => other?.isInsertion === change.isInsertion)) ctx.review.tables.set(table, change);
   return table;
@@ -1399,15 +1315,6 @@ function readParagraphLines(p: XmlElement, pPr: XmlElement | undefined, ctx: Rea
   return withRule(lines);
 }
 
-function leadingCheckbox(content: Inline[]): { checked: boolean; rest: Inline[] } | undefined {
-  const first = content[0];
-  if (!first || !isTextRun(first)) return undefined;
-  const match = /^([☐☑☒])\s?/.exec(first.text);
-  if (!match) return undefined;
-  const rest = first.text.slice(match[0].length);
-  return { checked: match[1] !== "☐", rest: normalizeInlines([{ ...first, text: rest }, ...content.slice(1)]) };
-}
-
 function textBlock(ctx: ReadContext, type: string, attrs: Record<string, JsonValue> | undefined, content: Inline[]): MutableBlock {
   return attrs ? { id: ctx.createId(), type, attrs, content } : { id: ctx.createId(), type, content };
 }
@@ -1486,12 +1393,6 @@ interface InlineSink {
   checkbox(checked: boolean): void;
 }
 
-function dropLeadingSpace(content: Inline[]): Inline[] {
-  const first = content[0];
-  if (first && isTextRun(first) && first.text.startsWith(" ")) return [{ ...first, text: first.text.slice(1) }, ...content.slice(1)];
-  return content;
-}
-
 function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext, href: string | undefined, sink: InlineSink): void {
   for (const element of elements) {
     switch (element.name) {
@@ -1567,11 +1468,6 @@ function readMention(sdt: XmlElement, id: string, ctx: ReadContext, href: string
   const label = text.text.slice(1);
   sink.push({ type: "mention", attrs: { id, label: label === id ? null : label }, ...(text.marks ? { marks: text.marks } : {}) });
   return true;
-}
-
-/** The link target if documents may link to it (see `isExportableHref`); otherwise the text stays, without a link. */
-function safeHref(href: string | undefined): string | undefined {
-  return href !== undefined && isExportableHref(href) ? href : undefined;
 }
 
 /** The target of a `HYPERLINK "url" \l "anchor"` field instruction. */
@@ -1742,26 +1638,6 @@ function descendantsOutside(root: XmlElement, name: string, limit: string): XmlE
   return found;
 }
 
-const markOrder = ["link", "bold", "italic", "underline", "strike", "code", "highlight", "subscript", "superscript"];
-
-function marksOf(look: RunLook, href: string | undefined): Mark[] {
-  const marks: Mark[] = [];
-  if (href) marks.push({ type: "link", attrs: { href } });
-  if (look.code) {
-    marks.push({ type: "code" });
-    return marks;
-  }
-  if (look.bold) marks.push({ type: "bold" });
-  if (look.italic) marks.push({ type: "italic" });
-  // Links are underlined by their style; an underline inside a link is not a separate mark.
-  if (look.underline && !href) marks.push({ type: "underline" });
-  if (look.strike) marks.push({ type: "strike" });
-  if (look.highlight !== undefined && look.highlight !== false) marks.push({ type: "highlight", attrs: { color: look.highlight } });
-  if (look.subscript) marks.push({ type: "subscript" });
-  else if (look.superscript) marks.push({ type: "superscript" });
-  return marks.sort((a, b) => markOrder.indexOf(a.type) - markOrder.indexOf(b.type));
-}
-
 // ---- Images ----
 
 function imageFromRelationship(ctx: ReadContext, relId: string | undefined, isLinked: boolean, alt: string | null, width: number | null, height: number | null): MutableBlock | undefined {
@@ -1809,21 +1685,6 @@ function readVml(pict: XmlElement, ctx: ReadContext): MutableBlock | undefined {
   };
   const alt = shape?.attrs.alt || imageData.attrs["o:title"] || null;
   return imageFromRelationship(ctx, imageData.attrs["r:id"], false, alt, points("width"), points("height"));
-}
-
-async function uploadImages(pending: readonly PendingImage[], upload: (bytes: Uint8Array, mime: string) => string | Promise<string>): Promise<void> {
-  const byPath = new Map<string, Promise<string>>();
-  await Promise.all(
-    pending.map(async (image) => {
-      let src = byPath.get(image.path);
-      if (!src) {
-        const extension = image.path.slice(image.path.lastIndexOf(".") + 1);
-        src = Promise.resolve(upload(image.bytes, mimeOfExtension(extension)));
-        byPath.set(image.path, src);
-      }
-      image.attrs.src = await src;
-    }),
-  );
 }
 
 // ---- Grouping lines into lists, quotes and code blocks ----
@@ -1939,22 +1800,3 @@ function assemble(lines: readonly Line[], ctx: ReadContext, quoteDepth: number):
   flushCode();
   return out;
 }
-
-// ---- Ids ----
-
-function randomIds(): () => BlockId {
-  const used = new Set<string>();
-  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  return () => {
-    for (;;) {
-      const bytes = crypto.getRandomValues(new Uint8Array(10));
-      let id = "";
-      for (const byte of bytes) id += alphabet[byte % alphabet.length];
-      if (!used.has(id)) {
-        used.add(id);
-        return id;
-      }
-    }
-  };
-}
-

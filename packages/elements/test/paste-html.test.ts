@@ -265,25 +265,25 @@ describe("pasting Molat HTML with names the schema doesn't know", () => {
 
 describe("pasting an unknown container and a table", () => {
   const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
-  const callout = (id: string, ...children: Block[]): Block => ({ id, type: "callout", children });
+  const panel = (id: string, ...children: Block[]): Block => ({ id, type: "panel", children });
   const texts = (blocks: readonly Block[]) => blocks.map(textOf);
 
   it("keeps document order when an unknown container is flattened", () => {
     const a = paragraph("a", "A");
-    expect(texts(withoutUnknownNames([a, callout("u", paragraph("b", "B")), paragraph("c", "C")], defaultSchemaSpec))).toEqual(["A", "B", "C"]);
-    expect(texts(withoutUnknownNames([callout("u1", paragraph("x", "X")), callout("u2", paragraph("y", "Y"))], defaultSchemaSpec))).toEqual(["X", "Y"]);
-    const nested = callout("u1", callout("u2", paragraph("b", "B")), paragraph("c", "C"), callout("u3", paragraph("d", "D")));
+    expect(texts(withoutUnknownNames([a, panel("u", paragraph("b", "B")), paragraph("c", "C")], defaultSchemaSpec))).toEqual(["A", "B", "C"]);
+    expect(texts(withoutUnknownNames([panel("u1", paragraph("x", "X")), panel("u2", paragraph("y", "Y"))], defaultSchemaSpec))).toEqual(["X", "Y"]);
+    const nested = panel("u1", panel("u2", paragraph("b", "B")), paragraph("c", "C"), panel("u3", paragraph("d", "D")));
     expect(texts(withoutUnknownNames([a, nested, paragraph("e", "E")], defaultSchemaSpec))).toEqual(["A", "B", "C", "D", "E"]);
   });
 
   it("keeps order inside known containers too", () => {
-    const list: Block = { id: "l", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [callout("u", paragraph("b", "B")), paragraph("c", "C")] }, { id: "i2", type: "list_item", children: [paragraph("d", "D")] }] };
+    const list: Block = { id: "l", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [panel("u", paragraph("b", "B")), paragraph("c", "C")] }, { id: "i2", type: "list_item", children: [paragraph("d", "D")] }] };
     const [read] = withoutUnknownNames([list], defaultSchemaSpec);
     expect(read!.children!.map((item) => texts(item.children!))).toEqual([["B", "C"], ["D"]]);
   });
 
   it("pastes Molat HTML with an unknown container between known blocks in order", () => {
-    const written: Doc = { blocks: [paragraph("a", "A"), callout("u", paragraph("b", "B")), paragraph("c", "C")] };
+    const written: Doc = { blocks: [paragraph("a", "A"), panel("u", paragraph("b", "B")), paragraph("c", "C")] };
     const { element, controller } = mount();
     paste(element, { "text/html": toHTML(written), "text/plain": "plain" });
     expect(controller.doc.blocks.map(textOf)).toEqual(["abA", "B", "C"]);
@@ -376,8 +376,35 @@ describe("pasting a long document", () => {
       const before = controller.doc;
       paste(element, { "text/plain": text });
       expect(controller.doc).toBe(before);
-      expect(pasteNotice(element).textContent).toContain("can't be pasted here");
+      // One message, with the reason: a paste is refused as typing is.
+      expect(element.querySelector(".molat-refused-edit")!.textContent).toContain("suggested for removal, so nothing can be added");
+      expect(pasteNotice(element).textContent).toBe("");
     }
+  });
+
+  it("shows only the latest of the two messages, a refusal or what a paste lost", () => {
+    const { element, controller } = mount();
+    const refusal = () => element.querySelector(".molat-refused-edit")!.textContent;
+    const tooLong = { "text/plain": "\n".repeat(MAX_INSERT_BLOCKS) };
+    paste(element, tooLong);
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+    controller.run("setSuggesting", { on: true });
+    expect(controller.apply({ ops: [{ type: "remove_block", blockId: "p1" }], actor: controller.actor }).ok).toBe(true);
+    paste(element, { "text/plain": "x" });
+    expect(refusal()).toContain("suggested for removal");
+    expect(pasteNotice(element).textContent).toBe("");
+    paste(element, tooLong);
+    expect(refusal()).toBe("");
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+  });
+
+  it("falls back to the notice when a refused paste has no reason to give", () => {
+    const { element, controller } = mount();
+    const run = controller.run.bind(controller);
+    controller.run = (command, ...rest) => (command === "insertText" ? { ok: false, error: { code: "command_not_applicable", message: "No.", fix: "Move." } } : run(command, ...rest));
+    paste(element, { "text/plain": "x" });
+    expect(element.querySelector(".molat-refused-edit")!.textContent).toBe("");
+    expect(pasteNotice(element).textContent).toContain("can't be pasted here");
   });
 });
 

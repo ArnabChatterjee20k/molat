@@ -70,6 +70,7 @@ test("every download button of the playground saves its file from the hosted cop
   const missing = missingFiles(page);
   for (const [path, button, file, start] of [
     ["playground/", "Download EPUB", "document.epub", "PK"],
+    ["playground/", "Download ODT", "document.odt", "PK"],
     ["playground/present.html", "Download PDF", "deck.pdf", "%PDF"],
     ["playground/present.html", "Download PPTX", "deck.pptx", "PK"],
   ] as const) {
@@ -97,6 +98,17 @@ test("a download that can't be made says so, and works when pressed again", asyn
   await button.click();
   expect((await download).suggestedFilename()).toBe("deck.pptx");
   await expect(page.locator("#file-status")).toHaveText("");
+});
+
+test.describe("before the service worker has kept a copy", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("Open ODT says so when its reader can't be loaded", async ({ page }) => {
+    await page.goto("playground/");
+    await page.route(/\/_app\/[^/]+\.js$/, (route) => route.abort());
+    await page.locator("#odt-file").setInputFiles({ name: "notes.odt", mimeType: "application/vnd.oasis.opendocument.text", buffer: Buffer.from("PK") });
+    await expect(page.locator("#file-status")).toHaveText("notes.odt could not be opened.");
+  });
 });
 
 test("the copy button copies the setup prompt, and the files agents read are served next to the pages", async ({ page, context }) => {

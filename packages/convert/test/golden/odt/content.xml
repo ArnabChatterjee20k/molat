@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.2">
+  <office:automatic-styles>
+    <style:style style:name="T1" style:family="text">
+      <style:text-properties fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"/>
+    </style:style>
+    <style:style style:name="T2" style:family="text">
+      <style:text-properties fo:font-style="italic" style:font-style-asian="italic" style:font-style-complex="italic"/>
+    </style:style>
+    <style:style style:name="T3" style:family="text">
+      <style:text-properties style:text-underline-style="solid" style:text-underline-width="auto" style:text-underline-color="font-color"/>
+    </style:style>
+    <style:style style:name="T4" style:family="text">
+      <style:text-properties style:text-line-through-style="solid" style:text-line-through-type="single"/>
+    </style:style>
+    <style:style style:name="T5" style:family="text">
+      <style:text-properties style:text-position="sub 58%"/>
+    </style:style>
+    <style:style style:name="T6" style:family="text">
+      <style:text-properties style:text-position="super 58%"/>
+    </style:style>
+    <style:style style:name="T7" style:family="text">
+      <style:text-properties fo:background-color="#ffff00"/>
+    </style:style>
+    <style:style style:name="T8" style:family="text">
+      <style:text-properties fo:background-color="#008000"/>
+    </style:style>
+    <style:style style:name="T9" style:family="text">
+      <style:text-properties fo:background-color="#ffcc00"/>
+    </style:style>
+    <style:style style:name="T10" style:family="text">
+      <style:text-properties fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold" fo:font-style="italic" style:font-style-asian="italic" style:font-style-complex="italic"/>
+    </style:style>
+    <style:style style:name="Quote11" style:family="section">
+      <style:section-properties fo:margin-left="0.3in" fo:margin-right="0in" style:editable="false">
+        <style:columns fo:column-count="1" fo:column-gap="0in"/>
+      </style:section-properties>
+    </style:style>
+    <style:style style:name="Quote12" style:family="section">
+      <style:section-properties fo:margin-left="0.6in" fo:margin-right="0in" style:editable="false">
+        <style:columns fo:column-count="1" fo:column-gap="0in"/>
+      </style:section-properties>
+    </style:style>
+  </office:automatic-styles>
+  <office:body>
+    <office:text>
+      <text:h text:style-name="Heading_20_1" text:outline-level="1">Quarterly report</text:h>
+      <text:p text:style-name="Text_20_body">Plain, <text:span text:style-name="T1">bold</text:span>, <text:span text:style-name="T2">italic</text:span>, <text:span text:style-name="T3">underlined</text:span>, <text:span text:style-name="T4">struck</text:span>, <text:span text:style-name="Source_20_Text">inline code</text:span>, H<text:span text:style-name="T5">2</text:span>O and x<text:span text:style-name="T6">2</text:span>.</text:p>
+      <text:p text:style-name="Text_20_body">Highlights: <text:span text:style-name="T7">default</text:span> <text:span text:style-name="T8">green</text:span> <text:span text:style-name="T9">custom</text:span> and <text:span text:style-name="T10">bold italic</text:span>
+    </text:p>
+    <text:p text:style-name="Text_20_body">A <text:a xlink:type="simple" xlink:href="https://example.com/a?b=1&amp;c=2">link</text:a>, an <text:a xlink:type="simple" xlink:href="#section-2">internal one</text:a> and a <text:a xlink:type="simple" xlink:href="https://example.com">
+      <text:span text:style-name="T1">bold link</text:span>
+    </text:a>.</text:p>
+    <text:p text:style-name="Text_20_body">Line one<text:line-break/>line two<text:tab/>with a tab</text:p>
+    <text:h text:style-name="Heading_20_2" text:outline-level="2">Second level</text:h>
+    <text:h text:style-name="Heading_20_3" text:outline-level="3">Third</text:h>
+    <text:h text:style-name="Heading_20_4" text:outline-level="4">Fourth</text:h>
+    <text:h text:style-name="Heading_20_5" text:outline-level="5">Fifth</text:h>
+    <text:h text:style-name="Heading_20_6" text:outline-level="6">Sixth</text:h>
+    <text:list text:style-name="Molat_20_bullets">
+      <text:list-item>
+        <text:p text:style-name="List_20_Contents">First bullet</text:p>
+      </text:list-item>
+      <text:list-item>
+        <text:p text:style-name="List_20_Contents">Second bullet</text:p>
+        <text:p text:style-name="List_20_Contents">A second paragraph in the same item</text:p>
+        <text:list text:style-name="Molat_20_numbers">
+          <text:list-item>
+            <text:p text:style-name="List_20_Contents">Nested one</text:p>
+          </text:list-item>
+          <text:list-item>
+            <text:p text:style-name="List_20_Contents">Nested two</text:p>
+            <text:list text:style-name="Molat_20_bullets">
+              <text:list-item>
+                <text:p text:style-name="List_20_Contents">Deeper</text:p>
+              </text:list-item>
+            </text:list>
+          </text:list-item>
+        </text:list>
+      </text:list-item>
+      <text:list-item>
+        <text:p text:style-name="List_20_Contents">Third bullet</text:p>
+      </text:list-item>
+    </text:list>
+    <text:list text:style-name="Molat_20_numbers">
+      <text:list-item>
+        <text:p text:style-name="List_20_Contents">Step one</text:p>
+      </text:list-item>
+      <text:list-item>
+        <text:p text:style-name="List_20_Contents">Step two</text:p>
+      </text:list-item>
+    </text:list>
+    <text:list text:style-name="Molat_20_tasks">
+      <text:list-item>
+        <text:p text:style-name="List_20_Contents">☑ Done thing</text:p>
+      </text:list-item>
+      <text:list-item>
+        <text:p text:style-name="List_20_Contents">☐ Open thing</text:p>
+        <text:list text:style-name="Molat_20_tasks">
+          <text:list-item>
+            <text:p text:style-name="List_20_Contents">☑ Nested done</text:p>
+          </text:list-item>
+        </text:list>
+      </text:list-item>
+    </text:list>
+    <text:section text:style-name="Quote11" text:name="Blockquote 1">
+      <text:p text:style-name="Quotations">Quoted text</text:p>
+      <text:h text:style-name="Heading_20_3" text:outline-level="3">Quoted heading</text:h>
+      <text:section text:style-name="Quote12" text:name="Blockquote 2">
+        <text:p text:style-name="Quotations">Nested quote</text:p>
+      </text:section>
+      <text:list text:style-name="Molat_20_bullets">
+        <text:list-item>
+          <text:p text:style-name="List_20_Contents">List in a quote</text:p>
+        </text:list-item>
+      </text:list>
+    </text:section>
+    <text:p text:style-name="Code_20_block_20__28_ts_29_">const x = 1;<text:line-break/>if (x) {<text:line-break/>
+    <text:tab/>return x;<text:line-break/>}</text:p>
+    <text:p text:style-name="Code_20_block">plain code</text:p>
+    <text:p text:style-name="Horizontal_20_Line"/>
+    <text:p text:style-name="Text_20_body">
+      <draw:frame draw:name="Picture 1" text:anchor-type="as-char" svg:width="1.25in" svg:height="0.8333in">
+        <draw:image xlink:href="Pictures/image1.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>
+        <svg:desc>A pixel</svg:desc>
+      </draw:frame>
+    </text:p>
+    <text:p text:style-name="Text_20_body">
+      <draw:frame draw:name="Picture 2" text:anchor-type="as-char" svg:width="2.0833in" svg:height="1.0417in">
+        <draw:image xlink:href="https://example.com/remote.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>
+      </draw:frame>
+    </text:p>
+    <text:p text:style-name="Text_20_body"/>
+    <text:p text:style-name="Text_20_body">The end.</text:p>
+  </office:text>
+</office:body>
+</office:document-content>

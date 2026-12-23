@@ -39,9 +39,7 @@ return a;
 | Ann | Editor |
 | Bob |  |
 
-<!-- block:callout {"tone":"warning"} -->
-Heads up
-
-<!-- /block:callout -->
+> [!WARNING]
+> Heads up
 
 <!-- block:embed {"url":"https://example.com/v?a=1&b=--\u003e"} /-->

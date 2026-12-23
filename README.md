@@ -18,7 +18,7 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 ### How Molat works
 
 - **Its own engine.** `@molat/engine` holds the document model, operations, transactions, undo history and commands. It has no DOM and no framework, so the same code runs in browsers, Node, Bun and workers.
-- **Web components.** The editor UI (`<molat-toolbar>`, `<molat-slash-menu>`, `<molat-bubble-menu>`, `<molat-link-popover>`, `<molat-table-menu>`) is built on [ui-sdk](https://ui-sdk.dev). Custom elements work in plain HTML and inside any framework, so there are no per-framework wrapper packages.
+- **Web components.** The editor UI (`<molat-toolbar>`, `<molat-slash-menu>`, `<molat-emoji-menu>`, `<molat-mention-menu>`, `<molat-bubble-menu>`, `<molat-link-popover>`, `<molat-table-menu>`, `<molat-find-bar>`, `<molat-block-menu>`) is built on [ui-sdk](https://ui-sdk.dev). Custom elements work in plain HTML and inside any framework, so there are no per-framework wrapper packages.
 - **Built for agents.** Every block has a stable ID, every change is a transaction attributed to an actor, and undo is per actor: undoing your own edits leaves what an agent wrote in place.
 - **Collaboration and offline.** Documents sync through Yjs. Edits made offline are kept in IndexedDB and sent when the connection comes back, with one connection shared across tabs.
 - **Your backend or ours.** The editor states what it needs from a backend as a few small contracts in `@molat/backend`. The goal is that you can use `molat-server` (Postgres and any S3-compatible store) or connect your own: Appwrite, a REST API, a server in Go, or nothing at all. `connectBackend` puts any of them behind the editor: see [Connect a backend](#connect-a-backend).
@@ -34,7 +34,7 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 | [`@molat/offline`](packages/offline) | Offline-first sync: IndexedDB storage and a reconnecting connection shared by every tab. |
 | [`@molat/backend`](packages/backend) | Types for the backend contracts: documents, updates, presence, identity. |
 | [`@molat/embeds`](packages/embeds) | Paste a link, get an embed: YouTube, tweets and more, with a server-side link preview handler. |
-| [`@molat/convert`](packages/convert) | DOCX import and export, EPUB and PPTX export. |
+| [`@molat/convert`](packages/convert) | DOCX and ODT import and export, EPUB and PPTX export. |
 | [`@molat/present`](packages/present) | Turns a document into slides, split at top-level headings and horizontal rules. |
 | [`@molat/ai`](packages/ai) | Model providers with your own API key, encrypted key storage and usage budgets. |
 | [`@molat/auth`](packages/auth) | OIDC and SAML sign-in, SCIM provisioning, roles for people and agents, an audit log. |

@@ -119,6 +119,19 @@ describe("beforeinput", () => {
     expect(docText(controller.doc)).toBe("ab");
   });
 
+  it("leaves a key that something else on the page has used, such as Tab choosing from a menu", () => {
+    const { el, controller } = mount(paragraphs("abc"), { kind: "text", anchor: { blockId: "p1", offset: 0 }, head: { blockId: "p1", offset: 2 } });
+    const press = () => el.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
+    const use = (event: Event) => event.preventDefault();
+    window.addEventListener("keydown", use, true);
+    press();
+    window.removeEventListener("keydown", use, true);
+    expect(el.querySelector("strong")).toBeNull();
+    expect(controller.calls).toEqual([]);
+    press();
+    expect(el.querySelector("strong")?.textContent).toBe("ab");
+  });
+
   it("lets Tab move focus when there is nothing to indent", () => {
     const { el } = mount(paragraphs("a"), at("p1", 1));
     const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });

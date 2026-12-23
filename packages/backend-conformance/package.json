@@ -3,10 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Checks that a backend adapter keeps the @molat/backend rules, in-process with Vitest, plus an in-memory reference backend that keeps them all.",
+  "description": "Checks that a backend adapter keeps the @molat/backend rules, in-process with Vitest.",
   "exports": {
-    ".": "./src/index.ts",
-    "./memory": "./src/memory-backend.ts"
+    ".": "./src/index.ts"
   },
   "files": [
     "src",
