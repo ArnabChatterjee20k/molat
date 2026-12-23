@@ -1,4 +1,4 @@
-import { isSafeSrc } from "@molat/engine";
+import { calloutTones, isSafeSrc } from "@molat/engine";
 import type { Attrs, BlockDefinition, BlockMenuInput, EditorController, RunOptions } from "@molat/engine";
 import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
@@ -11,6 +11,8 @@ export interface BlockChoice {
   readonly glyph: string;
   readonly command: string;
   readonly args: Readonly<Record<string, unknown>>;
+  /** The args for the words typed to find the choice, when they say more than its name does; else undefined. */
+  argsFor?(typed: string): Readonly<Record<string, unknown>> | undefined;
   /** The block type and attrs that mean this choice is the current block. Absent for inserted blocks. */
   readonly current?: { readonly name: string; readonly attrs?: Attrs };
   /** A value to ask for before running the command, passed as `args[input.name]`. */
@@ -82,7 +84,7 @@ export const quoteChoice: BlockChoice = {
   current: { name: "blockquote" },
 };
 
-/** Puts the selected blocks in a callout, or takes them out of the one they're in. Its menu sets the tone. */
+/** Puts the selected blocks in a callout, or takes them out of the one they're in. Found by a tone's name, it has that tone; its menu changes it. */
 export const calloutChoice: BlockChoice = {
   value: "callout",
   label: "Callout",
@@ -90,6 +92,11 @@ export const calloutChoice: BlockChoice = {
   glyph: "!",
   command: "toggleContainer",
   args: { type: "callout" },
+  argsFor: (typed) => {
+    const start = typed.trim().toLowerCase();
+    const tone = start === "" || "callout".startsWith(start) ? undefined : Object.keys(calloutTones).find((name) => name.startsWith(start));
+    return tone ? { type: "callout", attrs: { tone } } : undefined;
+  },
   current: { name: "callout" },
 };
 
@@ -161,8 +168,9 @@ export function isCurrent(controller: EditorController, choice: BlockChoice): bo
   return choice.current ? controller.isActive(choice.current.name, choice.current.attrs) : false;
 }
 
-export function choose(controller: EditorController, choice: BlockChoice, options?: RunOptions): void {
-  runEdit(controller, choice.command, choice.args, options);
+/** Runs a choice. `typed` is what was typed to find it. */
+export function choose(controller: EditorController, choice: BlockChoice, options?: RunOptions, typed = ""): void {
+  runEdit(controller, choice.command, choice.argsFor?.(typed) ?? choice.args, options);
 }
 
 /** The choice's command args with a value typed for its input; null when the choice doesn't accept it. */

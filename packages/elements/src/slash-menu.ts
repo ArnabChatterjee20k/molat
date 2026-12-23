@@ -235,7 +235,7 @@ export class MolatSlashMenu extends EditorElement {
       const query = typedQuery(controller, detail.match);
       if (choice.value === "table") this.#tablePicker().openAt(removing(query));
       else if (choice.input) this.#ask(choice, query);
-      else choose(controller, choice, removing(query));
+      else choose(controller, choice, removing(query), query?.text.replace(/^\//, ""));
     });
   }
 
