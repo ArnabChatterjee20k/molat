@@ -549,9 +549,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   let named = new Set<BlockId>();
   /** Where the entries of blocks that show loose text, though they aren't joined, say their own text is: another block shows that. */
   let handedOver = new Map<BlockId, TextPlace>();
-  /** Works out again which blocks show loose text, after a change to the blocks `ids`. Returns those for which that changed. */
+  /**
+   * Works out again which blocks show loose text, or text at another block's boundary, after a change to the
+   * blocks `ids`. Returns those for which that changed.
+   */
   const settleHomes = (ids: Iterable<BlockId>): BlockId[] => {
     let isChanged = false;
+    /** An entry can come to be the one that has a text by itself, when that of the block at its boundary goes. */
+    const handed = new Set<BlockId>();
     if (handedOver.size > 0) {
       for (const id of ids) {
         const place = handedOver.get(id);
@@ -560,14 +565,20 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     for (const [token, key] of toReview) {
       const segment = sharedTexts.get(key)?.segments.segmentOf(token);
-      const isNowLoose = segment !== undefined && isLoose(segment, storedText);
+      const claimant = segment === undefined ? undefined : claimantOf(segment, storedText);
+      const isNowLoose = claimant === undefined && segment !== undefined && segment.boundary !== null && segment.length > 0;
+      const guest = guests.get(token);
+      if (claimant !== undefined && claimant !== (guest ?? segment!.boundary!.block)) {
+        handed.add(claimant);
+        if (guest !== undefined) handed.add(guest);
+      }
       isChanged ||= isNowLoose || looseTokens.has(token);
       if (isNowLoose) looseTokens.set(token, key);
       else looseTokens.delete(token);
     }
     toReview.clear();
     if (!isChanged && named.size > 0) for (const id of ids) isChanged ||= named.has(id);
-    if (!isChanged) return [];
+    if (!isChanged) return [...handed];
     named = new Set();
     const loose: LooseText[] = [];
     for (const [token, key] of looseTokens) {
@@ -589,7 +600,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const stored = storedText(id);
       if (stored?.isJoined === false && stored.place !== undefined) handedOver.set(id, stored.place);
     }
-    return [...new Set([...before.keys(), ...homes.keys()])].filter((id) => before.get(id)?.token !== homes.get(id)?.token);
+    for (const id of [...before.keys(), ...homes.keys()]) if (before.get(id)?.token !== homes.get(id)?.token) handed.add(id);
+    return [...handed];
   };
 
   /** Before a local change to a block that shows loose text: its entry claims that text, as an ordinary block's does. */

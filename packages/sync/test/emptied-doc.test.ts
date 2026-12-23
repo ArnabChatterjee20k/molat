@@ -527,6 +527,16 @@ describe("editors that keep emptying a small document", () => {
       { side: 0, kind: "type", at: 536870911, delivers: [] },
       { side: 0, kind: "split", at: 521978719, delivers: [] },
     ]],
+    // Two lines share a text, and the one that shows it goes: the other shows it from then on (#1174).
+    [false, [
+      { side: 0, kind: "remove", at: 0, delivers: [] },
+      { side: 0, kind: "insert", at: 350082698, delivers: [] },
+      { side: 0, kind: "nest", at: 0, delivers: [-1] },
+      { side: 2, kind: "remove", at: 487947958, delivers: [] },
+      { side: 0, kind: "join", at: 0, delivers: [-1, 747079855] },
+      { side: 2, kind: "type", at: 0, delivers: [] },
+      { side: 0, kind: "type", at: 0, delivers: [279499190] },
+    ]],
   ];
   let emptiedTimes = 0;
   let editsWhileHeld = 0;
