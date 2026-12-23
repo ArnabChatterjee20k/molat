@@ -1,7 +1,7 @@
 // Suggested changes to single list items (#543): each is accepted, rejected and undone on its own, and
 // rejecting always gives back the list as it was.
 import { describe, expect, it } from "vitest";
-import { createEditor, findBlock, findBlockSuggestions, findPlace, findSuggestions, validateDoc } from "../src/index.ts";
+import { createEditor, findBlock, findBlockSuggestions, findPlace, findSuggestions, validateDoc, withSuggestionsResolved } from "../src/index.ts";
 import type { Actor, Block, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
@@ -164,6 +164,86 @@ describe("a suggested change to a list item", () => {
   });
 });
 
+describe("a list whose type is suggested to change", () => {
+  const tasks = (doc: Doc): Doc => JSON.parse(JSON.stringify(doc).replaceAll("bullet_list", "task_list").replaceAll("list_item", "task_item")) as Doc;
+  const move = (index: number): Operation => ({ type: "move_block", blockId: "n2", parentId: "n", index });
+  const changes: [string, (editor: Editor) => { ok: boolean }][] = [
+    ["Tab", (editor) => editor.run("indent")],
+    ["Shift+Tab", (editor) => editor.run("outdent")],
+    ["removing it", (editor) => editor.apply({ ops: [{ type: "remove_block", blockId: "n2" }], actor: editor.actor })],
+    ["moving up", (editor) => editor.apply({ ops: [move(0)], actor: editor.actor })],
+    ["moving down", (editor) => editor.apply({ ops: [move(2)], actor: editor.actor })],
+  ];
+  for (const [from, doc, to] of [["bullets to to-dos", shopping(), "task_list"], ["to-dos to bullets", tasks(shopping()), "bullet_list"]] as const) {
+    for (const [name, change] of changes) {
+      it(`${from}: ${name} is refused with a reason, by the same person or another, and rejecting gives the list back`, () => {
+        for (const actor of [ann, bo]) {
+          const changed = editorOn(doc, true);
+          take(changed, [caret("bean"), ["toggleList", { type: to }]]);
+          const editor = editorOn(changed.doc, true, actor);
+          // Someone else's pending change on the item itself is what stands in the way of removing it.
+          if (actor === bo && name === "removing it") continue;
+          take(editor, [caret("bean")]);
+          const result = change(editor);
+          expect(result).toMatchObject({ ok: false, error: { code: "suggestion_unsupported", message: expect.stringContaining("a list whose type is suggested to change") } });
+          expect(editor.doc).toEqual(changed.doc);
+          expect(resolve(editor.doc, false)).toEqual(doc);
+        }
+      });
+
+      it(`${from}, after ${name}: refused where an item left its place, and rejecting gives the list back`, () => {
+        const editor = editorOn(doc, true);
+        take(editor, [caret("bean")]);
+        expectOk(change(editor) as { ok: boolean; error?: { code: string; message: string } });
+        const before = editor.doc;
+        take(editor, [caret("cabbage")]);
+        expect(editor.run("toggleList", { type: to })).toMatchObject({ ok: false, error: { code: "suggestion_unsupported", message: expect.stringContaining("suggested to be removed or moved") } });
+        expect(editor.doc).toEqual(before);
+        expect(resolve(editor.doc, false)).toEqual(doc);
+      });
+    }
+  }
+
+  it("rejecting only the type change keeps items added since, suggested or direct, as items of the list", () => {
+    for (const isSuggesting of [true, false]) {
+      for (const [doc, to, type] of [[shopping(), "task_list", "list_item"], [tasks(shopping()), "bullet_list", "task_item"]] as const) {
+        const changed = editorOn(doc, true);
+        take(changed, [caret("bean"), ["toggleList", { type: to }]]);
+        const [change] = idsOf(changed.doc);
+        const editor = editorOn(changed.doc, isSuggesting, bo);
+        take(editor, [caret("bean", 4), ["splitBlock"], ["insertText", { text: "bread" }]]);
+        const rejected = resolve(editor.doc, false, [change!]);
+        const items = findBlock(rejected, "n")!.children!;
+        expect(items.map((child) => child.type)).toEqual([type, type, type, type]);
+        if (isSuggesting) expect(resolve(rejected, false)).toEqual(doc);
+        else expect(idsOf(rejected)).toEqual([]);
+      }
+    }
+  });
+
+  it("bullets to numbers doesn't get in the way", () => {
+    const editor = editorOn(shopping(), true);
+    take(editor, [caret("bean"), ["toggleList", { type: "ordered_list" }], ["indent"]]);
+    expect(resolve(editor.doc, false)).toEqual(shopping());
+    for (const id of idsOf(editor.doc)) expect(resolve(resolve(editor.doc, false, [id]), false)).toEqual(shopping());
+  });
+});
+
+it("undo takes back an item's suggested removal, Shift+Tab and Enter below, one by one", () => {
+  const doc: Doc = { blocks: [bullets("l", ...["cab", "apple", "banana", "papaya"].map((word) => item(`${word}-item`, p(word, word)))), p("end", "end")] };
+  const editor = editorOn(doc, true);
+  const before: Doc[] = [doc];
+  expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "cab-item" }], actor: ann }));
+  before.push(editor.doc);
+  take(editor, [caret("banana"), ["outdent"]]);
+  before.push(editor.doc);
+  take(editor, [caret("end"), ["splitBlock"]]);
+  for (const was of before.reverse()) {
+    expectOk(editor.run("undo"));
+    expect(editor.doc).toEqual(was);
+  }
+});
+
 describe("two joins around one sub-list", () => {
   // Accepting them would nest the last sub-item differently depending on the order.
   const outline = (): Doc => ({ blocks: [bullets("l", item("i1", p("apple", "apple"), bullets("n", item("n1", p("banana", "banana"), bullets("m", item("m1", p("bean", "bean")))), item("n2", p("pea", "pea"), bullets("k", item("k1", p("pear", "pear"))))))), p("end", "the end")] });
@@ -225,6 +305,17 @@ describe("accepting a join that empties an item with someone else's change (#722
     take(joining, [caret("apple", 5), ["deleteForward"]]);
     return { doc: joining.doc, move, join: idsOf(joining.doc).find((id) => id !== move)! };
   }
+
+  it("an export settles the join even when the item carries a kind of suggestion this version can't read", () => {
+    const joining = editorOn(shopping(), true);
+    take(joining, [caret("apple", 5), ["deleteForward"]]);
+    const newer = JSON.parse(JSON.stringify(joining.doc)) as Doc;
+    const source = newer.blocks[0]!.children![1]! as { suggestion?: unknown; children?: Block[] };
+    source.suggestion = { kind: "newer", suggestion: "s9", author: bo, previous: null };
+    source.children = [source.children![0]!];
+    expect(findBlock(withSuggestionsResolved(newer, "accepted"), "apple")!.content).toEqual([{ text: "applebanana" }]);
+    expect(findBlock(withSuggestionsResolved(newer, "original"), "banana")!.content).toEqual([{ text: "banana" }]);
+  });
 
   it("waits for that change, and works once it is resolved or with it", () => {
     const { doc, move, join } = joinedOutOfMoved();

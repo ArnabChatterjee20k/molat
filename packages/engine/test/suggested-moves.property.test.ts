@@ -13,7 +13,7 @@ const authors: readonly Actor[] = [
 ];
 const reviewer: Actor = { kind: "user", id: "reviewer" };
 
-type Shape = "text" | "empty" | "rule" | { readonly quote: readonly Shape[] } | { readonly list: readonly (readonly Shape[])[] };
+type Shape = "text" | "empty" | "rule" | { readonly quote: readonly Shape[] } | { readonly list: readonly (readonly Shape[])[]; readonly isTasks?: boolean };
 
 const textArb = fc.constantFrom<Shape>("text", "text", "text", "empty");
 // Rules only at the top: Backspace joins past one at the end of a quote, and then a range from there covers it only in the document with suggestions.
@@ -23,7 +23,7 @@ const listArb: fc.Arbitrary<Shape> = fc.record({
   list: fc.array(fc.array(fc.oneof({ weight: 4, arbitrary: textArb }, { weight: 1, arbitrary: quoteArb(textArb) }), { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 3 }),
 });
 /** Items of one line, some with a sub-list: the lists people write most. */
-const itemsArb = (item: fc.Arbitrary<readonly Shape[]>): fc.Arbitrary<Shape> => fc.record({ list: fc.array(item, { minLength: 1, maxLength: 3 }) });
+const itemsArb = (item: fc.Arbitrary<readonly Shape[]>): fc.Arbitrary<Shape> => fc.record({ list: fc.array(item, { minLength: 1, maxLength: 3 }), isTasks: fc.boolean() });
 const lineArb = textArb.map((line): readonly Shape[] => [line]);
 const outlineArb = [1, 2].reduce((nested) => itemsArb(fc.oneof({ weight: 2, arbitrary: lineArb }, { weight: 1, arbitrary: fc.tuple(textArb, nested) })), itemsArb(lineArb));
 const shapeArb = fc.oneof(
@@ -36,7 +36,7 @@ const docArb = fc.array(shapeArb, { minLength: 1, maxLength: 4 }).map((shapes): 
   let count = 0;
   const build = (shape: Shape): Block => {
     const id = `b${++count}`;
-    if (typeof shape === "object" && "list" in shape) return { id, type: "bullet_list", children: shape.list.map((item) => ({ id: `b${++count}`, type: "list_item", children: item.map(build) })) };
+    if (typeof shape === "object" && "list" in shape) return { id, type: shape.isTasks ? "task_list" : "bullet_list", children: shape.list.map((item) => ({ id: `b${++count}`, type: shape.isTasks ? "task_item" : "list_item", children: item.map(build) })) };
     if (typeof shape === "object") return { id, type: "blockquote", children: shape.quote.map(build) };
     if (shape === "rule") return { id, type: "horizontal_rule" };
     return { id, type: "paragraph", content: shape === "text" ? [{ text: `t${id.slice(1)}` }] : [] };
@@ -162,10 +162,10 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
   const head = isRange ? point(Math.min(first + (edit.to % 3), texts.length - 1)) : anchor;
   // Taking away a line together with one that joined it, out of an item with a sub-list, leaves that item without a line (#659).
   const leavesItemWithoutLine = (id: string): boolean => {
-    const joined = isSuggesting ? joinedFrom(doc, id).slice(1).map((block) => block.id) : [];
-    return joined.length > 0 && all(doc.blocks).some((block) => block.type === "list_item" && block.children!.length > 1 && joined.includes(block.children![0]!.id));
+    const joined = isSuggesting ? joinedFrom(doc, id).map((block) => block.id) : [];
+    return joined.length > 1 && all(doc.blocks).some((block) => (block.type === "list_item" || block.type === "task_item") && block.children!.length > 1 && joined.includes(block.children![0]!.id));
   };
-  if (edit.command === "deleteSelection" && head.blockId !== anchor.blockId && leavesItemWithoutLine(texts[first]!.id)) return null;
+  if (edit.command === "deleteSelection" && head.blockId !== anchor.blockId && texts.slice(first, first + (edit.to % 3) + 1).some((block) => leavesItemWithoutLine(block.id))) return null;
   const editor = createEditor({ doc, actor, now: () => 0, selection: { kind: "text", anchor, head } });
   if (isSuggesting) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
   const apply = (ops: Operation[]) => editor.apply({ ops, actor });
@@ -208,12 +208,14 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
         const siblings = childrenOf(accepted, parentId).filter((block) => block.id !== moving.id);
         const before = siblings[(edit.offset * 7 + edit.to) % (siblings.length + 1)];
         const here = childrenOf(doc, parentId).filter((block) => block.id !== moving.id);
+        // Into a sub-list that leaves this block only once its item's text has joined another: it can't go inside itself.
+        if (all([all(doc.blocks).find((block) => block.id === moving.id)!]).some((block) => block.id === parentId)) return null;
         // Next to a sub-list that comes here only once its item's text has joined: there is no such place yet.
-        if (before && !here.some((block) => block.id === before.id)) return null;
+        if (siblings.some((sibling) => !here.some((block) => block.id === sibling.id))) return null;
         return apply([{ type: "move_block", blockId: moving.id, parentId, index: before ? here.findIndex((block) => block.id === before.id) : here.length }]);
       }
       case "toggleList":
-        return editor.run("toggleList", { type: "bullet_list" });
+        return editor.run("toggleList", { type: edit.offset === 3 ? "task_list" : "bullet_list" });
       default:
         return editor.run(edit.command);
     }
@@ -226,6 +228,8 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
   return editor;
 }
 
+const itemsWithoutLine = (doc: Doc): number => all(doc.blocks).filter((block) => (block.type === "list_item" || block.type === "task_item") && block.children![0]!.type.endsWith("_list")).length;
+
 function suggestEdits(original: Doc, edits: readonly Edit[]): Doc {
   let doc = original;
   for (const edit of edits) {
@@ -236,6 +240,8 @@ function suggestEdits(original: Doc, edits: readonly Edit[]): Doc {
     const actor = authors[edit.author]!;
     const direct = run(accepted, edit, accepted, actor, false);
     if (!direct) continue;
+    // A range deleted directly can leave an item without a line (#659), where taking back the author's own Enter in the range doesn't.
+    if (edit.command === "deleteSelection" && itemsWithoutLine(direct.doc) > itemsWithoutLine(accepted) && all(doc.blocks).some((block) => block.suggestion?.kind === "split")) continue;
     const suggesting = run(doc, edit, accepted, actor, true);
     if (!suggesting) continue;
     expect(validateDoc(suggesting.doc, suggesting.schema).ok).toBe(true);
@@ -272,6 +278,9 @@ describe("suggested moves (property)", () => {
     ["Backspace after text that joined a block outside the quote", [p("a"), quote("q", p("b"), p("c")), quote("r", p("d")), p("z")], [{ author: 0, at: 18, to: 21, offset: 0, command: "move" }, { author: 0, at: 0, to: 16, offset: 0, command: "deleteSelection" }, { author: 0, at: 29, to: 0, offset: 0, command: "deleteBackward" }]],
     ["a new quote removed again, with a block moved to it out of a list that is in it too", [quote("q", quote("r", p("a"), p("b"), p("c")), p("d")), list("l", [p("e")], [quote("s", p("f")), p("g")]), p("h"), p("z")], [{ author: 1, at: 11, to: 2, offset: 0, command: "toggleContainer" }, { author: 1, at: 12, to: 22, offset: 0, command: "move" }, { author: 1, at: 0, to: 0, offset: 0, command: "removeBlock" }]],
     ["Enter in an item left empty, beside text that joined a block outside the list", [p("a"), list("l", [p("b"), { id: "e", type: "paragraph", content: [] }]), p("z")], [{ author: 0, at: 0, to: 4, offset: 0, command: "deleteSelection" }, { author: 0, at: 4, to: 0, offset: 0, command: "splitBlock" }]],
+    ["a list moved into a quote whose former place is in one of its own items, moved by another author", [list("l", [quote("q", p("a"), p("b")), p("c")], [p("d")], [p("e")]), p("f"), p("z")], [{ author: 0, at: 3, to: 0, offset: 0, command: "deleteBackward" }, { author: 1, at: 0, to: 0, offset: 0, command: "outdent" }, { author: 0, at: 6, to: 3, offset: 0, command: "move" }]],
+    ["a line joined up that the line of an item with a sub-list is to join", [p("a"), p("b"), list("l", [p("c"), list("m", [p("d")])]), p("z")], [{ author: 0, at: 2, to: 0, offset: 0, command: "outdent" }, { author: 0, at: 1, to: 1, offset: 0, command: "deleteSelection" }, { author: 0, at: 1, to: 0, offset: 0, command: "deleteBackward" }]],
+    ["the type of a list changed that an item of another type moved into", [{ id: "t", type: "task_list", children: [{ id: "i", type: "task_item", children: [p("a"), list("l", [p("b")])] }] }, p("z")], [{ author: 0, at: 1, to: 0, offset: 0, command: "deleteBackward" }, { author: 0, at: 0, to: 0, offset: 0, command: "toggleList" }]],
   ];
   for (const [name, blocks, edits] of recorded) it(name, () => check({ blocks }, edits, [], [false]));
 });

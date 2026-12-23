@@ -13,14 +13,14 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, reviewSpans, withoutSuggestionMarks } from "./review.ts";
+import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, pendingSuggestion, reviewSpans, withoutSuggestionMarks } from "./review.ts";
 import type { ReviewSpan, SuggestedBlock } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, fitItems, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
@@ -503,7 +503,7 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
     const joinOffset = lengthOf(d, targetId);
     const emptiedItem = itemStartingWith(d, sourceId);
     const pending = block(d, sourceId).suggestion;
-    if (emptiedItem !== null && pending?.kind !== "split" && !joinsAlready) refuseJoinAroundJoined(d, emptiedItem, targetId);
+    if (pending?.kind !== "split" && !joinsAlready) refuseJoinAroundJoined(d, sourceId, emptiedItem, targetId);
     step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
     removeEmptyAncestors(d, parentId);
     if (!blockOf(view(d), sourceId) && emptiedItem !== null && blockOf(view(d), emptiedItem)) {
@@ -521,13 +521,22 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
 }
 
 /**
- * Refuses to suggest joining the line of an item with sub-items when another pending join moves the text it joins, or
- * joins text to one of its sub-items: how deep the sub-items end up would depend on which is accepted first.
+ * Refuses to suggest a join when a pending one is around it and sub-items go with either: the line joined to moves with
+ * the other join, or another item's line joins this one, or one of its sub-items. How deep the sub-items end up would
+ * depend on which is accepted first.
  */
-function refuseJoinAroundJoined(d: Draft, itemId: BlockId, targetId: BlockId): void {
-  if (!keptChildren(d, block(d, itemId)).some((child) => specOf(d, child.type)?.list)) return;
-  const after = keptTextNear(view(d), itemId, "after");
-  const host = after?.suggestion?.kind === "join" ? joinHost(view(d), after) : undefined;
+function refuseJoinAroundJoined(d: Draft, sourceId: BlockId, itemId: BlockId | null, targetId: BlockId): void {
+  const hasSubItems = (id: BlockId) => keptChildren(d, block(d, id)).some((child) => specOf(d, child.type)?.list);
+  const joiningAfter = (id: BlockId) => {
+    const after = keptTextNear(view(d), id, "after");
+    return after?.suggestion?.kind === "join" ? after : undefined;
+  };
+  const next = joiningAfter(sourceId);
+  const nextItem = next ? itemStartingWith(d, next.id) : null;
+  if (nextItem !== null && nextItem !== itemId && hasSubItems(nextItem)) refuseAroundJoined();
+  if (itemId === null || !hasSubItems(itemId)) return;
+  const after = joiningAfter(itemId);
+  const host = after && joinHost(view(d), after);
   if (followsJoinedText(d, targetId) || (host && isWithin(view(d), host.id, itemId))) refuseAroundJoined();
 }
 
@@ -2019,10 +2028,12 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
     // An empty line someone has written in since stays, with their text.
     if (accept && kind === "remove" && !wasEmptyWhenMarked(block(d, blockId))) removals.push(suggestion);
     else if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);
-    else if (!accept && kind === "set" && suggestion.previous) {
+    else if (!accept && kind === "set" && suggestion.previous && !keepsItemType(d, blockId, suggestion.previous.blockType, resolving)) {
       // Formatting the old type can't hold (added since the change was suggested) goes, as in a direct type change.
       conformContent(d, blockId, suggestion.previous.blockType);
       step(d, { type: "set_block", blockId, blockType: suggestion.previous.blockType, attrs: suggestion.previous.attrs ?? {}, suggestion: without(blockId) });
+      const fitted = fitItems(d, blockId);
+      if (!fitted.ok) throw new Abort(fitted.error);
     } else step(d, { type: "set_block", blockId, suggestion: without(blockId) });
   }
   // Accepted removals go before the joins, so a join reaches the block before what is removed.
@@ -2073,6 +2084,26 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
     if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, into.id);
   }
   ensureDocNotEmpty(d);
+}
+
+/**
+ * Whether an item keeps the type a rejected change gave it, because its list holds no other: that change was accepted.
+ * Refuses while the list's own type change is still pending in another suggestion, which happens once the list has moved.
+ */
+function keepsItemType(d: Draft, itemId: BlockId, previousType: string, resolving: ReadonlySet<string>): boolean {
+  const { listItems } = d.state.schema;
+  if (!isItem(d, itemId) || ![...listItems.values()].includes(previousType)) return false;
+  const list = shellOf(view(d), parentOf(d, itemId)!)!;
+  if (listItems.get(list.type) === previousType) return false;
+  const pending = pendingSuggestion(list);
+  // An export settles what it can.
+  if (d.origin === "remote" || !pending?.previous || listItems.get(pending.previous.blockType) !== previousType || resolving.has(pending.suggestion)) return true;
+  return abort(
+    "command_not_applicable",
+    `Block "${itemId}" is in a block with a suggested change ("${list.id}"): it can only be a ${previousType} again once that list is what it was.`,
+    "Accept or reject that suggestion first, or reject both at once with rejectSuggestions.",
+    { blockId: itemId, suggestion: pending.suggestion },
+  );
 }
 
 /** What rejecting suggestions keeps track of. */
@@ -2248,7 +2279,8 @@ function refuseToEmptyChanged(d: Draft, id: BlockId, resolving: ReadonlySet<stri
 
 function refuseToRemoveChanged(d: Draft, container: Block, resolving: ReadonlySet<string>): void {
   const { id, suggestion } = container;
-  if (!suggestion || resolving.has(suggestion.suggestion)) return;
+  // An export settles what it can, and nothing can be resolved first there.
+  if (!suggestion || resolving.has(suggestion.suggestion) || d.origin === "remote") return;
   abort(
     "command_not_applicable",
     `The text to join is in a block with a suggested change ("${id}"), which would go with that change once the text has joined the block before.`,
