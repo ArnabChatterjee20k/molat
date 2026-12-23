@@ -1,5 +1,5 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, TOGGLE_OPEN_ATTR, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
+import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
 import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { CodeColors } from "./code-colors.ts";
@@ -213,6 +213,12 @@ const READING_COMMAND = "selectAll";
 
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
+/** Keys that take the caret out of a selection, and the end of it they go to. */
+const LEAVING_KEYS: Readonly<Record<string, "start" | "end">> = {
+  ArrowLeft: "start", ArrowUp: "start", Home: "start", PageUp: "start",
+  ArrowRight: "end", ArrowDown: "end", End: "end", PageDown: "end",
+};
+
 /** Input types whose effect we can't express as one command: delete the browser's target range instead. */
 const RANGE_DELETES = new Set([
   "deleteWordBackward",
@@ -302,6 +308,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   readonly #customBlocks: readonly BlockDefinition[];
   /** Set from a mouse press until the browser has moved the focus and the caret for it. */
   #pressTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set from a key that leaves a selection of blocks until the selection is next read: puts the caret where the browser didn't. */
+  #finishLeaving: (() => void) | null = null;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   readonly #onEditRefused: ((refused: RefusedEdit) => void) | undefined;
@@ -608,6 +616,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.render();
     // The caret never is where nothing shows: going there opens the toggle (typing in it, undo, a search result).
     for (const id of this.#openToggles.openAround(this.controller.doc, this.controller.selection)) this.#showToggle(id);
+    // An edit that removes the caret's block leaves the browser's caret between blocks. That reads as the right place,
+    // but beside an image Chromium soon moves it to the start of the document.
     this.syncDOMSelection(change.docChanged);
     this.#editContext?.sync();
   }
@@ -678,6 +688,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   /** Brings the model selection in line with the DOM selection (selectionchange fires late, so handlers call this first). */
   readDOMSelection(): void {
     if (this.isComposing) return;
+    this.#finishLeaving?.();
     const sel = this.mapping.selectionFromDOM();
     if (!sel) return;
     this.mapping.markDOMSelectionRead();
@@ -720,7 +731,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       this.#pressTimer = setTimeout(() => {
         this.#pressTimer = undefined;
         // Not when a control inside a block has the focus: putting the selection back would take it away.
-        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement === this.root) this.#restoreSelection();
+        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
+        this.#restoreSelection();
+        if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
       });
     }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
@@ -1454,6 +1467,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   // ---- Events -----------------------------------------------------------------------------
 
   #onKeyDown(event: KeyboardEvent): void {
+    // Before the browser acts on this key: from a caret it left on a divider, it would type nothing.
+    if (this.#finishLeaving) this.readDOMSelection();
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
@@ -1465,16 +1480,34 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
     this.#editContext?.onKeyDown(event);
+    this.#leaveBlocksWith(event);
+  }
+
+  /** An arrow, Home, End or a page key leaves a selection of several blocks also where the browser doesn't move for it. */
+  #leaveBlocksWith(event: KeyboardEvent): void {
+    const end = LEAVING_KEYS[event.key];
+    if (!end || event.shiftKey || this.#isReadOnly) return;
+    const leave = this.mapping.leavingBlocks(end);
+    if (!leave) return;
+    const finish = (): void => {
+      if (this.#finishLeaving !== finish) return;
+      this.#finishLeaving = null;
+      if (!event.defaultPrevented && !this.isComposing && this.root.ownerDocument.activeElement === this.root) leave();
+    };
+    this.#finishLeaving = finish;
+    // The browser moves the selection for a key before it runs a timer. A quick next key can still come before the timer.
+    setTimeout(() => {
+      if (this.#finishLeaving === finish) this.readDOMSelection();
+    });
   }
 
   /**
-   * Mod+A while some blocks are not drawn yet or are hidden in a closed toggle, or read-only: the document is selected through the model, so the
-   * selection is the document's whatever the browser's own select-all would make of the placeholders, or of a
-   * page with no editable text in focus (it takes the whole page).
+   * Mod+A selects the document through the model. Chromium's own select-all collapses to a caret when an image is at
+   * either end, takes placeholders for content, leaves out what a closed toggle hides, and takes the whole page when no
+   * editable text has the focus.
    */
   #selectAllInModel(event: KeyboardEvent): boolean {
     if (keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
-    if (!this.tree.hasDeferred && !this.#isReadOnly && !this.root.querySelector(`[${TOGGLE_OPEN_ATTR}="false"]`)) return false;
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
@@ -1562,8 +1595,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     return range && withoutTouchedBlocks(range, this.root);
   }
 
-  /** The DOM range an edit of the selection would take: the browser's, but as `asSelected` has it beside a closed toggle. Null when that is nothing. */
+  /** The DOM range an edit of the selection would take: the browser's, but as `asSelected` has it beside a closed toggle, and all of selected blocks. Null when that is nothing. */
   #rangeTaken(): Range | null {
+    const blocks = this.mapping.rangeAroundSelected();
+    if (blocks) return blocks;
     const sel = this.root.ownerDocument.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
     const range = sel.getRangeAt(0);
@@ -1620,9 +1655,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
   #onCut(event: ClipboardEvent): void {
     if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
-    if (!event.clipboardData || this.root.ownerDocument.getSelection()?.isCollapsed !== false) return;
-    event.preventDefault();
     const range = this.#rangeTaken();
+    if (!event.clipboardData || (!range && this.root.ownerDocument.getSelection()?.isCollapsed !== false)) return;
+    event.preventDefault();
     if (!range) return;
     this.readDOMSelection();
     // Content the schema doesn't know goes too, when a paste here can bring it back. Otherwise it stays, as with Backspace.
