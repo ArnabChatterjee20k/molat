@@ -66,10 +66,13 @@ export function followingVersion(documents: GitHubDocumentStore): { readonly doc
  * back. The restore goes on top of `versionShown`, so it is refused when someone pushed a version this page hasn't shown.
  */
 export function historyOf(documents: GitHubDocumentStore, opened: SavedDocument, versionShown: (documentId: string) => string | null): DocumentHistory {
-  const listHistory: DocumentHistory["listHistory"] = (documentId, options) => documents.listHistory(documentId, options);
-  if (opened.isReadOnly) return { listHistory };
+  const versions: DocumentHistory = {
+    listHistory: (documentId, options) => documents.listHistory(documentId, options),
+    loadAt: (documentId, commit) => documents.loadAt(documentId, commit),
+  };
+  if (opened.isReadOnly) return versions;
   return {
-    listHistory,
+    ...versions,
     async restore(documentId, commit) {
       await opened.save();
       if (opened.conflict) throw new BackendError("conflict", "someone else changed the document first");

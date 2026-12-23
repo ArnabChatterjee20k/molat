@@ -196,6 +196,7 @@ panel.addEventListener(&quot;molat-history-restore&quot;, async (event) =&gt; {
 });</pre>
 </div>
 <ul>
+<li><strong>Changes</strong> lists what a version changed since the one before it, block by block: added, removed, changed (with the words), moved and formatted. It needs <code>loadAt</code>, which both Git stores have.</li>
 <li>Restore asks first, then saves the old version as a new one on top of <code>version</code>, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.</li>
 <li>Changing <code>documentId</code> or <code>history</code> closes the question. A restore that finishes after the change doesn't touch <code>version</code> and isn't reported, because the panel shows another document now.</li>
 <li>Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.</li>

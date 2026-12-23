@@ -89,6 +89,7 @@ it("someone who can only read gets the history without a restore", async () => {
   const { github, documents, backend } = setup();
   github.access = { permissions: { pull: true, push: false } };
   const history = historyOf(documents, await openSaved(backend, "Welcome"), () => null);
-  expect(await history.listHistory("Welcome")).toHaveLength(1);
+  const [original] = await history.listHistory("Welcome");
+  expect(firstText((await history.loadAt!("Welcome", original!.commit))!.doc)).toBe("Welcome");
   expect(history.restore).toBeUndefined();
 });

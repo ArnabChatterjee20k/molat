@@ -24,6 +24,13 @@ export {
   type HistoryRestoreDetail,
   type MolatHistoryPanelEventMap,
 } from "./history-panel.ts";
+export {
+  MAX_LISTED_CHANGES,
+  versionChanges,
+  type VersionChange,
+  type VersionChangeKind,
+  type VersionChanges,
+} from "./version-changes.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
 export type { EditorPeer } from "./peer-carets.ts";
 export {
