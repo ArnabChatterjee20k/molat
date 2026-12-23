@@ -76,6 +76,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
+| `> ` | Quote |
 | ```` ``` ```` | Code block |
 | Alt+F10 in a code block | Opens the list of languages (when the page has a `<molat-block-menu>` for this editor). Type part of a name, or a short name such as `js`, then Enter; Escape goes back to the text |
 | `/` | Opens the slash menu |

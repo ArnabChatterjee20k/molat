@@ -236,6 +236,14 @@ describe("<molat-history-panel>", () => {
     expect(history.restored).toEqual([]);
   });
 
+  test("a history without restore lists the versions without Restore buttons", async () => {
+    const versions = new FakeHistory();
+    const panel = await mountPanel({ listHistory: (documentId, options) => versions.listHistory(documentId, options) });
+    expect(rows(panel)).toHaveLength(3);
+    expect(textOf(rows(panel)[0]!, ".molat-history-subject")).toBe("Update notes");
+    expect(panel.querySelector(".molat-history-restore")).toBeNull();
+  });
+
   test("Refresh reads the versions again", async () => {
     const history = new FakeHistory();
     const panel = await mountPanel(history);

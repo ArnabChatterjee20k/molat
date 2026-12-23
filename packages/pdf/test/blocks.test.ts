@@ -221,6 +221,13 @@ describe("quotes, code and rules", () => {
     expect(new Set(barColors)).toEqual(new Set(["0.541 0.341 0", "0.043 0.384 0.769"]));
   });
 
+  it("draws the bar of a callout in a table cell in the tone's color", async () => {
+    const callout: Block = { id: "c", type: "callout", attrs: { tone: "warning" }, children: [p(text("Mind the gap"))] };
+    const table: Block = { id: "t", type: "table", children: [{ id: "k", type: "table_column" }, { id: "r", type: "table_row", children: [{ id: "x", type: "table_cell", attrs: { column: "k" }, children: [callout] }] }] };
+    const barColors = [...pageContents(await exportPdf(doc(table)))[0]!.matchAll(/([\d.]+ [\d.]+ [\d.]+) RG 2\.5 w/g)].map((match) => match[1]);
+    expect(new Set(barColors)).toEqual(new Set(["0.541 0.341 0"]));
+  });
+
   it("keeps a callout's label on the page of its first line", async () => {
     for (let count = 30; count < 45; count++) {
       const pages = (await readPdf(await exportPdf(doc(...Array.from({ length: count }, () => p(text("x"))), { id: "c", type: "callout", children: [p(text("inside"))] })))).pageTexts;
