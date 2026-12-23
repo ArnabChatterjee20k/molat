@@ -87,7 +87,9 @@ export function readBlockSuggestions(blocks: MutableBlock[], review: ReviewReadi
   for (const [table, revision] of review.tables) {
     whole.set(table, revision);
     eachBlockIn(table, (block) => {
-      if (block !== table && whole.get(block)?.suggestion === revision.suggestion) whole.delete(block);
+      // One suggestion can both add the table and take lines out of it.
+      const own = block === table ? undefined : whole.get(block);
+      if (own?.suggestion === revision.suggestion && own.isInsertion === revision.isInsertion) whole.delete(block);
       // What was split in a new table, or is to be joined in one that goes, comes and goes with it.
       if (block.suggestion?.kind === (revision.isInsertion ? "split" : "join")) delete block.suggestion;
       withoutMark(block, revision);
