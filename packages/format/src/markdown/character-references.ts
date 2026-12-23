@@ -1,19 +1,20 @@
 // Backslash escapes and character references as CommonMark reads them (spec §2.4, §2.5, §6.2).
-import { namedReferenceList } from "./named-references.ts";
+import { Parser } from "htmlparser2";
 
-let namedReferences: Map<string, string> | undefined;
+/** The names read so far. Only names HTML has are kept, so it never holds more than their 2,125. */
+const namedReferences = new Map<string, string>();
 
 /** The text a named reference stands for (`amp` → `&`), or undefined when HTML has no such name. */
 function namedReference(name: string): string | undefined {
-  if (!namedReferences) {
-    namedReferences = new Map();
-    for (const entry of namedReferenceList.split(",")) {
-      const colon = entry.indexOf(":");
-      const codePoints = entry.slice(colon + 1).split(".").map((code) => parseInt(code, 36));
-      namedReferences.set(entry.slice(0, colon), String.fromCodePoint(...codePoints));
-    }
-  }
-  return namedReferences.get(name);
+  const known = namedReferences.get(name);
+  if (known !== undefined) return known;
+  // The HTML parser has the table of names; a second copy of it here would be 10 KB of every page that reads Markdown.
+  let read = "";
+  new Parser({ ontext: (text) => (read += text) }).end(`&${name};`);
+  // It also reads old names without a `;`, such as `&not` in `&notit;`, and leaves what it doesn't know: both keep the `;`.
+  if (read.endsWith(";") && read !== ";") return undefined;
+  namedReferences.set(name, read);
+  return read;
 }
 
 /** Whether `code` is an ASCII punctuation character, the ones a backslash escapes. */
