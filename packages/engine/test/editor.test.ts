@@ -59,8 +59,10 @@ describe("createEditor", () => {
     const remote = editor.applyRemote(edit);
     expect(remote.ok).toBe(true);
     expect(findBlock(editor.doc, "cp")!.content).toEqual([{ text: "remote inside" }]);
-    expect(changes.map((change) => [change.docChanged, change.actor])).toEqual([[true, peer]]);
+    expect(changes.map((change) => [change.docChanged, change.actor, change.isRemote])).toEqual([[true, peer, true]]);
     expect(editor.version).toBe(1);
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "x" }] }], actor: peer });
+    expect(changes.at(-1)!.isRemote).toBeUndefined();
   });
 
   it("isActive finds block types through ancestors and attrs", () => {

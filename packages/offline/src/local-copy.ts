@@ -10,7 +10,7 @@ import {
 } from "@molat/backend";
 import * as Y from "yjs";
 import { clearLocalCopy, defaultDatabaseName, LocalStore, LocalStoreError, type CopyState } from "./local-store.ts";
-import { batchUnderLimit } from "./update-batches.ts";
+import { batchUnderLimit, splitUnderLimit } from "./update-batches.ts";
 
 export interface LocalCopyOptions {
   documentId: string;
@@ -67,7 +67,8 @@ export interface LocalCopyChannel extends UpdateChannel {
   readonly copyStatus: LocalCopyStatus;
   onCopyStatus(listener: (status: LocalCopyStatus) => void): Unsubscribe;
   /**
-   * Checks one edit as it is made, against the last known limit (also while offline). A `too-large` error means the
+   * Checks one edit as it is made, against the last known limit (also while offline). A large edit is sent in
+   * parts under the limit; a `too-large` error means that can't be done (one run of text is over it by itself), and the
    * editor refuses the edit before it enters the document. `send` runs the same check.
    */
   checkUpdate(update: Uint8Array): BackendError | null;
@@ -236,8 +237,23 @@ class LocalCopy implements LocalCopyChannel {
     };
   }
 
+  /**
+   * The update as updates under the limit that together say the same (a long document pasted at once is one large
+   * update), or as it is when it is small enough, can't be read, or has a part that is over the limit by itself.
+   */
+  private partsOf(update: Uint8Array): Uint8Array[] {
+    const limit = this.limit();
+    if (update.byteLength <= limit) return [update];
+    try {
+      const parts = splitUnderLimit(update, limit);
+      return parts.length > 0 && parts.every((part) => part.byteLength <= limit) ? parts : [update];
+    } catch {
+      return [update];
+    }
+  }
+
   checkUpdate(update: Uint8Array): BackendError | null {
-    return update.byteLength > this.limit()
+    return this.partsOf(update).some((part) => part.byteLength > this.limit())
       ? new BackendError("too-large", `the edit is ${update.byteLength} bytes, over the limit of ${this.limit()}`)
       : null;
   }
@@ -247,23 +263,28 @@ class LocalCopy implements LocalCopyChannel {
     if (this.isDiscarded) throw new BackendError("unavailable", "the local copy was discarded: reload the document");
     if (!(update instanceof Uint8Array)) throw new BackendError("invalid", "an update must be a Uint8Array");
     // Stored first, whatever happens next: an edit is never dropped, even one over the limit.
-    if (!this.unsent.some((unsent) => sameBytes(unsent.bytes, update))) {
-      let key: IDBValidKey;
-      const stored = this.store.appendRecord(update, false);
-      this.storing.add(stored);
-      try {
-        key = await stored;
-      } catch (error) {
-        this.noteStorageError(error);
-        throw new BackendError("unavailable", "the update could not be stored in the local copy", { cause: error });
-      } finally {
-        this.storing.delete(stored);
-      }
-      this.unsent.push({ key, bytes: update });
-      if (this.checkUpdate(update)) await this.stopSending();
-      this.emitCopy();
-    }
+    // Every part joins the queue at once, so an edit made meanwhile comes after all of them.
+    await Promise.all(this.partsOf(update).map((part) => this.keepUnsent(part)));
     await this.flush();
+  }
+
+  /** Stores one update in the local copy and queues it for sending, unless it is queued already. */
+  private async keepUnsent(update: Uint8Array): Promise<void> {
+    if (this.unsent.some((unsent) => sameBytes(unsent.bytes, update))) return;
+    let key: IDBValidKey;
+    const stored = this.store.appendRecord(update, false);
+    this.storing.add(stored);
+    try {
+      key = await stored;
+    } catch (error) {
+      this.noteStorageError(error);
+      throw new BackendError("unavailable", "the update could not be stored in the local copy", { cause: error });
+    } finally {
+      this.storing.delete(stored);
+    }
+    this.unsent.push({ key, bytes: update });
+    if (this.checkUpdate(update)) await this.stopSending();
+    this.emitCopy();
   }
 
   subscribe(listener: (updates: readonly Uint8Array[]) => void): Unsubscribe {
