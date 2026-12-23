@@ -85,8 +85,9 @@ export function tableHeight<L>(table: SlideTable<L>, width: number, size: number
 
 /**
  * The table in parts for several slides, set in `size`: the first part at most `first` high, the others `later`, each
- * under the table's header rows. It is never cut through a cell that covers several rows, or inside a row, so a part
- * with such a cell or a very tall row can be higher. The first part is null when no row fits there.
+ * under the table's header rows; a later part whose first row only fits without them goes without. It is never cut
+ * through a cell that covers several rows, or inside a row, so a part with such a cell or a very tall row can be
+ * higher. The first part is null when no row fits there.
  */
 export function splitTable<L>(table: SlideTable<L>, width: number, size: number, first: number, later: number): (SlideTable<L> | null)[] {
   const { grid, texts } = table;
@@ -101,17 +102,23 @@ export function splitTable<L>(table: SlideTable<L>, width: number, size: number,
   // A header that takes much of the slide, or runs into the rows below it, is written once.
   const isRepeated = headerCount > 0 && headerCount < grid.rows.length && headerHeight <= later / 3 && !isInside.has(headerCount);
   const parts: number[][] = [[]];
+  /** Parts without the header: their first row fits only on its own. */
+  const isPlain = new Set<number>();
   let room = first;
   for (let start = isRepeated ? headerCount : 0; start < grid.rows.length; ) {
     let end = start + 1;
     while (isInside.has(end)) end++;
     const group = table.rows.slice(start, end);
     const height = group.reduce((sum, row) => sum + heights.get(row)!, 0);
-    const above = isRepeated && parts[parts.length - 1]!.length === 0 ? headerHeight : 0;
+    let above = isRepeated && parts[parts.length - 1]!.length === 0 ? headerHeight : 0;
     if (above + height > room && (parts[parts.length - 1]!.length > 0 || parts.length === 1)) {
       parts.push([]);
       room = later;
       continue;
+    }
+    if (above + height > room && height <= room && parts.slice(0, -1).some((rows) => rows.length > 0)) {
+      isPlain.add(parts.length - 1);
+      above = 0;
     }
     room -= above + height;
     parts[parts.length - 1]!.push(...group);
@@ -120,10 +127,10 @@ export function splitTable<L>(table: SlideTable<L>, width: number, size: number,
   const partOf = new Map(parts.flatMap((rows, index) => rows.map((row) => [row, index] as const)));
   const shown = parts.map(() => new Map<GridCell, CellText<L>>());
   for (const [cell, text] of texts) {
-    if (isRepeated && cell.row < headerCount) for (const each of shown) each.set(cell, text);
+    if (isRepeated && cell.row < headerCount) shown.forEach((each, index) => isPlain.has(index) || each.set(cell, text));
     else shown[partOf.get(cell.row)!]!.set(cell, text);
   }
-  return parts.map((rows, index) => (rows.length === 0 ? null : { grid, texts: shown[index]!, rows: isRepeated ? [...headerRows, ...rows] : rows, largestSize: size }));
+  return parts.map((rows, index) => (rows.length === 0 ? null : { grid, texts: shown[index]!, rows: isRepeated && !isPlain.has(index) ? [...headerRows, ...rows] : rows, largestSize: size }));
 }
 
 /** The table as a `p:graphicFrame`. `linesXml` writes a cell's paragraphs. */
