@@ -1,4 +1,4 @@
-import { calloutTone, calloutTones, COLUMNS, contentsDepth, findBlock, findPlace, type Attrs, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, COLUMNS, contentLength, contentsDepth, findBlock, findPlace, type Attrs, type Block, type BlockId, type Doc, type EditorController, type Point, type Rect, type Selection } from "@molat/engine";
 import { codeLanguageOf, codeLanguages } from "@molat/view";
 import "@ui-sdk/web/combobox";
 import "@ui-sdk/web/menu";
@@ -181,6 +181,23 @@ function matchesSearch(item: { readonly label: string; readonly keywords?: reado
   return item.label.toLowerCase().includes(typed) || (item.keywords ?? []).some((name) => name.startsWith(typed));
 }
 
+/** The start of the first text that shows after a block without text, or the end of the last one before it. */
+function caretBeside(controller: EditorController, id: BlockId): Point | null {
+  const isShown = (block: Block) => blockElement(controller, block.id)?.checkVisibility?.() ?? true;
+  const before: Block[] = [];
+  const pending = [...controller.doc.blocks].reverse();
+  let isAfter = false;
+  while (pending.length > 0) {
+    const block = pending.pop()!;
+    if (block.id === id) isAfter = true;
+    else if (block.content && !isAfter) before.push(block);
+    else if (block.content && isShown(block)) return { blockId: block.id, offset: 0 };
+    if (block.children) for (let i = block.children.length - 1; i >= 0; i--) pending.push(block.children[i]!);
+  }
+  const last = before.reverse().find(isShown);
+  return last ? { blockId: last.id, offset: contentLength(last.content!) } : null;
+}
+
 /**
  * `<molat-block-menu>`: while the selection is in a block with settings of its own, such as a callout or
  * a code block, a button in the block's top corner opens a menu of them. Each entry is one undo step.
@@ -212,7 +229,7 @@ export class MolatBlockMenu extends EditorElement {
     const searchButtonId = uniqueId("molat-block-search-button");
     setMarkup(this, `
       <div class="molat-block-menu-anchor" hidden>
-        <ui-menu class="molat-block-menu">
+        <ui-menu class="molat-block-menu" modal="false">
           <ui-menu-trigger>
             <button type="button" class="molat-button molat-block-menu-button" aria-label="Block options">${icons.more}</button>
           </ui-menu-trigger>
@@ -249,10 +266,17 @@ export class MolatBlockMenu extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       markInstant(this.#menuContent);
       if (value) this.#syncEntries();
-      if (!value && reason === "escape-key" && this.controller) focusText(this.controller);
       const edit = this.#chosenEdit;
       this.#chosenEdit = null;
-      if (!value && edit) void this.#start(edit);
+      if (value) return;
+      // The menu gives the focus to nothing as it closes. Without a field to go to, or Tab to go on, it is the text's again.
+      const chosen = this.#current?.options.edits?.find((entry) => entry.value === edit);
+      const hadFocus = this.#menuContent.contains((this.getRootNode() as Document | ShadowRoot).activeElement);
+      if (hadFocus && !chosen?.field && !chosen?.start && reason !== "focus-out" && this.controller) {
+        focusText(this.controller);
+        if (reason === "outside-press") this.#settleAfterPress();
+      }
+      if (edit) void this.#start(edit);
     });
     // ui-sdk's events don't bubble; the group is written later, so it is heard on the way down.
     this.#menuContent.addEventListener("valuechange", (event) => choose((event as CustomEvent).detail.value), { capture: true });
@@ -276,6 +300,30 @@ export class MolatBlockMenu extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       if (reason === "item-press") choose(value);
     });
+  }
+
+  /**
+   * The press that closes the menu goes on to what was pressed, which takes the focus. On the empty page nothing does: the
+   * caret goes after the block, as someone who pressed elsewhere doesn't mean to type over it.
+   */
+  #settleAfterPress(): void {
+    const { controller, ownerDocument: page } = this;
+    const id = this.#current?.block.id;
+    const press = new AbortController();
+    const options = { capture: true, signal: press.signal };
+    for (const type of ["pointerdown", "pointercancel"]) window.addEventListener(type, () => press.abort(), options);
+    window.addEventListener("mouseup", () => {
+      press.abort();
+      // Once the page has handled the click too.
+      setTimeout(() => {
+        const isFocusLost = !page.activeElement || page.activeElement === page.body;
+        // Text of the page someone selected stays selected.
+        if (!isFocusLost || !controller || controller !== this.controller || id === undefined || id !== this.#current?.block.id || page.getSelection()?.toString()) return;
+        const caret = controller.selection.kind === "blocks" && caretBeside(controller, id);
+        if (caret) controller.apply({ ops: [], actor: controller.actor, selectionAfter: { kind: "text", anchor: caret, head: caret }, addToHistory: false });
+        focusText(controller);
+      });
+    }, options);
   }
 
   protected update(controller: EditorController): void {
@@ -340,16 +388,21 @@ export class MolatBlockMenu extends EditorElement {
     const at = this.#current;
     const edit = at?.options.edits?.find((edit) => edit.value === value);
     if (at && edit?.start) return edit.start(this, at.block);
-    const early = at && edit?.field && !this.#tools.has(at.options) ? this.#openEarlyField(at.block, value, edit.field) : null;
+    const opened = at && edit?.field && !this.#tools.has(at.options) ? this.#openEarlyField(at.block, value, edit.field) : null;
     const tools = at && (await this.#toolsOf(at.options));
     if (at?.block.id !== this.#current?.block.id) return;
-    if (!early) {
+    if (!opened) {
       this.relayout();
       tools?.start(value);
       return;
     }
+    const early = opened.field;
     if (!tools) {
+      // Left meanwhile, perhaps for another edit's field.
+      if (this.#earlyField !== early) return;
       early.dataset.isAlone = "true";
+      // Tab was the last key, pressed while its field could still come.
+      if (early.dataset.isTabbed) return opened.leave(true);
       // What is typed can still be saved with Enter. With nothing to type there is nothing to wait for.
       if (early.readOnly && this.#dropEarlyField() && this.controller) focusText(this.controller);
       return;
@@ -371,8 +424,11 @@ export class MolatBlockMenu extends EditorElement {
     handOver();
   }
 
-  /** Opens an unseen field in place of the edit's own, with the same text, and moves the focus there. */
-  #openEarlyField({ id, attrs }: Block, attr: string, { label, text, savesWhenLeft }: EditField): HTMLTextAreaElement {
+  /**
+   * Opens an unseen field in place of the edit's own, with the same text, and moves the focus there. `leave` takes it
+   * away, with or without saving, and moves the focus to the text.
+   */
+  #openEarlyField({ id, attrs }: Block, attr: string, { label, text, savesWhenLeft }: EditField): { field: HTMLTextAreaElement; leave(saves: boolean): void } {
     this.#dropEarlyField();
     const field = this.ownerDocument.createElement("textarea");
     const before = text?.(attrs) ?? "";
@@ -385,11 +441,17 @@ export class MolatBlockMenu extends EditorElement {
     const line = this.controller && attr === "caption" && blockElement(this.controller, id)?.querySelector("figcaption");
     const { left, top, width, height } = (line || this.#anchorBox).getBoundingClientRect();
     Object.assign(field.style, { position: "fixed", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, margin: "0", border: "0", padding: "0", opacity: "0", pointerEvents: "none" });
+    // Typing again after Tab, the person is still in the field.
+    for (const type of ["input", "compositionstart"]) field.addEventListener(type, () => delete field.dataset.isTabbed);
     const end = (saves: boolean) => {
       if (this.#earlyField !== field) return;
       this.#dropEarlyField();
       const typed = field.value.replace(/\s+/g, " ").trim();
       if (saves && typed !== before && this.controller) runEdit(this.controller, "setBlockAttrs", { blockId: id, attrs: { [attr]: typed || null } });
+    };
+    const leave = (saves: boolean) => {
+      end(saves);
+      if (this.controller) focusText(this.controller);
     };
     field.addEventListener("compositionstart", () => (field.dataset.isComposing = "true"));
     field.addEventListener("compositionend", () => delete field.dataset.isComposing);
@@ -400,17 +462,20 @@ export class MolatBlockMenu extends EditorElement {
     field.addEventListener("keydown", (event) => {
       if (event.isComposing) return;
       // Tab would leave a popover's field before there is anything in it to go to. If it never comes, Tab leaves and saves.
-      if (event.key === "Tab" && !savesWhenLeft) return field.dataset.isAlone ? end(true) : event.preventDefault();
+      if (event.key === "Tab" && !savesWhenLeft) {
+        if (field.dataset.isAlone) return end(true);
+        field.dataset.isTabbed = "true";
+        return event.preventDefault();
+      }
       if (event.key !== "Enter" && event.key !== "Escape") return;
       event.preventDefault();
       if (this.#earlyField !== field) return;
-      end(event.key === "Enter" || !!savesWhenLeft);
-      if (this.controller) focusText(this.controller);
+      leave(event.key === "Enter" || !!savesWhenLeft);
     });
     this.append(field);
     this.#earlyField = field;
     field.focus({ preventScroll: true });
-    return field;
+    return { field, leave };
   }
 
   /** Takes the field away without saving. Returns whether there was one. */

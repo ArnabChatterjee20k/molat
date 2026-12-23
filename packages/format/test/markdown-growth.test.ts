@@ -103,14 +103,16 @@ describe("the Markdown reader grows linearly", () => {
     expectLinear(growth("a b ".repeat(8) + prose, "a <!-- ".repeat(8) + prose, 1.5), 1.5);
   });
 
+  // Open tags come on top of the size: they are as many at every size, so within it they would leave the text growing more than 8x.
   test.each([
     ["unclosed inline tags", (size: number) => sized("<b>a", size), "ok"],
     ["unclosed then unmatched closing inline tags", (size: number) => sized("<b>", size / 2) + sized("</i>", size / 2), "ok"],
-    ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size - 597), "ok"],
-    ["199 distinct open inline tags, then text between unmatched closing tags", (size: number) => distinctOpens(199) + sized("a</i>", size - distinctOpens(199).length), "ok"],
+    ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size), "ok"],
+    ["199 distinct open inline tags, then text between unmatched closing tags", (size: number) => distinctOpens(199) + sized("a</i>", size), "ok"],
   ])("%s grow linearly from 16 KB to 128 KB, and 256 KB reads", (_, shape, outcome) => {
     expectLinear(growth(shape(16 * 1024), shape(128 * 1024)));
-    const result = fromMarkdown(shape(256 * 1024), schema, noWorkLimit);
+    const longest = shape(256 * 1024);
+    const result = fromMarkdown(longest, schema, { ...noWorkLimit, maxLength: longest.length });
     expect(result.ok ? "ok" : result.error.code).toBe(outcome);
   });
 
