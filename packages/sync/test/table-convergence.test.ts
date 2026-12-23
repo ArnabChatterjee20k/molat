@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { applyTransaction, createState, findBlock, repairTables, runCommand, tableGrid, validateDoc } from "@molat/engine";
 import type { Actor, Block, Doc, EditorState, Operation, Transaction } from "@molat/engine";
+import { dropUnusedBytes } from "../../engine/src/block-id.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { bindYDoc, readDoc, type YDocBinding } from "../src/index.ts";
 
@@ -141,6 +142,7 @@ function seedIds(seed: number): void {
     }
     return array;
   });
+  dropUnusedBytes();
 }
 
 type Step = { kind: "edit"; replica: number; command: number; pick: number } | { kind: "deliver"; pick: number } | { kind: "repair"; replica: number };
