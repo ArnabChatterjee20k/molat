@@ -178,7 +178,8 @@ export function findCommentThreads(doc: Doc): AnchoredThread[] {
 export const MAX_BLOCK_TYPE_LENGTH = 256;
 
 const blockSuggestionKinds = new Set(["insert", "split", "join", "remove", "move", "set"]);
-const blockSuggestionFields = new Set(["kind", "suggestion", "author", "from", "moved", "previous", "holdsKept"]);
+/** The fields `isBlockSuggestion` checks one by one. Any other is kept unread, like a `contentHash` that is no hash. */
+const checkedSuggestionFields = new Set(["kind", "suggestion", "author", "from", "moved", "previous", "holdsKept"]);
 const previousFields = new Set(["blockType", "attrs"]);
 
 function isPreviousBlock(value: unknown): boolean {
@@ -195,11 +196,13 @@ function isBlockIdField(value: unknown): boolean {
 /**
  * Whether a value is a block suggestion: a known kind, a valid suggestion id and author, `from`
  * (a block id) exactly for "split" and "move", `moved` (a block id) at most for "remove", `holdsKept` (true) at most for "insert", `previous`
- * for "set" and at most for "move", and no other fields.
+ * for "set" and at most for "move". Other fields, such as a newer client's, may hold any JSON within the limits of one attr value.
  */
 export function isBlockSuggestion(value: unknown): value is BlockSuggestion {
   if (!isPlainObject(value)) return false;
-  for (const key of Object.keys(value)) if (!blockSuggestionFields.has(key)) return false;
+  // Sync can't pass on a "__proto__" key.
+  if (Object.hasOwn(value, "__proto__")) return false;
+  if (Object.keys(value).some((key) => !checkedSuggestionFields.has(key)) && findAttrsProblem({ suggestion: value }) !== null) return false;
   if (typeof value.kind !== "string" || !blockSuggestionKinds.has(value.kind) || !isReviewId(value.suggestion) || !isAuthor(value.author)) return false;
   if (value.holdsKept !== undefined && (value.kind !== "insert" || value.holdsKept !== true)) return false;
   const hasFrom = value.from !== undefined;

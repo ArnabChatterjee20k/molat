@@ -68,7 +68,8 @@ export interface Block {
  *
  * A document can hold a kind from a newer client. It stays on the block as it is, but counts as no
  * suggestion: `findBlockSuggestions` leaves it out, accepting and rejecting never touch it, and
- * suggestion mode refuses an edit that would put another suggestion in its place.
+ * suggestion mode refuses an edit that would put another suggestion in its place. A field from a newer
+ * client on a kind this one knows is kept too, and never interpreted.
  */
 export interface BlockSuggestion {
   readonly kind: "insert" | "split" | "join" | "remove" | "move" | "set";
@@ -79,6 +80,11 @@ export interface BlockSuggestion {
   readonly from?: BlockId;
   /** For "remove", on a block that only keeps a former place: the block that was moved away from it. */
   readonly moved?: BlockId;
+  /**
+   * For "remove": a hash of what the block held when it was marked, so a reader can tell that it changed since
+   * (`hasChangedSinceMarked`). Missing or unreadable means that isn't known.
+   */
+  readonly contentHash?: string;
   /** For "insert": it holds blocks that were there before or were put in it directly, which carry no "insert". */
   readonly holdsKept?: true;
   /** For "set", and for a "move" of a block whose type changed too: the type and attrs before the change. */
