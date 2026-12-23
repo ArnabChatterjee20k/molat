@@ -46,8 +46,9 @@ export function isLoose(segment: Segment, storedText: StoredTextLookup): boolean
  * one order. A segment goes whole to one block: the one its boundary names if it was joined and has text
  * typed into it, else the first of the blocks joined into it that shows no other text, else the first again.
  * A block that isn't joined takes it only while it has no text of its own: its join was undone, but its text
- * had gone to a block someone else added in between, or two people undid it at once. If its segment holds the
- * text of another joined block by then, that block shows it.
+ * had gone to a block someone else added in between, or two people undid it at once. Or its text was under another
+ * block's boundary, and someone else joined that block at the same time, which deletes the boundary (#1223). If its
+ * segment holds the text of another joined block by then, that block shows it.
  */
 export function homesOf(loose: readonly LooseText[], storedText: StoredTextLookup, segmentAt: (place: TextPlace) => Segment | undefined): Map<BlockId, TextPlace> {
   const homes = new Map<BlockId, TextPlace>();
@@ -60,13 +61,13 @@ export function homesOf(loose: readonly LooseText[], storedText: StoredTextLooku
     const stored = storedText(id);
     if (stored === undefined) return false;
     if (!stored.isJoined) {
-      const own = stored.place === undefined ? undefined : segmentAt(stored.place);
-      if (own === undefined) return false;
-      if (!claimants.has(own)) claimants.set(own, claimantOf(own, storedText));
-      if (own.length > 0 && claimants.get(own) === id) {
+      if (stored.place === undefined) return false;
+      const own = segmentAt(stored.place);
+      if (own !== undefined && !claimants.has(own)) claimants.set(own, claimantOf(own, storedText));
+      if (own !== undefined && own.length > 0 && claimants.get(own) === id) {
         const other = startsWithTextOf(own, id) ? undefined : own.joined.find((joined) => joined !== id && isFree(joined));
         if (other === undefined) return false;
-        homes.set(other, stored.place!);
+        homes.set(other, stored.place);
       }
     }
     homes.set(id, home);

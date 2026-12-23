@@ -213,9 +213,6 @@ const ASSUMED_EM_PX = 16;
 /** The only command keys run in a read-only view: it moves the selection and nothing else. */
 const READING_COMMAND = "selectAll";
 
-/** Keys that move the selection by themselves. */
-const movingKeys = /^(?:Arrow|Home$|End$|Page)/;
-
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
 /** Keys that take the caret out of a selection, and the end of it they go to. */
@@ -348,12 +345,6 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   #transactionsDuringComposition: Transaction[] = [];
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
-  /** Whether the DOM selection isn't where the model's is, because Chrome moved it (see #wasDisplaced). */
-  #isSelectionDisplaced = false;
-  /** Whether someone may have moved the DOM selection, with a pointer or a key, since it was last set. */
-  #hasMovedSelection = false;
-  /** Whether the last key was pressed with blocks selected: Chrome may move the selection some time after it. */
-  #wasKeyOnBlocks = false;
   #selectedBlockEls: HTMLElement[] = [];
   /** The text being dragged from here, kept in place through others' edits, and the value the drag carries as `DRAG_TYPE`. */
   #dragged: { readonly selection: Selection; readonly key: string } | null = null;
@@ -412,10 +403,6 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.render();
 
     this.#listen(element, "keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
-    this.#listen(element, "pointerdown", () => {
-      this.#hasMovedSelection = true;
-      this.#wasKeyOnBlocks = false;
-    });
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
@@ -668,6 +655,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const sel = this.controller.selection;
     const isCells = sel.kind === "blocks" && sel.blockIds.every((id) => isTableCellType(this.tree.get(id)?.block.type ?? ""));
     this.root.classList.toggle("molat-cells-selected", isCells);
+    this.root.classList.toggle("molat-blocks-selected", sel.kind === "blocks");
     if (sel.kind === "text") {
       const [anchor, head] = [this.tree.get(sel.anchor.blockId)?.dom, this.tree.get(sel.head.blockId)?.dom];
       if (!anchor || !head || anchor === head) return;
@@ -704,8 +692,6 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
   syncDOMSelection(isExact = false): void {
     if (this.isComposing || !this.hasFocus()) return;
-    this.#isSelectionDisplaced = false;
-    this.#hasMovedSelection = false;
     this.mapping.setDOMSelection(this.controller.selection, isExact);
   }
 
@@ -713,31 +699,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   readDOMSelection(): void {
     if (this.isComposing) return;
     this.#finishLeaving?.();
-    if (this.#isSelectionDisplaced && !this.mapping.hasUnreadDOMSelection()) return;
-    this.#isSelectionDisplaced = this.#wasDisplaced();
-    if (this.#isSelectionDisplaced) return this.mapping.markDOMSelectionRead();
     const sel = this.mapping.selectionFromDOM();
     if (!sel) return;
     this.mapping.markDOMSelectionRead();
     if (!sameSelection(sel, this.controller.selection)) this.setSelection(sel);
-  }
-
-  /**
-   * Whether Chrome took the selection off the selected blocks by itself. With no text right beside them, it puts a caret at the
-   * start of the text around any key, some time before or after the page hears of the key, even once the key took the blocks
-   * out. Nobody chose that place.
-   */
-  #wasDisplaced(): boolean {
-    if (this.#hasMovedSelection) return false;
-    const sel = this.root.ownerDocument.getSelection();
-    if (!sel?.isCollapsed || !this.mapping.hasUnreadDOMSelection()) return false;
-    // Once displaced, the DOM selection isn't around the blocks any more, and Chrome can move it again.
-    const wasOnBlocks = this.controller.selection.kind === "blocks" ? this.#isSelectionDisplaced || this.mapping.wasSetToBlocks() : this.#wasKeyOnBlocks;
-    if (!wasOnBlocks) return false;
-    const { anchorNode, anchorOffset } = sel;
-    const point = this.mapping.pointFromDOM(anchorNode!, anchorOffset);
-    const first = this.controller.doc.blocks.find((block) => textEnds(block));
-    return !point || !first || (point.offset === 0 && point.blockId === textEnds(first)!.first.id);
   }
 
   setSelection(selection: Selection): void {
@@ -753,14 +718,16 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const active = this.root.ownerDocument.activeElement;
     if (active && active !== this.root.ownerDocument.body && !this.hasFocus()) return;
     this.readDOMSelection();
-    // Not with contenteditable: around such blocks Chrome sends no input for a key, but it does from where it put the caret.
-    if (this.#isSelectionDisplaced && (this.#editContext || this.controller.selection.kind !== "blocks")) this.syncDOMSelection();
   }
 
   #onFocus(): void {
     // A press gives the focus before it places the caret, and the browser keeps a selection made in between: the
     // person would type over what was selected before, not where they clicked.
-    if (this.#pressTimer === undefined) this.#restoreSelection();
+    if (this.#pressTimer !== undefined) return;
+    // Coming back by a key or a call, Chromium has put a caret at the start of the text, which nobody chose.
+    const isBackOnBlocks = this.controller.selection.kind === "blocks" && this.root.ownerDocument.getSelection()?.isCollapsed;
+    if (isBackOnBlocks) this.syncDOMSelection();
+    else this.#restoreSelection();
   }
 
   /** Puts the model's selection back in the DOM, unless the DOM selection is in the text already. */
@@ -769,27 +736,40 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) this.syncDOMSelection();
   }
 
+  /** Settles the selection a press left, once: when the browser is done with the press, or at the key that comes before that. */
+  #finishPress(): void {
+    if (this.#pressTimer === undefined) return;
+    clearTimeout(this.#pressTimer);
+    this.#pressTimer = undefined;
+    // Not when a control inside a block has the focus: putting the selection back would take it away.
+    if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
+    this.#restoreSelection();
+    if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
+  }
+
   #onMouseDown(event: MouseEvent): void {
     clearTimeout(this.#pressTimer);
     this.#pressTimer = undefined;
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
     // With Shift held, the press extends the selection that was there, so that one has to be back first.
     if (!event.shiftKey) {
-      this.#pressTimer = setTimeout(() => {
-        this.#pressTimer = undefined;
-        // Not when a control inside a block has the focus: putting the selection back would take it away.
-        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
-        this.#restoreSelection();
-        if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
-      });
+      this.#pressTimer = setTimeout(() => this.#finishPress());
     }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
+    if (event.shiftKey) this.#extendFromBlocks(event.target);
     // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
     let block = this.mapping.blockAt(event.target);
     if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
     const gap = event.target instanceof Element ? event.target.closest<HTMLElement>(`[${GAP_ATTR}]`) : null;
     if (gap && this.root.contains(gap)) return this.#pressEmptySlot(event, gap);
-    if (block?.kind !== "atom") return;
+    if (block?.kind !== "atom") {
+      // Chromium takes a press at the end of the line above a selected image for one on that selection, and keeps it.
+      // Without it, the press places a caret; if it places none, #finishPress puts the selection back.
+      const { selection } = this.controller;
+      const isOnAtoms = selection.kind === "blocks" && selection.blockIds.every((id) => this.tree.get(id)?.kind === "atom");
+      if (isOnAtoms && !event.shiftKey && this.hasFocus()) this.root.ownerDocument.getSelection()?.removeAllRanges();
+      return;
+    }
     // A line of a table of contents leads somewhere; beside its lines, a click selects the block.
     if (contentsEntryAt(event.target)) return event.preventDefault();
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
@@ -805,6 +785,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (isPlayer(event.target)) {
       this.root.ownerDocument.addEventListener("mouseup", () => this.tree.get(pressed.id) && this.root.isConnected && select(), { capture: true, once: true });
     } else event.preventDefault();
+    // The press has selected the block: nothing is left to do for the caret.
+    clearTimeout(this.#pressTimer);
+    this.#pressTimer = undefined;
     select();
   }
 
@@ -1463,7 +1446,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const isRtl = isAcross && this.root.ownerDocument.defaultView?.getComputedStyle(from.dom).direction === "rtl";
     const isForward = arrow === "down" || (isAcross && (arrow === "right") !== isRtl);
     if (sel.kind === "blocks") {
-      if (sel.blockIds.length > 1 || !arrowStops.has(from.block.type)) return false;
+      if (sel.blockIds.length > 1 || from.kind !== "atom") return false;
     } else {
       const edge = { blockId: from.block.id, offset: isForward ? blockText(from.block).length : 0 };
       if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
@@ -1471,18 +1454,21 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     }
     const { doc } = this.controller;
     let next = blockBeside(doc, from.block.id, isForward);
-    for (let toggle = next && this.#openToggles.hiding(doc, next.id); toggle; toggle = next && this.#openToggles.hiding(doc, next.id)) {
-      // What a closed toggle hides is passed over.
-      next = blockBeside(doc, isForward ? toggle.id : toggle.children![1]!.id, isForward);
+    // What a closed toggle hides is passed over, and dividers are.
+    let passesHidden = false;
+    for (let toggle: Block | null; next; next = blockBeside(doc, toggle && !isForward ? toggle.children![1]!.id : (toggle ?? next).id, isForward)) {
+      toggle = this.#openToggles.hiding(doc, next.id);
+      if (toggle) passesHidden = true;
+      else if (next.type !== "horizontal_rule") break;
     }
-    if (next && arrowStops.has(next.type)) {
+    if (next && (arrowStops.has(next.type) || (sel.kind === "blocks" && !next.content))) {
       const selection: Selection = { kind: "blocks", blockIds: [next.id] };
       this.setSelection(selection);
       this.mapping.setDOMSelection(selection);
-    } else if (next?.content && sel.kind === "blocks") {
+    } else if (next?.content && (sel.kind === "blocks" || (passesHidden && isAcross))) {
       const point = { blockId: next.id, offset: isForward ? 0 : blockText(next).length };
       this.setSelection({ kind: "text", anchor: point, head: point });
-    } else return false;
+    } else if (next || sel.kind !== "blocks") return false;
     event.preventDefault();
     return true;
   }
@@ -1551,6 +1537,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   // ---- Events -----------------------------------------------------------------------------
 
   #onKeyDown(event: KeyboardEvent): void {
+    // Later, it would take what this key selects for what the press left.
+    this.#finishPress();
     // Before the browser acts on this key: from a caret it left on a divider, it would type nothing.
     if (this.#finishLeaving) this.readDOMSelection();
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
@@ -1560,25 +1548,32 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (event.defaultPrevented) return;
     // A player that was used has the focus, and keys of its own.
     if (isPlayer(event.target)) return;
-    if (this.#wasKeyOnBlocks) {
-      this.readDOMSelection();
-      if (this.#isSelectionDisplaced && this.controller.selection.kind !== "blocks") this.syncDOMSelection();
-    }
-    this.#wasKeyOnBlocks = this.controller.selection.kind === "blocks";
-    if (movingKeys.test(event.key)) {
-      this.readDOMSelection();
-      // A key that moves the selection starts from the selected blocks.
-      if (this.#isSelectionDisplaced) this.syncDOMSelection();
-      this.#hasMovedSelection = true;
-    }
     this.#commitComposition();
     if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
+    const extendsTo = event.shiftKey ? LEAVING_KEYS[event.key] : undefined;
+    if (extendsTo && this.#extendFromBlocks(extendsTo)) return event.preventDefault();
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
-    if (this.#deleteBlocks(event)) return;
     this.#editContext?.onKeyDown(event);
     this.#leaveBlocksWith(event);
+  }
+
+  /**
+   * Shift with a key or a press, from blocks the browser's caret stands for from other text: it goes on from the text on
+   * the side it goes to, so other blocks between aren't taken along. Returns whether there is no text on that side.
+   */
+  #extendFromBlocks(to: "start" | "end" | Node): boolean {
+    const { selection } = this.controller;
+    if (!this.mapping.isInTextNearby(selection)) return false;
+    const last = this.tree.get(selection.blockIds.at(-1)!)?.dom;
+    const isAfter = to instanceof Node ? !!last && (last.compareDocumentPosition(to) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 : to === "end";
+    const text = this.mapping.textBeside(selection, isAfter);
+    if (!text) return true;
+    const point = { blockId: text.id, offset: isAfter ? 0 : blockText(text).length };
+    this.setSelection({ kind: "text", anchor: point, head: point });
+    this.mapping.setDOMSelection(this.controller.selection);
+    return false;
   }
 
   /** An arrow, Home, End or a page key leaves a selection of several blocks also where the browser doesn't move for it. */
@@ -1615,19 +1610,6 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     return this.root.ownerDocument.activeElement === this.root && this.controller.selection.kind === "blocks";
   }
 
-  /** Backspace or Delete on selected blocks. With contenteditable, Chrome sends no input for a key where no text is beside them. */
-  #deleteBlocks(event: KeyboardEvent): boolean {
-    if (this.#editContext || this.#isReadOnly || (event.key !== "Backspace" && event.key !== "Delete")) return false;
-    // Another key for Cut outside a Mac: the browser sends a cut event, which copies them first.
-    if (event.key === "Delete" && event.shiftKey && !this.#isApple) return false;
-    this.readDOMSelection();
-    if (this.controller.selection.kind !== "blocks") return false;
-    event.preventDefault();
-    this.run(event.key === "Backspace" ? "deleteBackward" : "deleteForward");
-    this.syncDOMSelection();
-    return true;
-  }
-
   /**
    * Shift+arrow from a caret in read-only text. Browsers only extend a range there, so this makes the first step
    * (a character or line, or a word with Ctrl or Alt) and the browser the ones after it.
@@ -1657,26 +1639,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   /** The view writes every copy itself: only that can carry the blocks, those not drawn yet, and the same plain text whether drawn or not. */
   #onCopy(event: ClipboardEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.clipboardData) return;
-    const blocks = this.#selectedBlocksRange();
-    const selected = blocks ? { range: blocks, leftOut: [] } : this.#selectedRange();
+    const selected = this.#selectedRange();
     if (!selected) return;
     event.preventDefault();
     this.readDOMSelection();
     this.#putCopy(selected.range, event.clipboardData, selected.leftOut);
-  }
-
-  /** Around the selected blocks, wherever Chrome left the DOM selection; null when text is selected. The browser copies nothing for a block without words. */
-  #selectedBlocksRange(): Range | null {
-    if (!this.hasFocus()) return null;
-    this.readDOMSelection();
-    const { selection } = this.controller;
-    if (selection.kind !== "blocks") return null;
-    const elements = selection.blockIds.flatMap((id) => this.tree.get(id)?.dom ?? []);
-    if (elements.length === 0) return null;
-    const range = this.root.ownerDocument.createRange();
-    range.setStartBefore(elements[0]!);
-    range.setEndAfter(elements[elements.length - 1]!);
-    return range;
   }
 
   /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
@@ -1785,7 +1752,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
   #onCut(event: ClipboardEvent): void {
     if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
-    const range = this.#selectedBlocksRange() ?? this.#rangeTaken();
+    const range = this.#rangeTaken();
     if (!event.clipboardData || (!range && this.root.ownerDocument.getSelection()?.isCollapsed !== false)) return;
     event.preventDefault();
     if (!range) return;
@@ -1859,7 +1826,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       this.run("deleteForward");
     } else if (RANGE_DELETES.has(type)) {
       const before = this.controller.selection;
-      this.#selectTargetRange(event);
+      // The browser's range for whole blocks can be in the text beside them.
+      if (before.kind === "text") this.#selectTargetRange(event);
       const sel = this.controller.selection;
       if (!isCaret(sel)) isCaret(before) ? this.deleteBesideCaret(type) : this.run("deleteSelection");
       else if (type === "deleteSoftLineBackward" && before === sel && this.#selectLineBeforeWrap()) this.deleteBesideCaret(type);

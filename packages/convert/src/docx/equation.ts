@@ -2,34 +2,25 @@
 // power as x^2, an index as x_1, a limit as lim_(n→0), a root as √(x) and the rows of an array as x=1; y=2.
 import { childElements, firstChild, type XmlElement } from "../xml.ts";
 
-/** Text of an equation, with the tracked changes it is in, the outermost first. */
-export interface EquationPiece {
-  readonly text: string;
-  readonly changes: readonly XmlElement[];
-}
+/** Text of an equation, or what one tracked change is around. */
+export type EquationPiece = { readonly text: string } | { readonly change: XmlElement; readonly pieces: readonly EquationPiece[] };
+
+const nothing: XmlElement = { name: "", attrs: {}, children: [] };
 
 /**
  * The text of an `m:oMath` or `m:oMathPara`, in one piece where nothing is tracked in it. Recurses as deep as the
  * file's elements nest, which the XML parser caps.
  */
 export function equationPieces(element: XmlElement): EquationPiece[] {
-  return read(element, untracked);
-}
-
-const untracked: readonly XmlElement[] = [];
-const nothing: XmlElement = { name: "", attrs: {}, children: [] };
-
-function read(element: XmlElement, around: readonly XmlElement[]): EquationPiece[] {
   // The signs of a structure, such as a fraction's line, are tracked in its properties.
   const own = trackedSigns(element);
-  const changes = own ? [...around, own] : around;
-  const sign = (text: string): EquationPiece[] => (text ? [{ text, changes }] : []);
-  const part = (name: string) => read(firstChild(element, name) ?? nothing, around);
-  const parts = (parent: XmlElement, name: string) => childElements(parent, name).map((child) => read(child, around));
+  const sign = (text: string): EquationPiece[] => (text === "" ? [] : own ? [{ change: own, pieces: [{ text }] }] : [{ text }]);
+  const part = (name: string) => equationPieces(firstChild(element, name) ?? nothing);
+  const parts = (parent: XmlElement, name: string) => childElements(parent, name).map(equationPieces);
   const chosen = (props: string, name: string) => firstChild(firstChild(element, props), name)?.attrs["m:val"];
-  const grouped = (pieces: EquationPiece[]) => (isOneTerm(pieces) ? pieces : joined(sign("("), pieces, sign(")")));
-  const index = (mark: "_" | "^", pieces: EquationPiece[]) => (pieces.length > 0 ? joined(sign(mark), grouped(pieces)) : []);
-  const list = (items: EquationPiece[][], separator: string) => joined(...items.flatMap((item, at) => (at > 0 ? [sign(separator), item] : [item])));
+  const grouped = (pieces: EquationPiece[]) => (isOneTerm(pieces) ? pieces : joined([sign("("), pieces, sign(")")]));
+  const index = (mark: "_" | "^", pieces: EquationPiece[]) => (pieces.length > 0 ? joined([sign(mark), grouped(pieces)]) : []);
+  const list = (items: EquationPiece[][], separator: string) => joined(items.flatMap((item, at) => (at > 0 ? [sign(separator), item] : [item])));
   switch (element.name) {
     case "m:t":
     case "w:t":
@@ -39,33 +30,33 @@ function read(element: XmlElement, around: readonly XmlElement[]): EquationPiece
     case "w:del":
     case "w:moveFrom":
     case "w:moveTo": {
-      const inside = [...around, element];
-      return joined(...childrenOf(element).map((child) => read(child, inside)));
+      const pieces = joined(childrenOf(element).map(equationPieces));
+      return pieces.length > 0 ? [{ change: element, pieces }] : [];
     }
     case "m:f":
-      return joined(grouped(part("m:num")), sign("/"), grouped(part("m:den")));
+      return joined([grouped(part("m:num")), sign("/"), grouped(part("m:den"))]);
     case "m:sSup":
     case "m:sSub":
     case "m:sSubSup":
-      return joined(part("m:e"), index("_", part("m:sub")), index("^", part("m:sup")));
+      return joined([part("m:e"), index("_", part("m:sub")), index("^", part("m:sup"))]);
     case "m:limLow":
-      return joined(part("m:e"), index("_", part("m:lim")));
+      return joined([part("m:e"), index("_", part("m:lim"))]);
     case "m:limUpp":
-      return joined(part("m:e"), index("^", part("m:lim")));
+      return joined([part("m:e"), index("^", part("m:lim"))]);
     case "m:rad":
-      return joined(part("m:deg"), sign("√("), part("m:e"), sign(")"));
+      return joined([part("m:deg"), sign("√("), part("m:e"), sign(")")]);
     case "m:nary":
-      return joined(sign(chosen("m:naryPr", "m:chr") ?? "∫"), index("_", part("m:sub")), index("^", part("m:sup")), sign(" "), part("m:e"));
+      return joined([sign(chosen("m:naryPr", "m:chr") ?? "∫"), index("_", part("m:sub")), index("^", part("m:sup")), sign(" "), part("m:e")]);
     case "m:d":
-      return joined(sign(chosen("m:dPr", "m:begChr") ?? "("), list(parts(element, "m:e"), chosen("m:dPr", "m:sepChr") ?? "|"), sign(chosen("m:dPr", "m:endChr") ?? ")"));
+      return joined([sign(chosen("m:dPr", "m:begChr") ?? "("), list(parts(element, "m:e"), chosen("m:dPr", "m:sepChr") ?? "|"), sign(chosen("m:dPr", "m:endChr") ?? ")")]);
     case "m:func":
-      return joined(part("m:fName"), sign(" "), part("m:e"));
+      return joined([part("m:fName"), sign(" "), part("m:e")]);
     case "m:eqArr":
       return list(parts(element, "m:e"), "; ");
     case "m:m":
-      return joined(sign("["), list(childElements(element, "m:mr").map((row) => list(parts(row, "m:e"), ", ")), "; "), sign("]"));
+      return joined([sign("["), list(childElements(element, "m:mr").map((row) => list(parts(row, "m:e"), ", ")), "; "), sign("]")]);
     default:
-      return joined(...childrenOf(element).map((child) => read(child, around)));
+      return joined(childrenOf(element).map(equationPieces));
   }
 }
 
@@ -78,19 +69,24 @@ function trackedSigns(element: XmlElement): XmlElement | undefined {
   return firstChild(control, "w:ins") ?? firstChild(control, "w:del");
 }
 
-/** The pieces one after another; neighbours in the same changes are one. */
-function joined(...lists: readonly EquationPiece[][]): EquationPiece[] {
+/** The pieces one after another; neighbouring text is one piece, and so is what one change is around. */
+function joined(lists: readonly (readonly EquationPiece[])[]): EquationPiece[] {
   const pieces: EquationPiece[] = [];
   for (const list of lists) {
     for (const piece of list) {
       const last = pieces.at(-1);
-      if (last && isSame(last.changes, piece.changes)) pieces[pieces.length - 1] = { text: last.text + piece.text, changes: last.changes };
+      if (last && "text" in last && "text" in piece) pieces[pieces.length - 1] = { text: last.text + piece.text };
+      else if (last && "change" in last && "change" in piece && last.change === piece.change) pieces[pieces.length - 1] = { change: last.change, pieces: joined([last.pieces, piece.pieces]) };
       else pieces.push(piece);
     }
   }
   return pieces;
 }
 
-const isSame = (a: readonly XmlElement[], b: readonly XmlElement[]) => a === b || (a.length === b.length && a.every((change, index) => change === b[index]));
-
-const isOneTerm = (pieces: readonly EquationPiece[]) => /^(?:[\p{L}\p{N}.]*|.)$/su.test(pieces.map(({ text }) => text).join(""));
+/** Whether the text needs no brackets: one character, or only letters, digits and points. */
+function isOneTerm(pieces: readonly EquationPiece[]): boolean {
+  let text = "";
+  const read = (piece: EquationPiece): void => ("text" in piece ? void (text += piece.text) : piece.pieces.forEach(read));
+  pieces.forEach(read);
+  return /^(?:[\p{L}\p{N}.]*|.)$/su.test(text);
+}

@@ -17,10 +17,12 @@ export { isSafeHref, isSafeSrc };
  */
 export const urlAttrs: Readonly<Record<string, (url: string) => boolean>> = { href: isSafeHref, url: isSafeHref, src: isSafeSrc };
 
+const urlChecks = Object.entries(urlAttrs);
+
 /** Whether attrs hold a URL (by `urlAttrs`) that its check rejects. */
 export function hasUnsafeUrl(attrs: Readonly<Record<string, unknown>> | undefined): boolean {
   if (!attrs) return false;
-  return Object.entries(urlAttrs).some(([name, isSafe]) => {
+  return urlChecks.some(([name, isSafe]) => {
     const value = own(attrs, name);
     return typeof value === "string" && !isSafe(value);
   });

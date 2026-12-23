@@ -158,6 +158,57 @@ function link(before: TrackedParagraph, paragraph: TrackedParagraph, { isInserti
   block.suggestion = isInsertion ? { kind: "split", suggestion, author, from: target.id } : { kind: "join", suggestion, author };
 }
 
+/**
+ * Moves the blocks of text boxes that stand before a paragraph which was split off, or is to join, to after the last such
+ * paragraph: rejecting or accepting that joins it to the block before it, which would be the box. Linear in the document.
+ */
+export function placeBoxesAfterJoined(blocks: MutableBlock[], boxBlocks: { has(block: MutableBlock): boolean }): void {
+  const boxesAfter = new Map<MutableBlock, MutableBlock[]>();
+  const moved = new Set<MutableBlock>();
+  let boxes: MutableBlock[] = [];
+  let besideBoxes: readonly MutableBlock[] | undefined;
+  let joined: MutableBlock | undefined;
+  const settle = (): void => {
+    if (joined) {
+      boxesAfter.set(joined, boxes);
+      for (const box of boxes) moved.add(box);
+    }
+    boxes = [];
+    joined = undefined;
+  };
+  const visit = (block: MutableBlock, _index: number, siblings: readonly MutableBlock[]): void => {
+    const { suggestion } = block;
+    if (boxBlocks.has(block)) {
+      if (boxes.length === 0) besideBoxes = siblings;
+      boxes.push(block);
+    }
+    // Gone as a whole when what is around it joins.
+    else if ((suggestion?.kind === "insert" || suggestion?.kind === "remove") && !suggestion.holdsKept) return;
+    else if (groupTypes.has(block.type)) block.children?.forEach(visit);
+    // A new list item goes when its split is rejected, and what it held would come out of the list.
+    else if (suggestion?.kind === "join" || (suggestion?.kind === "split" && (boxes.length === 0 || siblings === besideBoxes))) {
+      if (boxes.length > 0) joined = block;
+    } else {
+      settle();
+      // What is in a table is not joined with what is around it.
+      block.children?.forEach(visit);
+      settle();
+    }
+  };
+  blocks.forEach(visit);
+  settle();
+  if (moved.size === 0) return;
+  const place = (siblings: MutableBlock[]): void => {
+    const placed = siblings.filter((block) => !moved.has(block)).flatMap((block) => [block, ...(boxesAfter.get(block) ?? [])]);
+    siblings.length = 0;
+    for (const block of placed) {
+      siblings.push(block);
+      if (block.children && !boxBlocks.has(block)) place(block.children);
+    }
+  };
+  place(blocks);
+}
+
 /** Takes blocks out, and the lists, items and quotes that held nothing else. */
 function takeOut(blocks: MutableBlock[], taken: ReadonlySet<MutableBlock>): void {
   const kept = blocks.filter((block) => {

@@ -103,11 +103,13 @@ Content-Type: application/json</pre>
 <thead><tr><th scope="col">Tool</th><th scope="col">Needs access</th></tr></thead>
 <tbody>
 <tr><td data-label="Tool"><code>read_document</code>, <code>search_document</code>, <code>slides_outline</code>, <code>slides_read</code></td><td data-label="Needs access"><code>read</code> (or any higher level)</td></tr>
-<tr><td data-label="Tool"><code>insert_blocks</code>, <code>replace_text</code>, <code>slides_update</code>, <code>patch_document</code>, <code>create_chart</code>, <code>update_chart</code>, each block command</td><td data-label="Needs access"><code>edit</code></td></tr>
+<tr><td data-label="Tool"><code>add_comment</code> (when the server has a comment store)</td><td data-label="Needs access"><code>comment</code>, <code>suggest</code> or <code>edit</code></td></tr>
+<tr><td data-label="Tool"><code>insert_blocks</code>, <code>replace_text</code>, <code>patch_document</code> with <code>suggest: true</code></td><td data-label="Needs access"><code>suggest</code> or <code>edit</code></td></tr>
+<tr><td data-label="Tool">The same tools without it, <code>resolve_suggestions</code>, <code>slides_update</code>, <code>create_chart</code>, <code>update_chart</code>, each block command</td><td data-label="Needs access"><code>edit</code></td></tr>
 </tbody>
 </table>
 </div>
-<p class="note"><code>tools/list</code> shows only the tools the token may call. Comment and suggestion tools are not part of this endpoint yet.</p>
+<p class="note"><code>tools/list</code> shows only the tools the token may call. Give an agent a <code>suggest</code> token when a person should have the last word: everything it writes then waits to be accepted or rejected.</p>
 </section>
 
 <section id="tools" class="prose">
@@ -122,6 +124,8 @@ Content-Type: application/json</pre>
 <tr><td data-label="Tool"><code>insert_blocks</code></td><td data-label="What it does">Inserts blocks <code>after</code> or <code>before</code> a block, or at an <code>index</code> of a parent.</td></tr>
 <tr><td data-label="Tool"><code>replace_text</code></td><td data-label="What it does">Replaces a range of one text block.</td></tr>
 <tr><td data-label="Tool"><code>patch_document</code></td><td data-label="What it does">Applies a list of engine operations in one step.</td></tr>
+<tr><td data-label="Tool"><code>resolve_suggestions</code></td><td data-label="What it does">Accepts or rejects pending suggestions by id, in one step.</td></tr>
+<tr><td data-label="Tool"><code>add_comment</code></td><td data-label="What it does">Starts a comment thread on a range of one text block. Listed when you give the server a comment store (<code>mcp.comments</code>).</td></tr>
 <tr><td data-label="Tool"><code>slides_outline</code></td><td data-label="What it does">The document as a deck: each slide’s index, title, block ids and whether it has speaker notes. A heading at <code>headingLevel</code> (default 1) or a horizontal rule starts a slide.</td></tr>
 <tr><td data-label="Tool"><code>slides_read</code></td><td data-label="What it does">One slide’s blocks, with the <code>expectedBlocks</code> an update needs.</td></tr>
 <tr><td data-label="Tool"><code>slides_update</code></td><td data-label="What it does">Replaces one slide’s <code>title</code> text, its <code>body</code> blocks, or both, in one undoable step.</td></tr>
@@ -131,6 +135,8 @@ Content-Type: application/json</pre>
 </tbody>
 </table>
 </div>
+<h3>Suggestions and comments</h3>
+<p>With <code>suggest: true</code>, <code>insert_blocks</code>, <code>replace_text</code> and <code>patch_document</code> make their edit a suggestion by the agent, which people accept or reject. Text and blocks suggested for removal stay in the document until then. Formatting, and changes to the rows, columns and cells of a table, can’t be suggested. The result’s <code>suggestions</code> lists the ids, and <code>read_document</code> shows them too.</p>
 <h3>Charts that follow a URL</h3>
 <p><code>create_chart</code> and <code>update_chart</code> take <code>source: { "url": "https://data.example.com/sales.csv", "refreshMinutes": 60 }</code>. The server fetches the address once before the edit, stores the data in the chart, and fetches it again every <code>refreshMinutes</code> (5 to 10,080, default 60) while someone has the document open.</p>
 <ul>
