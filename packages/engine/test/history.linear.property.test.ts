@@ -196,6 +196,7 @@ describe("linear undo and redo (property)", () => {
           [714053767, 15], // an empty line between two that a deletion joined, typed in since: mapping puts it below both (#741)
           [-754973703, 15], // a list that moved a line above an empty one, typed in since (#741)
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
+          [-603319262, 21], // typed before text that the step put back, next to where it took some out (#682)
           [1251397349, 14], // text put back where a later edit typed, after a merge's join point moved it (#647)
         ],
       },
