@@ -1,6 +1,6 @@
-import { defaultSchemaSpec, isTextRun, schemaWithBlocks } from "@molat/engine";
+import { defaultSchemaSpec, isTextRun, MAX_INSERT_TEXT, schemaWithBlocks } from "@molat/engine";
 import type { Attrs, AttrSpec, Block, BlockDefinition, Inline, Mark, SchemaSpec } from "@molat/engine";
-import { fromHTML } from "@molat/format";
+import { fromHTML, fromTSV } from "@molat/format";
 
 const MAX_LEVELS = 200;
 
@@ -9,11 +9,24 @@ const MAX_LEVELS = 200;
  * aren't safe are dropped, and comment and suggestion marks are dropped with their text kept (a
  * reviewed passage then reads old and new text side by side). Names `schema` doesn't know are
  * dropped too, and so is what lacks an attr it needs (see `withoutUnknownNames`). Null when the
- * HTML can't be read (too long, nested too deep), so the view pastes the plain text instead.
+ * HTML can't be read (too long, nested too deep), so the view pastes the plain text instead; no
+ * blocks when it holds nothing, for the same reason.
  */
 export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
   const result = fromHTML(html, schema, { readsUnknownByTag: true });
-  return result.ok ? withoutUnknownNames(result.value.blocks, schema) : null;
+  if (!result.ok) return null;
+  const [first, ...others] = result.value.blocks;
+  // HTML with nothing in it reads as one empty line, as a document holds at least one block.
+  const isNothing = others.length === 0 && first !== undefined && first.type === schema.defaultBlock && first.content?.length === 0;
+  return isNothing ? [] : withoutUnknownNames(result.value.blocks, schema);
+}
+
+/** The blocks of pasted plain text that holds a tab-separated table (see `fromTSV`). Null when it holds none, or one too large, so the view pastes it line by line. */
+export function readPastedText(text: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
+  if (!text.includes("\t") || !has(schema.blocks, "table")) return null;
+  const result = fromTSV(text, schema, { maxLength: MAX_INSERT_TEXT });
+  if (!result.ok || !result.value.blocks.some((block) => block.type === "table")) return null;
+  return withoutUnknownNames(result.value.blocks, schema);
 }
 
 /** The default schema with an app's blocks, for reading what is pasted. A block named like another one is left out rather than refused with the rest. */
