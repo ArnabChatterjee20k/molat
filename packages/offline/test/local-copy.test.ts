@@ -522,3 +522,17 @@ describe("withLocalCopy: input from the backend and other tabs", () => {
     await expect(withLocalCopy(new FakeChannel(), { documentId: "doc", indexedDB: null })).rejects.toBeInstanceOf(LocalStoreError);
   });
 });
+
+describe("withLocalCopy: closing", () => {
+  it("keeps the edits made just before the close", async () => {
+    const databaseName = newDatabaseName();
+    const updates = editsOf(["one ", "two ", "three"]);
+    const copy = await open(new FakeChannel(), { databaseName });
+    for (const update of updates) void copy.send(update).catch(() => undefined);
+    await copy.close();
+
+    const reopened = await open(new FakeChannel(), { databaseName });
+    expect(reopened.copyStatus.unsentCount).toBe(3);
+    expect(textOf([(await reopened.exportLocalCopy()).update])).toBe("one two three");
+  });
+});
