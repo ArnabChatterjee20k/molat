@@ -69,7 +69,7 @@ export interface BindingOptions {
    * allowed anywhere.
    */
   readonly schema?: SchemaSpec;
-  /** Actor given to remote transactions. Yjs updates do not say who made them. */
+  /** Actor given to remote transactions. Yjs updates do not say who made them; `bindEditor`'s `actorOf` can. */
   readonly remoteActor?: Actor;
   /**
    * Blocks per shared Y.Text before new text blocks start another one (default 128). A remote
@@ -269,9 +269,10 @@ function firstInsertAt(delta: readonly DeltaOp[]): number | undefined {
   return undefined;
 }
 
-/** The ids of the blocks an operation inserts, splits off or changes. Written with an explicit stack, so any nesting depth works. */
+/** The ids of the blocks an operation inserts, splits off, merges or changes. Written with an explicit stack, so any nesting depth works. */
 function blockIdsNamedBy(op: Operation): BlockId[] {
   if (op.type === "split_block") return [op.blockId, op.newBlockId];
+  if (op.type === "merge_block") return [op.blockId, op.intoBlockId];
   if (op.type !== "insert_block") return [op.blockId];
   const ids: BlockId[] = [];
   const stack = [op.block];

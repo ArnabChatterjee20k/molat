@@ -233,9 +233,9 @@ describe("someone else's edit before selectionchange", () => {
     quiet = new AbortController();
   });
 
-  it("keeps the move, carried through the edit", () => {
+  it.each(["someone else", "the same person in another tab"])("keeps the move, carried through an edit by %s", (who) => {
     const { controller, view } = moved();
-    controller.applyRemote({ ops: [{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "> " }] }], actor: sync, addToHistory: false });
+    controller.applyRemote({ ops: [{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "> " }] }], actor: who === "someone else" ? sync : controller.actor, addToHistory: false });
     expect(controller.selection).toEqual(caretAt("p2", 2));
     expect(view.selectionFromDOM()).toEqual(caretAt("p2", 2));
   });

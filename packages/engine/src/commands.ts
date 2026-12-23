@@ -22,7 +22,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, mapPoint, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { contentBetween, someBlock } from "./content-between.ts";
-import { copiedTail, insertContentAt, readSlice } from "./insert-content.ts";
+import { copiedTail, insertContentAt, MAX_INSERT_BLOCKS, MAX_INSERT_TEXT, readSlice, tooLarge } from "./insert-content.ts";
 import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
@@ -403,14 +403,14 @@ function clearRegion(d: Draft, id: BlockId): void {
  * When a join would cross a cell's edge: an empty block that can go is removed and the caret
  * moves to `target` (the other side); otherwise nothing happens. An empty block that is the only
  * way out of a table (right after a table that ends its container, or right before one that starts
- * it) stays, and only the caret moves.
+ * it) stays, and only the caret moves. An empty line suggested to become one with another line is part of that one, so nothing happens there either.
  */
 function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   const own = block(d, id);
   const place = placeOf(view(d), id)!;
   const parent = place.parentId === null ? null : block(d, place.parentId);
   const isOnlyInCell = parent !== null && isTableCellType(parent.type) && parent.children!.length === 1;
-  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell) return notApplicable("The caret is at the edge of a table cell.");
+  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell || (d.suggest && isInJoin(d, own))) return notApplicable("The caret is at the edge of a table cell.");
   const siblings = siblingsOf(view(d), place.parentId);
   const isLastAfterTable = place.index === siblings.length - 1 && siblings[place.index - 1]?.type === "table";
   const isFirstBeforeTable = place.index === 0 && siblings[1]?.type === "table";
@@ -1179,6 +1179,7 @@ function focusPoint(d: Draft): Point {
 function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const text = args.text;
   if (typeof text !== "string" || text.length === 0) return badArgs("insertText", "text must be a non-empty string.", 'Pass { text: "..." }.');
+  if (text.length > MAX_INSERT_TEXT) return tooLarge(`text is longer than ${MAX_INSERT_TEXT} characters.`);
   replaceSelectionWithCaret(d);
   let point = requireCaret(d);
   const target = block(d, point.blockId);
@@ -1188,17 +1189,57 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const marks = typingMarks(d, point);
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
-  lines.forEach((line, i) => {
-    if (i > 0) {
-      setCaret(d, point);
-      splitBlockCommand(d, false);
-      point = requireCaret(d);
-    }
+  if (lines.length > MAX_INSERT_BLOCKS) return tooLarge(`text has more than ${MAX_INSERT_BLOCKS} lines.`);
+  const insertLine = (line: string): void => {
     if (line.length === 0) return;
-    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [marks.length ? { text: line, marks } : { text: line }] });
+    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [textRun(line, marks)] });
     point = { blockId: point.blockId, offset: point.offset + line.length };
-  });
+  };
+  insertLine(lines[0]!);
+  if (lines.length > 1) {
+    // Split at the caret once, so the text after it isn't moved again for every line.
+    setCaret(d, point);
+    splitBlockCommand(d, false);
+    const rest = requireCaret(d);
+    // Enter at the start of a block puts an empty one above it instead of splitting it.
+    const place = placeOf(view(d), rest.blockId)!;
+    const above = rest.blockId === point.blockId ? peekSiblings(view(d), place.parentId)[place.index - 1]!.id : point.blockId;
+    insertLinesAfter(d, above, block(d, rest.blockId), lines.slice(1, -1), marks);
+    point = rest;
+    insertLine(lines[lines.length - 1]!);
+  }
   setCaret(d, point);
+}
+
+const textRun = (text: string, marks: readonly Mark[]): Inline => (marks.length > 0 ? { text, marks } : { text });
+
+/**
+ * Puts each line in a text block of its own after the block `id`, of the type of `like`; in a list, each in an
+ * item of its own. Each block is split off the end of the one before, as when the lines are typed, so an undo
+ * joins them again with what others typed in them since.
+ */
+function insertLinesAfter(d: Draft, id: BlockId, like: Block, lines: readonly string[], marks: readonly Mark[]): void {
+  if (lines.length === 0) return;
+  const { parentId } = placeOf(view(d), id)!;
+  const itemId = isItem(d, parentId) ? parentId! : null;
+  const itemType = itemId === null ? null : shellOf(view(d), itemId)!.type;
+  const listId = itemId === null ? null : parentOf(d, itemId);
+  let itemIndex = itemId === null ? 0 : placeOf(view(d), itemId)!.index;
+  let above = block(d, id);
+  let offset = contentLength(above.content!);
+  for (const line of lines) {
+    const newId = newBlockId(d);
+    const typeChange = above.type === like.type && attrsEqual(above.attrs, like.attrs) ? {} : { newBlockType: like.type, newBlockAttrs: like.attrs ?? {} };
+    step(d, { type: "split_block", blockId: above.id, offset, newBlockId: newId, ...typeChange });
+    if (itemType !== null) {
+      const newItemId = newBlockId(d);
+      step(d, { type: "insert_block", parentId: listId, index: ++itemIndex, block: { id: newItemId, type: itemType, children: [] } });
+      step(d, { type: "move_block", blockId: newId, parentId: newItemId, index: 0 });
+    }
+    if (line.length > 0) step(d, { type: "insert_inline", blockId: newId, offset: 0, inlines: [textRun(line, marks)] });
+    above = { id: newId, type: like.type, ...(like.attrs ? { attrs: like.attrs } : {}) };
+    offset = line.length;
+  }
 }
 
 function refuseWhileSuggesting(what: string): never {
@@ -1207,7 +1248,15 @@ function refuseWhileSuggesting(what: string): never {
 
 function deleteBackwardCommand(d: Draft): void {
   if (d.selection && !caretOf(d)) return deleteSelectionCommand(d, "after");
-  const point = requireCaret(d);
+  let point = requireCaret(d);
+  if (d.suggest) {
+    // Text suggested to join the line before is part of that line already: Backspace goes on there.
+    while (skipDeletedText(block(d, point.blockId).content ?? [], point.offset, -1) === 0) {
+      const before = keptTextNear(view(d), point.blockId, "before");
+      if (!before || joinedAfter(d, before.id) !== point.blockId) break;
+      setCaret(d, (point = { blockId: before.id, offset: lengthOf(d, before.id) }));
+    }
+  }
   if (point.offset === 0) return joinBackwardCommand(d);
   const text = textOf(d, point.blockId);
   let end = snapOffset(text, point.offset);
@@ -1224,8 +1273,17 @@ function deleteBackwardCommand(d: Draft): void {
 
 function deleteForwardCommand(d: Draft): void {
   if (d.selection && !caretOf(d)) return deleteSelectionCommand(d);
-  const point = requireCaret(d);
-  const text = textOf(d, point.blockId);
+  let point = requireCaret(d);
+  let text = textOf(d, point.blockId);
+  if (d.suggest) {
+    // Text suggested to join this line is part of it already: Delete goes on in it.
+    while (skipDeletedText(block(d, point.blockId).content ?? [], Math.min(point.offset, text.length), 1) >= text.length) {
+      const joined = joinedAfter(d, point.blockId);
+      if (joined === undefined) break;
+      setCaret(d, (point = { blockId: joined, offset: 0 }));
+      text = textOf(d, joined);
+    }
+  }
   if (point.offset >= text.length) return joinForwardCommand(d);
   let start = snapOffset(text, point.offset);
   if (d.suggest) start = skipDeletedText(block(d, point.blockId).content ?? [], start, 1);
@@ -1238,6 +1296,33 @@ function deleteForwardCommand(d: Draft): void {
   step(d, { type: "remove_inline", blockId: point.blockId, offset: start, length: end - start });
   // Struck text stays: the caret goes after it, so the next Delete takes the next character.
   setCaret(d, { blockId: point.blockId, offset: d.suggest ? end - d.suggest.removedCount : start });
+}
+
+/** Whether a text block is suggested to become one with the line before or after it. */
+function isInJoin(d: Draft, line: Block): boolean {
+  return line.suggestion?.kind === "join" || joinedAfter(d, line.id) !== undefined;
+}
+
+/**
+ * Where Enter goes while suggesting, from the start of a line that is suggested to join text elsewhere (a list item, a
+ * code block): to the end of that text. Splitting the line where it still is would make another item or line of code.
+ */
+function enterBeforeJoined(d: Draft, point: Point): Point {
+  while (block(d, point.blockId).suggestion?.kind === "join" && skipDeletedText(block(d, point.blockId).content ?? [], point.offset, -1) === 0) {
+    const before = keptTextNear(view(d), point.blockId, "before");
+    if (!before || joinedAfter(d, before.id) !== point.blockId) break;
+    if (parentOf(d, before.id) === parentOf(d, point.blockId) && !specOf(d, before.type)?.code === !specOf(d, block(d, point.blockId).type)?.code) break;
+    point = { blockId: before.id, offset: lengthOf(d, before.id) };
+  }
+  return point;
+}
+
+/** The text block right after text block `id` when it is suggested to join it. What is suggested for removal between them is gone already. */
+function joinedAfter(d: Draft, id: BlockId): BlockId | undefined {
+  let next = nextBlock(view(d), id, true);
+  while (next && isGone(next)) next = nextBlock(view(d), next.id, true);
+  const text = next && specOf(d, next.type)?.kind !== "atom" ? edgeOf(d, next, "first") : undefined;
+  return text?.suggestion?.kind === "join" && specOf(d, text.type) && regionOf(d, text.id) === regionOf(d, id) && keptTextNear(view(d), text.id, "before")?.id === id ? text.id : undefined;
 }
 
 /**
@@ -1366,7 +1451,7 @@ function joinForwardCommand(d: Draft): void {
 function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   // Enter over selected blocks splits the empty block that replaced them, as typing a line break would.
   if (replaceSelectionWithCaret(d)) exitsEmptyItem = false;
-  const point = requireCaret(d);
+  const point = d.suggest ? enterBeforeJoined(d, requireCaret(d)) : requireCaret(d);
   const target = block(d, point.blockId);
   if (target.type === "table_caption") return notApplicable("A caption is one line.");
   const spec = specOf(d, target.type);
