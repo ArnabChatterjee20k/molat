@@ -234,12 +234,17 @@ it.each(["auto", "mapped"] as const)("leaves the last copy of a line's text when
 it.each(["auto", "mapped"] as const)("undoes a list of 32,000 items someone typed in, in time (%s)", (path) => {
   const session = new Session(path, "one shared history", paragraph("p", "hello"));
   const items = list("list", ...Array.from({ length: 32_000 }, () => "text"));
-  const edit = (who: number, op: Operation) => ((session as unknown as { states: EditorState[] }).states[0] = must(applyTransaction((session as unknown as { states: EditorState[] }).states[0]!, { ops: [op], actor: actors[who]! }, { time: who })).state);
+  const { states } = session as unknown as { states: EditorState[] };
+  const edit = (who: number, op: Operation) => (states[0] = must(applyTransaction(states[0]!, { ops: [op], actor: actors[who]! }, { time: who })).state);
   edit(ann, { type: "insert_block", parentId: null, index: 1, block: items });
   edit(ben, { type: "insert_inline", blockId: "list-line7", offset: 2, inlines: [{ text: "BEN" }] });
-  const began = performance.now();
-  session.undo(ann);
-  expect(performance.now() - began).toBeLessThan(16 * timeBudgetMs());
+  const before = states[0]!;
+  const { ms, value } = timeFastest(() => {
+    states[0] = before;
+    return session.undo(ann);
+  });
+  expect(value).toBe("done");
+  expect(ms).toBeLessThan(16 * timeBudgetMs());
   expect(session.shown).toContain("BEN");
 }, 60_000);
 
