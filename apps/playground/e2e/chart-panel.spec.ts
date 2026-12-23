@@ -149,6 +149,7 @@ test("shows the file row only on a chart with a file, and deletes an upload that
     await expect(detach).toBeVisible();
     await expect(panel.locator(".molat-chart-file-name")).toHaveText("big.csv");
     await expect(box).toBeHidden();
+    await expect(panel.locator('[data-action="attach"]')).toBeHidden();
   };
   const fileUrl = () => page.evaluate(() => (window.molatDemo.a.doc.blocks.find((block) => block.type === "chart")!.attrs!.file as { url: string } | undefined)?.url);
 
