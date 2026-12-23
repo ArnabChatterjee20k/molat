@@ -2,7 +2,7 @@ import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task
 import { ATTRS_CHANGE_EVENT, contentLength, contentText, copiedBlocks, findBlock, findPlace, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
-import { contentOf, htmlOf, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
+import { contentOf, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -83,7 +83,8 @@ export interface ViewOptions {
   /**
    * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
    * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
-   * don't fit at the caret. @molat/elements sets it to read tables with @molat/format.
+   * don't fit at the caret. Throw when it is too large to read: it is pasted line by line, and
+   * `onPasteLoss` is told. @molat/elements sets it to read tables with @molat/format.
    */
   readonly readPastedText?: (text: string) => readonly Block[] | null;
   /**
@@ -857,11 +858,9 @@ class View implements EditorView, InputHost, TaskBoxHost {
       isTooLarge ||= result === "too large";
     }
     if (this.#readPastedText && !this.#isCaretInCode()) {
-      const blocks = this.#readPastedText(text);
-      if (blocks && this.run("insertContent", { blocks })) {
-        if (isTooLarge) this.#onPasteLoss?.("formatting");
-        return;
-      }
+      const result = this.#pasteTextBlocks(text);
+      if (result === "too large") isTooLarge = true;
+      if (result === "pasted") return isTooLarge ? this.#onPasteLoss?.("formatting") : undefined;
     }
     if (text) {
       const lines = text.replace(/\r\n?/g, "\n");
@@ -870,6 +869,26 @@ class View implements EditorView, InputHost, TaskBoxHost {
       if (!pasted.ok) return this.#onPasteLoss?.(pasted.error.code === "too_large" ? "too large" : "refused");
     }
     if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
+  }
+
+  /** Inserts the blocks pasted plain text reads as, if it stands for more than lines. Unless "pasted", the document is untouched. */
+  #pasteTextBlocks(text: string): "pasted" | "too large" | "only lines" {
+    let blocks: readonly Block[] | null;
+    try {
+      blocks = this.#readPastedText!(text);
+    } catch {
+      return "too large";
+    }
+    const first = blocks?.[0];
+    if (!blocks || !first) return "only lines";
+    // Plain text takes the look of the block it goes into, so an empty heading stays one.
+    const { selection } = this.controller;
+    const target = selection?.kind === "text" ? this.tree.get(selection.head.blockId)?.block : undefined;
+    const isPlainLine = first.type === (this.#schema?.defaultBlock ?? "paragraph") && first.attrs === undefined;
+    if (isPlainLine && target?.content?.length === 0) blocks = [{ ...first, type: target.type }, ...blocks.slice(1)];
+    const pasted = this.controller.run("insertContent", { blocks });
+    if (pasted.ok) return "pasted";
+    return pasted.error.code === "too_large" ? "too large" : "only lines";
   }
 
   /** Pastes lines as blocks: while suggesting, that can go over a selection across list items, where typed line breaks can't. */
@@ -1214,21 +1233,21 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** The view writes every copy itself: only that can carry the blocks, those not drawn yet, and the same plain text whether drawn or not. */
   #onCopy(event: ClipboardEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.clipboardData) return;
-    const range = this.#selectedRange();
-    if (!range) return;
+    const selected = this.#selectedRange();
+    if (!selected) return;
     event.preventDefault();
     this.readDOMSelection();
-    this.#putCopy(range, event.clipboardData);
+    this.#putCopy(selected.range, event.clipboardData, selected.leftOut);
   }
 
   /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
   #onDragStart(event: DragEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
-    const range = this.#selectedRange();
-    if (!range || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !range.intersectsNode(event.target)) return;
+    const selected = this.#selectedRange();
+    if (!selected || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !selected.range.intersectsNode(event.target)) return;
     this.readDOMSelection();
     this.#dragged = { selection: this.controller.selection, key: Math.random().toString(36) };
-    this.#putCopy(range, event.dataTransfer);
+    this.#putCopy(selected.range, event.dataTransfer, selected.leftOut);
     event.dataTransfer.setData(DRAG_TYPE, this.#dragged.key);
   }
 
@@ -1261,30 +1280,29 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return range && this.root.contains(range.startContainer) ? this.mapping.pointFromDOM(range.startContainer, range.startOffset) : null;
   }
 
-  #selectedRange(): Range | null {
+  /** What a copy or drag takes of the selection, and the blocks it only touches, which are left out. */
+  #selectedRange(): ReturnType<typeof withoutTouchedBlocks> | null {
     const sel = this.root.ownerDocument.getSelection();
-    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? withoutTouchedBlocks(sel.getRangeAt(0), this.root) : null;
   }
 
   /**
    * Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. False when it
-   * can't be had as blocks: part of a table, or a read-only selection that runs on into the page around the editor.
+   * can't be had as blocks, without those in `leftOut`: part of a table, or a read-only selection that runs on into the page around the editor.
    */
-  #putCopy(range: Range, data: DataTransfer): boolean {
+  #putCopy(range: Range, data: DataTransfer, leftOut: readonly Element[] = []): boolean {
     const content = this.#contentOf(range);
     resolveAddresses(content, this.root.ownerDocument.baseURI);
     const isInside = this.root.contains(range.commonAncestorContainer);
-    data.setData("text/plain", isInside || this.#coversPlaceholder(range) ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString());
+    // Text of the page around the editor is only in the browser's own, which can leave out blocks that are off screen.
+    const text = isInside ? null : this.root.ownerDocument.getSelection()!.toString();
+    data.setData("text/plain", text === null || lettersIn(text) < lettersIn(shownTextOf(content)) ? plainTextOf(content) : text);
     data.setData("text/html", htmlOf(content));
     const { doc, selection, schema } = this.controller;
-    const blocks = schema && isInside ? copiedBlocks(doc, selection, schema) : null;
+    const blocks = schema && isInside ? copiedBlocks(doc, selection, schema, leftOut.map((block) => block.getAttribute(BLOCK_ATTR)!)) : null;
     const written = blocks && writeBlocks(blocks, this.root.ownerDocument.baseURI);
     if (written) data.setData(BLOCKS_TYPE, written);
     return !!written;
-  }
-
-  #coversPlaceholder(range: Range): boolean {
-    return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
   }
 
   /**

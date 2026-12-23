@@ -4,18 +4,19 @@ import type { Schema } from "./create-schema.ts";
 import { blockOf, outermostOf, viewOf } from "./doc-index.ts";
 import { holdsOnlyFormerPlaces, withoutFormerPlaces } from "./former-place.ts";
 import { contentLength, withMarks } from "./inline.ts";
-import type { Block, Doc, Inline, Point, Selection } from "./model.ts";
+import type { Block, BlockId, Doc, Inline, Selection } from "./model.ts";
 import { isReviewMark } from "./review.ts";
 import { checkSelection, orderedRange } from "./selection.ts";
 import { outermostUnknownBlock } from "./unknown.ts";
 
 /**
  * The selected blocks as they are, with everything on them the schema doesn't know, but without comments and
- * suggestions, which belong to this document. Part of the text of one block is a default block, as it is only text.
+ * suggestions, which belong to this document, and without the blocks `leftOut` (ones the selection reaches but holds
+ * nothing of). Part of the text of one block is a default block, as it is only text.
  * Null when nothing is selected, or what is selected can't stand on its own: cells or rows without their table, or part
  * of a block of unknown type.
  */
-export function copiedBlocks(doc: Doc, selection: Selection, schema: Schema): readonly Block[] | null {
+export function copiedBlocks(doc: Doc, selection: Selection, schema: Schema, leftOut: readonly BlockId[] = []): readonly Block[] | null {
   if (!checkSelection(doc, selection).ok) return null;
   const view = viewOf(doc);
   let blocks: readonly Block[] | null;
@@ -27,15 +28,16 @@ export function copiedBlocks(doc: Doc, selection: Selection, schema: Schema): re
     if (from.blockId === to.blockId && from.offset === to.offset) return null;
     if ([from, to].some(({ blockId }) => outermostUnknownBlock(view, schema, blockId) !== null)) return null;
     blocks = contentBetween(doc.blocks, from, to, schema);
+    if (blocks && leftOut.length > 0) blocks = without(blocks, new Set(leftOut));
     const only = blocks?.length === 1 ? blocks[0]! : undefined;
-    if (only?.content && !isWhole(blockOf(view, only.id)!, from, to)) blocks = [{ id: only.id, type: schema.defaultBlock, content: only.content }];
+    if (only?.content && contentLength(only.content) < contentLength(blockOf(view, only.id)!.content!)) blocks = [{ id: only.id, type: schema.defaultBlock, content: only.content }];
   }
   if (!blocks || blocks.every(holdsOnlyFormerPlaces)) return null;
   return withoutFormerPlaces({ blocks }).blocks.map(withoutReview);
 }
 
-function isWhole(block: Block, from: Point, to: Point): boolean {
-  return from.offset === 0 && to.offset === contentLength(block.content!);
+function without(blocks: readonly Block[], leftOut: ReadonlySet<BlockId>): Block[] {
+  return blocks.filter(({ id }) => !leftOut.has(id)).map((block) => (block.children ? { ...block, children: without(block.children, leftOut) } : block));
 }
 
 function withoutReview({ suggestion: _, ...block }: Block): Block {
