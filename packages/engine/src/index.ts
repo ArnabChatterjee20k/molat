@@ -46,6 +46,7 @@ export {
   undo,
 } from "./commands.ts";
 export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
+export { copiedBlocks } from "./copied-blocks.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
 export { skipDeletedText } from "./suggest.ts";

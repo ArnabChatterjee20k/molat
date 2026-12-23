@@ -49,7 +49,7 @@ export interface Editor extends EditorController {
    */
   repairTables(): Result;
   /** Typed form of `run`. */
-  command<N extends CommandName>(name: N, ...args: CommandArgs[N] extends undefined ? [] : [CommandArgs[N]]): Result;
+  command<N extends CommandName>(name: N, ...args: undefined extends CommandArgs[N] ? [CommandArgs[N]?] : [CommandArgs[N]]): Result;
 }
 
 const localUser: Actor = { kind: "user", id: "local" };

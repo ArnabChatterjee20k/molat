@@ -93,6 +93,7 @@ import {
   MAX_INSERT_TEXT,
   readSlice,
   tooLarge,
+  type Slice,
 } from "./insert-content.ts";
 import {
   checkReviewedTextEdit,
@@ -145,7 +146,8 @@ export interface CommandArgs {
   replaceText: { readonly ranges: readonly TextRange[]; readonly text: string };
   deleteBackward: undefined;
   deleteForward: undefined;
-  deleteSelection: undefined;
+  /** A range leaves blocks and atoms the schema doesn't know in place, unless `removesUnknown`: a cut that has put them on the clipboard. While suggesting they always stay. */
+  deleteSelection: { readonly removesUnknown?: boolean } | undefined;
   replaceSelectedBlocks: undefined;
   splitBlock: undefined;
   joinBackward: undefined;
@@ -167,8 +169,12 @@ export interface CommandArgs {
   outdent: undefined;
   insertHardBreak: undefined;
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
-  /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
-  insertContent: { readonly blocks: readonly Block[] };
+  /**
+   * Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. `isCopied`: they are from
+   * `copiedBlocks`, so what the schema doesn't know in them is kept (except while suggesting), and a whole block pasted
+   * in an empty default block takes its place.
+   */
+  insertContent: { readonly blocks: readonly Block[]; readonly isCopied?: boolean };
   /**
    * Moves the text between two points, or with `isCopy` a copy of it, to the caret `to`, as one undo step, and selects
    * it there. Moved text keeps its comments and suggestions; a copy has neither. Refused when `to` is within the text.
@@ -1047,11 +1053,16 @@ function isExactlyUnknownAtom(d: Draft, from: Point, to: Point): boolean {
  * range, before any atom kept there. `isExplicit` is Backspace, Delete or deleteSelection: a range
  * that is exactly one unknown atom is removed then; typing, Enter and inserts leave it.
  */
-function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void {
+function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true, removesUnknown = false): void {
+  const removes = removesUnknown && !d.suggest;
+  const removeInline = (blockId: BlockId, offset: number, length: number): void => {
+    if (removes) step(d, { type: "remove_inline", blockId, offset, length });
+    else removeInlineKeepingUnknownAtoms(d, blockId, offset, length);
+  };
   if (from.blockId === to.blockId) {
     const hasRange = to.offset > from.offset;
     if (isExplicit && isExactlyUnknownAtom(d, from, to)) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: 1 });
-    else if (hasRange) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, to.offset - from.offset);
+    else if (hasRange) removeInline(from.blockId, from.offset, to.offset - from.offset);
     // A suggested deletion leaves the text in place: the caret goes after it, where a replacement is typed.
     setCaret(d, d.suggest && hasRange ? { blockId: from.blockId, offset: to.offset - d.suggest.removedCount } : from);
     return;
@@ -1069,11 +1080,11 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   }
   // While suggesting, the whole range is one suggestion: one deletion id, its join, and the text typed in its place.
   const deletion = d.suggest ? startRangeDeletion(d.suggest) : undefined;
-  if (to.offset > 0) removeInlineKeepingUnknownAtoms(d, to.blockId, 0, to.offset);
+  if (to.offset > 0) removeInline(to.blockId, 0, to.offset);
   // While suggesting: how much of the last block's range is still there, struck (the rest was the actor's own text, removed).
   const toStruck = d.suggest && to.offset > 0 ? to.offset - d.suggest.removedCount : 0;
   const fromLength = lengthOf(d, from.blockId);
-  if (fromLength > from.offset) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, fromLength - from.offset);
+  if (fromLength > from.offset) removeInline(from.blockId, from.offset, fromLength - from.offset);
   // Tables holding either end keep their rows and cells: covered cells and captions are emptied.
   const partTables = new Set<BlockId>();
   for (const end of [from.blockId, to.blockId]) {
@@ -1090,10 +1101,10 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
     else if (d.suggest && isGone(current)) current = nextBlock(view(d), current.id, true);
-    else if (!specOf(d, current.type)) {
+    else if (!removes && !specOf(d, current.type)) {
       keepsUnknown = true;
       current = nextBlock(view(d), current.id, true);
-    } else if (unknownBlockIn(d, current) || hasUnknownAtom(d, current) || holdsUnknownAtom(d, current)) {
+    } else if (!removes && (unknownBlockIn(d, current) || hasUnknownAtom(d, current) || holdsUnknownAtom(d, current))) {
       // A table kept for what it holds is a table the range only partly covers: its columns, rows and cells stay, and cells are emptied.
       if (current.type === "table") partTables.add(current.id);
       // A text block kept for an unknown atom keeps only the atoms.
@@ -1201,13 +1212,13 @@ function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" |
   if (point) setCaret(d, point);
 }
 
-function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", isExplicit = true): void {
+function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", isExplicit = true, removesUnknown = false): void {
   const selection = d.selection;
   if (!selection) return notApplicable("Nothing is selected.");
   if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
-  deleteRange(d, from, to, isExplicit);
+  deleteRange(d, from, to, isExplicit, removesUnknown);
 }
 
 /**
@@ -2232,7 +2243,7 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
 }
 
 function insertContentCommand(d: Draft, args: Record<string, unknown>): void {
-  const slice = readSlice(args);
+  const slice: Slice = { ...readSlice(args), isCopied: args.isCopied === true };
   if (slice.blocks.length === 0) return;
   replaceSelectionWithCaret(d);
   const point = requireCaret(d);
@@ -2866,7 +2877,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   replaceText: replaceTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
-  deleteSelection: (d: Draft) => deleteSelectionCommand(d),
+  deleteSelection: (d: Draft, args: Record<string, unknown>) => deleteSelectionCommand(d, "before", true, args.removesUnknown === true),
   replaceSelectedBlocks: replaceSelectedBlocksCommand,
   splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
