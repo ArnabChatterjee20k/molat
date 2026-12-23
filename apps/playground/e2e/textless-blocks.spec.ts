@@ -476,6 +476,47 @@ test("arrows go from one end to the other past images and dividers, and stay at 
   }
 });
 
+test("keys act on each image of a row, also at the start and end of the document", async ({ page, inputMode }) => {
+  for (const [around, kept] of [[[paragraph("above", "one"), paragraph("below", "two")], ["one", "two"]], [[paragraph("below", "two")], ["two"]], [[paragraph("above", "one")], ["one"]], [[paragraph("above", ""), paragraph("below", "")], ["", ""]]] as const) {
+    const isBelow = around[0]!.id === "below";
+    const document = [...(isBelow ? [] : [around[0]!]), image("1"), image("2"), image("3"), ...(isBelow ? around : around.slice(1))];
+    await openWith(page, inputMode, document);
+    const before = await outline(page);
+    for (const id of ["1", "2", "3"]) {
+      for (const [key, isReplaced] of [["Backspace", false], ["Delete", false], ["Enter", true], ["Q", true]] as const) {
+        await block(page, id).click();
+        await settle(page);
+        await page.keyboard.press(key);
+        await settle(page);
+        const now = await outline(page);
+        const name = `${key} on ${id} in ${before.join("|")}`;
+        expect(now.filter((text) => text === "<image>"), name).toHaveLength(2);
+        const text = now.filter((each) => each !== "<image>");
+        if (isReplaced) expect(text.join("|"), name).not.toBe(kept.join("|"));
+        for (const line of kept) expect(text, name).toContain(line);
+        await page.keyboard.press("ControlOrMeta+z");
+        expect(await outline(page), name).toEqual(before);
+      }
+    }
+  }
+});
+
+test("Shift with an arrow goes on from an image of a row to the text beside it", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [paragraph("top", "zero"), paragraph("above", "one"), image("1"), image("2"), image("3"), paragraph("below", "two")]);
+  await block(page, "2").click();
+  await page.keyboard.press("Shift+ArrowUp");
+  await settle(page);
+  await page.keyboard.press("Backspace");
+  expect((await outline(page)).filter((text) => text === "<image>")).toHaveLength(3);
+  await page.keyboard.press("ControlOrMeta+z");
+  await block(page, "2").click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await settle(page);
+  await page.keyboard.press("Backspace");
+  const [first, second] = await outline(page);
+  expect([first, second]).toEqual(["zero", expect.stringMatching(/^one/)]);
+});
+
 test("an image stays selected while someone else writes in the text beside the row", async ({ page, inputMode }) => {
   await openWith(page, inputMode, [paragraph("above", "one"), image("1"), image("2"), image("3")]);
   await block(page, "2").click();

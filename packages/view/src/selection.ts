@@ -404,15 +404,15 @@ export class SelectionMapping {
   }
 
   /**
-   * A caret in the nearest text that shows, for blocks with other blocks without text on both sides, as the middle one
-   * of three images. Chromium keeps no selection there: the next key would act at the start of the document. Null when
-   * there is text beside them, for cells, or in a document without text.
+   * A caret in the nearest text that shows, for blocks without text right before them, as the second of two images.
+   * There, Chromium sends no input for a key, or with no text after them either, moves the selection to the start of the
+   * document. Null when there is text right before them, for cells, or in a document without text.
    */
   #caretNear({ blockIds }: Selection & { kind: "blocks" }, around: Range): Range | null {
     if (isTableStructureType(this.#tree.get(blockIds[0]!)?.block.type ?? "")) return null;
     const { startContainer, startOffset, endContainer, endOffset } = around;
-    const [before, after] = [this.#blockBefore(startContainer, startOffset, isLeaf), this.#blockAfter(endContainer, endOffset, isLeaf)];
-    if ((before && isShownText(before)) || (after && isShownText(after))) return null;
+    const before = this.#blockBefore(startContainer, startOffset, isLeaf);
+    if (before && isShownText(before)) return null;
     const textBefore = this.#blockBefore(startContainer, startOffset, isShownText);
     const near = textBefore ?? this.#blockAfter(endContainer, endOffset, isShownText);
     if (!near) return null;
