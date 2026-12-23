@@ -51,6 +51,14 @@ describe("presence", () => {
     expect(b!.presence.peers()[0]).toMatchObject({ actor: alice, isAgent: false });
   });
 
+  it("names the actor present under a client id, and nobody once they left", () => {
+    const [a, b] = room([alice, agent]);
+    expect(a!.presence.actorOf(b!.ydoc.clientID)).toEqual(agent);
+    expect(a!.presence.actorOf(99)).toBeUndefined();
+    b!.presence.destroy();
+    expect(a!.presence.actorOf(b!.ydoc.clientID)).toBeUndefined();
+  });
+
   it("a remote cursor stays on the same character while others type before it", () => {
     const [a, b] = room([alice, agent]);
     const bindingA = a!.binding;

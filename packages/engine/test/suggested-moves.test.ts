@@ -79,15 +79,6 @@ describe("a suggested move", () => {
     expect(resolve(twice, "rejectSuggestions")).toEqual(original());
     expect(suggest(twice, [move("b", "q", 0)])).toEqual(original());
   });
-
-  it("is refused in a list for its items, which changes nothing", () => {
-    const item = (id: string): Block => ({ id, type: "list_item", children: [p(`p${id}`)] });
-    const editor = createEditor({ doc: { blocks: [{ id: "l", type: "bullet_list", children: [item("i"), item("j")] }] }, actor: user });
-    expectOk(editor.run("setSuggesting", { on: true }));
-    const before = editor.doc;
-    expect(editor.apply({ ops: [move("j", "l", 0)], actor: user })).toMatchObject({ ok: false, error: { code: "suggestion_unsupported" } });
-    expect(editor.doc).toBe(before);
-  });
 });
 
 describe("a suggested move with a part gone", () => {

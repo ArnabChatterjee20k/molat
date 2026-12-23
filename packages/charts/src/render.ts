@@ -47,6 +47,21 @@ const DEFAULT_SIZE: Partial<Record<ChartType, [number, number]>> = {
   donut: [520, 320],
 };
 
+/** Charts whose shape is their own: they are scaled into a space, not redrawn for it. */
+const FIXED_SHAPE: ReadonlySet<ChartType> = new Set(["pie", "donut", "kpi", "sparkline", "table"]);
+
+/**
+ * The `width` and `height` to give renderChart so a chart fills a space of this shape (in any unit), with
+ * labels that read well when it is large, as on a slide. Empty for a chart that keeps its own shape.
+ */
+export function chartSizeIn(type: ChartType | undefined, space: { readonly width: number; readonly height: number }): Pick<RenderOptions, "width" | "height"> {
+  if (type === undefined || FIXED_SHAPE.has(type) || !(space.width > 0) || !(space.height > 0)) return {};
+  const ratio = Math.min(6, Math.max(0.5, space.width / space.height));
+  // Low enough that text is about a slide's caption size, high enough for axis labels and a legend.
+  const height = Math.max(640 / ratio, 220);
+  return { width: height * ratio, height };
+}
+
 type Planner = (table: Table, spec: ChartSpec, context: ChartContext) => ChartPlan;
 
 const PLANNERS: Record<ChartType, Planner> = {
