@@ -8,6 +8,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/convert/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit && tsc -p packages/embeds/tsconfig.json --noEmit && tsc -p packages/backend/tsconfig.json --noEmit && tsc -p packages/backend-conformance/tsconfig.json --noEmit && tsc -p packages/backend-git/tsconfig.json --noEmit && tsc -p packages/backend-molat/tsconfig.json --noEmit && tsc -p packages/pdf/tsconfig.json --noEmit && tsc -p packages/charts/tsconfig.json --noEmit && svelte-check --workspace packages/elements --tsconfig ./tsconfig.frameworks.json --fail-on-warnings && vue-tsc -p packages/elements/tsconfig.frameworks.json --noEmit && node test-support/doc-examples/check-types.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:release": "node test-support/release/smoke.ts",
     "check:embeds": "node test-support/embed-providers/run.ts"
   },
   "devDependencies": {
