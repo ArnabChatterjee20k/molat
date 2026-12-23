@@ -39,6 +39,15 @@ describe("mergeCells on many cells takes steps that grow linearly with them", ()
   });
 });
 
+it("refuses too many cells without looking them all up", () => {
+  const small = merging(8, 1000, everyCell);
+  const large = merging(128, 1000, everyCell);
+  expect([small(), large()]).toEqual([tooMany, tooMany]);
+  const growth = measureGrowth(small, large, 8);
+  // 16 times the cells. Every name is still read once, to check that it exists.
+  expect(growth.ratio, growth.text).toBeLessThan(8);
+});
+
 function repeated(count: number): (cellIds: string[]) => string[] {
   return (cellIds) => Array.from({ length: count }, (_, i) => cellIds[(i % 2) * 10]!);
 }

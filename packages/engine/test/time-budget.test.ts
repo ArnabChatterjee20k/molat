@@ -29,9 +29,12 @@ describe("timeFastest", () => {
   it("runs three times by default and returns the last result with the fastest time", () => {
     const delays = [100, 1, 80];
     let calls = 0;
+    const cpuMs = () => (process.cpuUsage().user + process.cpuUsage().system) / 1000;
     const { ms, value } = timeFastest(() => {
+      // Busy for this long by both clocks, as the time returned is the lower one.
       const until = performance.now() + delays[calls]!;
-      while (performance.now() < until) continue;
+      const cpuUntil = cpuMs() + delays[calls]!;
+      while (performance.now() < until || cpuMs() < cpuUntil) continue;
       return calls++;
     });
     expect(calls).toBe(3);
