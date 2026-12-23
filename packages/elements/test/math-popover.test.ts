@@ -117,7 +117,7 @@ describe("<molat-math-popover>", () => {
     popover.edit();
     const { field, type, press, note } = parts;
     type("z");
-    editor.apply({ ops: [{ type: "remove_block", blockId: "m" }], actor: { kind: "user", id: "ben" }, origin: "remote" });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "m" }], actor: { kind: "user", id: "ben" } });
     await settle();
     await press("Enter");
     expect(popover.isOpen).toBe(true);
