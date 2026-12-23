@@ -8,6 +8,7 @@ import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatCommentPanel } from "../comment-panel.ts";
 import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
+import type { MolatFindBar } from "../find-bar.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
@@ -84,6 +85,7 @@ export interface MolatElements {
   "molat-editor": { element: MolatEditor; props: MolatEditorProps; events: MolatEditorEventMap };
   "molat-toolbar": { element: MolatToolbar; props: LinkingChromeProps; events: {} };
   "molat-bubble-menu": { element: MolatBubbleMenu; props: LinkingChromeProps; events: {} };
+  "molat-find-bar": { element: MolatFindBar; props: ChromeProps; events: {} };
   "molat-link-popover": { element: MolatLinkPopover; props: ChromeProps; events: {} };
   "molat-comment-popover": { element: MolatCommentPopover; props: CommentsProps; events: {} };
   "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };

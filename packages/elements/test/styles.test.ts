@@ -63,6 +63,12 @@ describe("styles.css", () => {
     expect(slash.body).toMatch(/animation:\s*none/);
   });
 
+  test("the find bar never animates", () => {
+    const bar = rules().filter(({ selector }) => selector.includes("molat-find"));
+    expect(bar.length).toBeGreaterThan(0);
+    for (const { selector, body } of bar) expect(body, selector).not.toMatch(/\b(transition|animation)\s*:/);
+  });
+
   test("the bubble menu grows from the selection at 0.97 over 150ms, and leaves faster", () => {
     const content = rules().find(({ selector, body }) => selector.startsWith(".molat-bubble-menu-content,") && body.includes("transform-origin"))!;
     expect(content.body).toMatch(/transform-origin:\s*var\(--transform-origin\)/);

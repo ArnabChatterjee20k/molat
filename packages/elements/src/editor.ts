@@ -8,6 +8,7 @@ import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts"
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 import { trackInput } from "./input-modality.ts";
 import { listenForCommentShortcut } from "./comment-shortcut.ts";
+import { listenForFindShortcuts } from "./find-shortcuts.ts";
 import { listenForLinkShortcut } from "./link-shortcut.ts";
 import { listenForSuggestionShortcuts } from "./suggestion-shortcuts.ts";
 import { listenForMenuShortcut } from "./menu-shortcut.ts";
@@ -502,6 +503,7 @@ export class MolatEditor extends ElementBase {
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
+    listenForFindShortcuts(this, surface, controller, this.#view);
     listenForLinkShortcut(this, surface, controller);
     listenForCommentShortcut(this, surface, controller);
     listenForSuggestionShortcuts(surface, controller, this.#view);

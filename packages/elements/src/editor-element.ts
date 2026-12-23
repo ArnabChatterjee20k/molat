@@ -113,7 +113,7 @@ type LinkPopover = Element & { edit(): void; controller?: unknown };
 type CommentPopover = Element & { isAvailable: boolean; start(): boolean; openUnsentReply(thread: string): boolean; controller?: unknown };
 
 /**
- * The popover of `tag` for an element: the one it names with the attribute `attribute="id"`, else the page's
+ * The popover (or bar) of `tag` for an element: the one it names with the attribute `attribute="id"`, else the page's
  * popover with `controller` (by default the element's own), else, with `fallBackToFirst`, the first on its page.
  * `isPopover` tells a defined element from a tag that isn't defined yet.
  */
@@ -155,4 +155,11 @@ export function findCommentPopover(
   fallBackToFirst = true,
 ): CommentPopover | null {
   return findPopover<CommentPopover>(element, controller, fallBackToFirst, "molat-comment-popover", "comment-popover", (candidate) => "start" in candidate);
+}
+
+type FindBar = Element & { open(): void; step(direction: 1 | -1): void; readonly isOpen: boolean; controller?: unknown };
+
+/** The find bar for an element's editor: the one it names with `find-bar="id"`, else the page's bar with `controller`. */
+export function findFindBar(element: Element, controller: unknown): FindBar | null {
+  return findPopover<FindBar>(element, controller, false, "molat-find-bar", "find-bar", (candidate) => "step" in candidate);
 }

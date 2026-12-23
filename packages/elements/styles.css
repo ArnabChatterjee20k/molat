@@ -575,6 +575,88 @@ molat-toolbar .molat-bar {
   gap: 6px;
 }
 
+/* Find bar: has room of its own above the text, so it covers no match in the first lines, which can't scroll clear of it.
+   It stays in sight while the page scrolls, and never animates. */
+
+molat-find-bar {
+  display: block;
+  position: sticky;
+  top: var(--molat-find-bar-top, 8px);
+  z-index: 10;
+  /* Clicks beside the bar reach the text under it. */
+  pointer-events: none;
+}
+
+.molat-find-bar {
+  box-sizing: border-box;
+  width: 400px;
+  max-width: calc(100% - 16px);
+  margin-block-end: 8px;
+  margin-inline: auto 8px;
+  padding: 4px;
+  pointer-events: auto;
+}
+
+.molat-find-bar[hidden],
+.molat-find-row[hidden],
+.molat-find-bar ui-toggle[hidden],
+.molat-find-message:empty {
+  display: none;
+}
+
+.molat-find-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.molat-find-replace {
+  margin-top: 4px;
+  /* The field starts below the one above it. */
+  padding-inline-start: 30px;
+}
+
+.molat-find-input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--molat-hover);
+  color: inherit;
+  font: 400 13px/1 var(--molat-font);
+}
+
+.molat-find-input:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -1px;
+}
+
+.molat-find-count {
+  min-width: 64px;
+  padding: 0 6px;
+  color: var(--molat-text-muted);
+  font-weight: 400;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.molat-find-count[data-none] {
+  color: var(--molat-danger);
+}
+
+.molat-find-message {
+  margin: 0;
+  padding: 6px 8px 4px;
+  color: var(--molat-text-muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+
 /* Link popover */
 
 .molat-link-form,

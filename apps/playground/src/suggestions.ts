@@ -1,7 +1,7 @@
 // Suggestions: the toggle, the card and the panel on one editor, with the memory backend's suggestion details.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatEditor, MolatLinkPopover, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
+import type { MolatEditor, MolatFindBar, MolatLinkPopover, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { createEditor, type Actor, type Block, type BlockSuggestion, type Doc, type Editor, type Mark } from "@molat/engine";
 import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
@@ -90,7 +90,7 @@ const editor = createEditor({ doc, actor: you });
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
 element.controller = editor;
-for (const control of document.querySelectorAll<MolatToolbar | MolatLinkPopover | MolatTableMenu>("molat-toolbar, molat-link-popover, molat-table-menu")) control.controller = editor;
+for (const control of document.querySelectorAll<MolatToolbar | MolatFindBar | MolatLinkPopover | MolatTableMenu>("molat-toolbar, molat-find-bar, molat-link-popover, molat-table-menu")) control.controller = editor;
 const panel = document.getElementById("panel") as MolatSuggestionsPanel;
 panel.controller = editor;
 
