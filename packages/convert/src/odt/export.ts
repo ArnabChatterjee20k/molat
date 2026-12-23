@@ -363,6 +363,8 @@ function listPieces(list: Block, place: Placement, ctx: ExportContext): Piece[] 
     }
     closeItem();
   });
+  // A table that ends the list: an empty rest of the list after it says that the last item holds it.
+  if (continuedId !== undefined && !items) items = el("text:list-header");
   closeList(false);
   return pieces;
 }

@@ -80,6 +80,17 @@ describe("ODT round trip (doc → odt → doc)", () => {
     await expectKept(doc(ul(li(p(text("outer")), ul(li(p(text("inner")), smallTable("deep"), p(text("inner again"))), li(p(text("second inner")))), p(text("outer again"))), li(p(text("last"))))));
   });
 
+  it("keeps a table that ends the last item of a list, at any level", async () => {
+    await expectKept(doc(ul(li(p(text("a"))), li(p(text("b")), smallTable("x"))), p(text("after"))));
+    await expectKept(doc(ol(li(p(text("a")), ul(li(p(text("b")), smallTable("x")))), li(p(text("c")))), p(text("after"))));
+    await expectKept(doc(ol(li(p(text("a")), ul(li(p(text("b")), smallTable("x"))))), smallTable("outside")));
+  });
+
+  it("keeps the alignment of a column with code, a list or an empty cell in it", async () => {
+    const rows = [[p(text("a"))], [codeBlock("b", "ts")], [ul(li(p(text("c"))))], [p()]].map((blocks) => ({ cells: [{ column: 0, blocks }] }));
+    await expectKept(doc(table([column(120, { align: "right" })], rows)));
+  });
+
   it("keeps a table's caption, header rows and columns, widths, alignment and merged cells", async () => {
     await expectKept(
       doc(

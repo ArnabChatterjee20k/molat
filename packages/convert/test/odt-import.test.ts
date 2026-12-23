@@ -275,6 +275,12 @@ describe("ODT import: the worst files, in time", () => {
     },
     "spans nested as deep as XML may": { body: many(300, () => `<text:p>${nested(240, '<text:span text:style-name="Strong_20_Emphasis">', "x", "</text:span>")}</text:p>`) },
     "a long run of continued lists": { body: many(6_000, () => `<text:list text:continue-numbering="true" text:style-name="Molat_20_numbers"><text:list-header>${para("a")}</text:list-header>${item(para("b"))}</text:list>${table(`<table:table-row><table:table-cell/></table:table-row>`)}`), styles: ownNumbers },
+    "one item that goes on many times": { body: `<text:list text:continue-numbering="true" text:style-name="Molat_20_numbers">${item(para("a"))}${"<text:list-header><text:p>b</text:p></text:list-header>".repeat(20_000)}</text:list>`, styles: ownNumbers },
+    "lists that would go on around blocks too deep for them": {
+      body: `<text:list text:style-name="Molat_20_numbers">${item(para("a"))}</text:list>${table(`<table:table-row><table:table-cell/></table:table-row>`)}${nested(99, '<text:section text:name="Blockquote 1">', para("x"), "</text:section>")}${many(25_000, () => `${para("y")}<text:list text:continue-numbering="true" text:style-name="Molat_20_numbers"/>`)}`,
+      styles: ownNumbers,
+    },
+    "bookmarks before many shapes": { body: `<text:p>${many(20_000, (i) => `<text:bookmark text:name="b${i}"/>`)}${`<draw:frame><draw:text-box>${para("s")}</draw:text-box></draw:frame>`.repeat(20_000)}</text:p>` },
     "deeper lists one after another": { body: many(5_000, () => `<text:list text:continue-numbering="true" text:style-name="Bullets">${item(`<text:list>${item(para("x"))}</text:list>`)}</text:list>`) },
     "merged cells that all overlap": { body: table(many(400, () => `<table:table-row>${'<table:table-cell table:number-columns-spanned="50" table:number-rows-spanned="900"/>'.repeat(50)}</table:table-row>`)) },
     "links and bookmarks by the thousand": { body: many(10_000, (i) => `<text:p><text:bookmark text:name="b${i}"/><text:a xlink:href="#b${10_000 - i}">x</text:a><text:a xlink:href="#${"1.".repeat(20)}x|outline">y</text:a></text:p>`) },
@@ -289,6 +295,14 @@ describe("ODT import: the worst files, in time", () => {
     const { ms, value } = await timeFastestAsync(() => importOdt(file));
     expect(ms).toBeLessThan(timeBudgetMs());
     expectValid(value);
+  });
+
+  it.each([
+    ["notes", `<text:p>${"<text:note><text:note-body><text:p>n</text:p></text:note-body></text:note>".repeat(130_000)}</text:p>`],
+    ["paragraphs in a note", `<text:p><text:note><text:note-body>${"<text:p>n</text:p>".repeat(130_000)}</text:note-body></text:note></text:p>`],
+  ])("reads more %s than a function call takes arguments", async (_name, body) => {
+    // The paragraph, a rule, and the notes.
+    expect((await importOdt(buildOdt({ body }))).blocks).toHaveLength(130_002);
   });
 
   it.each([

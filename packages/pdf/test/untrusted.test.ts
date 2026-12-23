@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Block, Inline } from "@molat/engine";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportPdf, maxImages, type SkippedImage } from "../src/index.ts";
-import { parseTrueType } from "../src/fonts/truetype.ts";
+import { parseFont } from "../src/fonts/opentype.ts";
 import { decodeImage, fromDataUrl, imageWork, imageWorkPerImage, maxPngChunks, readImageHeader } from "../src/image.ts";
 import { softMask } from "../src/pdf/document.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
@@ -390,7 +390,7 @@ describe("worst-case input", () => {
   it("refuses a font whose character map overlaps itself, quickly", async () => {
     const groups = Array.from({ length: 20_000 }, () => [0, 0x10ffff, 1] as const);
     const font = buildTestFont({ name: "Overlap", glyphs: asciiGlyphs(), cmapGroups: groups });
-    const { ms, result } = await timed(() => parseTrueType(font, "fonts.regular"));
+    const { ms, result } = await timed(() => parseFont(font, "fonts.regular"));
     expect(result).toMatchObject({ name: "PdfFontError" });
     expect(ms).toBeLessThan(timeBudgetMs());
   });
