@@ -1,7 +1,7 @@
 // Keeps the charts of an editor drawn from the tables they follow: when a document change touches a
 // chart's source table, the chart gets the table as it is now.
 
-import { type ChartSource, type ChartSourceState, findTableBlock, isChartSource, keptChartData, parseChartSource, readChartSource } from "@molat/charts";
+import { type ChartSourceState, findTableBlock, isChartSource, isChartUrlSource, keptChartData, parseChartSource, readChartSource } from "@molat/charts";
 import { findBlock } from "@molat/engine";
 import type { Actor, Block, EditorChange, EditorController, JsonValue } from "@molat/engine";
 import type { MolatChart } from "./chart.ts";
@@ -47,12 +47,13 @@ export function followChartSources(surface: HTMLElement, controller: EditorContr
       const id = element.getAttribute("data-block-id")!;
       const block = findBlock(doc, id);
       const sourceAttr = block?.attrs?.source;
-      if (sourceAttr === undefined || !isChartSource(sourceAttr)) {
+      const source = sourceAttr !== undefined && isChartSource(sourceAttr) ? parseChartSource(sourceAttr) : undefined;
+      // A chart that follows a URL shows what the block stores, which the server keeps current.
+      if (sourceAttr === undefined || source === undefined || isChartUrlSource(source)) {
         readings.delete(element);
         element.sourceState = null;
         continue;
       }
-      const source: ChartSource = parseChartSource(sourceAttr);
       const table = findTableBlock(doc, source.tableId);
       const last = readings.get(element);
       if (last && last.sourceAttr === sourceAttr && last.table === table) continue;

@@ -6,6 +6,7 @@ import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
 import { own } from "./own.ts";
+import { append } from "./append.ts";
 
 export interface Draft {
   type: string;
@@ -286,7 +287,7 @@ function withReviewMarksChecked(drafts: readonly Draft[], keep: boolean): void {
         return marks.length ? ({ ...rest, marks } as Inline) : (rest as Inline);
       });
     }
-    if (draft.children) stack.push(...draft.children);
+    if (draft.children) append(stack, draft.children);
   }
 }
 
@@ -343,10 +344,10 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
       }
       const wrappers = wrappersOf(fitted.type, allowed, schema);
       const wrapper = wrappers.find((type) => !lacksAttr(undefined, own(schema.blocks, type)?.attrs));
-      if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, allowed, schema));
+      if (wrapper) append(result, fitBlock({ type: wrapper, children: [fitted] }, allowed, schema));
       // Only a container that itself lacks an attr can hold it: used, so the text stays and loading the document names the block.
       else if (wrappers[0] && !hasPlace(fitted, allowed, schema)) result.push({ type: wrappers[0], children: [fitted] });
-      else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
+      else if (fitted.children) append(result, fitBlocks(fitted.children, allowed, schema));
       else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {
         result.push({ ...fitted, type: schema.defaultBlock, attrs: {}, content: fitInlines(fitted.content, own(schema.blocks, schema.defaultBlock)!, schema) });
       }

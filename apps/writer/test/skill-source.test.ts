@@ -196,10 +196,8 @@ describe("hostile addresses and bodies", () => {
   });
 
   test("hundreds of KB of one-byte chunks, or of lines, stop at the cap within the time budget", async () => {
-    const make = () => {
-      const chunks = Array.from({ length: 300_000 }, () => bytes("<"));
-      return new Response(streamOf(chunks));
-    };
+    const chunks = Array<Uint8Array>(300_000).fill(bytes("<"));
+    const make = () => new Response(streamOf(chunks));
     await fetchSkillText("https://example.com/a.md", { fetch: fetchWith(make).fetch });
     const { ms, value } = await timeFastestAsync(() => fetchSkillText("https://example.com/a.md", { fetch: fetchWith(make).fetch }));
     expect(!value.ok && value.error.code).toBe("too_large");

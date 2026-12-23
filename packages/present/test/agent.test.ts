@@ -1,4 +1,4 @@
-import { createSchema, createState, readDoc, runAgentEdit, undo, type Actor, type Block, type BlockSuggestion, type Doc, type EditorState, type Result } from "@molat/engine";
+import { createEditor, createSchema, createState, readDoc, runAgentEdit, undo, type Actor, type Block, type BlockSuggestion, type Doc, type EditorState, type Result } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { maxSlideIds, planSlideUpdate, readSlide, slidesOutline, withSpeakerNotes } from "../src/index.ts";
@@ -367,6 +367,66 @@ describe("a deck with pending suggestions", () => {
     expect(errorCode(planSlideUpdate(quoted.doc, { index: 0, body: [p("nb")], expectedBlocks: {} }))).toBe("suggestions_pending");
     const away = stateOf(spot, h("a", 1), { id: "q", type: "blockquote", children: [p("k"), moved] });
     expect(errorCode(planSlideUpdate(away.doc, { index: 0, title: "x", expectedBlocks: {} }))).toBe("suggestions_pending");
+  });
+
+  describe("whose heading and first block are suggested to go into a quote", () => {
+    /** The document after a person in suggestion mode turned the blocks from `from` to `to` into a quote. */
+    const quoted = (blocks: Block[], from: string, to: string): EditorState => {
+      const editor = createEditor({ schema, doc: { blocks }, selection: { kind: "text", anchor: { blockId: from, offset: 0 }, head: { blockId: to, offset: 1 } } });
+      value(editor.run("setSuggesting", { on: true }));
+      value(editor.run("toggleContainer", { type: "blockquote" }));
+      return createState({ schema, doc: editor.doc });
+    };
+    const suggestedSlides = (state: EditorState) => value(slidesOutline(state.doc)).slides.filter((slide) => slide.hasSuggestions).map((slide) => slide.index);
+
+    it("marks that slide, not the one before it, and refuses to replace its parts", () => {
+      const state = quoted([h("one", 1), p("a"), h("two", 1), p("z"), p("y"), h("three", 1), p("c")], "two", "z");
+      expect(value(slidesOutline(state.doc)).slides.map((slide) => slide.blockIds)).toEqual([["one", "a"], ["two", "z", "y"], ["three", "c"]]);
+      expect(suggestedSlides(state)).toEqual([1]);
+      expect(value(readSlide(state.doc, { index: 1 })).slide.hasSuggestions).toBe(true);
+      for (const change of [{ body: [p("new")] }, { body: [] }, { title: "New" }, { title: "New", body: [p("new")] }]) {
+        expect(errorCode(planSlideUpdate(state.doc, { index: 1, ...change, expectedBlocks: {} }))).toBe("suggestions_pending");
+      }
+      // The slides around it take updates as before.
+      expect(value(slidesOutline(update(state, 0, { body: [p("new")] }).doc)).slides[0]!.bodyBlockIds).toEqual(["new"]);
+      expect(value(slidesOutline(update(state, 2, { title: "New" }).doc)).slides[2]!.title).toBe("New");
+    });
+
+    it("marks every slide the quote takes blocks from", () => {
+      expect(suggestedSlides(quoted([h("one", 1), p("a"), p("b"), h("two", 1), p("z"), h("three", 1)], "b", "z"))).toEqual([0, 1]);
+      expect(suggestedSlides(quoted([h("one", 1), p("a"), p("b"), h("two", 1)], "a", "b"))).toEqual([0]);
+    });
+
+    it("refuses a title for a deck that is only a rule, when the rule went into the quote", () => {
+      const spot: Block = { id: "s", type: "paragraph", content: [], suggestion: suggestion("remove", { moved: "r" }) };
+      const { doc } = stateOf(spot, { id: "q", type: "blockquote", children: [{ ...hr("r"), suggestion: suggestion("move", { from: "s" }) }], suggestion: suggestion("insert") });
+      expect(value(slidesOutline(doc)).slides.map((slide) => [slide.blockIds, slide.hasSuggestions])).toEqual([[["r"], true]]);
+      expect(errorCode(planSlideUpdate(doc, { index: 0, title: "New", expectedBlocks: {} }))).toBe("suggestions_pending");
+    });
+
+    it("refuses a title for a slide without one whose only block went into the quote", () => {
+      const state = quoted([h("one", 1), hr("r"), p("x"), h("two", 1)], "x", "x");
+      expect(suggestedSlides(state)).toEqual([1]);
+      expect(errorCode(planSlideUpdate(state.doc, { index: 1, title: "New", expectedBlocks: {} }))).toBe("suggestions_pending");
+    });
+  });
+
+  it("keeps to the slide a block came from when it is suggested to move among another slide's blocks", () => {
+    const spot: Block = { id: "s", type: "paragraph", content: [], suggestion: suggestion("remove", { moved: "m" }) };
+    const moved: Block = { ...p("m"), suggestion: suggestion("move", { from: "s" }) };
+    const { doc } = stateOf(h("a", 1), moved, { ...p("new"), suggestion: suggestion("insert", { suggestion: "s3" }) }, h("b", 1), hr("r"), spot);
+    // The new block is on slide 0; the block that was moved up next to it is still slide 2's.
+    expect(value(slidesOutline(doc)).slides.map((slide) => [slide.blockIds, slide.hasSuggestions])).toEqual([[["a"], true], [["b"], undefined], [["r", "m"], true]]);
+    // A title for slide 2 would land on slide 0, before the moved block.
+    expect(errorCode(planSlideUpdate(doc, { index: 2, title: "New", expectedBlocks: {} }))).toBe("suggestions_pending");
+  });
+
+  it("marks the slide a block was suggested to be moved from, also when it went into a block of another slide", () => {
+    const spot: Block = { id: "s", type: "paragraph", content: [], suggestion: suggestion("remove", { moved: "m" }) };
+    const moved: Block = { ...p("m"), suggestion: suggestion("move", { from: "s" }) };
+    const { doc } = stateOf(h("a", 1), spot, h("b", 1), h("c", 1), { id: "q", type: "blockquote", children: [p("k"), moved] });
+    expect(value(slidesOutline(doc)).slides.map((slide) => [slide.blockIds, slide.hasSuggestions])).toEqual([[["a", "m"], true], [["b"], undefined], [["c", "q"], true]]);
+    for (const index of [0, 2]) expect(errorCode(planSlideUpdate(doc, { index, body: [], expectedBlocks: {} }))).toBe("suggestions_pending");
   });
 
   it("outlines, reads and plans against 8,000 suggested blocks within the time budget", () => {
