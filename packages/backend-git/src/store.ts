@@ -322,20 +322,33 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     if (commits.length === 0) return null;
     // Sizes first, so a past version over the size cap is skipped instead of filling the output of the next command.
     const sizes = (await git(root, ["cat-file", "--batch-check"], undefined, Buffer.from(commits.map((commit) => `${commit}:./${location.relative}\n`).join(""), "utf8"))).toString("utf8");
-    const blobs: string[] = [];
-    let total = 0;
+    const seen = new Set<string>();
+    let batch: string[] = [];
+    let batchBytes = 0;
     for (const line of sizes.split("\n")) {
       // "<object id> blob <size>". Anything else ("<name> missing", a tree) has no text to merge from; a name can hold spaces.
       const found = blobLine.exec(line);
       if (found === null) continue;
-      const size = Number(found[2]);
-      if (size > limits.maxFileBytes || blobs.includes(found[1]!)) continue;
-      // Each answer is its header, the content and a newline; the total stays under the output cap.
-      total += size + 100;
-      if (total > maxGitOutputBytes) break;
-      blobs.push(found[1]!);
+      const blob = found[1]!;
+      // Each answer is its header, the content and a newline.
+      const answerBytes = Number(found[2]) + 100;
+      if (Number(found[2]) > limits.maxFileBytes || answerBytes > maxGitOutputBytes || seen.has(blob)) continue;
+      seen.add(blob);
+      // One command's output stays under the output cap; older versions are read by the next one.
+      if (batchBytes + answerBytes > maxGitOutputBytes) {
+        const base = await blobWithVersion(root, batch, version);
+        if (base !== null) return base;
+        batch = [];
+        batchBytes = 0;
+      }
+      batch.push(blob);
+      batchBytes += answerBytes;
     }
-    if (blobs.length === 0) return null;
+    return batch.length === 0 ? null : blobWithVersion(root, batch, version);
+  }
+
+  /** The bytes of the first of these blobs whose text has this version, or null. */
+  async function blobWithVersion(root: string, blobs: readonly string[], version: string): Promise<Buffer | null> {
     const answer = await git(root, ["cat-file", "--batch"], undefined, Buffer.from(blobs.map((blob) => `${blob}\n`).join(""), "utf8"));
     let at = 0;
     while (at < answer.length) {
@@ -348,7 +361,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       if (at + size > answer.length) break;
       const bytes = answer.subarray(at, at + size);
       at += size + 1;
-      if (size <= limits.maxFileBytes && versionOfBytes(bytes) === version) return Buffer.from(bytes);
+      if (versionOfBytes(bytes) === version) return Buffer.from(bytes);
     }
     return null;
   }

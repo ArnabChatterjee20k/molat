@@ -164,10 +164,27 @@ export class MolatCommentPanel extends EditorElement {
     const openThreads = threads.filter((thread) => !thread.isResolved);
     const resolvedThreads = threads.filter((thread) => thread.isResolved);
     empty.hidden = threads.length > 0 || list?.loadError != null;
-    open.replaceChildren(...this.#items(openThreads, order));
+    const root = this.getRootNode() as Document | ShadowRoot;
+    const focused = root.activeElement instanceof HTMLElement && this.contains(root.activeElement) ? root.activeElement : null;
+    const focusedAt = focused ? this.#listedButtons().indexOf(focused as HTMLButtonElement) : -1;
+    keepOrReplace(open, this.#items(openThreads, order));
     resolved.hidden = resolvedThreads.length === 0;
     resolvedCount.textContent = String(resolvedThreads.length);
-    resolvedList.replaceChildren(...this.#items(resolvedThreads, order));
+    keepOrReplace(resolvedList, this.#items(resolvedThreads, order));
+    if (focused && focusedAt >= 0 && root.activeElement !== focused) this.#focusAgain(focused.dataset["thread"], focusedAt);
+  }
+
+  /** The threads that can have the focus: those in the closed Resolved list can't. */
+  #listedButtons(): HTMLButtonElement[] {
+    const { open, resolved, resolvedList } = this.#parts;
+    return [open, ...(resolved.open && !resolved.hidden ? [resolvedList] : [])].flatMap((list) => [...list.querySelectorAll<HTMLButtonElement>("button[data-thread]")]);
+  }
+
+  /** The focus was on a thread that was drawn again or went away: it goes to that thread, else to the one now in its place. */
+  #focusAgain(thread: string | undefined, index: number): void {
+    const buttons = this.#listedButtons();
+    const next = buttons.find((button) => button.dataset["thread"] === thread) ?? buttons[Math.min(index, buttons.length - 1)];
+    (next ?? (this.#parts.resolved.hidden ? null : this.#parts.resolved.querySelector("summary")))?.focus({ preventScroll: true });
   }
 
   #items(threads: readonly CommentThread[], order: ReadonlyMap<string, number>): HTMLElement[] {
@@ -216,6 +233,22 @@ export class MolatCommentPanel extends EditorElement {
     // With its words gone, this list is the only way back to a reply that wasn't sent.
     if (!isAnchored) findCommentPopover(this, controller, false)?.openUnsentReply(id);
   }
+}
+
+/** Puts `items` in `list`, keeping the elements of those that look the same, so a press or the focus on them goes on. */
+function keepOrReplace(list: HTMLElement, items: readonly HTMLElement[]): void {
+  const threadOf = (item: Element) => item.querySelector<HTMLElement>("button")?.dataset["thread"];
+  const shown = new Map([...list.children].map((item) => [threadOf(item), item]));
+  const next = items.map((item) => {
+    const known = shown.get(threadOf(item));
+    return known?.isEqualNode(item) ? known : item;
+  });
+  const kept = new Set<Element>(next);
+  for (const item of [...list.children]) if (!kept.has(item)) item.remove();
+  // Only an item out of place is moved: moving the focused one would take its focus.
+  next.forEach((item, index) => {
+    if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
+  });
 }
 
 define("molat-comment-panel", MolatCommentPanel);
