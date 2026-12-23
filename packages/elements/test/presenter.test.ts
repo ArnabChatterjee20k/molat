@@ -114,6 +114,14 @@ describe("formatElapsed", () => {
 });
 
 describe("<molat-presenter>", () => {
+  test("a line of a table of contents goes to its slide", async () => {
+    const { element } = await mountElement<MolatPresenter>("<molat-presenter></molat-presenter>", { blocks: [h("agenda", "Agenda"), { id: "toc", type: "table_of_contents" }, h("plan", "Plan"), h("end", "End")] });
+    const link = [...element.querySelectorAll<HTMLElement>(".molat-presenter-current-slide .molat-slide-body a")].find((each) => each.textContent === "End")!;
+    link.click();
+    expect(presenterPart(element, ".molat-presenter-position").textContent).toBe("Slide 3 of 3: End");
+    expect(location.hash).toBe("");
+  });
+
   test("shows the current and next slide and the current slide's notes", async () => {
     const { element } = await mountElement<MolatPresenter>('<molat-presenter channel="talk"></molat-presenter>');
     expect(presenterPart(element, ".molat-presenter-position").textContent).toBe("Slide 1 of 3: Intro");

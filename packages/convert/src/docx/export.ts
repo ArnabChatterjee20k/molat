@@ -6,6 +6,7 @@ import { COMMENT_MARK, DELETION_MARK, type GridCell, INSERTION_MARK, isAuthor, i
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { checkExportSize } from "../export-size.ts";
+import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
 import { columnTwips, headingLevel, pictureExtent, pictureSize } from "../writing.ts";
@@ -194,7 +195,11 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
   };
   const capped = withNestingCapped(doc.blocks);
   const tracked = suggestionsAs === "markup" ? trackedDoc(capped, (current) => withNestingCapped(resolveChartSources(withoutSuggestions(current)).blocks)) : undefined;
-  const blocks = tracked?.blocks ?? capped;
+  // A caption is new, removed or moved with its image.
+  const blocks = withCaptionParagraphs(tracked?.blocks ?? capped, (made, from) => {
+    const change = tracked?.changes.get(from);
+    if (change) tracked?.changes.set(made, change);
+  });
   await loadImages(blocks, ctx, options.loadImage ?? fromDataUrl);
   if (tracked) {
     ctx.review.changes = tracked.changes;

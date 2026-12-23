@@ -257,7 +257,10 @@ class HtmlReader {
     const inner = (element.name === "figure" ? this.figure(element, marks) : this.blocks(element.children, marks)).filter((draft) => draft.content === undefined || draft.content.length > 0);
     const image = inner.find((draft) => draft.type === "image");
     if (image) {
+      const shown = image.attrs?.caption;
       withIdentity(image, element);
+      // Another caption in the element's own attrs wins; the one that was shown follows as text.
+      if (typeof shown === "string" && shown !== image.attrs?.caption) inner.splice(inner.indexOf(image) + 1, 0, { type: "paragraph", content: [{ text: shown }] });
       return inner;
     }
     const named = withIdentity({ type: "image" }, element);
