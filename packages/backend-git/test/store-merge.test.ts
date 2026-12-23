@@ -306,6 +306,57 @@ describe("a save after the file changed outside the editor, inside lists and tab
         expect(title).toMatchObject({ result: "saved", texts: ["Journal", "Wednesday", "standup", "wed", "Tuesday", "standup", "tue"] });
       });
 
+      describe("one saved before, the other typed later", () => {
+        /** `first` is saved from the editor, so its ids are in the file; `second` is typed after it, and `change` made outside once that is loaded. */
+        async function saveAfter(first: string, second: string, change: (file: string) => string, edit: (doc: Doc) => Doc) {
+          const repo = newRepo();
+          const store = storeFor(repo);
+          const file = join(repo.root, "note.md");
+          writeFileSync(file, first);
+          const opened = (await store.load("note"))!;
+          await store.save("note", { blocks: [{ ...opened.doc.blocks[0]!, content: [{ text: "Journal" }] }, ...opened.doc.blocks.slice(1)] }, opened.version);
+          writeFileSync(file, readFileSync(file, "utf8") + second);
+          const loaded = (await store.load("note"))!;
+          const outside = change(readFileSync(file, "utf8"));
+          writeFileSync(file, outside);
+          const result = await store.save("note", edit(loaded.doc), loaded.version).then(() => "saved", (error: { kind: string }) => error.kind);
+          return { result, isUntouched: readFileSync(file, "utf8") === outside, texts: texts((await store.load("note"))!.doc) };
+        }
+        const refused = { result: "conflict", isUntouched: true };
+        const monday = `${log}## Monday\n\n- [ ] standup\n- [ ] mon\n`;
+        const inList = (at: number, change: (items: readonly Block[]) => readonly Block[]) => (doc: Doc): Doc => ({ blocks: doc.blocks.map((block, index) => (index === at ? { ...block, children: change(block.children!) as Block[] } : block)) });
+        const added: Block = { id: "new", type: "task_item", attrs: { checked: false }, children: [para("newp", "NEW")] };
+        const typeAbove = (file: string): string => file.replace("- [ ] standup", "- [ ] first\n- [ ] standup");
+
+        test("is a conflict when a line typed above the first took its list's id", async () => {
+          expect(await saveAfter(monday, `\n${tuesday}`, typeAbove, inList(2, (items) => [...items, added]))).toMatchObject(refused);
+          expect(await saveAfter(monday, `\n${tuesday}`, typeAbove, inList(2, (items) => items.slice(0, 1)))).toMatchObject(refused);
+        });
+
+        test("is a conflict when the first one's section was removed", async () => {
+          const removeMonday = (file: string): string => file.slice(0, file.indexOf("## Monday")) + file.slice(file.indexOf("## Tuesday"));
+          expect(await saveAfter(monday, `\n${tuesday}`, removeMonday, tick(2))).toMatchObject(refused);
+        });
+
+        test("is a conflict when the first one was removed", async () => {
+          const removeMilk = (file: string): string => file.replace(/- \[ \] milk <.*\n/, "");
+          const milk = `${log}- [ ] one <!-- b:l/i1/p1 -->\n- [ ] milk\n`;
+          expect(await saveAfter(milk, "- [ ] milk\n", removeMilk, inList(1, (items) => [items[0]!, items[2]!]))).toMatchObject(refused);
+          expect(await saveAfter(milk, "- [ ] milk\n", removeMilk, inList(1, (items) => [items[0]!, { ...items[1]!, attrs: { checked: true } }, items[2]!]))).toMatchObject(refused);
+        });
+
+        test("is a conflict when a section was copied above with its ids", async () => {
+          const copyMonday = (file: string): string => file.replace("## Monday", `${file.slice(file.indexOf("## Monday"))}\n## Monday`);
+          expect(await saveAfter(monday, "", copyMonday, tick(2))).toMatchObject(refused);
+        });
+
+        test("merges when every one was saved and a day is typed above", async () => {
+          const typeDay = (file: string): string => file.replace("## Monday", "## Wednesday\n\n- [ ] standup\n- [ ] wed\n\n## Monday");
+          const merged = await saveAfter(`${monday}\n${tuesday}`, "", typeDay, inList(4, (items) => [{ ...items[0]!, attrs: { checked: true } }, ...items.slice(1), added]));
+          expect(merged).toMatchObject({ result: "saved", texts: ["Journal", "Wednesday", "standup", "wed", "Monday", "standup", "mon", "Tuesday", "standup", "tue", "NEW"] });
+        });
+      });
+
       test("merges while they are where they were", async () => {
         const monday = "## Monday\n\n- [ ] standup\n- [ ] mon\n";
         const saved = await saveOver(`${log}${tuesday}\n${monday}`, `${log}${tuesday}\n${monday}\nOutside.\n`, tick(2));

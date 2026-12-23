@@ -3,7 +3,6 @@ import { BackendError } from "@molat/backend";
 import { createBlockId, ok, type BlockId, type Doc, type Result, type SchemaSpec } from "@molat/engine";
 import { fromMarkdown, toMarkdown } from "@molat/format";
 import { leadingPartOf } from "./front-matter.ts";
-import type { NamedDoc } from "./repeated-blocks.ts";
 import { withStableIds } from "./stable-ids.ts";
 
 export interface MarkdownFileReadOptions {
@@ -16,7 +15,7 @@ export interface MarkdownFileReadOptions {
   readonly keepReviewMarks?: boolean;
 }
 
-function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Result<NamedDoc> {
+function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Result<ReturnType<typeof withStableIds>> {
   const made = new Set<BlockId>();
   const read = fromMarkdown(markdown, options.schema, {
     createId: () => {
@@ -32,7 +31,7 @@ function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Resul
 }
 
 /** The document in a file's text (blocks without an id get the same one on every read), and its leading part (front matter), which a save keeps. */
-export function readMarkdownFile(text: string, options: MarkdownFileReadOptions): NamedDoc & { readonly leading: string } {
+export function readMarkdownFile(text: string, options: MarkdownFileReadOptions): ReturnType<typeof withStableIds> & { readonly leading: string } {
   const leading = leadingPartOf(text);
   const result = readMarkdown(text.slice(leading.length), options);
   if (!result.ok) {
