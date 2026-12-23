@@ -3413,7 +3413,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     ops.push(...settleAwaitingTypes());
     for (const [segment, pieces] of rebuilt) {
       const { boundary } = segment;
-      if (boundary === null || isShownSegment(segment)) continue;
+      if (boundary === null || (isShownSegment(segment) && !isStray(boundary.block))) continue;
       let offset = 0;
       for (const piece of pieces) {
         const from = piece.origin?.segment.boundary?.block;
@@ -3436,7 +3436,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * Text that was shown until a remote change and is now in the segment of a block that isn't, from
    * `offset` on. A join deletes what lies between the two blocks' texts. When someone split a removed
    * block there at the same moment, their boundary is still in the way: the joined text is behind it,
-   * in a block that went with the rest (#787).
+   * in a block that went with the rest (#787), or is shown in a removed container's place (#775).
    */
   let strayTexts: { readonly key: string; readonly token: string; readonly offset: number }[] = [];
   const returnStrayText = (): void => {
@@ -3445,12 +3445,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const { key, token, offset } of found) {
       const shared = sharedTexts.get(key);
       const segment = shared?.segments.segmentOf(token);
-      if (shared === undefined || segment === undefined || isShownSegment(segment) || offset > segment.length) continue;
+      if (shared === undefined || segment === undefined || offset > segment.length) continue;
+      const isShown = isShownSegment(segment);
+      if (isShown && !isStray(segment.boundary!.block)) continue;
       const { segments, text } = shared;
       let ordinal = segments.ordinal(segment) - 1;
-      while (ordinal >= 0 && !isShownSegment(segments.at(ordinal)!)) ordinal--;
+      let isJoinedAcross = segment.joined.length > 0;
+      while (ordinal >= 0 && !isShownSegment(segments.at(ordinal)!)) {
+        const between = segments.at(ordinal)!.boundary?.block;
+        isJoinedAcross &&= between !== undefined && removedPlaces.has(positions.get(between)?.parent ?? "");
+        ordinal--;
+      }
       const before = segments.at(ordinal);
       if (ordinal < 0 || before === undefined) continue;
+      // In a removed container's place it stays, unless it was joined into the block before: that join also deleted
+      // the boundaries it saw in between, where removing a block keeps them.
+      if (isShown && !isJoinedAcross) continue;
       // As a join does: what lies between goes, with what was typed in blocks that are gone.
       const from = segments.startOf(before) + before.size;
       // Not one of this binding's own transactions: the editor hears of it like of any other change.

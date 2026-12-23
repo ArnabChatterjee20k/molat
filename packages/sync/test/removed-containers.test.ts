@@ -6,7 +6,8 @@ import type { Block, Doc } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf } from "../src/layout.ts";
 import { LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
-import { paragraph, Session } from "./support/session.ts";
+import { Pair } from "./support/editor-pair.ts";
+import { paragraph, Session, shown } from "./support/session.ts";
 
 const counted = await loadCounted(() => import("../src/index.ts"));
 
@@ -48,6 +49,26 @@ describe("a block put into a container someone else removes", () => {
   it("goes to the nearest block around it that takes it", () => {
     const { people } = whileRemoved([quote("out", paragraph("b", "B"), quote("in", paragraph("a", "A")), paragraph("c", "C")), paragraph("x", "X")], "in", [{ type: "move_block", blockId: "x", parentId: "in", index: 0 }]);
     expect(shape(people[0]!.editor.doc)).toEqual([{ out: ["b", "x", "c"] }]);
+  });
+
+  it.each([[0, 1], [1, 0]])("keeps text that the remover joined across the container while someone split a block in it (person %i removes)", (remover, other) => {
+    const session = new Session(2, [paragraph("a", "one"), quote("q", paragraph("x", "quoted")), paragraph("b", "two")]);
+    session.remove(remover, "q");
+    session.join(remover, "b");
+    session.edit(other, { type: "split_block", blockId: "x", offset: 3, newBlockId: "n" });
+    session.sync();
+    expect(shown(session.blocks(0))).toEqual(["a:one", "n:two"]);
+  });
+
+  it("stays where the container was when it was joined and split in there, also for someone who can write", () => {
+    const pair = new Pair([paragraph("a", "one"), quote("q", paragraph("x", "quoted")), paragraph("b", "two")]);
+    const [remover, other] = [pair.sides[0].editor, pair.sides[1].editor];
+    remover.apply({ ops: [{ type: "remove_block", blockId: "q" }], actor: remover.actor });
+    other.apply({ ops: [{ type: "merge_block", blockId: "b", intoBlockId: "x" }], actor: other.actor });
+    other.apply({ ops: [{ type: "split_block", blockId: "x", offset: 6, newBlockId: "n" }], actor: other.actor });
+    pair.settle();
+    pair.expectEditorsMatch();
+    for (const { editor } of pair.sides) expect(shown(editor.doc.blocks)).toEqual(["a:one", "n:two"]);
   });
 
   it("stays hidden when nothing is in it", () => {

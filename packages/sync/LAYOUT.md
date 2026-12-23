@@ -121,7 +121,10 @@ between the two texts. The other person's new boundary isn't in that, so the joi
 the boundary of a block that was removed with the rest, where nothing shows it (#787). A binding that
 hears of such a change notes it, and `returnStrayText` deletes that boundary and what else lies between, as
 the join would have. The text is then where the join put it, and nothing is copied. `bindEditor`
-calls it when `canWrite` is set; replicas that do so at once delete the same items, and agree.
+calls it when `canWrite` is set; replicas that do so at once delete the same items, and agree. A block split off in a
+removed container shows in that one's place (see "Removed containers"). Its text goes back in the same way when a join put it in the
+block before. It has a joined block's name then, and only blocks split off like it lie between: a join deletes the
+boundaries it sees there, and removing a block keeps them.
 
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text
