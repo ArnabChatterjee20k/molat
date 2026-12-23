@@ -11,7 +11,7 @@ import type { AttrSpec } from "./schema.ts";
 const reviewMarks = new Set([COMMENT_MARK, DELETION_MARK, INSERTION_MARK]);
 
 /** What every empty text block hashes to, whatever its type: it held nothing to lose. */
-const EMPTY_LINE_HASH = hashString("empty line");
+export const EMPTY_LINE_HASH = hashString("empty line");
 
 /** The hashes of blocks that no longer change in place. */
 interface KnownHashes {
@@ -82,6 +82,8 @@ const hashesWithoutSchema = new WeakMap<Block, string>();
 export function hasChangedSinceMarked(block: Block, schema: Schema): boolean {
   const marked = hashWhenMarked(block);
   if (marked === undefined) return false;
+  // Text that was struck before the line was marked counted as gone.
+  if (marked === EMPTY_LINE_HASH && block.content?.every((inline) => inline.marks?.some((mark) => mark.type === DELETION_MARK))) return false;
   let known = hashes.get(schema);
   if (!known) hashes.set(schema, (known = new WeakMap()));
   return !matchesRemovalHash(block, marked, schema, known, hashesWithoutSchema);

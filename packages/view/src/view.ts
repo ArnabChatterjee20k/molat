@@ -512,8 +512,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
 
   render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void {
     if (this.tree.hasDeferred) this.#materializeSelection();
+    const focusedLine = this.#contents.focusedLine();
     this.tree.update(this.controller.doc.blocks, force, preview);
-    this.#contents.update(this.controller.doc.blocks);
+    this.#contents.update(this.controller.doc.blocks, focusedLine);
     this.#foundText.refresh(this.tree.lastRendered, preview?.blockId);
     this.#markSelectedBlocks();
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
