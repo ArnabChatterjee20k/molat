@@ -1,7 +1,7 @@
 // The adapter skill (packages/backend-conformance/skills/molat-backend-adapter) names kit rules, roles, error kinds, kit
-// exports, docs pages, example and package paths, and the failure phrase of a known gap. They must exist, so the skill
-// can't send a coding agent after something renamed or removed.
-import { existsSync, readFileSync } from "node:fs";
+// exports, docs pages, example and package paths, and the failure phrase of a known gap. They must exist, and be reachable
+// from the installed package, so the skill can't send a coding agent after something renamed or removed.
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { backendErrorKinds } from "@molat/backend";
 import { describe, expect, it } from "vitest";
 import { checkRule } from "../src/describe.ts";
@@ -9,7 +9,15 @@ import * as kit from "../src/index.ts";
 import { memorySubjects } from "./subjects.ts";
 
 const root = new URL("../../../", import.meta.url);
-const skill = readFileSync(new URL("packages/backend-conformance/skills/molat-backend-adapter/SKILL.md", root), "utf8");
+const packageRoot = new URL("packages/backend-conformance/", root);
+const skillUrl = new URL("skills/molat-backend-adapter/SKILL.md", packageRoot);
+const skill = readFileSync(skillUrl, "utf8");
+const repositoryUrl = "https://github.com/ArnabChatterjee20k/molat/";
+const link = /\[[^\]\n]*\]\(([^)\s]+)\)/g;
+// The skill sends its reader to the kit's README, so that page's links have to work from the installed package too.
+const readmeUrl = new URL("README.md", packageRoot);
+const linkedFrom = (page: URL) => [...readFileSync(page, "utf8").matchAll(link)].map((match) => ({ target: match[1]!, page }));
+const links = [...linkedFrom(skillUrl), ...linkedFrom(readmeUrl)];
 const ruleIds = [...kit.updateChannelRules, ...kit.presenceChannelRules, ...kit.documentStoreRules].map((rule) => rule.id);
 const roles: readonly kit.Role[] = ["editor", "reader", "outsider", "signed-out"];
 const knownNames = new Set<string>([...ruleIds, ...roles, ...backendErrorKinds]);
@@ -90,14 +98,36 @@ describe("the backend adapter skill", () => {
     for (const name of skill.match(/\bdescribe(?:UpdateChannel|PresenceChannel|DocumentStore)\b/g) ?? []) expect(kit, name).toHaveProperty(name);
   });
 
-  it("points at docs that exist, by the path it gives", () => {
-    const pages = [...skill.matchAll(/`([\w./-]+\.md)`/g)].map((match) => match[1]!);
-    expect(pages.length).toBeGreaterThan(5);
-    for (const page of pages) {
-      // A bare page name is one of docs/backend's, as the skill introduces them.
-      const path = page.includes("/") ? page : `docs/backend/${page}`;
-      expect(existsSync(new URL(path, root)), path).toBe(true);
+  it("links, with the kit's README, only to files of the package and to files of the repository", () => {
+    // The skill is read from node_modules, where the repository's docs and examples don't exist.
+    const published = (JSON.parse(readFileSync(new URL("package.json", packageRoot), "utf8")) as { files: string[] }).files;
+    const inRepository: string[] = [];
+    const inPackage: string[] = [];
+    for (const { target, page } of links) {
+      if (target.startsWith(repositoryUrl)) {
+        const [, kind, path] = /^(blob|tree)\/main\/([\w./-]+)$/.exec(target.slice(repositoryUrl.length)) ?? [];
+        expect(path, target).toBeDefined();
+        const file = new URL(path!, root);
+        expect(existsSync(file), target).toBe(true);
+        expect(statSync(file).isDirectory() ? "tree" : "blob", target).toBe(kind);
+        inRepository.push(path!);
+        continue;
+      }
+      const file = new URL(target, page);
+      expect(file.href.startsWith(packageRoot.href), `${target} is outside the package`).toBe(true);
+      expect(existsSync(file), target).toBe(true);
+      const topLevel = file.href.slice(packageRoot.href.length).split("/")[0];
+      expect(published, `${target} is not published`).toContain(topLevel);
+      inPackage.push(target);
     }
+    expect(inRepository.filter((path) => path.startsWith("docs/backend/")).length).toBeGreaterThan(5);
+    expect(inRepository.filter((path) => path.startsWith("examples/")).length).toBeGreaterThan(3);
+    expect(inPackage.length).toBeGreaterThan(1);
+  });
+
+  it("names a page or a repository path only as a link", () => {
+    const outsideLinks = skill.replace(link, "");
+    expect(outsideLinks.match(/\b(?:docs|examples|packages)\/[\w./-]+|[\w-]+\.md\b/g) ?? []).toEqual([]);
   });
 
   it("passes only kit options as the kit's options", () => {
@@ -118,13 +148,6 @@ describe("the backend adapter skill", () => {
       expect(line, `${options.join(", ")} and ${fields.join(", ")}`).toMatch(/kit option/);
       expect(line, `${options.join(", ")} and ${fields.join(", ")}`).toMatch(/subject/);
     }
-  });
-
-  it("points at the example and package paths that exist", () => {
-    // Backticked paths from the repo root (files or directories); a glob such as `packages/x/src/*.ts` names no one path.
-    const paths = [...skill.matchAll(/`((?:examples|packages)\/[\w./-]+)`/g)].map((match) => match[1]!);
-    expect(paths.length).toBeGreaterThan(5);
-    for (const path of paths) expect(existsSync(new URL(path, root)), path).toBe(true);
   });
 
   it("quotes the failure phrase of a known gap as the rule really fails", async () => {

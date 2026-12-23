@@ -44,8 +44,9 @@ const repeatedTitleRoom = 24;
  * Writes a Molat document as a PDF with one 16:9 page per slide: the title, then the body blocks. A slide
  * with more than fits is set in smaller type. One still too long at 8 points goes on over as many pages as it
  * needs, with its title and "(2/3)" in the top margin of the later ones (when there is no `header`), so no slide loses
- * text; only a single table row taller than a page is cut off, as in `exportPdf`. Images are scaled into the page. With `notesPages`, each slide with speaker notes is followed by its notes, on a page of their own. Bounded like `exportPdf`: it refuses a document nested too deep (`too_deep`) or
- * holding too much text (`too_large`). A `headingLevel` or `fontSize` out of range reads as the default.
+ * text. Images are scaled into the page. With `notesPages`, each slide with speaker notes is followed by its notes, on a
+ * page of their own. Bounded like `exportPdf`: it refuses a document nested too deep (`too_deep`) or holding too much
+ * text (`too_large`). A `headingLevel` or `fontSize` out of range reads as the default.
  */
 export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
   checkExportSize(input);
@@ -83,24 +84,19 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
       const laid = layoutBlocks(blocks, { fonts, images: sources, ...column, height: column.height * share, pictureScale: share, chartHeight: page.height * chartHeight, fontSize });
       return { ...laid, pages: paginate(laid.fragments, column.height) };
     };
-    const isWhole = ({ pages, isCutOff }: ReturnType<typeof layOut>) => pages.length === 1 && !isCutOff;
     let laid = layOut(textSize, 1);
-    if (!isWhole(laid)) {
+    if (laid.pages.length > 1) {
       // Shrink everything in one step: height grows at least in step with the size, so this ratio fits.
       const height = laid.fragments.reduce((sum, fragment) => sum + fragment.spaceBefore + fragment.height, 0);
       const ratio = (column.height / height) * 0.97;
       const smallest = Math.min(smallestSlideFontSize, textSize);
       // Text more than six times too tall would not fit even at the smallest size.
       if (height <= maxOverflow * column.height) {
-        // The height of a cut off row says nothing about the text in it, so that goes straight to the smallest size.
-        const fitted = laid.isCutOff ? smallest : Math.max(smallest, textSize * Math.min(ratio, 1));
+        const fitted = Math.max(smallest, textSize * Math.min(ratio, 1));
         laid = layOut(fitted, Math.max(Math.min(ratio, 1), 0.1));
       }
-      // Smaller type that still takes several pages is only hard to read, unless it keeps a table row whole.
-      if (!isWhole(laid)) {
-        const continued = layOut(Math.min(continuedFontSize, textSize), 1);
-        laid = continued.isCutOff ? layOut(smallest, 1) : continued;
-      }
+      // Smaller type that still takes several pages is only hard to read.
+      if (laid.pages.length > 1) laid = layOut(Math.min(continuedFontSize, textSize), 1);
     }
     for (const node of laid.root.children) root.children.push(node);
     laid.pages.forEach((placed, index) => {

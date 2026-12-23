@@ -108,11 +108,36 @@
 <table>
 <thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/convert"><code>@molat/convert</code></a></td><td data-label="What it does">Document conversion for Molat: DOCX import and export, PPTX export. Runs in Node and web workers.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/convert"><code>@molat/convert</code></a></td><td data-label="What it does">Document conversion for Molat: DOCX import and export, EPUB and PPTX export. Runs in Node and web workers.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/pdf"><code>@molat/pdf</code></a></td><td data-label="What it does">PDF export for Molat documents: layout, embedded subset fonts, outline, links and tags. Runs in Node, Bun, workers and browsers.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/charts"><code>@molat/charts</code></a></td><td data-label="What it does">Charts for Molat: a CSV reader, a versioned chart spec and an accessible SVG renderer. No DOM; runs in Node, Bun, workers and browsers.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/present"><code>@molat/present</code></a></td><td data-label="What it does">Presentation mode for Molat: turns a document into slides. No DOM; runs in Node, workers and browsers.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/embeds"><code>@molat/embeds</code></a></td><td data-label="What it does">Paste a URL, get an embed: provider registry, <code>&lt;molat-embed&gt;</code> element and a server unfurl handler.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="files" class="prose">
+<h2>Import and export files</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">files.ts</span><button type="button" class="copy-button" data-copy-target="code-files" data-js-only hidden>Copy</button></div>
+<pre id="code-files">import { exportDocx, exportEpub, importDocx } from &quot;@molat/convert&quot;;
+
+const doc = await importDocx(bytes); <span class="c">// a Uint8Array</span>
+const docx = await exportDocx(doc);
+const epub = await exportEpub(doc, { title: &quot;Field guide&quot;, author: &quot;Ana&quot;, language: &quot;en&quot; });</pre>
+</div>
+<p>Exports return the file's bytes as a <code>Uint8Array</code>. They embed images from <code>data:</code> addresses; pass <code>loadImage</code> to fetch the others.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Format</th><th scope="col">Import</th><th scope="col">Export</th></tr></thead>
+<tbody>
+<tr><td data-label="Format">Markdown, HTML</td><td data-label="Import"><code>fromMarkdown</code>, <code>fromHTML</code></td><td data-label="Export"><code>toMarkdown</code>, <code>toHTML</code> in <code>@molat/format</code></td></tr>
+<tr><td data-label="Format">DOCX (Word)</td><td data-label="Import"><code>importDocx</code></td><td data-label="Export"><code>exportDocx</code>, with comments and suggestions</td></tr>
+<tr><td data-label="Format">EPUB (e-book)</td><td data-label="Import">No</td><td data-label="Export"><code>exportEpub</code>: a chapter for each heading 1 and a table of contents</td></tr>
+<tr><td data-label="Format">PDF</td><td data-label="Import">No</td><td data-label="Export"><code>exportPdf</code> in <code>@molat/pdf</code></td></tr>
+<tr><td data-label="Format">PPTX and PDF slides</td><td data-label="Import">No</td><td data-label="Export"><a href="presentation-mode.html#export">Presentation mode</a></td></tr>
 </tbody>
 </table>
 </div>
@@ -160,6 +185,7 @@
 <a href="#editor">The editor</a>
 <a href="#sync">Collaboration and backends</a>
 <a href="#content">Content and output</a>
+<a href="#files">Import and export files</a>
 <a href="#services">AI and auth</a>
 <a href="#apps">Apps and examples</a>
 </nav>
