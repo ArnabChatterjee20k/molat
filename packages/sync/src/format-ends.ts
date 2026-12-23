@@ -105,9 +105,10 @@ export function ownFormatEnds(transaction: Y.Transaction, text: Y.Text, delta: r
       const found = markers.get(key) ?? [];
       const final = found.at(-1);
       const value = item === null ? null : final === undefined ? (values.get(key) ?? null) : valueOf(final);
-      const own = found.find((marker) => isOwn(marker) && isSameJson(valueOf(marker), value));
+      const own = found.findLast((marker) => isOwn(marker) && isSameJson(valueOf(marker), value));
       if (value === null) {
-        // One marker is enough. An older one goes: Yjs would keep the last of them, whoever wrote it.
+        // One marker is enough: the last, or an older value kept between two of them would hold. An
+        // older one goes: Yjs would keep the last of them, whoever wrote it.
         if (own === undefined) write(last, key, null);
         for (const marker of found) if (marker !== own && (!isCut || isOwn(marker))) marker.delete(transaction);
       } else if (final === undefined || isOwn(final)) {

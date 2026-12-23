@@ -1,4 +1,5 @@
 import type { AppliedOperation } from "./apply-operation.ts";
+import { characterAround } from "./edit-content.ts";
 import { blockOf, childIdsOf, compareBlocks, findBlock, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, peekBlock, peekSiblings, placeOf, previousTextBlock, shellOf, siblingsOf, textBlocks } from "./doc-index.ts";
 import { isFormerPlace } from "./former-place.ts";
 import type { BlockShell, DocView } from "./doc-index.ts";
@@ -1175,7 +1176,8 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   let point = requireCaret(d);
   const target = block(d, point.blockId);
   if (!target.content) return notApplicable("The caret is not in a text block.");
-  point = { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) };
+  // As `snapOffset`, but on every keystroke, so without joining the block's whole text.
+  if (characterAround(view(d), target, point.offset) !== undefined) point = { blockId: point.blockId, offset: point.offset + 1 };
   const marks = typingMarks(d, point);
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
