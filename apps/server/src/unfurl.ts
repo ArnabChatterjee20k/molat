@@ -47,7 +47,8 @@ export const defaultUnfurlLimits: UnfurlLimits = {
   maxQueued: 1024,
   /** Above the actor's burst, so a document full of new links is queued, not refused. */
   maxInProgressPerActor: 64,
-  maxInProgressPerAddress: 64,
+  /** Four people behind one NAT opening documents full of new links; measured in test/unfurl-office.test.ts. */
+  maxInProgressPerAddress: 256,
   queueTimeoutMs: 10_000,
 };
 
@@ -142,6 +143,9 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
     answer(result, 429, { error: "rate-limited", limit }, { "retry-after": String(retryAfterSeconds(rate)) });
   const crowded = (result: UnfurlResult, limit: "actor" | "address") => answer(result, 429, { error: "too-many-in-progress", limit }, { "retry-after": "1" });
 
+  /** The queue is full. Everything waiting now has run or been refused once the queue deadline passes. */
+  const full = () => answer("busy", 503, { error: "busy" }, { "retry-after": String(Math.min(60, Math.ceil(limits.queueTimeoutMs / 1000))) });
+
   return {
     results,
     async handle(request, signal) {
@@ -171,7 +175,7 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
       // never the address budget it shares with others behind the same NAT.
       if (!actors.take(actor)) return limited("rate-limited-actor", "actor", limits.actorRate);
       if (!addresses.take(address)) return limited("rate-limited-address", "address", limits.addressRate);
-      if (!slots.hasRoom(actor)) return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
+      if (!slots.hasRoom(actor)) return full();
 
       const controller = new AbortController();
       const waitLimit = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.queueTimeoutMs)]);
@@ -180,7 +184,7 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
       const entry: Fetch = {
         controller,
         waiters: 0,
-        promise: slots.run(actor, () => fetchEmbed(key, { ...unfurlOptions, signal: controller.signal }), waitLimit),
+        promise: slots.run(actor, () => fetchEmbed(key, { ...unfurlOptions, signal: controller.signal }), waitLimit, () => entry.waiters),
       };
       inFlight.set(key, entry);
       void entry.promise.catch(() => {}).finally(() => {
@@ -205,8 +209,10 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
       return found(result, await entry.promise);
     } catch (error) {
       if (signal?.aborted) return answer("cancelled", 499, { error: "cancelled" });
-      // Past the queue deadline, or displaced from a full queue by a caller with a shorter line.
-      if ((error instanceof DOMException && error.name === "TimeoutError") || error instanceof QueueDisplaced) {
+      // Displaced from a full queue by a caller with a shorter line.
+      if (error instanceof QueueDisplaced) return full();
+      // Past the queue deadline.
+      if (error instanceof DOMException && error.name === "TimeoutError") {
         return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
       }
       const code = error instanceof UnfurlError ? error.code : "network";
@@ -306,14 +312,17 @@ export class QueueDisplaced extends Error {
 interface Waiter {
   readonly start: () => void;
   readonly displace: () => void;
+  /** How many callers wait for its result now. */
+  readonly callers: () => number;
 }
 
 /**
  * At most `max` tasks at once and `maxPerKey` per key. Tasks that can't start wait in their key's
  * line, and a freed slot goes to the key with the fewest tasks running, so one key with many
  * tasks can't hold up the others. At most `maxWaiting` tasks wait in all; when they are that many,
- * a key with a shorter line still gets in, and the newest task of the longest line is refused
- * with `QueueDisplaced`, so a few keys can't fill the queue for everyone.
+ * a key with a shorter line still gets in, and a task of the longest line is refused with
+ * `QueueDisplaced`, so a few keys can't fill the queue for everyone. The refused task is the one
+ * the fewest callers wait for, and the newest of those.
  */
 export class FairSlots {
   readonly #max: number;
@@ -333,14 +342,15 @@ export class FairSlots {
 
   /** Whether a task for `key` would start or wait now, rather than be refused. */
   hasRoom(key: string): boolean {
-    return this.#canStart(key) || this.#waiting < this.#maxWaiting || this.#longerLine(key) !== undefined;
+    return this.#canStart(key) || this.#waiting < this.#maxWaiting || this.#longerLine(key) > 0;
   }
 
   /**
    * Runs `task` once `key` has a slot. If `signal` aborts first, the task never runs and this rejects
    * with its reason. Check `hasRoom(key)` first: without room, this rejects with `QueueDisplaced`.
+   * `callers` says how many callers wait for the result, which can change while the task waits.
    */
-  run<T>(key: string, task: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  run<T>(key: string, task: () => Promise<T>, signal: AbortSignal, callers: () => number): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const start = () => {
         this.#running += 1;
@@ -356,9 +366,9 @@ export class FairSlots {
       if (this.#canStart(key)) return start();
       if (signal.aborted) return reject(signal.reason);
       if (this.#waiting >= this.#maxWaiting) {
-        const longer = this.#longerLine(key);
-        if (longer === undefined) return reject(new QueueDisplaced());
-        this.#lines.get(longer)!.at(-1)!.displace();
+        const refused = this.#leastShared(this.#longerLine(key));
+        if (refused === undefined) return reject(new QueueDisplaced());
+        refused.displace();
       }
       const waiter: Waiter = {
         start: () => {
@@ -370,6 +380,7 @@ export class FairSlots {
           this.#removeWaiter(key, waiter);
           reject(new QueueDisplaced());
         },
+        callers,
       };
       const leave = () => {
         if (this.#removeWaiter(key, waiter)) reject(signal.reason);
@@ -393,17 +404,27 @@ export class FairSlots {
     return true;
   }
 
-  /** The key of the longest line, if it is longer than `key`'s own. */
-  #longerLine(key: string): string | undefined {
-    let longest: string | undefined;
-    let length = this.#lines.get(key)?.length ?? 0;
-    for (const [other, line] of this.#lines) {
-      if (line.length > length) {
-        longest = other;
-        length = line.length;
+  /** The length of the longest line, or 0 when `key`'s own is as long. */
+  #longerLine(key: string): number {
+    let longest = 0;
+    for (const line of this.#lines.values()) longest = Math.max(longest, line.length);
+    return longest > (this.#lines.get(key)?.length ?? 0) ? longest : 0;
+  }
+
+  /** Of the tasks in lines this long, the one the fewest callers wait for; within a line, the newest of those. */
+  #leastShared(length: number): Waiter | undefined {
+    let chosen: Waiter | undefined;
+    let fewest = Infinity;
+    for (const line of this.#lines.values()) {
+      if (line.length !== length) continue;
+      for (let index = line.length - 1; index >= 0 && fewest > 1; index--) {
+        const callers = line[index]!.callers();
+        if (callers >= fewest) continue;
+        chosen = line[index];
+        fewest = callers;
       }
     }
-    return longest;
+    return chosen;
   }
 
   #canStart(key: string): boolean {

@@ -1,7 +1,7 @@
 // A chart block in a .docx: the charts package's own SVG as the picture (Word 2016 and later read `svgBlip`), a one-pixel
 // PNG as the picture's required raster stand-in, and the chart's data as a table after it, which every reader can show.
 // The SVG is always the charts package's output for the block's data and spec, never SVG from a document.
-import { ChartError, MAX_INLINE_CSV_LENGTH, readCsv, renderChart } from "@molat/charts";
+import { ChartError, chartTableOf, type LoadedChartFiles, renderChart } from "@molat/charts";
 import type { Block } from "@molat/engine";
 
 /** Charts written as pictures in one export; later charts are written as their title. Each costs a render. */
@@ -38,12 +38,10 @@ export function chartTitle(block: Block): string {
 }
 
 /** The chart a block holds, or null when its data or spec can't be drawn. Errors other than ChartError are not hidden. */
-export function chartForDocx(block: Block): DocxChart | null {
-  const { spec, csv } = block.attrs ?? {};
-  if (typeof csv !== "string" || csv.length > MAX_INLINE_CSV_LENGTH) return null;
+export function chartForDocx(block: Block, files?: LoadedChartFiles): DocxChart | null {
   try {
-    const data = readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
-    const rendered = renderChart(data, spec);
+    const data = chartTableOf(block, files);
+    const rendered = renderChart(data, block.attrs?.spec);
     const names = data.columns.map((column) => column.name);
     const shown = Math.min(data.rowCount, maxChartTableRows);
     const columns: Block[] = names.map((_, index) => ({ id: `${block.id}/column${index}`, type: "table_column", attrs: { width: null, header: false, align: null } }));

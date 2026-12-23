@@ -15,7 +15,7 @@ const spec: SchemaSpec = {
     a: { kind: "container", children: ["b", "c", "paragraph"], attrs: lacking },
     b: { kind: "container", children: ["paragraph"], attrs: lacking },
     c: { kind: "container", children: ["a"], attrs: lacking },
-    // One that can stay as it is. Nothing it takes can hold a paragraph, so the text in it goes, as before.
+    // One that can stay as it is. It takes only a `c`, which gets the text in.
     d: { kind: "container", children: ["c"] },
   },
   topLevel: [...defaultSchemaSpec.topLevel, "deck", "d"],
@@ -39,7 +39,7 @@ describe("nested blocks that lack a required attr are read within the time budge
       const { ms, value } = timeFastest(read);
       expect(ms).toBeLessThan(timeBudgetMs());
       expect(value.ok).toBe(true);
-      expect(textOf(unwrap(value).blocks)).toBe(types[0] === "d" && types.length < 3 ? "" : "text");
+      expect(textOf(unwrap(value).blocks)).toBe("text");
     }
   });
 

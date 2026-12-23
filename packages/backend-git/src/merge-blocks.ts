@@ -1,5 +1,5 @@
 // A three-way merge of documents at block granularity, by block id, inside containers too. Pure data in, data out: no file system, no git.
-import { MAX_BLOCK_DEPTH, MAX_TABLE_COLUMNS, tableGrid, type Block, type BlockId, type Doc, type TableProblem } from "@molat/engine";
+import { defaultSchemaSpec, MAX_BLOCK_DEPTH, MAX_TABLE_COLUMNS, tableGrid, type Block, type BlockId, type Doc, type SchemaSpec, type TableProblem } from "@molat/engine";
 
 /** The most blocks, nested ones included, a document may have to be merged. */
 export const maxMergeBlocks = 100_000;
@@ -72,7 +72,7 @@ function isSorted(names: readonly string[]): boolean {
  * blocks get the same shell number when they are equal apart from their children. A block's number is built from its
  * shell and its children's numbers, so numbering a tree is linear in its size however deep it is.
  */
-function blockNumbering() {
+export function blockNumbering() {
   const numbersByKey = new Map<string, number>();
   const numbers = new Map<Block, number>();
   const shellNumbers = new Map<Block, number>();
@@ -84,7 +84,7 @@ function blockNumbering() {
     }
     return number;
   };
-  // Recursion depth is capped: `idsInTree` checked every tree first.
+  // Recursion depth is capped: `idsInTree` checked every tree first, or the reader did.
   const number = (block: Block): number => {
     const known = numbers.get(block);
     if (known !== undefined) return known;
@@ -120,9 +120,10 @@ function sameSequence(left: readonly string[], right: readonly string[]): boolea
  * The merge of a container block both sides changed differently, made inside it: its children are merged by id, and
  * so on down. Null when that can't be done cleanly, so the whole block is a conflict: a side isn't a container, both
  * sides changed the block's own fields (type, attrs) differently, both sides changed which children it has or their
- * order (one side may add, delete or move children; with both, a list or a table could come out wrong), or a child
+ * order (in a list both may add and delete items; elsewhere only one side may, or a table could come out wrong), or a child
  * is changed differently on both sides or changed on one and deleted on the other. A table is also a conflict when one
- * side changed a cell's span and the other its rows or columns, or when the merged grid has a problem neither side had.
+ * side changed a cell's span and the other its rows or columns, or when the merged grid has a problem neither side had;
+ * a list, when one side turned it into another kind and the other added an item of the old kind.
  */
 function mergeInside(base: Block, ours: Block, theirs: Block, merge: InsideMerge): Block | null {
   if (base.children === undefined || ours.children === undefined || theirs.children === undefined) return null;
@@ -139,15 +140,27 @@ function mergeInside(base: Block, ours: Block, theirs: Block, merge: InsideMerge
     const isTheirsSpanChanged = hasSpanChanged(baseShape, theirsShape);
     if ((isOursSpanChanged && hasRowsOrColumnsChanged(baseShape, theirsShape)) || (isTheirsSpanChanged && hasRowsOrColumnsChanged(baseShape, oursShape))) return null;
   }
-  const children = mergeChildren(base.children, ours.children, theirs.children, merge);
+  const isList = [base, ours, theirs].every(({ type }) => merge.listTypes.has(type));
+  const children = mergeChildren(base.children, ours.children, theirs.children, isList, merge);
   if (children === null) return null;
   const merged: Block = { ...shell, children };
+  // One side made it another kind of list, whose items are of another type: an item only the other side has would be out of place.
+  if (isList && ours.type !== theirs.type) {
+    const itemTypes = new Set((shell === ours ? ours : theirs).children!.map(({ type }) => type));
+    if (children.some(({ type }) => !itemTypes.has(type))) return null;
+  }
   return isTable && !hasOnlyKnownGridProblems(merged, [ours, theirs], merge) ? null : merged;
 }
 
-/** What a merge inside containers carries along: the content numbers, and how many grid slots it may still read. */
+/** The schema's list blocks: their items are independent of each other, so both sides may add and delete some. */
+function listTypesOf(schema: SchemaSpec): Set<string> {
+  return new Set(Object.entries(schema.blocks).flatMap(([type, spec]) => (spec.list === true ? [type] : [])));
+}
+
+/** What a merge inside containers carries along: the content numbers, the block types that are lists, and how many grid slots it may still read. */
 interface InsideMerge {
   readonly numbering: BlockNumbering;
+  readonly listTypes: ReadonlySet<string>;
   gridSlotsLeft: number;
 }
 
@@ -241,55 +254,83 @@ function hasOnlyKnownGridProblems(merged: Block, sides: readonly Block[], merge:
   return [...problems].every((problem) => known.has(problem));
 }
 
-/** The children of a container merged by id, with no conflict left; null when that can't be done (see `mergeInside`). */
-function mergeChildren(base: readonly Block[], ours: readonly Block[], theirs: readonly Block[], merge: InsideMerge): Block[] | null {
-  const idsOf = (blocks: readonly Block[]): BlockId[] => blocks.map((block) => block.id);
-  const baseIds = idsOf(base);
-  const oursChanged = !sameSequence(idsOf(ours), baseIds);
-  const theirsChanged = !sameSequence(idsOf(theirs), baseIds);
-  if (oursChanged && theirsChanged && !sameSequence(idsOf(ours), idsOf(theirs))) return null;
-  // The side that changed which children there are decides them; the other side only changed what is in them.
-  const [spine, other] = theirsChanged && !oursChanged ? ([theirs, ours] as const) : ([ours, theirs] as const);
-  const byId = (blocks: readonly Block[]): Map<BlockId, Block> => new Map(blocks.map((block) => [block.id, block]));
-  const baseById = byId(base);
-  const otherById = byId(other);
-  const spineIds = new Set(idsOf(spine));
-  const { number } = merge.numbering;
-  // A child the spine deleted must be unchanged on the other side, or its edit would be lost.
-  for (const child of base) {
-    if (spineIds.has(child.id)) continue;
-    const kept = otherById.get(child.id);
-    if (kept !== undefined && number(kept) !== number(child)) return null;
-  }
-  const merged: Block[] = [];
-  for (const child of spine) {
-    const inBase = baseById.get(child.id);
-    const inOther = otherById.get(child.id);
-    if (inOther === undefined || number(inOther) === number(child)) merged.push(child);
-    else if (inBase === undefined) return null;
-    else if (number(child) === number(inBase)) merged.push(inOther);
-    else if (number(inOther) === number(inBase)) merged.push(child);
-    else {
-      const inside = spine === ours ? mergeInside(inBase, child, inOther, merge) : mergeInside(inBase, inOther, child, merge);
-      if (inside === null) return null;
-      merged.push(inside);
+/**
+ * The order of the blocks a merge keeps, or null when both sides moved the same blocks differently. A side that moved
+ * blocks decides the order; the other side's new blocks go after the block they followed there.
+ */
+function mergedOrder(base: readonly BlockId[], ours: readonly BlockId[], theirs: readonly BlockId[], kept: { has(id: BlockId): boolean }): BlockId[] | null {
+  const [inBase, inOurs, inTheirs] = [new Set(base), new Set(ours), new Set(theirs)];
+  const inAll = (id: BlockId): boolean => inBase.has(id) && inOurs.has(id) && inTheirs.has(id);
+  const [baseOrder, oursOrder, theirsOrder] = [base.filter(inAll), ours.filter(inAll), theirs.filter(inAll)];
+  const oursMoved = !sameSequence(oursOrder, baseOrder);
+  const theirsMoved = !sameSequence(theirsOrder, baseOrder);
+  if (oursMoved && theirsMoved && !sameSequence(oursOrder, theirsOrder)) return null;
+  const [spine, other] = theirsMoved && !oursMoved ? [theirs, ours] : [ours, theirs];
+
+  const onSpine = new Set(spine.filter((id) => kept.has(id)));
+  const gaps = new Map<BlockId | "", BlockId[]>();
+  let anchor: BlockId | "" = "";
+  for (const id of other) {
+    if (onSpine.has(id)) anchor = id;
+    else if (kept.has(id)) {
+      const gap = gaps.get(anchor);
+      if (gap) gap.push(id);
+      else gaps.set(anchor, [id]);
     }
   }
-  return merged;
+  const order = [...(gaps.get("") ?? [])];
+  for (const id of onSpine) {
+    order.push(id);
+    for (const added of gaps.get(id) ?? []) order.push(added);
+  }
+  return order;
+}
+
+/** The children of a container merged by id, with no conflict left; null when that can't be done (see `mergeInside`). */
+function mergeChildren(base: readonly Block[], ours: readonly Block[], theirs: readonly Block[], isList: boolean, merge: InsideMerge): Block[] | null {
+  const idsOf = (blocks: readonly Block[]): BlockId[] => blocks.map((block) => block.id);
+  const [baseIds, oursIds, theirsIds] = [idsOf(base), idsOf(ours), idsOf(theirs)];
+  if (!isList && !sameSequence(oursIds, baseIds) && !sameSequence(theirsIds, baseIds) && !sameSequence(oursIds, theirsIds)) return null;
+  const byId = (blocks: readonly Block[]): Map<BlockId, Block> => new Map(blocks.map((block) => [block.id, block]));
+  const [baseById, oursById, theirsById] = [byId(base), byId(ours), byId(theirs)];
+  const { number } = merge.numbering;
+  const kept = new Map<BlockId, Block>();
+  for (const id of new Set([...baseIds, ...oursIds, ...theirsIds])) {
+    const inBase = baseById.get(id);
+    const our = oursById.get(id);
+    const their = theirsById.get(id);
+    if (our === undefined || their === undefined) {
+      const remaining = our ?? their;
+      if (inBase === undefined) kept.set(id, remaining!);
+      // A child one side deleted must be unchanged on the other side, or its edit would be lost.
+      else if (remaining !== undefined && number(remaining) !== number(inBase)) return null;
+    } else if (number(our) === number(their)) kept.set(id, our);
+    else if (inBase === undefined) return null;
+    else if (number(our) === number(inBase)) kept.set(id, their);
+    else if (number(their) === number(inBase)) kept.set(id, our);
+    else {
+      const inside = mergeInside(inBase, our, their, merge);
+      if (inside === null) return null;
+      kept.set(id, inside);
+    }
+  }
+  // Each side deleted what the other kept: an empty list is what neither wanted.
+  if (kept.size === 0 && ours.length > 0 && theirs.length > 0) return null;
+  return mergedOrder(baseIds, oursIds, theirsIds, kept)?.map((id) => kept.get(id)!) ?? null;
 }
 
 /**
  * Merges `ours` and `theirs`, two edits of `base`, block by block, by id. A block changed on one side only, added or
  * deleted on one side only, takes that side. A block both sides changed the same way is that change. A container
  * (list, table, quote) both sides changed is merged inside, child by child, when that is clean: different items or
- * cells changed on each side (see `mergeInside`). Otherwise a block both sides changed differently, or one changed and
+ * cells changed on each side, or items added to the same list (see `mergeInside`). Otherwise a block both sides changed differently, or one changed and
  * one deleted, is a top-level block conflict, reported in `conflicts`, and both texts stay (see `BlockConflictKind`),
  * in an order that depends only on the three documents.
  * Returns null when the documents can't be merged safely: an id repeats, the tree is too deep or too big, the sides
  * moved the same blocks differently, or a block can't be compared.
- * Work is linear in the size of the three documents.
+ * `schema` says which blocks are lists. Work is linear in the size of the three documents.
  */
-export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc): BlockMerge | null {
+export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc, schema: SchemaSpec = defaultSchemaSpec): BlockMerge | null {
   let sides: [Side | null, Side | null, Side | null];
   const numbering = blockNumbering();
   try {
@@ -302,7 +343,7 @@ export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc): BlockMerge | nu
   const [baseSide, oursSide, theirsSide] = sides;
   if (baseSide === null || oursSide === null || theirsSide === null) return null;
   const { number } = numbering;
-  const insideMerge: InsideMerge = { numbering, gridSlotsLeft: maxMergeGridSlots };
+  const insideMerge: InsideMerge = { numbering, listTypes: listTypesOf(schema), gridSlotsLeft: maxMergeGridSlots };
 
   const taken = new Set<BlockId>([...baseSide.ids, ...oursSide.ids, ...theirsSide.ids]);
   const nextCopyNumber = new Map<string, number>();
@@ -359,37 +400,13 @@ export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc): BlockMerge | nu
     }
   }
 
-  // The order of the blocks all three documents have. A side that changed it decides; two different changes can't be merged.
-  const inAll = (id: BlockId): boolean => baseSide.blocks.has(id) && oursSide.blocks.has(id) && theirsSide.blocks.has(id);
-  const baseOrder = baseSide.order.filter(inAll);
-  const oursMoved = !sameSequence(oursSide.order.filter(inAll), baseOrder);
-  const theirsMoved = !sameSequence(theirsSide.order.filter(inAll), baseOrder);
-  if (oursMoved && theirsMoved && !sameSequence(oursSide.order.filter(inAll), theirsSide.order.filter(inAll))) return null;
-  const [spine, other] = theirsMoved && !oursMoved ? ([theirsSide, oursSide] as const) : ([oursSide, theirsSide] as const);
-
-  // The spine's surviving blocks keep its order; the other side's new blocks go after the block they followed there.
-  const onSpine = new Set(spine.order.filter((id) => kept.has(id)));
-  const gaps = new Map<BlockId | "", BlockId[]>();
-  let anchor: BlockId | "" = "";
-  for (const id of other.order) {
-    if (onSpine.has(id)) anchor = id;
-    else if (kept.has(id)) {
-      const gap = gaps.get(anchor);
-      if (gap) gap.push(id);
-      else gaps.set(anchor, [id]);
-    }
-  }
+  const order = mergedOrder(baseSide.order, oursSide.order, theirsSide.order, kept);
+  if (order === null) return null;
   const blocks: Block[] = [];
-  const place = (id: BlockId): void => {
+  for (const id of order) {
     blocks.push(kept.get(id)!);
     const copy = copies.get(id);
     if (copy) blocks.push(copy);
-  };
-  for (const id of gaps.get("") ?? []) place(id);
-  for (const id of spine.order) {
-    if (!onSpine.has(id)) continue;
-    place(id);
-    for (const added of gaps.get(id) ?? []) place(added);
   }
 
   const doc: Doc = { blocks };

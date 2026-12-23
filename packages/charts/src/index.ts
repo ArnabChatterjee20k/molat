@@ -56,3 +56,4 @@ export {
 } from "./source.ts";
 export { findTableBlock, MAX_TABLE_BLOCK_TEXT_LENGTH, readTableBlockCells, type TableBlockCells } from "./table-block.ts";
 export { createLinkedCsvReader, type KeptChartData, keptChartData, MAX_RESOLVED_CSV_LENGTH, type ResolveChartSourcesOptions, resolveChartSources } from "./resolve-sources.ts";
+export { CHART_FILES_TIMEOUT_MS, chartTableOf, type LoadChartFile, loadChartFiles, type LoadedChartFiles, MAX_CHART_FILES, MAX_CHART_FILES_LENGTH } from "./load-files.ts";

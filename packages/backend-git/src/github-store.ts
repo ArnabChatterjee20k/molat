@@ -69,6 +69,7 @@ export interface GitHubStoreOptions {
   /**
    * With `mergeOutsideEdits`: what a save does when both sides changed the same block (or one changed and one deleted it).
    * "reject" (default) fails the save with `conflict`. "keep-both" saves the merge with both texts and lists the conflicts.
+   * An edit to a block that can't be told for sure in the file is always a `conflict`, as in the local store.
    */
   readonly blockConflicts?: "reject" | "keep-both";
 }

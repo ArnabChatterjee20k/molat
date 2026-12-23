@@ -81,17 +81,19 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+F | Opens the [find bar](#find-bar) (when the page has one for this editor), with the selected text to find |
 | Mod+Alt+F | Opens the find bar with the replace field |
 | Mod+G or F3, with Shift for the one before | Opens the find bar with what it last looked for, at the match after the caret |
-| Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
+| Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual. In suggestion mode, a list item that can't be suggested to move stays where it is, the focus stays in the text, and the refused-edit message says why |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | `> ` | Quote |
 | ```` ``` ```` | Code block |
+| Alt+F10 in a code block | Opens the list of languages (when the page has a `<molat-block-menu>` for this editor). Type part of a name, or a short name such as `js`, then Enter; Escape goes back to the text |
 | `/` | Opens the slash menu |
 | `@` | Opens the list of people (when the page has a mention menu with `people` for this editor) |
 | `:` and two letters | Opens the emoji menu (when the page has one for this editor); `:name:` written in full becomes the emoji |
 
 A click on a to-do item's box ticks it too, and leaves the focus and the caret where they are. The boxes are named
-"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back.
+"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back. When someone else already
+suggested a change to the item, Mod+Enter and a click change nothing, and the refused-edit message says why.
 
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
@@ -125,6 +127,19 @@ shortcut in its tooltip and in `aria-keyshortcuts`.
 Keys an app binds itself with the view's `keymap` option win over these. Merged cells, header rows and columns,
 widths and the caption are changed through commands (`mergeCells`, `toggleHeaderRow`, …) until the table menu
 lands (#269).
+
+### Images
+
+| Keys | Does |
+| --- | --- |
+| Arrow at the edge of the text beside an image or a table of contents | Selects it. The next arrow goes on to the text on its other side |
+| Tab with a table of contents selected | Goes to its first line. Arrow Down and Up, Home and End move between lines, Enter goes to the heading, Escape back to the text. Read-only, each table of contents is one Tab stop |
+| Alt+F10 with a table of contents selected | Opens its options: how deep its headings go, Remove |
+| Alt+F10 with an image selected | Opens its options: alignment, caption, alt text, Resize, Replace, Remove |
+| Arrows on the "Image width" slider (Resize focuses it) | 10 px narrower or wider; with Shift, 50 px. Home and End: the narrowest, and the width of the text |
+| Enter, Escape on the slider | Saves the width, or takes it back, and returns to the text |
+| Enter, Escape in the caption | Saves the caption and returns to the text |
+| Enter, Escape in the alt text field | Saves the alt text, or leaves it as it was, and returns to the text |
 
 ### Read-only
 

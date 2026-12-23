@@ -7,6 +7,7 @@ export interface LeftText {
   readonly documentId: string;
   readonly draftId: string | null;
   readonly text: string;
+  readonly writeCount: number;
 }
 
 function pageStorage(): Storage | null {
@@ -42,9 +43,9 @@ export function textsLeft(databaseName: string): LeftText[] {
   return names.flatMap((name) => {
     try {
       const key = JSON.parse(name.slice(prefix.length)) as unknown;
-      const { documentId, draftId, text } = JSON.parse(storage.getItem(name) ?? "null") as Record<string, unknown>;
+      const { documentId, draftId, text, writeCount } = JSON.parse(storage.getItem(name) ?? "null") as Record<string, unknown>;
       if ((typeof key !== "string" && typeof key !== "number") || typeof documentId !== "string" || typeof text !== "string") return [];
-      return [{ key, documentId, draftId: typeof draftId === "string" ? draftId : null, text }];
+      return [{ key, documentId, draftId: typeof draftId === "string" ? draftId : null, text, writeCount: typeof writeCount === "number" ? writeCount : 0 }];
     } catch {
       // Another database whose name goes on after a slash, or not ours.
       return [];

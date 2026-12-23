@@ -614,6 +614,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
       },
       call: async (context, args) => {
         const { at, csv, tableId, source, spec, ...rest } = args;
+        if (spec !== undefined && !isRecord(spec)) return failure(invalidSpec);
         const planWith = (attrs: ChartAttrs, doc: Doc, more: object = {}): Result<Planned> => ({ ok: true, value: { state: createState({ schema, doc }), request: { ...rest, ...more, kind: "insert", at, blocks: [{ type: "chart", attrs }] } } });
         const fetched = await fetchedSource(context, args, () => edit(context, "create_chart", (doc) => planWith(anyChart, doc, { dryRun: true })));
         if (fetched && "refusal" in fetched) return fetched.refusal;
@@ -651,7 +652,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
           if (!chart || chart.type !== "chart") return { ok: false, error: { code: "block_not_found", message: "No chart block with that id.", fix: "Read the document again to get current block ids.", details: { blockId: typeof blockId === "string" ? blockId.slice(0, 100) : null } } };
           if (csv === undefined && tableId === undefined && source === undefined && spec === undefined) return { ok: false, error: { code: "invalid_request", message: "Nothing to change.", fix: "Pass csv, tableId, source, spec, or a mix." } };
           const current = chart.attrs as { csv?: unknown; spec?: unknown; source?: unknown } | undefined;
-          if (spec !== undefined && !isRecord(spec)) return { ok: false, error: { code: "invalid_request", message: "spec must be an object.", fix: "Pass a chart spec object, or leave it out." } };
+          if (spec !== undefined && !isRecord(spec)) return { ok: false, error: invalidSpec };
           const nextSpec = spec === undefined ? current?.spec : spec;
           // What is left out stays: the stored CSV and spec are checked against whatever changed.
           let made: Result<ChartAttrs>;
@@ -749,6 +750,8 @@ function staleBlock(doc: Doc, id: string, expectedBlocks: unknown): MolatError |
   return { code: "version_conflict", message: `Block ${JSON.stringify(id.slice(0, 100))} changed since it was read.`, fix: "Read the block again and recompute the edit.", details: { blockId: id.slice(0, 100), expected, actual } };
 }
 
+const invalidSpec: MolatError = { code: "invalid_request", message: "spec must be an object.", fix: "Pass a chart spec object, or leave it out." };
+
 /** A chart to try an edit with before its data is fetched. */
 const anyChart: ChartAttrs = { csv: "Name,Value\nA,1\n", spec: { version: 1, type: "column", x: "Name", y: ["Value"] } };
 
@@ -762,7 +765,7 @@ interface FetchedSource {
 function chartFrom(doc: Doc, csv: unknown, tableId: unknown, source: unknown, spec: unknown, expectedBlocks: unknown, fetched?: FetchedSource): Result<ChartAttrs> {
   const invalid = (message: string, fix: string): Result<ChartAttrs> => ({ ok: false, error: { code: "invalid_request", message, fix } });
   if ([csv, tableId, source].filter((value) => value !== undefined).length !== 1) return invalid("Give the data as csv, as tableId or as source: exactly one.", "Pass csv, or the id of a table block as tableId, or source: { tableId } or { url }.");
-  if (spec !== undefined && !isRecord(spec)) return invalid("spec must be an object.", "Pass a chart spec object, or leave it out.");
+  if (spec !== undefined && !isRecord(spec)) return { ok: false, error: invalidSpec };
   try {
     if (fetched) return { ok: true, value: { ...chartAttrs(fetched.csv, spec, true), source: chartSourceAttr(fetched.source) } };
     if (source !== undefined) {

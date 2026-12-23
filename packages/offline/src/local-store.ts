@@ -56,6 +56,8 @@ export interface UpdateRecord extends StoredBytes {
   isSaved?: boolean;
   /** For unsaved text: the draft its saves go to after a conflict. */
   draftId?: string;
+  /** For unsaved text: counts the times it was written, as does what a page leaves in localStorage. */
+  writeCount?: number;
 }
 
 /** One stored update with the key it is stored under, and whether the backend has it. */
