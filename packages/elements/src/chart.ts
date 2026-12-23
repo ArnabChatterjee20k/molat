@@ -8,6 +8,8 @@ const STYLE = `
 /* In the editor: a gutter around the chart that isn't a control, so a click there selects the block. Layout doesn't move. */
 :host([data-block-id]) { padding: 6px; margin: -6px; border-radius: 10px; cursor: default; }
 :host(.molat-selected) { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: -2px; }
+/* The outline already says the block is selected; the browser would also paint the text in it as selected. */
+:host(.molat-selected) ::selection { background-color: transparent; }
 .stage { position: relative; }
 .stage[tabindex]:focus { outline: none; }
 .stage[tabindex]:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 2px; border-radius: 4px; }
