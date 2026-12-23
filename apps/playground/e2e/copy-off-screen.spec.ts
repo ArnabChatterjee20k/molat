@@ -16,13 +16,15 @@ async function openSelected(page: Page, inputMode: InputModeOption["inputMode"],
   const found = await page.waitForFunction((kind) => {
     if (!window.bench || window.bench.mount.paintedAt === 0) return null;
     const { editor, view } = window.bench;
+    // Counted first: selecting whole blocks can draw them.
+    const undrawn = document.querySelectorAll("#editor [data-molat-deferred]").length;
     const ids = editor.doc.blocks.map((block) => block.id);
     const last = ids.at(-1)!;
     const selection: Selection = kind === "blocks" ? { kind, blockIds: ids } : { kind, anchor: { blockId: ids[0]!, offset: 0 }, head: { blockId: last, offset: window.bench.textLength(last) } };
     view.focus();
     const selected = editor.apply({ ops: [], actor: editor.actor, selectionAfter: selection, addToHistory: false });
     if (!selected.ok) throw new Error(selected.error.message);
-    return { undrawn: document.querySelectorAll("#editor [data-molat-deferred]").length };
+    return { undrawn };
   }, kind);
   return (await found.jsonValue())!.undrawn;
 }
@@ -123,7 +125,10 @@ for (const kind of ["blocks", "text"] as const) {
     expect(await documentLines(page)).toEqual(expected);
 
     await page.keyboard.press("ControlOrMeta+x");
-    expect(await documentLines(page)).toEqual([]);
+    expect((await clipboard(page)).lines).toEqual(expected);
+    // Whole blocks are selected one by one, so what someone else added is copied with them but not removed.
+    expect(await documentLines(page)).toEqual(kind === "blocks" ? ["added"] : []);
+    await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("ControlOrMeta+v");
     expect(await documentLines(page)).toEqual(expected);
   });
