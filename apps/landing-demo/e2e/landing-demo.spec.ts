@@ -58,6 +58,40 @@ test("the agent checks what the visitor wrote, and undo takes back only the visi
   await expect(opening.locator(".note")).toHaveCount(2);
 });
 
+test("two suggestions in one paragraph can be accepted one right after the other", async ({ page, inputMode }) => {
+  const opening = await openPage(page, inputMode);
+  await waitUntilAgentIsDone(page);
+  const how = blockIn(opening, "how");
+  await how.click({ position: { x: 2, y: 8 } });
+  await page.keyboard.press("Home");
+  await page.keyboard.type("teh teh recieve ");
+  await opening.getByRole("button", { name: "Ask the agent to check my text" }).click();
+  const notes = opening.locator(".note");
+  const inHow = await notes.count();
+  // The added sentence, whose green takes half a second to let go, then what is above it in the same paragraph.
+  await notes.last().getByRole("button", { name: "Accept" }).click();
+  await notes.nth(1).getByRole("button", { name: "Accept" }).click();
+  await expect(notes).toHaveCount(inHow - 2);
+  // What was fading is gone with the text it was drawn over.
+  await expect(opening.locator(".letting-go, .letting-go-line")).toHaveCount(0);
+  await expect(how).toContainText(added);
+});
+
+test("the status line doesn't outlive what it says", async ({ page, inputMode }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const opening = await openPage(page, inputMode);
+  await waitUntilAgentIsDone(page);
+  const status = opening.locator("[data-opening-status]");
+  const accept = opening.locator(".note").first().getByRole("button", { name: "Accept" });
+  await accept.click();
+  await expect(status).toHaveText("Accepted. 1 to go. Undo brings it back.");
+  await accept.click();
+  await expect(status).toHaveText("Accepted. Nothing left to review. Undo brings it back.");
+  await opening.getByRole("button", { name: "Undo my last edit" }).click();
+  await expect(opening.locator(".note")).toHaveCount(1);
+  await expect(status).toBeEmpty();
+});
+
 test("suggestions can be reviewed with the keyboard alone, and the focus moves on to what is next", async ({ page, inputMode }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const opening = await openPage(page, inputMode);
@@ -155,6 +189,13 @@ test("a changed number reaches the chart, the file, the slides and the downloads
   await number.click();
   await page.keyboard.type("9");
   await expect(number).toHaveText("1.65");
+  for (const name of ["Undo", "Put the measured numbers back"]) {
+    const button = report.getByRole("button", { name, exact: true });
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await button.click({ force: true });
+    await expect(number).toHaveText("1.65");
+  }
+  await report.getByRole("switch", { name: "Read-only" }).click();
   await report.getByRole("button", { name: "Put the measured numbers back" }).click();
   await expect(number).toHaveText("1.6");
 });
@@ -235,7 +276,7 @@ test("loading and the agent's typing move neither the focus nor the page", async
   expect(await page.evaluate(() => [document.activeElement === document.body, window.scrollY])).toEqual([true, 0]);
 });
 
-for (const width of [390, 768]) {
+for (const width of [320, 390, 768]) {
   test(`every piece works at ${width} px without scrolling sideways`, async ({ page, inputMode }) => {
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -256,12 +297,25 @@ for (const width of [390, 768]) {
   });
 }
 
+test("without JavaScript the page doesn't say its text can be typed in", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false, baseURL: baseURL! });
+  const page = await context.newPage();
+  await page.goto("");
+  await expect(page.locator("h1")).toHaveText("People and agents edit the same document.");
+  await expect(page.getByText("Molat is a rich-text editor for people and AI agents")).toBeVisible();
+  await expect(page.getByText("click anywhere in this text and type")).toBeHidden();
+  await context.close();
+});
+
 test("without the live pieces' script the page keeps its text and shows no dead controls", async ({ page }) => {
   await page.route("**/demo/live-demo.js", (route) => route.abort());
   await page.goto("");
   const opening = pieceOf(page, "opening");
   await expect(opening).toContainText("could not load");
   await expect(opening.locator("h1")).toHaveText("People and agents edit the same document.");
+  const rows = pieceOf(page, "report").locator("tbody tr");
+  const colorOf = (row: number) => rows.nth(row).locator("td").first().evaluate((cell) => getComputedStyle(cell).color);
+  expect(await colorOf(0)).toBe(await colorOf(1));
   for (const name of ["opening", "people", "suggestions", "report", "ledger", "agent"] as const) {
     const piece = pieceOf(page, name);
     await piece.scrollIntoViewIfNeeded();

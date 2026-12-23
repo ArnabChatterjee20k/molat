@@ -1,7 +1,7 @@
 // The example server's per-user caps: open streams are capped per user and per document, writes are rate-limited, and
 // the adapters take the refusal as `rate-limited` and wait the Retry-After.
 import { mkdtempSync, rmSync } from "node:fs";
-import { connect, type AddressInfo } from "node:net";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isBackendError } from "@molat/backend";
@@ -64,6 +64,30 @@ describe("REST+SSE example server limits", () => {
       await again.close();
     });
     await Promise.all([second.close(), other.close()]);
+  });
+
+  it("a client that lost its connection replaces its stream, at the limit too, and no other", async () => {
+    const path = "/documents/dropped/events?for=presence";
+    // The server doesn't see these close: nothing aborts them, as when a laptop changes networks.
+    const peerIdOf = async (response: Response): Promise<string> => {
+      const reader = response.body!.getReader();
+      const hello = new TextDecoder().decode((await reader.read()).value);
+      reader.releaseLock();
+      return (JSON.parse(/^data: (.*)$/m.exec(hello)![1]!) as { peerId: string }).peerId;
+    };
+    let lost = await peerIdOf(await call("GET", path, undefined, "streamer-4"));
+    const kept = await openStream(path, "streamer-4");
+    for (let drop = 0; drop < 5; drop++) {
+      const again = await call("GET", `${path}&replaces=${lost}`, undefined, "streamer-4");
+      expect(again.status).toBe(200);
+      lost = await peerIdOf(again);
+    }
+    // Someone else's stream, one that is gone, and one on another document are left alone, so there is no room.
+    const others = await peerIdOf(await call("GET", path, undefined, "streamer-5"));
+    const elsewhere = await peerIdOf(await call("GET", "/documents/dropped-2/events?for=updates", undefined, "streamer-4"));
+    for (const peerId of [others, "gone", "", elsewhere]) expect((await call("GET", `${path}&replaces=${peerId}`, undefined, "streamer-4")).status).toBe(429);
+    expect((await call("POST", "/documents/dropped/presence", JSON.stringify({ peerId: others, state: {} }), "streamer-5")).status).toBe(204);
+    await kept.close();
   });
 
   it("caps a user's streams across documents", async () => {
@@ -147,5 +171,35 @@ describe("the adapters under the limits", () => {
     await vi.waitFor(() => expect(channel.status.state).toBe("online"), { timeout: 5000, interval: 100 });
     channel.close();
     await holders[1]!.close();
+  });
+
+  it("reconnects past connections the server still holds", async () => {
+    // Between the adapter and the server: cuts the adapter off, and keeps the server's side open.
+    const cut: (() => void)[] = [];
+    const held: Socket[] = [];
+    const network = createServer((client) => {
+      const upstream = connect((server.address() as AddressInfo).port, "127.0.0.1");
+      held.push(upstream);
+      client.pipe(upstream, { end: false });
+      upstream.pipe(client);
+      for (const socket of [client, upstream]) socket.on("error", () => {});
+      cut.push(() => client.destroy());
+    });
+    await new Promise<void>((resolve) => network.listen(0, "127.0.0.1", resolve));
+    const channel = createSseUpdateChannel({ baseUrl: `http://127.0.0.1:${(network.address() as AddressInfo).port}`, token: async () => tokenFor("roamer-1") }, "roaming");
+    try {
+      // The limit is two streams, so without a replacement the third connection is refused.
+      for (let drop = 0; drop < 4; drop++) {
+        await vi.waitFor(() => expect(channel.status.state).toBe("online"), { timeout: 3000, interval: 20 });
+        for (const disconnect of cut.splice(0)) disconnect();
+        await vi.waitFor(() => expect(channel.status.state).toBe("offline"), { timeout: 3000, interval: 5 });
+        expect(isBackendError(channel.status.error) && channel.status.error.kind).toBe("offline");
+      }
+      await vi.waitFor(() => expect(channel.status.state).toBe("online"), { timeout: 3000, interval: 20 });
+    } finally {
+      channel.close();
+      for (const socket of held) socket.destroy();
+      await new Promise((resolve) => network.close(resolve));
+    }
   });
 });

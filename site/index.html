@@ -16,6 +16,7 @@
 <link rel="preload" href="assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/site.css">
 <link rel="stylesheet" href="assets/landing.css">
+<noscript><style>.needs-script { display: none; }</style></noscript>
 </head>
 <body class="landing">
 <a class="skip-link" href="#content">Skip to content</a>
@@ -33,18 +34,18 @@
 <section class="opening" data-live="opening" aria-label="Molat, in its own editor">
 <div class="opening-document" data-opening-document>
 <h1>People<ins> and agents</ins> edit the same document.</h1>
-<p>Molat is a rich-text editor for people and AI agents, on an engine written from scratch. You are in it now: click anywhere in this text and type.</p>
+<p>Molat is a rich-text editor for people and AI agents, on an engine written from scratch.<span class="needs-script"> You are in it now: click anywhere in this text and type.</span></p>
 <p>Every change has an author. Edits can wait as suggestions until someone says yes. It works offline, and you bring your own backend.</p>
 </div>
 <div class="opening-margin">
 <ul class="notes" data-notes aria-label="Suggestions on this text">
-<li class="note"><b>agent suggests</b><span class="note-reason">Add this. I’m in this document too.</span><span class="note-buttons" data-js-only hidden><button type="button" class="button button-small" data-live-control disabled>Accept</button><button type="button" class="button button-small button-ghost" data-live-control disabled>Reject</button></span></li>
+<li class="note"><b>agent suggests</b><span class="note-reason">Add this. I’m in this document too.</span><span class="note-buttons" data-js-only hidden><button type="button" class="button button-small button-accept" data-live-control disabled>Accept</button><button type="button" class="button button-small button-ghost" data-live-control disabled>Reject</button></span></li>
 </ul>
 </div>
 <div class="opening-controls" data-js-only hidden>
-<button type="button" class="text-button" data-check data-live-control disabled>Ask the agent to check my text</button>
-<button type="button" class="text-button" data-undo data-live-control disabled>Undo my last edit</button>
-<button type="button" class="text-button" data-reset data-live-control disabled>Start over</button>
+<button type="button" data-check data-live-control disabled>Ask the agent to check my text</button>
+<button type="button" data-undo data-live-control disabled>Undo my last edit</button>
+<button type="button" data-reset data-live-control disabled>Start over</button>
 <span class="opening-agent" data-agent-status data-live-control></span>
 <p class="status-line" data-opening-status role="status"></p>
 </div>
@@ -52,10 +53,12 @@
 </section>
 
 <div class="next-steps">
-<a class="next-step" href="playground/">Open the playground</a>
+<div class="next-steps-row">
+<a class="button next-main" href="playground/">Open the playground</a>
 <a class="next-step" href="writer/">Open Molat Writer</a>
 <a class="next-step" href="docs/index.html">Read the docs</a>
 <button type="button" class="next-step" data-copy-target="setup-prompt" data-copied-label="Copied, paste it into your agent" data-js-only hidden><span data-copy-label>Copy setup prompt</span></button>
+</div>
 </div>
 <p class="preview-note">An early preview, for Chrome only, and not on npm yet: you run it from a clone. The agent on this page follows a script, not a model, through the same API yours would use.</p>
 <pre id="setup-prompt" data-setup-prompt hidden></pre>
@@ -204,7 +207,7 @@
 <pre id="agent-code">import { blockHash, findBlock } from "@molat/engine";
 
 <span class="c">// The agent read block p1 and kept its hash.</span>
-const readHash = blockHash(findBlock(editor.doc, "p1"));
+const readHash = blockHash(findBlock(editor.doc, "p1")!);
 
 const result = editor.apply({
   actor: { kind: "agent", id: "release-bot" },
@@ -244,23 +247,23 @@ if (!result.ok) console.log(result.error.fix);</pre>
 <h2>Your backend. Only the parts you want.</h2>
 <p>Molat describes what it needs as a few small contracts. Only the first is required, and the editor turns off what you leave out. Run molat-server, keep files in Git, or write an adapter for what you already have.</p>
 </div>
-<div class="contracts-scroll">
+<div>
 <table class="contracts">
 <thead><tr><th scope="col">Contract</th><th scope="col">What you get</th><th scope="col">molat-server</th><th scope="col">Git or GitHub</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code>identity</code></th><td>Who is editing. Required.</td><td data-label="molat-server">you give it</td><td data-label="Git or GitHub">you give it</td></tr>
-<tr><th scope="row"><code>documents</code></th><td>Load and save</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><b>yes</b></td></tr>
+<tr><th scope="row"><code>documents</code></th><td>Load and save</td><td data-label="molat-server">saved through <code>updates</code></td><td data-label="Git or GitHub"><b>yes</b></td></tr>
 <tr><th scope="row"><code>updates</code></th><td>Editing together, live</td><td data-label="molat-server"><b>yes</b></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
 <tr><th scope="row"><code>presence</code></th><td>Other people’s carets</td><td data-label="molat-server"><b>yes</b></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
 <tr><th scope="row"><code>assets</code></th><td>Image uploads</td><td data-label="molat-server"><b>yes</b></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
 <tr><th scope="row"><code>comments</code></th><td>Comment threads</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
 <tr><th scope="row"><code>suggestionDetails</code></th><td>The reason behind a suggestion</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
-<tr><th scope="row"><code>unfurl</code></th><td>Link previews</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
+<tr><th scope="row"><code>unfurl</code></th><td>Link previews</td><td data-label="molat-server">a route, <code>/unfurl</code></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
 <tr><th scope="row"><code>ai</code></th><td>Your own model, your own key</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
 </tbody>
 </table>
 </div>
-<p class="fine-print">There are worked examples for a plain REST API, REST with server-sent events, and Appwrite, and a test kit that checks your adapter against every rule. One call, <code>connectBackend</code>, opens a document from your backend in <code>&lt;molat-editor&gt;</code> and sends or saves every edit. Comments, the reasons behind suggestions, link previews and AI are connected on their own.</p>
+<p class="fine-print">There are worked examples for a plain REST API, REST with server-sent events, and Appwrite, and a test kit that checks an adapter’s documents, updates, presence, comments and suggestion reasons against the rules. One call, <code>connectBackend</code>, opens a document from your backend in <code>&lt;molat-editor&gt;</code> and sends or saves every edit. Comments, the reasons behind suggestions, link previews and AI are connected on their own.</p>
 <p class="section-links after-fine-print"><a href="docs/bring-your-own-backend.html">Bring your own backend</a> <a href="docs/molat-server.html">molat-server</a></p>
 </section>
 
@@ -268,7 +271,7 @@ if (!result.ok) console.log(result.error.fix);</pre>
 <h2>Where it stands</h2>
 <dl>
 <dt>Works today</dt>
-<dd>Comments and threads, tables, images, link previews, AI answers that stream in as blocks, Word, PDF, HTML and Markdown, history from Git, and everything you just tried. <a href="docs/packages.html">All the packages</a></dd>
+<dd>Comments and threads, tables, images, link previews, AI answers that stream in as blocks, Word, EPUB, PDF, HTML and Markdown, history from Git, and everything you just tried. <a href="docs/packages.html">All the packages</a></dd>
 <dt>Not yet</dt>
 <dd>Firefox and Safari. Packages on npm. Suggested formatting. Comments and suggestions over MCP. A license: until one is chosen, all rights are reserved.</dd>
 <dt>Being built</dt>
