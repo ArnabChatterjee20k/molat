@@ -286,7 +286,7 @@ export interface FinishOptions extends ApplyOptions {
   /** Selection to use if it is valid; otherwise the mapped selection is used (undo/redo). */
   readonly preferredSelection?: Selection;
   /** For undo and redo: the log id each applied operation reverts. */
-  readonly mirrors?: readonly number[];
+  readonly mirrors?: readonly (number | undefined)[];
   readonly transaction?: Omit<Transaction, "ops">;
 }
 

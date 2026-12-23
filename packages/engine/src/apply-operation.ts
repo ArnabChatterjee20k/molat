@@ -1,5 +1,5 @@
 import type { Schema } from "./create-schema.ts";
-import { addToIndex, commitView, depthOf, editableChildren, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, nextTextBlock, peekBlock, peekSiblings, placeOf, previousTextBlock, removeFromIndex, replaceBlock, setParent, viewOf } from "./doc-index.ts";
+import { addToIndex, commitView, depthOf, editableChildren, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, peekNextTextBlock, peekBlock, peekSiblings, placeOf, previousTextBlock, removeFromIndex, replaceBlock, setParent, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { quotedId } from "./quoted-id.ts";
 import { characterAround, contentBetween, cutContent, joinContent, lengthOf, markSpansBetween, replaceContent } from "./edit-content.ts";
@@ -19,6 +19,8 @@ export interface AppliedOperation {
   readonly relocation?: Point | null;
   /** For split_block: where the new block went. */
   readonly insertedAt?: BlockPlace;
+  /** For merge_block: how many empty lines were between the two blocks. Not set when text was, so that undoing the merge puts none there. */
+  readonly emptyBetween?: number;
 }
 
 /** What a run of operations changed, for schema checks after the run. */
@@ -294,7 +296,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       if (!block) return blockNotFound(op.blockId);
       const place = placeOf(view, block.id)!;
       const before = previousTextBlock(view, block.id);
-      const after = before ? undefined : nextTextBlock(view, block.id);
+      const after = before ? undefined : peekNextTextBlock(view, block.id);
       const relocation: Point | null = before ? { blockId: before.id, offset: lengthOf(view, before) } : after ? { blockId: after.id, offset: 0 } : null;
       editableChildren(view, place.parentId).splice(place.index, 1);
       const removedIds = removeFromIndex(view, block);
@@ -393,13 +395,14 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       if (block.id === into.id) return invalidOp(`Cannot merge block "${block.id}" into itself.`, "Pass two different text blocks.");
       const joinOffset = lengthOf(view, into);
       const place = placeOf(view, block.id)!;
+      const emptyBetween = emptyLinesBetween(view, into.id, block);
       joinContent(view, into.id, block);
       editableChildren(view, place.parentId).splice(place.index, 1);
       const removedIds = removeFromIndex(view, block);
       touched.blocks.add(into.id);
       touched.parents.add(place.parentId);
       const removed = { parentId: place.parentId, index: place.index, blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}), ...(block.extra !== undefined ? { extra: block.extra } : {}), ...(block.suggestion !== undefined ? { suggestion: block.suggestion } : {}) };
-      applied = ({ op: { type: "merge_block", blockId: block.id, intoBlockId: into.id, joinOffset, removed }, removedIds });
+      applied = ({ op: { type: "merge_block", blockId: block.id, intoBlockId: into.id, joinOffset, removed }, removedIds, ...(emptyBetween !== null ? { emptyBetween } : {}) });
       break;
     }
     default:
@@ -420,6 +423,17 @@ export function applyOperation(doc: Doc, op: Operation, schema: Schema): Result<
   if (!result.ok) return result;
   commitRun(run);
   return ok({ doc: run.view.doc, operation: result.value.op });
+}
+
+/** How many empty lines are between a block and a later one; null when there is text between them, or very many lines. */
+function emptyLinesBetween(view: DocView, id: BlockId, later: Block): number | null {
+  let next = peekNextTextBlock(view, id);
+  for (let count = 0; count < 100 && next; count++) {
+    if (next.id === later.id) return count;
+    if (next.content!.length > 0) return null;
+    next = peekNextTextBlock(view, next.id);
+  }
+  return null;
 }
 
 function notFilled(field: string, type: string) {
