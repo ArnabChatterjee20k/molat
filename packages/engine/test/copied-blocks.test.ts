@@ -95,6 +95,40 @@ describe("copied blocks", () => {
   });
 });
 
+describe("a list item that is copied from start to end", () => {
+  const item = (id: string, type: string, ...inside: Block[]): Block => ({ id: `${id}-item`, type, children: [line(id), ...inside] });
+  const numbered: Block = { id: "n", type: "ordered_list", attrs: { start: 3 }, children: [item("deep", "list_item"), item("dive", "list_item")] };
+  const bullets: Block = { id: "l", type: "bullet_list", children: [item("one", "list_item"), item("two", "list_item", numbered), item("three", "list_item")] };
+  const tasks: Block = { id: "t", type: "task_list", children: [{ ...item("do", "task_item", numbered), attrs: { checked: true } }, item("alone", "task_item")] };
+
+  it("stays an item with its sub-list, and cut and pasted back the list is as it was", () => {
+    for (const [list, id] of [[bullets, "two"], [tasks, "do"]] as const) {
+      const editor = editorWith([list], range(id, 0, "dive", 4));
+      const taken = copied(editor)!;
+      expect(taken).toEqual([{ ...list, children: [list.children!.find((child) => child.id === `${id}-item`)] }]);
+      expect(pasteInNew(taken).editor.doc.blocks.map(withoutIds)).toEqual(taken.map(withoutIds));
+      editor.run("deleteSelection", { removesUnknown: true });
+      expect(editor.run("insertContent", { blocks: taken, isCopied: true })).toEqual({ ok: true });
+      expect(editor.doc.blocks.map(withoutIds)).toEqual([withoutIds(list)]);
+    }
+  });
+
+  it("stays an item on its own too, but a task's text alone and part of an item are only text", () => {
+    expect(copied(editorWith([bullets], range("three", 0, "three", 5)))).toEqual([{ ...bullets, children: [bullets.children![2]] }]);
+    expect(copied(editorWith([bullets], range("deep", 0, "deep", 4)))).toEqual([{ ...numbered, children: [numbered.children![0]] }]);
+    expect(copied(editorWith([tasks], range("alone", 0, "alone", 5)))).toEqual([line("alone")]);
+    expect(copied(editorWith([bullets], range("three", 1, "three", 5)))).toEqual([p("three", { text: "hree" })]);
+    expect(copied(editorWith([bullets], range("two", 0, "two", 3)))).toEqual([line("two")]);
+  });
+});
+
+it("copied blocks are null for more than can be pasted", () => {
+  const many = Array.from({ length: 30_001 }, (_, i) => line(`m${i}`));
+  expect(copied(editorWith(many, range("m0", 0, "m30000", 6)))).toBeNull();
+  const long = [p("a", { text: "x".repeat(1_000_001) }), p("b", { text: "x".repeat(1_000_001) })];
+  expect(copied(editorWith(long, range("a", 0, "b", 1_000_001)))).toBeNull();
+});
+
 describe("a cut that has the unknown content on the clipboard", () => {
   const blocks = [p("a", { text: "one" }, { type: "poll", attrs: { q: 1 } }), callout, { id: "q", type: "blockquote", children: [{ ...callout, id: "c2", children: [line("deep")] }] }, line("b")];
 

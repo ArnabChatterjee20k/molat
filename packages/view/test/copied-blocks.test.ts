@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Reading blocks from the clipboard, where any page can put anything.
-import { createEditor, defaultSchemaSpec, type Block } from "@molat/engine";
+import { createEditor, createSchema, defaultSchemaSpec, type Block } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { BLOCKS_TYPE, readBlocks, writeBlocks } from "../src/copied-blocks.ts";
@@ -51,10 +51,13 @@ describe("blocks read from the clipboard", () => {
   });
 });
 
+function editorAt(blocks: Block[]) {
+  const at = { blockId: blocks[0]!.id, offset: 0 };
+  return createEditor({ doc: { blocks }, selection: { kind: "text", anchor: at, head: at } });
+}
+
 describe("pasting blocks from the clipboard", () => {
-  function pasteInto(data: Record<string, string>, blocks: Block[] = [p("empty", "")], options: ViewOptions = {}) {
-    const at = { blockId: blocks[0]!.id, offset: 0 };
-    const editor = createEditor({ doc: { blocks }, selection: { kind: "text", anchor: at, head: at } });
+  function pasteInto(data: Record<string, string>, blocks: Block[] = [p("empty", "")], options: ViewOptions = {}, editor = editorAt(blocks)) {
     const el = document.createElement("div");
     document.body.append(el);
     const view = mountView(el, editor, { input: "contenteditable", schema: defaultSchemaSpec, ...options });
@@ -72,6 +75,16 @@ describe("pasting blocks from the clipboard", () => {
     expect(textsOf(pasteInto(onClipboard([p("a", "one"), p("b", "two")]), undefined, { readPastedHtml }))).toEqual(["one", "two"]);
     const broken = [[{ id: "a", type: "paragraph", content: "x" }], [{ id: "a" }], [{ id: "a", type: "heading", attrs: { level: 99 }, content: [] }, p("b", "")], [{ id: "a", type: "newer", content: [], children: [] }], [{ id: "a", type: "newer", extra: 5 }]];
     for (const blocks of broken) expect(textsOf(pasteInto(onClipboard(blocks), undefined, { readPastedHtml })), JSON.stringify(blocks)).toEqual(["html"]);
+  });
+
+  it("takes the HTML while suggesting when a block isn't known here, which says that something was there", () => {
+    const paste = (isSuggesting: boolean) => {
+      const editor = editorAt([p("empty", "")]);
+      if (isSuggesting) editor.run("setSuggesting", { on: true });
+      return textsOf(pasteInto(onClipboard([p("a", "one"), { id: "u", type: "newer", content: [] }, p("b", "two")]), undefined, { readPastedHtml }, editor));
+    };
+    expect(paste(true).filter((text) => text)).toEqual(["html"]);
+    expect(paste(false)).toEqual(["one", "", "two"]);
   });
 
   it("goes through an app's own paste command first", () => {
@@ -114,5 +127,31 @@ describe("pasting blocks from the clipboard", () => {
     });
     expect(value).toEqual({ ok: true });
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("cutting a block the schema doesn't know", () => {
+  /** Selects from "one" to "two" around the block, cuts, and says which blocks are left. */
+  function typesAfterCut(unknown: Block, schema = defaultSchemaSpec): string[] {
+    const editor = createEditor({ doc: { blocks: [p("a", "one"), unknown, p("b", "two")] }, schema: createSchema(schema) });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const view = mountView(el, editor, { input: "contenteditable", schema });
+    const textIn = (id: string) => document.createTreeWalker(el.querySelector(`[data-block-id="${id}"]`)!, NodeFilter.SHOW_TEXT).nextNode()!;
+    document.getSelection()!.setBaseAndExtent(textIn("a"), 0, textIn("b"), 3);
+    const event = new Event("cut", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { setData: () => {} } });
+    el.dispatchEvent(event);
+    view.destroy();
+    return editor.doc.blocks.map(({ type }) => type);
+  }
+
+  it("removes it only when a paste can bring it back", () => {
+    const deep = (levels: number): Block => (levels === 0 ? p("in", "x") : { id: `q${levels}`, type: "newer", children: [deep(levels - 1)] });
+    expect(typesAfterCut(deep(3))).toEqual(["paragraph"]);
+    expect(typesAfterCut(deep(35))).toContain("newer");
+    const withHeadings = Object.entries(defaultSchemaSpec.blocks);
+    const blocks = Object.fromEntries(withHeadings.filter(([type]) => type !== "heading").map(([type, spec]) => [type, spec.children ? { ...spec, children: spec.children.filter((child) => child !== "heading") } : spec]));
+    expect(typesAfterCut({ id: "h", type: "heading", content: [{ text: "x" }] }, { ...defaultSchemaSpec, blocks, topLevel: defaultSchemaSpec.topLevel?.filter((type) => type !== "heading") })).toContain("heading");
   });
 });

@@ -1017,6 +1017,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const pasted = this.controller.run("insertContent", { blocks, isCopied });
     if (pasted.ok) return "pasted";
     if (pasted.error.code === "too_large") return "too large";
+    // While suggesting, blocks the schema doesn't know can't go in. The HTML says that something was there.
+    if (isCopied && hasMore && this.controller.isActive("suggesting")) return "nothing fits";
     const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some, isCopied }), this.#schema?.defaultBlock ?? "paragraph");
     const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
     if (saysSomething && this.run("insertContent", { blocks: fitting, isCopied }, true)) return "pasted";
@@ -1397,10 +1399,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   /**
-   * Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. False when it
+   * Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. Null when it
    * can't be had as blocks, without those in `leftOut`: part of a table, or a read-only selection that runs on into the page around the editor.
    */
-  #putCopy(range: Range, data: DataTransfer, leftOut: readonly Element[] = []): boolean {
+  #putCopy(range: Range, data: DataTransfer, leftOut: readonly Element[] = []): string | null {
     const content = this.#contentOf(range);
     resolveAddresses(content, this.root.ownerDocument.baseURI);
     const isInside = this.root.contains(range.commonAncestorContainer);
@@ -1412,7 +1414,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const blocks = schema && isInside ? copiedBlocks(doc, selection, schema, leftOut.map((block) => block.getAttribute(BLOCK_ATTR)!)) : null;
     const written = blocks && writeBlocks(blocks, this.root.ownerDocument.baseURI);
     if (written) data.setData(BLOCKS_TYPE, written);
-    return !!written;
+    return written;
   }
 
   /**
@@ -1442,8 +1444,9 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
     this.readDOMSelection();
-    // Content the schema doesn't know goes too, when the clipboard has it as it is. Otherwise it stays, as with Backspace.
-    const removesUnknown = this.#putCopy(sel.getRangeAt(0), event.clipboardData);
+    // Content the schema doesn't know goes too, when a paste here can bring it back. Otherwise it stays, as with Backspace.
+    const written = this.#putCopy(sel.getRangeAt(0), event.clipboardData);
+    const removesUnknown = !!written && readBlocks(written, this.root.ownerDocument.baseURI, this.#schema) !== null;
     this.run("deleteSelection", removesUnknown ? { removesUnknown } : undefined);
   }
 

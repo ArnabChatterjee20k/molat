@@ -76,3 +76,17 @@ test("text dragged to an editor in another frame takes its blocks along", async 
   expect(withoutIds((await dropped())[2]!)).toEqual(withoutIds(newer));
   expect(await docText(page)).toBe("one\ninside\ntwo");
 });
+
+test("a list item cut with its sub-list and pasted back leaves the list as it was", async ({ page, inputMode }) => {
+  await openPlain(page, inputMode);
+  const item = (id: string, ...inside: Block[]): Block => ({ id: `${id}-item`, type: "list_item", children: [{ id, type: "paragraph", content: [{ text: id }] }, ...inside] });
+  const list: Block = { id: "l", type: "bullet_list", children: [item("one"), item("two", { id: "n", type: "ordered_list", attrs: { start: 1 }, children: [item("deep"), item("dive")] }), item("three")] };
+  expect(await page.evaluate((block) => window.molat.controller.applyRemote({ ops: [{ type: "insert_block", block: JSON.parse(block) as Block, parentId: null, index: 1 }], actor: { kind: "user", id: "ben" } } as never).ok, JSON.stringify(list))).toBe(true);
+  const listNow = async () => withoutIds((await blocksOf(page)).find(({ type }) => type === "bullet_list")!);
+  const before = await listNow();
+  await select(page, ["two", 0], ["dive", 4]);
+  await page.keyboard.press("ControlOrMeta+x");
+  await expect.poll(() => docText(page)).not.toContain("deep");
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect.poll(listNow).toEqual(before);
+});
