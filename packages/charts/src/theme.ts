@@ -1,7 +1,8 @@
 // Colours for light and dark surfaces. The categorical order is the colour-blind-safe mechanism:
 // adjacent slots stay apart under each kind of colour vision deficiency, in both modes.
 
-export type ThemeName = "light" | "dark";
+/** "page" follows the `color-scheme` where the SVG is shown inline: each colour is a CSS light-dark() pair, which SVG viewers other than browsers may not read. */
+export type ThemeName = "light" | "dark" | "page";
 
 export interface ChartTheme {
   surface: string;
@@ -46,15 +47,33 @@ export const DARK_THEME: ChartTheme = {
   ordinal: ["#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#b6d5f8", "#cce3fd"],
 };
 
+const pair = (light: string, dark: string) => (light === dark ? light : `light-dark(${light}, ${dark})`);
+const pairs = (light: readonly string[], dark: readonly string[]) => light.map((color, i) => pair(color, dark[i]!));
+
+export const PAGE_THEME: ChartTheme = {
+  surface: pair(LIGHT_THEME.surface, DARK_THEME.surface),
+  textPrimary: pair(LIGHT_THEME.textPrimary, DARK_THEME.textPrimary),
+  textSecondary: pair(LIGHT_THEME.textSecondary, DARK_THEME.textSecondary),
+  grid: pair(LIGHT_THEME.grid, DARK_THEME.grid),
+  axis: pair(LIGHT_THEME.axis, DARK_THEME.axis),
+  series: pairs(LIGHT_THEME.series, DARK_THEME.series),
+  muted: pair(LIGHT_THEME.muted, DARK_THEME.muted),
+  sequential: pairs(LIGHT_THEME.sequential, DARK_THEME.sequential),
+  ordinal: pairs(LIGHT_THEME.ordinal, DARK_THEME.ordinal),
+};
+
 export function themeOf(name: ThemeName): ChartTheme {
+  if (name === "page") return PAGE_THEME;
   return name === "dark" ? DARK_THEME : LIGHT_THEME;
 }
 
 const LIGHT_INK = "#ffffff";
 const DARK_INK = "#0b0b0b";
 
-/** White or near-black, whichever has the higher WCAG contrast against a fill of this colour. */
+/** White or near-black, whichever has the higher WCAG contrast against a fill of this colour; a pair of them for a light-dark() fill. */
 export function inkOn(fill: string): string {
+  const schemes = /^light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)$/i.exec(fill);
+  if (schemes) return pair(inkOn(schemes[1]!), inkOn(schemes[2]!));
   const fillLuminance = luminance(fill);
   const against = (ink: string) => {
     const inkLuminance = luminance(ink);
