@@ -10,6 +10,9 @@ export const accepted = [
   <molat-editor onmolat-doc-change={(event) => event.detail.doc.blocks} doc-change-delay="200" className="doc" />,
   <molat-toolbar controller={controller} link-popover="links" />,
   <molat-slash-menu controller={controller} surface="notes" />,
+  <molat-emoji-menu controller={controller} surface="notes" />,
+  <molat-mention-menu controller={controller} surface="notes" people={[{ id: "ana", label: "Ana" }]} />,
+  <molat-mention-menu people={async (query, { signal }) => (signal.aborted ? [] : [{ id: query, label: query }])} />,
   <molat-editor ref={(editor) => void editor?.view?.focus()} />,
   <molat-editor doc={doc} onmolat-error={(event) => event.detail.code} />,
   <molat-editor value="" />,
@@ -25,6 +28,8 @@ export const rejected = [
   <molat-editor onmolat-change={(event) => event.detail.nope} />,
   // @ts-expect-error the toolbar has no surface
   <molat-toolbar surface="notes" />,
+  // @ts-expect-error a person needs a label
+  <molat-mention-menu people={[{ id: "ana" }]} />,
   // @ts-expect-error a doc is a Doc, not a string (that is `value`)
   <molat-editor doc="nope" />,
   // @ts-expect-error a value is Molat JSON as a string

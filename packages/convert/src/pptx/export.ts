@@ -3,7 +3,8 @@
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, calloutTones, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { checkExportSize } from "../export-size.ts";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -142,6 +143,7 @@ interface DrawingBudget {
 
 /** Writes a Molat document as a .pptx file, one slide per heading at `headingLevel` or horizontal rule. */
 export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
+  checkExportSize(doc.blocks);
   const level = options.headingLevel;
   // A chart that follows a table is drawn with the table's data as it is now.
   const written = resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original"));
@@ -284,6 +286,13 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
       case "blockquote":
         pushAll(block.children ?? [], { left: deeper(left, quoteStep), level, isQuote: true });
         break;
+      case "callout": {
+        // Its tone in words above its blocks: PowerPoint has no callout inside a text box.
+        const inset = deeper(left, quoteStep);
+        line([{ text: calloutTones[calloutTone(block.attrs)] }], { left: inset, isBold: true });
+        pushAll(block.children ?? [], { left: inset, level, isQuote });
+        break;
+      }
       case "bullet_list":
       case "ordered_list":
       case "task_list": {

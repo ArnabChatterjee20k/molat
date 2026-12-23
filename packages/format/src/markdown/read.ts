@@ -32,15 +32,16 @@ export function readMarkdownPart(text: string, schema: SchemaSpec, options: Read
 }
 
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
-function parse(text: string): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
+function parse(text: string, schema: SchemaSpec | undefined): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
   const { prepareInline, tags } = reviewSetAside(text);
-  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags) }), tags };
+  const hasCallouts = own(schema?.blocks, "callout")?.kind === "container";
+  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), hasCallouts }), tags };
 }
 
 export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
   checkLineNesting(text);
   checkMarkdownWork(withoutInlineTags(text), maxWork, text);
-  const { root, tags } = parse(text);
+  const { root, tags } = parse(text, schema);
   if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
   return new MarkdownReader(schema, tags, lineBlocksOf(blocks, schema)).flow(root.children);
 }
@@ -56,7 +57,7 @@ export function markdownWorkOf(markdown: string): number {
 
 /** The inline content of one line of Markdown, without schema checks. Used to check the writer. */
 export function readInlineMarkdown(text: string): Inline[] {
-  const { root, tags } = parse(text);
+  const { root, tags } = parse(text, undefined);
   const first = root.children[0];
   if (!first || first.type !== "paragraph") return [];
   return withRunExtras(new MarkdownReader(undefined, tags).inline(first.children).content);
@@ -69,7 +70,7 @@ function lineBlocksOf(blocks: readonly BlockDefinition[], schema: SchemaSpec | u
 
 /** Whether `line` (what the writer is about to write for a custom block) reads as one paragraph of exactly that line. */
 export function readsAsParagraphLine(line: string): boolean {
-  const { root, tags } = parse(line);
+  const { root, tags } = parse(line, undefined);
   const children = root.children;
   const [only] = children;
   return children.length === 1 && only!.type === "paragraph" && new MarkdownReader(undefined, tags).paragraphLine(only!)?.line === line;
@@ -220,7 +221,7 @@ class MarkdownReader {
       case "thematicBreak":
         return [{ type: "horizontal_rule" }];
       case "blockquote":
-        return [{ type: "blockquote", children: this.flow(node.children) }];
+        return [node.callout ? { type: "callout", attrs: { tone: node.callout }, children: this.flow(node.children) } : { type: "blockquote", children: this.flow(node.children) }];
       case "code": {
         const info = node.info;
         const idMatch = /<!--[\s\S]*?-->/.exec(info);

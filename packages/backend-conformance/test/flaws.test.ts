@@ -4,12 +4,12 @@ import { ruleContext } from "../src/describe.ts";
 import { assetStoreRules } from "../src/asset-store-rules.ts";
 import { commentStoreRules } from "../src/comment-store-rules.ts";
 import { documentStoreRules } from "../src/document-store-rules.ts";
-import type { Flaw } from "../src/memory-backend.ts";
 import { presenceChannelRules } from "../src/presence-channel-rules.ts";
 import type { Rule } from "../src/subject.ts";
 import { suggestionDetailsStoreRules } from "../src/suggestion-details-rules.ts";
 import { ConformanceFailure } from "../src/support.ts";
 import { updateChannelRules } from "../src/update-channel-rules.ts";
+import type { Flaw } from "./flawed-memory-backend.ts";
 import { memorySubjects } from "./subjects.ts";
 
 type Contract = "updates" | "presence" | "documents" | "comments" | "suggestions" | "assets";
@@ -82,6 +82,7 @@ const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
   ["thread-replies-newest-first", "comments", "replies-and-resolves", "(oldest first)"],
   ["thread-body-cap-ignored", "comments", "caps", "create with a body one over the cap should reject with \"too-large\", but resolved"],
   ["thread-quote-cap-ignored", "comments", "caps", "create with a quote one over the cap should reject with \"too-large\", but resolved"],
+  ["thread-block-id-cap-ignored", "comments", "caps", "create with a block id one over the cap should reject with \"too-large\", but resolved"],
   ["thread-empty-body-accepted", "comments", "caps", "create with an empty body should reject with \"invalid\", but resolved"],
   ["thread-stored-before-checks", "comments", "caps", "was refused, but it was stored anyway"],
   ["thread-reader-may-write", "comments", "read-only", "a reader's create should reject with \"forbidden\", but resolved"],
@@ -89,9 +90,12 @@ const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
   ["signed-out-as-forbidden", "comments", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
   ["details-ids-in-plain-object", "suggestions", "missing-details", 'get("constructor") without details returned'],
   ["details-skill-dropped", "suggestions", "stores-details", "returned {"],
+  ["details-kind-dropped", "suggestions", "stores-details", "put returned the kind undefined, not the one given"],
   ["details-missing-is-error", "suggestions", "missing-details", "without details should succeed here, but rejected with BackendError: no details for this suggestion"],
   ["details-put-merges", "suggestions", "put-replaces", "a second put without alternatives and skill kept"],
   ["details-shared-across-documents", "suggestions", "per-document", "details put in one document were returned for another"],
+  ["details-kind-cap-ignored", "suggestions", "caps", "put with a kind one over the cap should reject with \"too-large\", but rejected with \"invalid\""],
+  ["details-kind-unchecked", "suggestions", "kinds-checked", 'put with the kind "" should reject with "invalid", but resolved'],
   ["details-reason-cap-ignored", "suggestions", "caps", "put with a reason one over the cap should reject with \"too-large\", but resolved"],
   ["details-skill-cap-ignored", "suggestions", "caps", "put with a skill one over the cap should reject with \"too-large\", but resolved"],
   ["details-alternatives-count-ignored", "suggestions", "caps", "put with one alternative too many should reject with \"too-large\", but resolved"],

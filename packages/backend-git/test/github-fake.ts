@@ -19,6 +19,21 @@ interface FakeCommit {
   readonly files: ReadonlyMap<string, Uint8Array>;
 }
 
+interface FakePullRequest {
+  readonly number: number;
+  readonly title: string;
+  readonly body: string;
+  readonly head: string;
+  readonly base: string;
+  state: "open" | "closed";
+}
+
+interface FakeBranch {
+  readonly files: Map<string, Uint8Array>;
+  /** Newest first. */
+  readonly commits: FakeCommit[];
+}
+
 export interface FakeGitHub {
   readonly fetch: typeof fetch;
   readonly token: string;
@@ -27,6 +42,9 @@ export interface FakeGitHub {
   readonly branch: string;
   /** Every request the store made, in order. */
   readonly requests: FakeRequest[];
+  /** Every branch by name; `files` and `commits` are those of `branch`. */
+  readonly branches: Map<string, FakeBranch>;
+  readonly pullRequests: FakePullRequest[];
   /** The files on the branch now. */
   readonly files: Map<string, Uint8Array>;
   readonly commits: FakeCommit[];
@@ -59,10 +77,23 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
   const token = options.token ?? "ghp_fake_token_for_tests_0123456789";
   const files = new Map<string, Uint8Array>();
   const commits: FakeCommit[] = [];
+  const branches = new Map<string, FakeBranch>([[branch, { files, commits }]]);
+  const pullRequests: FakePullRequest[] = [];
   const requests: FakeRequest[] = [];
   let counter = 0;
 
-  function commit(path: string, content: Uint8Array, message: string, authorName: string, authorEmail: string): string {
+  const commitNamed = (sha: string): FakeCommit | undefined => [...branches.values()].flatMap((each) => each.commits).find((entry) => entry.sha === sha);
+  const shownPullRequest = (pull: FakePullRequest) => ({
+    number: pull.number,
+    state: pull.state,
+    title: pull.title,
+    html_url: `https://github.com/${owner}/${repo}/pull/${pull.number}`,
+    head: { ref: pull.head, repo: { id: 1 } },
+    base: { ref: pull.base, repo: { id: 1 } },
+  });
+
+  function commit(path: string, content: Uint8Array, message: string, authorName: string, authorEmail: string, on: FakeBranch = { files, commits }): string {
+    const { files, commits } = on;
     files.set(path, content);
     counter++;
     const sha = createHash("sha1").update(`commit ${counter} ${path} ${message}`).digest("hex");
@@ -83,7 +114,42 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
 
     const branchMatch = /^\/branches\/(.+)$/.exec(rest);
     if (branchMatch && request.method === "GET") {
-      return decodeURIComponent(branchMatch[1]!) === branch ? jsonResponse(200, { name: branch }) : jsonResponse(404, { message: "Branch not found" });
+      const name = decodeURIComponent(branchMatch[1]!);
+      return branches.has(name) ? jsonResponse(200, { name }) : jsonResponse(404, { message: "Branch not found" });
+    }
+
+    const refMatch = /^\/git\/ref\/heads\/(.+)$/.exec(rest);
+    if (refMatch && request.method === "GET") {
+      const name = decodeURIComponent(refMatch[1]!);
+      const at = branches.get(name)?.commits[0];
+      return at ? jsonResponse(200, { ref: `refs/heads/${name}`, object: { type: "commit", sha: at.sha } }) : jsonResponse(404, { message: "Not Found" });
+    }
+    if (rest === "/git/refs" && request.method === "POST") {
+      const name = /^refs\/heads\/(.+)$/.exec(String(request.body?.ref))?.[1];
+      if (name === undefined) return jsonResponse(422, { message: "Reference name is not valid" });
+      if (branches.has(name)) return jsonResponse(422, { message: "Reference already exists" });
+      const source = [...branches.values()].find((each) => each.commits.some((entry) => entry.sha === request.body?.sha));
+      if (source === undefined) return jsonResponse(422, { message: "Object does not exist" });
+      const from = source.commits.findIndex((entry) => entry.sha === request.body?.sha);
+      branches.set(name, { files: new Map(source.commits[from]!.files), commits: source.commits.slice(from) });
+      return jsonResponse(201, { ref: `refs/heads/${name}`, object: { type: "commit", sha: request.body?.sha } });
+    }
+
+    if (rest === "/pulls" && request.method === "GET") {
+      const [head, base] = [query.get("head"), query.get("base")];
+      return jsonResponse(200, pullRequests.filter((pull) => pull.state === "open" && `${owner}:${pull.head}` === head && pull.base === base).map(shownPullRequest));
+    }
+    if (rest === "/pulls" && request.method === "POST") {
+      const { title, body, head, base } = request.body as Record<string, string>;
+      const [from, into] = [branches.get(head!), branches.get(base!)];
+      const refuse = (reason: Record<string, string>): Response => jsonResponse(422, { message: "Validation Failed", errors: [{ resource: "PullRequest", ...reason }] });
+      if (!from) return refuse({ field: "head", code: "invalid" });
+      if (!into) return refuse({ field: "base", code: "invalid" });
+      if (pullRequests.some((pull) => pull.state === "open" && pull.head === head && pull.base === base)) return refuse({ code: "custom", message: `A pull request already exists for ${owner}:${head}.` });
+      if (from.commits.every((entry) => into.commits.includes(entry))) return refuse({ code: "custom", message: `No commits between ${base} and ${head}` });
+      const pull: FakePullRequest = { number: pullRequests.length + 1, title: title!, body: body!, head: head!, base: base!, state: "open" };
+      pullRequests.push(pull);
+      return jsonResponse(201, shownPullRequest(pull));
     }
 
     const contents = /^\/contents\/(.+)$/.exec(rest);
@@ -91,7 +157,7 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
       const filePath = contents[1]!.split("/").map(decodeURIComponent).join("/");
       if (request.method === "GET") {
         const ref = query.get("ref") ?? branch;
-        const snapshot = ref === branch ? files : commits.find((entry) => entry.sha === ref)?.files;
+        const snapshot = branches.get(ref)?.files ?? commitNamed(ref)?.files;
         if (snapshot === undefined) return jsonResponse(404, { message: `No commit found for the ref ${ref}` });
         const bytes = snapshot.get(filePath);
         if (bytes === undefined) return jsonResponse(404, { message: "Not Found" });
@@ -107,11 +173,12 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
       }
       if (request.method === "PUT") {
         const body = request.body ?? {};
-        if (body.branch !== branch) return jsonResponse(404, { message: "Branch not found" });
-        const current = files.get(filePath);
+        const target = branches.get(String(body.branch));
+        if (target === undefined) return jsonResponse(404, { message: "Branch not found" });
+        const current = target.files.get(filePath);
         if (fake.movesBranchDuringNextWrite) {
           fake.movesBranchDuringNextWrite = false;
-          commit("elsewhere.md", new TextEncoder().encode(`moved ${counter}\n`), "Move the branch", "Outside Editor", "outside@example.invalid");
+          commit("elsewhere.md", new TextEncoder().encode(`moved ${counter}\n`), "Move the branch", "Outside Editor", "outside@example.invalid", target);
           return jsonResponse(409, { message: `${filePath} does not match ${String(body.sha)}` });
         }
         const given = body.sha;
@@ -120,7 +187,7 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
         if (current === undefined && given !== undefined) return jsonResponse(409, { message: `${filePath} does not match ${String(given)}` });
         const content = Buffer.from(String(body.content), "base64");
         const author = body.author as { name?: string; email?: string } | undefined;
-        const sha = commit(filePath, new Uint8Array(content), String(body.message), author?.name ?? "token-owner", author?.email ?? "owner@example.invalid");
+        const sha = commit(filePath, new Uint8Array(content), String(body.message), author?.name ?? "token-owner", author?.email ?? "owner@example.invalid", target);
         return jsonResponse(current === undefined ? 201 : 200, { content: { path: filePath, sha: blobId(new Uint8Array(content)) }, commit: { sha } });
       }
     }
@@ -128,7 +195,9 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
     if (rest === "/commits" && request.method === "GET") {
       const wanted = query.get("path");
       const limit = Number(query.get("per_page") ?? "30");
-      const touched = commits.filter((entry) => wanted === null || entry.path === wanted).slice(0, limit);
+      const listed = branches.get(query.get("sha") ?? branch)?.commits;
+      if (listed === undefined) return jsonResponse(404, { message: "Not Found" });
+      const touched = listed.filter((entry) => wanted === null || entry.path === wanted).slice(0, limit);
       return jsonResponse(
         200,
         touched.map((entry) => ({ sha: entry.sha, commit: { message: entry.message, author: { name: entry.authorName, email: entry.authorEmail, date: entry.date } } })),
@@ -139,7 +208,7 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
     if (blob && request.method === "GET") {
       const wanted = decodeURIComponent(blob[1]!);
       if (!/^[0-9a-f]{40}$/.test(wanted)) return jsonResponse(422, { message: "The sha parameter must be exactly 40 characters and contain only [0-9a-f]." });
-      for (const snapshot of [files, ...commits.map((entry) => entry.files)]) {
+      for (const snapshot of [...branches.values()].flatMap((each) => [each.files, ...each.commits.map((entry) => entry.files)])) {
         for (const bytes of snapshot.values()) {
           if (blobId(bytes) !== wanted) continue;
           return jsonResponse(200, { sha: wanted, size: bytes.length, encoding: "base64", content: wrap60(Buffer.from(bytes).toString("base64")) + "\n" });
@@ -150,11 +219,12 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
 
     const tree = /^\/git\/trees\/(.+)$/.exec(rest);
     if (tree && request.method === "GET") {
-      if (decodeURIComponent(tree[1]!) !== branch) return jsonResponse(404, { message: "Not Found" });
+      const treeFiles = branches.get(decodeURIComponent(tree[1]!))?.files;
+      if (treeFiles === undefined) return jsonResponse(404, { message: "Not Found" });
       return jsonResponse(200, {
         sha: "0".repeat(40),
         truncated: false,
-        tree: [...files].map(([filePath, bytes]) => ({ path: filePath, mode: "100644", type: "blob", sha: blobId(bytes), size: bytes.length })),
+        tree: [...treeFiles].map(([filePath, bytes]) => ({ path: filePath, mode: "100644", type: "blob", sha: blobId(bytes), size: bytes.length })),
       });
     }
 
@@ -166,6 +236,8 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
     owner,
     repo,
     branch,
+    branches,
+    pullRequests,
     requests,
     files,
     commits,

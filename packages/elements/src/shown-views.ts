@@ -115,6 +115,11 @@ export function focusText(controller: EditorController): void {
   else controller.focus();
 }
 
+/** The view answering for a controller, or null when no `<molat-editor>` shows it. */
+export function shownView(controller: EditorController): EditorView | null {
+  return viewOf(controller) ?? null;
+}
+
 /** The text box of the view answering for a controller, or null when none shows it. */
 export function textBoxOf(controller: EditorController): HTMLElement | null {
   return viewOf(controller)?.dom ?? null;

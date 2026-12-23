@@ -6,5 +6,6 @@ export {
   defaultGitHubLimits,
   type GitHubDocumentStore,
   type GitHubLimits,
+  type GitHubPullRequest,
   type GitHubStoreOptions,
 } from "./github-store.ts";

@@ -416,6 +416,145 @@ describe("listing documents", () => {
   });
 });
 
+describe("a branch of one's own", () => {
+  const onBranch = (fake: FakeGitHub, branch = "ann/setup") => setup({ fake, store: { branch } }).store;
+  const posts = (fake: FakeGitHub): string[] => fake.requests.filter(({ method }) => method === "POST").map(({ url }) => url.pathname);
+
+  test("starts where the other branch is, and saves and history stay on it", async () => {
+    const fake = createFakeGitHub();
+    fake.commitFile("vault/note.md", vaultNote);
+    const store = onBranch(fake);
+    expect((await rejection(store.load("note"))).kind).toBe("not-found");
+
+    expect(await store.startBranch("main")).toEqual({ isNew: true });
+    const opened = await store.load("note");
+    await store.save("note", replaceText(opened!.doc, 1, "Edited on the branch."), opened!.version);
+    expect(textOfFile(fake, "vault/note.md")).toBe(vaultNote);
+    expect(new TextDecoder().decode(fake.branches.get("ann/setup")!.files.get("vault/note.md"))).toContain("Edited on the branch.");
+    expect(await store.listHistory("note")).toHaveLength(2);
+    expect((await store.listDocuments()).documentIds).toEqual(["note"]);
+  });
+
+  test("one that is there is left as it is, also when it appears while it is being made", async () => {
+    const fake = createFakeGitHub();
+    const store = onBranch(fake);
+    await store.startBranch("main");
+    await store.save("mine", paragraphDoc("kept"), null);
+    expect(await store.startBranch("main")).toEqual({ isNew: false });
+    expect(await store.load("mine")).not.toBeNull();
+
+    const other = onBranch(fake, "bob");
+    fake.override = ({ method }) => {
+      if (method !== "POST") return undefined;
+      fake.override = undefined;
+      fake.branches.set("bob", { files: new Map(fake.files), commits: [...fake.commits] });
+      return undefined;
+    };
+    expect(await other.startBranch("main")).toEqual({ isNew: false });
+  });
+
+  test("a refused branch or pull request says what may be wrong, not that a document changed", async () => {
+    const fake = createFakeGitHub();
+    fake.commitFile("vault/note.md", vaultNote);
+    const store = onBranch(fake);
+    fake.override = () => jsonResponse(409, { message: "Git Repository is empty." });
+    expect(await rejection(store.startBranch("main"))).toMatchObject({ kind: "invalid", message: expect.stringContaining("no commits yet") });
+    fake.override = ({ method }) => (method === "POST" ? jsonResponse(422, { message: "Reference update failed" }) : undefined);
+    expect(await rejection(store.startBranch("main"))).toMatchObject({ kind: "invalid", message: expect.stringContaining("didn't make the branch") });
+    fake.override = undefined;
+    await store.startBranch("main");
+    fake.override = ({ method }) => (method === "POST" ? jsonResponse(422, { message: "Validation Failed", errors: [{ field: "base", code: "invalid" }] }) : undefined);
+    expect(await rejection(store.openPullRequest("main", { title: "x" }))).toMatchObject({ kind: "invalid", message: expect.stringContaining("didn't open the pull request") });
+    // A title counts characters, and half a character is no branch name.
+    expect((await rejection(store.openPullRequest("main", { title: "\u{1F600}".repeat(200) }))).kind).toBe("invalid");
+    expect((await rejection(store.openPullRequest("main", { title: "\u{1F600}".repeat(257) }))).kind).toBe("too-large");
+    expect((await rejection(store.startBranch("a\ud83d"))).kind).toBe("invalid");
+  });
+
+  test("a missing or malformed other branch, the store's own, and a token that can't write are refused", async () => {
+    const fake = createFakeGitHub();
+    const store = onBranch(fake);
+    expect((await rejection(store.startBranch("nope"))).kind).toBe("not-found");
+    for (const name of ["", "a..b", "a b", ".hidden", "x.lock", "ann/setup", undefined as never]) {
+      const before = fake.requests.length;
+      expect((await rejection(store.startBranch(name))).kind).toBe("invalid");
+      expect((await rejection(store.openPullRequest(name, { title: "x" }))).kind).toBe("invalid");
+      expect(fake.requests.length).toBe(before);
+    }
+    fake.override = ({ method }) => (method === "POST" ? jsonResponse(403, { message: "Resource not accessible by personal access token" }) : undefined);
+    expect((await rejection(store.startBranch("main"))).kind).toBe("forbidden");
+    expect(fake.branches.has("ann/setup")).toBe(false);
+  });
+
+  test("a pull request is opened once, after the saves on their way, and again when it was closed", async () => {
+    const fake = createFakeGitHub();
+    const store = onBranch(fake);
+    await store.startBranch("main");
+    const nothing = await rejection(store.openPullRequest("main", { title: "Too early" }));
+    expect(nothing).toMatchObject({ kind: "invalid", message: expect.stringContaining("no commits") as string });
+
+    const saving = store.save("note", paragraphDoc("x"), null);
+    const opened = await store.openPullRequest("main", { title: " Set up\nthe notes ", body: "Please look." });
+    await saving;
+    expect(opened).toEqual({ number: 1, url: "https://github.com/acme/vault/pull/1", isNew: true });
+    expect(fake.pullRequests).toMatchObject([{ title: "Set up the notes", body: "Please look.", head: "ann/setup", base: "main" }]);
+
+    const before = posts(fake).length;
+    expect(await store.openPullRequest("main", { title: "Again" })).toEqual({ ...opened, isNew: false });
+    expect(posts(fake)).toHaveLength(before);
+    fake.pullRequests[0]!.state = "closed";
+    expect(await store.openPullRequest("main", { title: "Again" })).toMatchObject({ number: 2, isNew: true });
+  });
+
+  test("a pull request someone opened meanwhile is returned", async () => {
+    const fake = createFakeGitHub();
+    const store = onBranch(fake);
+    await store.startBranch("main");
+    await store.save("note", paragraphDoc("x"), null);
+    let lists = 0;
+    fake.override = ({ method, url }) => {
+      if (method !== "GET" || !url.pathname.endsWith("/pulls") || lists++ > 0) return undefined;
+      fake.pullRequests.push({ number: 7, title: "Theirs", body: "", head: "ann/setup", base: "main", state: "open" });
+      return jsonResponse(200, []);
+    };
+    expect(await store.openPullRequest("main", { title: "Mine" })).toMatchObject({ number: 7, isNew: false });
+  });
+
+  test("pull requests of other branches, of a fork, or without a usable address are not taken for it", async () => {
+    const fake = createFakeGitHub();
+    const store = onBranch(fake);
+    await store.startBranch("main");
+    await store.save("note", paragraphDoc("x"), null);
+    const listed = (patch: Record<string, unknown>) => ({ number: 9, state: "open", html_url: "https://github.com/acme/vault/pull/9", head: { ref: "ann/setup", repo: { id: 1 } }, base: { ref: "main", repo: { id: 1 } }, ...patch });
+    fake.override = ({ method, url }) =>
+      method === "GET" && url.pathname.endsWith("/pulls")
+        ? jsonResponse(200, [
+            null,
+            listed({ state: "closed" }),
+            listed({ head: { ref: "other", repo: { id: 1 } } }),
+            listed({ base: { ref: "release", repo: { id: 1 } } }),
+            listed({ head: { ref: "ann/setup", repo: { id: 2 } } }),
+            listed({ head: { ref: "ann/setup", repo: null } }),
+            listed({ html_url: "javascript:alert(1)" }),
+            listed({ number: "9" }),
+          ])
+        : undefined;
+    expect(await store.openPullRequest("main", { title: "Mine" })).toMatchObject({ number: 1, isNew: true });
+    fake.override = ({ method }) => (method === "POST" ? jsonResponse(201, { number: 3, html_url: "http://example.com/3" }) : undefined);
+    fake.pullRequests.length = 0;
+    expect((await rejection(store.openPullRequest("main", { title: "Mine" }))).kind).toBe("unavailable");
+  });
+
+  test("a title or text GitHub wouldn't take is refused before any request", async () => {
+    const fake = createFakeGitHub();
+    const store = onBranch(fake);
+    expect((await rejection(store.openPullRequest("main", { title: " \n " }))).kind).toBe("invalid");
+    expect((await rejection(store.openPullRequest("main", { title: "x".repeat(257) }))).kind).toBe("too-large");
+    expect((await rejection(store.openPullRequest("main", { title: "x", body: "x".repeat(65_537) }))).kind).toBe("too-large");
+    expect(fake.requests).toEqual([]);
+  });
+});
+
 describe("document ids", () => {
   test.each(["../escape", "/absolute", "a/../b", "a//b", ".git/config", ".GIT/config", "git~1/x", "a\\b", "c:x", "", "ends-with-dot.", ".molat-x", "a\u0000b"])(
     "%j is refused before any request",

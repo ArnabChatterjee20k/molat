@@ -12,7 +12,7 @@ const optionalString: AttrSpec = { default: null, validate: isStringOrNull };
 // content over one URL; readers, writers and renderers check them with isSafeLinkUrl and
 // isSafeImageUrl before they follow or show one.
 
-const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table"];
+const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout"];
 const isPositiveInteger = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
 const flag: AttrSpec = { default: false, validate: (value) => typeof value === "boolean" };
 // A cell names the table_column it starts in; its place in the row follows that column (see tableGrid).
@@ -33,6 +33,8 @@ export const defaultSchemaSpec: SchemaSpec = {
       next: "paragraph",
     },
     blockquote: { kind: "container", children: flowBlocks },
+    // A tone this version doesn't know (from a newer one) is kept, and shows as a note: see calloutTone.
+    callout: { kind: "container", children: flowBlocks, attrs: { tone: { default: "note", validate: (value) => typeof value === "string" && /^[a-z][a-z_-]{0,31}$/.test(value) } } },
     bullet_list: { kind: "container", children: ["list_item"], list: true },
     ordered_list: {
       kind: "container",

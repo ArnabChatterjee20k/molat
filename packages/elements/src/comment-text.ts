@@ -17,7 +17,7 @@ import {
 } from "@molat/engine";
 import { blockText, findBlock } from "./doc-reading.ts";
 
-/** The words a selection covers, and the block it starts in: what a new thread is anchored to. */
+/** The words a selection covers, and the block it starts in: what a new thread is anchored to. Both are cut to what a comment store takes. */
 export function quoteSelection(doc: Doc, selection: Selection): CommentAnchor | null {
   if (selection.kind !== "text") return null;
   const { anchor, head } = selection;
@@ -58,7 +58,7 @@ export function quoteSelection(doc: Doc, selection: Selection): CommentAnchor | 
     if (length > commentLimits.maxQuoteChars) break;
   }
   if (startBlock === null) return null;
-  return { quote: truncate(pieces.join("\n"), commentLimits.maxQuoteChars), blockId: startBlock };
+  return { quote: truncate(pieces.join("\n"), commentLimits.maxQuoteChars), blockId: truncate(startBlock, commentLimits.maxBlockIdChars) };
 }
 
 /** At most `max` UTF-16 code units, without cutting a surrogate pair in two. */

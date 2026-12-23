@@ -28,11 +28,11 @@ Rules:
 - `create` and `reply` resolve once stored. Ids are made by the backend, and a thread id matches `isAnchorId` (1 to 64 of `A-Z a-z 0-9 _ -`), because the `comment` mark carries it.
 - **A missing thread is "no thread".** An anchor in the document can outlive its thread (for example, undo of a deletion after the thread was removed), so `get` of an id with no thread resolves with `null`, never an error. Look ids up in a `Map` (or `Object.create(null)`), so an id such as `constructor` or `__proto__` finds nothing. `reply` and `resolve` on a missing thread reject with `not-found`.
 - Offer `subscribe` when several people use the document: call the listener with the whole list after anyone starts, answers, resolves or reopens a thread. Without it, a person's comment panel may keep showing a thread as open after someone else resolves it.
-- `anchor.quote` and `anchor.blockId` are stored as given. The quote is plain text; the editor cuts a longer selection down to the cap before it creates a thread.
+- `anchor.quote` and `anchor.blockId` are stored as given, or refused when over their caps. The quote is plain text; the editor cuts a longer selection, or a longer block id, down to its cap before it creates a thread.
 - `author` is set by the backend from its own check of the credentials, where it has one.
 - `createdAt` comes from the backend's clock. Comments are listed oldest first.
 - `body` is plain text. The editor never renders it as HTML.
-- Strings are capped, because agents write comments: `body` at 10000 and `anchor.quote` at 1000 UTF-16 code units (what `String.length` counts). Over a cap, reject with `too-large` and store nothing. An empty `body` is `invalid`.
+- Strings are capped, because agents write comments: `body` at 10000, `anchor.quote` at 1000 and `anchor.blockId` at 128 UTF-16 code units (what `String.length` counts). Over a cap, reject with `too-large` and store nothing. An empty `body` is `invalid`.
 - Errors: `forbidden` when this identity may not comment, `unauthorized` without valid credentials, `not-found` for `reply` and `resolve` on an unknown thread.
 
 ## SuggestionDetailsStore (experimental)
@@ -40,8 +40,8 @@ Rules:
 What a suggestion carries beyond the change itself, keyed by suggestion id. The suggested words and who suggested them are in the document (the `insertion` and `deletion` marks carry `{ suggestion, author }`), so the document alone still says what changes. The store holds the rest, which keeps every text run small. The Molat Writer demo and agent suggestions (issues #343 and #29) use it. **Experimental**, like `CommentStore`.
 
 ```ts
-interface SuggestionDetails { suggestion: string; reason?: string; alternatives: readonly string[]; skill?: string; createdAt: number }
-interface SuggestionDetailsInput { reason?: string; alternatives?: readonly string[]; skill?: string }
+interface SuggestionDetails { suggestion: string; kind?: string; reason?: string; alternatives: readonly string[]; skill?: string; createdAt: number }
+interface SuggestionDetailsInput { kind?: string; reason?: string; alternatives?: readonly string[]; skill?: string }
 
 interface SuggestionDetailsStore {
   put(documentId: string, suggestionId: string, details: SuggestionDetailsInput): Promise<SuggestionDetails>;
@@ -55,10 +55,11 @@ Provide it as `Backend.suggestionDetails`. The editor shows a suggestion without
 Rules:
 
 - Details belong to one document: the same suggestion id in two documents is two records.
-- `put` replaces any earlier details for the id (a field left out is cleared) and sets `createdAt` from the backend's clock. It needs the same access as `CommentStore.create`: a reader gets `forbidden`.
+- `put` replaces any earlier details for the id (a field left out is cleared) and sets `createdAt` from the backend's clock, so `createdAt` says when the details were last written, not when the suggestion was made. It needs the same access as `CommentStore.create`: a reader gets `forbidden`.
 - **No details is not an error.** `get` resolves with `null` for a suggestion that has none, including an id such as `constructor` or `__proto__` (look ids up in a `Map` or `Object.create(null)`).
-- A suggestion id that doesn't match `isAnchorId` is `invalid`.
-- Everything is capped, because agents write it: `reason` at 2000, `skill` at 128, at most 8 `alternatives` of at most 1000 UTF-16 code units each. Over a cap, reject with `too-large` and store nothing.
+- `put` with a suggestion id that doesn't match `isAnchorId` is `invalid`. `get` with one finds nothing, so it returns `null`.
+- `kind` says what sort of change it is ("Grammar", "Shorter"), in the words to show: the card shows it as a label, and `<molat-suggestions-panel>` groups by it. It is one line of text: a `kind` that is blank or holds a line break or another control character is `invalid` (`isSuggestionKind` checks this). Two suggestions are of the same kind when the text is the same.
+- Everything is capped, because agents write it: `kind` at 64, `reason` at 2000, `skill` at 128, at most 8 `alternatives` of at most 1000 UTF-16 code units each. Over a cap, reject with `too-large` and store nothing.
 - All text is plain. The editor never renders it as HTML. `author` is not stored here: it is in the document's marks.
 - Errors: `forbidden`, `unauthorized`, `invalid`, `too-large`.
 
@@ -68,6 +69,8 @@ Rules:
 |---|---|---|
 | `commentLimits.maxBodyChars` | 10000 | Largest comment body. |
 | `commentLimits.maxQuoteChars` | 1000 | Largest `CommentAnchor.quote`. |
+| `commentLimits.maxBlockIdChars` | 128 | Largest `CommentAnchor.blockId`. |
+| `suggestionDetailsLimits.maxKindChars` | 64 | Largest `kind`. |
 | `suggestionDetailsLimits.maxReasonChars` | 2000 | Largest `reason`. |
 | `suggestionDetailsLimits.maxAlternatives` | 8 | Most `alternatives`. |
 | `suggestionDetailsLimits.maxAlternativeChars` | 1000 | Largest single alternative. |

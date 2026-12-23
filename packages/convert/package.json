@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Document conversion for Molat: DOCX import and export, EPUB and PPTX export. Runs in Node and web workers.",
+  "description": "Document conversion for Molat: DOCX and ODT import and export, EPUB and PPTX export. Runs in Node and web workers.",
   "exports": { ".": "./src/index.ts" },
   "sideEffects": false,
   "dependencies": {

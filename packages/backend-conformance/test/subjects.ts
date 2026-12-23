@@ -1,8 +1,9 @@
 // Subjects for the memory backend: the reference that passes every rule, and flawed copies that each break one.
+import { createMemoryBackend, type Access, type MemoryBackendOptions } from "@molat/backend/memory";
 import type { Actor } from "@molat/engine";
-import { createManualClock } from "../src/clock.ts";
-import { createFlawedMemoryBackend, type Access, type Flaw, type MemoryBackendOptions } from "../src/memory-backend.ts";
+import { createManualClock } from "../src/manual-clock.ts";
 import type { AssetStoreSubject, CommentStoreSubject, DocumentStoreSubject, PresenceChannelSubject, Role, SuggestionDetailsStoreSubject, UpdateChannelSubject } from "../src/subject.ts";
+import { createFlawedMemoryBackend, type Flaw } from "./flawed-memory-backend.ts";
 
 export const maxUpdateBytes = 16 * 1024;
 
@@ -21,7 +22,8 @@ function accessFor(actor: Actor): Access {
 
 export function memorySubjects(flaw?: Flaw, options: MemoryBackendOptions = {}) {
   const clock = createManualClock(Date.now());
-  const memory = createFlawedMemoryBackend({ ...options, clock, accessFor, maxUpdateBytes }, flaw);
+  const settings = { ...options, clock, accessFor, maxUpdateBytes };
+  const memory = flaw ? createFlawedMemoryBackend(settings, flaw) : createMemoryBackend(settings);
   const roles: readonly Role[] = ["reader", "outsider", "signed-out"];
   const updates: UpdateChannelSubject = {
     open: (documentId, role) => memory.backend({ actor: actorFor(role) }).updates!(documentId),

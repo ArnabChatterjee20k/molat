@@ -2,6 +2,8 @@
 // tables, task list items and strikethrough. Node and field names follow the common Markdown syntax tree (mdast) names,
 // so the tree's depth counts the same levels the reader's `maxDepth` was set for.
 
+import type { CalloutTone } from "@molat/engine";
+
 export type ColumnAlignment = "left" | "right" | "center" | null;
 
 export interface ParagraphNode {
@@ -26,6 +28,8 @@ export interface ThematicBreakNode {
 
 export interface BlockquoteNode {
   type: "blockquote";
+  /** The tone its first line named (`> [!NOTE]`), which makes it a callout; that line is not in `children`. */
+  callout?: CalloutTone;
   children: FlowNode[];
 }
 
