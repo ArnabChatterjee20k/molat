@@ -214,7 +214,7 @@ Add `<molat-emoji-menu>` beside the slash menu, with the same `surface` and `con
 
 Typing `:` and at least two letters at the start of a word lists the emoji whose name or keywords match; the arrow keys and Enter (or Tab, or a click) put one in place of what was typed, and one undo brings that back. A name written in full with both colons, such as `:tada:` or `:+1:`, becomes its emoji at once. `:)`, `10:30`, `http://` and `a:b` are left alone, and nothing happens in code. While the page has this menu, the slash menu also lists "Emoji", which opens it.
 
-An emoji is plain text in the document, so every format and older client reads it. The list of about 1,400 emoji is a separate chunk that loads the first time the menu opens. Names are in English.
+An emoji is plain text in the document, so every format and older client reads it. The list of about 800 common emoji is a separate chunk that loads the first time the menu opens. Names are in English.
 
 ## Plain HTML
 

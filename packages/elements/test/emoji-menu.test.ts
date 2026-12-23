@@ -54,7 +54,7 @@ describe("the list of emoji", () => {
     const names = emojiList.flatMap((emoji) => [emoji.name, ...emoji.otherNames]);
     expect(names.filter((name) => !/^[a-z0-9_+-]{1,48}$/.test(name))).toEqual([]);
     expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
-    expect(emojiList.length).toBeGreaterThan(1000);
+    expect(emojiList.length).toBeGreaterThan(800);
   });
 
   test("puts the emoji named exactly that first, then popular ones, then those found by another word", () => {
