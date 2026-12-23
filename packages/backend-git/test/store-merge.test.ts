@@ -255,6 +255,25 @@ describe("a save after the file changed outside the editor, inside lists and tab
       expect(texts((await store.load("note"))!.doc)).toEqual(["alpha outside", "one", "two"]);
     });
 
+    test("a paragraph is saved once too, and stays deleted (#971)", async () => {
+      const repo = newRepo();
+      const store = storeFor(repo);
+      await store.save("note", { blocks: [para("a", "alpha"), para("b", "beta")] }, null);
+      const file = join(repo.root, "note.md");
+      writeFileSync(file, `${readFileSync(file, "utf8").trimEnd()}\n\nTyped.\n\nTyped.\n`);
+      const loaded = (await store.load("note"))!;
+      editOutside(repo, "note.md", "beta", "beta outside", { commit: false });
+      const kept = await store.save("note", { blocks: [para("a", "alpha edited"), ...loaded.doc.blocks.slice(1)] }, loaded.version);
+      expect(kept.merge?.conflicts).toEqual([]);
+      expect(texts((await store.load("note"))!.doc)).toEqual(["alpha edited", "beta outside", "Typed.", "Typed."]);
+
+      writeFileSync(file, `${readFileSync(file, "utf8").trimEnd()}\n\nGone.\n`);
+      const again = (await store.load("note"))!;
+      editOutside(repo, "note.md", "beta outside", "beta again", { commit: false });
+      await store.save("note", { blocks: again.doc.blocks.slice(0, -1) }, again.version);
+      expect(texts((await store.load("note"))!.doc)).toEqual(["alpha edited", "beta again", "Typed.", "Typed."]);
+    });
+
     test("is a conflict when it was reworded in the file and ticked in the editor", async () => {
       const { repo, store, loaded } = await withMilk();
       editOutside(repo, "note.md", "milk", "oat milk", { commit: false });
