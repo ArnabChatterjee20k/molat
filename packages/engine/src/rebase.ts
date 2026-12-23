@@ -1456,6 +1456,9 @@ export class LaterTextEdits {
    */
   private readonly lastMergeBeforeJoinSplit: number;
 
+  /** For each link of the step: the oldest removal whose text the step put back after it. */
+  private readonly oldestPutBack: readonly number[];
+
   private constructor(edits: LaterEdit[], step: readonly ChainLink[]) {
     this.step = step;
     let lastMerge = -1;
@@ -1466,6 +1469,14 @@ export class LaterTextEdits {
       else if (type === "split_block" && link.mirror !== undefined && link.mirror < lastMerge) found = lastMerge;
     }
     this.lastMergeBeforeJoinSplit = found;
+    const oldest = new Array<number>(step.length);
+    let next = Infinity;
+    for (let i = step.length - 1; i >= 0; i--) {
+      oldest[i] = next;
+      const { mirror, applied } = step[i]!;
+      if (applied.op.type === "insert_inline" && mirror !== undefined && mirror < next) next = mirror;
+    }
+    this.oldestPutBack = oldest;
     for (const edit of edits) this.add(edit);
     this.mirrors = new Set(edits.flatMap((edit) => (edit.mirror === undefined ? [] : [edit.mirror])));
   }
@@ -1591,6 +1602,9 @@ export class LaterTextEdits {
         // took it along (#610). The seam rule (#594) is only for text removed from the block merged
         // into, so mapping decides (#647).
         if (isTie && op.type === "insert_inline" && reverts?.applied.op.type === "remove_inline" && reverts.id < this.lastMergeBeforeJoinSplit && isMovedAtJoin(reverts.id, this.step[this.step.length - 1]!.id + 1)) return false;
+        // Text the step put back here can have been before what this op took out, and removed even
+        // earlier. Then an edit before that text is before this place too, so mapping decides (#682).
+        if (isTie && reverts && (this.oldestPutBack[reverts.id - this.step[0]!.id] ?? Infinity) < reverts.id) return false;
         // Text inserted where the op waits for another edit to bring removed text back: which side
         // it lands on depends on text that is not there yet, so mapping decides.
         if (edit.inlines && waitsAt(follower, edit.at.blockId, edit.at.offset, edit.mirror)) return false;
