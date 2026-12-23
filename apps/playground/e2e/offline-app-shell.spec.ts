@@ -48,7 +48,8 @@ test("the cache holds only built files, never API responses", async ({ page }) =
   expect(cached.paths).toContain("/offline.html");
   expect(cached.paths.some((path) => path.startsWith("/_app/"))).toBe(true);
   expect(cached.paths.some((path) => path.startsWith("/assets/"))).toBe(false);
-  expect(cached.paths.filter((path) => /collab|unfurl|image/.test(path))).toEqual([]);
+  // Built files can have such a name too ("image-tools-….js"); the API never answers under /_app/.
+  expect(cached.paths.filter((path) => !path.startsWith("/_app/") && /collab|unfurl|image/.test(path))).toEqual([]);
 });
 
 test("a fetched HTML page is not written to the cache", async ({ page }) => {

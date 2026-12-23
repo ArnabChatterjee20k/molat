@@ -31,7 +31,8 @@ export function unmatchedDetailsTags(html: string): DetailsTag[] {
   const pattern = /<!--|<\/?[a-z][^\s/>]*/gi;
   for (let found = pattern.exec(html); found; found = pattern.exec(html)) {
     if (found[0].startsWith("<!--")) {
-      const close = html.indexOf("-->", pattern.lastIndex);
+      // `<!-->` and `<!--->` are whole comments.
+      const close = html.indexOf("-->", found.index + 2);
       if (close === -1) break;
       pattern.lastIndex = close + 3;
       continue;
@@ -89,7 +90,7 @@ export function pairDetails(nodes: readonly FlowNode[]): { readonly nodes: reado
     const cutTo = (end: number): void => {
       // A comment is a node of its own, so what follows it isn't taken for part of it.
       for (let start = commentStart(node.value, from); start !== -1 && start < end; start = commentStart(node.value, from)) {
-        const close = node.value.indexOf("-->", start + 4);
+        const close = node.value.indexOf("-->", start + 2);
         if (close === -1 || close + 3 > end) break;
         cut.push({ ...node, value: node.value.slice(start, close + 3) });
         from = close + 3;

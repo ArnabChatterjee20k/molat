@@ -1,6 +1,8 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
-import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { renderCallout } from "./callout.ts";
+import { renderContents } from "./contents.ts";
+import { renderImage } from "./image.ts";
 import { renderToggle } from "./toggle.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
@@ -114,6 +116,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   heading: (b, d) => ({ dom: element(d, `h${headingLevel(b.attrs)}`) }),
   blockquote: (_b, d) => ({ dom: element(d, "blockquote") }),
   callout: renderCallout,
+  table_of_contents: renderContents,
   toggle: renderToggle,
   bullet_list: (_b, d) => ({ dom: element(d, "ul") }),
   ordered_list: (b, d) => {
@@ -171,20 +174,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   },
   table_cell: (_b, d) => ({ dom: element(d, "td") }),
   table_header: (_b, d) => ({ dom: element(d, "th") }),
-  image: (b, d) => {
-    const figure = nonEditable(element(d, "figure"));
-    const img = element(d, "img");
-    // Same rule as every other reader and renderer: no script or SVG data URLs.
-    if (typeof b.attrs?.src === "string" && isSafeImageUrl(b.attrs.src)) img.setAttribute("src", b.attrs.src);
-    img.alt = typeof b.attrs?.alt === "string" ? b.attrs.alt : "";
-    if (typeof b.attrs?.width === "number") img.width = b.attrs.width;
-    if (typeof b.attrs?.height === "number") img.height = b.attrs.height;
-    // With its size known, the image's space is held before it loads, so nothing below it moves.
-    const { width, height } = b.attrs ?? {};
-    if (typeof width === "number" && typeof height === "number" && width > 0 && height > 0) img.style.setProperty("aspect-ratio", `auto ${width} / ${height}`);
-    figure.append(img);
-    return { dom: figure };
-  },
+  image: renderImage,
 };
 
 export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {
@@ -790,7 +780,10 @@ export class BlockTree {
       }
     }
     // A block just drawn has no marking yet; one kept is marked again only when its suggestion, type or attrs changed.
-    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) markSuggestedBlock(entry.dom, block, this.#renderers.authorNames);
+    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) {
+      markSuggestedBlock(entry.dom, block, this.#renderers.authorNames);
+      if (this.lastRendered.at(-1) !== block.id) this.lastRendered.push(block.id);
+    }
     entry.block = block;
     if (kind === "container" && walksChildren) {
       if (block.type === "table" && entry.contentDOM.tagName === "TABLE") this.#layoutTable(entry.contentDOM, block, force, preview, dropped);

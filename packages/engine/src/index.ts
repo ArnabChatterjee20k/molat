@@ -20,6 +20,7 @@ export { hasChangedSinceMarked, wasEmptyWhenMarked } from "./removal-changes.ts"
 export { findBlock, findPlace, textBlocks } from "./doc-index.ts";
 export { findText, MAX_FIND_LENGTH } from "./find-text.ts";
 export type { FindTextOptions } from "./find-text.ts";
+export { wholeDocSelection } from "./selection.ts";
 export { contentLength, contentText, normalizeContent, sliceContent } from "./inline.ts";
 export { checkPoint, checkSelection, mapPoint, mapSelection } from "./selection.ts";
 
@@ -46,6 +47,7 @@ export {
   undo,
 } from "./commands.ts";
 export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
+export { copiedBlocks } from "./copied-blocks.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
 export { skipDeletedText } from "./suggest.ts";
@@ -72,8 +74,23 @@ export type { Editor, EditorOptions } from "./editor.ts";
 // Toggles.
 export { partsOfToggle, TOGGLE } from "./toggle.ts";
 // Callouts.
+export {
+  blockHref,
+  contentsDepth,
+  contentsEntries,
+  contentsReader,
+  defaultContentsDepth,
+  maxContentsEntries,
+  maxWrittenContentsEntries,
+  TABLE_OF_CONTENTS,
+  withContentsWritten,
+} from "./contents.ts";
+export type { ContentsEntry } from "./contents.ts";
 export { calloutTone, calloutTones, isCalloutTone } from "./callout.ts";
 export type { CalloutTone } from "./callout.ts";
+// Images.
+export { imageAlign, imageAligns, imageCaption } from "./image.ts";
+export type { ImageAlign } from "./image.ts";
 // Custom blocks.
 export {
   ATTRS_CHANGE_EVENT,

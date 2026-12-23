@@ -1,10 +1,12 @@
 // Molat Doc → .pptx (PresentationML, ECMA-376 transitional). Slides come from toSlides: one per
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
-import { resolveChartSources } from "@molat/charts";
+import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
-import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, isTextRun, partsOfToggle, withSuggestionsResolved } from "@molat/engine";
+import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, partsOfToggle, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
+import { withCaptionParagraphs } from "../captions.ts";
 import { checkExportSize } from "../export-size.ts";
+import { withNestingCapped } from "../nesting.ts";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -12,7 +14,7 @@ import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import { chartTitle, maxCharts } from "../docx/chart.ts";
 import { chartXml, renderedChart } from "./chart.ts";
 import { gap, halves, placeFigures, type Box } from "./layout.ts";
-import { characterWidth, slideTable, tableHeight, tableXml, type CellText, type SlideTable } from "./table.ts";
+import { characterWidth, slideTable, splitTable, tableHeight, tableXml, type CellText, type SlideTable } from "./table.ts";
 import {
   bodyBox,
   contentTypesXml,
@@ -42,6 +44,12 @@ export interface PptxExportOptions {
   /** Top-level blocks of this type are speaker notes, written to each slide's notes page. Default "notes". */
   readonly notesType?: string;
   /**
+   * Loads the data of a chart that keeps it in an uploaded file, such as `fetchChartData` from `@molat/charts`. By
+   * default nothing is fetched, and such a chart is written as its title; so is one whose file fails to load, or past
+   * `MAX_CHART_FILES`, `MAX_CHART_FILES_LENGTH` or `CHART_FILES_TIMEOUT_MS`.
+   */
+  readonly loadChartFile?: LoadChartFile;
+  /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only. When it returns
    * null, the picture links to `src` instead, unless `src` is a `data:` URL: then it is left out. Sources
    * that fail `isSafeImageUrl` (as written or with character references decoded) or name a network
@@ -63,6 +71,7 @@ const maxIndent = listStep * (maxLevel + 1);
 const bodySize = 2400;
 const codeSize = 2000;
 const notesSize = 1200;
+const captionSize = 1400;
 const headingSizes = [3600, 3200, 2800, 2400, 2400, 2400];
 /** EMU in a hundredth of a point. */
 const emuPerSizeUnit = 127;
@@ -78,6 +87,7 @@ const smallestTextScale = 0.5;
 type ImagePart = { readonly kind: "embedded"; readonly target: string } | { readonly kind: "linked"; readonly target: string };
 
 interface PackageContext {
+  readonly chartFiles: LoadedChartFiles;
   readonly images: Map<string, ImagePart>;
   readonly imagePixelSizes: Map<string, { width: number; height: number } | null>;
   readonly media: Map<string, Uint8Array>;
@@ -112,6 +122,7 @@ interface TextLine {
   readonly isBold: boolean;
   readonly isCode: boolean;
   readonly isQuote: boolean;
+  readonly align?: ImageAlign;
 }
 
 /** A picture, a chart or a table on a slide, in document order. */
@@ -126,6 +137,8 @@ interface SlideContent {
 
 /** What is left of the deck's limits on charts and tables. */
 interface DrawingBudget {
+  /** The data of charts that keep it in a file. */
+  readonly chartFiles: LoadedChartFiles;
   charts: number;
   chartShapes: number;
   chartCsvLength: number;
@@ -137,13 +150,16 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
   checkExportSize(doc.blocks);
   const level = options.headingLevel;
   // A chart that follows a table is drawn with the table's data as it is now.
-  const slides = toSlides(resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original")), {
+  const written = withContentsWritten(resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original")));
+  const chartFiles = await loadChartFiles(written.blocks, options.loadChartFile);
+  const slides = toSlides(written, {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
-  const budget: DrawingBudget = { charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
-  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(slide.notes, notesSize, null) }));
-  const ctx: PackageContext = { images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
+  const budget: DrawingBudget = { chartFiles, charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
+  // Notes hold no pictures, so a caption there is text.
+  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null) }));
+  const ctx: PackageContext = { chartFiles, images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
     contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),
     ctx,
@@ -331,7 +347,7 @@ function spendOnChart(block: Block, budget: DrawingBudget): boolean {
   if (budget.charts <= 0 || budget.chartShapes <= 0 || length > budget.chartCsvLength) return false;
   budget.charts--;
   budget.chartCsvLength -= length;
-  const chart = renderedChart(block);
+  const chart = renderedChart(block, undefined, budget.chartFiles);
   if (!chart) return false;
   const shapes = chart.svg.match(/<(?:rect|circle|line|path|text)\b/g)?.length ?? 0;
   const fits = shapes <= budget.chartShapes;
@@ -344,22 +360,32 @@ function spendOnChart(block: Block, budget: DrawingBudget): boolean {
 function cellText(cell: Block, pictures: SlideFigure[]): CellText<TextLine> {
   const { lines, figures } = flatten(cell.children ?? [], bodySize, null);
   pictures.push(...figures);
-  return { lines, lengths: lines.flatMap((line) => rowLengths(line.content)) };
+  return { lines, lengths: lines.flatMap((line) => rowWidths(line.content)) };
 }
 
-/** The characters of each row of the content, when only its own line breaks start a row. */
-function rowLengths(content: readonly Inline[]): number[] {
-  const lengths = [0];
+const wideCharacter = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/;
+
+/** How wide a character is, in average ones: a Chinese, Japanese or Korean one is as wide as the text is high. */
+function widthOf(character: string): number {
+  return wideCharacter.test(character) ? 1 / characterWidth : 1;
+}
+
+/** How wide each row of the content is, in average characters, when only its own line breaks start a row. */
+function rowWidths(content: readonly Inline[]): number[] {
+  const widths = [0];
+  const add = (width: number) => (widths[widths.length - 1]! += width);
   for (const inline of content) {
-    const parts = isTextRun(inline) ? inline.text.split("\n").map((part) => part.length) : inline.type === "hard_break" ? [0, 0] : [1];
-    lengths[lengths.length - 1]! += parts[0]!;
-    for (const part of parts.slice(1)) lengths.push(part);
+    if (!isTextRun(inline)) {
+      if (inline.type === "hard_break") widths.push(0);
+      else add(1);
+      continue;
+    }
+    for (const character of inline.text) {
+      if (character === "\n") widths.push(0);
+      else add(character.length > 1 ? 2 : widthOf(character));
+    }
   }
-  return lengths;
-}
-
-function lengthOf(content: readonly Inline[]): number {
-  return content.reduce((sum, inline) => sum + (isTextRun(inline) ? inline.text.length : 1), 0);
+  return widths;
 }
 
 /** Characters that fit across a box `width` wide, less its margins, with the line's text at `scale` of its size. */
@@ -368,8 +394,8 @@ function charactersAcross(line: TextLine, width: number, scale: number): number 
 }
 
 function lineHeight(line: TextLine, width: number, scale: number): number {
-  const breaks = line.content.reduce((sum, inline) => sum + (isTextRun(inline) ? inline.text.split("\n").length - 1 : inline.type === "hard_break" ? 1 : 0), 0);
-  const rows = Math.max(1, Math.ceil(lengthOf(line.content) / charactersAcross(line, width, scale))) + breaks;
+  const across = charactersAcross(line, width, scale);
+  const rows = rowWidths(line.content).reduce((sum, row) => sum + Math.max(1, Math.ceil(row / across)), 0);
   return rows * line.size * scale * emuPerSizeUnit * 1.2 + spaceBefore * emuPerSizeUnit;
 }
 
@@ -398,7 +424,12 @@ function bodyAreaOf(slide: Slide | null): Box {
 }
 
 function visibleFigures(content: SlideContent, ctx: PackageContext): SlideFigure[] {
-  return content.figures.filter((figure) => figure.kind !== "image" || (typeof figure.block.attrs?.src === "string" && ctx.images.has(figure.block.attrs.src)));
+  return content.figures.filter((figure) => figure.kind !== "image" || isPictured(figure.block, ctx));
+}
+
+/** Whether the file has the picture of an image block. */
+function isPictured(block: Block, ctx: PackageContext): boolean {
+  return typeof block.attrs?.src === "string" && ctx.images.has(block.attrs.src);
 }
 
 interface DeckSlide {
@@ -407,19 +438,75 @@ interface DeckSlide {
   readonly notes: SlideContent;
 }
 
-/** The slide, or several when its text doesn't fit at the smallest size: figures and notes stay on the first, and the later ones repeat the title with "(2/3)". */
-function slidesThatFit(content: DeckSlide, ctx: PackageContext): DeckSlide[] {
-  const { slide, body, notes } = content;
+/** A long table is set in this size, in hundredths of a point, on the slides it goes on over; smaller than `smallestTableSize` it isn't set to stay on one. */
+const longTableSize = 1200;
+const smallestTableSize = 1000;
+/** A title is repeated up to about this many characters, so a very long one doesn't fill the file. */
+const maxRepeatedTitle = 120;
+
+/** The slide, or several when its text or a table doesn't fit: pictures, charts and notes stay on the first, and the later ones repeat the title with "(2/3)". */
+function slidesThatFit(given: DeckSlide, ctx: PackageContext): DeckSlide[] {
+  const { slide, notes } = given;
+  // The caption of a picture that can't be put in the file still says something.
+  const captions = given.body.figures.flatMap((figure) => (figure.kind === "image" && !isPictured(figure.block, ctx) && imageCaption(figure.block.attrs) ? [captionLine(imageCaption(figure.block.attrs), figure.block)] : []));
+  const withCaptions = captions.length > 0 ? { ...given.body, lines: [...given.body.lines, ...captions] } : given.body;
   const area = bodyAreaOf(slide);
+  const { body, more } = withoutLongTables(withCaptions, area, ctx);
   // Text this long goes beside the figures.
   const first = visibleFigures(body, ctx).length > 0 ? halves(area)[0] : area;
-  if (textHeight(body.lines, first.cx, smallestTextScale) <= first.cy) return [content];
-  const parts = splitLines(body.lines, first, area);
-  return parts.map((lines, index): DeckSlide => {
-    if (index === 0) return { slide, body: { ...body, lines, textScale: smallestTextScale }, notes };
-    const title = slide?.title ? { ...slide.title, content: [...(slide.title.content ?? []), { text: ` (${index + 1}/${parts.length})` }] } : null;
-    return { slide: slide && { ...slide, title }, body: { lines, figures: [], textScale: smallestTextScale }, notes: { lines: [], figures: [] } };
+  const texts = textHeight(body.lines, first.cx, smallestTextScale) <= first.cy ? null : splitLines(body.lines, first, area);
+  const bodies: SlideContent[] = [
+    texts ? { ...body, lines: texts[0]!, textScale: smallestTextScale } : body,
+    ...(texts ?? []).slice(1).map((lines) => ({ lines, figures: [], textScale: smallestTextScale })),
+    ...more,
+  ];
+  const title = slide?.title ? shortened(slide.title.content ?? [], maxRepeatedTitle) : null;
+  return bodies.map((each, index): DeckSlide => {
+    if (index === 0) return { slide, body: each, notes };
+    const repeated = slide?.title && title ? { ...slide.title, content: [...title, { text: ` (${index + 1}/${bodies.length})` }] } : null;
+    return { slide: slide && { ...slide, title: repeated }, body: each, notes: { lines: [], figures: [] } };
   });
+}
+
+/** The body without the tables that don't fit the slide at a size people can read, and slides for those. A table with at most a little text above it starts on the first slide. */
+function withoutLongTables(body: SlideContent, area: Box, ctx: PackageContext): { body: SlideContent; more: SlideContent[] } {
+  const figures = visibleFigures(body, ctx);
+  const tables = figures.flatMap((figure) => (figure.kind === "table" ? [figure.table] : []));
+  const heightAt = (size: number) => tables.reduce((sum, table) => sum + tableHeight(table, area.cx, size), gap * (tables.length - 1));
+  if (tables.length === 0) return { body, more: [] };
+  const others = figures.filter((figure) => figure.kind !== "table");
+  const height = body.lines.some((line) => line.content.length > 0 || line.bullet) ? textHeight(body.lines, area.cx) : 0;
+  const above = height > 0 ? height + gap : 0;
+  // A table that fits alone can still be too high for the place it gets beside a chart or text.
+  const fits = () => placeOnSlide(area, height, figures).figures.every(({ box }) => box.y + box.cy <= area.y + area.cy);
+  if (heightAt(smallestTableSize) <= area.cy && (above + others.length === 0 || fits())) return { body, more: [] };
+  const room = others.length === 0 && above <= area.cy * 0.4 ? area.cy - above : 0;
+  const parts = tables.flatMap((table, index) => splitTable(table, area.cx, longTableSize, index === 0 ? room : 0, area.cy));
+  const slides = parts.flatMap((table): SlideFigure[] => (table ? [{ kind: "table", table }] : []));
+  // A slide with nothing else on it isn't left empty, even when the first row is higher than the slide.
+  const isAlone = above === 0 && others.length === 0;
+  const start = parts[0] || isAlone ? slides.slice(0, 1) : others;
+  return { body: { ...body, figures: start }, more: (parts[0] || isAlone ? slides.slice(1) : slides).map((figure) => ({ lines: [], figures: [figure] })) };
+}
+
+/** The content's first characters, about `length` of them, with "…" when there are more. */
+function shortened(content: readonly Inline[], length: number): Inline[] {
+  const short: Inline[] = [];
+  let left = length;
+  for (const inline of content) {
+    if (!isTextRun(inline)) {
+      short.push(inline);
+      left--;
+    } else if (inline.text.length <= left) {
+      short.push(inline);
+      left -= inline.text.length;
+    } else {
+      const end = /[\uD800-\uDBFF]/.test(inline.text[left - 1] ?? "") ? left - 1 : left;
+      return [...short, { ...inline, text: `${inline.text.slice(0, end).trimEnd()}…` }];
+    }
+    if (left <= 0) break;
+  }
+  return short;
 }
 
 /** The lines in groups that each fit a box at the smallest size: the first in `first`, the others in `later`. A line longer than a box is split at a space. */
@@ -429,9 +516,10 @@ function splitLines(lines: readonly TextLine[], first: Box, later: Box): TextLin
   let used = boxMargins;
   const startGroup = () => {
     const last = groups[groups.length - 1]!;
-    // A heading goes with the text below it.
+    // A heading goes with the text below it, and so do the few right above it. In a long run of headings only the last one goes.
+    const most = last.every((line) => line.isBold) ? 1 : 3;
     const moved: TextLine[] = [];
-    while (last.length > 1 && last[last.length - 1]!.isBold) moved.unshift(last.pop()!);
+    while (last.length > 1 && moved.length < most && last[last.length - 1]!.isBold) moved.unshift(last.pop()!);
     groups.push(moved);
     box = later;
     used = textHeight(moved, box.cx, smallestTextScale);
@@ -464,28 +552,36 @@ function splitLines(lines: readonly TextLine[], first: Box, later: Box): TextLin
   return groups;
 }
 
-/** The start of the content that takes at most `rows` rows of `across` characters, and the rest. */
+/** The start of the content that takes at most `rows` rows of `across` characters, and the rest. It is cut at a space, also one in an earlier run, unless that leaves half the room empty. */
 function splitContent(content: readonly Inline[], rows: number, across: number): [Inline[], Inline[]] {
   const room = rows * across;
   let used = 0;
+  let space: { index: number; at: number } | null = null;
+  const cutAt = (index: number, at: number): [Inline[], Inline[]] => {
+    const inline = content[index]!;
+    if (!isTextRun(inline)) return [content.slice(0, index + 1), content.slice(index + 1)];
+    const head = inline.text.slice(0, at).trimEnd();
+    return [
+      [...content.slice(0, index), ...(head ? [{ ...inline, text: head }] : [])],
+      [...(at < inline.text.length ? [{ ...inline, text: inline.text.slice(at) }] : []), ...content.slice(index + 1)],
+    ];
+  };
   for (const [index, inline] of content.entries()) {
     if (!isTextRun(inline)) {
       used += inline.type === "hard_break" ? across : 1;
-      if (used >= room && index + 1 < content.length) return [content.slice(0, index + 1), content.slice(index + 1)];
+      if (used >= room && index + 1 < content.length) return cutAt(index, 0);
+      if (inline.type === "hard_break" && used > room / 2) space = { index, at: 0 };
       continue;
     }
     const { text } = inline;
-    let lastSpace = 0;
     for (let at = 0; at < text.length; at++) {
       const character = text[at]!;
-      used += character === "\n" ? across : 1;
-      if (/\s/.test(character)) lastSpace = at + 1;
+      used += character === "\n" ? across : widthOf(character);
+      if (/\s/.test(character) && used > room / 2) space = { index, at: at + 1 };
       if (used < room) continue;
-      let cut = lastSpace || at + 1;
+      if (space) return cutAt(space.index, space.at);
       // Not between the two halves of a surrogate pair.
-      if (/[\uD800-\uDBFF]/.test(text[cut - 1]!)) cut++;
-      const tail = [...(cut < text.length ? [{ ...inline, text: text.slice(cut) }] : []), ...content.slice(index + 1)];
-      return [[...content.slice(0, index), { ...inline, text: text.slice(0, cut).trimEnd() }], tail];
+      return cutAt(index, at + (/[\uD800-\uDBFF]/.test(character) ? 2 : 1));
     }
   }
   return [[...content], []];
@@ -523,6 +619,13 @@ async function loadImages(images: readonly Block[], ctx: PackageContext, loadIma
   });
 }
 
+const placeOnSlide = (area: Box, height: number, figures: readonly SlideFigure[]) =>
+  placeFigures(
+    area,
+    height,
+    figures.map((figure) => ({ ...figure, tableHeight: figure.kind === "table" ? (width: number, size: number) => tableHeight(figure.table, width, size) : null })),
+  );
+
 function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelationships, ctx: PackageContext): string {
   let shapeId = 1;
   let shapes = "";
@@ -538,23 +641,19 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
     figures.forEach((figure, i) => {
       const slotHeight = Math.floor((pictureArea.cy - gap * (figures.length - 1)) / figures.length);
       const slot: Box = { x: pictureArea.x, y: pictureArea.y + i * (slotHeight + gap), cx: pictureArea.cx, cy: slotHeight };
-      if (figure.kind === "image") shapes += pictureXml(++shapeId, figure.block, slot, rels, ctx);
+      if (figure.kind === "image") shapes += captionedPictureXml(figure.block, slot, rels, ctx, () => ++shapeId);
     });
   } else {
-    const placed = placeFigures(
-      area,
-      hasText ? textHeight(content.lines, area.cx) : 0,
-      figures.map((figure) => ({ ...figure, tableHeight: figure.kind === "table" ? (width: number, size: number) => tableHeight(figure.table, width, size) : null })),
-    );
+    const placed = placeOnSlide(area, hasText ? textHeight(content.lines, area.cx) : 0, figures);
     if (hasText) shapes += textXml(placed.text);
     for (const { figure, box, size } of placed.figures) {
       if (figure.kind === "table") {
         shapes += tableXml(figure.table, box, size, ++shapeId, (lines, isHeader) => lines.map((line) => paragraphXml(cellLine(line, size, isHeader), rels, 0)).join(""));
       } else if (figure.kind === "chart") {
-        const chart = renderedChart(figure.block, box);
+        const chart = renderedChart(figure.block, box, ctx.chartFiles);
         if (chart) shapes += chartXml(chart, box, () => ++shapeId);
       } else {
-        shapes += pictureXml(++shapeId, figure.block, box, rels, ctx);
+        shapes += captionedPictureXml(figure.block, box, rels, ctx, () => ++shapeId);
       }
     }
   }
@@ -654,7 +753,7 @@ function paragraphXml(line: TextLine, rels: PartRelationships, before = spaceBef
   const hanging = line.bullet ? Math.min(listStep, line.left) : 0;
   const props = el(
     "a:pPr",
-    { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined },
+    { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined, algn: line.align === "center" ? "ctr" : line.align === "right" ? "r" : undefined },
     el("a:spcBef", undefined, el("a:spcPts", { val: before })) + bullet,
   );
   const base: RunBase = { size: line.size, isBold: line.isBold, isItalic: line.isQuote, isCode: line.isCode, isAfterCode };
@@ -760,7 +859,23 @@ function pixelSize(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(value, maxPixelSize) : undefined;
 }
 
-function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext): string {
+/** Height of an image's caption on a slide: a line or two; longer text shrinks to fit. */
+const captionBoxHeight = 500000;
+
+function captionLine(caption: string, block: Block): TextLine {
+  return { content: [{ text: caption }], left: 0, level: 0, bullet: null, size: captionSize, isBold: false, isCode: false, isQuote: false, align: imageAlign(block.attrs) ?? "center" };
+}
+
+/** A picture with its caption right under it, as wide as the space the two have. */
+function captionedPictureXml(block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext, nextId: () => number): string {
+  const caption = imageCaption(block.attrs);
+  const captionHeight = caption ? Math.min(captionBoxHeight, Math.floor(slot.cy / 3)) : 0;
+  const { xml, bottom } = pictureXml(nextId(), block, { ...slot, cy: slot.cy - captionHeight }, rels, ctx);
+  if (!caption) return xml;
+  return xml + textShapeXml(nextId(), "Caption", { ...slot, y: bottom, cy: captionHeight }, [captionLine(caption, block)], 1, rels);
+}
+
+function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext): { readonly xml: string; readonly bottom: number } {
   const attrs = block.attrs ?? {};
   const src = attrs.src as string;
   const part = ctx.images.get(src)!;
@@ -779,15 +894,18 @@ function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships
   const scale = Math.min(1, slot.cx / (width * emuPerPixel), slot.cy / (height * emuPerPixel));
   const cx = Math.max(1, Math.round(width * emuPerPixel * scale));
   const cy = Math.max(1, Math.round(height * emuPerPixel * scale));
-  const box: Box = { x: slot.x + Math.round((slot.cx - cx) / 2), y: slot.y + Math.round((slot.cy - cy) / 2), cx, cy };
+  const room = slot.cx - cx;
+  const align = imageAlign(attrs) ?? "center";
+  const box: Box = { x: slot.x + (align === "left" ? 0 : align === "right" ? room : Math.round(room / 2)), y: slot.y + Math.round((slot.cy - cy) / 2), cx, cy };
   const relId = part.kind === "embedded" ? rels.add(relTypes.image, part.target) : rels.add(relTypes.image, part.target, true);
   const blip = part.kind === "embedded" ? el("a:blip", { "r:embed": relId }) : el("a:blip", { "r:link": relId });
   const alt = typeof attrs.alt === "string" ? attrs.alt : undefined;
-  return el(
+  const xml = el(
     "p:pic",
     undefined,
     el("p:nvPicPr", undefined, el("p:cNvPr", { id, name: `Picture ${id - 1}`, descr: alt }) + el("p:cNvPicPr", undefined, el("a:picLocks", { noChangeAspect: 1 })) + el("p:nvPr")) +
       el("p:blipFill", undefined, blip + el("a:stretch", undefined, el("a:fillRect"))) +
       el("p:spPr", undefined, transformXml(box) + el("a:prstGeom", { prst: "rect" }, el("a:avLst"))),
   );
+  return { xml, bottom: box.y + cy };
 }

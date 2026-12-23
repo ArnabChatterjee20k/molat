@@ -282,7 +282,7 @@ describe("unfurl", () => {
   });
 
   it("reports upstream errors", async () => {
-    await expect(unfurl(at("/missing"), options())).rejects.toMatchObject({ code: "upstream-status" });
+    await expect(unfurl(at("/missing"), options())).rejects.toMatchObject({ code: "upstream-status", status: 404 });
   });
 
   it("caches results for their TTL", async () => {

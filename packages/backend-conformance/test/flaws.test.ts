@@ -1,6 +1,7 @@
 // The kit has teeth: for each rule, a backend that breaks only that rule fails it.
 import { describe, expect, it } from "vitest";
 import { ruleContext } from "../src/describe.ts";
+import { assetStoreRules } from "../src/asset-store-rules.ts";
 import { commentStoreRules } from "../src/comment-store-rules.ts";
 import { documentStoreRules } from "../src/document-store-rules.ts";
 import { presenceChannelRules } from "../src/presence-channel-rules.ts";
@@ -11,7 +12,7 @@ import { updateChannelRules } from "../src/update-channel-rules.ts";
 import type { Flaw } from "./flawed-memory-backend.ts";
 import { memorySubjects } from "./subjects.ts";
 
-type Contract = "updates" | "presence" | "documents" | "comments" | "suggestions";
+type Contract = "updates" | "presence" | "documents" | "comments" | "suggestions" | "assets";
 
 /** Each flaw, the rule that must catch it, and a phrase from that rule's failure message for exactly this break. */
 const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
@@ -104,6 +105,13 @@ const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
   ["details-reader-may-write", "suggestions", "read-only", "a reader's put should reject with \"forbidden\", but resolved"],
   ["no-access-as-unauthorized", "suggestions", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
   ["signed-out-as-forbidden", "suggestions", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
+  ["asset-not-stored", "assets", "stores-upload", "an uploaded file can't be read back"],
+  ["asset-same-bytes-one-address", "assets", "removes-upload", "another upload of the same bytes can't be read back"],
+  ["asset-remove-ignored", "assets", "removes-upload", "a removed file can still be read"],
+  ["asset-remove-unchecked", "assets", "remove-checked", "remove of another document's file should reject"],
+  ["asset-reader-may-write", "assets", "read-only", "a reader's upload should reject with \"forbidden\", but resolved"],
+  ["no-access-as-unauthorized", "assets", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
+  ["signed-out-as-forbidden", "assets", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
 ];
 
 const rules: Record<Contract, readonly Rule<never>[]> = {
@@ -112,6 +120,7 @@ const rules: Record<Contract, readonly Rule<never>[]> = {
   documents: documentStoreRules as readonly Rule<never>[],
   comments: commentStoreRules as readonly Rule<never>[],
   suggestions: suggestionDetailsStoreRules as readonly Rule<never>[],
+  assets: assetStoreRules as readonly Rule<never>[],
 };
 
 describe("the conformance kit catches a backend that breaks one rule", () => {

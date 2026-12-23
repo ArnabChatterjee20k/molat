@@ -132,11 +132,11 @@ test("an image link typed in the slash menu's Image field is inserted, and an un
   await field.fill("javascript:alert(1)");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("alert").filter({ hasText: "image link" })).toBeVisible();
-  await expect(page.locator("#pane-a figure img")).toHaveCount(0);
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveCount(0);
   await field.fill("example.com/cat.png");
   await page.keyboard.press("Enter");
-  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", "https://example.com/cat.png");
-  await expect(page.locator("#pane-b figure img")).toHaveAttribute("src", "https://example.com/cat.png");
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveAttribute("src", "https://example.com/cat.png");
+  await expect(page.locator("#pane-b figure:not([data-block-id=photo]) img")).toHaveAttribute("src", "https://example.com/cat.png");
 });
 
 test("clicking a slash entry that asks for a value opens its field, focused, and keeps it open", async ({ page }) => {
@@ -155,7 +155,7 @@ test("clicking a slash entry that asks for a value opens its field, focused, and
   await expect(field).toBeFocused();
   await field.fill("example.com/dog.png");
   await page.keyboard.press("Enter");
-  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", "https://example.com/dog.png");
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveAttribute("src", "https://example.com/dog.png");
 });
 
 test("undo in a pane takes back only that pane's edits", async ({ page }) => {
@@ -431,12 +431,12 @@ test("an image address with a name before its host is refused with what to take 
   await page.keyboard.type("//example.com@other.example/x.png");
   await page.keyboard.press("Enter");
   await expect(field).toHaveAccessibleDescription(/Remove the part before the @/);
-  await expect(page.locator("#pane-a figure img")).toHaveCount(0);
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveCount(0);
   expect(requests.filter((url) => url.includes("other.example"))).toEqual([]);
   await field.fill("");
   await page.keyboard.type("//example.com/x.png");
   await page.keyboard.press("Enter");
-  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", "https://example.com/x.png");
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveAttribute("src", "https://example.com/x.png");
 });
 
 test("Go offline holds both sides' edits back, and they merge when Ana is back online", async ({ page }) => {

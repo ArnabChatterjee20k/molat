@@ -2,8 +2,9 @@
 <script setup lang="ts">
 import type {} from "@molat/elements/vue";
 import type { Doc, EditorController } from "@molat/engine";
+import type { StreamSession } from "@molat/format";
 
-defineProps<{ controller: EditorController; doc: Doc }>();
+defineProps<{ controller: EditorController; doc: Doc; session: StreamSession }>();
 </script>
 
 <template>
@@ -12,6 +13,9 @@ defineProps<{ controller: EditorController; doc: Doc }>();
   <molat-editor :doc.prop="doc" value="" @molat-error="(event) => event.detail.code" />
   <molat-toolbar :controller.prop="controller" link-popover="links" />
   <molat-presentation :controller.prop="controller" heading-level="2" presenter-channel="talk" @slidechange="(event) => event.detail.slide.id" @presentationclose="(event) => event.type" />
+  <molat-stream-status :controller.prop="controller" :session.prop="session" />
+  <!-- @vue-expect-error a session comes from startStreamSession, not a string -->
+  <molat-stream-status session="nope" />
   <!-- @vue-expect-error a controller is an EditorController, not a string -->
   <molat-editor controller="nope" />
   <!-- @vue-expect-error molat-change carries an EditorChange, which has no `nope` -->

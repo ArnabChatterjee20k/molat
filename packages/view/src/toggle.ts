@@ -1,6 +1,6 @@
 // A toggle: its title line and, indented like it, the blocks under it. In the editor a button beside the title shows and
 // hides them; elsewhere (renderReadOnly, a copy) they always show. Which ones are open is this view's, not the document's.
-import { findBlock, findPlace, TOGGLE, type Block, type BlockId, type Doc, type Operation, type Selection } from "@molat/engine";
+import { findBlock, findPlace, TOGGLE, wholeDocSelection, type Block, type BlockId, type Doc, type Operation, type Selection } from "@molat/engine";
 import { blockText, type BlockRenderer } from "./render.ts";
 
 /** On a toggle's element in the editor: whether what is under its title shows. The stylesheet hides it by this. */
@@ -83,6 +83,23 @@ export class OpenToggles {
     let outermost: Block | null = null;
     for (const toggle of togglesOver(doc, id)) if (!this.#open.has(toggle)) outermost = findBlock(doc, toggle) ?? null;
     return outermost;
+  }
+
+  /**
+   * The selection someone made on screen: everything that shows, from the first line to the last, is the whole document,
+   * with what closed toggles hide at its end. Anything less is as it looks. A selection made in a toggle's own title never takes what the toggle hides.
+   */
+  asSelected(doc: Doc, selection: TextSelection): TextSelection {
+    const whole = wholeDocSelection(doc);
+    const hiding = whole.kind === "text" ? this.hiding(doc, whole.head.blockId) : null;
+    if (whole.kind !== "text" || !hiding || selection.anchor.blockId === selection.head.blockId) return this.asShown(doc, selection);
+    const { anchor, head } = selection;
+    const isHeadLast = isBefore(doc, anchor.blockId, head.blockId);
+    const [first, last] = isHeadLast ? [anchor, head] : [head, anchor];
+    const line = this.#lastLineBeforeHidden(doc, hiding);
+    const isAtEnd = this.hiding(doc, last.blockId)?.id === hiding.id || (line?.id === last.blockId && last.offset >= blockText(line).length);
+    if (!isAtEnd || first.blockId !== whole.anchor.blockId || first.offset > 0 || isWithin(doc, first.blockId, hiding.id)) return this.asShown(doc, selection);
+    return isHeadLast ? { kind: "text", anchor, head: whole.head } : { kind: "text", anchor: whole.head, head };
   }
 
   /**
@@ -174,7 +191,7 @@ export function closedTogglesBetween(root: Element, first: Element, last: Elemen
   const isAfter = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
   return [...root.querySelectorAll<HTMLElement>(`[${TOGGLE_OPEN_ATTR}="false"]`)].filter((toggle) => {
     const hidden = toggle.lastElementChild?.children[1];
-    return hidden !== undefined && isAfter(from, hidden) && isAfter(toggle, to) && !toggle.contains(to);
+    return hidden !== undefined && isAfter(from, hidden) && isAfter(toggle, to) && (hidden === to || isAfter(hidden, to));
   });
 }
 
@@ -199,6 +216,12 @@ function isBefore(doc: Doc, id: BlockId, other: BlockId): boolean {
   return at !== -1 && path[at]! < (otherPath[at] ?? -1);
 }
 
+/** Whether a block is somewhere in another. */
+function isWithin(doc: Doc, id: BlockId, other: BlockId): boolean {
+  for (let place = findPlace(doc, id); place?.parentId != null; place = findPlace(doc, place.parentId)) if (place.parentId === other) return true;
+  return false;
+}
+
 /** The toggles a block is under the title of, innermost first. */
 function togglesOver(doc: Doc, id: BlockId): BlockId[] {
   const over: BlockId[] = [];
@@ -216,9 +239,4 @@ export function toggleAround(doc: Doc, id: BlockId): Block | null {
     if (block?.type === TOGGLE) return block;
   }
   return null;
-}
-
-/** Whether a range runs over blocks a closed toggle in `root` hides, which the browser's own copy leaves out. */
-export function coversClosedToggle(range: Range, root: Element): boolean {
-  return [...root.querySelectorAll(`[${TOGGLE_OPEN_ATTR}="false"]`)].some((toggle) => range.intersectsNode(toggle));
 }

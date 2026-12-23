@@ -290,6 +290,37 @@ test.describe("plain REST, save and load only", () => {
     await expect(status(other)).toHaveText("saved");
   });
 
+  test("a tab left right after the first keystroke keeps its text to itself, also when the database is deleted", async ({ page, context, inputMode }) => {
+    await page.goto(url("ada", inputMode));
+    await page.route("**/molat/**", (route) => (route.request().method() === "GET" ? route.continue() : route.abort()));
+    await type(page, " x");
+    // Headless Chrome calls every tab visible, so the page is told that it is hidden.
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+      Reflect.deleteProperty(document, "visibilityState");
+    });
+    await expect.poll(() => page.evaluate(isKept, "Start x")).toBe(true);
+    const other = await context.newPage();
+    await other.goto(url("ada", inputMode));
+    await expect(blocks(other)).toHaveText(["Start"]);
+    await other.close();
+
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const request = indexedDB.deleteDatabase("molat-user-ada");
+          request.onsuccess = () => resolve();
+          request.onerror = () => reject(request.error);
+        }),
+    );
+    await type(page, " more");
+    expect(await page.evaluate(() => window.closeDocument().then(() => null, (error: { isKeptInBrowser: boolean }) => error.isKeptInBrowser))).toBe(true);
+    page.on("dialog", (dialog) => void dialog.accept());
+    await page.reload();
+    await expect(blocks(page)).toHaveText(["Start x more"]);
+  });
+
   test("words typed after a conflict come back with the document they were typed in", async ({ page, browser, inputMode }) => {
     page.on("dialog", (dialog) => void dialog.accept());
     await page.goto(url("ada", inputMode));

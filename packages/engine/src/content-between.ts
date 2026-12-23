@@ -3,10 +3,11 @@ import { contentLength, sliceContent } from "./inline.ts";
 import type { Block, Point } from "./model.ts";
 import type { Schema } from "./create-schema.ts";
 
-/** A block of the content between two points. `isPart`: it starts before them or ends after them. */
+/** A block of the content between two points. `isPart`: one of them is in it. `isWhole`: nothing in it is outside them. */
 interface Taken {
   readonly block: Block;
   readonly isPart: boolean;
+  readonly isWhole: boolean;
   readonly children?: readonly Taken[];
 }
 
@@ -14,16 +15,18 @@ interface Taken {
  * The blocks from `from` to `to` (in document order): text blocks at the ends with only their covered text, and
  * containers around the ends with only their covered children. A container that holds all of it is left out, except
  * around list items, which only a list can hold. Null when an end is in a table and the other outside that cell:
- * part of a table can't stand on its own. The blocks keep their ids.
+ * part of a table can't stand on its own. The blocks keep their ids. `keepsItem`: whether one list item that is there
+ * from start to end stays an item, in its list.
  */
-export function contentBetween(blocks: readonly Block[], from: Point, to: Point, schema: Schema): Block[] | null {
+export function contentBetween(blocks: readonly Block[], from: Point, to: Point, schema: Schema, keepsItem: (item: Block) => boolean = () => false): Block[] | null {
   const reader: Reader = { from, to, place: "before" };
   let taken: readonly Taken[] = take(blocks, reader);
   for (;;) {
     const only: Taken | undefined = taken.length === 1 ? taken[0] : undefined;
     if (!only?.isPart || !only.children) break;
     const isAroundItems = only.children.some(({ block }) => !schema.topLevel.has(block.type));
-    if (isAroundItems && !(only.children.length === 1 && only.children[0]!.isPart)) break;
+    const item = isAroundItems && only.children.length === 1 ? only.children[0]! : undefined;
+    if (isAroundItems && (!item?.isPart || (item.isWhole && keepsItem(item.block)))) break;
     taken = only.children;
   }
   return taken.some(cutsTable) ? null : taken.map(({ block }) => block);
@@ -46,14 +49,17 @@ function take(blocks: readonly Block[], reader: Reader): Taken[] {
       if (isFirst) reader.place = "between";
       if (reader.place === "between") {
         const content = isFirst || isLast ? sliceContent(block.content, isFirst ? reader.from.offset : 0, isLast ? reader.to.offset : contentLength(block.content)) : block.content;
-        taken.push({ block: content === block.content ? block : { ...block, content }, isPart: isFirst || isLast });
+        taken.push({ block: content === block.content ? block : { ...block, content }, isPart: isFirst || isLast, isWhole: contentLength(content) === contentLength(block.content) });
       }
       if (isLast) reader.place = "after";
       continue;
     }
     const children = take(block.children ?? [], reader);
-    if (wasBetween && reader.place === "between") taken.push({ block, isPart: false });
-    else if (children.length > 0) taken.push({ block: { ...block, children: children.map((child) => child.block) }, isPart: true, children });
+    if (wasBetween && reader.place === "between") taken.push({ block, isPart: false, isWhole: true });
+    else if (children.length > 0) {
+      const isWhole = children.length === block.children!.length && children.every((child) => child.isWhole);
+      taken.push({ block: { ...block, children: children.map((child) => child.block) }, isPart: true, isWhole, children });
+    }
   }
   return taken;
 }

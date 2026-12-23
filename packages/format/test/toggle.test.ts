@@ -97,6 +97,13 @@ describe("toggles in Markdown", () => {
     expect(outline(read(toMarkdown(doc(titled)), older))).toBe('paragraph"How do I undo?" paragraph"Press the keys" bullet_list(list_item(paragraph"one"))');
   });
 
+  test.each(["<!-->", "<!--->", "<!-- a -->"])("text after %s right behind it stays", (comment) => {
+    const plain = outline(read("<details>\n<summary>T</summary>\n\nbody\n\n</details>\n\nw5"));
+    const read5 = outline(read(`<details>\n<summary>T</summary>\n\nbody\n\n</details>${comment} w5`));
+    expect(read5).toContain("w5");
+    expect(read5.startsWith(plain.slice(0, plain.indexOf(" paragraph\"w5")))).toBe(true);
+  });
+
   test("a stream gives it once it is closed", () => {
     const reader = createMarkdownStreamReader(spec);
     const push = (text: string): string => {

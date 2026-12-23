@@ -1,8 +1,8 @@
 // The engine's default schema names (issue 2), plus tables and two extension types, for tests.
 import type { BlockSpec, SchemaSpec } from "@molat/engine";
 
-const flow = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout", "toggle", "embed"];
-const itemChildren = ["paragraph", "heading", "bullet_list", "ordered_list", "task_list", "code_block", "blockquote", "horizontal_rule", "image", "callout", "toggle"];
+const flow = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout", "toggle", "table_of_contents", "embed"];
+const itemChildren = ["paragraph", "heading", "bullet_list", "ordered_list", "task_list", "code_block", "blockquote", "horizontal_rule", "image", "callout", "toggle", "table_of_contents"];
 const cell: BlockSpec = { kind: "container", children: ["paragraph"], attrs: { column: { default: null }, colspan: { default: 1 }, rowspan: { default: 1 } } };
 
 export const schema: SchemaSpec = {
@@ -25,6 +25,7 @@ export const schema: SchemaSpec = {
     table_header: cell,
     table_cell: cell,
     toggle: { kind: "container", children: flow },
+    table_of_contents: { kind: "atom", attrs: { depth: { default: 3 } } },
     callout: { kind: "container", children: flow, attrs: { tone: { default: "note" } } },
     embed: { kind: "atom", attrs: { url: {} } },
   },

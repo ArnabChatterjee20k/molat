@@ -25,6 +25,9 @@ const putCaret = (page: Page, blockId: string, offset: number) =>
 test.beforeEach(async ({ page, inputMode }) => {
   await page.goto(`/?input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);
+  // The demo's picture follows its toggle: without it, the empty last line does.
+  await page.evaluate(() => window.molatDemo.a.apply({ ops: [{ type: "remove_block", blockId: "photo" }], actor: { kind: "user", id: "setup" } }));
+  await expect(page.locator("#pane-b [data-block-id=photo]")).toHaveCount(0);
 });
 
 test("written with the keyboard: slash menu, title, body, closed and open again, and out", async ({ page }) => {
@@ -228,6 +231,72 @@ for (const action of ["type", "paste", "cut", "Delete", "Backspace", "Enter"]) {
     }
   });
 }
+
+type Selected = "select all" | "drag" | "drag from the title";
+
+/** Selects in pane A, whose document becomes `blocks`, then cuts. Gives what the clipboard got, what was outlined and what is left. */
+async function cutFrom(page: Page, blocks: Block[], how: Selected, from: string, to: string) {
+  await page.evaluate((json) => {
+    const editor = window.molatDemo.a;
+    const next: Block[] = JSON.parse(json);
+    const removed = editor.doc.blocks.map(({ id }) => ({ type: "remove_block" as const, blockId: id }));
+    editor.apply({ ops: [...removed, ...next.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))], actor: { kind: "user", id: "setup" } });
+  }, JSON.stringify(blocks));
+  const start = page.locator(`#pane-a [data-block-id=${from}]`);
+  await start.click();
+  if (how === "select all") await page.keyboard.press("ControlOrMeta+a");
+  else {
+    const [a, b] = [(await start.boundingBox())!, (await page.locator(`#pane-a [data-block-id=${to}]`).boundingBox())!];
+    await page.mouse.move(a.x + 1, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width - 5, b.y + b.height / 2, { steps: 4 });
+    await page.mouse.up();
+  }
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return page.evaluate(() => {
+    const outlined = [...document.querySelectorAll("#pane-a [data-type=toggle].molat-selected")].map((el) => el.getAttribute("data-block-id"));
+    const data = () => new DataTransfer();
+    const [copied, cut] = [data(), data()];
+    const root = document.querySelector("#pane-a [role=textbox]")!;
+    root.dispatchEvent(new ClipboardEvent("copy", { clipboardData: copied, bubbles: true, cancelable: true }));
+    root.dispatchEvent(new ClipboardEvent("cut", { clipboardData: cut, bubbles: true, cancelable: true }));
+    const words = (text: string) => text.match(/w\d/g) ?? [];
+    return { outlined, copied: words(copied.getData("text/plain")), cut: words(cut.getData("text/html").replace(/<[^>]*>/g, " ")), left: words(JSON.stringify(window.molatDemo.a.doc.blocks).replace(/"id":"[^"]*"/g, "")) };
+  });
+}
+
+test("everything selected takes what the last closed toggle hides, and a copy takes what a cut does", async ({ page }) => {
+  const p = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
+  const closed = (id: string, title: string, hidden: string): Block => ({ id, type: "toggle", children: [p(`${id}-title`, title), p(`${id}-hidden`, hidden)] });
+  const rule: Block = { id: "rule", type: "horizontal_rule" };
+  const [intro, one, two] = [p("intro", "w1"), closed("one", "w2", "w3"), closed("two", "w4", "w5")];
+  const all = { outlined: ["one", "two"], copied: ["w1", "w2", "w3", "w4", "w5"], cut: ["w1", "w2", "w3", "w4", "w5"], left: [] };
+
+  expect(await cutFrom(page, [intro, one, two], "select all", "intro", "")).toEqual(all);
+  expect(await cutFrom(page, [intro, one, two, rule], "select all", "intro", "")).toEqual(all);
+  expect(await cutFrom(page, [one, two], "select all", "two-title", "")).toEqual({ outlined: ["one", "two"], copied: all.copied.slice(1), cut: all.cut.slice(1), left: [] });
+  expect(await cutFrom(page, [one], "select all", "one-title", "")).toEqual({ outlined: ["one"], copied: ["w2", "w3"], cut: ["w2", "w3"], left: [] });
+  expect(await cutFrom(page, [intro, one, two], "drag", "intro", "two-title")).toEqual(all);
+
+  // From a title past the divider after it: only the title is selected, whatever the browser's range runs over.
+  expect(await cutFrom(page, [intro, two, rule], "drag from the title", "two-title", "rule")).toEqual({ outlined: [], copied: ["w4"], cut: ["w4"], left: ["w1", "w5"] });
+});
+
+test("with everything selected, a key press replaces the whole document", async ({ page }) => {
+  for (const [key, left] of [["Delete", ""], ["Backspace", ""], ["x", "x"]] as const) {
+    await page.evaluate((id) => {
+      const editor = window.molatDemo.a;
+      const removed = editor.doc.blocks.map((block) => ({ type: "remove_block" as const, blockId: block.id }));
+      const text = (name: string): Block => ({ id: `${name}-${id}`, type: "paragraph", content: [{ text: name }] });
+      const toggle: Block = { id: `toggle-${id}`, type: "toggle", children: [text("title"), text("hidden")] };
+      editor.apply({ ops: [...removed, ...[text("intro"), toggle].map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))], actor: { kind: "user", id: "setup" } });
+    }, key);
+    await page.locator(`#pane-a [data-block-id=intro-${key}]`).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press(key);
+    await expect.poll(() => page.evaluate(() => window.molatDemo.b.doc.blocks.map((block) => [block.type, (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")])), key).toEqual([["paragraph", left]]);
+  }
+});
 
 test("deleting to the line's end before a closed toggle doesn't take its title apart", async ({ page }) => {
   await page.evaluate(() => {

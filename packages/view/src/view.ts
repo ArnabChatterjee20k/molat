@@ -1,9 +1,11 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { closedTogglesBetween, coversClosedToggle, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
-import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
+import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, TOGGLE_OPEN_ATTR, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
+import { ATTRS_CHANGE_EVENT, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
+import { CodeColors } from "./code-colors.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
-import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
+import { contentsEntryAt, ContentsLists, type ContentsHost } from "./contents.ts";
+import { contentOf, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -33,6 +35,7 @@ import {
 } from "./render.ts";
 import { FoundText, scrollToRange, type FindInBlock } from "./found-text.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
+import { BLOCKS_TYPE, readBlocks, writeBlocks } from "./copied-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock, reportThrown } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import type { AuthorNames } from "./author-names.ts";
@@ -280,7 +283,7 @@ export interface InputHost {
   rectOfSelection(): DOMRect | null;
 }
 
-class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
+class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHost {
   readonly dom: HTMLElement;
   readonly root: HTMLElement;
   readonly controller: EditorController;
@@ -303,10 +306,12 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
   readonly #onEditRefused: ((refused: RefusedEdit) => void) | undefined;
   readonly #onPasteLoss: ((loss: PasteLoss) => void) | undefined;
   /** Custom block types rendered as their own elements. */
+  readonly #contents: ContentsLists;
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
   readonly #ownDrawnBlocks: string;
   readonly #isApple: boolean;
+  readonly #codeColors: CodeColors;
   readonly #cleanup: (() => void)[] = [];
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
@@ -370,7 +375,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
       },
       options.schema,
     );
-    this.mapping = new SelectionMapping(element, this.tree, (selection) => this.#openToggles.asShown(this.controller.doc, selection));
+    this.#codeColors = new CodeColors(win, this.tree);
+    this.mapping = new SelectionMapping(element, this.tree, (selection) => this.#openToggles.asSelected(this.controller.doc, selection));
+    this.#contents = new ContentsLists(element, this);
     this.#foundText = new FoundText(element.ownerDocument, this.tree);
 
     element.classList.add("molat-view");
@@ -434,6 +441,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
     for (const fn of this.#cleanup.splice(0)) fn();
+    this.#codeColors.destroy();
     this.root.removeAttribute("contenteditable");
     this.root.removeAttribute("role");
     this.root.removeAttribute("aria-multiline");
@@ -466,6 +474,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     this.#applyReadOnly();
     setTaskBoxesDisabled(this.root, isReadOnly);
     setToggleButtonsReadOnly(this.root, isReadOnly);
+    this.#contents.update(this.controller.doc.blocks);
     this.syncDOMSelection();
   }
 
@@ -507,9 +516,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
   render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void {
     if (this.tree.hasDeferred) this.#materializeSelection();
     this.tree.update(this.controller.doc.blocks, force, preview);
+    this.#contents.update(this.controller.doc.blocks);
     this.#foundText.refresh(this.tree.lastRendered, preview?.blockId);
     this.#markSelectedBlocks();
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
+    this.#codeColors.refresh(this.tree.lastRendered);
   }
 
   /**
@@ -639,6 +650,17 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     }
   }
 
+  /** Puts the caret at a heading's start and scrolls it to the top. */
+  goToHeading(id: BlockId): void {
+    if (!findBlock(this.controller.doc, id)) return;
+    const point = { blockId: id, offset: 0 };
+    this.root.focus({ preventScroll: true });
+    this.setSelection({ kind: "text", anchor: point, head: point });
+    this.#materializeNow(id);
+    this.syncDOMSelection();
+    this.tree.get(id)?.dom.scrollIntoView?.({ block: "start" });
+  }
+
   // ---- Selection --------------------------------------------------------------------------
 
   hasFocus(): boolean {
@@ -704,6 +726,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     let block = this.mapping.blockAt(event.target);
     if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
     if (block?.kind !== "atom") return;
+    // A line of a table of contents leads somewhere; beside its lines, a click selects the block.
+    if (contentsEntryAt(event.target)) return event.preventDefault();
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
     event.preventDefault();
@@ -980,19 +1004,32 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     else if (change.from < change.to) this.run("deleteSelection");
   }
 
-  /** Pastes clipboard data: with a "paste" command, through it; else pasted HTML as blocks (when it can be read and fits), else the plain text, each line a block, in one step. */
-  #paste(html: string, text: string): void {
-    if (this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
+  /**
+   * Pastes clipboard data: with a "paste" command, through it; else blocks copied from an editor as they were; else
+   * pasted HTML as blocks (when it can be read and fits), else the plain text, each line a block, in one step.
+   */
+  #paste(data: DataTransfer | null): void {
+    const html = data?.getData("text/html") ?? "";
+    const text = data?.getData("text/plain") ?? "";
+    const copied = this.#isCaretInCode() ? null : readBlocks(data?.getData(BLOCKS_TYPE) ?? "", this.root.ownerDocument.baseURI, this.#schema);
+    // Text alone can still be a line one of the custom blocks knows, such as an address.
+    const isText = !copied || (copied.length === 1 && copied[0]!.content !== undefined);
+    if (isText && this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
     const args = { html, text };
     if (this.controller.can("paste", args)) {
       this.run("paste", args);
       return;
     }
     let isTooLarge = false;
-    if (html && this.#readPastedHtml && !this.#isCaretInCode()) {
-      const result = this.#pasteBlocks(html, text !== "");
+    if (copied) {
+      const result = this.#insertBlocks(copied, html !== "" || text !== "", true);
       if (result === "pasted") return;
       isTooLarge = result === "too large";
+    }
+    if (html && this.#readPastedHtml && !this.#isCaretInCode()) {
+      const result = this.#pasteHtml(html, text !== "");
+      if (result === "pasted") return;
+      isTooLarge ||= result === "too large";
     }
     if (this.#readPastedText && !this.#isCaretInCode()) {
       const result = this.#pasteTextBlocks(text);
@@ -1040,12 +1077,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     return lines.length > 1 && this.run("insertContent", { blocks: lines.map((line, i): Block => ({ id: `line-${i}`, type, content: line ? [{ text: line }] : [] })) }, true);
   }
 
-  /**
-   * Inserts the blocks pasted HTML reads as. A block refused where the caret is gives what is in it.
-   * Unless "pasted", the document is untouched: the HTML can't be read or holds too much ("too large"),
-   * or there is nothing in it that fits, which without `hasText` to paste instead is a refused edit.
-   */
-  #pasteBlocks(html: string, hasText: boolean): "pasted" | "too large" | "nothing fits" {
+  /** Inserts the blocks pasted HTML reads as. "too large": it can't be read or holds too much. */
+  #pasteHtml(html: string, hasText: boolean): "pasted" | "too large" | "nothing fits" {
     let blocks: readonly Block[] | null;
     try {
       blocks = this.#readPastedHtml!(html);
@@ -1053,14 +1086,23 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
       return "too large";
     }
     if (!blocks) return "too large";
-    if (blocks.length === 0) return "nothing fits";
-    const pasted = this.controller.run("insertContent", { blocks });
+    return blocks.length === 0 ? "nothing fits" : this.#insertBlocks(blocks, hasText);
+  }
+
+  /**
+   * Inserts pasted blocks. A block refused where the caret is gives what is in it. Unless "pasted", the document is
+   * untouched: they are "too large", or nothing in them fits, which without `hasMore` to paste instead is a refused edit.
+   */
+  #insertBlocks(blocks: readonly Block[], hasMore: boolean, isCopied = false): "pasted" | "too large" | "nothing fits" {
+    const pasted = this.controller.run("insertContent", { blocks, isCopied });
     if (pasted.ok) return "pasted";
     if (pasted.error.code === "too_large") return "too large";
-    const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some }), this.#schema?.defaultBlock ?? "paragraph");
+    // While suggesting, blocks the schema doesn't know can't go in. The HTML says that something was there.
+    if (isCopied && hasMore && this.controller.isActive("suggesting")) return "nothing fits";
+    const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some, isCopied }), this.#schema?.defaultBlock ?? "paragraph");
     const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
-    if (saysSomething && this.run("insertContent", { blocks: fitting }, true)) return "pasted";
-    if (!hasText) this.#tellRefused({ command: "insertContent", error: pasted.error });
+    if (saysSomething && this.run("insertContent", { blocks: fitting, isCopied }, true)) return "pasted";
+    if (!hasMore) this.#tellRefused({ command: "insertContent", error: pasted.error });
     return "nothing fits";
   }
 
@@ -1272,9 +1314,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     const edgeBlock = isUp ? text.first : text.last;
     if (edgeBlock.id !== head.blockId) return false;
     const caretRect = this.rectOf(sel);
-    const edgePoint = { blockId: edgeBlock.id, offset: isUp ? 0 : blockText(edgeBlock).length };
-    const edgeRect = this.rectOf({ kind: "text", anchor: edgePoint, head: edgePoint });
-    if (caretRect && edgeRect && Math.abs(caretRect.y - edgeRect.y) > Math.max(1, edgeRect.height / 2)) return false;
+    if (!this.#isOnLineOf(caretRect, { blockId: edgeBlock.id, offset: isUp ? 0 : blockText(edgeBlock).length })) return false;
     // The cell in the next row under the caret: a merged cell spans several columns.
     let target: Block | null = null;
     const row = isUp ? at.place.row - 1 : at.place.row + at.place.rowspan;
@@ -1288,6 +1328,57 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     }
     if (!target && isUp) target = at.grid.caption;
     return this.#arrowToCellOrOut(!isUp, target, at.table.id);
+  }
+
+  /** Tab on a selected table of contents goes to its first line. */
+  #tabIntoContents(event: KeyboardEvent): boolean {
+    const sel = this.controller.selection;
+    if (event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || sel.kind !== "blocks" || sel.blockIds.length !== 1) return false;
+    const entry = this.tree.get(sel.blockIds[0]!);
+    if (entry?.block.type !== "table_of_contents" || !this.#contents.focus(entry.dom)) return false;
+    event.preventDefault();
+    return true;
+  }
+
+  /** Whether the caret at `caretRect` is on the same line as `point`. True when nothing can be measured. */
+  #isOnLineOf(caretRect: Rect | null, point: Point): boolean {
+    const rect = this.rectOf({ kind: "text", anchor: point, head: point });
+    return !caretRect || !rect || Math.abs(caretRect.y - rect.y) <= Math.max(1, rect.height / 2);
+  }
+
+  /**
+   * An arrow at the edge of the text beside an image or a table of contents selects it, which the browser's caret would
+   * pass over. From one, it goes on to what is beside it.
+   */
+  #arrowToAtom(event: KeyboardEvent): boolean {
+    const arrow = ARROWS[event.key];
+    if (!arrow || this.#isReadOnly || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+    this.readDOMSelection();
+    const sel = this.controller.selection;
+    const id = sel.kind === "text" ? sel.head.blockId : sel.blockIds[0];
+    const from = id === undefined ? undefined : this.tree.get(id);
+    if (!from) return false;
+    const isAcross = arrow === "left" || arrow === "right";
+    const isRtl = isAcross && this.root.ownerDocument.defaultView?.getComputedStyle(from.dom).direction === "rtl";
+    const isForward = arrow === "down" || (isAcross && (arrow === "right") !== isRtl);
+    if (sel.kind === "blocks") {
+      if (sel.blockIds.length > 1 || !arrowStops.has(from.block.type)) return false;
+    } else {
+      const edge = { blockId: from.block.id, offset: isForward ? blockText(from.block).length : 0 };
+      if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
+      if (isAcross ? sel.head.offset !== edge.offset : !this.#isOnLineOf(this.rectOf(sel), edge)) return false;
+    }
+    const next = blockBeside(this.controller.doc, from.block.id, isForward);
+    if (next && arrowStops.has(next.type)) {
+      const selection: Selection = { kind: "blocks", blockIds: [next.id] };
+      this.setSelection(selection);
+      this.mapping.setDOMSelection(selection);
+    } else if (next?.content && sel.kind === "blocks") {
+      const point = { blockId: next.id, offset: isForward ? 0 : blockText(next).length };
+      this.setSelection({ kind: "text", anchor: point, head: point });
+    } else return false;
+    event.preventDefault();
+    return true;
   }
 
   /**
@@ -1335,8 +1426,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     // Something else on the page used the key, as a menu does Tab to choose.
     if (event.defaultPrevented) return;
     this.#commitComposition();
-    if (this.#handleTableKey(event)) return;
-    if (this.#handleToggleKey(event)) return;
+    if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
@@ -1344,12 +1434,13 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
   }
 
   /**
-   * Mod+A while some blocks are not drawn yet, or read-only: the document is selected through the model, so the
+   * Mod+A while some blocks are not drawn yet or are hidden in a closed toggle, or read-only: the document is selected through the model, so the
    * selection is the document's whatever the browser's own select-all would make of the placeholders, or of a
    * page with no editable text in focus (it takes the whole page).
    */
   #selectAllInModel(event: KeyboardEvent): boolean {
-    if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
+    if (keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
+    if (!this.tree.hasDeferred && !this.#isReadOnly && !this.root.querySelector(`[${TOGGLE_OPEN_ATTR}="false"]`)) return false;
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
@@ -1378,28 +1469,27 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     event.preventDefault();
     this.#commitComposition();
     this.readDOMSelection();
-    const data = event.clipboardData;
-    this.#paste(data?.getData("text/html") ?? "", data?.getData("text/plain") ?? "");
+    this.#paste(event.clipboardData);
   }
 
-  /**
-   * The browser copies the DOM selection itself, unless it runs across several blocks, blocks an app
-   * draws itself, or text shown as suggested or commented on, or is code ending in a line break: then `#ownCopyOf` is put on the clipboard.
-   */
+  /** The view writes every copy itself: only that can carry the blocks, those not drawn yet, and the same plain text whether drawn or not. */
   #onCopy(event: ClipboardEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.clipboardData) return;
-    const range = this.#selectedRange();
-    if (range && this.#putOwnCopy(range, event.clipboardData)) event.preventDefault();
+    const selected = this.#selectedRange();
+    if (!selected) return;
+    event.preventDefault();
+    this.readDOMSelection();
+    this.#putCopy(selected.range, event.clipboardData, selected.leftOut);
   }
 
   /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
   #onDragStart(event: DragEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
-    const range = this.#selectedRange();
-    if (!range || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !range.intersectsNode(event.target)) return;
+    const selected = this.#selectedRange();
+    if (!selected || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !selected.range.intersectsNode(event.target)) return;
     this.readDOMSelection();
     this.#dragged = { selection: this.controller.selection, key: Math.random().toString(36) };
-    this.#putOwnCopy(range, event.dataTransfer);
+    this.#putCopy(selected.range, event.dataTransfer, selected.leftOut);
     event.dataTransfer.setData(DRAG_TYPE, this.#dragged.key);
   }
 
@@ -1409,9 +1499,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     const dragged = this.#dragged?.key === event.dataTransfer?.getData(DRAG_TYPE) ? this.#dragged?.selection : undefined;
     this.#dragged = null;
     if (event.defaultPrevented || this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
-    const html = event.dataTransfer?.getData("text/html") ?? "";
-    const text = event.dataTransfer?.getData("text/plain") ?? "";
-    if (!dragged && !html && !text) return;
+    if (!dragged && ![BLOCKS_TYPE, "text/html", "text/plain"].some((type) => event.dataTransfer?.getData(type))) return;
     event.preventDefault();
     this.#commitComposition();
     const to = this.#pointAt(event.clientX, event.clientY);
@@ -1420,7 +1508,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     if (dragged?.kind === "text") this.run("moveContent", { anchor: dragged.anchor, head: dragged.head, to, isCopy: event.dataTransfer?.dropEffect === "copy" });
     else {
       this.setSelection({ kind: "text", anchor: to, head: to });
-      this.#paste(html, text);
+      this.#paste(event.dataTransfer);
     }
     this.syncDOMSelection();
   }
@@ -1434,33 +1522,45 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     return range && this.root.contains(range.startContainer) ? this.mapping.pointFromDOM(range.startContainer, range.startOffset) : null;
   }
 
-  #selectedRange(): Range | null {
+  /** What a copy or drag takes of the selection, and the blocks it only touches, which are left out. */
+  #selectedRange(): ReturnType<typeof withoutTouchedBlocks> | null {
+    const range = this.#rangeTaken();
+    return range && withoutTouchedBlocks(range, this.root);
+  }
+
+  /** The DOM range an edit of the selection would take: the browser's, but as `asSelected` has it beside a closed toggle. Null when that is nothing. */
+  #rangeTaken(): Range | null {
     const sel = this.root.ownerDocument.getSelection();
-    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? withoutTouchedBlocks(sel.getRangeAt(0), this.root) : null;
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    const [selection, ends] = [this.mapping.selectionFromDOM(), this.mapping.textFromDOM()];
+    if (selection?.kind !== "text" || !ends || sameSelection(selection, ends)) return range;
+    if (isCaret(selection)) return null;
+    const taken = this.drawnRangeOf(selection);
+    if (!taken) return range;
+    // The whole document, which can end in a divider after what is hidden.
+    const isWhole = [selection.anchor, selection.head].some(({ blockId }) => this.#openToggles.hiding(this.controller.doc, blockId));
+    if (isWhole && taken.compareBoundaryPoints(range.END_TO_END, range) < 0) taken.setEnd(range.endContainer, range.endOffset);
+    return taken;
   }
 
-  /** Puts `#ownCopyOf` a range in `data`. False, with `data` untouched, when the browser's copy is right. */
-  #putOwnCopy(range: Range, data: DataTransfer): boolean {
-    if (!this.#needsOwnCopy(range)) return false;
-    this.#putCopy(range, data);
-    return true;
-  }
-
-  #putCopy(range: Range, data: DataTransfer): void {
-    const { content, text } = this.#ownCopyOf(range);
+  /**
+   * Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. Null when it
+   * can't be had as blocks, without those in `leftOut`: part of a table, or a read-only selection that runs on into the page around the editor.
+   */
+  #putCopy(range: Range, data: DataTransfer, leftOut: readonly Element[] = []): string | null {
+    const content = this.#contentOf(range);
     resolveAddresses(content, this.root.ownerDocument.baseURI);
-    data.setData("text/plain", text);
+    const isInside = this.root.contains(range.commonAncestorContainer);
+    // Text of the page around the editor is only in the browser's own, which can leave out blocks that are off screen.
+    const text = isInside ? null : this.root.ownerDocument.getSelection()!.toString();
+    data.setData("text/plain", text === null || lettersIn(text) < lettersIn(shownTextOf(content)) ? plainTextOf(content) : text);
     data.setData("text/html", htmlOf(content));
-  }
-
-  #coversPlaceholder(range: Range): boolean {
-    return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
-  }
-
-  /** Whether the browser's copy of a range could differ from the document: several top-level blocks (those off screen that were drawn after they were selected are left out, #1017), undrawn blocks, what closed toggles hide, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
-  #needsOwnCopy(range: Range): boolean {
-    const coversOwnDrawn = [...this.root.querySelectorAll(this.#ownDrawnBlocks)].some((block) => range.intersectsNode(block));
-    return range.commonAncestorContainer === this.root || coversOwnDrawn || this.#coversPlaceholder(range) || coversClosedToggle(range, this.root) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
+    const { doc, selection, schema } = this.controller;
+    const blocks = schema && isInside ? copiedBlocks(doc, selection, schema, leftOut.map((block) => block.getAttribute(BLOCK_ATTR)!)) : null;
+    const written = blocks && writeBlocks(blocks, this.root.ownerDocument.baseURI);
+    if (written) data.setData(BLOCKS_TYPE, written);
+    return written;
   }
 
   /**
@@ -1468,7 +1568,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
    * without the marking of suggestions and comments, and with the attrs of blocks an app draws
    * itself.
    */
-  #ownCopyOf(range: Range): { content: HTMLElement; text: string } {
+  #contentOf(range: Range): HTMLElement {
     // Built in a document with no window, so undrawn images don't start loading and custom elements don't upgrade.
     const doc = (this.#clipboardDocument ??= this.root.ownerDocument.implementation.createHTMLDocument(""));
     const content = contentOf(range, this.root, doc);
@@ -1476,37 +1576,35 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
       placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
     }
-    const hasLeftOut = removeReviewMarking(content);
+    removeReviewMarking(content);
     for (const drawn of content.querySelectorAll(this.#ownDrawnBlocks)) {
       const attrs = findBlock(this.controller.doc, drawn.getAttribute(BLOCK_ATTR) ?? "")?.attrs;
       if (attrs) drawn.setAttribute(ATTRS_ATTR, JSON.stringify(attrs));
     }
-    return { content, text: this.#coversPlaceholder(range) || coversClosedToggle(range, this.root) || hasLeftOut ? plainTextOf(content) : this.#selectedText(range, content) };
-  }
-
-  /** The browser's text of the selection, or that of `content` when the browser leaves something out: an image's description, or blocks off screen. */
-  #selectedText(range: Range, content: HTMLElement): string {
-    if (coversDescribedImage(range, this.root)) return plainTextOf(content);
-    const text = this.root.ownerDocument.getSelection()!.toString();
-    return lettersIn(text) < lettersIn(shownTextOf(content)) ? plainTextOf(content) : text;
+    return content;
   }
 
   #onCut(event: ClipboardEvent): void {
     if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
-    const sel = this.root.ownerDocument.getSelection();
-    if (!event.clipboardData || !sel || sel.isCollapsed) return;
+    if (!event.clipboardData || this.root.ownerDocument.getSelection()?.isCollapsed !== false) return;
     event.preventDefault();
+    const range = this.#rangeTaken();
+    if (!range) return;
     this.readDOMSelection();
-    this.#putCopy(sel.getRangeAt(0), event.clipboardData);
-    // Same deletion as Backspace: unknown blocks and atoms inside a range stay, an exact single-atom
-    // or whole-block selection is removed. The copy above is what the clipboard holds.
-    this.run("deleteSelection");
+    // Content the schema doesn't know goes too, when a paste here can bring it back. Otherwise it stays, as with Backspace.
+    const written = this.#putCopy(range, event.clipboardData);
+    const removesUnknown = !!written && readBlocks(written, this.root.ownerDocument.baseURI, this.#schema) !== null;
+    this.run("deleteSelection", removesUnknown ? { removesUnknown } : undefined);
   }
 
   /** The DOM selection, set to the browser's target range for this input if it gave one. */
   #selectTargetRange(event: InputEvent): void {
     const range = event.getTargetRanges?.()[0];
     if (!range) return;
+    // What is selected is what goes: the model has read it already.
+    const selected = this.root.ownerDocument.getSelection();
+    const made = selected?.rangeCount && !selected.isCollapsed ? selected.getRangeAt(0) : null;
+    if (made && this.controller.selection.kind === "text" && made.startContainer === range.startContainer && made.startOffset === range.startOffset && made.endContainer === range.endContainer && made.endOffset === range.endOffset) return;
     const anchor = this.mapping.pointFromDOM(range.startContainer, range.startOffset);
     const head = this.mapping.pointFromDOM(range.endContainer, range.endOffset);
     if (!anchor || !head) return;
@@ -1575,8 +1673,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
       this.run("redo");
     } else if (type === "insertFromPaste" || type === "insertFromPasteAsQuotation" || type === "insertFromDrop") {
       if (type === "insertFromDrop") this.#selectTargetRange(event);
-      const data = event.dataTransfer;
-      this.#paste(data?.getData("text/html") ?? "", data?.getData("text/plain") ?? "");
+      this.#paste(event.dataTransfer);
     }
     // Anything else (deleteByDrag, insertOrderedList, …) is cancelled: the model is the only source of change.
   }
@@ -1654,7 +1751,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
   }
 
   #onInput(_event: InputEvent): void {
-    if (this.isComposing) return;
+    if (this.isComposing) {
+      // The browser wrote the text itself, so nothing was drawn.
+      if (this.#compositionBlock) this.#codeColors.refresh([this.#compositionBlock]);
+      return;
+    }
     if (this.#blocksToRestore) {
       // The browser changed the DOM although we cancelled; put back what the model says.
       const force = this.#blocksToRestore;
@@ -1860,4 +1961,21 @@ function hasControlBefore(path: readonly EventTarget[], host: Element): boolean 
     if (target.matches(CONTROLS) && !target.hasAttribute(SELECTS_BLOCK)) return true;
   }
   return false;
+}
+
+/** Blocks without text of their own that arrows stop at. */
+const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents"]);
+
+/** The innermost block right after `id` in reading order, or right before it. */
+function blockBeside(doc: Doc, id: BlockId, isForward: boolean): Block | undefined {
+  for (let current: BlockId | null = id; current !== null; ) {
+    const place = findPlace(doc, current);
+    if (!place) return undefined;
+    const siblings = place.parentId === null ? doc.blocks : findBlock(doc, place.parentId)?.children;
+    let beside = siblings?.[place.index + (isForward ? 1 : -1)];
+    while (beside?.children?.length) beside = beside.children.at(isForward ? 0 : -1);
+    if (beside) return beside;
+    current = place.parentId;
+  }
+  return undefined;
 }

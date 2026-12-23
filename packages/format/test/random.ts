@@ -75,6 +75,10 @@ export function randomDoc(random: () => number): Doc {
         return { id: id(), type: "callout", ...(tone ? { attrs: { tone } } : {}), children: blocks(depth + 1, 1 + Math.floor(random() * 2)) };
       }
       if (depth < 2 && roll < 0.24) return { id: id(), type: "toggle", children: blocks(depth + 1, 1 + Math.floor(random() * 3)) };
+      if (roll > 0.97) {
+        const depths = pick([undefined, 1, 2, 5]);
+        return { id: id(), type: "table_of_contents", ...(depths ? { attrs: { depth: depths } } : {}) };
+      }
       if (depth < 2 && roll < 0.35) {
         const type = pick(["bullet_list", "ordered_list", "task_list"]);
         const itemType = type === "task_list" ? "task_item" : "list_item";
@@ -169,7 +173,7 @@ export function randomDocWithUnknown(random: () => number): Doc {
       if (roll < 0.52) return maybeExtra({ id: id(), type: pick(["divider-x", "toString", "a b"]), ...(random() < 0.5 ? { attrs: { url: "https://e.x/v?a=1&b=-->" } } : {}) });
       if (roll < 0.57) return maybeExtra({ id: id(), type: "horizontal_rule" });
       if (roll < 0.62) return maybeExtra({ id: id(), type: "code_block", ...(random() < 0.5 ? { attrs: { language: "js" } } : {}), content: [{ text: "let a = 1;\nb" }] });
-      if (roll < 0.67) return maybeExtra({ id: id(), type: "image", attrs: { src: "https://a.b/c.png", ...(random() < 0.5 ? { caption: "C" } : {}) } });
+      if (roll < 0.67) return maybeExtra({ id: id(), type: "image", attrs: { src: "https://a.b/c.png", ...(random() < 0.5 ? { caption: "C" } : {}), ...(random() < 0.3 ? { align: "center" } : {}) } });
       if (roll < 0.72) return maybeExtra({ id: id(), type: "heading", attrs: { level: 2, ...(random() < 0.3 ? { anchor: "h" } : {}) }, content: inlines() });
       return paragraph();
     });
