@@ -80,6 +80,13 @@ describe("PPTX export", () => {
     }
   });
 
+  it("splits a document with one title at its sections when no level, or no usable one, is given", async () => {
+    const sections = doc(h(1, text("T")), h(2, text("A")), h(2, text("B")));
+    for (const [options, count] of [[{}, 3], [{ headingLevel: 9 }, 3], [{ headingLevel: 1 }, 1]] as const) {
+      expect(Object.keys(unzipText(await exportPptx(sections, options))).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))).toHaveLength(count);
+    }
+  });
+
   it("splits at H2 too with headingLevel 2", async () => {
     const parts = unzipText(await exportPptx(doc(h(1, text("A")), h(2, text("B")), p(text("b"))), { headingLevel: 2 }));
     expect(paragraphs(slidePart(parts, 2))).toEqual(["B", "b"]);

@@ -56,6 +56,9 @@ describe("exportSlidesPdf", () => {
     const levels = doc(h(1, text("One")), h(2, text("Two")), p(text("x")));
     expect((await readPdf(await exportSlidesPdf(levels))).pageCount).toBe(1);
     expect((await readPdf(await exportSlidesPdf(levels, { headingLevel: 2 }))).pageCount).toBe(2);
+    const sections = doc(h(1, text("Title")), h(2, text("One")), h(2, text("Two")));
+    expect((await readPdf(await exportSlidesPdf(sections))).pageCount).toBe(3);
+    expect((await readPdf(await exportSlidesPdf(sections, { headingLevel: 1 }))).pageCount).toBe(1);
     expect((await readPdf(await exportSlidesPdf(doc(p(text("a")), p(text("b")))))).pageCount).toBe(1);
   });
 

@@ -1,3 +1,5 @@
+import { withContentsWritten, withSuggestionsResolved, type Doc } from "@molat/engine";
+import { toSlides, type Slide } from "@molat/present";
 import type { MolatChart } from "./chart.ts";
 
 /** Where a key moves in a deck, or null if it isn't a slide key. Shared by the deck and the presenter window. */
@@ -70,13 +72,14 @@ export function clampIndex(index: number, length: number): number {
   return Math.max(0, Math.min(index, length - 1));
 }
 
-/** Reads a `notes-type` attribute: the top-level block type that holds speaker notes, default "notes". */
-export function notesType(element: Element): string {
-  return element.getAttribute("notes-type") || "notes";
+/** Splits a document into slides as the element's `heading-level` (1 to 6; anything else leaves the level to the document) and `notes-type` say. */
+export function slidesFor(element: Element, doc: Doc): Slide[] {
+  const level = Number(element.getAttribute("heading-level"));
+  const isLevel = Number.isInteger(level) && level >= 1 && level <= 6;
+  return toSlides(withContentsWritten(withSuggestionsResolved(doc, "original")), { ...(isLevel ? { headingLevel: level } : {}), notesType: element.getAttribute("notes-type") || "notes" });
 }
 
-/** Reads a `heading-level` attribute: 1 to 6, else 1. */
-export function headingLevel(element: Element): number {
-  const level = Number(element.getAttribute("heading-level") ?? 1);
-  return Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1;
+/** The index of the slide with this id, or of the one that holds the block since the split changed; -1 without either. */
+export function indexOfSlide(slides: readonly Slide[], id: string): number {
+  return slides.findIndex((slide) => slide.blockIds.includes(id));
 }
