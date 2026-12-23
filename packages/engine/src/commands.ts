@@ -2827,9 +2827,10 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
 
   const own = logRange(history, step.start, step.end);
   const logged = logRange(history, step.end);
-  if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, logged, conflict);
   // Steps undone and redone since are as if they never happened. Mapped around, each would cost more the more there are (#833).
+  // The caret goes around the same changes on every path, or it could end up beside different text (#1100).
   const later = withoutCancelled(logged, false);
+  if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
   if (path === "mapped") return replayThrough(state, actor, mode, options, step, own, later, conflict, path);
   if (path === "shortened") return replayThrough(state, actor, mode, options, step, own, withoutCancelled(later, true), conflict, "auto");
   const isLong = later.reduce((count, link) => count + (link.mirror === undefined ? 0 : 1), 0) > MAPPED_RETURNS_LIMIT;
