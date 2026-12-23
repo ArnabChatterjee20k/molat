@@ -1,30 +1,62 @@
-// Loads the live pieces of the landing page: the real editor, built from apps/landing-demo into demo/. The first
-// screen's loads once the page is painted, the others when they come near the viewport. Until then, and if they
-// can't load, each piece shows its document as plain HTML.
+// The landing page: loading the live demo, the suggestion and comment mocks, and the code tabs.
 (() => {
-  const pieces = [...document.querySelectorAll("[data-live]")];
-  const load = async (piece) => {
+  // ---- Code tabs: one panel per example; the pressed tab shows its panel.
+  const tabButtons = [...document.querySelectorAll("[data-code-tab]")];
+  const codeCopy = document.getElementById("code-copy");
+  for (const button of tabButtons) {
+    button.addEventListener("click", () => {
+      for (const other of tabButtons) {
+        const isPicked = other === button;
+        other.setAttribute("aria-pressed", String(isPicked));
+        document.getElementById(`code-${other.dataset.codeTab}`).hidden = !isPicked;
+      }
+      if (codeCopy) codeCopy.dataset.copyTarget = `code-${button.dataset.codeTab}-text`;
+    });
+  }
+
+  // ---- Suggestion mock: accept or reject, then show it again.
+  const review = document.querySelector("[data-review]");
+  if (review) {
+    const setReview = (state) => {
+      for (const part of review.querySelectorAll("[data-review-show]")) part.hidden = !part.dataset.reviewShow.split(" ").includes(state);
+    };
+    review.querySelector("[data-review-accept]").addEventListener("click", () => setReview("accepted"));
+    review.querySelector("[data-review-reject]").addEventListener("click", () => setReview("rejected"));
+    review.querySelector("[data-review-reset]").addEventListener("click", () => setReview("pending"));
+  }
+
+  // ---- Comment thread mock: resolve and reopen.
+  const thread = document.querySelector("[data-thread]");
+  if (thread) {
+    const setResolved = (isResolved) => {
+      thread.querySelector("[data-thread-open]").hidden = isResolved;
+      thread.querySelector("[data-thread-resolved]").hidden = !isResolved;
+    };
+    thread.querySelector("[data-thread-resolve]").addEventListener("click", () => setResolved(true));
+    thread.querySelector("[data-thread-reopen]").addEventListener("click", () => setResolved(false));
+  }
+
+  // ---- The live demo: the real editor, built from apps/landing-demo into demo/. It loads when its box comes near
+  // the viewport; until then, and if it can't load, the box shows the document as plain HTML.
+  const demo = document.querySelector("[data-demo]");
+  if (!demo) return;
+  const loadDemo = async () => {
     try {
-      const { startLivePiece } = await import("../demo/live-demo.js");
-      await startLivePiece(piece);
-      piece.dataset.ready = "";
+      const { startLiveDemo } = await import("../demo/live-demo.js");
+      await startLiveDemo(demo);
     } catch (error) {
       console.error(error);
-      piece.dataset.failed = "";
-      for (const control of piece.querySelectorAll("[data-live-control]")) control.hidden = true;
-      piece.querySelector("[data-live-failure]").hidden = false;
+      for (const part of demo.querySelectorAll("[data-js-only]")) part.hidden = true;
+      document.querySelector("[data-demo-note]").textContent = "The live editor could not load. Reload the page to try again.";
     }
   };
   const nearViewport = new IntersectionObserver(
     (entries) => {
-      for (const { isIntersecting, target } of entries) {
-        if (!isIntersecting) continue;
-        nearViewport.unobserve(target);
-        load(target);
-      }
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      nearViewport.disconnect();
+      loadDemo();
     },
-    { rootMargin: "600px 0px" },
+    { rootMargin: "400px 0px" },
   );
-  // Two frames: the first paints the page.
-  requestAnimationFrame(() => requestAnimationFrame(() => pieces.forEach((piece) => nearViewport.observe(piece))));
+  nearViewport.observe(demo);
 })();
