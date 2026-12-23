@@ -1358,6 +1358,35 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const isStray = (id: BlockId): boolean => shownAfter.has(id) && removedPlaces.has(positions.get(id)?.parent ?? "");
 
   /**
+   * Order keys, sorted, of the items kept out of sight in this batch where a former place was (see `removeBlock`), by parent. What
+   * goes back after one gets a key after it, or the random ids would decide which comes first.
+   */
+  const keptKeys = new Map<BlockId | null, string[]>();
+  /** How many of those keys sort before `order`. */
+  const keptBefore = (keys: readonly string[], order: string): number => {
+    let from = 0;
+    let to = keys.length;
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      if (keys[middle]! < order) from = middle + 1;
+      else to = middle;
+    }
+    return from;
+  };
+  const keepKey = ({ parent, order }: StoredPosition): void => {
+    if (!isOrderKey(order)) return;
+    const keys = keptKeys.get(parent);
+    if (keys === undefined) keptKeys.set(parent, [order]);
+    else keys.splice(keptBefore(keys, order), 0, order);
+  };
+  /** The last of those keys between two others. */
+  const lastKeptKey = (parent: BlockId | null, lower: string | null, upper: string | null): string | undefined => {
+    const keys = keptKeys.get(parent);
+    const last = keys?.[(upper === null ? keys.length : keptBefore(keys, upper)) - 1];
+    return last !== undefined && (lower === null || last > lower) ? last : undefined;
+  };
+
+  /**
    * Order key for a new block at `index` among `parent`'s children. Re-keys siblings when nothing
    * fits: keys that collide, keys a peer wrote that are not order keys (they read as "", so they
    * sort first; see `readOrder`), and those of blocks shown after the one they are stored under,
@@ -1380,7 +1409,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       end = list.length;
       upper = null;
     }
-    if (start === index && end === index) return keyBetween(lower, upper);
+    if (start === index && end === index) return keyBetween(lastKeptKey(parent, lower, upper) ?? lower, upper);
     const keys = keysBetween(lower, upper, end - start + 1);
     for (let i = start; i < end; i++) {
       const sibling = list[i]!;
@@ -1744,7 +1773,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // The item around such lines stays as a container left empty does: with one of them shown again it shows too, where it was.
     if (keptInside.size > 0 && suggestionOf(id)?.moved !== undefined) {
       const inside = shownSubtree(id);
-      if (inside.every((each) => keptInside.has(each) || needsStoredChild(each))) for (const each of inside) keptInside.add(each);
+      if (inside.every((each) => keptInside.has(each) || needsStoredChild(each))) {
+        for (const each of inside) keptInside.add(each);
+        keepKey(positions.get(id)!);
+      }
     }
     for (const removed of shownSubtree(id).reverse()) {
       if (!staysStored) {
@@ -2683,6 +2715,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     fitting = new WeakMap();
     storedOtherwise.clear();
     straysInside = undefined;
+    keptKeys.clear();
     const renamed = new Set<BlockId>();
     const changed = noChanges();
     let hasHeldUpdates = false;

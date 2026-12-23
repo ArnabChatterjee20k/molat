@@ -120,6 +120,25 @@ describe("text typed in a moved block's former place, while someone else resolve
     }
   });
 
+  it("comes before what goes back after it, whatever the ids are", () => {
+    const deep = [list("l", item("a", "one"), item("b", "two", list("n", item("c", "three"), item("d", "four"), item("e", "five"), item("f", "six")))), p("last", "end")];
+    const wordsOf = (ended: unknown) => JSON.stringify(ended).match(/three|four|five|six|typed/g);
+    // The ids of former places are random, so those of the items are first and last in their order instead.
+    for (const prefix of ["0", "zzzzzzzzz"]) {
+      const named = JSON.parse(JSON.stringify(deep), (key, value: unknown) => (key === "id" && /^[c-f]/.test(value as string) ? `${prefix}${value as string}` : value)) as Block[];
+      const idOf = (id: string) => `${prefix}${id}`;
+      for (const [id, words] of [["c", ["three", "typed", "four", "five", "six"]], ["d", ["three", "four", "typed", "five", "six"]]] as const) {
+        for (const end of ["reject", "undo"] as const) {
+          const { ana, type, settled, resolve } = moved(named, idOf(id), idOf(`${id}-text`), "outdent");
+          type("typed");
+          if (end === "reject") resolve("rejectSuggestion");
+          else expect(ana.run("undo").ok).toBe(true);
+          expect(wordsOf(settled()), `${prefix} ${id} ${end}`).toEqual(words);
+        }
+      }
+    }
+  });
+
   it("stays in the middle of the list when an item was indented", () => {
     const { type, settled, resolve } = moved([list("l", item("a", "one"), item("b", "two"), item("c", "five")), p("last", "end")], "b", "b-text", "indent");
     type("typed");
