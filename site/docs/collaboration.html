@@ -124,6 +124,7 @@ editor.subscribe((change) =&gt; {
 });</pre>
 </div>
 <ul>
+<li>The actor is who wrote the inserted content. If one update also holds someone else's deletion, such as after being offline, that is counted as theirs too.</li>
 <li>A change that only deletes, one that holds several people's edits (such as after being offline), and one from somebody whose presence hasn't arrived keep the actor <code>system:sync</code>.</li>
 <li>An agent that edits over molat-server's MCP endpoint is present for about 30 seconds after each edit, with its model and run.</li>
 <li>Use it to show who did what, not as proof. An actor is only as good as the server's check of presence, and a modified client can write under another person's client id. molat-server refuses that for the ids its agents write under.</li>

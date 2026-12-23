@@ -284,6 +284,24 @@ describe("who made a remote change", () => {
     expect(changes.at(-1)!.actor).toEqual(unknown);
   });
 
+  it("one update with one person's text and another's deletion has the actor of the text: nothing in it says who deleted", () => {
+    const { a, b, peer, changes } = watched(new Map([[1, agent], [3, ana]]));
+    const c = new Y.Doc();
+    c.clientID = 3;
+    Y.applyUpdate(c, Y.encodeStateAsUpdate(b));
+    bindYDoc(c, { onRemoteTransaction: () => {} }).applyOperations(insert("c"));
+    const missed: Uint8Array[] = [];
+    const other = new Y.Doc();
+    other.clientID = 1;
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(a));
+    other.on("update", (update: Uint8Array) => missed.push(update));
+    bindYDoc(other, { onRemoteTransaction: () => {} }).applyOperations([{ type: "remove_inline", blockId: "p", offset: 1, length: 1 }]);
+    peer.destroy();
+    Y.applyUpdate(b, Y.mergeUpdates([Y.encodeStateAsUpdate(c), ...missed]), fromPeer);
+    expect(changes.at(-1)!.transaction.ops.map((op) => op.type).sort()).toEqual(["insert_inline", "remove_inline"]);
+    expect(changes.at(-1)!.actor).toEqual(ana);
+  });
+
   it("one update with edits of one actor under two ids has that actor", () => {
     const { b, changes } = watched(new Map([[3, ana], [4, ana]]));
     const c = new Y.Doc();

@@ -19,7 +19,8 @@ export interface EditorBindingOptions extends Omit<BindingOptions, "onRemoteTran
   /**
    * Who writes under a Yjs client id, or undefined when that isn't known. A remote transaction gets this actor when
    * everything it inserted is by one actor; otherwise, and when it only deletes, it gets `remoteActor`: a Yjs update
-   * doesn't say who deleted something.
+   * doesn't say who deleted something. So an update that inserts one person's text and also deletes, as after being
+   * offline, has the actor of the text, whoever deleted.
    */
   readonly actorOf?: (clientId: number) => Actor | undefined;
 }
