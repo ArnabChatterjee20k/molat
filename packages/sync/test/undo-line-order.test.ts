@@ -107,7 +107,15 @@ describe("lines keep their order when a removed one comes back (#941)", () => {
         expect(textsOf(ben).filter((text) => text !== "")).toEqual(["First", "Second", "Third"]);
         expect(textsOf(ann)).toEqual(textsOf(ben));
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // Undos that were refused because items no longer fit in their list (#1133).
+        examples: [
+          [[{ kind: "remove", at: 0, offset: 0 }, { kind: "list", at: 0, offset: 3 }, { kind: "list", at: 0, offset: 0 }, { kind: "remove", at: 0, offset: 0 }], 3, { kind: "list", at: 0 }, []],
+          [[{ kind: "list", at: 8, offset: 0 }, { kind: "remove", at: 0, offset: 0 }, { kind: "enter", at: 7, offset: 0 }, { kind: "join", at: 0, offset: 0 }], 4, { kind: "list", at: 3 }, []],
+          [[{ kind: "list", at: 0, offset: 3 }, { kind: "remove", at: 2, offset: 2 }, { kind: "remove", at: 9, offset: 3 }, { kind: "enter", at: 8, offset: 8 }, { kind: "backspace", at: 0, offset: 1 }], 5, { kind: "list", at: 5 }, ["redo", "redo"]],
+        ],
+      },
     );
   });
 
