@@ -2,7 +2,7 @@ import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, compareBlocks, firstTextIn, lastTextIn, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { contentLength } from "./inline.ts";
-import type { BlockId, Doc, Point, Selection } from "./model.ts";
+import type { Block, BlockId, Doc, Point, Selection } from "./model.ts";
 import type { Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 
@@ -67,26 +67,24 @@ export function startSelection(doc: Doc): Selection {
   return { kind: "blocks", blockIds: doc.blocks.length ? [doc.blocks[0]!.id] : [] };
 }
 
-/** Selection over all text in the doc. */
+/** Whether a block starts (or ends) with text, not with something a text selection can't reach, such as an image. */
+function hasTextAt(end: "first" | "last", block: Block): boolean {
+  let edge: Block | undefined = block;
+  while (edge && !edge.content) {
+    // A table's columns come before its cells and show nothing.
+    const shown: Block[] | undefined = edge.children?.filter((child) => child.type !== "table_column");
+    edge = shown?.at(end === "first" ? 0 : -1);
+  }
+  return edge !== undefined;
+}
+
+/** Selection over everything in the doc: its text, or all its blocks when it starts or ends with one that has no text. */
 export function wholeDocSelection(doc: Doc): Selection {
-  let first: Point | undefined;
-  let last: Point | undefined;
-  for (const block of doc.blocks) {
-    const text = firstTextIn(block);
-    if (text) {
-      first = { blockId: text.id, offset: 0 };
-      break;
-    }
-  }
-  for (let i = doc.blocks.length - 1; i >= 0; i--) {
-    const text = lastTextIn(doc.blocks[i]!);
-    if (text) {
-      last = { blockId: text.id, offset: contentLength(text.content!) };
-      break;
-    }
-  }
-  if (!first || !last) return { kind: "blocks", blockIds: doc.blocks.map((block) => block.id) };
-  return { kind: "text", anchor: first, head: last };
+  const allBlocks: Selection = { kind: "blocks", blockIds: doc.blocks.map((block) => block.id) };
+  if (doc.blocks.length === 0 || !hasTextAt("first", doc.blocks[0]!) || !hasTextAt("last", doc.blocks.at(-1)!)) return allBlocks;
+  const first = firstTextIn(doc.blocks[0]!)!;
+  const last = lastTextIn(doc.blocks.at(-1)!)!;
+  return { kind: "text", anchor: { blockId: first.id, offset: 0 }, head: { blockId: last.id, offset: contentLength(last.content!) } };
 }
 
 /** Maps a point through one applied operation. `bias` 1 moves a point at an insertion past the inserted content. Null when its block is gone and nothing is left. */

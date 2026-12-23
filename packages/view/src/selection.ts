@@ -467,17 +467,27 @@ export class SelectionMapping {
     return !read || sel.anchorNode !== read.anchorNode || sel.anchorOffset !== read.anchorOffset || sel.focusNode !== read.focusNode || sel.focusOffset !== read.focusOffset;
   }
 
-  /** Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. */
+  /** Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it, unless it is a caret beside the text. */
   setDOMSelection(selection: Selection): void {
     this.#moveDOMSelection(selection);
     this.markDOMSelectionRead();
   }
 
+  /**
+   * Whether the browser's caret is only next to the text `selection` has it in, as after the block it was in is
+   * removed. It reads as that text, but beside an image Chromium soon moves it to the start of the document.
+   */
+  #isCaretBetweenBlocks(sel: globalThis.Selection, selection: Selection): boolean {
+    if (selection.kind !== "text" || !sel.isCollapsed) return false;
+    const block = this.#tree.get(selection.head.blockId);
+    return block?.kind === "text" && !block.contentDOM.contains(sel.focusNode);
+  }
+
   #moveDOMSelection(selection: Selection): void {
-    const current = this.selectionFromDOM();
-    if (current && sameSelection(current, selection)) return;
     const sel = this.#root.ownerDocument.getSelection();
     if (!sel) return;
+    const current = this.selectionFromDOM();
+    if (current && sameSelection(current, selection) && !this.#isCaretBetweenBlocks(sel, selection)) return;
     if (selection.kind === "text") {
       const anchor = this.domFromPoint(selection.anchor);
       const head = this.domFromPoint(selection.head);

@@ -1377,12 +1377,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   }
 
   /**
-   * Mod+A while some blocks are not drawn yet, or read-only: the document is selected through the model, so the
-   * selection is the document's whatever the browser's own select-all would make of the placeholders, or of a
-   * page with no editable text in focus (it takes the whole page).
+   * Mod+A selects the document through the model. Chromium's own select-all collapses to a caret when an image is at
+   * either end, takes placeholders for content, and takes the whole page when no editable text has the focus.
    */
   #selectAllInModel(event: KeyboardEvent): boolean {
-    if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
+    if (keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
