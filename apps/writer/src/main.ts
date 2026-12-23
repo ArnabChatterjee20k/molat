@@ -64,6 +64,10 @@ byId<MolatLinkPopover>("links").controller = editor;
 byId<MolatTableMenu>("table-menu").controller = editor;
 const panel = byId<MolatSuggestionsPanel>("panel");
 panel.controller = editor;
+// A press on the panel leaves the focus where it was. When that was nowhere, undo should work right after accepting.
+panel.addEventListener("click", () => {
+  if (document.activeElement === document.body) element.view?.focus();
+});
 const streamStatus = byId<MolatStreamStatus>("stream-status");
 streamStatus.controller = editor;
 const briefField = byId<HTMLTextAreaElement>("brief");

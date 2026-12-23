@@ -131,11 +131,13 @@ export const suggestionDetailsLimits = {
 /** True for an id a mark can carry (a comment thread or a suggestion): the engine's own rule, 1 to 64 of `A-Z a-z 0-9 _ -`. */
 export const isAnchorId: (value: unknown) => value is string = isReviewId;
 
+/** A character that shows: not a space, nor one that draws nothing, such as a zero-width space. */
+const visible = /[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
 const controlOrLineBreak = /[\p{Cc}\u2028\u2029]/u;
 
 /** True for a `SuggestionDetails.kind` a backend stores: not blank, one line without control characters, at most `suggestionDetailsLimits.maxKindChars`. @experimental */
 export function isSuggestionKind(value: unknown): value is string {
-  return typeof value === "string" && value.length <= suggestionDetailsLimits.maxKindChars && value.trim() !== "" && !controlOrLineBreak.test(value);
+  return typeof value === "string" && value.length <= suggestionDetailsLimits.maxKindChars && visible.test(value) && !controlOrLineBreak.test(value);
 }
 
 /**

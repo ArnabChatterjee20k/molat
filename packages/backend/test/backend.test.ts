@@ -110,8 +110,8 @@ describe("the optional stores", () => {
   });
 
   it("accepts a suggestion's kind that fits a label: one line of plain text, not blank, within its cap", () => {
-    for (const kind of ["Grammar", "Stronger verb", "Größe", "文法", "constructor", "<b>x</b>", "k".repeat(64)]) expect(isSuggestionKind(kind), kind).toBe(true);
-    for (const kind of ["", "  ", "\u00a0", "two\nlines", "two\r", "tab\there", "nul\0", "next\u0085line", "line\u2028break", "line\u2029break", "k".repeat(65), 5, null, undefined, ["Grammar"]]) {
+    for (const kind of ["Grammar", "Stronger verb", "Größe", "文法", "constructor", "<b>x</b>", "👩‍💻", "k".repeat(64)]) expect(isSuggestionKind(kind), kind).toBe(true);
+    for (const kind of ["", "  ", "\u00a0", "\u200b", "\u200d \ufe0f", "two\nlines", "two\r", "tab\there", "nul\0", "next\u0085line", "line\u2028break", "line\u2029break", "k".repeat(65), 5, null, undefined, ["Grammar"]]) {
       expect(isSuggestionKind(kind), JSON.stringify(kind)).toBe(false);
     }
   });
