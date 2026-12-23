@@ -358,6 +358,29 @@ describe("changes that were taken back", () => {
     );
   }, 60_000);
 
+  it.each(["auto", "mapped", "shortened"] as const)("takes back a space that returned after text someone undid and redid (%s)", (path) => {
+    const session = new Session([paragraph("p", "Buy milk")]);
+    const typeAt = (who: Actor, offset: number, text: string): void => {
+      session.caret(who, "p", offset);
+      session.run(who, "insertText", { text }, 1000);
+    };
+    const back = (who: Actor, mode: "undo" | "redo"): void => {
+      const result = replay(session.state, who, mode, { time: (session.time += 1000) }, path);
+      if (!result.ok) throw new Error(result.error.message);
+      session.state = result.value.state;
+    };
+    typeAt(ann, 0, "Write ");
+    typeAt(ben, 5, " two");
+    back(ben, "undo");
+    session.caret(ann, "p", 5, 6);
+    session.run(ann, "deleteBackward", undefined, 1000);
+    back(ben, "redo");
+    back(ann, "undo");
+    expect(linesOf(session.state).map(textOf)).toEqual(["Write two Buy milk"]);
+    back(ann, "undo");
+    expect(linesOf(session.state).map(textOf)).toEqual([" twoBuy milk"]);
+  });
+
   it("gives what mapping around everything gives, or a refusal, with ordinary words", () => {
     const words = ["Write ", "the ", "report ", "please ", "Friday "];
     const step = fc.record({ who: fc.constantFrom(ann, ben), what: fc.constantFrom("undo", "undo", "redo", "redo", "type", "type", "type", "enter", "join", "cut"), line: fc.nat(), from: fc.nat(), to: fc.nat(), word: fc.constantFrom(...words) });

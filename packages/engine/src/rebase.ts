@@ -959,6 +959,32 @@ function handOver(from: TextPos, to: TextPos, isPast: (anchor: TextPos) => boole
   }
 }
 
+/**
+ * The part of a range that an undone removal puts back away from where the range waits for it. A step
+ * that someone undid and redid is left out of the chain, and it can have been what tells that their
+ * text goes in between (#1100).
+ */
+function returnedElsewhere({ start, end }: Range, link: ChainLink): Range | null {
+  const op = link.applied.op;
+  if (link.mirror === undefined || op.type !== "insert_inline" || start.gone || end.gone) return null;
+  const length = contentLength(op.inlines);
+  spendWork(1 + start.recoveries.length + end.recoveries.length);
+  const waits = (r: Recovery): r is Extract<Recovery, { kind: "inline" }> => r.kind === "inline" && r.link === link.mirror && r.length === length;
+  const first = start.recoveries.find(waits);
+  const last = end.recoveries.find(waits);
+  const at = (last ?? first)?.at;
+  if (!at || (!at.gone && at.blockId === op.blockId && at.offset === op.offset)) return null;
+  const from = first?.delta ?? 0;
+  const to = last?.delta ?? length;
+  return from < to ? { start: seamPos(start, op.blockId, op.offset + from, 1), end: seamPos(end, op.blockId, op.offset + to, -1) } : null;
+}
+
+/** Whether two ranges share text. */
+function overlaps(a: Range, b: Range): boolean {
+  if (a.start.gone || a.end.gone || a.start.blockId !== b.start.blockId || a.end.blockId !== b.end.blockId) return false;
+  return a.start.offset < b.end.offset && b.start.offset < a.end.offset;
+}
+
 function mapRange(range: Range, link: ChainLink): Range[] {
   const op = link.applied.op;
   const { start, end } = range;
@@ -1244,7 +1270,14 @@ class Tracked {
     for (const pos of this.blocks) mapBlock(pos, link);
     if (this.op.type === "merge_block") this.mapJoin(this.op, link);
     else for (const pos of this.texts) mapText(pos, link);
-    if (this.ranges.length) this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
+    if (this.ranges.length) {
+      const back = link.mirror === undefined ? [] : this.ranges.flatMap((range) => returnedElsewhere(range, link) ?? []);
+      this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
+      for (const part of back) {
+        spendWork(this.ranges.length);
+        if (!this.ranges.some((range) => overlaps(range, part))) this.ranges.push(part);
+      }
+    }
   }
 
   /**
