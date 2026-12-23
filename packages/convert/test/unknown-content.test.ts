@@ -57,7 +57,7 @@ describe("unknown content and extra fields", () => {
   });
 
   it("ticks a task checkbox for task items only, not for an unknown block's checked attr", async () => {
-    const unknown: Block = { id: "u1", type: "callout", attrs: { checked: true }, content: [{ text: "other" }] };
+    const unknown: Block = { id: "u1", type: "panel", attrs: { checked: true }, content: [{ text: "other" }] };
     const input: Doc = { blocks: [{ id: "l1", type: "task_list", children: [unknown] }] };
     const docx = readPackage(await exportDocx(input));
     expect(docx.text).toContain("other");

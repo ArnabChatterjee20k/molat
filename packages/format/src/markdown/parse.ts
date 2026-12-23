@@ -4,6 +4,7 @@
 // link reference definitions are all known.
 import { parseBlocks, type Block, type Definition } from "./block-parser.ts";
 import { parseInlines, TooManyDelimiters } from "./inline-parser.ts";
+import { readCalloutMarker } from "./callout-marker.ts";
 import type { FlowNode, HeadingNode, ListItemNode, ParagraphNode, PhrasingNode, RootNode, TableRowNode } from "./syntax.ts";
 
 export interface MarkdownParseOptions {
@@ -16,6 +17,8 @@ export interface MarkdownParseOptions {
   readonly maxDelimiters?: number;
   /** Rewrites the text of each paragraph, heading and table cell before its inlines are read. */
   readonly prepareInline?: (text: string) => string;
+  /** Reads a quote that opens with a line like `[!NOTE]` as a callout. Off by default. */
+  readonly hasCallouts?: boolean;
 }
 
 /** Reads `markdown`. Throws `too_deep` (a ReadFailure) when blocks nest more than maxDepth levels. */
@@ -99,6 +102,14 @@ class TreeBuilder {
       case "paragraph": {
         const isTaskText = this.isTaskParagraph(block);
         if (isTaskText) block.text = block.text.slice(3);
+        else if (this.options.hasCallouts && isFirstInQuote(block)) {
+          const marker = readCalloutMarker(block.text);
+          if (marker) {
+            block.parent!.callout = marker.tone;
+            block.text = block.text.slice(marker.length);
+            if (block.text === "") return null;
+          }
+        }
         const text = block.text;
         const isOneLine = !text.includes("\n") && (this.options.prepareInline?.(text) ?? text) === text;
         const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: isOneLine ? text : null };
@@ -113,7 +124,7 @@ class TreeBuilder {
       case "thematicBreak":
         return { type: "thematicBreak" };
       case "blockquote":
-        return { type: "blockquote", children: block.nodes as FlowNode[] };
+        return { type: "blockquote", ...(block.callout ? { callout: block.callout } : {}), children: block.nodes as FlowNode[] };
       case "fencedCode":
       case "indentedCode":
         return { type: "code", info: block.info, value: block.lines.map((line) => `${line}\n`).join("") };
@@ -155,4 +166,10 @@ class TreeBuilder {
     item.checked = task[1] === "x" || task[1] === "X";
     return true;
   }
+}
+
+/** Whether `paragraph` is what its quote opens with. One that follows link reference definitions is not. */
+function isFirstInQuote(paragraph: Block): boolean {
+  const quote = paragraph.parent;
+  return quote?.kind === "blockquote" && quote.childCount === 1 && quote.nodes.length === 0 && (paragraph.definitions?.end ?? 0) === 0;
 }

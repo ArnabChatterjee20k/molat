@@ -98,7 +98,7 @@ const { version } = await documents.save(&quot;projects/launch&quot;, doc, opene
 <ul>
 <li><strong>Front matter is kept</strong> exactly as written. Molat reads and writes only the Markdown after it.</li>
 <li><strong>Block ids are added on the first save.</strong> A file Molat hasn't saved yet opens normally, and its first save adds an id comment (<code>&lt;!-- b:… --&gt;</code>) to each block, as one commit named “Add block ids to …”. Later saves change only the lines of the blocks that changed.</li>
-<li><strong>Syntax Molat Markdown doesn't have</strong> (wiki links, callouts, embeds) is read as plain Markdown, which can change how it is written back. Try the store on a copy of the vault first.</li>
+<li><strong>Syntax Molat Markdown doesn't have</strong> (wiki links, embeds, callouts with a title or of a kind GitHub doesn't have) is read as plain Markdown, which can change how it is written back. Try the store on a copy of the vault first.</li>
 <li><strong>Pending suggestions and comment anchors are part of the file.</strong> It holds both sides of a suggestion, and a load gives it back, so it can still be accepted or rejected. Other apps hide the comments that mark a suggested block, so there it looks like any other.</li>
 <li><strong>Who suggested a change is what the file says</strong>, and anyone who can write to the repository can write that. Pass <code>keepReviewMarks: false</code> to drop suggestions and anchors when loading; the text and the blocks stay.</li>
 </ul>
