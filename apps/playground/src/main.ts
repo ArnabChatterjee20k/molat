@@ -65,6 +65,8 @@ const welcome: Doc = {
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "code", type: "code_block", attrs: { language: "typescript" }, content: [{ text: '// Click in the code to change its language.\nconst greet = (name: string) => `Hello, ${name}!`;\ngreet("Molat");' }] },
+    { id: "equation", type: "math_block", attrs: { tex: "\\int_{-\\infty}^{\\infty} e^{-x^2} \\, dx = \\sqrt{\\pi}" } },
+    { id: "equation-text", type: "paragraph", content: [{ text: "Click an equation to edit it, in a line of text too: " }, { type: "math", attrs: { tex: "E = mc^2" } }, { text: "." }] },
     { id: "contents", type: "table_of_contents" },
     {
       id: "more",
@@ -140,7 +142,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
   element.documentId = documentId;
   element.authorNames = (author) => names.get(author.id);
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-find-bar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-chart-panel")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-find-bar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-math-popover, molat-chart-panel")) {
     control.controller = editor;
   }
   // Typing "@" lists these people. An app would pass a function that asks its server instead.

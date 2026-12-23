@@ -59,7 +59,7 @@ export class MarksAhead {
 const removedByStyle: ReadonlySet<string> = new Set(["bold", "italic", "underline", "strike", "superscript", "subscript", "highlight"]);
 
 /** Elements the reader takes whole, or whose children it doesn't read as it reads others. */
-const readAnotherWay: ReadonlySet<string> = new Set(["br", "img", "video", "audio", "hr", "pre", "caption", "colgroup", "col"]);
+const readAnotherWay: ReadonlySet<string> = new Set(["br", "img", "video", "audio", "hr", "pre", "caption", "colgroup", "col", "math"]);
 
 /** Table parts, each with the elements it has to be in to be read. */
 const partOf: Readonly<Record<string, readonly string[]>> = { thead: ["table"], tbody: ["table"], tfoot: ["table"], tr: ["table", "thead", "tbody", "tfoot"], td: ["tr"], th: ["tr"] };
@@ -72,6 +72,8 @@ const readWithoutMarks: ReadonlySet<string> = new Set(["li", "figcaption", ...Ob
 
 function isSurelyRead(name: string, attribs: Readonly<Record<string, string>>, parent: string): boolean {
   if (attribs["data-type"] !== undefined || attribs["data-atom"] !== undefined) return false;
+  // KaTeX draws a formula a second time in this one, which the reader leaves out.
+  if (attribs.class?.includes("katex-html")) return false;
   const parents = own(partOf, name);
   if (parents) return parents.includes(parent);
   return !tableParents.has(parent) && !readAnotherWay.has(name);

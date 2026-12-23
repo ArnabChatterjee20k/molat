@@ -9,9 +9,10 @@
 import type { CalloutTone } from "@molat/engine";
 import { maxDepth, tooDeep } from "../draft.ts";
 import { isAsciiPunctuation, unescapeString } from "./character-references.ts";
+import { mathBlockOpening, endsMathSearch } from "./math-span.ts";
 import type { ColumnAlignment } from "./syntax.ts";
 
-type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "heading" | "thematicBreak" | "fencedCode" | "indentedCode" | "html" | "table";
+type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "heading" | "thematicBreak" | "fencedCode" | "indentedCode" | "html" | "table" | "math";
 
 /** A link reference definition: its normalized label, destination and title, escapes read. */
 export interface Definition {
@@ -84,7 +85,7 @@ export class Block {
   constructor(kind: BlockKind, parent: Block | null, line: number) {
     this.kind = kind;
     this.parent = parent;
-    this.lines = kind === "paragraph" || kind === "fencedCode" || kind === "indentedCode" || kind === "html" ? [] : (none as unknown as string[]);
+    this.lines = kind === "paragraph" || kind === "fencedCode" || kind === "indentedCode" || kind === "html" || kind === "math" ? [] : (none as unknown as string[]);
     this.startLine = line;
     this.lastContentLine = line;
   }
@@ -93,8 +94,8 @@ export class Block {
 const isSpaceOrTab = (code: number): boolean => code === 32 || code === 9;
 const isLineEnd = (code: number): boolean => code === 10 || code === 13 || Number.isNaN(code);
 
-/** What can be the last block that receives a line as it is: code and HTML. */
-const acceptsLines = (kind: BlockKind): boolean => kind === "fencedCode" || kind === "indentedCode" || kind === "html";
+/** What can be the last block that receives a line as it is: code, HTML and TeX. */
+const acceptsLines = (kind: BlockKind): boolean => kind === "fencedCode" || kind === "indentedCode" || kind === "html" || kind === "math";
 
 function canContain(parent: BlockKind, child: BlockKind): boolean {
   if (parent === "document" || parent === "blockquote" || parent === "item") return child !== "item";
@@ -342,8 +343,9 @@ type Start = (typeof Start)[keyof typeof Start];
  * Reads the block structure of `text`, handing each block to `onClose` as it closes (its children
  * first) and keeping what that returns in its parent's `nodes`. Throws `too_deep` past maxDepth levels.
  */
-export function parseBlocks(text: string, onClose: (block: Block) => unknown): BlockTree {
-  const parser = new BlockParser(onClose);
+export function parseBlocks(text: string, onClose: (block: Block) => unknown, hasMath = false): BlockTree {
+  const parser = new BlockParser(onClose, hasMath);
+  const lines: string[] = [];
   let from = 0;
   while (from < text.length) {
     let to = from;
@@ -352,10 +354,28 @@ export function parseBlocks(text: string, onClose: (block: Block) => unknown): B
       if (code === 10 || code === 13) break;
       to++;
     }
-    parser.addLine(text.slice(from, to));
+    lines.push(text.slice(from, to));
     from = text.charCodeAt(to) === 13 && text.charCodeAt(to + 1) === 10 ? to + 2 : to + 1;
   }
+  const upcoming = new UpcomingLines(lines);
+  for (const line of lines) {
+    upcoming.next++;
+    parser.addLine(line, upcoming);
+  }
   return parser.finish();
+}
+
+/** Lines given to `addLine` one after the other, so the parser can look ahead for the `$$` that closes one. */
+export class UpcomingLines {
+  readonly lines: readonly string[];
+  /** The line after the one being read. */
+  next = 0;
+  /** A `$$` that opens before this line is never closed: looking for the closer of one before it ended here. */
+  unclosedBefore = 0;
+
+  constructor(lines: readonly string[]) {
+    this.lines = lines;
+  }
 }
 
 /** Reads blocks line by line, for a text that arrives in parts; `parseBlocks` reads a whole one. */
@@ -387,8 +407,13 @@ export class BlockParser {
   /** How many levels deep the tip is, the document being level 0. */
   private tipDepth = 0;
 
-  constructor(onClose: (block: Block) => unknown) {
+  private upcoming: UpcomingLines | undefined;
+  /** Whether `$$` opens a block of TeX. */
+  private readonly hasMath: boolean;
+
+  constructor(onClose: (block: Block) => unknown, hasMath = false) {
     this.onClose = onClose;
+    this.hasMath = hasMath;
   }
 
   /** The top-level block that later lines may still go into; null when the last one has closed. */
@@ -534,6 +559,7 @@ export class BlockParser {
         return !(this.isBlank && (block.level === 6 || block.level === 7));
       case "paragraph":
       case "table":
+      case "math":
         return !this.isBlank;
       case "list":
         return true;
@@ -542,7 +568,9 @@ export class BlockParser {
     }
   }
 
-  addLine(line: string): void {
+  /** Reads `line`, the lines after which are `upcoming`. */
+  addLine(line: string, upcoming: UpcomingLines): void {
+    this.upcoming = upcoming;
     this.line = line.includes("\0") ? line.replace(/\0/g, "\uFFFD") : line;
     this.lineNumber++;
     this.thematicRuns.fill(-1);
@@ -598,6 +626,7 @@ export class BlockParser {
       this.addLiteralLine(tip);
       if (!isWholeLineBlank || tip.kind !== "indentedCode") this.markContent(tip);
       if (tip.kind === "html" && tip.level <= 5 && this.endsHtmlBlock(tip.level)) this.close(tip);
+      if (tip.kind === "math") this.endMath(tip);
       return;
     }
     if (!this.isLineConsumed && !this.isBlank && this.offset < this.line.length) {
@@ -624,6 +653,52 @@ export class BlockParser {
       prefix = " ".repeat(4 - (this.column % 4));
     }
     block.lines.push(prefix + this.line.slice(from));
+  }
+
+  /** Closes a block of TeX whose last line ends in `$$`, and takes the dollar signs off. */
+  private endMath(block: Block): void {
+    const last = block.lines.length - 1;
+    const line = block.lines[last]!.trimEnd();
+    // The opening line closes only with a second `$$`.
+    if (!line.endsWith("$$") || (last === 0 && line.trimStart().length < 4)) return;
+    block.lines[last] = line.slice(0, -2);
+    block.lines[0] = block.lines[0]!.trimStart().slice(2);
+    this.close(block);
+  }
+
+  /** Whether the TeX that opens at the end of this line's containers, with nothing closing it on the line, is closed by a later one. */
+  private isMathClosedLater(container: Block): boolean {
+    const upcoming = this.upcoming!;
+    // The containers around the earlier `$$` go on up to where its search ended, and they are around this one too.
+    if (upcoming.next < upcoming.unclosedBefore) return false;
+    const around: Block[] = [];
+    for (let block: Block | null = container; block; block = block.parent) if (block.kind === "blockquote" || block.kind === "item") around.push(block);
+    around.reverse();
+    const { line, offset, column, partiallyConsumedTab } = this;
+    let isClosed = false;
+    let at = upcoming.next;
+    for (; at < upcoming.lines.length && !isClosed; at++) {
+      if (!this.goesOn(upcoming.lines[at]!, around) || endsMathSearch(this.line, this.nextNonspace)) break;
+      isClosed = this.line.trimEnd().endsWith("$$");
+    }
+    if (!isClosed) upcoming.unclosedBefore = at + 1;
+    Object.assign(this, { line, offset, column, partiallyConsumedTab });
+    this.findNextNonspace();
+    return isClosed;
+  }
+
+  /** Whether `line` goes on with every one of `around` and has something in the last. */
+  private goesOn(line: string, around: readonly Block[]): boolean {
+    this.line = line;
+    this.offset = 0;
+    this.column = 0;
+    this.partiallyConsumedTab = false;
+    for (const block of around) {
+      this.findNextNonspace();
+      if (!this.continues(block)) return false;
+    }
+    this.findNextNonspace();
+    return !this.isBlank;
   }
 
   private endsHtmlBlock(type: number): boolean {
@@ -694,6 +769,12 @@ export class BlockParser {
           return Start.Leaf;
         }
       }
+    }
+    const opening = code === 36 && this.hasMath ? mathBlockOpening(line, at, container.kind === "paragraph" || (!this.allClosed && this.tip.kind === "paragraph")) : null;
+    if (opening === "whole" || (opening === "open" && this.isMathClosedLater(container))) {
+      this.closeUnmatchedBlocks();
+      this.addChild("math");
+      return Start.Leaf;
     }
     if (code === 60) {
       const isLazyParagraph = !this.allClosed && !this.isBlank && this.tip.kind === "paragraph";

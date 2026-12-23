@@ -34,6 +34,11 @@ describe("contentsEntries", () => {
     expect([long.length <= 301, long.endsWith("\u{1F600}…")]).toEqual([true, true]);
   });
 
+  it("writes an equation in a heading as its TeX", () => {
+    const math: Inline = { type: "math", attrs: { tex: "\\pi" } };
+    expect(lines([h("a", 1, { text: "On " }, math), h("b", 1, math)])).toEqual(["On \\pi", "\\pi"]);
+  });
+
   it("leaves out what is suggested for removal", () => {
     const by = { kind: "user", id: "ben" } as const;
     const editor = createEditor({ doc: { blocks: [h("a", 1), h("b", 1, { text: "Keep this" })] }, actor: by });

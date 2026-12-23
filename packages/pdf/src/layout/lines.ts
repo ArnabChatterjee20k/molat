@@ -1,5 +1,6 @@
 // Breaking a text block's inlines into lines that fit a width, with each mark turned into paint.
 import type { Inline, Mark } from "@molat/engine";
+import { mathAsCode, texOf } from "@molat/engine/math";
 import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { splitAtEmoji } from "../emoji.ts";
 import type { FaceChoice, FontSet } from "../fonts/faces.ts";
@@ -155,6 +156,7 @@ function decodeFragment(fragment: string): string {
 export function inlineText(inline: Inline): string {
   if (isTextRun(inline)) return inline.text;
   if (inline.type === "hard_break") return "\n";
+  if (inline.type === "math") return texOf(inline.attrs);
   const attrs = inline.attrs ?? {};
   const label = typeof attrs.text === "string" ? attrs.text : typeof attrs.label === "string" ? attrs.label : "";
   if (!label) return "";
@@ -164,7 +166,8 @@ export function inlineText(inline: Inline): string {
 function shape(content: readonly Inline[], style: TextBlockStyle, fonts: FontSet): Glyph[] {
   const glyphs: Glyph[] = [];
   const isAnywhere = style.wrap === "anywhere";
-  for (const inline of content) {
+  for (const shown of content) {
+    const inline = mathAsCode(shown) ?? shown;
     const look = looksOf(inline.marks, style);
     const size = style.size * look.scale;
     const pick = fonts.pickerFor(look);

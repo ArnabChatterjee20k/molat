@@ -32,6 +32,8 @@ describe("toggles in Markdown", () => {
       [p(t(" two  spaces "))],
       [p(t("line"), br, t("break")), p(t("x"))],
       [p(t("see "), t("this", link("https://a.b/c?d=1&e=2")), t(" "), mention("u1", "Ann"), t(" "), t("x()", "code"))],
+      [p(t("On "), { type: "math", attrs: { tex: "a<b" } }, t(" and $5 or $c$")), p({ type: "math", attrs: { tex: "x^2" } }), { ...image({ tex: "a\n+ b" }), type: "math_block" }, p(t("x"))],
+      [{ ...image({ tex: "a" }), type: "math_block" }, p(t("x"))],
       [code("<details>\n\n</details>", "html"), p(t("x"))],
       [p(t("t")), code("<details>\n\n</details>", "html")],
       [image({ src: "https://a.b/c.png" }), p(t("x"))],
