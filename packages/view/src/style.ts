@@ -18,6 +18,7 @@ const CSS = `
 .molat-view .molat-callout-icon svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .molat-view [data-callout-tone] > div > :first-child { margin-block-start: 0; }
 .molat-view [data-callout-tone] > div > :last-child { margin-block-end: 0; }
+.molat-view .molat-file svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .molat-view [data-molat-unknown] { color: var(--molat-text-muted, inherit); border: 1px dashed currentColor; border-radius: 4px; cursor: default; }
 .molat-view div[data-molat-unknown] { margin: 0.25em 0; padding: 0.25em 0.5em; }
 .molat-view .molat-unknown-type { font-size: 0.85em; }

@@ -1,5 +1,5 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, findBlock, findPlace, isTableCellType, mapSelection } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, findBlock, findPlace, isTableCellType, mapSelection, mediaTypes } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
@@ -30,6 +30,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { isSelectingFile } from "./media.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -135,6 +136,9 @@ const ASSUMED_EM_PX = 16;
 
 /** The only command keys run in a read-only view: it moves the selection and nothing else. */
 const READING_COMMAND = "selectAll";
+
+/** Blocks without text that an arrow beside them selects. */
+const ARROW_STOPS: ReadonlySet<string> = new Set(["image", ...Object.keys(mediaTypes)]);
 
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
@@ -298,6 +302,9 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
     this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
+    this.#listen(element, "click", (e) => {
+      if (!this.#isReadOnly && isSelectingFile(e.target)) e.preventDefault();
+    });
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
     if (customTypes.size > 0) {
@@ -564,10 +571,18 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (block?.kind !== "atom") return;
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
-    event.preventDefault();
-    if (!this.hasFocus()) this.root.focus({ preventScroll: true });
-    this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
-    this.mapping.setDOMSelection(this.controller.selection);
+    const { block: pressed } = block;
+    const select = () => {
+      if (!this.hasFocus()) this.root.focus({ preventScroll: true });
+      this.setSelection({ kind: "blocks", blockIds: [pressed.id] });
+      this.mapping.setDOMSelection(this.controller.selection);
+    };
+    // A player's own controls need the press (dragging its time or volume), which takes the focus: it comes back once let go.
+    if (event.target instanceof Element && event.target.matches("video, audio")) {
+      this.root.ownerDocument.addEventListener("mouseup", () => this.tree.get(pressed.id) && this.root.isConnected && select(), { capture: true, once: true });
+    }
+    else event.preventDefault();
+    select();
   }
 
   /**
@@ -987,8 +1002,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   /**
-   * An arrow at the edge of the text beside an image selects the image, which the browser's caret would pass over.
-   * From an image, it goes on to the image or text beside it.
+   * An arrow at the edge of the text beside an image (or a video, a sound, a file) selects it, which the browser's caret
+   * would pass over. From one, it goes on to the next one or the text beside it.
    */
   #arrowToImage(event: KeyboardEvent): boolean {
     const arrow = ARROWS[event.key];
@@ -1002,14 +1017,14 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const isRtl = isAcross && this.root.ownerDocument.defaultView?.getComputedStyle(from.dom).direction === "rtl";
     const isForward = arrow === "down" || (isAcross && (arrow === "right") !== isRtl);
     if (sel.kind === "blocks") {
-      if (sel.blockIds.length > 1 || from.block.type !== "image") return false;
+      if (sel.blockIds.length > 1 || !ARROW_STOPS.has(from.block.type)) return false;
     } else {
       const edge = { blockId: from.block.id, offset: isForward ? blockText(from.block).length : 0 };
       if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
       if (isAcross ? sel.head.offset !== edge.offset : !this.#isOnLineOf(this.rectOf(sel), edge)) return false;
     }
     const next = blockBeside(this.controller.doc, from.block.id, isForward);
-    if (next?.type === "image") {
+    if (next && ARROW_STOPS.has(next.type)) {
       const selection: Selection = { kind: "blocks", blockIds: [next.id] };
       this.setSelection(selection);
       this.mapping.setDOMSelection(selection);

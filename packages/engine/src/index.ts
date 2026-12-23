@@ -49,6 +49,8 @@ export type { CalloutTone } from "./callout.ts";
 // Images.
 export { imageAlign, imageAligns, imageCaption } from "./image.ts";
 export type { ImageAlign } from "./image.ts";
+export { isMediaType, isSafeMediaSrc, mediaAsText, mediaName, mediaSize, mediaSrc, mediaTypes } from "./media.ts";
+export type { MediaType } from "./media.ts";
 // Custom blocks.
 export { ATTRS_CHANGE_EVENT, defineBlock, isCustomElementName, isJsonValue, schemaWithBlocks, textFormOf } from "./custom-block.ts";
 export { fail, ok } from "./result.ts";

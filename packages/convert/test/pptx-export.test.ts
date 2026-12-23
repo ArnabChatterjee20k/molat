@@ -222,6 +222,16 @@ describe("PPTX export", () => {
     expect(refused).toContain("Kept");
   });
 
+  it("writes a video, a sound and a file as a line with a link, or only words when it can't be followed", async () => {
+    const parts = unzipText(await exportPptx(doc(
+      { id: "v", type: "video", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },
+      { id: "f", type: "file", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
+    )));
+    expect(slidePart(parts, 1)).toMatch(/Video: clip\.mp4.* · Take two.*File: a\.pdf.* · 2 KB/s);
+    expect(parts["ppt/slides/_rels/slide1.xml.rels"]).toContain("https://a.b/clip.mp4");
+    expect(JSON.stringify(parts)).not.toContain("javascript:");
+  });
+
   it("uses loadImage, keeps pictures inside the slide, and survives a loader that throws", async () => {
     const big = image("https://example.com/big.png", "big", 5000, 4000);
     const file = await exportPptx(doc(big, image("https://example.com/fail.png", null, 10, 10)), {

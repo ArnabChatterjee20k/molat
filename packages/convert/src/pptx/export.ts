@@ -2,7 +2,7 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, mediaAsText, withSuggestionsResolved } from "@molat/engine";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -223,6 +223,11 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
         break;
       case "image":
         images.push(block);
+        break;
+      case "video":
+      case "audio":
+      case "file":
+        line(mediaAsText(block).content ?? []);
         break;
       case "horizontal_rule":
         break;

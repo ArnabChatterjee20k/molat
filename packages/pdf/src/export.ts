@@ -1,7 +1,7 @@
 // Molat Doc → PDF: load images, lay out blocks, split into pages, add header and footer, write the file.
 import { resolveChartSources } from "@molat/charts";
 import type { Block, Doc } from "@molat/engine";
-import { isSafeImageUrl, withSuggestionsResolved } from "@molat/engine";
+import { isMediaType, isSafeImageUrl, withSuggestionsResolved } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
 import { decodeImage, fromDataUrl, maxJpegPixels, maxPixels, maxPngExpansion, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
 import { layoutBlocks, type Fragment, type ImageSkipReason, type PlacedImageSource } from "./layout/blocks.ts";
@@ -189,7 +189,7 @@ export function checkExportSize(doc: Doc): void {
       length += lineCost;
       // An image's alt text is drawn in its placeholder and written as its /Alt.
       if (block.type === "image" && typeof block.attrs?.alt === "string") length += block.attrs.alt.length;
-      if (block.type === "image" && typeof block.attrs?.caption === "string") length += block.attrs.caption.length;
+      if ((block.type === "image" || isMediaType(block.type)) && typeof block.attrs?.caption === "string") length += block.attrs.caption.length;
       // A chart's data is read and drawn, so its CSV counts like text.
       if (block.type === "chart" && typeof block.attrs?.csv === "string") length += block.attrs.csv.length;
       for (const inline of block.content ?? []) {

@@ -2,7 +2,7 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
+import { isTextRun, mediaAsText, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
 import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, type ImageBytes } from "../image.ts";
@@ -335,6 +335,10 @@ function blockXml(block: Block, ctx: ExportContext, prefix = ""): string {
       return element("hr", { id });
     case "image":
       return imageXml(block, id, ctx);
+    case "video":
+    case "audio":
+    case "file":
+      return textBlockXml("p", mediaAsText(block).content ?? [], id, ctx, prefix);
     case "chart":
       return chartXml(block, id, ctx);
     case "table":

@@ -1,6 +1,7 @@
 import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
-import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import { isMediaType, isSafeMediaSrc, mediaName } from "@molat/engine";
+import type { AttrSpec, Doc, Inline, JsonValue, Mark, MediaType, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
@@ -19,12 +20,13 @@ export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions 
   return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema, undefined, options.readsUnknownByTag), schema, options));
 }
 
-export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget(), readsUnknownByTag = false): Draft[] {
+/** With `isNamed`, an id comment beside the HTML says that this package wrote it. */
+export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget(), readsUnknownByTag = false, isNamed = false): Draft[] {
   const dom = parseShallow(html);
   const holdsBlocks = elementsHoldingBlocks(dom.children);
   // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
   const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
-  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, schema, readsUnknownByTag).blocks(dom.children, []);
+  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, schema, readsUnknownByTag, isNamed).blocks(dom.children, []);
 }
 
 /**
@@ -85,7 +87,8 @@ function isBlockElement(node: ChildNode): boolean {
   return transparentBlocks.has(node.name) || textBlocks.has(node.name) || otherBlocks.has(node.name) || node.attribs["data-type"] !== undefined;
 }
 
-type Piece = Inline | { image: Draft };
+/** A block among text. `asText` is what it reads as beside other text: a link to a file is a block only when it stands alone. */
+type Piece = Inline | { block: Draft; asText?: readonly Piece[] };
 
 interface WordListParagraph {
   readonly listId: string;
@@ -107,13 +110,15 @@ class HtmlReader {
   private readonly schema: SchemaSpec | undefined;
   private readonly budget: TableBudget;
   private readonly readsUnknownByTag: boolean;
+  private readonly isNamed: boolean;
 
-  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
+  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false, isNamed = false) {
     this.keepsWhitespace = keepsWhitespace;
     this.holdsBlocks = holdsBlocks;
     this.budget = budget;
     this.schema = schema;
     this.readsUnknownByTag = readsUnknownByTag;
+    this.isNamed = isNamed;
   }
 
   blocks(nodes: readonly ChildNode[], marks: readonly Mark[]): Draft[] {
@@ -127,7 +132,7 @@ class HtmlReader {
     };
     for (const node of nodes) {
       if (this.isMarkerComment(node)) continue;
-      if (isTag(node) && !ignored.has(node.name) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
+      if (isTag(node) && !ignored.has(node.name) && !this.isPlayer(node) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
         flush();
         const inner = isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks));
         // Taken over, not copied: nested elements would copy all their blocks once per level.
@@ -162,7 +167,7 @@ class HtmlReader {
     const isCell = (name === "td" || name === "th") && (type === undefined || type === "table_cell" || type === "table_header");
     let drafts: Draft[];
     if (isCell) drafts = [this.cell(element, marks)];
-    else if (type === "image" && name !== "img") return this.imageElement(element, marks);
+    else if (type !== undefined && isPictured(type) && name !== "img") return this.picturedElement(type, element, marks);
     else if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (name === "figure") return this.figure(element, marks);
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
@@ -189,14 +194,25 @@ class HtmlReader {
     return type !== undefined && this.readsUnknownByTag && !own(this.schema?.blocks, type) ? undefined : type;
   }
 
-  /** Whether the element names a known block without children, other than an image, and lacks an attr that block requires. */
+  /** Whether the element is a video or a sound to read as a block. Its own content is for browsers without players. */
+  private isPlayer(element: Element): boolean {
+    return (element.name === "video" || element.name === "audio") && this.readsMedia(element.name, element);
+  }
+
+  /** Whether the schema has a block for media of this type; one it doesn't know is kept when toHTML or toMarkdown wrote it with its id, as any other. */
+  private readsMedia(type: MediaType, element: Element): boolean {
+    const spec = own(this.schema?.blocks, type);
+    return spec ? spec.kind === "atom" : (this.isNamed || element.attribs["data-block-id"] !== undefined) && !this.readsUnknownByTag;
+  }
+
+  /** Whether the element names a known block without children, other than an image or media, and lacks an attr that block requires. */
   private lacksRequired(type: string, element: Element): boolean {
     const spec = own(this.schema?.blocks, type);
-    return type !== "image" && spec?.kind === "atom" && lacksAttr(readJsonObject(element.attribs["data-attrs"]), spec.attrs);
+    return !isPictured(type) && spec?.kind === "atom" && lacksAttr(readJsonObject(element.attribs["data-attrs"]), spec.attrs);
   }
 
   /**
-   * What a `<figure>` holds: one image with its caption and place, else its blocks in order. A caption that is
+   * What a `<figure>` holds: one image (or video, sound or file) with its caption and place, else its blocks in order. A caption that is
    * more than lines of text follows the image as blocks. Each child is read once, however deep figures nest.
    */
   private figure(element: Element, marks: readonly Mark[]): Draft[] {
@@ -205,8 +221,8 @@ class HtmlReader {
     const caption = at < 0 ? [] : this.blocks((element.children[at] as Element).children, marks);
     const after = at < 0 ? [] : this.blocks(element.children.slice(at + 1), marks);
     const image = before[0] ?? after[0];
-    if (before.length + after.length !== 1 || image?.type !== "image") return at < 0 ? before : before.concat(caption, after);
-    const align = alignOf(parseStyle(element.attribs.style)["text-align"]) ?? /(?:^|[\s-])align-?(left|center|right)(?!\S)/.exec(element.attribs.class ?? "")?.[1];
+    if (before.length + after.length !== 1 || !image || !isPictured(image.type)) return at < 0 ? before : before.concat(caption, after);
+    const align = image.type !== "image" ? undefined : alignOf(parseStyle(element.attribs.style)["text-align"]) ?? /(?:^|[\s-])align-?(left|center|right)(?!\S)/.exec(element.attribs.class ?? "")?.[1];
     if (align) image.attrs = { ...image.attrs, align };
     if (!caption.every((draft) => draft.type === "paragraph")) return before.concat(caption, after);
     const text = caption.map((draft) => textOf(draft.content ?? [])).join(" ");
@@ -214,16 +230,16 @@ class HtmlReader {
     return [image];
   }
 
-  /** What an element around an image holds: the image, with what the element says about it, and any other text. */
-  private imageElement(element: Element, marks: readonly Mark[]): Draft[] {
+  /** What an element around a block of this type (an image, a video, a sound, a file) holds: the block, with what the element says about it, and any other text. */
+  private picturedElement(type: string, element: Element, marks: readonly Mark[]): Draft[] {
     const inner = (element.name === "figure" ? this.figure(element, marks) : this.blocks(element.children, marks)).filter((draft) => draft.content === undefined || draft.content.length > 0);
-    const image = inner.find((draft) => draft.type === "image");
+    const image = inner.find((draft) => draft.type === type);
     if (image) {
       withIdentity(image, element);
       return inner;
     }
-    const named = withIdentity({ type: "image" }, element);
-    return lacksAttr(named.attrs, own(this.schema?.blocks, "image")?.attrs) ? inner : [named, ...inner];
+    const named = withIdentity({ type }, element);
+    return lacksAttr(named.attrs, own(this.schema?.blocks, type)?.attrs) ? inner : [named, ...inner];
   }
 
   /**
@@ -257,8 +273,10 @@ class HtmlReader {
     return drafts;
   }
 
-  /** Text blocks from inline pieces, split around images. Empty blocks are kept only when asked. */
-  private textBlocks(type: string, attrs: Draft["attrs"], pieces: readonly Piece[], keepsEmpty: boolean): Draft[] {
+  /** Text blocks from inline pieces, split around images and players. Empty blocks are kept only when asked. */
+  private textBlocks(type: string, attrs: Draft["attrs"], given: readonly Piece[], keepsEmpty: boolean): Draft[] {
+    const isAlone = type === "paragraph" && given.filter((piece) => !("text" in piece) || piece.text.trim() !== "").length === 1;
+    const pieces = isAlone ? given : given.flatMap(asTextPieces);
     const drafts: Draft[] = [];
     let run: Inline[] = [];
     const flush = (): void => {
@@ -267,9 +285,9 @@ class HtmlReader {
       run = [];
     };
     for (const piece of pieces) {
-      if ("image" in piece) {
+      if ("block" in piece) {
         flush();
-        drafts.push(piece.image);
+        drafts.push(piece.block);
       } else {
         run.push(piece);
       }
@@ -284,7 +302,7 @@ class HtmlReader {
     const pieces: Piece[] = [];
     this.listMarker = "";
     for (const node of nodes) this.inline(node, marks, pieces);
-    const inlines = pieces.filter((piece): piece is Inline => !("image" in piece));
+    const inlines = pieces.flatMap(asTextPieces).filter((piece): piece is Inline => !("block" in piece));
     return { pieces, inlines: this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines, this.exactRuns), marker: this.listMarker };
   }
 
@@ -315,7 +333,10 @@ class HtmlReader {
       if (!isCopyArtifact(node)) pieces.push(withMarks({ type: "hard_break" }, marks));
     } else if (name === "img") {
       const image = imageDraft(node);
-      if (image) pieces.push({ image });
+      if (image) pieces.push({ block: image });
+    } else if (this.isPlayer(node)) {
+      const player = playerDraft(node);
+      if (player) pieces.push({ block: player });
     } else if (attribs["data-atom"]) {
       const attrs = readJsonObject(attribs["data-attrs"]);
       const spec = own(this.schema?.atoms, attribs["data-atom"]);
@@ -327,12 +348,15 @@ class HtmlReader {
       const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
       pieces.push(withMarks(atom, marks));
     } else {
+      const file = name === "a" && this.readsMedia("file", node) ? fileDraft(node) : null;
+      const target: Piece[] = file ? [] : pieces;
       const inner = this.marksOf(node, marks);
       const wasExact = this.isExact;
       const whiteSpace = parseStyle(attribs.style)["white-space"];
       if (whiteSpace !== undefined) this.isExact = /^(pre|pre-wrap|break-spaces)$/.test(whiteSpace);
-      node.children.forEach((child) => this.inline(child, inner, pieces));
+      node.children.forEach((child) => this.inline(child, inner, target));
       this.isExact = wasExact;
+      if (file) pieces.push({ block: file, asText: target });
     }
   }
 
@@ -635,6 +659,33 @@ function imageDraft(element: Element): Draft | null {
     if (size) attrs[key] = /^\d+$/.test(size) ? Number(size) : size;
   }
   return withIdentity({ type: "image", attrs }, element);
+}
+
+/** Whether a block shows what its element points at, with a caption: an image, a video, a sound or a file. */
+function isPictured(type: string): boolean {
+  return type === "image" || isMediaType(type);
+}
+
+function asTextPieces(piece: Piece): readonly Piece[] {
+  return "block" in piece && piece.asText ? piece.asText : [piece];
+}
+
+/** A `<video>` or `<audio>` as its block: its own address, or the first of its `<source>`s that may be opened. */
+function playerDraft(element: Element): Draft | null {
+  const sources = [element, ...element.children.filter((child): child is Element => isTag(child) && child.name === "source")];
+  const src = sources.map((source) => source.attribs.src).find((address) => address !== undefined && address !== "" && isSafeMediaSrc(address));
+  if (src === undefined) return null;
+  const { title } = element.attribs;
+  return withIdentity({ type: element.name, attrs: title ? { src, name: title } : { src } }, element);
+}
+
+/** An `<a download>` as a file, named by `download`, else by its text when that says more than its address. */
+function fileDraft(element: Element): Draft | null {
+  const { href, download } = element.attribs;
+  if (download === undefined || !href || !isSafeMediaSrc(href)) return null;
+  const text = download === "" ? mediaName({ name: codeText(element.children) }) : download;
+  const isGiven = text !== "" && (download !== "" || text !== (mediaName({ src: href }) || "File"));
+  return withIdentity({ type: "file", attrs: isGiven ? { src: href, name: text } : { src: href } }, element);
 }
 
 /** Checked state of a task list item, from any of the forms editors write; undefined when not a task. */

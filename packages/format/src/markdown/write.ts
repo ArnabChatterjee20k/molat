@@ -3,7 +3,7 @@ import { calloutTone, findBlockSuggestions, isCalloutTone, isTextRun, withSugges
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { isPortableId, writeColumnsComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
-import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
+import { dataAttrs, dataExtra, escapeHtmlAttr, isMediaBlock, markHtml, mediaHtml, runExtraHtml } from "../tags.ts";
 import { blockTypeToken, idsToken, suggestionTokens } from "./block-comment.ts";
 import { calloutMarker, readCalloutMarker } from "./callout-marker.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
@@ -72,6 +72,9 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   code_block: ["language"],
   horizontal_rule: noAttrs,
   image: ["src", "alt", "title", "width", "height", "align", "caption"],
+  video: ["src", "name", "caption"],
+  audio: ["src", "name", "caption"],
+  file: ["src", "name", "size", "caption"],
   table: noAttrs,
 };
 
@@ -189,6 +192,10 @@ class MarkdownWriter {
         // An `<img>` tag is never offered to a custom block.
         return [isTakenLine(this.customBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
       }
+      case "video":
+      case "audio":
+      case "file":
+        return [joinSpace(mediaHtml(block), id)];
       case "blockquote":
         return this.quote(block, path);
       case "callout":
@@ -368,6 +375,10 @@ function isNative(block: Block, parentType: string | null): boolean {
       return !block.content && !block.children;
     case "image":
       return !block.content && !block.children && typeof attrs.src === "string";
+    case "video":
+    case "audio":
+    case "file":
+      return isMediaBlock(block);
     case "blockquote":
       return hasChildren(block);
     case "callout":

@@ -2,6 +2,7 @@ import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, Schema
 import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { renderCallout } from "./callout.ts";
 import { renderImage } from "./image.ts";
+import { renderFile, renderPlayer } from "./media.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
 import { markSuggestedBlock } from "./suggested-blocks.ts";
@@ -168,6 +169,9 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   table_cell: (_b, d) => ({ dom: element(d, "td") }),
   table_header: (_b, d) => ({ dom: element(d, "th") }),
   image: renderImage,
+  video: renderPlayer,
+  audio: renderPlayer,
+  file: renderFile,
 };
 
 export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {

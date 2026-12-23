@@ -1,3 +1,4 @@
+import { isMediaType } from "@molat/engine";
 import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readColumnsComment } from "../ids.ts";
@@ -7,7 +8,7 @@ import type { ReviewToken } from "./review-markup.ts";
 import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
-import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
+import type { FlowNode, ListNode, ParagraphNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readJsonObject, readTag } from "../tags.ts";
@@ -15,7 +16,7 @@ import { readBlockCloser, readBlockOpener, readNameComment, type BlockNames } fr
 import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
-import { canReadLine, offeredLine, readBlockLine } from "./custom-block.ts";
+import { canReadLine, offeredLine, readBlockLine, withoutNames } from "./custom-block.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
@@ -209,7 +210,7 @@ class MarkdownReader {
   private block(node: FlowNode): Draft[] {
     switch (node.type) {
       case "paragraph":
-        return this.customBlock(node) ?? this.paragraph("paragraph", undefined, node.children);
+        return this.media(node) ?? this.customBlock(node) ?? this.paragraph("paragraph", undefined, node.children);
       case "heading":
         return this.paragraph("heading", { level: node.depth }, node.children);
       case "thematicBreak":
@@ -245,6 +246,21 @@ class MarkdownReader {
    */
   paragraphLine(node: FlowNode): { line: string; names?: BlockNames } | null {
     return node.type !== "paragraph" || node.sourceLine === null ? null : offeredLine(node.sourceLine);
+  }
+
+  /** A paragraph of one line that is a `<video>`, an `<audio>` or an `<a download>` and nothing else, as that block; null for any other. */
+  private media(node: ParagraphNode): Draft[] | null {
+    if (this.linesOff > 0 || node.mediaLine === null) return null;
+    const { line, names } = withoutNames(node.mediaLine);
+    let drafts: Draft[];
+    try {
+      drafts = readHtmlDrafts(line, this.schema, this.budget, false, names !== undefined);
+    } catch {
+      // Nested too deep to be one: read as any other paragraph.
+      return null;
+    }
+    const [draft] = drafts;
+    return draft && drafts.length === 1 && isMediaType(draft.type) ? [nameDraft(draft, names)] : null;
   }
 
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */
