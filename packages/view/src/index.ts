@@ -36,5 +36,6 @@ export {
   SUGGESTED_CHANGE_ATTR,
 } from "./suggested-blocks.ts";
 export { authorName, commentAuthorName, type AuthorNames } from "./author-names.ts";
+export { drawMath, INLINE_MATH, MATH_BLOCK } from "./math.ts";
 export { shownText, textPreview } from "./shown-text.ts";
 export { codeLanguageOf, codeLanguages, type CodeLanguage } from "./code-language.ts";

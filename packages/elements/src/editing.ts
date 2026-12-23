@@ -9,6 +9,7 @@ import "./comment-popover.ts";
 import "./find-bar.ts";
 import "./emoji-menu.ts";
 import "./link-popover.ts";
+import "./math-popover.ts";
 import "./mention-menu.ts";
 import "./sync-status.ts";
 import "./slash-menu.ts";

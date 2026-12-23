@@ -253,8 +253,9 @@ describe("commands (property)", () => {
     setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     toggleContainer: () => ({ type: "blockquote" }),
+    setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: { level: r.pick([1, 3, null]) } }),
+    insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "math", attrs: { tex: "x^2" } }, { type: "horizontal_rule" }, { type: "math_block", attrs: { tex: "x" } }]),
     setColumns: (r) => ({ count: 1 + r.int(3) }),
-    insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
     replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),
     moveContent: (r, doc) => {
       const point = () => {
@@ -272,7 +273,6 @@ describe("commands (property)", () => {
     removeComment: (r) => ({ thread: r.pick(["t1", "t2"]) }),
     insertCell: (r, doc) => ({ tableId: allBlocks(doc).find((block) => block.type === "table")?.id ?? "none", row: r.int(3), column: r.int(3) }),
     setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
-    setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: { note: r.pick(["kept", null]) } }),
   };
 
   /** The start doc with suggestions s1 (a replacement), s2 and s3, and comment t1, on its text. */

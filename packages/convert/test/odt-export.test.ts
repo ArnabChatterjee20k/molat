@@ -35,6 +35,15 @@ describe("ODT export", () => {
     for (const path of ["content.xml", "styles.xml", "META-INF/manifest.xml"]) await expect(prettyXml(files[path]!)).toMatchFileSnapshot(`golden/odt/${path.replace("/", "_")}`);
   });
 
+  it("writes math as its TeX in code, which reads back as code", async () => {
+    const math = { type: "math", attrs: { tex: "x^2" } };
+    const back = await importOdt(await exportOdt(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "a < b\nc" } })));
+    expect(back.blocks.map(({ type, content }) => ({ type, content }))).toEqual([
+      { type: "paragraph", content: [{ text: "so " }, { text: "x^2", marks: [{ type: "code" }] }] },
+      { type: "code_block", content: [{ text: "a < b\nc" }] },
+    ]);
+  });
+
   it("writes a video, a sound and a file as a line with a link and their caption", async () => {
     const xml = await contentXml(doc(
       { id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },

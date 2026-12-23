@@ -2,6 +2,7 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
+import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
 import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, mediaAsText, partsOfToggle, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
 import { withCaptionParagraphs } from "../captions.ts";
@@ -272,6 +273,10 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
       }
       case "code_block":
         line(block.content ?? [], { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
+        break;
+      case "math_block":
+        // Its TeX as code: PowerPoint's own math is a format of its own.
+        line(mathBlockAsCode(block).content!, { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
       case "image":
         figures.push({ kind: "image", block });
@@ -794,6 +799,11 @@ function runsXml(content: readonly Inline[], base: RunBase, rels: PartRelationsh
     } else if (inline.type === "hard_break") {
       xml += el("a:br", undefined, runPropsXml(inline.marks ?? [], base, rels));
     } else {
+      const formula = mathAsCode(inline);
+      if (formula) {
+        xml += textRunsXml(formula.text, formula.marks ?? [], base, rels);
+        continue;
+      }
       const attrs = inline.attrs ?? {};
       const label = typeof attrs.text === "string" ? attrs.text : typeof attrs.label === "string" ? attrs.label : "";
       if (label) xml += textRunsXml(inline.type === "mention" ? `@${label}` : label, inline.marks ?? [], base, rels);

@@ -83,12 +83,18 @@ export interface TableCellNode {
   children: PhrasingNode[];
 }
 
+/** TeX between two `$$` lines. */
+export interface MathNode {
+  type: "math";
+  value: string;
+}
+
 /** Where a link reference definition stood. Its label, URL and title are applied by the parser. */
 export interface DefinitionNode {
   type: "definition";
 }
 
-export type FlowNode = ParagraphNode | HeadingNode | ThematicBreakNode | BlockquoteNode | CodeNode | HtmlNode | ListNode | TableNode | DefinitionNode;
+export type FlowNode = ParagraphNode | HeadingNode | ThematicBreakNode | BlockquoteNode | CodeNode | HtmlNode | ListNode | TableNode | MathNode | DefinitionNode;
 
 export interface TextNode {
   type: "text";
@@ -100,6 +106,12 @@ export interface TextNode {
 
 export interface InlineCodeNode {
   type: "inlineCode";
+  value: string;
+}
+
+/** TeX between two dollar signs. */
+export interface InlineMathNode {
+  type: "inlineMath";
   value: string;
 }
 
@@ -139,7 +151,7 @@ export interface ImageNode {
   description: PhrasingNode[];
 }
 
-export type PhrasingNode = TextNode | InlineCodeNode | EmphasisNode | StrongNode | DeleteNode | BreakNode | LinkNode | ImageNode | HtmlNode;
+export type PhrasingNode = TextNode | InlineCodeNode | InlineMathNode | EmphasisNode | StrongNode | DeleteNode | BreakNode | LinkNode | ImageNode | HtmlNode;
 
 export interface RootNode {
   type: "root";

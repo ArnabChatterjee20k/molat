@@ -1,5 +1,6 @@
 // Tables of contents: a block that stands for the list of the document's headings. The document keeps only the block and
 // how deep it goes; whoever shows or exports it makes the list from the headings as they are then.
+import { texOf } from "./math/as-code.ts";
 import type { Attrs, Block, BlockId, Doc, Inline } from "./model.ts";
 import { DELETION_MARK } from "./review.ts";
 import { isTextRun } from "./model.ts";
@@ -116,6 +117,7 @@ function headingOf(block: Block): Heading | null {
 function textOf(inline: Inline): string {
   if (isTextRun(inline)) return inline.text;
   if (inline.type === "hard_break") return " ";
+  if (inline.type === "math") return texOf(inline.attrs);
   const label = inline.attrs?.label;
   return typeof label === "string" ? `${inline.type === "mention" ? "@" : ""}${label}` : "";
 }

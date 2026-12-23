@@ -176,7 +176,7 @@ function textOfLine(block: Element): string {
     if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
     else if ((node as Element).tagName === "IMG") line += (node as Element).getAttribute("alt") ?? "";
     else if ((node as Element).tagName === "FIGCAPTION" && line) line += "\n";
-      else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
+    else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
   }
   return line;
 }

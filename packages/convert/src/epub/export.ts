@@ -2,6 +2,7 @@
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
+import { DrawnMath, texOf } from "@molat/engine/math";
 import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid, withContentsWritten } from "@molat/engine";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
@@ -84,6 +85,7 @@ interface ExportContext {
   readonly anchors: Anchors;
   /** The element ids written so far: a document made in code may use a block id twice. */
   readonly writtenIds: Set<string>;
+  readonly drawnMath: DrawnMath;
   chartCount: number;
   /** The data of charts that keep it in a file. */
   readonly chartFiles: LoadedChartFiles;
@@ -105,7 +107,7 @@ export async function exportEpub(input: Doc, options: EpubExportOptions = {}): P
   const title = visibleText(options.title ?? "") || firstHeadingText(blocks) || "Untitled";
   const language = languageTag(options.language);
   const writePages = (anchors: Anchors) => {
-    const ctx: ExportContext = { media: new Map(), mediaItems: [], images: new Map(), customBlocks, anchors, writtenIds: new Set(), chartCount: 0, chartFiles };
+    const ctx: ExportContext = { media: new Map(), mediaItems: [], images: new Map(), customBlocks, anchors, writtenIds: new Set(), drawnMath: new DrawnMath(), chartCount: 0, chartFiles };
     for (const [src, { bytes, mime }] of images) ctx.images.set(src, addMedia(ctx, bytes, mime));
     const pages = chapters.map((chapter): [name: string, xhtml: string] => {
       const first = chapter.blocks[0];
@@ -135,7 +137,7 @@ export async function exportEpub(input: Doc, options: EpubExportOptions = {}): P
   // `mimetype` comes first and uncompressed, so a program can tell the file is a book from its first bytes.
   const files: Zippable = { mimetype: [strToU8(epubMime), { level: 0, mtime }] };
   files["META-INF/container.xml"] = text(containerXml());
-  files[packagePath] = text(packageXml(book, chapters.map(({ name }, index) => ({ id: `chapter-${index + 1}`, href: name, mediaType: "application/xhtml+xml" })), ctx.mediaItems));
+  files[packagePath] = text(packageXml(book, chapters.map(({ name }, index) => ({ id: `chapter-${index + 1}`, href: name, mediaType: "application/xhtml+xml", hasMath: pages[index]![1].includes("<math ") })), ctx.mediaItems));
   files[packageFolder + navName] = text(navXml(book, navEntries(chapters, anchors, title)));
   files[packageFolder + styleName] = text(styleSheet);
   for (const [name, xhtml] of pages) files[packageFolder + name] = text(xhtml);
@@ -348,6 +350,8 @@ function blockXml(block: Block, ctx: ExportContext, prefix = ""): string {
       // XHTML keeps a newline right after <pre>, unlike HTML.
       return element("pre", { id }, element("code", { class: isWord ? `language-${language}` : undefined }, escapeText(code)));
     }
+    case "math_block":
+      return element("div", { id }, mathXml(texOf(block.attrs), true, ctx));
     case "horizontal_rule":
       return element("hr", { id });
     case "image":
@@ -533,7 +537,7 @@ function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {
   for (let index = 0; index < content.length; ) {
     const href = hrefs[index];
     let runs = "";
-    while (index < content.length && hrefs[index] === href) runs += inlineXml(content[index++]!);
+    while (index < content.length && hrefs[index] === href) runs += inlineXml(content[index++]!, ctx);
     xml += href === undefined || runs === "" ? runs : element("a", { href }, runs);
   }
   return xml;
@@ -551,10 +555,15 @@ const markTags: readonly (readonly [mark: string, tag: string])[] = [
   ["code", "code"],
 ];
 
-function inlineXml(inline: Inline): string {
+/** A formula as MathML, which e-book readers draw; its TeX as code when it can't be read. */
+function mathXml(tex: string, isBlock: boolean, ctx: ExportContext): string {
+  return ctx.drawnMath.markup(tex, isBlock) ?? (tex === "" ? "" : element("code", undefined, escapeText(tex)));
+}
+
+function inlineXml(inline: Inline, ctx: ExportContext): string {
   const marks = new Map((inline.marks ?? []).map((mark): [string, Mark] => [mark.type, mark]));
   if (isHardBreak(inline)) return element("br");
-  let xml = escapeText(inlineText(inline)).replace(/\r\n|\r|\n/g, element("br"));
+  let xml = !isTextRun(inline) && inline.type === "math" ? mathXml(texOf(inline.attrs), false, ctx) : escapeText(inlineText(inline)).replace(/\r\n|\r|\n/g, element("br"));
   if (!xml) return "";
   for (let index = markTags.length - 1; index >= 0; index--) {
     const [type, tag] = markTags[index]!;
