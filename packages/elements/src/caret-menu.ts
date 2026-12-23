@@ -215,6 +215,8 @@ export abstract class CaretMenu<Item> extends SurfaceElement {
       this.#isLoading = message === messages.loading;
       this.#show(items);
       this.#message.textContent = message;
+      // What was typed turned out to be text. Afterwards, as ui-sdk may be in the middle of opening the list.
+      if (items.length === 0 && !this.#isAsked && !this.opensFor(query)) queueMicrotask(() => this.#query === query && this.#menu.api.setOpen(false));
     };
     let found: ReturnType<typeof this.find>;
     try {

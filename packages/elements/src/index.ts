@@ -10,6 +10,7 @@ export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatEmojiMenu } from "./emoji-menu.ts";
 export { MolatHistoryPanel, HISTORY_RESTORE_EVENT, MAX_LISTED_VERSIONS, type DocumentHistory, type HistoryEntry, type HistoryRestoreDetail } from "./history-panel.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
+export { MolatMentionMenu, type PeopleSource, type Person } from "./mention-menu.ts";
 export { MolatPresentation, type MolatPresentationEventMap, type SlideChangeDetail, type SlideNavigation } from "./presentation.ts";
 export { MolatPresenter, formatElapsed, type AudienceState } from "./presenter.ts";
 export { MolatSyncStatus, type SyncStatusSource, type SyncStatusValue, type SyncStatusErrorCode } from "./sync-status.ts";

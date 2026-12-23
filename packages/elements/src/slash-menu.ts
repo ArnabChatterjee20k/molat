@@ -40,7 +40,8 @@ const messages = {
  * `<molat-slash-menu>`: typing "/" in the editor lists the blocks it can become,
  * narrowed as you type. Keyboard first, and it opens and closes without animation.
  * Point it at the element people type in with `surface="id"` or the `surface` property (an element or an id).
- * "Emoji" is listed while the page has a `<molat-emoji-menu>` with the same controller, and opens it.
+ * "Emoji" and "Mention someone" are listed while the page has a `<molat-emoji-menu>` or a `<molat-mention-menu>`
+ * (with `people`) for the same controller, and open it.
  * Custom blocks with a `menu` entry, set through the `blocks` property, are listed after the built-ins.
  * An entry with an `input` (an embed's URL) asks for it in a small field at the caret, also unanimated.
  * The typed "/query" is removed by the chosen command itself, as the controller's actor, so one

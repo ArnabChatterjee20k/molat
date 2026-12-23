@@ -122,6 +122,7 @@ export const slashChoices: readonly BlockChoice[] = [
 /** Choices the slash menu offers while the page has the menu they open. */
 export const caretMenuChoices: readonly BlockChoice[] = [
   { value: "emoji", label: "Emoji", keywords: ["smiley", "emoticon", "icon", "reaction"], glyph: "☺", command: "insertText", args: { text: "🙂" }, opens: "molat-emoji-menu" },
+  { value: "mention", label: "Mention someone", keywords: ["person", "people", "user", "at", "@"], glyph: "@", command: "insertAtom", args: { type: "mention", attrs: { id: "someone" } }, opens: "molat-mention-menu" },
 ];
 
 /**

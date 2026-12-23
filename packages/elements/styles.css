@@ -51,6 +51,7 @@ molat-comment-popover,
 molat-chart-panel,
 molat-slash-menu,
 molat-emoji-menu,
+molat-mention-menu,
 molat-suggestion-card,
 molat-table-menu,
 molat-table-picker {
@@ -1291,6 +1292,42 @@ molat-sync-status {
 
 .molat-caret-menu-content .molat-slash-menu-label {
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.molat-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--molat-pressed);
+  color: var(--molat-text);
+}
+
+/* Over the initial, which shows while the picture loads or when it can't. */
+.molat-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.molat-person {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.molat-person-description {
+  overflow: hidden;
+  color: var(--molat-text-muted);
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

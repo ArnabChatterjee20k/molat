@@ -5,6 +5,7 @@ const CSS = `
 .molat-view { white-space: pre-wrap; overflow-wrap: break-word; outline: none; }
 .molat-view > .molat-top { content-visibility: auto; contain-intrinsic-size: auto 1.5em; }
 .molat-view [data-atom] { user-select: all; }
+.molat-view [data-atom="mention"] { padding: 0.05em 0.3em; border-radius: 0.35em; -webkit-box-decoration-break: clone; box-decoration-break: clone; unicode-bidi: isolate; color: var(--molat-mention-color, light-dark(#1b4bb8, #a9c4ff)); background-color: var(--molat-mention-background, light-dark(rgb(47 111 237 / 0.1), rgb(107 155 255 / 0.18))); }
 .molat-view .molat-selected { outline: 2px solid Highlight; }
 .molat-view .molat-composition { text-decoration: underline; }
 .molat-view ul[data-task-list] { list-style: none; }
