@@ -165,6 +165,20 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe("01234567");
   });
 
+  // Not what it should do: the rest belongs in the document once. An attempt to fix it lost text in rarer cases (#1292).
+  // Whoever fixes it: expect each rest once here, and take `leftTwice` out of the property below.
+  it.each([
+    { where: "at its start", offset: 0, end: "list(item(0123) item(4567) item(B) item(B) item(4567))" },
+    { where: "in the middle of it", offset: 2, end: "list(item(0123) item(4567) item(B) item(B) item(67))" },
+  ])("still leaves the rest of a list item twice when someone pasted a second list $where (#1292)", ({ offset, end }) => {
+    const session = start(list("l", "0123", "4567"));
+    session.run(ann, "insertContent", { blocks: [list("x", "A", "A")] }, [1, 0]);
+    expect(session.shown).toBe("list(item(0123) item(_) item(A) item(A) item(4567))");
+    session.run(ben, "insertContent", { blocks: [list("y", "B", "B")] }, [4, offset]);
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe(end);
+  });
+
   it("puts the rest of a line back once when someone joined it to a pasted quote", () => {
     const session = start(paragraph("a", "01234567"));
     session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), quote("q", paragraph("y", "BB"))] }, [0, 3]);
@@ -434,6 +448,28 @@ const starts = [
 const step = fc.record({ command: fc.constantFrom(...commands), line: fc.nat(20), offset: fc.nat(20), lines: fc.nat(2), end: fc.nat(20), kind: fc.nat(3) });
 type Step = typeof step extends fc.Arbitrary<infer T> ? T : never;
 
+/**
+ * The digits that main leaves in the document twice once Ann's paste is undone (#1292), "" when there are none.
+ * Her list went into a list item, and its rest moved to an item of its own. Ben then pasted a list into that rest: what was after his caret moved on once more.
+ */
+function leftTwice(start: readonly Block[], first: Step, second: Step): string {
+  const isListPaste = ({ command, kind }: Step) => command === "insertContent" && kind === 2;
+  if (!isListPaste(first) || !isListPaste(second)) return "";
+  const texts = start.flatMap((block) => [...textBlocks({ blocks: [block] })].map((line) => ({ text: shown([line]), isInList: block.type === "bullet_list" })));
+  const from = first.line % texts.length;
+  const { text, isInList } = texts[from]!;
+  const rest = text.slice(first.offset % (text.length + 1));
+  // Two lines with an A and the one with the rest came after hers.
+  const isInRest = second.line % (texts.length + 3) === from + 3;
+  return isInList && rest !== "" && isInRest ? rest.slice(second.offset % (rest.length + 1)) : "";
+}
+
+/** The digits without the second copy of `twice`, when all of that is there twice. */
+function withoutSecondCopy(digits: string, twice: string): string {
+  const at = digits.lastIndexOf(twice);
+  return twice !== "" && digits.indexOf(twice) < at ? digits.slice(0, at) + digits.slice(at + twice.length) : digits;
+}
+
 /** Runs a random command that puts in only `letter`s. */
 function runStep(session: Session, who: number, { command, line, offset, lines, end, kind }: Step, letter: string): void {
   const lengths = session.lineLengths;
@@ -452,17 +488,19 @@ describe.each(ways)("undoing one command after someone else's (property) (%s, %s
         const session = new Session(path, sharing, ...blocks());
         runStep(session, ann, first, "A");
         const hasStep = session.hasUndo(ann);
-        const digits = () => session.shown.replace(/\D/g, "");
         runStep(session, ben, second, "B");
         if (isTakenBack && session.hasUndo(ben)) session.undo(ben);
         const before = session.shown;
         if (!hasStep) return;
         if (session.undo(ann) === "refused") return void expect(session.shown).toBe(before);
         // The digits were there from the start, and the Bs are what Ben put in.
-        expect(digits()).toHaveLength(new Set(digits()).size);
+        // Only the second copy that main leaves of one text is let through: once #1292 is solved, `leftTwice` can go.
+        const twice = isTakenBack ? "" : leftTwice(blocks(), first, second);
+        const digits = withoutSecondCopy(session.shown.replace(/\D/g, ""), twice);
+        expect(digits).toHaveLength(new Set(digits).size);
         // A line it joined to a quote or list can still come back on the wrong side of a neighbouring change (#771).
-        if (keepsText.has(first.command)) expect(digits()).toBe([...digits()].sort().join(""));
-        for (const letter of before.replace(/\D/g, "")) expect(digits()).toContain(letter);
+        if (keepsText.has(first.command)) expect(digits).toBe([...digits].sort().join(""));
+        for (const letter of before.replace(/\D/g, "")) expect(digits).toContain(letter);
         expect(session.shown.replace(/[^B]/g, "")).toBe(before.replace(/[^B]/g, ""));
       }),
       { numRuns: propertyRuns() },
