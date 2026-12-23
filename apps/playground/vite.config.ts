@@ -59,13 +59,38 @@ function pageScriptsStayApart(): Plugin {
 /** Every page of the playground that a build holds; bench.html is for the benchmarks only. */
 const pages = ["index", "editing", "suggestions", "embeds", "present", "presenter", "offline"];
 
+/**
+ * With `vite build --mode e2e`, adds what the browser tests open besides the built pages: the example backends' page, the
+ * benchmark page, and two packages the tests import by address, as /_app/package-<name>.js.
+ */
+function inputsOfBrowserTests(): Plugin {
+  return {
+    name: "molat-inputs-of-browser-tests",
+    apply: (_config, { command, mode }) => command === "build" && mode === "e2e",
+    config: () => ({
+      build: {
+        rollupOptions: {
+          input: {
+            backends: resolve(import.meta.dirname, "backends.html"),
+            bench: resolve(import.meta.dirname, "bench.html"),
+            "package-embeds": resolve(import.meta.dirname, "../../packages/embeds/src/index.ts"),
+            "package-engine": resolve(import.meta.dirname, "../../packages/engine/src/index.ts"),
+          },
+          preserveEntrySignatures: "exports-only",
+          output: { entryFileNames: ({ name }) => (name.startsWith("package-") ? "_app/[name].js" : "_app/[name]-[hash].js") },
+        },
+      },
+    }),
+  };
+}
+
 // `base: "./"` keeps the built pages working from any folder, such as /molat/playground/ on GitHub Pages.
 export default defineConfig({
   base: "./",
   // Every page in this folder, not only the built ones: a dependency first found when a page opens makes the dev server
   // reload every open page, which broke other e2e tests now and then (#718).
   optimizeDeps: { entries: ["*.html"] },
-  plugins: [pageScriptsStayApart(), precacheServiceWorker()],
+  plugins: [pageScriptsStayApart(), precacheServiceWorker(), inputsOfBrowserTests()],
   // Set by deploy/pages/build-site.sh, whose site is static files only. Read by src/embeds.ts.
   define: { MOLAT_WITHOUT_SERVER: JSON.stringify(process.env.MOLAT_WITHOUT_SERVER === "1") },
   server: {
