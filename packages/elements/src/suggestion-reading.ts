@@ -17,12 +17,13 @@ import {
   type Mark,
   type Operation,
   type Point,
+  type Schema,
   type Selection,
   type SuggestedBlock,
   type Suggestion,
   type TextRange,
 } from "@molat/engine";
-import { blockTypeName, previousTypeName, textPreview } from "@molat/view";
+import { authorName, blockTypeName, previousTypeName, textPreview, type AuthorNames } from "@molat/view";
 import { blockText } from "./doc-reading.ts";
 
 /** The most characters of a change or a block shown in a card or the panel; longer text ends in an ellipsis. */
@@ -141,11 +142,9 @@ export function shortened(text: string, limit = MAX_SHOWN_CHARACTERS): string {
   return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
 }
 
-/** A short name for an author: the id, with the model of an agent. Never empty. */
-export function authorLabel(author: Actor | null): string {
-  if (!author) return "Unknown author";
-  const name = author.kind === "agent" && author.model ? `${author.id} (${author.model})` : author.id;
-  return shortened(name.replace(/\s+/g, " ").trim(), 80) || "Unknown author";
+/** A short name for an author: what `names` calls them, else the id, with the model of an agent. Never empty. */
+export function authorLabel(author: Actor | null, names?: AuthorNames | null): string {
+  return authorName(author, names) ?? "Unknown author";
 }
 
 /** Whether two authors are the same person or agent: kind and id decide, a model or run does not. */
@@ -176,7 +175,7 @@ export interface BlockChangeLine {
 const MAX_BLOCK_LINES = 3;
 
 /** What a suggestion does to blocks, in words: the first few, how many more there are, and how many of those changed since they were suggested for removal. */
-export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { readonly lines: readonly BlockChangeLine[]; readonly more: number; readonly moreChanged: number } {
+export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion, schema: Schema): { readonly lines: readonly BlockChangeLine[]; readonly more: number; readonly moreChanged: number } {
   const lines = suggestion.blocks.slice(0, MAX_BLOCK_LINES).map((change): BlockChangeLine => {
     const block = findBlock(doc, change.blockId);
     const name = block ? blockTypeName(block.type, block.attrs) : "Block";
@@ -188,7 +187,7 @@ export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { reado
         // The moved block is gone: only its former place is left.
         if (change.moved !== undefined) return { kind: change.kind, label: "Moved block no longer here", text: "" };
         if (block && wasEmptyWhenMarked(block)) return { kind: change.kind, label: "Remove empty line", text: "", note: "Has content now, so accepting keeps it" };
-        return { kind: change.kind, label: `Remove block: ${name}`, text: block ? textPreview(block, 80) : "", ...(block && hasChangedSinceMarked(block) ? { note: "Changed since it was marked" } : {}) };
+        return { kind: change.kind, label: `Remove block: ${name}`, text: block ? textPreview(block, 80) : "", ...(block && hasChangedSinceMarked(block, schema) ? { note: "Changed since it was marked" } : {}) };
       case "move": {
         const was = block && change.previous ? `, was ${previousTypeName(block, change.previous)}` : "";
         return { kind: change.kind, label: `Move block: ${name}${was}`, text: block ? textPreview(block, 80) : "" };
@@ -206,7 +205,7 @@ export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { reado
   const rest = suggestion.blocks.slice(MAX_BLOCK_LINES);
   const moreChanged = rest.filter((change) => {
     const block = change.kind === "remove" ? findBlock(doc, change.blockId) : undefined;
-    return block !== undefined && hasChangedSinceMarked(block);
+    return block !== undefined && hasChangedSinceMarked(block, schema);
   }).length;
   return { lines, more: rest.length, moreChanged };
 }

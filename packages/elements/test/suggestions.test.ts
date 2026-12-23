@@ -64,6 +64,55 @@ async function lookupDone(): Promise<void> {
   await settle();
 }
 
+describe("the names of authors", () => {
+  const withNames = async (names: Map<string, string>) => {
+    const controller = setup(8);
+    const root = await mount(`<molat-editor></molat-editor><molat-suggestion-card></molat-suggestion-card><molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const editor = root.querySelector<MolatEditor>("molat-editor")!;
+    editor.authorNames = (author) => names.get(author.id);
+    editor.controller = controller;
+    await settle();
+    const inPanel = () => [...root.querySelectorAll(".molat-suggestions-author-name")].map((name) => name.textContent);
+    const inCard = () => card().querySelector(".molat-suggestion-author")!.textContent;
+    const inText = () => editor.querySelector("ins")!.getAttribute("aria-description");
+    return { controller, root, editor, inPanel, inCard, inText };
+  };
+
+  test("the text, the card and the panel show the names the editor is given, and the id of someone it has no name for", async () => {
+    const { root, inPanel, inCard, inText } = await withNames(new Map([["ada", "Ada Lovelace"]]));
+    expect(inPanel()).toEqual(["Ada Lovelace (2)", "writer (m1) (1)"]);
+    expect(button(root, "Accept all from Ada Lovelace")).not.toBeNull();
+    expect(inCard()).toBe("Suggested by Ada Lovelace");
+    expect(inText()).toBe("Suggested insertion by Ada Lovelace");
+  });
+
+  test("setting the same lookup again shows names that arrived since, and keeps the focus in the panel", async () => {
+    const names = new Map<string, string>();
+    const { root, editor, inPanel, inCard, inText } = await withNames(names);
+    expect(inCard()).toBe("Suggested by ada");
+    const accept = () => root.querySelector<HTMLElement>('[data-author] [data-action="accept-author"]')!;
+    names.set("ada", "Ada Lovelace");
+    editor.authorNames = editor.authorNames;
+    expect(inCard()).toBe("Suggested by Ada Lovelace");
+    expect(inText()).toBe("Suggested insertion by Ada Lovelace");
+
+    accept().focus();
+    names.set("writer", "Writer");
+    editor.authorNames = editor.authorNames;
+    await settle();
+    expect(inPanel()).toEqual(["Ada Lovelace (2)", "Writer (m1) (1)"]);
+    expect(document.activeElement).toBe(accept());
+
+    editor.authorNames = null;
+    expect(inPanel()).toEqual(["ada (2)", "writer (m1) (1)"]);
+  });
+
+  test("two people with the same name stay two rows", async () => {
+    const { inPanel } = await withNames(new Map([["ada", "Sam"], ["writer", "Sam"]]));
+    expect(inPanel()).toEqual(["Sam (2)", "Sam (m1) (1)"]);
+  });
+});
+
 describe("the suggest-mode toggle", () => {
   test("shows whether suggestion mode is on, and runs setSuggesting when pressed", async () => {
     const controller = setup();
@@ -372,6 +421,19 @@ describe("accepting and rejecting from the keyboard", () => {
 
     cardButton("accept").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(surface.contains(document.activeElement)).toBe(true);
+  });
+
+  test("the focus stays on the card's button when the author's name arrives", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    const cardElement = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(element, cardElement);
+    element.controller = cardElement.controller = setup(8);
+    await settle();
+    element.view!.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true, cancelable: true }));
+    cardButton("reject").focus();
+    element.authorNames = (author) => (author.id === "ada" ? "Ada Lovelace" : null);
+    expect(card().textContent).toContain("Ada Lovelace");
+    expect(document.activeElement).toBe(cardButton("reject"));
   });
 
   test("the caret the page shows counts, even before the model has caught up with a click", async () => {

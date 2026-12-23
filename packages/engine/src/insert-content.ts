@@ -6,7 +6,7 @@ import { contentLength, sliceContent, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Block, BlockId, Inline, Point } from "./model.ts";
-import { DELETION_MARK, isReviewMark, withoutSuggestionMarks } from "./review.ts";
+import { DELETION_MARK, isReviewMark, isSuggestionMark, withoutSuggestionMarks } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import { caret } from "./selection.ts";
 import { isIdTaken } from "./state.ts";
@@ -26,6 +26,8 @@ const MAX_MARKS_PER_INLINE = 64;
 export interface Slice {
   readonly blocks: readonly Block[];
   readonly hasTableStructure: boolean;
+  /** The blocks were moved here from this document, so their comments and suggestions come along. */
+  readonly isMoved?: boolean;
 }
 
 /**
@@ -94,15 +96,22 @@ function freshId(d: Draft, used: Set<BlockId>): BlockId {
  * Content as it can sit in a block of `spec`: marks and atoms the schema knows but the block doesn't allow
  * are left out (the text stays), like typing there. Pasted content also loses review marks: comment
  * threads and suggestions belong to the document they were made in, and their authors can't be vouched for.
+ * Content moved within the document (`isMoved`) keeps them, and is refused where an atom, comment or suggestion would be left out:
+ * it leaves its old place, so it would be gone.
  */
-function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean): Inline[] {
+function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean, isMoved = false): Inline[] {
   const schema = d.state.schema;
   const allowedMarks = spec?.marks ? new Set(spec.marks) : null;
   const allowedAtoms = spec?.atoms ? new Set(spec.atoms) : null;
   const out: Inline[] = [];
   for (const inline of content) {
-    if (!isTextRun(inline) && allowedAtoms && !allowedAtoms.has(inline.type) && schema.atoms.has(inline.type)) continue;
-    const kept = (inline.marks ?? []).filter((mark) => !(isPasted && isReviewMark(mark.type)) && !(allowedMarks && !allowedMarks.has(mark.type) && schema.marks.has(mark.type)));
+    if (!isTextRun(inline) && allowedAtoms && !allowedAtoms.has(inline.type) && schema.atoms.has(inline.type)) {
+      if (isMoved && inline.type !== "hard_break") return wouldLose(inline.type);
+      continue;
+    }
+    const kept = (inline.marks ?? []).filter((mark) => !(isPasted && !isMoved && isReviewMark(mark.type)) && !(allowedMarks && !allowedMarks.has(mark.type) && schema.marks.has(mark.type)));
+    const lost = isMoved ? inline.marks?.find((mark) => isReviewMark(mark.type) && !kept.includes(mark)) : undefined;
+    if (lost) return wouldLose(lost.type);
     const marks = kept.length > 0 ? { marks: kept } : {};
     const extra = inline.extra ? { extra: inline.extra } : {};
     if (isTextRun(inline)) {
@@ -121,8 +130,11 @@ function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | unde
   return out;
 }
 
-/** A copy of a pasted block with new ids all the way down, its content fitted to its own type. `as` changes the type of the top block. */
-function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, as?: string): Block {
+/**
+ * A copy of a pasted block with new ids all the way down, its content fitted to its own type, without review marks
+ * unless it `isMoved`. `as` changes the type of the top block.
+ */
+function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, isMoved = false, as?: string): Block {
   const schema = d.state.schema;
   const sourceSpec = schema.blocks.get(source.type);
   if (!sourceSpec) return doesNotFit(`Block type "${source.type}" is not in the schema.`, "Insert only block types the schema has.", { type: source.type });
@@ -135,9 +147,9 @@ function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, as?: string): B
   const attrs = type === source.type && source.attrs ? { attrs: source.attrs } : {};
   const extra = source.extra ? { extra: source.extra } : {};
   const id = freshId(d, used);
-  if (sourceSpec.kind === "text") return { id, type, ...attrs, content: fitContent(d, source.content ?? [], schema.blocks.get(type), true), ...extra };
+  if (sourceSpec.kind === "text") return { id, type, ...attrs, content: fitContent(d, source.content ?? [], schema.blocks.get(type), true, isMoved), ...extra };
   if (sourceSpec.kind === "container") {
-    const children = (source.children ?? []).map((child) => cloneBlock(d, used, child));
+    const children = (source.children ?? []).map((child) => cloneBlock(d, used, child, isMoved));
     return { id, type, ...attrs, children: source.type === "table" ? withNewColumns(source.children ?? [], children) : children, ...extra };
   }
   return { id, type, ...attrs, ...extra };
@@ -150,7 +162,8 @@ function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, as?: string): B
 function withNewColumns(sources: readonly Block[], clones: readonly Block[]): Block[] {
   const columnIds = new Map<string, BlockId>();
   sources.forEach((source, i) => {
-    if (source.type === "table_column") columnIds.set(source.id, clones[i]!.id);
+    // The first of two columns with one id is the one a table's grid uses.
+    if (source.type === "table_column" && !columnIds.has(source.id)) columnIds.set(source.id, clones[i]!.id);
   });
   if (columnIds.size === 0) return [...clones];
   const retarget = (cell: Block): Block => {
@@ -187,7 +200,7 @@ function plainLines(blocks: readonly Block[]): string[] {
  * and it leaves out what stays behind in the caret's block (text already struck, and inline atoms the
  * schema doesn't know, which are never struck).
  */
-function copiedTail(d: Draft, tail: readonly Inline[]): Inline[] {
+export function copiedTail(d: Draft, tail: readonly Inline[]): Inline[] {
   return tail
     .filter((inline) => !(inline.marks ?? []).some((mark) => mark.type === DELETION_MARK) && (isTextRun(inline) || d.state.schema.atoms.has(inline.type)))
     .map((inline) => withMarks(inline, withoutSuggestionMarks(inline.marks ?? [])));
@@ -211,6 +224,27 @@ function setCaret(d: Draft, point: Point): void {
   d.selection = caret(point);
 }
 
+function wouldLose(type: string): never {
+  return doesNotFit(`The place this moves to can't hold its "${type}".`, "Move it to a block that can, or move only the text around it.", { type });
+}
+
+/** What moving `blocks` into code or a caption, as plain text, would lose besides formatting: the type of an atom, leaf block or review mark. */
+function lostAsPlainText(d: Draft, blocks: readonly Block[]): string | null {
+  const pending = [...blocks];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    if (!current.content && !current.children?.length) return current.type;
+    for (const inline of current.content ?? []) {
+      if (!isTextRun(inline) && inline.type !== "hard_break") return inline.type;
+      // While suggesting, someone else's suggestions stay with the text, which is only struck.
+      const mark = inline.marks?.find(({ type }) => isReviewMark(type) && !(d.suggest && isSuggestionMark(type)));
+      if (mark) return mark.type;
+    }
+    for (const child of current.children ?? []) pending.push(child);
+  }
+  return null;
+}
+
 /**
  * Puts a slice of blocks at a caret (the selection has already been replaced).
  * - Into a code block or a caption: the slice's text only, joined by line breaks (a caption: spaces).
@@ -220,8 +254,9 @@ function setCaret(d: Draft, point: Point): void {
  *   block the first block's type is taken.
  * - Into a list item, a pasted list's items join the list as items of its type; other blocks become items.
  * Content that doesn't fit where it lands fails with `schema_violation` and nothing changes.
+ * Returns the blocks it put after the caret's block, as they were inserted.
  */
-export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
+export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly Block[] {
   const schema = d.state.schema;
   const pieces = slice.blocks;
   const target = block(d, point.blockId);
@@ -235,20 +270,22 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
   }
 
   if (targetSpec?.code || target.type === "table_caption") {
+    const lost = slice.isMoved ? lostAsPlainText(d, pieces) : null;
+    if (lost !== null) return wouldLose(lost);
     const lines = plainLines(pieces);
     const text = targetSpec?.code ? lines.join("\n") : lines.join(" ").replace(/\r\n|\r|\n/g, " ");
     if (text.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines: [{ text }] });
     setCaret(d, { blockId: target.id, offset: point.offset + text.length });
-    return;
+    return [];
   }
 
   const kindOf = (piece: Block) => schema.blocks.get(piece.type)?.kind;
   const only = pieces[0]!;
   if (pieces.length === 1 && kindOf(only) === "text") {
-    const inlines = fitContent(d, only.content ?? [], targetSpec, true);
+    const inlines = fitContent(d, only.content ?? [], targetSpec, true, slice.isMoved);
     if (inlines.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines });
     setCaret(d, { blockId: target.id, offset: point.offset + contentLength(inlines) });
-    return;
+    return [];
   }
 
   const place = placeOf(view(d), target.id)!;
@@ -277,7 +314,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     const copied = copiedTail(d, tail);
     const lastPasted = pieces[pieces.length - 1]!;
     if (!isListMode && copied.length > 0) {
-      if (kindOf(lastPasted) === "text") tailStart = cloneBlock(d, used, lastPasted);
+      if (kindOf(lastPasted) === "text") tailStart = cloneBlock(d, used, lastPasted, slice.isMoved);
       splitsTail = canSplitTail(d, target, tail, tailStart);
     }
     if (!splitsTail) tail = copied;
@@ -291,7 +328,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
       step(d, { type: "set_block", blockId: target.id, blockType: only.type, attrs: only.attrs ?? {} });
       spec = schema.blocks.get(only.type);
     }
-    const inlines = fitContent(d, only.content ?? [], spec, true);
+    const inlines = fitContent(d, only.content ?? [], spec, true, slice.isMoved);
     if (inlines.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines });
     caretPoint = { blockId: target.id, offset: point.offset + contentLength(inlines) };
   }
@@ -319,15 +356,15 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     if (!spec) return doesNotFit(`Block type "${piece.type}" is not in the schema.`, "Insert only block types the schema has.", { type: piece.type });
     if (isListMode) {
       if (spec.list) {
-        for (const item of piece.children ?? []) insert(cloneBlock(d, used, item, hostType));
+        for (const item of piece.children ?? []) insert(cloneBlock(d, used, item, slice.isMoved, hostType));
       } else {
-        insert({ id: freshId(d, used), type: hostType, children: [cloneBlock(d, used, piece)] });
+        insert({ id: freshId(d, used), type: hostType, children: [cloneBlock(d, used, piece, slice.isMoved)] });
       }
     } else {
       if (!canHold(containerId, piece.type)) {
         return doesNotFit(`A "${piece.type}" block can't go ${containerId === null ? "at the top level" : `inside a "${block(d, containerId).type}"`}.`, "Paste it where the schema allows it, or insert other blocks.", { type: piece.type, parentId: containerId });
       }
-      insert(cloneBlock(d, used, piece));
+      insert(cloneBlock(d, used, piece, slice.isMoved));
     }
   }
 
@@ -340,7 +377,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
       if (tailStart.content!.length > 0) step(d, { type: "insert_inline", blockId: tailId, offset: 0, inlines: tailStart.content! });
     }
     setCaret(d, { blockId: tailId, offset: contentLength(tailStart?.content ?? []) });
-    return;
+    return inserted;
   }
 
   const laterSiblings = isListMode ? block(d, itemId!).children!.slice(placeOf(view(d), target.id)!.index + 1) : [];
@@ -349,7 +386,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     const back = fitContent(d, tail, targetSpec, false);
     if (back.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: caretPoint.offset, inlines: back });
     setCaret(d, caretPoint);
-    return;
+    return inserted;
   }
 
   const last = inserted[inserted.length - 1]!;
@@ -388,4 +425,5 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     step(d, { type: "remove_block", blockId: holder });
   }
   setCaret(d, after);
+  return inserted;
 }

@@ -2,7 +2,7 @@ import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
-import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
@@ -44,7 +44,8 @@ function parseShallow(html: string): Document {
     open--;
     closeTag();
   };
-  new Parser(handler).end(html);
+  // HTML can't hold a NUL character: LibreOffice ends what it copies with one.
+  new Parser(handler).end(html.replaceAll("\0", ""));
   return handler.root;
 }
 
@@ -106,6 +107,8 @@ class HtmlReader {
   private readonly schema: SchemaSpec | undefined;
   private readonly budget: TableBudget;
   private readonly readsUnknownByTag: boolean;
+  /** Whether the reader is in the text of a block of unknown type, which is kept as written. */
+  private isUnknownText = false;
 
   constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
     this.keepsWhitespace = keepsWhitespace;
@@ -216,7 +219,13 @@ class HtmlReader {
     if (element.attribs["data-rendition"] !== undefined && (known === undefined || known === "atom")) return { type };
     const kind = known ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
     const attrs = attrsFromTag(type, element);
-    if (kind === "text") return { type, ...attrs, content: this.content(element.children, marks).inlines };
+    if (kind === "text") {
+      const wasUnknownText = this.isUnknownText;
+      this.isUnknownText = known === undefined;
+      const { inlines } = this.content(element.children, marks);
+      this.isUnknownText = wasUnknownText;
+      return { type, ...attrs, content: inlines };
+    }
     if (kind === "atom") return { type, ...attrs };
     return { type, ...attrs, children: this.blocks(element.children, marks) };
   }
@@ -299,7 +308,7 @@ class HtmlReader {
       const attrs = readJsonObject(attribs["data-attrs"]);
       const spec = own(this.schema?.atoms, attribs["data-atom"]);
       // An atom without an attr its type requires is read as its text.
-      if (spec ? lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
+      if (spec ? !this.isUnknownText && lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
         node.children.forEach((child) => this.inline(child, marks, pieces));
         return;
       }
@@ -327,9 +336,9 @@ class HtmlReader {
     const remove = (...types: string[]): void => {
       marks = marks.filter((m) => !types.includes(m.type));
     };
-    const weight = style["font-weight"];
-    if (weight && /^(bold|bolder|[6-9]00)$/.test(weight)) add(mark("bold"));
-    else if (weight && /^(normal|lighter|[1-5]00)$/.test(weight)) remove("bold");
+    const weight = weightOf(style);
+    if (weight === "bold") add(mark("bold"));
+    else if (weight === "normal") remove("bold");
     const fontStyle = style["font-style"];
     if (fontStyle && /^(italic|oblique)/.test(fontStyle)) add(mark("italic"));
     else if (fontStyle === "normal") remove("italic");
@@ -468,8 +477,12 @@ class HtmlReader {
 
   private sourceCell(element: Element, marks: readonly Mark[]): SourceCell {
     const rowspan = spanOf(element.attribs.rowspan);
-    const align = alignOf(element.attribs.align ?? parseStyle(element.attribs.style)["text-align"]);
-    const base = { isHeaderCell: element.name === "th", colspan: spanOf(element.attribs.colspan), rowspan: element.attribs.rowspan?.trim() === "0" ? maxSpan : rowspan, children: this.blocks(element.children, marks) };
+    const style = parseStyle(element.attribs.style);
+    const align = alignOf(element.attribs.align ?? style["text-align"]);
+    // Google Sheets sets a cell's bold on the cell itself, not on its text.
+    const weight = weightOf(style);
+    const cellMarks = weight === undefined ? marks : [...marks.filter((m) => m.type !== "bold"), ...(weight === "bold" ? [mark("bold")] : [])];
+    const base = { isHeaderCell: element.name === "th", colspan: spanOf(element.attribs.colspan), rowspan: element.attribs.rowspan?.trim() === "0" ? maxSpan : rowspan, children: this.blocks(element.children, cellMarks) };
     return align ? { ...base, align } : base;
   }
 
@@ -522,6 +535,13 @@ class HtmlReader {
   }
 }
 
+/** Whether a style makes text bold or takes bold off; undefined when it says neither. */
+function weightOf(style: Readonly<Record<string, string | undefined>>): "bold" | "normal" | undefined {
+  const weight = style["font-weight"] ?? "";
+  if (/^(bold|bolder|[6-9]00)$/.test(weight)) return "bold";
+  return /^(normal|lighter|[1-5]00)$/.test(weight) ? "normal" : undefined;
+}
+
 /**
  * The block type an element's `data-type` names, if it is one to read. A type the schema doesn't
  * know counts only on an element with an id, as toHTML writes it: other editors use data-type for
@@ -564,14 +584,6 @@ function attrsFromTag(type: string, element: Element): { attrs?: Record<string, 
   }
   const attrs = type === "image" ? imageDraft(element)?.attrs : undefined;
   return attrs ? { attrs } : {};
-}
-
-/** Whether attrs lack a usable value for one that `specs` requires. */
-function lacksAttr(attrs: Readonly<Record<string, JsonValue>> | undefined, specs: Readonly<Record<string, AttrSpec>> = {}): boolean {
-  return Object.entries(specs).some(([name, spec]) => {
-    const value = own(attrs, name);
-    return spec.default === undefined && (value === undefined || spec.validate?.(value) === false);
-  });
 }
 
 /** Whether a `<br>` is one a browser adds to what it copies, which is no line break of the text. */

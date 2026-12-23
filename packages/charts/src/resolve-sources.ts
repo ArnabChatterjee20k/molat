@@ -13,6 +13,8 @@ export const MAX_RESOLVED_CSV_LENGTH = 2_000_000;
 export interface ResolveChartSourcesOptions {
   /** Most characters of CSV written for all charts together. Charts past it keep their stored data. Defaults to MAX_RESOLVED_CSV_LENGTH. */
   readonly maxCharacters?: number;
+  /** The document the source tables are looked up in, when `doc` is only a part of it (one slide). Defaults to `doc`. */
+  readonly tablesFrom?: Doc;
 }
 
 interface Frame {
@@ -26,7 +28,7 @@ interface Frame {
 
 const frameOf = (source: readonly Block[]): Frame => ({ source, out: [], index: 0, isChanged: false, child: null });
 
-/** The table blocks of a document by id, and whether any chart follows a table, from one walk with an explicit stack. */
+/** The table blocks of a document by id, and whether any chart in it follows a table, from one walk with an explicit stack. */
 function tablesOf(doc: Doc): { tables: Map<string, Block>; hasLinkedChart: boolean } {
   const tables = new Map<string, Block>();
   let hasLinkedChart = false;
@@ -90,8 +92,9 @@ export function createLinkedCsvReader(tableOf: (tableId: string) => Block | unde
  * charts past it keep their stored data. Walks with explicit stacks, so a deeply nested document cannot overflow the call stack.
  */
 export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOptions = {}): Doc {
-  const { tables, hasLinkedChart } = tablesOf(doc);
-  if (!hasLinkedChart) return doc;
+  const own = tablesOf(doc);
+  if (!own.hasLinkedChart) return doc;
+  const tables = options.tablesFrom ? tablesOf(options.tablesFrom).tables : own.tables;
   const read = createLinkedCsvReader((id) => tables.get(id), options.maxCharacters);
 
   const resolve = (block: Block): Block => {
@@ -136,15 +139,15 @@ export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOption
   return root.isChanged ? { ...doc, blocks: root.out } : doc;
 }
 
-/** The linked charts of a document and the tables they name, from one walk with an explicit stack. */
+/** The linked charts of a document and the tables they name, in document order, from one walk with an explicit stack. */
 function linkedCharts(doc: Doc): { block: Block; source: ChartSource }[] {
   const found: { block: Block; source: ChartSource }[] = [];
-  const stack: Block[] = [...doc.blocks];
+  const stack: Block[] = [...doc.blocks].reverse();
   while (stack.length > 0) {
     const block = stack.pop()!;
     const attr = block.type === "chart" ? block.attrs?.source : undefined;
     if (attr !== undefined && isChartSource(attr)) found.push({ block, source: parseChartSource(attr) });
-    if (block.children) for (const child of block.children) stack.push(child);
+    if (block.children) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
   }
   return found;
 }
@@ -160,7 +163,7 @@ export interface KeptChartData {
 /**
  * The last data of the tables `before` held and `now` no longer has, for the charts of `now` that followed them. For
  * whoever applied the edit that removed the tables. Linear in the documents: each table is read once and the CSV written
- * is bounded as `createLinkedCsvReader` says. `maxCharts` caps the charts updated (default: no cap).
+ * is bounded as `createLinkedCsvReader` says. `maxCharts` caps the charts updated, the first ones in document order (default: no cap).
  */
 export function keptChartData(before: Doc, now: Doc, options: { readonly maxCharts?: number } = {}): KeptChartData {
   const maxCharts = options.maxCharts ?? Number.POSITIVE_INFINITY;

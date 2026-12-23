@@ -1,8 +1,10 @@
 import type { AppliedOperation } from "./apply-operation.ts";
+import { characterAround } from "./edit-content.ts";
 import { blockOf, childIdsOf, compareBlocks, findBlock, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, peekBlock, peekSiblings, placeOf, previousTextBlock, shellOf, siblingsOf, textBlocks } from "./doc-index.ts";
 import { isFormerPlace } from "./former-place.ts";
 import type { BlockShell, DocView } from "./doc-index.ts";
-import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
+import { withoutCancelled } from "./cancelled.ts";
+import { dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, insertionsAddedTo, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, blockOps, spendWork, stated, subtreeIds, withReplayLimits } from "./rebase.ts";
@@ -13,14 +15,15 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, reviewSpans, withoutSuggestionMarks } from "./review.ts";
+import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, pendingSuggestion, reviewSpans, withoutSuggestionMarks } from "./review.ts";
 import type { ReviewSpan, SuggestedBlock } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
-import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
+import { caret, checkSelectionIn, mapPoint, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
-import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { contentBetween, someBlock } from "./content-between.ts";
+import { copiedTail, insertContentAt, readSlice } from "./insert-content.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
@@ -52,6 +55,11 @@ export interface CommandArgs {
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
   /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
   insertContent: { readonly blocks: readonly Block[] };
+  /**
+   * Moves the text between two points, or with `isCopy` a copy of it, to the caret `to`, as one undo step, and selects
+   * it there. Moved text keeps its comments and suggestions; a copy has neither. Refused when `to` is within the text.
+   */
+  moveContent: { readonly anchor: Point; readonly head: Point; readonly to: Point; readonly isCopy?: boolean };
   selectAll: undefined;
   /** Turns suggestion mode on or off. Only an editor has the mode; see `createEditor`. */
   setSuggesting: { readonly on: boolean };
@@ -1175,7 +1183,8 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   let point = requireCaret(d);
   const target = block(d, point.blockId);
   if (!target.content) return notApplicable("The caret is not in a text block.");
-  point = { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) };
+  // As `snapOffset`, but on every keystroke, so without joining the block's whole text.
+  if (characterAround(view(d), target, point.offset) !== undefined) point = { blockId: point.blockId, offset: point.offset + 1 };
   const marks = typingMarks(d, point);
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
@@ -1825,6 +1834,55 @@ function insertContentCommand(d: Draft, args: Record<string, unknown>): void {
   insertContentAt(d, slice, { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) });
 }
 
+function pointArg(d: Draft, args: Record<string, unknown>, name: string): Point {
+  const point = args[name] as Partial<Point> | null | undefined;
+  const id = typeof point === "object" && point !== null ? point.blockId : undefined;
+  const content = typeof id === "string" ? blockOf(view(d), id)?.content : undefined;
+  if (!content || !Number.isInteger(point!.offset) || point!.offset! < 0 || point!.offset! > contentLength(content)) return badArgs("moveContent", `${name} is not a point in a text block.`, "Pass { blockId, offset } of a place in the document's text.");
+  return { blockId: id!, offset: point!.offset! };
+}
+
+function isAtOrBefore(d: Draft, a: Point, b: Point): boolean {
+  return a.blockId === b.blockId ? a.offset <= b.offset : compareBlocks(view(d), a.blockId, b.blockId) < 0;
+}
+
+/** Blocks as new text, which can't carry another suggestion: what is suggested for removal is left out. */
+function withoutStruck(d: Draft, blocks: readonly Block[]): Block[] {
+  return blocks
+    .filter((part) => pendingSuggestion(part)?.kind !== "remove")
+    .map((part) => (part.content ? { ...part, content: copiedTail(d, part.content) } : part.children ? { ...part, children: withoutStruck(d, part.children) } : part));
+}
+
+function moveContentCommand(d: Draft, args: Record<string, unknown>): void {
+  const isCopy = args.isCopy === true;
+  const { from, to } = selectedRange(d, pointArg(d, args, "anchor"), pointArg(d, args, "head"));
+  const target = pointArg(d, args, "to");
+  let place: Point = { blockId: target.blockId, offset: snapOffset(textOf(d, target.blockId), target.offset) };
+  if (pointsEqual(from, to)) return notApplicable("There is no text to move.");
+  if (isAtOrBefore(d, from, place) && isAtOrBefore(d, place, to) && !(isCopy && (pointsEqual(from, place) || pointsEqual(place, to)))) return notApplicable("The text is already there.");
+  const covered = contentBetween(view(d).doc.blocks, from, to, d.state.schema);
+  if (!covered) return notApplicable("Part of a table can't be moved out of it.", "Move the text of one cell, or the whole table.");
+  if (someBlock(covered, (part) => !specOf(d, part.type) || hasUnknownAtom(d, part))) return abort("read_only_content", "The text holds content this editor's schema doesn't know, which stays where it is.", "Move the text around it.");
+  if (!isCopy && someBlock(covered, (part) => part.suggestion !== undefined)) return notApplicable("The text holds a block with a suggestion on it.", "Accept or reject the suggestion first.");
+  const blocks = isCopy || d.suggest ? withoutStruck(d, covered) : covered;
+  const start = d.run.applied.length;
+  if (!isCopy) {
+    deleteRange(d, from, to);
+    for (const applied of d.run.applied.slice(start)) place = mapPoint(place, applied) ?? notApplicable("The place to move the text to went with it.");
+  }
+  const before = d.run.applied.length;
+  const inserted = insertContentAt(d, { ...readSlice({ blocks }), isMoved: !isCopy }, place);
+  const head = caretOf(d);
+  let anchor: Point | null = place;
+  for (const applied of d.run.applied.slice(before)) anchor = anchor && mapPoint(anchor, applied, -1);
+  // The empty block the content went to is gone: the selection starts in the content, not in the text before it.
+  if (!blockOf(view(d), place.blockId)) {
+    const first = inserted.map(firstTextIn).find((text) => text !== undefined);
+    anchor = first ? { blockId: first.id, offset: 0 } : null;
+  }
+  if (head && anchor && isAtOrBefore(d, anchor, head)) d.selection = { kind: "text", anchor, head };
+}
+
 /** In a cell or caption, selects its text first; when that is already selected, the whole document. */
 function selectAllCommand(d: Draft): void {
   const selection = d.selection;
@@ -1914,6 +1972,7 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
     for (const span of (accept ? insertions : deletions).get(id) ?? []) kept.push(span);
     for (const span of (accept ? deletions : insertions).get(id) ?? []) removed.push(span);
   }
+  if (accept) for (const blockId of new Set(kept.map((span) => span.blockId))) keepAcceptedText(d, blockId, chosen);
   // Mark removals first: they don't move text, so every range below is still where it was found.
   for (const span of kept) {
     step(d, { type: "remove_mark", blockId: span.blockId, from: span.from, to: span.to, markType: span.mark.type, attrs: span.mark.attrs ?? {} });
@@ -1938,6 +1997,17 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
   }
   if (blockSuggestions.length > 0) resolveBlockSuggestions(d, blockSuggestions, accept);
   d.isResolving = false;
+}
+
+/**
+ * Before text suggested in someone's suggested new block is accepted: the rest of that block's text is marked as new
+ * with it, so rejecting that block later leaves the accepted text.
+ */
+function keepAcceptedText(d: Draft, blockId: BlockId, resolving: ReadonlySet<string>): void {
+  const inserted = insertedAround(d, blockId);
+  if (!inserted || resolving.has(inserted.suggestion!.suggestion)) return;
+  const kept = keepText(d, blockId, inserted, 0, 0);
+  if (!kept.ok) throw new Abort(kept.error);
 }
 
 /**
@@ -1999,6 +2069,11 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
       return;
     }
     if (accept && (kind === "move" || kind === "split")) refuseInNewContainer(d, blockId, resolving);
+    if (accept && kind === "insert") {
+      // Accepted on its own, it stays when a suggested new block around it is rejected later. One accepted with it has lost its suggestion by now.
+      const held = holdKept(d, parentOf(d, blockId));
+      if (!held.ok) throw new Abort(held.error);
+    }
     // An empty line someone has written in since stays, with their text.
     if (accept && kind === "remove" && !wasEmptyWhenMarked(block(d, blockId))) removals.push(suggestion);
     else if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);
@@ -2334,6 +2409,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   insertHardBreak: insertHardBreakCommand,
   insertAtom: insertAtomCommand,
   insertContent: insertContentCommand,
+  moveContent: moveContentCommand,
   selectAll: selectAllCommand,
   insertTable: (d, args) => {
     replaceSelectionWithCaret(d);
@@ -2413,18 +2489,46 @@ function replayUnmapped(
 
 /**
  * Undo or redo. `path` "mapped" always maps the step's inverses through everything logged since,
- * skipping the direct path for untouched steps; tests use it to check both give the same result.
+ * skipping the direct path for untouched steps, and "shortened" always takes what cancels out from
+ * between others' edits; tests use them to check that all give the same result.
  */
-export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, path: "auto" | "mapped" = "auto"): Result<AppliedTransaction> {
+export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, path: "auto" | "mapped" | "shortened" = "auto"): Result<AppliedTransaction> {
   const history = state.history;
-  const stacks = historyOf(history, actor);
-  const step = (mode === "undo" ? stacks.undo : stacks.redo).at(-1);
+  const step = nextStep(history, actor, mode);
   if (!step) return fail(mode === "undo" ? "nothing_to_undo" : "nothing_to_redo", `There is nothing to ${mode} for this actor.`, `Check can("${mode}") first.`);
   const conflict = (cause: MolatError) =>
-    fail(`${mode}_conflict`, `The last ${mode} step no longer applies: later changes replaced what it would restore.`, `Drop the step with discardHistoryStep and ${mode} again.`, { cause });
+    fail(`${mode}_conflict`, `The last ${mode} step no longer applies: later changes replaced what it would restore.`, `${cause.code === "too_complex" ? "Set the step aside with setHistoryStepAside" : "Drop the step with discardHistoryStep"} and ${mode} again.`, { cause });
 
   const own = logRange(history, step.start, step.end);
-  const later = logRange(history, step.end);
+  const logged = logRange(history, step.end);
+  if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, logged, conflict);
+  // Steps undone and redone since are as if they never happened. Mapped around, each would cost more the more there are (#833).
+  const later = withoutCancelled(logged, false);
+  if (path === "mapped") return replayThrough(state, actor, mode, options, step, own, later, conflict, path);
+  if (path === "shortened") return replayThrough(state, actor, mode, options, step, own, withoutCancelled(later, true), conflict, "auto");
+  const isLong = later.reduce((count, link) => count + (link.mirror === undefined ? 0 : 1), 0) > MAPPED_RETURNS_LIMIT;
+  const replayed = isLong ? null : replayThrough(state, actor, mode, options, step, own, later, conflict, path);
+  if (replayed && (replayed.ok || causeOf(replayed.error) !== "too_complex")) return replayed;
+  const shortened = withoutCancelled(later, true);
+  return replayed && shortened.length === later.length ? replayed : replayThrough(state, actor, mode, options, step, own, shortened, conflict, path);
+}
+
+/** How many undone or redone changes since a step are mapped around before those that cancel out are taken from between others' edits. */
+const MAPPED_RETURNS_LIMIT = 200;
+
+/** Takes a step back around what is left of the changes since. */
+function replayThrough(
+  state: EditorState,
+  actor: Actor,
+  mode: "undo" | "redo",
+  options: ApplyOptions,
+  step: HistoryStep,
+  own: readonly ChainLink[],
+  later: readonly ChainLink[],
+  conflict: (cause: MolatError) => Result<never>,
+  path: "auto" | "mapped",
+): Result<AppliedTransaction> {
+  const history = state.history;
   if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
   // Some steps swap lines themselves, like outdenting an item with text after its list. Taking those back may put them back in the order they had.
   let swapped: Doc | null | undefined;
@@ -2446,7 +2550,7 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   let replayed: Result<AppliedTransaction> | null = null;
   for (let round = 0; round < 3; round++) {
     const known = found.staying.size;
-    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, found, false, conflict), loggedIn(history));
+    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later, found, false, conflict), loggedIn(history));
     if (found.staying.size === known) break;
   }
   if (!replayed || later.length === 0) return replayed ?? tooComplex(conflict);
@@ -2457,7 +2561,7 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const first = replayed;
   // When only empty lines changed places, that is still better than refusing.
   const orRefused = first.ok && keepsOrder(first.value, false) ? first : conflict({ code: "target_moved", message: "Taking the step back would swap lines that others moved since." });
-  replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, found, true, conflict), (id) => {
+  replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later.map(stated), found, true, conflict), (id) => {
     const link = loggedIn(history)(id);
     return link && stated(link);
   });
@@ -3097,10 +3201,9 @@ interface Found {
  * others put something in: they are left with what the step moved there, and the ones found on the
  * way are added. With `isPlain`, every block goes by its mapped place alone.
  */
-function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, found: Found, isPlain: boolean, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
+function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, later: readonly ChainLink[], found: Found, isPlain: boolean, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
   const { staying } = found;
   const history = state.history;
-  const later = isPlain ? logRange(history, step.end).map(stated) : logRange(history, step.end);
   const own = logRange(history, step.start, step.end);
   // The step's own later ops count too: they may have moved text in that can't go back now.
   const addedTo = isPlain ? new Set<number>() : insertionsAddedTo(own, later);
@@ -3242,9 +3345,17 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   return finished.ok || finished.error.code !== "schema_violation" ? finished : conflict(finished.error);
 }
 
-/** Drops the actor's top undo or redo step, e.g. after it failed with undo_conflict. */
+/** Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. */
 export function discardHistoryStep(state: EditorState, actor: Actor, stack: "undo" | "redo"): EditorState {
-  return { ...state, history: dropTop(state.history, actor, stack) };
+  return { ...state, history: dropNext(state.history, actor, stack) };
+}
+
+/**
+ * Lets the steps before the one the actor's undo or redo takes next go first, after it failed only
+ * because it was too much work. The step stays, and is tried again once the others are done and something changed.
+ */
+export function setHistoryStepAside(state: EditorState, actor: Actor, stack: "undo" | "redo"): EditorState {
+  return { ...state, history: setNextAside(state.history, actor, stack) };
 }
 
 /**
@@ -3315,8 +3426,7 @@ export function applyBefore(draft: Draft, before: RunOptions["before"], check?: 
 /** Whether a command would succeed now. Nothing is applied. */
 export function canRunCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, suggesting?: SuggestionMode): boolean {
   if (name === "undo" || name === "redo") {
-    const stacks = historyOf(state.history, actor);
-    return (name === "undo" ? stacks.undo : stacks.redo).length > 0;
+    return nextStep(state.history, actor, name) !== undefined;
   }
   return runCommand(state, name, args, actor, { dryRun: true, ...(suggesting ? { suggesting } : {}) }).ok;
 }

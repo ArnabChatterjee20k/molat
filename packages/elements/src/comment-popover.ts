@@ -1,14 +1,15 @@
 import type { CommentAnchor, CommentStore, CommentThread } from "@molat/backend";
 import { findCommentThreads, mapPoint, textBlocks, type Doc, type EditorChange, type EditorController, type Operation, type Point, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
-import { authorLabel, textElement, timeElement } from "./comment-view.ts";
+import { commentAuthorName, type AuthorNames } from "@molat/view";
+import { textElement, timeElement } from "./comment-view.ts";
 import { commentThreadsAt, quoteSelection, threadSelection } from "./comment-text.ts";
 import { describeStoreError, documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
 import { isRangeSelection } from "./doc-reading.ts";
 import { COMMENTS_CHANGE_EVENT, define, EditorElement, setMarkup } from "./editor-element.ts";
 import { isPointerDown, markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
-import { focusText, textBoxOf } from "./shown-views.ts";
+import { authorNamesOf, focusText, textBoxOf } from "./shown-views.ts";
 import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
@@ -108,6 +109,8 @@ export class MolatCommentPopover extends EditorElement {
   protected static override readonly earlyProperties = ["controller", "store", "documentId"];
 
   #store: CommentStore | null = null;
+  /** What the authors shown were named with. */
+  #names: AuthorNames | null = null;
   #documentId: string | null = null;
   #source: { readonly list: DocumentThreads; readonly stop: () => void } | null = null;
   #shown: Visit | null = null;
@@ -225,12 +228,13 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   /**
-   * Opens a thread whose words are gone from the text when a reply to it is still unsent, with the focus in its
-   * box: there are no words left to open it from. Returns false when nothing is waiting there.
+   * Opens one thread with the focus in its reply box, also when its words are gone from the text. It opens beside
+   * the selection, so select the thread's words first. Returns false when comments aren't set up.
    */
-  openUnsentReply(thread: string): boolean {
+  openThread(thread: string): boolean {
     const controller = this.controller;
-    if (!controller || !this.#parts || !this.isAvailable || !this.#sections.get(thread)?.input.value.trim()) return false;
+    if (!controller || !this.#parts || !this.isAvailable) return false;
+    this.#dismissedFor = null;
     void this.#showThreads(controller, [thread], true);
     return true;
   }
@@ -316,6 +320,11 @@ export class MolatCommentPopover extends EditorElement {
 
   protected update(controller: EditorController, change?: EditorChange): void {
     this.#listen();
+    const names = authorNamesOf(controller);
+    if (names !== this.#names) {
+      this.#names = names;
+      for (const section of this.#sections.values()) this.#renderComments(section);
+    }
     if (change?.docChanged) this.#followEdits(change);
     if (change) this.#place(controller, change.docChanged ? "typing" : "selection");
   }
@@ -730,22 +739,27 @@ export class MolatCommentPopover extends EditorElement {
     section.loadStatus = null;
     this.#renderStatus(section);
     section.resolve.hidden = false;
+    this.#renderComments(section);
+    section.root.toggleAttribute("data-resolved", thread.isResolved);
+    section.resolve.textContent = thread.isResolved ? "Reopen" : "Resolve";
+  }
+
+  #renderComments({ list, thread }: ThreadSection): void {
+    if (!thread) return;
     const doc = this.ownerDocument;
-    section.list.replaceChildren(
+    list.replaceChildren(
       ...thread.comments.map((comment) => {
         const item = doc.createElement("li");
         item.className = "molat-comment";
         const head = doc.createElement("div");
         head.className = "molat-comment-head";
-        head.append(textElement(doc, "span", "molat-comment-author", authorLabel(comment.author)));
+        head.append(textElement(doc, "span", "molat-comment-author", commentAuthorName(comment.author, this.#names)));
         const time = timeElement(doc, comment.createdAt);
         if (time) head.append(time);
         item.append(head, textElement(doc, "p", "molat-comment-body", comment.body));
         return item;
       }),
     );
-    section.root.toggleAttribute("data-resolved", thread.isResolved);
-    section.resolve.textContent = thread.isResolved ? "Reopen" : "Resolve";
   }
 
   /** Sends the first comment of a new thread, then puts the thread's mark on the words. Nothing is cleared until both are done. */
@@ -868,11 +882,8 @@ export class MolatCommentPopover extends EditorElement {
         section.thread ??= thread;
       }
       const comment = await store.reply(section.id, body);
-      if (!section.thread.comments.some((existing) => existing.id === comment.id)) {
-        section.thread = { ...section.thread, comments: [...section.thread.comments, comment] };
-      }
-      this.#renderThread(section);
-      this.#publish(section.thread);
+      const holdsReply = (thread: CommentThread) => thread.comments.some((existing) => existing.id === comment.id);
+      this.#showWritten(section, (thread) => (holdsReply(thread) ? thread : { ...thread, comments: [...thread.comments, comment] }), holdsReply);
       this.#loadAgain();
       await this.#compositionEnd(section.input);
       // Words typed while it was sent stay.
@@ -894,9 +905,7 @@ export class MolatCommentPopover extends EditorElement {
     this.#setBusy(section, true);
     try {
       await store.resolve(section.id, isResolved);
-      section.thread = { ...section.thread, isResolved };
-      this.#renderThread(section);
-      this.#publish(section.thread);
+      this.#showWritten(section, (thread) => ({ ...thread, isResolved }), (thread) => thread.isResolved === isResolved);
       // Resolved: the thread is done with, so the popover closes and the person is back in the text.
       const { controller } = this;
       if (isResolved && controller && this.#isDone(visit, section)) {
@@ -921,8 +930,27 @@ export class MolatCommentPopover extends EditorElement {
     if (this.#loading && this.controller && this.#shown?.kind === "threads") void this.#showThreads(this.controller, this.#loading, false);
   }
 
-  #publish(thread: CommentThread): void {
-    if (this.#source) this.#source.list.change(thread);
+  /**
+   * Shows what was just written, put into the newest thread known: others can have answered or resolved it since it was
+   * opened. A store that doesn't push its threads is asked for it once more; `isIn` says whether its answer has the write.
+   */
+  #showWritten(section: ThreadSection, write: (thread: CommentThread) => CommentThread, isIn: (thread: CommentThread) => boolean): void {
+    const store = this.#store;
+    const documentId = this.#documentId;
+    const list = this.#source?.list;
+    const show = (thread: CommentThread): void => {
+      section.thread = thread;
+      this.#renderThread(section);
+      list?.change(thread);
+    };
+    const known = list?.threads.find((listed) => listed.id === section.id) ?? section.thread;
+    if (!known) return;
+    const written = write(known);
+    show(written);
+    if (!store || documentId === null || store.subscribe) return;
+    void readThread(store, documentId, section.id).then(({ thread }) => {
+      if (thread && section.thread === written && isIn(thread)) show(thread);
+    });
   }
 
   #setBusy(section: ThreadSection, isBusy: boolean): void {

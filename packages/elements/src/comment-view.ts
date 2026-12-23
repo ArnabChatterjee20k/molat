@@ -1,11 +1,5 @@
 // Small pieces of comment markup the popover and the panel share. Everything from the store is untrusted
 // text: it goes in with textContent, never as HTML.
-import type { Actor } from "@molat/engine";
-
-/** How a comment's author is named: their id, and "(agent)" after an agent's. */
-export function authorLabel(author: Actor): string {
-  return author.kind === "agent" ? `${author.id} (agent)` : author.id;
-}
 
 /** A `<time>` for epoch milliseconds, or null when they aren't a date. */
 export function timeElement(doc: Document, createdAt: number): HTMLTimeElement | null {

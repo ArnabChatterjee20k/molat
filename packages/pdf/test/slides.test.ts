@@ -78,15 +78,76 @@ describe("exportSlidesPdf", () => {
     expect(skipped).toEqual([{ src: "https://img.example/a.png", alt: "Remote", reason: "not_loaded" }]);
   });
 
-  it("sets a slide with a little too much text smaller so it fits, and cuts off what still does not: always one page", async () => {
-    const rows = (count: number) => Array.from({ length: count }, (_, i) => p(text(`Line number ${i} of a crowded slide`)));
+  const rows = (count: number) => Array.from({ length: count }, (_, i) => p(text(`Line number ${i} of a crowded slide`)));
+  const lineNumbers = (read: string) => [...read.matchAll(/Line number (\d+) /g)].map((match) => Number(match[1]));
+
+  it("sets a slide with a little too much text smaller so it fits on one page", async () => {
     const snug = await readPdf(await exportSlidesPdf(doc(h(1, text("Crowded")), ...rows(14))));
     expect(snug.pageCount).toBe(1);
-    expect(snug.pageTexts[0]).toContain("Line number 13 ");
-    const cut = await readPdf(await exportSlidesPdf(doc(h(1, text("Endless")), ...rows(200))));
-    expect(cut.pageCount).toBe(1);
-    expect(cut.pageTexts[0]).toContain("Line number 0 ");
-    expect(cut.pageTexts[0]).not.toContain("Line number 199 ");
+    expect(lineNumbers(snug.text)).toHaveLength(14);
+  });
+
+  it("goes on over more pages when a slide is too long for one, with every line once and in order (#842)", async () => {
+    for (const count of [30, 200]) {
+      const bytes = await exportSlidesPdf(doc(h(1, text("Endless")), ...rows(count), h(1, text("Next"))), { footer: "{page}/{pages}" });
+      const read = await readPdf(bytes);
+      expect(lineNumbers(read.text)).toEqual(Array.from({ length: count }, (_, i) => i));
+      const last = read.pageCount - 1;
+      expect(read.pageTexts[0]).not.toContain("(1/");
+      for (let n = 1; n < last; n++) expect(read.pageTexts[n]).toContain(`Endless (${n + 1}/${last})`);
+      expect(read.pageTexts[last]).toContain("Next");
+      expect(read.pageTexts[last]).toContain(`${last + 1}/${last + 1}`);
+      // The repeated title is decoration: the outline lists each slide once.
+      expect(read.outline.map((item) => [item.title, item.page])).toEqual([["Endless", 1], ["Next", last + 1]]);
+      // Nothing that takes several pages is set in tiny type.
+      const sizes = [...pageContents(bytes)[1]!.matchAll(/ ([\d.]+) Tf/g)].map((match) => Number(match[1]));
+      expect(Math.min(...sizes)).toBeGreaterThanOrEqual(12);
+    }
+  });
+
+  it("keeps the host's header instead of the repeated title, and shortens a long title", async () => {
+    const withHeader = await readPdf(await exportSlidesPdf(doc(h(1, text("Endless")), ...rows(30)), { header: "Company" }));
+    expect(withHeader.pageTexts[1]).toContain("Company");
+    expect(withHeader.pageTexts[1]).not.toContain("Endless");
+    const long = await readPdf(await exportSlidesPdf(doc(h(1, text("T".repeat(130))), ...rows(30))));
+    expect(long.pageTexts[1]).toContain(`${"T".repeat(99)}`);
+    expect(long.pageTexts[1]).not.toContain("T".repeat(100));
+  });
+
+  it("goes on over more pages for long speaker notes", async () => {
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Talk")), notes(...rows(60)), h(1, text("Next"))), { notesPages: true }));
+    expect(lineNumbers(read.text)).toHaveLength(60);
+    expect(read.pageTexts[0]).not.toContain("Line number");
+    expect(read.pageTexts[read.pageCount - 1]).toContain("Next");
+  });
+
+  it("sets a table row too tall for the slide smaller instead of cutting it off", async () => {
+    const cell: Block = { id: "cell", type: "table_cell", children: rows(24) };
+    const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] };
+    for (const blocks of [[table], [h(1, text("Wide")), table]]) {
+      expect(lineNumbers((await readPdf(await exportSlidesPdf(doc(...blocks)))).text)).toHaveLength(24);
+    }
+  });
+
+  it("keeps a tall table row that fits in smaller type on one page, below the title (#871)", async () => {
+    const side: Block = { id: "side", type: "table_cell", children: [p(text("side"))] };
+    for (const count of [18, 20, 24]) {
+      const cell: Block = { id: "cell", type: "table_cell", children: rows(count) };
+      const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell, side] }] };
+      const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Title")), table)));
+      expect(read.pageCount, `${count} lines`).toBe(1);
+      expect(lineNumbers(read.text)).toHaveLength(count);
+    }
+  });
+
+  it("goes on over several pages with a table row longer than a slide, and keeps its text (#871)", async () => {
+    const cell: Block = { id: "cell", type: "table_cell", children: rows(80) };
+    const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] };
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Long row")), table)));
+    expect(lineNumbers(read.text)).toHaveLength(80);
+    expect(read.pageCount).toBeGreaterThan(1);
+    expect(lineNumbers(read.pageTexts[0]!).length).toBeGreaterThan(10);
+    expect(read.pageTexts[1]).toContain("Long row (2/");
   });
 
   it("reads a fontSize or headingLevel out of range as the default, as it does a missing one", async () => {
@@ -153,6 +214,13 @@ describe("exportSlidesPdf on worst-case input", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
+  it("exports slides that each need several pages, 300 KB together, within the time budget", async () => {
+    const crowded = Array.from({ length: 50 }, () => [h(1, text("Crowded")), ...Array.from({ length: 40 }, () => p(text("word ".repeat(30))))]).flat();
+    const { ms, result } = await timed(() => exportSlidesPdf(doc(...crowded)));
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
   it("refuses nesting 20,000 deep, and too much text, with the export's own error", async () => {
     let deep: Block = p(text("deep"));
     for (let i = 0; i < 20_000; i++) deep = { id: `q${i}`, type: "blockquote", children: [deep] };
@@ -173,4 +241,53 @@ it("leaves out the empty blocks that keep the former places of blocks suggested 
   const contents = async (bytes: Uint8Array) => pageContents(bytes);
   expect(await contents(await exportSlidesPdf(doc(a, spot, moved, b)))).toEqual(await contents(await exportSlidesPdf(doc(a, moved, b))));
   expect(await contents(await exportPdf(doc(a, spot, moved, b)))).toEqual(await contents(await exportPdf(doc(a, moved, b))));
+});
+
+describe("a chart on a slide of the PDF (#864)", () => {
+  const spec = { version: 1, type: "column", x: "Region", y: ["Sales"], title: "Sales by region", alt: "The sales chart" };
+  const rows = [["Region", "Sales"], ["North", "120"], ["South", "80"], ["East", "95"], ["West", "60"]];
+  const salesTable: Block = {
+    id: "sales",
+    type: "table",
+    children: [
+      ...rows[0]!.map((_, c): Block => ({ id: `sales-c${c}`, type: "table_column" })),
+      ...rows.map((cells, r): Block => ({
+        id: `sales-r${r}`,
+        type: "table_row",
+        attrs: { header: r === 0 },
+        children: cells.map((value, c): Block => ({ id: `sales-r${r}c${c}`, type: "table_cell", attrs: { column: `sales-c${c}` }, children: [p(text(value))] })),
+      })),
+    ],
+  };
+  const chart = (attrs: Record<string, unknown> = {}): Block => ({ id: "chart", type: "chart", attrs: { spec, csv: "Region,Sales\nNorth,120\nSouth,80\n", ...attrs } as Block["attrs"] });
+  /** The first series colour of the charts package's light theme, as the PDF writes it. */
+  const bar = "0.145 0.49 0.878 rg";
+
+  it("is drawn on the slide's one page under a heading, a line of text and a table", async () => {
+    const bytes = await exportSlidesPdf(doc(h(1, text("Sales")), p(text("This quarter.")), salesTable, chart()));
+    const read = await readPdf(bytes);
+    expect(read.pageCount).toBe(1);
+    expect(read.pageTexts[0]).toContain("Sales by region");
+    expect(pageContents(bytes)[0]).toContain(bar);
+  });
+
+  it("shrinks with the text when several charts share a slide", async () => {
+    const charts = [1, 2, 3].map((n) => ({ ...chart({ spec: { ...spec, title: `Chart ${n}` } }), id: `chart${n}` }));
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Three")), ...charts)));
+    expect(read.pageCount).toBe(1);
+    for (const n of [1, 2, 3]) expect(read.pageTexts[0]).toContain(`Chart ${n}`);
+  });
+
+  it("shows its table's data as it is now, also when the table is on another slide", async () => {
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Data")), salesTable, h(1, text("Chart")), chart({ csv: "Region,Sales\nStale,1\n", source: { tableId: "sales" } }))));
+    expect(read.pageTexts[1]).toContain("West");
+    expect(read.pageTexts[1]).not.toContain("Stale");
+  });
+
+  it("draws the arrow before a KPI's change instead of a question mark", async () => {
+    const kpi = chart({ spec: { version: 1, type: "kpi", x: "Month", y: ["Sales"] }, csv: "Month,Sales\n2024-01,100\n2024-02,150\n" });
+    const read = await readPdf(await exportPdf(doc(kpi)));
+    expect(read.text).toContain("+50% vs Jan 2024");
+    expect(read.text).not.toContain("?");
+  });
 });

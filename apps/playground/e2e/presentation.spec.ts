@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { Block } from "@molat/engine";
 import { expect, test, type Page } from "@playwright/test";
 
 async function openDeck(page: Page, path = "/present.html"): Promise<void> {
@@ -21,9 +22,13 @@ const recordAnimations = (page: Page) =>
     el.addEventListener("transitionrun", (event) => event.target === el && started.push("transition"));
     (window as unknown as { startedOnSlide: string[] }).startedOnSlide = started;
   });
-/** The animations started since the last call. A frame is drawn first: the browser reports a start when it draws. */
+/**
+ * The animations started since the last call. The browser lists an animation as soon as it applies, and
+ * reports its start one frame after it is ready to play, which is sometimes a frame later than usual.
+ */
 const animations = (page: Page) =>
-  page.evaluate(async () => {
+  slide(page).evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((animation) => animation.ready));
     await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
     return (window as unknown as { startedOnSlide: string[] }).startedOnSlide.splice(0);
   });
@@ -191,13 +196,13 @@ test("an image that loads after the slide is shown is fitted again", async ({ pa
   expect(image.y + image.height).toBeLessThanOrEqual(slideBox.y + slideBox.height + 1);
 });
 
-test("Download PDF saves one page for each slide", async ({ page }) => {
+test("Download PDF saves one page for each slide, and more for one too long to read on a page", async ({ page }) => {
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download PDF" }).click()]);
   expect(download.suggestedFilename()).toBe("deck.pdf");
   const bytes = readFileSync((await download.path())!);
   expect(bytes.subarray(0, 5).toString("latin1")).toBe("%PDF-");
-  // The demo deck has four slides, and the PDF has a page for each.
-  expect(bytes.toString("latin1").match(/\/Type \/Page[^s]/g)).toHaveLength(4);
+  // The demo deck has four slides; the last, with 30 lines, takes two pages.
+  expect(bytes.toString("latin1").match(/\/Type \/Page[^s]/g)).toHaveLength(5);
 });
 
 test("Download PPTX saves one slide for each slide, with the speaker notes", async ({ page }) => {
@@ -209,4 +214,30 @@ test("Download PPTX saves one slide for each slide, with the speaker notes", asy
   const names = new Set(bytes.toString("latin1").match(/ppt\/(?:slides|notesSlides)\/\w+\.xml/g));
   expect([...names].filter((name) => name.startsWith("ppt/slides/"))).toHaveLength(4);
   expect([...names].some((name) => name.startsWith("ppt/notesSlides/"))).toBe(true);
+});
+
+const chartSlide: Block[] = [
+  { id: "chart-title", type: "heading", attrs: { level: 1 }, content: [{ text: "Sales" }] },
+  ...Array.from({ length: 6 }, (_, i) => ({ id: `chart-line-${i}`, type: "paragraph", content: [{ text: `Point ${i + 1}` }] })),
+  { id: "chart", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"] }, csv: "Region,Sales\nNorth,120\nSouth,80\n" } },
+];
+
+test("a chart shows on its slide, inside the frame, and a click on it moves the deck, which keeps the keys", async ({ page }) => {
+  await page.evaluate((json) => {
+    const blocks = JSON.parse(json) as Block[];
+    window.molatPresent.editor.apply({ ops: blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })), actor: { kind: "agent", id: "e2e" } });
+  }, JSON.stringify(chartSlide));
+  await present(page);
+  await page.keyboard.press("Home");
+  expect(await label(page)).toBe("Slide 1 of 5: Sales");
+  const chart = page.locator(".molat-slide-body molat-chart");
+  await expect(chart.locator("svg")).toBeVisible();
+  const frame = (await slide(page).boundingBox())!;
+  const box = (await chart.locator("svg").boundingBox())!;
+  expect(box.height).toBeGreaterThan(frame.height * 0.25);
+  expect(box.y + box.height).toBeLessThanOrEqual(frame.y + frame.height);
+  await page.mouse.click(box.x + box.width * 0.6, box.y + box.height / 2);
+  expect(await label(page)).toBe("Slide 2 of 5: Molat");
+  await page.keyboard.press("ArrowRight");
+  expect(await label(page)).toBe("Slide 3 of 5: Plan");
 });

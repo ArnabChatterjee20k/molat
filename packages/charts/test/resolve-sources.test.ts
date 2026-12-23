@@ -44,6 +44,12 @@ describe("resolveChartSources", () => {
     expect(resolveChartSources(doc)).toBe(doc);
   });
 
+  it("reads the tables of the whole document when given only a part of it", () => {
+    const slide: Doc = { blocks: [linked("a")] };
+    expect(csvOf(resolveChartSources(slide, { tablesFrom: { blocks: [sales, ...slide.blocks] } }).blocks[0]!)).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+    expect(resolveChartSources(slide, { tablesFrom: { blocks: [] } })).toBe(slide);
+  });
+
   it("walks a document of many charts nested as deep as documents may go within the time budget", () => {
     let inner: Block = linked("deep");
     for (let i = 0; i < MAX_NESTING - 2; i++) inner = { id: `q${i}`, type: "blockquote", children: [inner] };
@@ -100,9 +106,16 @@ describe("keptChartData", () => {
   it("updates at most maxCharts charts and counts the others, without counting those already up to date", () => {
     const charts = [linked("a"), linked("b"), linked("c"), linked("d", { csv: "Region,Sales\nNorth,10\nSouth,25\n" }), linked("e", { source: { tableId: "never" } })];
     const capped = keptChartData({ blocks: [sales, ...charts] }, { blocks: charts }, { maxCharts: 2 });
-    expect(capped.ops).toHaveLength(2);
+    // The first two in document order.
+    expect(capped.ops.map((op) => op.blockId)).toEqual(["a", "b"]);
     expect(capped.notRefreshed).toBe(1);
     expect(keptChartData({ blocks: [sales, ...charts] }, { blocks: charts }).ops).toHaveLength(3);
+  });
+
+  it("goes through charts inside other blocks in document order too", () => {
+    const now: Doc = { blocks: [linked("a"), { id: "q", type: "blockquote", children: [linked("b"), linked("c")] }, linked("d")] };
+    const { ops } = keptChartData({ blocks: [sales, ...now.blocks] }, now, { maxCharts: 3 });
+    expect(ops.map((op) => op.blockId)).toEqual(["a", "b", "c"]);
   });
 
   it("looks up long column lists of a wide table within the time budget", () => {
