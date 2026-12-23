@@ -129,7 +129,7 @@ export class MolatBlockMenu extends EditorElement {
             <button type="button" id="${searchButtonId}" class="molat-button molat-block-search-button"><span class="molat-block-search-value"></span>${icons.chevronDown}</button>
           </ui-combobox-trigger>
           <ui-combobox-content class="molat-menu molat-block-search-content" anchor="#${searchButtonId}" side="bottom" align="end" side-offset="4" collision-padding="8" hidden>
-            <ui-combobox-input><input class="molat-block-search-input" autofocus autocomplete="off" autocapitalize="off" spellcheck="false" /></ui-combobox-input>
+            <ui-combobox-input><input class="molat-block-search-input" aria-label="Search" autofocus autocomplete="off" autocapitalize="off" spellcheck="false" /></ui-combobox-input>
             <ui-combobox-empty></ui-combobox-empty>
             <ui-combobox-list></ui-combobox-list>
           </ui-combobox-content>
@@ -169,6 +169,8 @@ export class MolatBlockMenu extends EditorElement {
       if (value) {
         this.#syncEntries();
         this.#search.query = "";
+        // Once the list is shown: the chosen entry can be far down it.
+        requestAnimationFrame(() => this.#showChosen());
       } else if ((reason === "escape-key" || reason === "item-press") && this.controller) focusText(this.controller);
     });
     this.#search.addEventListener("valuechange", (event) => {
@@ -256,6 +258,14 @@ export class MolatBlockMenu extends EditorElement {
     }
     const removal = options.remove?.action(block);
     if (removal) this.#menuContent.querySelector("ui-menu-item")!.toggleAttribute("disabled", !canEdit(controller, removal.command, removal.args));
+  }
+
+  /** Scrolls the search list, and nothing around it, until the chosen entry is in its middle. */
+  #showChosen(): void {
+    const list = this.#searchContent.querySelector("ui-combobox-list")!;
+    const chosen = list.querySelector("ui-combobox-item[data-selected]")?.getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    if (chosen) list.scrollTop += (chosen.top + chosen.bottom - box.top - box.bottom) / 2;
   }
 
   #writeMenu(options: BlockOptions, choices: readonly BlockChoice[]): void {

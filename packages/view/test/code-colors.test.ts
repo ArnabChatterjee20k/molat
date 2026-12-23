@@ -12,11 +12,13 @@ class FakeHighlight extends Set<StaticRange> {
 }
 class FakeObserver {
   static current: FakeObserver | undefined;
+  static readonly all: FakeObserver[] = [];
   readonly observed = new Set<Element>();
   readonly #callback: (entries: { isIntersecting: boolean; target: Element }[]) => void;
   constructor(callback: (entries: { isIntersecting: boolean; target: Element }[]) => void) {
     this.#callback = callback;
     FakeObserver.current = this;
+    FakeObserver.all.push(this);
   }
   observe(target: Element): void {
     this.observed.add(target);
@@ -38,6 +40,7 @@ let view: EditorView | undefined;
 beforeEach(() => {
   registry = new Map();
   FakeObserver.current = undefined;
+  FakeObserver.all.length = 0;
   vi.stubGlobal("CSS", { ...globalThis.CSS, highlights: registry });
   vi.stubGlobal("Highlight", FakeHighlight);
   vi.stubGlobal("IntersectionObserver", FakeObserver);
@@ -151,6 +154,18 @@ describe("code colors", () => {
     await settled();
     editor.apply({ ops: [{ type: "set_block", blockId: "a", suggestion: { kind: "remove", suggestion: "s", author: { kind: "user", id: "ben" } } }], actor: editor.actor });
     expect(colored()).toEqual([]);
+  });
+
+  test("come with a block of a large document once it is drawn", async () => {
+    const lines = Array.from({ length: 1200 }, (_, i): Block => ({ id: `p${i}`, type: "paragraph", content: [{ text: "x" }] }));
+    const { element, near } = show(...lines.slice(0, 1000), code("a", "let a", "js"), ...lines.slice(1000));
+    expect(FakeObserver.all).toHaveLength(1);
+    expect(element.querySelector('[data-block-id="a"]')).toBeNull();
+    const [placeholders] = FakeObserver.all;
+    for (const placeholder of [...placeholders!.observed]) placeholders!.report(placeholder, true);
+    near("a");
+    await settled();
+    expect(colored()).toEqual(["keyword let"]);
   });
 
   test("stop at a set length", async () => {

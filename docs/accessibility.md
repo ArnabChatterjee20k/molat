@@ -77,6 +77,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | ```` ``` ```` | Code block |
+| Alt+F10 in a code block | Opens the list of languages (when the page has a `<molat-block-menu>` for this editor). Type part of a name, or a short name such as `js`, then Enter; Escape goes back to the text |
 | `/` | Opens the slash menu |
 
 A click on a to-do item's box ticks it too, and leaves the focus and the caret where they are. The boxes are named

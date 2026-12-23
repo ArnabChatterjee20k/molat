@@ -11,7 +11,7 @@ type Tokenizer = typeof import("./code-tokens.ts");
 type BrowserWindow = Window & typeof globalThis;
 
 /** Code past this many characters keeps the text's color. */
-export const MAX_COLORED_LENGTH = 200_000;
+export const MAX_COLORED_LENGTH = 100_000;
 /** A block longer than this has colors only near the viewport, because each one costs time whenever the block is drawn. */
 const WHOLE_BLOCK_LENGTH = 8_000;
 /** How far outside the viewport code is colored, in viewport heights. */

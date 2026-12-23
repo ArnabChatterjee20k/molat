@@ -1764,12 +1764,22 @@ molat-editor figure img {
   white-space: nowrap;
 }
 
+/* As tall with one language in the list as with all: the field stays put while typing. */
 .molat-block-search-content {
+  box-sizing: border-box;
   width: 200px;
+  height: min(284px, var(--available-height));
+}
+
+.molat-block-search-content:popover-open {
+  display: flex;
+  flex-direction: column;
 }
 
 .molat-block-search-input {
+  display: block;
   box-sizing: border-box;
+  flex: none;
   width: 100%;
   height: 30px;
   margin-bottom: 4px;
@@ -1784,12 +1794,13 @@ molat-editor figure img {
 
 .molat-block-search-content [data-slot="combobox-list"] {
   display: block;
-  max-height: 240px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.molat-block-search-content [data-slot="combobox-empty"]:not([hidden]) {
+.molat-block-search-content [data-slot="combobox-empty"]:not([hidden], :empty) {
   display: block;
   padding: 6px 8px;
   color: var(--molat-text-muted);
