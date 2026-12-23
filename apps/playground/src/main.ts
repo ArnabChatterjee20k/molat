@@ -1,14 +1,14 @@
 // The demo: two <molat-editor> panes on the real engine, each with its own Y.Doc, kept in step
 // by passing every Yjs update straight to the other copy (what a server would relay) until Ana goes offline.
 import "./register-service-worker.ts";
-import "@molat/elements";
+import "@molat/elements/editing";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
 import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
 import type { CommentStore } from "@molat/backend";
 import { createMolatAssetStore } from "@molat/backend-molat";
 import { createMemoryBackend } from "@molat/backend/memory";
-import { startStreamSession, type MolatEditor, type MolatMentionMenu, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type Person, type SyncStatusSource } from "@molat/elements";
+import type { MolatEditor, MolatMentionMenu, MolatSlashMenu, MolatStreamStatus, MolatSyncStatus, Person, SyncStatusSource } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "@molat/sync";
 import type { InputMode } from "@molat/view";
@@ -216,49 +216,12 @@ syncToggle.addEventListener("click", () => {
   else connection.goOnline();
 });
 
-// "Stream sample answer": a made-up model answer arrives in small pieces and joins the document block
-// by block, after the caret's block. No network. Cancel (or Escape) removes it; one undo removes it too.
-const sampleAnswer = [
-  "## Sample answer",
-  "",
-  "Here is a short plan with **bold** words:",
-  "",
-  "- Gather notes",
-  "  - From the team",
-  "  - From last week",
-  "- Write the draft",
-  "",
-  "1. Review",
-  "2. Publish",
-  "",
-  "| Task | Owner |",
-  "| --- | --- |",
-  "| Draft | Ana |",
-  "| Review | Ben |",
-  "",
-  "```ts",
-  "const done = true;",
-  "```",
-  "",
-  "That is all.",
-  "",
-].join("\n");
-
-async function* fakeModelStream(text: string): AsyncGenerator<string> {
-  for (let from = 0; from < text.length; from += 6) {
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    yield text.slice(from, from + 6);
-  }
-}
-
 const status = document.getElementById("stream-status-a") as MolatStreamStatus;
 status.controller = window.molatDemo.a;
-document.getElementById("stream-sample")!.addEventListener("click", () => {
-  const editor = window.molatDemo.a;
-  const started = startStreamSession({ controller: editor, schema: editor.schema.spec });
-  if (!started.ok) return;
-  status.session = started.value;
-  void started.value.consume(fakeModelStream(sampleAnswer));
+// "Stream sample answer". What reads its Markdown is loaded with the first one: the page doesn't need it to open.
+document.getElementById("stream-sample")!.addEventListener("click", async () => {
+  const { streamSampleAnswer } = await import("./sample-answer.ts");
+  status.session = streamSampleAnswer(window.molatDemo.a) ?? status.session;
 });
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.

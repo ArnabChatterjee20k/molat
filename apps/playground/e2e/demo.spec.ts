@@ -636,3 +636,14 @@ test("Open ODT says what is wrong with a file it can't read, and is off while th
   await page.getByLabel("Read-only").check();
   await expect(page.getByRole("button", { name: "Open ODT" })).toBeDisabled();
 });
+
+test("the sample answer arrives after the caret's block, for both people, and one undo takes it out", async ({ page }) => {
+  const types = (pane: "a" | "b") => page.evaluate((pane) => window.molatDemo[pane].doc.blocks.map(({ type }) => type), pane);
+  await page.waitForFunction(() => !!window.molatDemo);
+  const before = await types("b");
+  await page.getByRole("button", { name: "Stream sample answer" }).click();
+  await expect(page.locator("#pane-b").getByText("That is all.")).toBeVisible({ timeout: 15_000 });
+  expect(await types("b")).toHaveLength(before.length + 7);
+  await page.evaluate(() => window.molatDemo.a.run("undo"));
+  await expect.poll(() => types("b")).toEqual(before);
+});

@@ -164,6 +164,12 @@ test("a bare download link keeps formatting, code and a picture that Markdown pu
   expect(read('<a href="/cv.pdf" download>`cv.pdf`</a>')).toMatchObject([{ type: "paragraph", content: [{ text: "cv.pdf", marks: expect.arrayContaining([link, { type: "code" }]) }] }]);
   expect(JSON.stringify(read('<a href="/cv.pdf" download>![cat](cat.png)</a>'))).toContain('"src":"cat.png"');
   expect(read('- <a href="/cv.pdf" download>*CV*</a>')).toMatchObject([{ children: [{ children: [{ type: "paragraph", content: [{ text: "CV" }] }] }] }]);
+  for (const [tag, mark] of [["b", "bold"], ["u", "underline"], ["code", "code"], ["mark", "highlight"]]) {
+    const bare = `<a href="/cv.pdf" download><${tag}>CV</${tag}></a>`;
+    const kept = [{ type: "paragraph", content: [{ text: "CV", marks: expect.arrayContaining([link, expect.objectContaining({ type: mark })]) }] }];
+    expect(read(bare)).toMatchObject(kept);
+    expect(read(`- ${bare}`)).toMatchObject([{ children: [{ children: kept }] }]);
+  }
   expect(read('<a href="/cv.pdf" download>my\\_cv.pdf</a>')).toMatchObject([{ type: "paragraph", content: [{ text: "my_cv.pdf" }] }]);
   expect(read('<a href="/cv.pdf" download>my cv.pdf</a>')).toMatchObject([{ type: "file_download", attrs: { src: "/cv.pdf", name: "my cv.pdf" } }]);
   // With the name in `download`, the words are only a copy of it.

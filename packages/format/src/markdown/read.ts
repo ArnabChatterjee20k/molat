@@ -293,8 +293,9 @@ class MarkdownReader {
     if (attrs?.name === undefined) return true;
     const [tag] = node.children;
     if (tag?.type === "html" && readHtmlDrafts(tag.value, this.schema, this.budget, false, undefined, true)[0]?.attrs?.name !== undefined) return true;
+    const isPlain = node.children.every((child) => child === tag || child.type !== "html" || /^<(?:\/a\s*>|!--)/i.test(child.value));
     const words = node.children.filter(({ type }) => type !== "html");
-    return words.every(({ type }) => type === "text") && words.map((word) => (word as TextNode).value).join("").replace(/\s+/g, " ").trim() === attrs.name;
+    return isPlain && words.every(({ type }) => type === "text") && words.map((word) => (word as TextNode).value).join("").replace(/\s+/g, " ").trim() === attrs.name;
   }
 
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */
