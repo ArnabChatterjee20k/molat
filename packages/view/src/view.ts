@@ -1,6 +1,7 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { CodeColors } from "./code-colors.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -30,7 +31,6 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
-import { CodeColors } from "./code-colors.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -220,6 +220,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
   readonly #ownDrawnBlocks: string;
   readonly #isApple: boolean;
+  readonly #codeColors: CodeColors;
   readonly #cleanup: (() => void)[] = [];
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
@@ -243,7 +244,6 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #selectedBlockEls: HTMLElement[] = [];
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
-  readonly #codeColors: CodeColors;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
   #clipboardDocument: Document | undefined;
 
@@ -273,8 +273,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
       },
       options.schema,
     );
-    this.mapping = new SelectionMapping(element, this.tree);
     this.#codeColors = new CodeColors(win, this.tree);
+    this.mapping = new SelectionMapping(element, this.tree);
 
     element.classList.add("molat-view");
     element.setAttribute("role", "textbox");
@@ -331,8 +331,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
   destroy(): void {
     clearTimeout(this.#commitTimer);
     this.#stopDrawingDeferred();
-    this.#codeColors.destroy();
     for (const fn of this.#cleanup.splice(0)) fn();
+    this.#codeColors.destroy();
     this.root.removeAttribute("contenteditable");
     this.root.removeAttribute("role");
     this.root.removeAttribute("aria-multiline");
@@ -397,8 +397,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (this.tree.hasDeferred) this.#materializeSelection();
     this.tree.update(this.controller.doc.blocks, force, preview);
     this.#markSelectedBlocks();
-    this.#codeColors.refresh(this.tree.lastRendered);
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
+    this.#codeColors.refresh(this.tree.lastRendered);
   }
 
   /**
