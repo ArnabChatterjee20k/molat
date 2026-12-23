@@ -771,19 +771,24 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) this.syncDOMSelection();
   }
 
+  /** Settles the selection a press left, once: when the browser is done with the press, or at the key that comes before that. */
+  #finishPress(): void {
+    if (this.#pressTimer === undefined) return;
+    clearTimeout(this.#pressTimer);
+    this.#pressTimer = undefined;
+    // Not when a control inside a block has the focus: putting the selection back would take it away.
+    if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
+    this.#restoreSelection();
+    if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
+  }
+
   #onMouseDown(event: MouseEvent): void {
     clearTimeout(this.#pressTimer);
     this.#pressTimer = undefined;
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
     // With Shift held, the press extends the selection that was there, so that one has to be back first.
     if (!event.shiftKey) {
-      this.#pressTimer = setTimeout(() => {
-        this.#pressTimer = undefined;
-        // Not when a control inside a block has the focus: putting the selection back would take it away.
-        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
-        this.#restoreSelection();
-        if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
-      });
+      this.#pressTimer = setTimeout(() => this.#finishPress());
     }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
     // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
@@ -1574,6 +1579,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   // ---- Events -----------------------------------------------------------------------------
 
   #onKeyDown(event: KeyboardEvent): void {
+    // Later, it would take what this key selects for what the press left.
+    this.#finishPress();
     // Before the browser acts on this key: from a caret it left on a divider, it would type nothing.
     if (this.#finishLeaving) this.readDOMSelection();
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
