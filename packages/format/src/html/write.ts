@@ -105,6 +105,10 @@ function elementOf(block: Block, parentType: string | undefined, table?: TableCo
       return { tag: "blockquote", attributes: "", rest: attrs as Attrs };
     case "callout":
       return { tag: unknownTagIn(parentType, false), attributes: ` data-type="callout" role="note"${block.children?.length === 0 ? " data-container" : ""}`, rest: attrs as Attrs };
+    // Side by side in other apps too, one below the other where there is no room.
+    case "column_layout":
+    case "layout_column":
+      return { tag: unknownTagIn(parentType, false), attributes: ` data-type="${type}" style="${type === "column_layout" ? "display:flex;flex-wrap:wrap;gap:24px" : "flex:1 1 180px;min-width:0"}"${block.children?.length === 0 ? " data-container" : ""}`, rest: attrs as Attrs };
     case "bullet_list":
       return { tag: "ul", attributes: "", rest: attrs as Attrs };
     case "ordered_list": {

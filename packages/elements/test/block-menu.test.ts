@@ -19,8 +19,8 @@ const doc: Doc = {
 };
 const types = (blocks: readonly Block[]): unknown[] => blocks.map((block) => (block.children ? [block.type, block.attrs?.tone ?? null, types(block.children)] : block.type));
 
-async function page() {
-  const editor = createEditor({ doc });
+async function page(shown = doc) {
+  const editor = createEditor({ doc: shown });
   const root = document.createElement("div");
   root.innerHTML = `<molat-editor id="text"></molat-editor><molat-block-menu></molat-block-menu>`;
   document.body.append(root);
@@ -99,6 +99,52 @@ describe("<molat-block-menu>", () => {
     element.readOnly = true;
     expect(anchor.hidden).toBe(true);
     expect(menu.focusFloatingMenu()).toBe(false);
+  });
+});
+
+describe("columns", () => {
+  const column = (id: string, ...children: Block[]): Block => ({ id, type: "layout_column", children });
+  const layout: Doc = { blocks: [{ id: "l", type: "column_layout", children: [column("c1", paragraph("a", "one")), column("c2", paragraph("b", "two"))] }, paragraph("after", "after")] };
+  const texts = (blocks: readonly Block[]): unknown[] => blocks.map((block) => (block.children ? texts(block.children) : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")));
+
+  test("the menu adds and removes columns and takes them away, one undo step each, and keeps the text", async () => {
+    const { editor, menu, putCaret, isShown, entry, isChosen } = await page(layout);
+    await putCaret("a");
+    await isShown();
+    const pick = async (label: string) => {
+      menu.focusFloatingMenu();
+      await settle();
+      entry(label).click();
+      await settle();
+    };
+    await pick("4 columns");
+    expect(texts(editor.doc.blocks)).toEqual([[["one"], ["two"], [""], [""]], "after"]);
+    menu.focusFloatingMenu();
+    await settle();
+    expect(isChosen("4 columns")).toBe("true");
+    await pick("2 columns");
+    expect(texts(editor.doc.blocks)).toEqual([[["one"], ["two"]], "after"]);
+    await pick("Remove columns, keep text");
+    expect(texts(editor.doc.blocks)).toEqual(["one", "two", "after"]);
+    for (let i = 0; i < 3; i++) editor.run("undo");
+    expect(editor.doc).toEqual(layout);
+  });
+
+  test("the slash menu's 2 columns starts in the first, and in columns sets how many there are", () => {
+    const editor = createEditor({ doc: { blocks: [paragraph("a", "one")] } });
+    const choice = (value: string) => slashChoices.find((entry) => entry.value === value)!;
+    editor.run(choice("columns-2").command, choice("columns-2").args);
+    expect(texts(editor.doc.blocks)).toEqual([[["one"], [""]], ""]);
+    expect(editor.selection).toMatchObject({ kind: "text", head: { blockId: "a" } });
+    editor.run(choice("columns-3").command, choice("columns-3").args);
+    expect(texts(editor.doc.blocks)).toEqual([[["one"], [""], [""]], ""]);
+  });
+
+  test("columns read back from what is drawn are the same columns", () => {
+    const drawn = document.createElement("div");
+    renderReadOnly(drawn).update(layout.blocks);
+    const read = fromHTML(drawn.innerHTML, defaultSchema.spec);
+    expect(read.ok && types(read.value.blocks)).toEqual([["column_layout", null, [["layout_column", null, ["paragraph"]], ["layout_column", null, ["paragraph"]]]], "paragraph"]);
   });
 });
 

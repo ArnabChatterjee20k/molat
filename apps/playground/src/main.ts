@@ -57,6 +57,16 @@ const welcome: Doc = {
     },
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
+    { id: "end", type: "paragraph", content: [] },
+    {
+      id: "sides",
+      type: "column_layout",
+      children: [
+        { id: "side-left", type: "layout_column", children: [{ id: "side-left-text", type: "paragraph", content: [{ text: "Two columns keep things side by side." }] }] },
+        { id: "side-right", type: "layout_column", children: [{ id: "side-right-text", type: "paragraph", content: [{ text: "Type /columns to make some. In a narrow window they stack." }] }] },
+      ],
+    },
+    { id: "last", type: "paragraph", content: [] },
   ],
 };
 

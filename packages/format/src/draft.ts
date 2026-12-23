@@ -1,5 +1,5 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
+import { COLUMN, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, BlockSuggestion, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { withoutBlockSuggestions } from "./block-suggestion.ts";
 import { isPortableId, randomBlockId } from "./ids.ts";
@@ -419,7 +419,8 @@ function wayInto(type: string, allowed: readonly string[] | null, schema: Schema
   const complete = containersFor(type, allowed ?? noTypes, schema, (name) => !isLacking(name));
   way = {
     isAccepted: allowed === null || allowed.includes(type),
-    wrapper: wrappers.find((name) => !isLacking(name)),
+    // A column outside its layout, as in a copy of part of one, is just its blocks.
+    wrapper: type === COLUMN ? undefined : wrappers.find((name) => !isLacking(name)),
     containers: complete ?? containersFor(type, allowed ?? noTypes, schema, () => true),
     isLacking: !complete,
     takesDefaultBlock: allowed !== null && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text",
