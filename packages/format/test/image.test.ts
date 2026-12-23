@@ -50,6 +50,7 @@ describe("figures from elsewhere", () => {
     ["a caption with a link", `<figure style="text-align:right"><img src="a.png"><figcaption>By <a href="https://a.b">Ana</a></figcaption></figure>`, [{ src: "a.png", align: "right" }, ["paragraph", "By Ana"]]],
     ["a caption with something other than text in it", `<figure><img src="a.png"><figcaption>By <span data-atom="stamp">x</span></figcaption></figure>`, [{ src: "a.png" }, ["paragraph", "By ?"]]],
     ["a gallery of one picture", `<figure><figure><img src="a.png"><figcaption>Inner</figcaption></figure><figcaption>Gallery</figcaption></figure>`, [{ src: "a.png", caption: "Inner" }, ["paragraph", "Gallery"]]],
+    ["one caption in our own attrs and another in the figure", `<figure data-type="image" data-attrs='{"src":"a.png","caption":"Own"}'><img src="a.png"><figcaption>Shown</figcaption></figure>`, [{ src: "a.png", caption: "Own" }, ["paragraph", "Shown"]]],
     ["an address we refuse in our own attrs", `<figure data-type="image" data-attrs='{"src":"javascript:alert(1)"}'><img src="a.png"><figcaption>Kept</figcaption></figure>`, [["paragraph", "Kept"]]],
     ["a caption above the picture", `<figure><figcaption>Above</figcaption><img src="a.png"></figure>`, [{ src: "a.png", caption: "Above" }]],
     ["a class that aligns it", `<figure class="wp-block-image aligncenter size-large"><img src="a.png"></figure>`, [{ src: "a.png", align: "center" }]],

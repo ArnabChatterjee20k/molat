@@ -4,7 +4,9 @@ import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
 import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, mediaAsText, withSuggestionsResolved } from "@molat/engine";
+import { withCaptionParagraphs } from "../captions.ts";
 import { checkExportSize } from "../export-size.ts";
+import { withNestingCapped } from "../nesting.ts";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -144,7 +146,8 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
   const budget: DrawingBudget = { charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
-  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(slide.notes, notesSize, null) }));
+  // Notes hold no pictures, so a caption there is text.
+  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null) }));
   const ctx: PackageContext = { images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
     contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),

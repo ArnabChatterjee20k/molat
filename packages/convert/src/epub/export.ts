@@ -2,11 +2,12 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, mediaAsText, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
+import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
 import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, type ImageBytes } from "../image.ts";
 import { checkExportSize } from "../export-size.ts";
+import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
 import { headingLevel, inlineText, isHardBreak } from "../writing.ts";
@@ -88,7 +89,7 @@ export async function exportEpub(input: Doc, options: EpubExportOptions = {}): P
   checkExportSize(input.blocks);
   // A chart that follows a table is written with the table's data as it is now.
   const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"));
-  const blocks = withNestingCapped(doc.blocks);
+  const blocks = withCaptionParagraphs(withNestingCapped(doc.blocks));
   const chapters = chaptersOf(blocks, headingLevelOption(options.headingLevel));
   const images = await loadImages(blocks, options.loadImage ?? fromDataUrl);
   const customBlocks = new Map((options.blocks ?? []).map((block) => [block.type, block]));
@@ -334,10 +335,6 @@ function blockXml(block: Block, ctx: ExportContext, prefix = ""): string {
       return element("hr", { id });
     case "image":
       return imageXml(block, id, ctx);
-    case "video_player":
-    case "audio_player":
-    case "file_download":
-      return textBlockXml("p", mediaAsText(block).content ?? [], id, ctx, prefix);
     case "chart":
       return chartXml(block, id, ctx);
     case "table":

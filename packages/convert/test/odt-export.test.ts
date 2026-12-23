@@ -40,7 +40,7 @@ describe("ODT export", () => {
       { id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },
       { id: "f", type: "file_download", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
     ));
-    expect(xml).toMatch(/xlink:href="https:\/\/a\.b\/clip\.mp4".*Video: clip\.mp4.* · Take two.*File: a\.pdf.* · 2 KB/s);
+    expect(xml).toMatch(/xlink:href="https:\/\/a\.b\/clip\.mp4".*Video: clip\.mp4.*Take two.*File: a\.pdf.* · 2 KB/s);
     expect(xml).not.toContain("javascript:");
   });
 

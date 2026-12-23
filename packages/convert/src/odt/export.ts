@@ -2,11 +2,12 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, mediaAsText, tableGrid, textFormOf, withSuggestionsResolved } from "@molat/engine";
+import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved } from "@molat/engine";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { chartPictureName, emuPerPixel, highlightNames } from "../docx/conventions.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { checkExportSize } from "../export-size.ts";
+import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
 import { columnTwips, headingLevel, inlineText, isHardBreak, pictureExtent, pictureSize } from "../writing.ts";
@@ -70,7 +71,7 @@ export async function exportOdt(input: Doc, options: OdtExportOptions = {}): Pro
   checkExportSize(input.blocks);
   // A chart that follows a table is written with the table's data as it is now.
   const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"));
-  const blocks = withNestingCapped(doc.blocks);
+  const blocks = withCaptionParagraphs(withNestingCapped(doc.blocks));
   const ctx: ExportContext = {
     media: new Map(),
     images: new Map(),
@@ -266,10 +267,6 @@ function blockPieces(block: Block, place: Placement, ctx: ExportContext): Piece[
       return inItem(paragraphElement("text:p", { "text:style-name": encodedStyleName(styleNames.rule) }, "", ctx));
     case "image":
       return inItem(imageXml(block, place, ctx));
-    case "video_player":
-    case "audio_player":
-    case "file_download":
-      return inItem(paragraphXml(mediaAsText(block).content ?? [], place, ctx));
     case "chart":
       return chartPieces(block, place, ctx);
     case "table":

@@ -81,7 +81,7 @@ describe("exportEpub", () => {
       { id: "f", type: "file_download", attrs: { src: "local.pdf", size: 2000 } },
     ));
     const page = Object.entries(files).filter(([name]) => name.endsWith(".xhtml")).map(([, bytes]) => strFromU8(bytes)).join("");
-    expect(page).toContain('<p><a href="https://a.b/talk.mp3">Audio: The &lt;talk&gt;</a> · Part 1</p>');
+    expect(page).toContain('<p><a href="https://a.b/talk.mp3">Audio: The &lt;talk&gt;</a></p><p>Part 1</p>');
     expect(page).toContain("<p>File: local.pdf · 2 KB</p>");
   });
 
