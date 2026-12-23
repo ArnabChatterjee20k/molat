@@ -717,6 +717,17 @@ describe("text joined into a suggested new block is never removed with it", () =
     }
   }
 
+  it("Enter at the start of an item someone else suggested to tick still splits it, and rejecting all gives it back (#850)", () => {
+    const editor = editorOn("<tl><ti><p>|ab</p></ti></tl>");
+    const original = editor.doc;
+    expectOk(editor.run("toggleChecked"));
+    const other = createEditor({ doc: editor.doc, selection: editor.selection, actor: { kind: "user", id: "other" }, now: () => 0 });
+    expectOk(other.run("setSuggesting", { on: true }));
+    expectOk(other.run("splitBlock"));
+    expect(render(resolveAll(other.doc, true))).toBe("<tl><ti checked=true><p></p></ti><ti><p>ab</p></ti></tl>");
+    expect(resolveAll(other.doc, false)).toEqual(original);
+  });
+
   it("Backspace after the actor's own suggested empty line takes the line back", () => {
     const editor = editorOn("<p>|ab</p>");
     const original = editor.doc;

@@ -1452,7 +1452,9 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const isAtStart = d.suggest ? skipDeletedText(target.content!, offset, -1) === 0 && target.suggestion?.kind !== "join" : offset === 0;
     const item = block(d, itemId);
     // At the start of a ticked item the tick goes with the text: the item left above is a new, empty one to the reader.
-    const movesTick = isAtStart && !isEmptyLine && place.index === 0 && isChecked(item);
+    // Where someone else suggested a change to the item, no other can be suggested, so it stays.
+    const isOthers = d.suggest && item.suggestion && !isOwnSuggestion(item.suggestion, d.suggest.actor);
+    const movesTick = isAtStart && !isEmptyLine && place.index === 0 && isChecked(item) && !isOthers;
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const newItemId = newBlockId(d);
