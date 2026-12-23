@@ -35,6 +35,15 @@ describe("ODT export", () => {
     for (const path of ["content.xml", "styles.xml", "META-INF/manifest.xml"]) await expect(prettyXml(files[path]!)).toMatchFileSnapshot(`golden/odt/${path.replace("/", "_")}`);
   });
 
+  it("writes a video, a sound and a file as a line with a link and their caption", async () => {
+    const xml = await contentXml(doc(
+      { id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },
+      { id: "f", type: "file_download", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
+    ));
+    expect(xml).toMatch(/xlink:href="https:\/\/a\.b\/clip\.mp4".*Video: clip\.mp4.*Take two.*File: a\.pdf.* · 2 KB/s);
+    expect(xml).not.toContain("javascript:");
+  });
+
   it("lists every file in the manifest, and defines every style the text names", async () => {
     const chart: Block = { id: "c", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Month", y: ["Sales"], title: "Sales" } as JsonValue, csv: "Month,Sales\nJan,1\nFeb,2" } };
     const file = await exportOdt(doc(...sampleDoc.blocks, chart, p(text("late"))));

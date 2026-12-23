@@ -7,6 +7,9 @@ import { parseInlines, TooManyDelimiters } from "./inline-parser.ts";
 import { readCalloutMarker } from "./callout-marker.ts";
 import type { FlowNode, HeadingNode, ListItemNode, ParagraphNode, PhrasingNode, RootNode, TableRowNode } from "./syntax.ts";
 
+/** How a line that can be a video, a sound or a file starts. */
+const mediaTag = /^<(?:video|audio|a(?=\s.*\sdownload))\s/i;
+
 export interface MarkdownParseOptions {
   /** Turns bare `www.`, `http://` and email addresses into links (GFM's extended autolinks). Off by default. */
   readonly hasAutolinkLiterals?: boolean;
@@ -118,7 +121,7 @@ class TreeBuilder {
         const text = block.text;
         const prepared = this.prepared(text);
         const isOneLine = !text.includes("\n") && prepared === text;
-        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: isOneLine ? text : null };
+        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: isOneLine ? text : null, mediaLine: mediaTag.test(text) && !text.includes("\n") ? text : null };
         this.units.push({ texts: [prepared], targets: [node], isTaskText });
         return node;
       }

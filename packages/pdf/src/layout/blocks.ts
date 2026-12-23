@@ -1,6 +1,6 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
-import { calloutTone, calloutTones, type GridCell, imageAlign, imageCaption, MAX_COLUMNS, partsOfToggle, tableGrid, type TableGrid } from "@molat/engine";
+import { calloutTone, calloutTones, type GridCell, imageAlign, imageCaption, MAX_COLUMNS, mediaAsText, partsOfToggle, tableGrid, type TableGrid } from "@molat/engine";
 import { PdfExportError } from "../errors.ts";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
@@ -242,6 +242,11 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
     case "image":
       layoutImage(block, place, flow, parent);
       layoutCaption(block, place, flow, parent);
+      return;
+    case "video_player":
+    case "audio_player":
+    case "file_download":
+      layoutBlock({ ...mediaAsText(block), id: `${block.id}/text` }, place, flow, parent);
       return;
     case "chart":
       layoutChart(block, place, flow, parent);
