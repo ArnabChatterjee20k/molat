@@ -122,6 +122,8 @@ export class MolatChart extends ElementBase {
   #file: ChartElementFile = null;
   #scheme: MediaQueryList | null = null;
   readonly #schemeChanged = () => this.#draw();
+  /** The block's CSV as last read. */
+  #inline: { readonly csv: string; readonly table: Table } | null = null;
   #frame: { readonly width: number; readonly height: number } | null = null;
   #hover: ChartHover | null = null;
   #size = { width: 1, height: 1 };
@@ -333,7 +335,9 @@ export class MolatChart extends ElementBase {
         if (!table) {
           if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
           if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
-          table = readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+          // Fitting a slide draws the same data at several sizes; it is read once.
+          if (this.#inline?.csv !== csv) this.#inline = { csv, table: readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }) };
+          table = this.#inline.table;
         }
         rendered = renderChart(table, spec, options);
       }
