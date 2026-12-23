@@ -3,7 +3,7 @@
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
 import { withCaptionParagraphs } from "../captions.ts";
 import { checkExportSize } from "../export-size.ts";
 import { withNestingCapped } from "../nesting.ts";
@@ -150,7 +150,7 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
   checkExportSize(doc.blocks);
   const level = options.headingLevel;
   // A chart that follows a table is drawn with the table's data as it is now.
-  const written = resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original"));
+  const written = withContentsWritten(resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original")));
   const chartFiles = await loadChartFiles(written.blocks, options.loadChartFile);
   const slides = toSlides(written, {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,

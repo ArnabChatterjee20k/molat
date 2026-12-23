@@ -9,6 +9,7 @@ import { calloutMarker, readCalloutMarker } from "./callout-marker.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
 import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
+import { contentsLine, contentsLineBlock, isPlainContents } from "./contents-line.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withoutCommentAnchors } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
@@ -72,6 +73,7 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   task_item: ["checked"],
   code_block: ["language"],
   horizontal_rule: noAttrs,
+  table_of_contents: ["depth"],
   image: ["src", "alt", "title", "width", "height", "align", "caption"],
   table: noAttrs,
 };
@@ -81,8 +83,8 @@ class MarkdownWriter {
   /** Whether review markup may be written, so a `{` that could start or end a span in text is escaped. */
   private readonly writesReviewMarkup: boolean;
 
-  /** Every custom block a reader may offer a line to. */
-  private readonly customBlocks: readonly BlockDefinition[];
+  /** Every block a reader may offer a line to. */
+  private readonly lineBlocks: readonly BlockDefinition[];
   private readonly customBlocksByType: ReadonlyMap<string, BlockDefinition>;
 
   /**
@@ -92,7 +94,7 @@ class MarkdownWriter {
   private readonly namedIds: ReadonlySet<BlockId> | null;
 
   constructor(withIds: boolean, namedIds: ReadonlySet<BlockId> | null, writesReviewMarkup: boolean, customBlocks: readonly BlockDefinition[]) {
-    this.customBlocks = customBlocks;
+    this.lineBlocks = [contentsLineBlock, ...customBlocks];
     this.customBlocksByType = new Map(customBlocks.map((definition) => [definition.type, definition]));
     this.withIds = withIds;
     this.namedIds = namedIds;
@@ -150,7 +152,7 @@ class MarkdownWriter {
     // A line doesn't name the block's type, so with ids, where a document reads back exactly, it isn't used, nor for a block a comment has to name.
     const definition = this.withIds ? undefined : this.customBlocksByType.get(block.type);
     if (definition && !this.idComment(path)) {
-      const line = blockLine(definition, block, this.customBlocks);
+      const line = blockLine(definition, block, this.lineBlocks);
       // A list item's first line that starts with a checkbox makes it a task item.
       const isCheckbox = line !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(line);
       if (line !== null && !isCheckbox && (isPlainLine(line) || readsAsParagraphLine(line))) return [line];
@@ -162,8 +164,8 @@ class MarkdownWriter {
         if (!block.content!.length) return [joinSpace("<p></p>", id)];
         const lines = writeInline(block.content!, "block", false, this.writesReviewMarkup).split("\n");
         // A line a custom block would read as itself is written so it reads back as this text.
-        if (lines.length === 1 && this.customBlocks.length > 0) {
-          const text = lineForText(this.customBlocks, lines[0]!, id);
+        if (lines.length === 1) {
+          const text = lineForText(this.lineBlocks, lines[0]!, id);
           const readsAsText = text !== null && (text === lines[0] || stableJson(readInlineMarkdown(text)) === stableJson(readInlineMarkdown(lines[0]!)));
           // A line with a tag in it is never offered, and readers ignore a `<wbr>`.
           lines[0] = readsAsText ? text : `${lines[0]}<wbr>`;
@@ -185,10 +187,12 @@ class MarkdownWriter {
       }
       case "horizontal_rule":
         return id ? [id, "---"] : ["---"];
+      case "table_of_contents":
+        return [joinSpace(contentsLine, id)];
       case "image": {
         const line = joinSpace(writeImage(block.attrs ?? {}), id);
         // An `<img>` tag is never offered to a custom block.
-        return [isTakenLine(this.customBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
+        return [isTakenLine(this.lineBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
       }
       case "blockquote":
         return this.quote(block, path);
@@ -366,6 +370,8 @@ function isNative(block: Block, parentType: string | null): boolean {
       );
     case "horizontal_rule":
       return !block.content && !block.children;
+    case "table_of_contents":
+      return !block.content && !block.children && isPlainContents(attrs);
     case "image":
       return !block.content && !block.children && typeof attrs.src === "string";
     case "blockquote":

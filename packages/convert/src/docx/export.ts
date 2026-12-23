@@ -2,7 +2,7 @@
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isBlockSuggestion, isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, type GridCell, INSERTION_MARK, isAuthor, isBlockSuggestion, isReviewId, isTextRun, tableGrid, type TableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { checkExportSize } from "../export-size.ts";
@@ -164,7 +164,8 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
   // A chart that follows a table is written with the table's data as it is now.
   const suggestionsAs = options.suggestionsAs ?? "original";
   checkExportSize(input.blocks);
-  const doc = resolveChartSources(suggestionsAs === "markup" ? input : withSuggestionsResolved(input, suggestionsAs));
+  // The lines of a table of contents are not links: the file has no bookmarks for them to lead to.
+  const doc = withContentsWritten(resolveChartSources(suggestionsAs === "markup" ? input : withSuggestionsResolved(input, suggestionsAs)), { links: false });
   const ctx: ExportContext = {
     relationships: [
       { id: "rId1", type: relTypes.styles, target: "styles.xml" },

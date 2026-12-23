@@ -60,6 +60,27 @@ describe("<molat-block-menu>", () => {
     expect(anchor.hidden).toBe(true);
   });
 
+  test("sets how deep a selected table of contents goes, and removes it", async () => {
+    const { editor, menu, anchor, isShown, entry, isChosen } = await page();
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "toc", type: "table_of_contents" } }], actor: editor.actor, selectionAfter: { kind: "blocks", blockIds: ["toc"] } });
+    await settle();
+    await isShown();
+    menu.focusFloatingMenu();
+    await settle();
+    expect(isChosen("Headings 1 to 3")).toBe("true");
+    entry("Heading 1").click();
+    await settle();
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ depth: 1 });
+    menu.focusFloatingMenu();
+    await settle();
+    entry("Remove table of contents").click();
+    await settle();
+    expect(types(editor.doc.blocks)).toEqual(types(doc.blocks));
+    expect(anchor.hidden).toBe(true);
+    editor.run("undo");
+    expect(editor.doc.blocks[1]).toMatchObject({ id: "toc", attrs: { depth: 1 } });
+  });
+
   test("sets the tone of the callout the caret is in, in one undo step, and gives the focus back to the text", async () => {
     const { editor, element, menu, putCaret, isShown, entry, isChosen } = await page();
     await putCaret("in-inner");

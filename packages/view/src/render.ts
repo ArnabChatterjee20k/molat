@@ -1,6 +1,7 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { renderCallout } from "./callout.ts";
+import { renderContents } from "./contents.ts";
 import { renderImage } from "./image.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
@@ -114,6 +115,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   heading: (b, d) => ({ dom: element(d, `h${headingLevel(b.attrs)}`) }),
   blockquote: (_b, d) => ({ dom: element(d, "blockquote") }),
   callout: renderCallout,
+  table_of_contents: renderContents,
   bullet_list: (_b, d) => ({ dom: element(d, "ul") }),
   ordered_list: (b, d) => {
     const ol = element(d, "ol");

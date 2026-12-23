@@ -82,6 +82,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | task_list / task_item (checked) | `- [ ] ` / `- [x] ` |
 | code_block (language) | fenced with backticks, info string = language |
 | horizontal_rule | `---` |
+| table_of_contents (depth) | `[TOC]`; see "Table of contents" below |
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
 | image (src, alt, title, width, height, align, caption) | `![alt](src "title")`; `<img …>` when it has any of the others, with `align` ("left", "center", "right") and `caption` in `data-attrs`: `<img src="a.png" width="320" data-attrs='{"align":"center","caption":"A cat"}'>` |
 | table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
@@ -99,6 +100,13 @@ only when the schema has a `callout` container:
 >
 > - Twice
 ```
+
+**Table of contents.** The block says where the list of headings goes, not what is in it, so Markdown holds only
+`[TOC]`, alone on its line, as several Markdown tools write it. `[toc]` and GitLab's `[[_TOC_]]` are read too, unless the text defines it as a link (`[toc]: https://…`).
+`depth` is the deepest heading level listed; 3 when it isn't set. Any other depth uses the fallback syntax. A
+paragraph that holds just that text is written `\[TOC]`. It is read only when the schema has the type. `toHTML` writes a
+`<nav data-type="table_of_contents" data-rendition>` with the list as it is then, and gives each heading it lists an
+`id` to link to; `fromHTML` ignores both and reads the block from its attributes.
 
 **Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is
 `JSON.stringify(spec)` and whose remaining lines are the data as CSV (`writeCsv`, line feeds):
