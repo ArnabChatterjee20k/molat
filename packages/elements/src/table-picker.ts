@@ -6,6 +6,7 @@ import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
+import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 /** Most rows and columns the picker offers. */
 export const PICKER_ROWS = 8;
@@ -124,8 +125,9 @@ export class MolatTablePicker extends EditorElement {
   }
 
   protected update(controller: EditorController): void {
+    if (isReadOnly(controller)) closeForReading(controller, this.#popover(), this.#content);
     const button = this.querySelector("ui-toolbar-button.molat-table-picker-button");
-    button?.toggleAttribute("disabled", !controller.can("insertTable", { ...this.#size, headerRow: true }));
+    button?.toggleAttribute("disabled", !canEdit(controller, "insertTable", { ...this.#size, headerRow: true }));
   }
 
   /** Opens the grid beside the caret instead of a button, and inserts with `options` (they run in the same undo step). */
@@ -157,7 +159,7 @@ export class MolatTablePicker extends EditorElement {
   #insert(size: TableSize): void {
     const controller = this.controller;
     if (!controller) return;
-    const result = controller.run("insertTable", { ...size, headerRow: true }, this.#runOptions);
+    const result = runEdit(controller, "insertTable", { ...size, headerRow: true }, this.#runOptions);
     if (!result.ok) return;
     markInstant(this.#content);
     this.close();

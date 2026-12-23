@@ -343,7 +343,7 @@ function unknownBlockView(block: Block, doc: Document, schema: SchemaSpec | unde
   dom.setAttribute(UNKNOWN_BLOCK_ATTR, "");
   const label = element(doc, "span");
   label.className = "molat-unknown-type";
-  label.textContent = `Unsupported block: ${shownText(block.type, MAX_SHOWN_TYPE_LENGTH)}`;
+  label.textContent = block.type === "" ? "Unsupported block" : `Unsupported block: ${shownText(block.type, MAX_SHOWN_TYPE_LENGTH)}`;
   dom.append(label);
   const text = textPreview(block, MAX_SHOWN_TEXT_LENGTH);
   if (text) {

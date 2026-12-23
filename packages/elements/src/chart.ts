@@ -24,7 +24,7 @@ const STYLE = `
 .tip-line { display: flex; gap: 6px; align-items: baseline; }
 .swatch { flex: none; width: 8px; height: 8px; border-radius: 2px; background: GrayText; }
 .edit { position: absolute; top: 6px; right: 6px; z-index: 2; display: none; padding: 3px 8px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 6px; background: Canvas; color: CanvasText; font: 12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; cursor: pointer; }
-:host([data-editable]) .edit { display: block; opacity: 0; pointer-events: none; }
+:host([data-editable]) .edit { display: var(--molat-chart-edit-display, block); opacity: 0; pointer-events: none; }
 :host([data-editable].molat-selected) .edit, :host([data-editable]:focus-within) .edit, .edit:focus-visible { opacity: 1; pointer-events: auto; }
 @media (hover: hover) and (pointer: fine) { :host([data-editable]:hover) .edit { opacity: 1; pointer-events: auto; } }
 .edit:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 1px; }
@@ -237,7 +237,7 @@ export class MolatChart extends ElementBase {
 
   #askToEdit(): void {
     const blockId = this.getAttribute("data-block-id");
-    if (blockId === null) return;
+    if (blockId === null || this.closest('[aria-readonly="true"]')) return;
     this.dispatchEvent(new CustomEvent(CHART_EDIT_EVENT, { bubbles: true, composed: true, detail: { blockId } }));
   }
 

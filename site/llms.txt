@@ -1,0 +1,54 @@
+# Molat
+
+> Molat is a rich-text editor for the web with its own document engine, web components, real-time collaboration, offline sync, and APIs for agents as well as people.
+
+Use Molat when you want a document editor that people and agents can edit together: every block has a stable id, every change names who made it, and each author undoes only their own changes.
+
+Molat is an early preview. Its packages are not on npm, so you use them from a clone of the repository. Chrome is the only supported browser for now. No license has been chosen yet: all rights are reserved.
+
+## Start here
+
+- [Setup prompt](https://arnabchatterjee20k.github.io/molat/agents.md): the rules for editing a Molat document as Markdown, through code or over MCP. Read this before you edit.
+- [Setup steps](https://arnabchatterjee20k.github.io/molat/setup.md): clone, install, run the playground and start molat-server, with a check after each step.
+- [Introduction](https://arnabchatterjee20k.github.io/molat/docs/index.md): what Molat is and how its parts fit together.
+- [Quick start](https://arnabchatterjee20k.github.io/molat/docs/quick-start.md): the same setup, written for people.
+- [Run the playground](https://arnabchatterjee20k.github.io/molat/docs/run-the-playground.md): what each demo page shows, and Molat Writer.
+
+## For agents
+
+- [Molat for agents](https://arnabchatterjee20k.github.io/molat/docs/agents.md): the three ways an agent can edit, with examples.
+- [Connect an agent over MCP](https://arnabchatterjee20k.github.io/molat/docs/connect-an-agent.md): molat-server's MCP endpoint, its tokens, tools, errors and limits.
+- [Agents and Markdown](https://arnabchatterjee20k.github.io/molat/docs/agents-and-markdown.md): Markdown with block ids, and how to read an edited document back.
+- [Molat Markdown specification](https://raw.githubusercontent.com/ArnabChatterjee20k/molat/main/packages/format/SPEC.md): the full format.
+
+## Concepts
+
+- [Documents and blocks](https://arnabchatterjee20k.github.io/molat/docs/documents-and-blocks.md): the document model.
+- [Transactions and actors](https://arnabchatterjee20k.github.io/molat/docs/transactions-and-actors.md): how a change is made and who made it.
+- [Undo per author](https://arnabchatterjee20k.github.io/molat/docs/undo-per-author.md): what undo takes back.
+- [Schema](https://arnabchatterjee20k.github.io/molat/docs/schema.md): the block, mark and atom types, and custom blocks.
+
+## Guides
+
+- [Collaboration](https://arnabchatterjee20k.github.io/molat/docs/collaboration.md): several people in one document.
+- [Offline sync](https://arnabchatterjee20k.github.io/molat/docs/offline-sync.md): keep edits made offline and send them later.
+- [Bring your own backend](https://arnabchatterjee20k.github.io/molat/docs/bring-your-own-backend.md): connect the editor to a backend you already have.
+- [Git repo or Obsidian vault](https://arnabchatterjee20k.github.io/molat/docs/git-repo-or-obsidian-vault.md): keep documents as Markdown files.
+- [Presentation mode](https://arnabchatterjee20k.github.io/molat/docs/presentation-mode.md): turn a document into slides.
+
+## Reference
+
+- [Packages](https://arnabchatterjee20k.github.io/molat/docs/packages.md): every package and what it does.
+- [molat-server](https://arnabchatterjee20k.github.io/molat/docs/molat-server.md): its routes, tokens and settings.
+- [Backend contracts](https://arnabchatterjee20k.github.io/molat/docs/backend-contracts.md): what a backend provides, type by type.
+
+## Skills
+
+Instructions a coding agent can follow for one job.
+
+- [Write a Molat backend adapter](https://raw.githubusercontent.com/ArnabChatterjee20k/molat/main/packages/backend-conformance/skills/molat-backend-adapter/SKILL.md): connect the editor to your own backend and test it with the conformance kit.
+
+## Changing Molat itself
+
+- [AGENTS.md](https://raw.githubusercontent.com/ArnabChatterjee20k/molat/main/AGENTS.md): the rules for working in the repository. Read this before you open a pull request.
+- [Source code](https://github.com/ArnabChatterjee20k/molat)

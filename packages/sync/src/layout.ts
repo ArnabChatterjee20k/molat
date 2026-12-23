@@ -58,13 +58,39 @@ export function readType(entry: Y.Map<unknown>): string {
   return typeof type === "string" ? type : "";
 }
 
+/** The kind blocks of a type have in the schema (with none, the engine's default one), or undefined for a type it doesn't know. */
+function kindOfType(type: string, schema: SchemaSpec | undefined): BlockKind | undefined {
+  const { blocks } = schema ?? defaultSchemaSpec;
+  return Object.hasOwn(blocks, type) ? blocks[type]!.kind : undefined;
+}
+
+/** Whether an entry's stored kind can't be taken as it is: it is missing or no kind at all, or its type has another. */
+export function isKindInDoubt(entry: Y.Map<unknown>, schema: SchemaSpec | undefined): boolean {
+  const kind = entry.get(field.kind);
+  if (kind !== "text" && kind !== "container" && kind !== "atom") return true;
+  const own = kindOfType(readType(entry), schema);
+  return own !== undefined && own !== kind;
+}
+
 /**
- * Whether a stored block needs a child to be shown: a container of a type the schema knows, which
- * the editor refuses with no children. With no schema, the engine's default one decides (the one an
- * editor created without a schema uses). Types the schema doesn't know hold whatever they hold, none included.
+ * The kind of a block whose stored one is in doubt: what it holds decides, so nothing in it is hidden.
+ * With text of its own it is a text block, else with blocks stored under it a container, else what its type is.
  */
-export function needsChild(entry: unknown, schema: SchemaSpec | undefined): boolean {
-  return entry instanceof Y.Map && readKind(entry) === "container" && isContainerType(readType(entry), schema);
+export function kindByContent(entry: Y.Map<unknown>, schema: SchemaSpec | undefined, holdsText: boolean, holdsBlocks: boolean): BlockKind {
+  if (holdsText) return "text";
+  return holdsBlocks ? "container" : (kindOfType(readType(entry), schema) ?? "atom");
+}
+
+/** Whether the engine takes this as a block's id. A block stored under another id can't be shown. */
+export function isBlockId(id: string): boolean {
+  return id.length > 0 && !id.startsWith("$");
+}
+
+/** The blocks no reader can show because of an id the engine refuses: those, and all stored under them. */
+export function leftOutBlocks(refused: Iterable<BlockId>, storedChildrenOf: (id: BlockId) => Iterable<BlockId>): BlockId[] {
+  const ids = new Set(refused);
+  for (const id of ids) for (const child of storedChildrenOf(id)) ids.add(child);
+  return [...ids];
 }
 
 /** Whether the schema (with none, the engine's default one) knows `type` as a container, which the editor refuses with no children. */
@@ -500,7 +526,7 @@ export function sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
 }
 
 /** A block as stored, without children. `content` is its segment's inlines for a text block. */
-export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[]): Block {
+export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, kind: BlockKind, content: readonly Inline[]): Block {
   const block: { id: BlockId; type: string; attrs?: Attrs; extra?: Attrs; suggestion?: BlockSuggestion; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
   const attrs = readAttrs(entry);
   if (attrs !== undefined) block.attrs = attrs;
@@ -508,7 +534,6 @@ export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: re
   if (extra !== undefined) block.extra = extra;
   const suggestion = readSuggestion(entry);
   if (suggestion !== undefined) block.suggestion = suggestion;
-  const kind = readKind(entry);
   if (kind === "text") block.content = [...content];
   if (kind === "container") block.children = [];
   return block;

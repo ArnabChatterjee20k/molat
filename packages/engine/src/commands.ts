@@ -1906,14 +1906,15 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
  * inserts from the end of the document back, each against the document as it is by then. A join
  * or split whose partner block is gone or out of reach (a concurrent edit) only loses its marker.
  */
-function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], accept: boolean): void {
+export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], accept: boolean): void {
   const moving: SuggestedBlock[] = [];
   const removals: SuggestedBlock[] = [];
   const resolving = new Set(found.map((suggestion) => suggestion.suggestion));
   // Splits made off a block merged away are re-pointed as they go, so a later reject still finds its origin.
   const splits = splitsByOrigin(d);
-  const rejecting: Rejecting = { resolving, splits, places: new Map(), before: new Map(), emptying: new Set() };
-  for (const { blockId, moved } of findBlockSuggestions(view(d).doc)) if (moved !== undefined && !rejecting.places.has(moved)) rejecting.places.set(moved, blockId);
+  const pending = findBlockSuggestions(view(d).doc);
+  const rejecting: Rejecting = { resolving, splits, places: new Map(), before: new Map(), emptying: new Set(), hasJoins: pending.some(({ kind }) => kind === "join") };
+  for (const { blockId, moved } of pending) if (moved !== undefined && !rejecting.places.has(moved)) rejecting.places.set(moved, blockId);
   // Moved blocks go back first, so what else is suggested around them is resolved where it was made.
   if (!accept) {
     for (const { blockId, kind } of found) {
@@ -2021,6 +2022,8 @@ interface Rejecting {
   readonly before: Map<BlockId, BlockId>;
   /** The new containers that blocks were taken out of. */
   readonly emptying: Set<BlockId>;
+  /** Whether a join is suggested anywhere. Without one, no move back has to look past the former places beside it for one. */
+  readonly hasJoins: boolean;
 }
 
 /** The former place that names a block, while it is still there. */
@@ -2143,7 +2146,7 @@ function takeMoveBack(d: Draft, id: BlockId, rejecting: Rejecting): void {
   if (previous) conformContent(d, id, previous.blockType);
   // A join suggested at either place is to the block that is before it now; with another one there, it only loses its marker.
   const first = firstTextIn(moved);
-  const besides = [first, keptTextNear(view(d), id, "after"), from !== undefined && blockOf(view(d), from) ? keptTextNear(view(d), from, "after") : undefined];
+  const besides = !rejecting.hasJoins ? [] : [first, keptTextNear(view(d), id, "after"), from !== undefined && blockOf(view(d), from) ? keptTextNear(view(d), from, "after") : undefined];
   const joins = besides.filter((text): text is Block => text?.suggestion?.kind === "join" && text.id !== id).map((text) => ({ id: text.id, target: keptTextNear(view(d), text.id, "before")?.id }));
   const result = putBack(d, block(d, id), isMove ? {} : { suggestion: moved.suggestion ?? null, keepsType: true, spot: named });
   if (!result.ok) throw new Abort(result.error);

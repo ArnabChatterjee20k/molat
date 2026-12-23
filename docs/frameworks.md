@@ -28,6 +28,7 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | `schema` | none | The schema for the element's own editor. Read when it loads a `doc` or `value`. A new schema reloads the document while it's unedited, or one that failed to load if nothing was typed since. Set `schema` before `doc` (first in JSX): set after, a `molat-error` fires before the document loads. Keep the schema object stable (`useMemo`, a module constant): a new one rebuilds an unedited editor. |
 | `viewOptions` | none | `@molat/view` options (renderers, keymap, input rules). Read when the view mounts. |
 | `docChangeDelay` | `doc-change-delay` | Milliseconds the document must stay unchanged before `molat-doc-change`. Default 300. The property wins over the attribute. |
+| `readOnly` | `readonly` | People can read, select and copy the text but not change it, and the toolbar and menus disable their commands. Switch it at any time; the selection stays. Commands your own code runs on the controller still apply. See [Read-only](accessibility.md#read-only). |
 | `backend` | none | Coming with #104. Set it the same way as `controller`. |
 
 | Event | `detail` | When |
