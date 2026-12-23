@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-/** What a connection may do with a document. Only `edit` may change the Y.Doc today. */
+/** What a connection may do with a document. Over a WebSocket only `edit` may change the document today; over MCP, `comment` and `suggest` may use the tools that comment and suggest. */
 export type Access = "read" | "comment" | "suggest" | "edit";
 
 export const accessLevels: readonly Access[] = ["read", "comment", "suggest", "edit"];
@@ -35,6 +35,11 @@ export interface TokenClaims {
   exp: number;
   /** Optional; "user" when absent. */
   kind?: ActorKind;
+}
+
+/** Whether `access` includes all that `needed` allows: each level allows what the ones before it do. */
+export function allows(access: Access, needed: Access): boolean {
+  return accessLevels.indexOf(access) >= accessLevels.indexOf(needed);
 }
 
 export function canEdit(access: Access): boolean {
