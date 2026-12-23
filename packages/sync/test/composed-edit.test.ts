@@ -115,6 +115,36 @@ describe("edits of one text written together", () => {
     );
   });
 
+  // A comment or suggestion mark is kept beside the text, so an emoji with one on half of it is still one string in Yjs.
+  it.each<[string, Mark, 0 | 1]>([
+    ["a comment on its first half", { type: "comment", attrs: { thread: "t1" } }, 0],
+    ["a comment on its second half", { type: "comment", attrs: { thread: "t1" } }, 1],
+    ["a suggested deletion of its first half", { type: "deletion", attrs: { suggestion: "s1", author } }, 0],
+    ["a suggested deletion of its second half", { type: "deletion", attrs: { suggestion: "s1", author } }, 1],
+  ])("keep an emoji with %s whole when all of it gets the mark and something is typed after it (#983)", (_name, mark, half) => {
+    const seed = seeded([[0, 1].map((i): Inline => ({ text: emoji[i]!, ...(i === half ? { marks: [mark] } : {}) })).concat({ text: "xyz" })]);
+    const ops: Operation[] = [
+      { type: "add_mark", blockId: "p0", from: 0, to: 2, mark },
+      { type: "insert_inline", blockId: "p0", offset: 4, inlines: [{ text: "a" }] },
+    ];
+    const people = [1, 2, 3].map((clientID) => {
+      const ydoc = copyOf(seed, clientID);
+      const editor = createEditor({ doc: read(ydoc), actor: { kind: "user", id: `u${clientID}` } });
+      bindEditor(ydoc, editor, { schema: defaultSchemaSpec });
+      return { ydoc, editor };
+    });
+    const [ann, ben] = people as [(typeof people)[0], (typeof people)[0]];
+    expect(ann.editor.apply({ ops, actor: ann.editor.actor })).toMatchObject({ ok: true });
+    // Someone else types elsewhere in it at the same time.
+    expect(ben.editor.apply({ ops: [{ type: "insert_inline", blockId: "p0", offset: 5, inlines: [{ text: "!" }] }], actor: ben.editor.actor })).toMatchObject({ ok: true });
+    const updates = people.map(({ ydoc }) => Y.encodeStateAsUpdate(ydoc));
+    for (const { ydoc } of people) for (const update of updates) Y.applyUpdate(ydoc, update);
+    for (const { ydoc, editor } of people) {
+      expect(editor.doc.blocks[0]!.content).toEqual([{ text: emoji, marks: [mark] }, { text: "xyaz!" }]);
+      expect(read(ydoc)).toEqual(editor.doc);
+    }
+  });
+
   it("keep every offset the writer's editor has, and store no half of an emoji", () => {
     fc.assert(
       fc.property(fc.array(contentArb, { minLength: 1, maxLength: 3 }), fc.array(stepArb, { minLength: 2, maxLength: 20 }), (contents, steps) => {

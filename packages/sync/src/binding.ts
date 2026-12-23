@@ -54,7 +54,7 @@ import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, isSameKey, type Placement, type Placer, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
 import { ComposedEdit } from "./composed-edit.ts";
-import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
+import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, joinedRetains, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 import { deltaOf, isShownContent } from "./text-delta.ts";
 
@@ -1081,10 +1081,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const edit = ({ key, text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
     const { formatting, writes } = splitReviewMarks(delta);
     const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
-    // A trailing plain retain changes nothing, and a walk over it would only split Yjs items.
-    let end = formatting.length;
-    while (end > 0 && isPlainRetain(formatting[end - 1]!)) end--;
-    const changes = formatting.slice(0, end).filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0));
+    // Yjs cuts its string wherever a retain ends. Without the review marks, that can be between the halves of an emoji.
+    const changes = joinedRetains(formatting.filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0)));
     const plainAt = plainInsertAt(changes, !text._hasFormatting);
     if (plainAt !== undefined) {
       // Only boundaries and end markers at one place (a split), or typing without marks: Yjs finds the place through its
