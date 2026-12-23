@@ -89,7 +89,8 @@ export class ComposedEdit {
       if (last !== undefined && sameAttributes(last.stored, stored)) deleted[deleted.length - 1] = { ...last, size: last.size + size };
       else deleted.push({ kind: "deleted", size, stored });
     }
-    this.#after.push(...deleted.reverse());
+    // One by one: a paragraph can have more runs than a call takes arguments.
+    for (const part of deleted.reverse()) this.#after.push(part);
     this.#length -= length;
     return true;
   }

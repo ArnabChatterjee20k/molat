@@ -191,6 +191,13 @@ describe("edits of one text written together", () => {
     expect(read(peer)).toEqual(read(writer));
   });
 
+  it("replace a paragraph of 130,000 formatted runs at once", () => {
+    const runs = 130_000;
+    const ydoc = copyOf(seeded([Array.from({ length: runs }, (_, i): Inline => (i % 2 === 0 ? { text: "a" } : { text: "b", marks: [{ type: "bold" }] }))]), 1);
+    write(ydoc, [[{ type: "remove_inline", blockId: "p0", offset: 0, length: runs }, { type: "insert_inline", blockId: "p0", offset: 0, inlines: [{ text: "z" }] }]]);
+    expect(read(ydoc).blocks[0]!.content).toEqual([{ text: "z" }]);
+  });
+
   it("keep what someone else types into the same text at the same time", () => {
     const seed = seeded([[{ text: "one two three" }]]);
     const [writer, peer] = [copyOf(seed, 1), copyOf(seed, 2)];
