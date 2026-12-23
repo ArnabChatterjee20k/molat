@@ -1,5 +1,6 @@
 export {
   mountView,
+  takesPaste,
   type EditorView,
   type InputMode,
   type PasteLoss,

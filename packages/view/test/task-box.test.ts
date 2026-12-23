@@ -83,4 +83,29 @@ describe("to-do boxes", () => {
     el.dispatchEvent(press);
     expect([isTicked("a"), press.defaultPrevented]).toEqual([!readOnly, !readOnly]);
   });
+
+  it("Mod+Enter and a click change nothing, and say why, when someone else already suggested a tick", () => {
+    const refused: string[] = [];
+    const { el, editor, view, box, isTicked } = mount({ onEditRefused: ({ command, error }) => refused.push(`${command} ${error.code}`) });
+    const suggestion = { kind: "set", suggestion: "s1", author: { kind: "user", id: "someone-else" }, previous: { blockType: "task_item" } } as const;
+    editor.apply({ ops: [{ type: "set_block", blockId: "a", attrs: { checked: true }, suggestion }], actor: { kind: "user", id: "someone-else" } });
+    editor.run("setSuggesting", { on: true });
+    view.focus();
+    const before = editor.doc;
+    const press = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true });
+    el.dispatchEvent(press);
+    box("a").click();
+    expect(editor.doc).toEqual(before);
+    expect([press.defaultPrevented, isTicked("a"), box("a").checked]).toEqual([true, true, true]);
+    expect(refused).toEqual(["toggleChecked suggestion_unsupported", "toggleChecked suggestion_unsupported"]);
+  });
+
+  it("Mod+Enter outside a to-do list is left to the browser", () => {
+    const { el, editor, view } = mount({ onEditRefused: () => expect.unreachable() });
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "text", type: "paragraph", content: [{ text: "x" }] } }], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "text", offset: 0 }, head: { blockId: "text", offset: 0 } } });
+    view.focus();
+    const press = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true });
+    el.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(false);
+  });
 });

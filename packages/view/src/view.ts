@@ -165,7 +165,26 @@ export interface EditorView {
 
 /** Renders `controller.doc` into `element` and turns input in it into controller commands. */
 export function mountView(element: HTMLElement, controller: EditorController, options: ViewOptions = {}): EditorView {
-  return new View(element, controller, options);
+  const view = new View(element, controller, options);
+  mountedViews.set(element, view);
+  return view;
+}
+
+const mountedViews = new WeakMap<EventTarget, View>();
+
+/**
+ * Whether the view that is `surface`, or is inside it, takes a paste in it as an edit of its own text. Not while an
+ * input method composes or the view is read-only, nor from a control inside a custom block, which takes the paste itself.
+ * For UI around the view that handles some pastes before it does.
+ */
+export function takesPaste(surface: Element, event: Event): boolean {
+  let view: View | undefined;
+  // The outermost view, when a custom block has an editor of its own in it: that one is a control to this one.
+  for (const target of event.composedPath()) {
+    view = mountedViews.get(target) ?? view;
+    if (target === surface) return view?.takesPaste(event) ?? false;
+  }
+  return false;
 }
 
 /**
@@ -407,6 +426,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   destroy(): void {
+    if (mountedViews.get(this.root) === this) mountedViews.delete(this.root);
     clearTimeout(this.#commitTimer);
     this.showFoundText([]);
     clearTimeout(this.#pressTimer);
@@ -836,6 +856,19 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return result.ok;
   }
 
+  /** Runs a key's command. Returns whether the browser may act on the key instead: not when only suggestion mode is in the way. */
+  #isLeftToBrowser({ command, args, fallThrough }: KeyBinding): boolean {
+    if (!fallThrough || (this.#isReadOnly && command !== READING_COMMAND)) {
+      this.run(command, args);
+      return fallThrough === true;
+    }
+    const result = this.controller.run(command, args);
+    if (result.ok) return false;
+    if (result.error.code !== "suggestion_unsupported") return true;
+    this.#tellRefused({ command, error: result.error });
+    return false;
+  }
+
   #tellRefused(refused: RefusedEdit): void {
     try {
       this.#onEditRefused?.(refused);
@@ -946,9 +979,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
     const first = blocks?.[0];
     if (!blocks || !first) return "only lines";
-    // Plain text takes the look of the block it goes into, so an empty heading stays one.
+    // Plain text takes the look of the block it goes into, the first one selected, so an empty heading stays one.
     const { selection } = this.controller;
-    const target = selection?.kind === "text" ? this.tree.get(selection.head.blockId)?.block : undefined;
+    const ends = selection?.kind === "text" ? [this.tree.get(selection.anchor.blockId), this.tree.get(selection.head.blockId)] : [];
+    const isMadeUpwards = !!ends[0] && !!ends[1] && !!(ends[0].dom.compareDocumentPosition(ends[1].dom) & Node.DOCUMENT_POSITION_PRECEDING);
+    const target = ends[isMadeUpwards ? 1 : 0]?.block;
     const isPlainLine = first.type === (this.#schema?.defaultBlock ?? "paragraph") && first.attrs === undefined;
     if (isPlainLine && target?.content?.length === 0) blocks = [{ ...first, type: target.type }, ...blocks.slice(1)];
     const pasted = this.controller.run("insertContent", { blocks });
@@ -993,8 +1028,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const binding = this.#keymap.get(keyNameOf(event, this.#isApple));
     if (!binding) return false;
     this.readDOMSelection();
-    const ok = this.run(binding.command, binding.args, binding.fallThrough);
-    if (!ok && binding.fallThrough) return false;
+    if (this.#isLeftToBrowser(binding)) return false;
     event.preventDefault();
     return true;
   }
@@ -1294,8 +1328,12 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return true;
   }
 
+  takesPaste(event: Event): boolean {
+    return !this.#isReadOnly && !this.isComposing && !this.#isFromCustomElement(event);
+  }
+
   #onPaste(event: ClipboardEvent): void {
-    if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
+    if (!this.takesPaste(event)) return;
     event.preventDefault();
     this.#commitComposition();
     this.readDOMSelection();

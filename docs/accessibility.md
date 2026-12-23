@@ -81,7 +81,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+F | Opens the [find bar](#find-bar) (when the page has one for this editor), with the selected text to find |
 | Mod+Alt+F | Opens the find bar with the replace field |
 | Mod+G or F3, with Shift for the one before | Opens the find bar with what it last looked for, at the match after the caret |
-| Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
+| Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual. In suggestion mode, a list item that can't be suggested to move stays where it is, the focus stays in the text, and the refused-edit message says why |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | `> ` | Quote |
@@ -91,7 +91,8 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | `:` and two letters | Opens the emoji menu (when the page has one for this editor); `:name:` written in full becomes the emoji |
 
 A click on a to-do item's box ticks it too, and leaves the focus and the caret where they are. The boxes are named
-"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back.
+"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back. When someone else already
+suggested a change to the item, Mod+Enter and a click change nothing, and the refused-edit message says why.
 
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
