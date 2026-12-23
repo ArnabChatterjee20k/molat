@@ -120,7 +120,10 @@ the end marker where its text starts names it (`joined-text.ts`):
 - **The empty line of a former place is kept the same way (#1122).** It goes when the move is accepted, rejected or undone, which
   is nobody's choice to remove what someone else is typing there. So `remove_block` leaves its entry with `joined: true`, without its
   suggestion, and its boundary. Text that arrives under that boundary is loose text, and shows as a line of its own where the
-  former place was. If the line is put back while it is still empty (undo), its new entry has the same `text` and `boundary`, so the
+  former place was. A list item (or other container) that kept a former place and holds only such lines also keeps its entry, without its
+  suggestion and not marked `removed`: like any container left empty, it shows again only once a line in it does. So the words
+  stay an item of the list, as when they had arrived first. If someone removes the list, or another block around it, on purpose,
+  the words stay as a line where that block was. If the line is put back while it is still empty (undo), its new entry has the same `text` and `boundary`, so the
   text shows there. Each resolved move leaves one such entry per empty line, with its boundary and end marker.
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.

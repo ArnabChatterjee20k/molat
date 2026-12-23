@@ -59,7 +59,7 @@ describe("text typed in a moved block's former place, while someone else resolve
     type("typed");
     resolve("acceptSuggestion");
     expect(settled()).toEqual([
-      { bullet_list: [{ list_item: ["one"] }, { list_item: ["two", "typed"] }, { list_item: ["three", { bullet_list: [{ list_item: ["four"] }] }] }] },
+      { bullet_list: [{ list_item: ["one"] }, { list_item: ["two", { bullet_list: [{ list_item: ["typed"] }] }] }, { list_item: ["three", { bullet_list: [{ list_item: ["four"] }] }] }] },
       "end",
     ]);
     // It is a line like any other: nothing is pending on it, and both can go on in it.
@@ -97,6 +97,34 @@ describe("text typed in a moved block's former place, while someone else resolve
       const text = JSON.stringify(settled());
       for (const word of ["one", "two", "three", "four", "typed"]) expect(text, steps.join()).toContain(word);
     }
+  });
+
+  it("ends as when the words had arrived before the move is resolved (#1286)", () => {
+    const flat = [list("l", item("a", "one"), item("b", "two"), item("c", "five")), p("last", "end")];
+    const nested = [list("l", item("a", "one"), item("b", "two", list("n", item("x", "three"))), item("c", "five")), p("last", "end")];
+    for (const [blocks, id, command] of [[flat, "b", "indent"], [nested, "b", "indent"], [outline, "c", "outdent"], [outline, "d", "outdent"]] as const) {
+      for (const end of ["acceptSuggestion", "rejectSuggestion"] as const) {
+        const [heard, unheard] = [true, false].map((isHeard) => {
+          const { ben, type, settled, resolve } = moved(blocks, id, `${id}-text`, command);
+          type("typed");
+          if (isHeard) settled();
+          resolve(end);
+          const ended = settled();
+          // Whoever types goes on in the same place.
+          expect(ben.run("splitBlock").ok).toBe(true);
+          expect(ben.run("insertText", { text: "more" }).ok).toBe(true);
+          return [ended, settled()];
+        });
+        expect(unheard, `${command} ${id} ${end}`).toEqual(heard);
+      }
+    }
+  });
+
+  it("stays in the middle of the list when an item was indented", () => {
+    const { type, settled, resolve } = moved([list("l", item("a", "one"), item("b", "two"), item("c", "five")), p("last", "end")], "b", "b-text", "indent");
+    type("typed");
+    resolve("acceptSuggestion");
+    expect(settled()).toEqual([{ bullet_list: [{ list_item: ["one", { bullet_list: [{ list_item: ["two"] }] }] }, { list_item: ["typed"] }, { list_item: ["five"] }] }, "end"]);
   });
 
   it("leaves nothing to see when nobody types there", () => {

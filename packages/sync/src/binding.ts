@@ -1740,7 +1740,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const staysStored = isStoredEmpty(id);
     const keptPlaces: [BlockId, StoredPosition][] = [];
     // Nobody chose to remove what is typed there: such a line stays stored as a joined one does, so text someone else is typing in it shows it again.
-    const formerPlacesInside = new Set(isJoin || staysStored ? [] : shownSubtree(id).filter(isEmptyFormerPlace));
+    const keptInside = new Set(isJoin || staysStored ? [] : shownSubtree(id).filter(isEmptyFormerPlace));
+    // The item around such lines stays as a container left empty does: with one of them shown again it shows too, where it was.
+    if (keptInside.size > 0 && suggestionOf(id)?.moved !== undefined) {
+      const inside = shownSubtree(id);
+      if (inside.every((each) => keptInside.has(each) || needsStoredChild(each))) for (const each of inside) keptInside.add(each);
+    }
     for (const removed of shownSubtree(id).reverse()) {
       if (!staysStored) {
         for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
@@ -1750,16 +1755,19 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const entry = storedEntries.get(removed)!;
         const kind = kindNow(removed);
         if (isJoin && readKind(entry) === "text") entry.set(field.joined, true);
-        else if (formerPlacesInside.has(removed)) {
-          entry.set(field.joined, true);
-          if (suggestionOf(removed) !== undefined) writeSuggestion(entry, null);
+        else if (keptInside.has(removed)) {
+          if (kind === "text") entry.set(field.joined, true);
+          if (suggestionOf(removed) !== undefined) {
+            writeSuggestion(entry, null);
+            storeSuggestion(removed, entry, undefined);
+          }
         } else if (kind === "container" && readKind(entry) === "container") {
           markRemoved(entry);
           keptPlaces.push([removed, { parent: readParent(entry), order: readOrder(entry) }]);
         } else entries.delete(removed);
       }
       unplace(removed);
-      if (!staysStored) setStored(removed, undefined);
+      if (!staysStored && !(keptInside.has(removed) && needsStoredChild(removed))) setStored(removed, undefined);
       childrenOf.delete(removed);
     }
     for (const [removed, position] of keptPlaces) setRemovedPlace(removed, position);
