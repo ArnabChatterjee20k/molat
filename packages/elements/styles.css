@@ -833,6 +833,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-chart-error,
+.molat-chart-origin,
 .molat-chart-note {
   margin: 0;
   font-weight: 400;
@@ -843,6 +844,7 @@ molat-toolbar .molat-bar {
   color: var(--molat-danger);
 }
 
+.molat-chart-origin,
 .molat-chart-note {
   color: var(--molat-text-muted);
 }
@@ -1439,6 +1441,7 @@ molat-editor figure img {
   overflow: hidden;
   padding: 6cqh 7cqw;
   background: var(--molat-slide-background);
+  color: var(--molat-slide-color);
   font: 400 4.2cqh/1.4 var(--molat-slide-font);
   user-select: text;
 }
@@ -1458,6 +1461,92 @@ molat-editor figure img {
 
 .molat-slide-body a {
   color: var(--molat-slide-accent);
+}
+
+.molat-slide-body {
+  --molat-chart-data-display: none;
+}
+
+.molat-slide-body molat-chart {
+  margin: 0.6em 0;
+  padding: 0;
+}
+
+.molat-slide-body .molat-table > table {
+  min-width: 50%;
+}
+
+.molat-slide-body :is(td, th) > :first-child {
+  margin-top: 0;
+}
+
+.molat-slide-body :is(td, th) > :last-child {
+  margin-bottom: 0;
+}
+
+/* The editor skips drawing blocks that are off screen; a slide is measured and shown whole. */
+.molat-slide-body.molat-view > .molat-top {
+  content-visibility: visible;
+}
+
+.molat-slide-body :is(ul, ol) {
+  padding-inline-start: 1.6em;
+}
+
+.molat-slide-body li > p {
+  margin: 0.4em 0;
+}
+
+.molat-slide-body blockquote {
+  margin: 0.8em 0;
+  padding-inline-start: 0.8em;
+  border-inline-start: 0.15em solid color-mix(in srgb, currentColor 25%, transparent);
+  color: var(--molat-slide-muted);
+}
+
+.molat-slide-body blockquote > :first-child {
+  margin-top: 0;
+}
+
+.molat-slide-body blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* The boxes can't be ticked here, but they are content, so they aren't greyed out. */
+.molat-slide-body [data-task-box] {
+  appearance: none;
+  border: 0.1em solid var(--molat-slide-muted);
+  border-radius: 0.2em;
+}
+
+.molat-slide-body [data-task-box]:checked {
+  border-color: var(--molat-slide-accent);
+  background: var(--molat-slide-accent);
+}
+
+.molat-slide-body [data-task-box]:checked::before {
+  content: "";
+  display: block;
+  width: 0.25em;
+  height: 0.5em;
+  margin: 0.05em auto 0;
+  border: solid var(--molat-slide-background);
+  border-width: 0 0.12em 0.12em 0;
+  transform: rotate(45deg);
+}
+
+.molat-slide-body pre {
+  padding: 0.6em 0.8em;
+  border-radius: 0.3em;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: 0.85em;
+}
+
+.molat-slide-body :not(pre) > code {
+  padding: 0.05em 0.25em;
+  border-radius: 0.2em;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  font-size: 0.9em;
 }
 
 .molat-slide-body img {
@@ -1804,6 +1893,28 @@ molat-editor {
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* What of a paste was left out: kept in sight in a long document until the next edit. No motion. */
+.molat-paste-notice {
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  box-shadow: var(--molat-shadow);
+  color: var(--molat-text);
+  font: 13px/1.4 var(--molat-font);
+}
+
+.molat-paste-notice:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
 }
 
 /* The answer still arriving: the unfinished text and a Cancel button, under the editor. No motion. */

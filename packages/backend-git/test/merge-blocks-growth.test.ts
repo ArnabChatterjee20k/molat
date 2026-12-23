@@ -40,3 +40,26 @@ test("a long list both sides added items to merges in steps that grow linearly",
   const growth = measureGrowth(() => mergeByBlock(...small), () => mergeByBlock(...large));
   expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
 });
+
+/** A document of `count` paragraphs as base, ours and theirs: each side changes, adds and deletes different ones. */
+const smallBlocks = (count: number): [Doc, Doc, Doc] => {
+  const side = (which: number, text: string): Doc => ({
+    blocks: Array.from({ length: count }, (_, index) => index).flatMap((index) => {
+      if (index % 8 === which + 4) return [];
+      const own = para(`b${index}`, index % 8 === which ? text : "same");
+      return index % 8 === which + 2 ? [own, para(`${text}${index}`, "new")] : [own];
+    }),
+  });
+  return [side(-8, "base"), side(0, "ours"), side(1, "theirs")];
+};
+
+test("a document of many small blocks, changed, added to and deleted from on each side, merges in steps that grow linearly", () => {
+  const small = smallBlocks(1_000);
+  const large = smallBlocks(8_000);
+  const merged = mergeByBlock(...large)!;
+  expect(merged.conflicts).toEqual([]);
+  // Each side deletes an eighth of the blocks and adds as many.
+  expect(merged.doc.blocks).toHaveLength(8_000);
+  const growth = measureGrowth(() => mergeByBlock(...small), () => mergeByBlock(...large));
+  expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+});

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { blockIn, expect, openPage, test } from "./fixtures.ts";
+import { expect, openDemo, surfaceOf, test } from "./fixtures.ts";
 
 /** Collects the site's own files that didn't load, which is what a path that only works from the root causes. */
 function missingFiles(page: Page): string[] {
@@ -13,19 +13,19 @@ function missingFiles(page: Page): string[] {
 
 test("the landing page's demo runs from a subfolder", async ({ page, inputMode }) => {
   const missing = missingFiles(page);
-  const opening = await openPage(page, inputMode);
-  const title = blockIn(opening, "title");
-  await title.click({ position: { x: 5, y: 20 } });
-  await page.keyboard.press("Home");
-  await page.keyboard.type("Typed. ");
-  await expect(title).toHaveText(/^Typed. People/);
+  await openDemo(page, inputMode);
+  const title = surfaceOf(page).locator('[data-block-id="h1"]');
+  await title.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" typed");
+  await expect(title).toHaveText("Q3 launch plan typed");
   expect(missing).toEqual([]);
 });
 
 test("Molat Writer runs from a subfolder, reached from the landing page", async ({ page }) => {
   const missing = missingFiles(page);
   await page.goto("");
-  await page.getByRole("link", { name: "Open Molat Writer" }).click();
+  await page.getByRole("link", { name: "Try Molat Writer" }).first().click();
   const notes = page.locator('[data-block-id="notes"]');
   await notes.click();
   await page.keyboard.press("End");
@@ -64,6 +64,39 @@ test("the playground's other pages open from the hosted copy, and embeds says it
   await expect(page.locator("#no-server")).toBeVisible();
   await expect(page.locator("molat-embed")).toHaveCount(4);
   expect(missing).toEqual([]);
+});
+
+test("every download button of the playground saves its file from the hosted copy (#994)", async ({ page }) => {
+  const missing = missingFiles(page);
+  for (const [path, button, file, start] of [
+    ["playground/", "Download EPUB", "document.epub", "PK"],
+    ["playground/present.html", "Download PDF", "deck.pdf", "%PDF"],
+    ["playground/present.html", "Download PPTX", "deck.pptx", "PK"],
+  ] as const) {
+    await page.goto(path);
+    const download = page.waitForEvent("download", { timeout: 10_000 });
+    await page.getByRole("button", { name: button, exact: true }).click();
+    // The page's errors say more than a download that never came.
+    const saved = await download.catch(() => null);
+    expect(missing, button).toEqual([]);
+    expect(saved?.suggestedFilename()).toBe(file);
+    expect(readFileSync(await saved!.path(), "latin1").slice(0, start.length)).toBe(start);
+  }
+});
+
+test("a download that can't be made says so, and works when pressed again", async ({ page }) => {
+  await page.goto("playground/present.html");
+  // As without a network: the converter is a file of its own, loaded on the press.
+  const converter = /\/_app\/[^/]+\.js$/;
+  await page.route(converter, (route) => route.abort());
+  const button = page.getByRole("button", { name: "Download PPTX", exact: true });
+  await button.click();
+  await expect(page.getByRole("status").filter({ hasText: "deck.pptx" })).toHaveText("deck.pptx could not be made. Try again.");
+  await page.unroute(converter);
+  const download = page.waitForEvent("download");
+  await button.click();
+  expect((await download).suggestedFilename()).toBe("deck.pptx");
+  await expect(page.locator("#file-status")).toHaveText("");
 });
 
 test("the copy button copies the setup prompt, and the files agents read are served next to the pages", async ({ page, context }) => {

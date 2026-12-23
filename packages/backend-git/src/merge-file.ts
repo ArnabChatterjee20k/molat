@@ -18,10 +18,19 @@ export function mergeIntoFile(baseText: string, ours: Doc, currentText: string, 
     const base = { ...readMarkdownFile(baseText, readOptions), writtenTwice: idsWrittenTwice(baseText) };
     const theirs = { ...readMarkdownFile(currentText, readOptions), writtenTwice: idsWrittenTwice(currentText) };
     if (editsUnsureBlock(base, normalisedOurs, theirs)) return null;
-    return mergeByBlock(base.doc, normalisedOurs, theirs.doc, readOptions.schema);
+    const merge = mergeByBlock(base.doc, normalisedOurs, theirs.doc, readOptions.schema);
+    return merge && withoutStandIn(merge, theirs.doc, currentText);
   } catch (error) {
     // A file that can't be read is no base for a merge.
     if (isBackendError(error) && (error.kind === "invalid" || error.kind === "too-large")) return null;
     throw error;
   }
+}
+
+/** The merge without the empty block that reading a file with nothing in it gives, when other blocks are left. */
+function withoutStandIn(merge: BlockMerge, theirs: Doc, currentText: string): BlockMerge {
+  const [only] = theirs.blocks;
+  const isStandIn = theirs.blocks.length === 1 && only!.type === "paragraph" && only!.content?.length === 0 && !only!.attrs && !currentText.includes(only!.id);
+  if (!isStandIn || merge.doc.blocks.length < 2) return merge;
+  return { ...merge, doc: { ...merge.doc, blocks: merge.doc.blocks.filter((block) => block.id !== only!.id) } };
 }

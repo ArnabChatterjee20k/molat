@@ -162,11 +162,13 @@ function peerFrom(clientId: number, state: unknown, now: number): PresencePeer |
 
 function actorFrom(value: unknown): Actor | null {
   if (!isRecord(value)) return null;
-  const { id, kind } = value;
+  const { id, kind, model, runId } = value;
   if (typeof id !== "string" || id === "" || id.length > maxActorIdLength) return null;
   if (typeof kind !== "string" || !actorKinds.has(kind)) return null;
-  return { id, kind: kind as Actor["kind"] };
+  return { id, kind: kind as Actor["kind"], ...(isShortString(model) ? { model } : {}), ...(isShortString(runId) ? { runId } : {}) };
 }
+
+const isShortString = (value: unknown): value is string => typeof value === "string" && value.length <= maxActorIdLength;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

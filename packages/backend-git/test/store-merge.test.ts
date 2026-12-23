@@ -453,6 +453,35 @@ describe("the search for the text the editor loaded", () => {
   });
 });
 
+describe("merging into a file that was emptied outside the editor", () => {
+  test("the editor's new block is all that is left, with no empty paragraph before it", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", { blocks: [para("a", "one"), para("b", "two")] }, null);
+    editOutside(repo, "note.md", readFileSync(join(repo.root, "note.md"), "utf8"), "");
+    await store.save("note", notes("one", "two", "three"), version);
+    expect((await store.load("note"))!.doc).toEqual({ blocks: [para("c", "three")] });
+  });
+
+  test.each([["#\n", "heading"], ["```\n```\n", "code_block"]])("an empty block written there, %j, stays", async (written, type) => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", { blocks: [para("a", "one"), para("b", "two")] }, null);
+    editOutside(repo, "note.md", readFileSync(join(repo.root, "note.md"), "utf8"), written);
+    await store.save("note", notes("one", "two", "three"), version);
+    expect((await store.load("note"))!.doc.blocks.map((block) => block.type)).toEqual([type, "paragraph"]);
+  });
+
+  test("with nothing new in the editor, the document is empty and can be opened", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", { blocks: [para("a", "one")] }, null);
+    editOutside(repo, "note.md", readFileSync(join(repo.root, "note.md"), "utf8"), "");
+    await store.save("note", { blocks: [para("a", "one")] }, version);
+    expect((await store.load("note"))!.doc.blocks).toEqual([{ id: expect.any(String), type: "paragraph", content: [] }]);
+  });
+});
+
 describe("merging is opt-in", () => {
   test("by default a stale save is a conflict, even when the outside edit and the editor's edit are in different blocks", async () => {
     const repo = newRepo();
