@@ -22,6 +22,7 @@
       .pane-title button { font: inherit; font-size: 12px; }
       .waiting-changes { font-size: 12px; color: var(--page-muted); }
       .pane-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+      .file-status { font-size: 12px; color: var(--page-muted); }
       .read-only-toggle { font-size: 12px; color: var(--page-muted); }
       /* By class: headings in the documents are h2 elements too. */
       .pane-title .pane-name { margin-inline-end: auto; }
@@ -60,6 +61,7 @@
           <button type="button" id="stream-sample" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Stream sample answer</button>
           <button type="button" id="download-epub" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Download EPUB</button>
           <label class="read-only-toggle"><input type="checkbox" id="read-only-toggle" /> Read-only</label>
+          <span id="file-status" class="file-status" role="status"></span>
         </div>
         <molat-toolbar link-popover="pane-a-links" comment-popover="pane-a-comments" aria-label="Ana's formatting"></molat-toolbar>
         <molat-find-bar></molat-find-bar>

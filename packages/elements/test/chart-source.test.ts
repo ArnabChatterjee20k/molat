@@ -50,6 +50,16 @@ const noteOf = (element: MolatChart): { text: string; isShown: boolean } => {
   return { text: note.textContent!, isShown: !note.hidden };
 };
 
+describe("a chart that follows a URL", () => {
+  it("draws the data the block stores, without a note", () => {
+    const { editor, chartElement } = mount();
+    editor.apply({ ops: [{ type: "set_block", blockId: "c", attrs: { spec, csv: "Region,Sales\nWest,7\n", source: { url: "https://data.example/sales.csv" } } }], actor: user });
+    expect(dataOf(chartElement())).toContain("West");
+    expect(chartElement().sourceState).toBeNull();
+    expect(noteOf(chartElement()).isShown).toBe(false);
+  });
+});
+
 describe("a chart that follows a table", () => {
   it("draws the table, not the stored data, and redraws when a cell changes", () => {
     const { editor, chartElement } = mount();
@@ -194,7 +204,11 @@ describe("a chart that follows a table", () => {
     expect(editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
   });
 
-  it("does not write a change that arrives through sync, and both documents agree once the writer's change arrives", () => {
+  it.each([
+    ["the sync actor", { kind: "system", id: "sync" }],
+    ["the person who made it", { kind: "user", id: "ana" }],
+    ["this editor's own actor, from another tab", { kind: "user", id: "peer" }],
+  ] as const)("does not write a change that arrives through sync as %s, and both documents agree once the writer's change arrives", (_, actor) => {
     const { editor } = mount();
     const peer = createEditor({ blocks: [chartBlock], doc: { blocks: [sales, chart] }, actor: { kind: "user", id: "peer" } });
     const peerElement = document.createElement("div");
@@ -206,12 +220,12 @@ describe("a chart that follows a table", () => {
       heard.push(change.actor.id);
       if (change.docChanged) peerFollower.update(change);
     });
-    // As the sync binding delivers them: by its own actor, outside the history.
+    // As the sync binding delivers them, outside the history.
     editor.subscribe((change) => {
-      peer.applyRemote({ ops: change.transaction.ops, actor: { kind: "system", id: "sync" }, addToHistory: false });
+      peer.applyRemote({ ops: change.transaction.ops, actor, addToHistory: false });
     });
     editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
-    expect(heard).toEqual(["sync", "sync"]);
+    expect(heard).toEqual([actor.id, actor.id]);
     expect(peer.doc).toEqual(editor.doc);
     expect(peer.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
     peerFollower.stop();
