@@ -47,6 +47,20 @@ function textEdit(text: string): Uint8Array {
   return Y.encodeStateAsUpdate(doc);
 }
 
+/**
+ * What a value read from a document holds. A shared type or an embedded document is itself an object that
+ * leads to the document it is in, whose client id, guid and listeners differ between two copies.
+ */
+function heldBy(value: unknown): unknown {
+  if (value instanceof Y.Doc) return { guid: value.guid, meta: value.meta, gc: value.gc, autoLoad: value.autoLoad, shouldLoad: value.shouldLoad, names: [...value.share.keys()] };
+  if (value instanceof Y.Text) return { type: value.constructor.name, delta: value.toDelta().map((op: { insert: unknown }) => ({ ...op, insert: heldBy(op.insert) })) };
+  if (value instanceof Y.Map) return { type: value.constructor.name, entries: new Map([...value.entries()].map(([key, each]) => [key, heldBy(each)])) };
+  if (value instanceof Y.Array) return { type: value.constructor.name, items: value.toArray().map(heldBy) };
+  if (value instanceof Y.XmlElement) return { type: value.constructor.name, name: value.nodeName, attributes: value.getAttributes(), items: value.toArray().map(heldBy) };
+  if (value instanceof Y.XmlFragment) return { type: value.constructor.name, items: value.toArray().map(heldBy) };
+  return value;
+}
+
 /** What a new room finds in the store. */
 async function storedText(store: DocumentStore): Promise<string> {
   const room = await Room.load("d", store, options, createMetrics());
@@ -682,7 +696,7 @@ describe("a room that can't store a change it holds", () => {
     text.insertEmbed(2, { i: 1 });
     base.getMap("map").set("a", new Y.Text("zz"));
     base.getArray("list").delete(0, 2);
-    const contentOf = (doc: Y.Doc) => [doc.getText("body").toDelta(), doc.getMap("map").toJSON(), doc.getArray("list").toJSON()];
+    const contentOf = (doc: Y.Doc) => [doc.getText("body"), doc.getMap("map"), doc.getArray("list")].map(heldBy);
     const change = fc.record({ at: fc.nat(), byte: fc.oneof(fc.nat(11), fc.nat(255)) });
     await fc.assert(
       fc.asyncProperty(fc.nat(updates.length - 1), fc.array(change, { minLength: 1, maxLength: 3 }), async (index, changes) => {
@@ -703,8 +717,29 @@ describe("a room that can't store a change it holds", () => {
         }
         await room.close();
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // These bytes turn the text "abc" into an array, which the text then holds.
+        examples: [[0, [{ at: 1996096908, byte: 0 }, { at: 1689056604, byte: 135 }]]],
+      },
     );
+  });
+
+  it("is compared by what the shared types and documents in it hold", () => {
+    const withValue = (make: () => unknown): unknown => {
+      const doc = new Y.Doc();
+      doc.getText("body").insertEmbed(0, make() as object);
+      return heldBy(doc.getText("body"));
+    };
+    const array = (...items: number[]) => () => Y.Array.from(items);
+    const text = (content: string) => () => new Y.Text(content);
+    const element = (name: string) => () => new Y.XmlElement(name);
+    const embedded = (guid: string) => () => new Y.Doc({ guid });
+    for (const [one, other] of [[array(1), array(2)], [text("a"), text("b")], [element("a"), element("b")], [embedded("a"), embedded("b")]] as const) {
+      expect(withValue(one)).toEqual(withValue(one));
+      expect(withValue(one)).not.toEqual(withValue(other));
+    }
+    expect(withValue(array())).not.toEqual(withValue(text("")));
   });
 });
 
