@@ -5,7 +5,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { hiddenMarker, randomDocWithUnknown, seeded } from "../../../test-support/unknown-content.ts";
-import { exportDocx, exportPptx, importDocx } from "../src/index.ts";
+import { exportDocx, exportOdt, exportPptx, importDocx, importOdt } from "../src/index.ts";
 import { parseXml, type XmlNode } from "../src/xml.ts";
 import { buildDocx } from "./kit.ts";
 
@@ -50,6 +50,12 @@ describe("unknown content and extra fields", () => {
     }
   });
 
+  it("exportOdt writes the known content and the text of unknown content, and leaves out unknown attrs and extra", async () => {
+    for (const { seed, doc, shown } of cases()) {
+      expectExported(seed, readPackage(await exportOdt(doc)), shown);
+    }
+  });
+
   it("exportPptx writes the known content and the text of unknown content, and leaves out unknown attrs and extra", async () => {
     for (const { seed, doc, shown } of cases()) {
       expectExported(seed, readPackage(await exportPptx(doc)), shown);
@@ -57,7 +63,7 @@ describe("unknown content and extra fields", () => {
   });
 
   it("ticks a task checkbox for task items only, not for an unknown block's checked attr", async () => {
-    const unknown: Block = { id: "u1", type: "callout", attrs: { checked: true }, content: [{ text: "other" }] };
+    const unknown: Block = { id: "u1", type: "panel", attrs: { checked: true }, content: [{ text: "other" }] };
     const input: Doc = { blocks: [{ id: "l1", type: "task_list", children: [unknown] }] };
     const docx = readPackage(await exportDocx(input));
     expect(docx.text).toContain("other");
@@ -83,6 +89,17 @@ describe("unknown content and extra fields", () => {
       expect(validateDoc(imported, defaultSchema), `seed ${seed}`).toEqual({ ok: true });
       expect(findUnknownContent(imported, defaultSchema), `seed ${seed}`).toEqual([]);
       expect(nodesWithExtra(imported), `seed ${seed}`).toEqual([]);
+    }
+  });
+
+  it("importOdt never makes extra fields or names the schema doesn't know, and keeps the text, even from a file it exported", async () => {
+    for (const { seed, doc, shown } of cases()) {
+      const imported = await importOdt(await exportOdt(doc));
+      expect(validateDoc(imported, defaultSchema), `seed ${seed}`).toEqual({ ok: true });
+      expect(findUnknownContent(imported, defaultSchema), `seed ${seed}`).toEqual([]);
+      expect(nodesWithExtra(imported), `seed ${seed}`).toEqual([]);
+      const written = JSON.stringify(imported);
+      expect(shown.filter((marker) => !written.includes(marker)), `seed ${seed}: text lost`).toEqual([]);
     }
   });
 

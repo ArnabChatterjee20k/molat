@@ -167,6 +167,6 @@ test("while suggesting, a refused tick says why in sight, wherever in a long lis
   }, JSON.stringify({ id: "long", type: "task_list", children: Array.from({ length: 60 }, (_, i) => item(`more${i}`, `item ${i}`)) }));
   const tick = page.locator('[data-block-id="more1"] > input');
   await tick.click();
-  await expect(page.getByText("This can't be suggested here.")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("This already has a suggested change.")).toBeInViewport({ ratio: 1 });
   await expect(tick).toBeChecked();
 });

@@ -33,6 +33,12 @@ describe("quoteSelection", () => {
     expect(quoteSelection(doc, range("missing", 0, 2))).toBeNull();
   });
 
+  test("a block id longer than a store takes is cut to the limit, so the words can still be commented on", () => {
+    const id = "b".repeat(commentLimits.maxBlockIdChars + 1);
+    const long: Doc = { blocks: [{ id, type: "paragraph", content: [{ text: "Hello" }] }] };
+    expect(quoteSelection(long, { kind: "text", anchor: { blockId: id, offset: 0 }, head: { blockId: id, offset: 5 } })).toEqual({ quote: "Hello", blockId: id.slice(1) });
+  });
+
   test("a long selection is cut to the store's limit without splitting a surrogate pair", () => {
     const emoji = "\u{1F600}";
     const long: Doc = { blocks: [paragraph(emoji.repeat(2000), undefined, "big"), paragraph("after", undefined, "next")] };

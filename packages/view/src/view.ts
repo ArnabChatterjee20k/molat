@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
-import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, Result, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -30,8 +30,9 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { FoundText, scrollToRange, type FindInBlock } from "./found-text.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
-import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
+import { applyAttrsChange, customBlockRenderers, pasteCustomBlock, reportThrown } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { describeAgain, suggestionMarkRenderers } from "./review-marks.ts";
@@ -41,6 +42,12 @@ import { diffText, type TextChange } from "./text-change.ts";
 
 export type InputMode = "editcontext" | "contenteditable";
 
+/** A command asked for by input (a key, typing, a paste, a drop, a click on a task box) that the controller refused. */
+export interface RefusedEdit {
+  readonly command: string;
+  /** The controller's own error. Its wording is for code and agents, not for the person typing. */
+  readonly error: MolatError;
+}
 /**
  * What a paste lost. "formatting": it is too large or can't be read, so only its plain text went in.
  * "too large": none of it went in. "refused": it can't go in where the caret or selection is.
@@ -80,11 +87,6 @@ export interface ViewOptions {
   /** Names the authors of suggestions in their descriptions; `EditorView.setAuthorNames` changes it later. Default: their ids. */
   readonly authorNames?: AuthorNames;
   /**
-   * Called when suggestion mode refuses what a shortcut or a click on a to-do box asked for (its error code is
-   * "suggestion_unsupported"), so the app can say why nothing happened.
-   */
-  readonly onSuggestionRefused?: (error: MolatError) => void;
-  /**
    * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
    * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
    * don't fit at the caret. Throw when it is too large to read: it is pasted line by line, and
@@ -98,6 +100,11 @@ export interface ViewOptions {
   readonly onPasteLoss?: (loss: PasteLoss) => void;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
+  /**
+   * Called each time an edit from input is refused, also when nothing needs saying (Backspace at the start of the
+   * document). Not called while read-only, nor when the key or paste goes on to do something else, as Tab does.
+   */
+  readonly onEditRefused?: (refused: RefusedEdit) => void;
 }
 
 /** A document rendered into an element and kept editable through an EditorController. */
@@ -120,6 +127,19 @@ export interface EditorView {
   readDOMSelection(): void;
   /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
+  /**
+   * Where `query` occurs in the text shown here, in document order, also in blocks of a large document that aren't
+   * drawn yet (the browser's own find misses those). Content this editor can't display is left out. See `findText` in @molat/engine.
+   */
+  findText(query: string, options?: { readonly matchCase?: boolean; readonly wholeWord?: boolean }): readonly TextRange[];
+  /**
+   * Marks found text, and `current`, one of `matches`, in a stronger colour, in place of what was marked before; `[]`
+   * marks nothing. Blocks drawn later get their marks then. In a block that changes, `findInBlock` finds them again;
+   * without it, the block loses its marks until this is called again. A block with thousands of matches shows the first 1,000 and `current`.
+   */
+  showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: (block: Block) => readonly TextRange[]): void;
+  /** Scrolls text into sight, drawing its block first if it isn't yet. Text under `cover`, such as a bar over the document, isn't in sight. */
+  scrollToText(range: TextRange, cover?: Element): void;
   /**
    * The DOM range a selection covers, without drawing anything: an end in a block of a large document that isn't drawn
    * yet is put where its placeholder is. Null when nothing drawn is in it, and for a caret in a block that isn't drawn.
@@ -166,10 +186,6 @@ const ASSUMED_EM_PX = 16;
 
 /** The only command keys run in a read-only view: it moves the selection and nothing else. */
 const READING_COMMAND = "selectAll";
-
-function isSuggestionRefusal(error: MolatError): boolean {
-  return error.code === "suggestion_unsupported";
-}
 
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
@@ -257,13 +273,13 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Keys the app bound itself: they win over table navigation. */
   readonly #ownKeys: ReadonlySet<string>;
   readonly #inputRules: readonly InputRule[];
-  readonly #onSuggestionRefused: ViewOptions["onSuggestionRefused"];
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   /** Set from a mouse press until the browser has moved the focus and the caret for it. */
   #pressTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
+  readonly #onEditRefused: ((refused: RefusedEdit) => void) | undefined;
   readonly #onPasteLoss: ((loss: PasteLoss) => void) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
@@ -296,6 +312,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #dragged: { readonly selection: Selection; readonly key: string } | null = null;
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
+  readonly #foundText: FoundText;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
   #clipboardDocument: Document | undefined;
 
@@ -308,11 +325,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
     this.#ownKeys = new Set(Object.keys(options.keymap ?? {}).map((key) => normalizeKeyName(key, this.#isApple)));
     this.#inputRules = options.inputRules ?? markdownInputRules;
-    this.#onSuggestionRefused = options.onSuggestionRefused;
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
     this.#readPastedText = options.readPastedText;
+    this.#onEditRefused = options.onEditRefused;
     this.#onPasteLoss = options.onPasteLoss;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
@@ -332,6 +349,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       options.schema,
     );
     this.mapping = new SelectionMapping(element, this.tree);
+    this.#foundText = new FoundText(element.ownerDocument, this.tree);
 
     element.classList.add("molat-view");
     element.setAttribute("role", "textbox");
@@ -389,6 +407,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   destroy(): void {
     clearTimeout(this.#commitTimer);
+    this.showFoundText([]);
     clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
     for (const fn of this.#cleanup.splice(0)) fn();
@@ -464,6 +483,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void {
     if (this.tree.hasDeferred) this.#materializeSelection();
     this.tree.update(this.controller.doc.blocks, force, preview);
+    this.#foundText.refresh(this.tree.lastRendered, preview?.blockId);
     this.#markSelectedBlocks();
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
   }
@@ -740,6 +760,24 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return toRect(rect);
   }
 
+  findText(query: string, options: { readonly matchCase?: boolean; readonly wholeWord?: boolean } = {}): readonly TextRange[] {
+    return findText(this.controller.doc, query, { ...options, leavesOut: (block) => this.tree.isShownAsUnknown(block) });
+  }
+
+  showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: FindInBlock): void {
+    this.#foundText.show(matches, current, (id) => findBlock(this.controller.doc, id)?.content, findInBlock);
+  }
+
+  scrollToText({ blockId, from, to }: TextRange, cover?: Element): void {
+    const start = this.domFromPoint({ blockId, offset: from });
+    const end = this.domFromPoint({ blockId, offset: to });
+    if (!start || !end) return;
+    const range = this.root.ownerDocument.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    scrollToRange(range, cover);
+  }
+
   drawnRangeOf(selection: Selection): Range | null {
     const isText = selection.kind === "text";
     const anchor = this.#drawnEnd(isText ? selection.anchor : { blockId: selection.blockIds[0]!, offset: 0 }, isText);
@@ -789,13 +827,38 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   // ---- Commands ---------------------------------------------------------------------------
 
-  run(command: string, args?: Readonly<Record<string, unknown>>): boolean {
+  /** With `hasFallback`, the input does something else when the command is refused, so nobody is told. */
+  run(command: string, args?: Readonly<Record<string, unknown>>, hasFallback = false): boolean {
     if (this.#isReadOnly && command !== READING_COMMAND) return false;
-    return this.controller.run(command, args).ok;
+    const result = this.controller.run(command, args);
+    if (!result.ok && !hasFallback) this.#tellRefused({ command, error: result.error });
+    return result.ok;
+  }
+
+  /** Runs a key's command. Returns whether the browser may act on the key instead: not when only suggestion mode is in the way. */
+  #isLeftToBrowser({ command, args, fallThrough }: KeyBinding): boolean {
+    if (!fallThrough || (this.#isReadOnly && command !== READING_COMMAND)) {
+      this.run(command, args);
+      return fallThrough === true;
+    }
+    const result = this.controller.run(command, args);
+    if (result.ok) return false;
+    if (result.error.code !== "suggestion_unsupported") return true;
+    this.#tellRefused({ command, error: result.error });
+    return false;
+  }
+
+  #tellRefused(refused: RefusedEdit): void {
+    try {
+      this.#onEditRefused?.(refused);
+    } catch (error) {
+      // The input's handling goes on, so the DOM and the EditContext still end up as the document is.
+      reportThrown(error);
+    }
   }
 
   toggleTask(blockId: BlockId): boolean {
-    if (!this.#isReadOnly) this.#runAsked("toggleChecked", { blockId });
+    this.run("toggleChecked", { blockId });
     return findBlock(this.controller.doc, blockId)?.attrs?.checked === true;
   }
 
@@ -850,7 +913,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
     let isTooLarge = false;
     if (html && this.#readPastedHtml && !this.#isCaretInCode()) {
-      const result = this.#pasteBlocks(html);
+      const result = this.#pasteBlocks(html, text !== "");
       if (result === "pasted") return;
       isTooLarge = result === "too large";
     }
@@ -863,7 +926,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
       const lines = text.replace(/\r\n?/g, "\n");
       const pasted = this.controller.run("insertText", { text: lines });
       if (!pasted.ok && pasted.error.code === "suggestion_unsupported" && this.#pasteLines(lines.split("\n"))) return;
-      if (!pasted.ok) return this.#onPasteLoss?.(pasted.error.code === "too_large" ? "too large" : "refused");
+      if (!pasted.ok && pasted.error.code === "too_large") return this.#onPasteLoss?.("too large");
+      if (!pasted.ok) {
+        this.#tellRefused({ command: "insertText", error: pasted.error });
+        return this.#onPasteLoss?.("refused");
+      }
     }
     if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
   }
@@ -891,15 +958,15 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Pastes lines as blocks: while suggesting, that can go over a selection across list items, where typed line breaks can't. */
   #pasteLines(lines: readonly string[]): boolean {
     const type = this.#schema?.defaultBlock ?? "paragraph";
-    return lines.length > 1 && this.run("insertContent", { blocks: lines.map((line, i): Block => ({ id: `line-${i}`, type, content: line ? [{ text: line }] : [] })) });
+    return lines.length > 1 && this.run("insertContent", { blocks: lines.map((line, i): Block => ({ id: `line-${i}`, type, content: line ? [{ text: line }] : [] })) }, true);
   }
 
   /**
    * Inserts the blocks pasted HTML reads as. A block refused where the caret is gives what is in it.
    * Unless "pasted", the document is untouched: the HTML can't be read or holds too much ("too large"),
-   * or there is nothing in it that fits.
+   * or there is nothing in it that fits, which without `hasText` to paste instead is a refused edit.
    */
-  #pasteBlocks(html: string): "pasted" | "too large" | "nothing fits" {
+  #pasteBlocks(html: string, hasText: boolean): "pasted" | "too large" | "nothing fits" {
     let blocks: readonly Block[] | null;
     try {
       blocks = this.#readPastedHtml!(html);
@@ -913,26 +980,18 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (pasted.error.code === "too_large") return "too large";
     const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some }), this.#schema?.defaultBlock ?? "paragraph");
     const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
-    return saysSomething && this.run("insertContent", { blocks: fitting }) ? "pasted" : "nothing fits";
+    if (saysSomething && this.run("insertContent", { blocks: fitting }, true)) return "pasted";
+    if (!hasText) this.#tellRefused({ command: "insertContent", error: pasted.error });
+    return "nothing fits";
   }
 
   handleShortcut(event: KeyboardEvent): boolean {
     const binding = this.#keymap.get(keyNameOf(event, this.#isApple));
     if (!binding) return false;
     this.readDOMSelection();
-    const isRunnable = !this.#isReadOnly || binding.command === READING_COMMAND;
-    const result = isRunnable ? this.#runAsked(binding.command, binding.args) : null;
-    // Refused while suggesting, the command does apply here: the browser's own Enter or Tab isn't what was asked for.
-    if (binding.fallThrough && !(result && (result.ok || isSuggestionRefusal(result.error)))) return false;
+    if (this.#isLeftToBrowser(binding)) return false;
     event.preventDefault();
     return true;
-  }
-
-  /** Runs a command a person asked for by name, and says so when suggestion mode refuses it. */
-  #runAsked(command: string, args?: Readonly<Record<string, unknown>>): Result {
-    const result = this.controller.run(command, args);
-    if (!result.ok && isSuggestionRefusal(result.error)) this.#onSuggestionRefused?.(result.error);
-    return result;
   }
 
   // ---- Tables -----------------------------------------------------------------------------
@@ -1010,7 +1069,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const at = this.mapping.cellsAround(id)[0];
     if (!at) return false;
     // In a list inside the cell, Tab indents and Shift+Tab outdents when they can.
-    if (sel.kind === "text" && this.#isInListWithin(id, at.place.block.id) && this.run(isForward ? "indent" : "outdent")) return true;
+    if (sel.kind === "text" && this.#isInListWithin(id, at.place.block.id) && this.run(isForward ? "indent" : "outdent", undefined, true)) return true;
     const index = at.grid.cells.findIndex((cell) => cell.block.id === at.place.block.id);
     const target = at.grid.cells[index + (isForward ? 1 : -1)];
     if (target) {
@@ -1025,7 +1084,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
     // Tab in the last cell adds a row and goes to its first cell; where no row can be added, it stays.
     const cellId = at.place.block.id;
-    if (!this.controller.can("insertRowAfter", { cellId }) || !this.run("insertRowAfter", { cellId })) return true;
+    if (!this.run("insertRowAfter", { cellId })) return true;
     const grid = this.#gridOf(at.table.id);
     const newRow = at.place.row + at.place.rowspan;
     const first = grid?.cells.find((cell) => cell.row === newRow);
@@ -1194,6 +1253,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
+    // Something else on the page used the key, as a menu does Tab to choose.
+    if (event.defaultPrevented) return;
     this.#commitComposition();
     if (this.#handleTableKey(event)) return;
     if (this.handleShortcut(event)) return;

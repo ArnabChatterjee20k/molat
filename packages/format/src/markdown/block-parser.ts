@@ -6,6 +6,7 @@
 //
 // Structure adapted from commonmark.js (lib/blocks.js, BSD-2-Clause, Copyright (c) 2014 John
 // MacFarlane); see packages/format/NOTICE.md.
+import type { CalloutTone } from "@molat/engine";
 import { maxDepth, tooDeep } from "../draft.ts";
 import { isAsciiPunctuation, unescapeString } from "./character-references.ts";
 import type { ColumnAlignment } from "./syntax.ts";
@@ -59,6 +60,8 @@ export class Block {
   hasGap = false;
   /** A task item's state; null for any other item. */
   checked: boolean | null = null;
+  /** The tone a quote's first line named, which makes it a callout. */
+  callout?: CalloutTone;
   isOpen = true;
   readonly startLine: number;
   /** The last line that held something of this block; blank lines between blocks are not counted. */

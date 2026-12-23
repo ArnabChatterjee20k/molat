@@ -3,7 +3,7 @@
 import type { EditorController } from "@molat/engine";
 import { ariaKeyshortcuts, formatShortcut } from "@ui-sdk/web";
 import { choose, containerChoices } from "./block-choices.ts";
-import { COMMENTS_CHANGE_EVENT, findCommentPopover, findLinkPopover, LINK_POPOVER_CHANGE_EVENT } from "./editor-element.ts";
+import { COMMENTS_CHANGE_EVENT, FIND_BAR_CHANGE_EVENT, findCommentPopover, findFindBar, findLinkPopover, LINK_POPOVER_CHANGE_EVENT } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
@@ -27,6 +27,11 @@ export const linkHint: Hint = { label: "Link", shortcut: "mod+k" };
 
 /** Bound by `<molat-editor>` (comment-shortcut.ts), like Mod+K. */
 export const commentHint: Hint = { label: "Comment", shortcut: "mod+alt+m" };
+
+/** The find keys, bound by `<molat-editor>` (find-shortcuts.ts) and in the find bar. */
+export const findShortcuts = { find: "mod+f", replace: "mod+alt+f", next: "mod+g", previous: "mod+shift+g" } as const;
+
+export const findHint: Hint = { label: "Find", shortcut: findShortcuts.find };
 
 /** The `aria-keyshortcuts` attribute for a hint's shortcut ("Control+B"), or nothing without one. */
 export function keyshortcutsAttribute(hint: Hint): string {
@@ -65,6 +70,15 @@ export function linkButtonHtml(tooltipId: string): string {
     "link",
     `<ui-toolbar-button data-action="link"><button type="button" class="molat-button" aria-label="${linkHint.label}"${keyshortcutsAttribute(linkHint)}>${icons.link}</button></ui-toolbar-button>`,
   ).replace("<ui-tooltip-trigger", "<ui-tooltip-trigger data-link-control hidden");
+}
+
+/** The Find button, hidden while its editor has no `<molat-find-bar>` (`syncFindControl`). */
+export function findButtonHtml(tooltipId: string): string {
+  return withTooltip(
+    tooltipId,
+    "find",
+    `<ui-toolbar-button data-action="find"><button type="button" class="molat-button" aria-label="${findHint.label}"${keyshortcutsAttribute(findHint)}>${icons.find}</button></ui-toolbar-button>`,
+  ).replace("<ui-tooltip-trigger", "<ui-tooltip-trigger data-find-control hidden");
 }
 
 /**
@@ -159,6 +173,10 @@ export function connectControls(
         findLinkPopover(host)?.edit();
         return;
       }
+      if (action === "find") {
+        findFindBar(host, editor)?.open();
+        return;
+      }
       if (action === "comment") {
         findCommentPopover(host)?.start();
         return;
@@ -181,6 +199,10 @@ export function connectControls(
     const editor = controller();
     if (editor) syncLinkControl(root, editor, host);
   }, { signal });
+  page.addEventListener(FIND_BAR_CHANGE_EVENT, () => {
+    const editor = controller();
+    if (editor) syncFindControl(root, editor, host);
+  }, { signal });
 
   return () => events.abort();
 }
@@ -193,6 +215,13 @@ export function syncMarkToggles(root: Element, controller: EditorController, hos
   }
   syncLinkControl(root, controller, host);
   syncCommentControl(root, controller, host);
+  syncFindControl(root, controller, host);
+}
+
+/** Shows the Find button while its editor has a find bar, also in read-only text. */
+function syncFindControl(root: Element, controller: EditorController, host: Element): void {
+  const control = root.querySelector<HTMLElement>("[data-find-control]");
+  if (control) setIfChanged(control, "hidden", findFindBar(host, controller) === null);
 }
 
 /** Shows the Link button while there is a link popover for it to open, and enables it where a link can go. */
