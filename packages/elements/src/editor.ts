@@ -4,6 +4,7 @@ import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts
 import type { ImageUploader } from "./image-upload.ts";
 import { pasteSchema, readPastedHtml } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
+import { createRefusedEditNotice, type RefusedEditDetail, type RefusedEditNotice } from "./refused-edit.ts";
 import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 import { trackInput } from "./input-modality.ts";
@@ -92,6 +93,8 @@ export interface MolatEditorEventMap {
   "molat-doc-change": CustomEvent<{ readonly doc: Doc }>;
   /** A `doc` or `value` it couldn't load; it keeps showing what it showed. Codes: invalid_value, too_large, and the engine's (schema_violation, too_deep, …). */
   "molat-error": CustomEvent<{ readonly code: string; readonly message: string }>;
+  /** A key, typing, a paste or a drop did nothing, for a reason worth telling. The element shows `message` beside the text unless the page calls `preventDefault()`. */
+  "molat-edit-refused": CustomEvent<RefusedEditDetail>;
 }
 
 /**
@@ -145,6 +148,8 @@ export class MolatEditor extends ElementBase {
   /** Where formatting toggles are announced to screen readers, beside the text box. */
   #announcements: HTMLElement | null = null;
   #announce: ((change: EditorChange) => void) | null = null;
+  /** Says why an edit was refused, beside the text box. */
+  #refusedEdit: RefusedEditNotice | null = null;
   #docChangeTimer: ReturnType<typeof setTimeout> | undefined;
   #docChangeDelay: number | undefined;
 
@@ -372,6 +377,7 @@ export class MolatEditor extends ElementBase {
     }
     if (name === "readonly") {
       this.#view?.setReadOnly(this.#isReadOnlyAsked());
+      this.#refusedEdit?.clear();
       if (this.#controller) tellReadOnlyChange(this.#controller);
       return;
     }
@@ -489,22 +495,32 @@ export class MolatEditor extends ElementBase {
     notice.setAttribute("role", "status");
     this.#notice = notice;
     const announcements = createAnnouncementRegion(this.ownerDocument);
+    const { actor = controller.actor, onEditRefused } = this.#viewOptions;
+    const refusedEdit = createRefusedEditNotice(this, surface, controller, () => this.#view, [controller.actor, actor]);
+    this.#refusedEdit = refusedEdit;
     // Below the text box: appearing or going moves none of the text being read or typed.
-    this.replaceChildren(surface, notice, announcements);
+    this.replaceChildren(surface, notice, refusedEdit.region, announcements);
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
     // Pasted HTML is read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
     const options: ViewOptions = withSchema.readPastedHtml ? withSchema : { ...withSchema, readPastedHtml: (html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? [])) };
     this.#viewSchema = schema;
-    this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked() });
+    this.#view = mountView(surface, controller, {
+      ...options,
+      readOnly: this.#isReadOnlyAsked(),
+      onEditRefused: (refused) => {
+        onEditRefused?.(refused);
+        refusedEdit.refused(refused);
+      },
+    });
     // Menus given this controller measure and focus through this view, whoever made the controller.
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
     listenForLinkShortcut(this, surface, controller);
     listenForCommentShortcut(this, surface, controller);
-    listenForSuggestionShortcuts(surface, controller, this.#view);
+    listenForSuggestionShortcuts(surface, controller, this.#view, refusedEdit.refused);
     listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#chartSources = followChartSources(surface, controller);
@@ -549,6 +565,8 @@ export class MolatEditor extends ElementBase {
     this.#announce = null;
     this.#announcements?.remove();
     this.#announcements = null;
+    this.#refusedEdit?.region.remove();
+    this.#refusedEdit = null;
     this.#view.destroy();
     this.#view.dom.remove();
     this.#view = null;
@@ -564,6 +582,7 @@ export class MolatEditor extends ElementBase {
 
   #onChange(change: EditorChange): void {
     this.#announce?.(change);
+    this.#refusedEdit?.onChange(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
       this.#chartSources?.update(change);

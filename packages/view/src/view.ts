@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
-import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -31,13 +31,20 @@ import {
   type MarkRenderer,
 } from "./render.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
-import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
+import { applyAttrsChange, customBlockRenderers, pasteCustomBlock, reportThrown } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import { installStyles } from "./style.ts";
 import { cellsBetween, cellToward, gridOf, textEnds, type Direction } from "./table.ts";
 import { diffText, type TextChange } from "./text-change.ts";
 
 export type InputMode = "editcontext" | "contenteditable";
+
+/** A command asked for by input (a key, typing, a paste, a drop, a click on a task box) that the controller refused. */
+export interface RefusedEdit {
+  readonly command: string;
+  /** The controller's own error. Its wording is for code and agents, not for the person typing. */
+  readonly error: MolatError;
+}
 
 export interface ViewOptions {
   /** Tells text, container and atom blocks apart. Without it the view guesses from each block's shape. */
@@ -71,6 +78,11 @@ export interface ViewOptions {
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
+  /**
+   * Called each time an edit from input is refused, also when nothing needs saying (Backspace at the start of the
+   * document). Not called while read-only, nor when the key or paste goes on to do something else, as Tab does.
+   */
+  readonly onEditRefused?: (refused: RefusedEdit) => void;
 }
 
 /** A document rendered into an element and kept editable through an EditorController. */
@@ -214,6 +226,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
+  readonly #onEditRefused: ((refused: RefusedEdit) => void) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
@@ -257,6 +270,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
+    this.#onEditRefused = options.onEditRefused;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
@@ -654,9 +668,21 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   // ---- Commands ---------------------------------------------------------------------------
 
-  run(command: string, args?: Readonly<Record<string, unknown>>): boolean {
+  /** With `hasFallback`, the input does something else when the command is refused, so nobody is told. */
+  run(command: string, args?: Readonly<Record<string, unknown>>, hasFallback = false): boolean {
     if (this.#isReadOnly && command !== READING_COMMAND) return false;
-    return this.controller.run(command, args).ok;
+    const result = this.controller.run(command, args);
+    if (!result.ok && !hasFallback) this.#tellRefused({ command, error: result.error });
+    return result.ok;
+  }
+
+  #tellRefused(refused: RefusedEdit): void {
+    try {
+      this.#onEditRefused?.(refused);
+    } catch (error) {
+      // The input's handling goes on, so the DOM and the EditContext still end up as the document is.
+      reportThrown(error);
+    }
   }
 
   toggleTask(blockId: BlockId): boolean {
@@ -713,7 +739,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       this.run("paste", args);
       return;
     }
-    if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html)) return;
+    if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html, text !== "")) return;
     // Stops at the first refused command: what follows would land somewhere unintended (or, over a
     // selection the editor won't replace, take its place another way).
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -725,9 +751,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   /**
    * Inserts the blocks pasted HTML reads as. A block refused where the caret is gives what is in it.
-   * False, with the document untouched, when there are none or nothing in them fits.
+   * False, with the document untouched, when there are none or nothing in them fits; without `hasText`
+   * to paste instead, that is a refused edit.
    */
-  #pasteBlocks(html: string): boolean {
+  #pasteBlocks(html: string, hasText: boolean): boolean {
     let blocks: readonly Block[] | null;
     try {
       blocks = this.#readPastedHtml!(html);
@@ -737,17 +764,23 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (!blocks || blocks.length === 0) return false;
     const pasted = this.controller.run("insertContent", { blocks });
     if (pasted.ok) return true;
-    if (pasted.error.code === "too_large") return false;
+    if (pasted.error.code !== "too_large" && this.#pasteFitting(blocks)) return true;
+    if (!hasText) this.#tellRefused({ command: "insertContent", error: pasted.error });
+    return false;
+  }
+
+  /** Inserts what of the blocks fits at the caret. False when nothing does. */
+  #pasteFitting(blocks: readonly Block[]): boolean {
     const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some }), this.#schema?.defaultBlock ?? "paragraph");
     const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
-    return saysSomething && this.run("insertContent", { blocks: fitting });
+    return saysSomething && this.run("insertContent", { blocks: fitting }, true);
   }
 
   handleShortcut(event: KeyboardEvent): boolean {
     const binding = this.#keymap.get(keyNameOf(event, this.#isApple));
     if (!binding) return false;
     this.readDOMSelection();
-    const ok = this.run(binding.command, binding.args);
+    const ok = this.run(binding.command, binding.args, binding.fallThrough);
     if (!ok && binding.fallThrough) return false;
     event.preventDefault();
     return true;
@@ -827,7 +860,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const at = this.mapping.cellsAround(id)[0];
     if (!at) return false;
     // In a list inside the cell, Tab indents and Shift+Tab outdents when they can.
-    if (sel.kind === "text" && this.#isInListWithin(id, at.place.block.id) && this.run(isForward ? "indent" : "outdent")) return true;
+    if (sel.kind === "text" && this.#isInListWithin(id, at.place.block.id) && this.run(isForward ? "indent" : "outdent", undefined, true)) return true;
     const index = at.grid.cells.findIndex((cell) => cell.block.id === at.place.block.id);
     const target = at.grid.cells[index + (isForward ? 1 : -1)];
     if (target) {
@@ -842,7 +875,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
     // Tab in the last cell adds a row and goes to its first cell; where no row can be added, it stays.
     const cellId = at.place.block.id;
-    if (!this.controller.can("insertRowAfter", { cellId }) || !this.run("insertRowAfter", { cellId })) return true;
+    if (!this.run("insertRowAfter", { cellId })) return true;
     const grid = this.#gridOf(at.table.id);
     const newRow = at.place.row + at.place.rowspan;
     const first = grid?.cells.find((cell) => cell.row === newRow);

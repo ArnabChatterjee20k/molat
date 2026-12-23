@@ -5,6 +5,7 @@ export { MolatBubbleMenu } from "./bubble-menu.ts";
 export { DEFAULT_DOC_CHANGE_DELAY, MAX_VALUE_LENGTH, REMEMBERED_REPORTS, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
 export { MolatCommentPanel, MAX_LISTED_THREADS } from "./comment-panel.ts";
 export { MolatCommentPopover } from "./comment-popover.ts";
+export type { RefusedEditCode, RefusedEditDetail } from "./refused-edit.ts";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatHistoryPanel, HISTORY_RESTORE_EVENT, MAX_LISTED_VERSIONS, type DocumentHistory, type HistoryEntry, type HistoryRestoreDetail } from "./history-panel.ts";
