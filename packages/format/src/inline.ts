@@ -67,9 +67,10 @@ const noMarks: MarkSet = { marks: [], keys: [] };
  */
 export function normalizeInlines(inlines: readonly Inline[]): Inline[] {
   const result: Inline[] = [];
-  const sets = new Map<readonly Mark[], MarkSet>();
+  let sets: Map<readonly Mark[], MarkSet> | undefined;
   const markSetOf = (marks: readonly Mark[] | undefined): MarkSet => {
     if (!marks || marks.length === 0) return noMarks;
+    sets ??= new Map();
     let set = sets.get(marks);
     if (!set) {
       const unique = uniqueMarks(marks);
