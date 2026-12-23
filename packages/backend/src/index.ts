@@ -14,6 +14,7 @@ export {
   commentLimits,
   isAnchorId,
   suggestionDetailsLimits,
+  type AssetKind,
   type AssetStore,
   type Comment,
   type CommentAnchor,

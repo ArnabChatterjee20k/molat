@@ -1,5 +1,5 @@
-// The AssetStore of a molat-server: uploads an image with `POST /assets/<documentId>` and returns the address it can be read at.
-import { BackendError, type AssetStore, type Identity } from "@molat/backend";
+// The AssetStore of a molat-server: uploads a file with `POST /assets/<documentId>` and returns the address it can be read at.
+import { BackendError, type AssetKind, type AssetStore, type Identity } from "@molat/backend";
 import { isSafeImageUrl } from "@molat/engine";
 
 /** molat-server's default `MOLAT_ASSETS_MAX_BYTES`. */
@@ -24,7 +24,9 @@ export interface MolatAssetStoreOptions {
 /**
  * An AssetStore over molat-server's `POST /assets/<documentId>`.
  * - `upload` resolves with an absolute http(s) address on the server's own origin, which passes `isSafeImageUrl`.
- * - Over `maxBytes`, or refused by the server for size: `too-large`. Not a PNG, JPEG, GIF, WebP or AVIF: `invalid`.
+ * - Over `maxBytes`, or refused by the server for size: `too-large`. Not a PNG, JPEG, GIF, WebP or AVIF, or for a `video`
+ *   or an `audio` not one a browser plays: `invalid`. A server from before uploads of other kinds refuses them the same way.
+ * - The address of a `file` also asks for the name it is saved under.
  * - No edit access: `forbidden`. A token the server doesn't accept is asked for again once, then `unauthorized`.
  */
 export function createMolatAssetStore(options: MolatAssetStoreOptions): AssetStore {
@@ -35,9 +37,9 @@ export function createMolatAssetStore(options: MolatAssetStoreOptions): AssetSto
   const timeoutMs = options.timeoutMs ?? defaultUploadTimeoutMs;
   const fetchFrom = options.fetch ?? globalThis.fetch.bind(globalThis);
 
-  const send = async (base: URL, file: Blob, documentId: string, bearer: string): Promise<Response> => {
+  const send = async (base: URL, file: Blob, documentId: string, kind: AssetKind, bearer: string): Promise<Response> => {
     try {
-      return await fetchFrom(new URL(`/assets/${encodeURIComponent(documentId)}`, base), {
+      return await fetchFrom(new URL(`/assets/${encodeURIComponent(documentId)}${kind === "image" ? "" : `?kind=${kind}`}`, base), {
         method: "POST",
         headers: { authorization: `Bearer ${bearer}` },
         body: file,
@@ -53,13 +55,15 @@ export function createMolatAssetStore(options: MolatAssetStoreOptions): AssetSto
     async upload(file, context) {
       if (file.size > maxBytes) throw new BackendError("too-large", `the file is over ${maxBytes} bytes`);
       const base = serverUrl(options.url);
-      let response = await send(base, file, context.documentId, await tokenOf(token));
+      const kind = context.kind ?? "image";
+      let response = await send(base, file, context.documentId, kind, await tokenOf(token));
       if (response.status === 401) {
         void response.body?.cancel();
-        response = await send(base, file, context.documentId, await tokenOf(token));
+        response = await send(base, file, context.documentId, kind, await tokenOf(token));
       }
       if (response.status !== 201) throw await errorFor(response);
-      return { url: await readUrl(response, base) };
+      const url = await readUrl(response, base);
+      return { url: kind === "file" && context.name ? `${url}?name=${encodeURIComponent(context.name.replace(/\p{Cs}/gu, ""))}` : url };
     },
   };
 }

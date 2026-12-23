@@ -135,11 +135,17 @@ export function isAnchorId(value: unknown): value is string {
  * - Resolves once the file is stored, with a URL that everyone who can read the document can load.
  * - The editor uses the URL only if it passes `isSafeImageUrl` (images) or `isSafeLinkUrl` (files) from
  *   `@molat/engine`; a backend returns http(s) URLs.
+ * - `context.kind` says what the file is for; without it, an image. A backend that takes no such file rejects with
+ *   `invalid`. It is the page's word, like the file's type: what is served to be shown or played is checked by its bytes,
+ *   and a `file` is best served as a download (`Content-Disposition: attachment`).
  * - Over the backend's size limit: `too-large`. The file's bytes and its name are untrusted on the backend.
  */
 export interface AssetStore {
-  upload(file: Blob, context: { readonly documentId: string; readonly name: string }): Promise<{ readonly url: string }>;
+  upload(file: Blob, context: { readonly documentId: string; readonly name: string; readonly kind?: AssetKind }): Promise<{ readonly url: string }>;
 }
+
+/** What an upload is for, as the person chose it: a picture, something to play, or a file to download. */
+export type AssetKind = "image" | "video" | "audio" | "file";
 
 /**
  * Link previews.
