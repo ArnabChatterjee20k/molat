@@ -2,6 +2,7 @@
 // beside this file. Types only: nothing here runs.
 import type { CommentStore } from "@molat/backend";
 import type { Doc, EditorController, Schema } from "@molat/engine";
+import type { StreamSession } from "@molat/format";
 import type { ViewOptions } from "@molat/view";
 import type { ImageUploader } from "../image-upload.ts";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
@@ -11,6 +12,7 @@ import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
+import type { MolatStreamStatus } from "../stream-status.ts";
 import type { MolatTableMenu } from "../table-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
 
@@ -63,6 +65,12 @@ export interface SlashMenuProps extends ChromeProps {
   documentId?: string | null;
 }
 
+/** The status of an AI answer that is still arriving. `controller` is the editor it is written into. */
+export interface StreamStatusProps extends ChromeProps {
+  /** From `startStreamSession`; null when nothing is being written. */
+  session?: StreamSession | null;
+}
+
 /** The presentation: its editor, and the attributes that split and show the deck. */
 export interface PresentationProps extends ChromeProps {
   /** Headings at this level or above start a slide: 1 to 6, default 1. */
@@ -89,6 +97,7 @@ export interface MolatElements {
   "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
   "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
+  "molat-stream-status": { element: MolatStreamStatus; props: StreamStatusProps; events: {} };
   "molat-presentation": { element: MolatPresentation; props: PresentationProps; events: MolatPresentationEventMap };
 }
 

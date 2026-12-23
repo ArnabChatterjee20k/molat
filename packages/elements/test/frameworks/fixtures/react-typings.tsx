@@ -1,9 +1,11 @@
 // Type checks only (tsc, not vitest): what the React typings accept and reject.
 import type {} from "@molat/elements/react";
 import type { Doc, EditorController } from "@molat/engine";
+import type { StreamSession } from "@molat/format";
 
 declare const controller: EditorController;
 declare const doc: Doc;
+declare const session: StreamSession;
 
 export const accepted = [
   <molat-editor controller={controller} docChangeDelay={200} onmolat-change={(event) => event.detail.docChanged} />,
@@ -16,6 +18,8 @@ export const accepted = [
   <molat-presentation controller={controller} heading-level={2} notes-type="notes" presenter-channel="talk" deep-link theme="dark" />,
   <molat-presentation onslidechange={(event) => event.detail.slide.id + event.detail.index + event.detail.via} onpresentationclose={(event) => event.type} />,
   <molat-presentation ref={(presentation) => presentation?.open(0)} />,
+  <molat-stream-status controller={controller} session={session} />,
+  <molat-stream-status session={null} ref={(status) => void status?.session?.cancel()} />,
 ];
 
 export const rejected = [
@@ -35,4 +39,6 @@ export const rejected = [
   <molat-presentation onslidechange={(event) => event.detail.nope} />,
   // @ts-expect-error a presentation's controller is an EditorController, not a string
   <molat-presentation controller="nope" />,
+  // @ts-expect-error a session comes from startStreamSession, not a string
+  <molat-stream-status session="nope" />,
 ];
