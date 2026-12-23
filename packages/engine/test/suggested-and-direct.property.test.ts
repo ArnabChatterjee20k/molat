@@ -228,6 +228,18 @@ describe("suggestions and direct edits in the same blocks (property)", () => {
           [["text"], [edit(false, "insertTable", 0), edit(false, "toggleContainer", 7, 1), edit(true, "insertText", 1)], [1, 0], [true, false]],
           // A suggested paragraph wrapped in a suggested list: the paragraph is accepted, then the list rejected.
           [["text"], [edit(false, "insert", 0), edit(false, "toggleList", 0)], [1, 0], [true, false]],
+          // Text typed directly on the empty line a suggested table took the place of, joined into the block above (#1098).
+          [["text", "text", "empty"], [edit(false, "insertTable", 30), edit(true, "insertText", 2), edit(true, "joinBackward", 2)], [], [false]],
+          // A suggested Enter, rejected once the item it was made in is suggested for removal (#1123).
+          [[{ list: ["text", "text"] }], [edit(false, "splitBlock", 22, 0, 1), edit(true, "splitBlock", 5), edit(false, "deleteSelection", 0, 11)], [1155347271], [false]],
+          // An item made directly in a suggested list, with a suggested paragraph in it: rejecting takes out the item, without the paragraph (#1124).
+          [[{ list: ["text", "text"] }], [edit(false, "indent", 1), edit(true, "splitBlock", 1), edit(false, "insert", 0, 3)], [], [false]],
+          // The same with suggested tables, in a list inside a suggested one.
+          [["text"], [edit(false, "toggleList", 0), edit(true, "toggleList", 0, 22), edit(false, "insertTable", 0), edit(false, "insertTable", 0), edit(true, "insertText", 9)], [], [false]],
+          // The same in an item moved out of its list directly.
+          [["text", { outline: [["text", "text"]] }], [edit(false, "joinBackward", 21), edit(false, "toggleList", 21, 22), edit(true, "outdent", 16), edit(false, "insertTable", 22)], [], [false]],
+          // Text joined to a suggested empty line in a suggested quote: the join is accepted, then the quote rejected.
+          [["text"], [edit(false, "splitBlock", 0), edit(false, "toggleContainer", 0), edit(false, "joinBackward", 10)], [1665319037], [true, false]],
         ],
       },
     );
