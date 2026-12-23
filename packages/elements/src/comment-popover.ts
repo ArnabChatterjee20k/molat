@@ -9,6 +9,7 @@ import { COMMENTS_CHANGE_EVENT, define, EditorElement, setMarkup } from "./edito
 import { isPointerDown, markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText, textBoxOf } from "./shown-views.ts";
+import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -90,6 +91,7 @@ const draftMarkup = `
 const messages = {
   loading: "Loading comments…",
   wordsRemoved: "The commented words were removed from the text. You can still reply, or copy what you wrote.",
+  readOnly: "The document is read-only now, so the comment wasn't added.",
   emptyComment: "Write a comment first.",
   emptyReply: "Write a reply first.",
   threadGone: "This comment thread no longer exists.",
@@ -456,7 +458,7 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   #canCompose(controller: EditorController): boolean {
-    return controller.can("addComment", { thread: PLACEHOLDER_THREAD });
+    return canEdit(controller, "addComment", { thread: PLACEHOLDER_THREAD });
   }
 
   /**
@@ -758,6 +760,11 @@ export class MolatCommentPopover extends EditorElement {
       this.#showError(draft.error, messages.emptyComment);
       return;
     }
+    // The words can't take the comment's mark now: no thread is made that would have no place.
+    if (!draft.created && isReadOnly(controller)) {
+      this.#showError(draft.error, messages.readOnly);
+      return;
+    }
     this.#showError(draft.error, null);
     this.#setDraftBusy(draft, true);
     try {
@@ -820,7 +827,7 @@ export class MolatCommentPopover extends EditorElement {
   /** Puts the thread's mark on the words the comment was written for. The selection ends up where it was. */
   #markWords(controller: EditorController, words: Selection, thread: string): boolean {
     const before = controller.selection;
-    const isMarked = this.#placeCaret(controller, words, () => controller.run("addComment", { thread }).ok);
+    const isMarked = this.#placeCaret(controller, words, () => runEdit(controller, "addComment", { thread }).ok);
     this.#placeCaret(controller, before);
     return isMarked;
   }

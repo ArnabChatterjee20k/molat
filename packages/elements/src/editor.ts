@@ -4,7 +4,7 @@ import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts
 import type { ImageUploader } from "./image-upload.ts";
 import { pasteSchema, readPastedHtml } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
-import { startShowing, stopShowing } from "./shown-views.ts";
+import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 import { trackInput } from "./input-modality.ts";
 import { listenForCommentShortcut } from "./comment-shortcut.ts";
@@ -103,7 +103,7 @@ export interface MolatEditorEventMap {
  * The element's own attributes stay with whoever renders it (a framework, a template).
  */
 export class MolatEditor extends ElementBase {
-  static readonly observedAttributes = [...SURFACE_LABELS, "value"];
+  static readonly observedAttributes = [...SURFACE_LABELS, "value", "readonly"];
 
   /** Set through `controller`; wins over the element's own editor. */
   #explicitController: EditorController | null = null;
@@ -287,6 +287,19 @@ export class MolatEditor extends ElementBase {
   }
 
   /**
+   * Whether people can read, select and copy the text but not change it: typing, paste, drop, undo and shortcuts do
+   * nothing, and the toolbar and menus for this editor disable their commands. Attribute: `readonly`. Switching it
+   * keeps the selection. Changes made through the controller still show, whoever makes them.
+   */
+  get readOnly(): boolean {
+    return this.hasAttribute("readonly");
+  }
+
+  set readOnly(isReadOnly: boolean | null | undefined) {
+    this.toggleAttribute("readonly", Boolean(isReadOnly));
+  }
+
+  /**
    * Milliseconds the document must stay unchanged before `molat-doc-change`. Attribute:
    * `doc-change-delay`; a value set on the property wins over the attribute.
    */
@@ -329,7 +342,7 @@ export class MolatEditor extends ElementBase {
 
   connectedCallback(): void {
     trackInput();
-    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
+    adoptEarlyProperties(this, ["viewOptions", "readOnly", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
     if (!this.#hasConnected) {
       // The schema is in now, whatever order a framework set things in: load the last doc or value.
       this.#hasConnected = true;
@@ -357,6 +370,11 @@ export class MolatEditor extends ElementBase {
       this.value = value;
       return;
     }
+    if (name === "readonly") {
+      this.#view?.setReadOnly(this.#isReadOnlyAsked());
+      if (this.#controller) tellReadOnlyChange(this.#controller);
+      return;
+    }
     const surface = this.#view?.dom;
     if (!surface) return;
     if (value === null) surface.removeAttribute(name);
@@ -373,6 +391,11 @@ export class MolatEditor extends ElementBase {
     if (names("aria-label")) return;
     if (names("aria-labelledby")) surface.removeAttribute("aria-label");
     else surface.setAttribute("aria-label", DEFAULT_SURFACE_LABEL);
+  }
+
+  /** `viewOptions.readOnly` asks for it too, whatever the attribute says. */
+  #isReadOnlyAsked(): boolean {
+    return this.readOnly || this.#viewOptions.readOnly === true;
   }
 
   /** Shows the controller in use, if it isn't shown already. `dropPending`: forget an unreported change. */
@@ -474,7 +497,7 @@ export class MolatEditor extends ElementBase {
     // Pasted HTML is read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
     const options: ViewOptions = withSchema.readPastedHtml ? withSchema : { ...withSchema, readPastedHtml: (html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? [])) };
     this.#viewSchema = schema;
-    this.#view = mountView(surface, controller, options);
+    this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked() });
     // Menus given this controller measure and focus through this view, whoever made the controller.
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;

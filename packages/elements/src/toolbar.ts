@@ -28,6 +28,7 @@ import { focusText } from "./shown-views.ts";
 import { suggestionShortcuts } from "./suggestion-shortcuts.ts";
 import type { MolatTablePicker } from "./table-picker.ts";
 import "./table-picker.ts";
+import { canEdit, runEdit } from "./read-only.ts";
 
 const containerIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
@@ -134,7 +135,7 @@ export class MolatToolbar extends EditorElement {
         const { source } = (event as CustomEvent).detail;
         queueMicrotask(() => {
           if (source !== "keyboard") focusText(controller);
-          controller.run("setSuggesting", { on: !controller.isActive("suggesting") });
+          runEdit(controller, "setSuggesting", { on: !controller.isActive("suggesting") });
         });
       },
       { capture: true },
@@ -175,11 +176,11 @@ export class MolatToolbar extends EditorElement {
     if (suggest) {
       const isSuggesting = controller.isActive("suggesting");
       setIfChanged(suggest, "pressed", isSuggesting);
-      setIfChanged(suggest, "disabled", !controller.can("setSuggesting", { on: !isSuggesting }));
+      setIfChanged(suggest, "disabled", !canEdit(controller, "setSuggesting", { on: !isSuggesting }));
     }
 
     for (const command of ["undo", "redo"]) {
-      this.querySelector(`ui-toolbar-button[data-action="${command}"]`)?.toggleAttribute("disabled", !controller.can(command));
+      this.querySelector(`ui-toolbar-button[data-action="${command}"]`)?.toggleAttribute("disabled", !canEdit(controller, command));
     }
 
     const select = this.querySelector<SelectElement>("ui-select");

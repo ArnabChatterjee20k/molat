@@ -5,6 +5,7 @@ import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { focusText } from "./shown-views.ts";
 import { authorLabel, changeOf, groupedByBlock, isSameAuthor, shortened, startOf, suggestionsIn, type PendingSuggestion } from "./suggestion-reading.ts";
+import { isReadOnly, runEdit } from "./read-only.ts";
 
 /** One block's suggestions as they are listed. */
 interface ListedBlock {
@@ -27,6 +28,8 @@ const BLOCK_HEADING_LENGTH = 48;
 export class MolatSuggestionsPanel extends EditorElement {
   /** The suggestions the list was last drawn from. */
   #drawnFrom: unknown = null;
+  /** Whether the list was drawn with its buttons disabled. */
+  #isDrawnReadOnly = false;
   /** The document last looked at. */
   #seenDoc: unknown = null;
   /** The blocks listed, by id: only those an edit changed are drawn again, so typing stays fast in a long list (#728). */
@@ -55,8 +58,15 @@ export class MolatSuggestionsPanel extends EditorElement {
 
   protected update(controller: EditorController): void {
     // Selection moves don't change the list, and neither does typing in a block without suggestions.
-    if (this.#seenDoc === controller.doc) return;
+    const readOnly = isReadOnly(controller);
+    if (this.#seenDoc === controller.doc && this.#isDrawnReadOnly === readOnly) return;
     this.#seenDoc = controller.doc;
+    if (this.#isDrawnReadOnly !== readOnly) {
+      // Every row is drawn again, with its buttons disabled or enabled.
+      this.#isDrawnReadOnly = readOnly;
+      this.#drawnFrom = null;
+      this.#listed.clear();
+    }
     const suggestions = suggestionsIn(controller.doc);
     if (this.#drawnFrom === suggestions) return;
     this.#drawnFrom = suggestions;
@@ -83,6 +93,7 @@ export class MolatSuggestionsPanel extends EditorElement {
       element.setAttribute("type", "button");
       element.setAttribute("data-action", action);
       for (const [name, value] of Object.entries(extra)) element.setAttribute(name, value);
+      if (this.#isDrawnReadOnly) element.setAttribute("disabled", "");
       return element;
     };
 
@@ -181,7 +192,7 @@ export class MolatSuggestionsPanel extends EditorElement {
 
   /** Focuses the button that took the place of `focused`: itself drawn again, else its like in the next row, else in the one before, else the panel. */
   #moveFocus(focused: HTMLElement, before: readonly HTMLElement[], keys: readonly string[]): void {
-    const now = new Map([...this.#list.querySelectorAll<HTMLElement>("button[data-action]")].map((button) => [keyOf(button), button]));
+    const now = new Map([...this.#list.querySelectorAll<HTMLElement>("button[data-action]:not([disabled])")].map((button) => [keyOf(button), button]));
     const at = before.indexOf(focused);
     // When someone else resolved the suggestions, the next press must not resolve others unasked.
     const action = this.#isResolving || !focused.closest("[data-suggestion], [data-author]") ? focused.getAttribute("data-action") : "show";
@@ -219,7 +230,7 @@ export class MolatSuggestionsPanel extends EditorElement {
     if (ids.length === 0) return;
     this.#isResolving = true;
     try {
-      controller.run(action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
+      runEdit(controller, action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
     } finally {
       this.#isResolving = false;
     }
