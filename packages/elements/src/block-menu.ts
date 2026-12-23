@@ -424,6 +424,8 @@ export class MolatBlockMenu extends EditorElement {
 
   /** Opens the menu and moves focus into it, when the selection is in a block with options. Returns whether it did. */
   focusFloatingMenu(): boolean {
+    // The key can come before the frame that puts the button at the block.
+    if (this.#frame) this.relayout();
     if (!this.#current || this.#anchorBox.hidden) return false;
     markInstant(this.#current.options.search ? this.#searchContent : this.#menuContent, true);
     void (this.#current.options.search ? this.#search : this.#menu).api.open();

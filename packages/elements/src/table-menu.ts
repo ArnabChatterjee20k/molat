@@ -170,6 +170,8 @@ export class MolatTableMenu extends EditorElement {
 
   /** Opens the menu and moves focus into it, when the selection is in a table. Returns whether it did. */
   focusFloatingMenu(): boolean {
+    // The key can come before the frame that puts the button at the table.
+    if (this.#frame) this.#relayout();
     if (!this.#current || this.#tools.hidden) return false;
     markInstant(this.#content, true);
     void this.#menu().api.open();
@@ -194,12 +196,15 @@ export class MolatTableMenu extends EditorElement {
   #scheduleLayout(): void {
     const layout = () => {
       this.#frame = 0;
-      const controller = this.controller;
-      if (controller && this.#current && !this.#drag) this.#layout(controller, this.#current);
+      this.#relayout();
     };
     if (this.#frame) return;
     if (typeof requestAnimationFrame === "undefined") return layout();
     this.#frame = requestAnimationFrame(layout);
+  }
+
+  #relayout(): void {
+    if (this.controller && this.#current && !this.#drag) this.#layout(this.controller, this.#current);
   }
 
   /**
