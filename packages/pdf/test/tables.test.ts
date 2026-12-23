@@ -4,7 +4,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import type { Block } from "@molat/engine";
 import { defaultSchema, validateDoc } from "@molat/engine";
-import { exportPdf } from "../src/index.ts";
+import { exportPdf, exportSlidesPdf } from "../src/index.ts";
 import { createFontSet } from "../src/fonts/faces.ts";
 import { layoutBlocks, type Fragment } from "../src/layout/blocks.ts";
 import type { Paint } from "../src/layout/paint.ts";
@@ -300,5 +300,22 @@ describe("PDF tables: rows taller than a page (#871)", () => {
     const paints = value.pages.reduce((sum, page) => sum + page.reduce((count, item) => count + paintsOf(item.fragment).length, 0), 0);
     expect(paints).toBeLessThan(300_000);
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuse a document whose narrow columns would take more pages than an export writes, in time", async () => {
+    const wide = table(Array.from({ length: 1_000 }, () => null), [{ cells: [{ column: 0, blocks: [p(text("word ".repeat(60_000)))] }] }]);
+    let error: unknown;
+    const run = () => {
+      try {
+        laidOut([wide]);
+      } catch (thrown) {
+        error = thrown;
+      }
+    };
+    run();
+    const { ms } = timeFastest(run);
+    expect(error).toMatchObject({ name: "PdfExportError", code: "too_large" });
+    expect(ms).toBeLessThan(timeBudgetMs());
+    await expect(exportSlidesPdf(doc(wide))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
   });
 });
