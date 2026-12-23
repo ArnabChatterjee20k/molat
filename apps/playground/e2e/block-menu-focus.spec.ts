@@ -1,6 +1,6 @@
 // Where the keys go once the options menu of a video, a sound, a file or a picture has closed: back to the text, with the
 // same block selected. With the focus on nothing, Chrome's Ctrl+A takes the whole document, and typing replaces it (#1247).
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { Block } from "@molat/engine";
 import { expect, test } from "./fixtures.ts";
 
@@ -102,10 +102,83 @@ test("closing the menu without a choice gives the focus back to the text", async
   await expect(entries(page)).toHaveCount(0);
   await expectKeysActOnBlock(page, "video", "the button again");
   await menuButton(page).click();
+});
+
+/** What is clicked while the menu is open, and where "hello" then goes: a line of the text, or the field. */
+const places: Record<string, { click(page: Page): Promise<void>; typed: string }> = {
+  "the line above": { click: (page) => atStart(page.locator('#pane-a [data-block-id="above"]')), typed: "helloAbove" },
+  "the line below": { click: (page) => atStart(page.locator('#pane-a [data-block-id="below"]')), typed: "helloBelow" },
+  "a field of the page": { click: (page) => page.getByRole("textbox", { name: "Page title" }).click(), typed: "Page title" },
+  "the find bar's field": { click: (page) => findField(page).click({ position: { x: 20, y: 8 } }), typed: "Find" },
+  "a second editor": { click: (page) => atStart(page.locator('#pane-b [data-block-id="above"]')), typed: "helloAbove" },
+  "the empty page": { click: (page) => page.mouse.click(4, 400), typed: "helloBelow" },
+};
+const atStart = (line: Locator) => line.click({ position: { x: 1, y: 8 } });
+const findField = (page: Page) => page.locator("section.pane:has(#pane-a) molat-find-bar input").first();
+
+for (const [place, { click, typed }] of Object.entries(places)) {
+  test(`with a picture's menu open, a click on ${place} counts: typing goes on there and the picture stays`, async ({ page, inputMode }) => {
+    await openWith(page, inputMode, "picture");
+    await page.evaluate(() => {
+      const title = document.createElement("input");
+      title.setAttribute("aria-label", "Page title");
+      document.body.prepend(title);
+    });
+    if (place.startsWith("the find bar")) {
+      await page.keyboard.press("ControlOrMeta+f");
+      await expect(findField(page)).toBeFocused();
+      await page.locator('#pane-a [data-block-id="x"] img').click({ position: { x: 20, y: 80 } });
+    }
+    await menuButton(page).click();
+    await expect(entries(page).first()).toBeVisible();
+    await click(page);
+    await expect(entries(page)).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    await page.keyboard.type("hello");
+    const before = ["Above", "<image>", "Below"];
+    if (typed === "Page title" || typed === "Find") {
+      await expect(typed === "Find" ? findField(page) : page.getByRole("textbox", { name: typed })).toHaveValue("hello");
+      expect(await outline(page)).toEqual(before);
+      return;
+    }
+    expect(await outline(page)).toEqual(before.map((text) => (typed === `hello${text}` ? typed : text)));
+    await page.keyboard.press("ControlOrMeta+z");
+    expect(await outline(page)).toEqual(before);
+  });
+}
+
+test("with a picture's menu open, a click on another picture selects that one", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, "picture");
+  await page.evaluate((json) => {
+    const editor = window.molatDemo.a;
+    const added = editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 3, block: { id: "y", ...(JSON.parse(json) as Omit<Block, "id">) } }], actor: editor.actor, addToHistory: false });
+    if (!added.ok) throw new Error(added.error.message);
+  }, JSON.stringify(kinds.picture));
+  await menuButton(page).click();
+  await expect(entries(page).first()).toBeVisible();
+  await page.locator('#pane-a [data-block-id="y"] img').click({ position: { x: 20, y: 140 } });
+  await expect(entries(page)).toHaveCount(0);
+  await expect(page.locator("#pane-a .molat-view")).toBeFocused();
+  expect(await page.evaluate(() => window.molatDemo.a.selection)).toEqual({ kind: "blocks", blockIds: ["y"] });
+});
+
+test("a click on the empty page with a menu open puts the caret in the last line when the picture ends the document, and in no hidden one", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, "picture");
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const line = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
+    const toggle: Block = { id: "toggle", type: "toggle", children: [line("title", "Title"), line("hidden", "Hidden")] };
+    const changed = editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: toggle }, { type: "remove_block", blockId: "below" }], actor: editor.actor, addToHistory: false });
+    if (!changed.ok) throw new Error(changed.error.message);
+  });
+  await page.locator("#pane-a .molat-toggle-button").click();
+  await expect(page.locator('#pane-a [data-block-id="hidden"]')).toBeHidden();
+  await page.locator('#pane-a [data-block-id="x"] img').click({ position: { x: 20, y: 80 } });
+  await menuButton(page).click();
   await expect(entries(page).first()).toBeVisible();
   await page.mouse.click(4, 400);
-  await expect(entries(page)).toHaveCount(0);
-  await expectKeysActOnBlock(page, "video", "a click beside it");
+  await expect.poll(() => page.evaluate(() => window.molatDemo.a.selection)).toEqual({ kind: "text", anchor: { blockId: "title", offset: 5 }, head: { blockId: "title", offset: 5 } });
+  await expect(page.locator("#pane-a .molat-view")).toBeFocused();
 });
 
 test("a click on the page out of an open field leaves the document alone at Ctrl+A and a letter", async ({ page, inputMode }) => {
