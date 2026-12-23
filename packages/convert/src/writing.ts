@@ -3,7 +3,7 @@ import type { Block, Inline, TableGrid } from "@molat/engine";
 import { isTextRun } from "@molat/engine";
 import { emuPerPixel, maxImageHeight, maxImageWidth } from "./docx/conventions.ts";
 
-export function headingLevel(block: Block): number {
+export function headingLevel(block: Pick<Block, "attrs">): number {
   const level = block.attrs?.level;
   return typeof level === "number" && level >= 1 && level <= 6 ? Math.floor(level) : 1;
 }

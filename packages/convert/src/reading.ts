@@ -1,11 +1,12 @@
 // What the document readers share: blocks under construction, run formatting as marks, table cells as a table, and images.
-import type { BlockId, Inline, JsonValue, Mark, TextRun } from "@molat/engine";
+import type { BlockId, BlockSuggestion, Inline, JsonValue, Mark } from "@molat/engine";
 import { isTextRun } from "@molat/engine";
 import { mimeOfExtension } from "./image.ts";
+import { normalizeInlines } from "./inline-runs.ts";
 import { isExportableHref } from "./url.ts";
 import type { XmlElement } from "./xml.ts";
 
-export type MutableBlock = { id: BlockId; type: string; attrs?: Record<string, JsonValue>; content?: Inline[]; children?: MutableBlock[] };
+export type MutableBlock = { id: BlockId; type: string; attrs?: Record<string, JsonValue>; content?: Inline[]; children?: MutableBlock[]; suggestion?: BlockSuggestion };
 
 export const isElement = (node: XmlElement | string): node is XmlElement => typeof node !== "string";
 
@@ -70,32 +71,6 @@ export function marksOf(look: RunLook, href: string | undefined): Mark[] {
   if (look.subscript) marks.push({ type: "subscript" });
   else if (look.superscript) marks.push({ type: "superscript" });
   return marks.sort((a, b) => markOrder.indexOf(a.type) - markOrder.indexOf(b.type));
-}
-
-/** Mark by mark; review marks of neighbouring runs are usually the same objects, so most compare by reference. */
-export function sameMarks(a: readonly Mark[] | undefined, b: readonly Mark[] | undefined): boolean {
-  if (a === b) return true;
-  const left = a ?? [];
-  const right = b ?? [];
-  if (left.length !== right.length) return false;
-  return left.every((mark, index) => mark === right[index] || JSON.stringify(mark) === JSON.stringify(right[index]));
-}
-
-/** Merges neighbouring runs with the same marks and drops empty ones. */
-export function normalizeInlines(content: readonly Inline[]): Inline[] {
-  const result: Inline[] = [];
-  for (const inline of content) {
-    if (isTextRun(inline)) {
-      if (!inline.text) continue;
-      const last = result[result.length - 1];
-      if (last && isTextRun(last) && sameMarks(last.marks, inline.marks)) {
-        result[result.length - 1] = { ...last, text: last.text + inline.text } satisfies TextRun;
-        continue;
-      }
-    }
-    result.push(inline);
-  }
-  return result;
 }
 
 export function dropLeadingSpace(content: Inline[]): Inline[] {

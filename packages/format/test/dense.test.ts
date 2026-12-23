@@ -54,6 +54,7 @@ describe("the work estimate", () => {
   test("replaces each inline tag and autolink with a short stand-in and leaves the rest", () => {
     const standIn = "\uFFFC\uFFFC\uFFFC";
     expect(withoutInlineTags("a <b>c</b> <span data-x='1'>d <http://x> e<f")).toBe(`a ${standIn}c${standIn} ${standIn}d ${standIn} e<f`);
+    expect(withoutInlineTags("a <a b=c>d</a> ![e](f '<g h=i>')")).toBe(`a ${standIn}d${standIn} ![e](f '${standIn}')`);
     expect(withoutInlineTags("no tags < here")).toBe("no tags < here");
   });
 

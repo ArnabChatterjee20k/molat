@@ -1,7 +1,7 @@
 // Pending suggestions of every kind in DOCX, ODT and PPTX (#541): "original" is the document before them, "accepted" the one after.
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { DELETION_MARK, INSERTION_MARK } from "@molat/engine";
+import { INSERTION_MARK } from "@molat/engine";
 import type { Block, BlockSuggestion, Doc } from "@molat/engine";
 import { plainDoc, suggestedEdits } from "../../../test-support/suggested-edits.ts";
 import { exportDocx, exportOdt, exportPptx, importDocxWithReview } from "../src/index.ts";
@@ -25,7 +25,7 @@ describe.each(suggestedEdits)("%s", (_name, suggested, direct) => {
   });
 });
 
-it("tracks the text of new and removed blocks in Word with \"markup\", by who suggested them", async () => {
+it("keeps who suggested what in new and removed blocks with \"markup\"", async () => {
   const by = (id: string) => ({ kind: "user", id }) as const;
   const suggestion = (kind: "insert" | "remove", id: string, author: string): BlockSuggestion => ({ kind, suggestion: id, author: by(author) });
   const mark = (type: string, id: string, author: string) => ({ type, attrs: { suggestion: id, author: by(author) } });
@@ -38,11 +38,13 @@ it("tracks the text of new and removed blocks in Word with \"markup\", by who su
     ],
   };
   const back = await importDocxWithReview(await exportDocx(suggested, { suggestionsAs: "markup" }));
-  const found: [string, string[]][] = [];
+  const found: string[] = [];
   const visit = (block: Block): void => {
-    for (const inline of block.content ?? []) if ("text" in inline) found.push([inline.text as string, (inline.marks ?? []).map(({ type, attrs }) => `${type} ${(attrs!.author as { id: string }).id}`).sort()]);
+    const own = block.suggestion ? ` ${block.suggestion.kind} ${(block.suggestion.author as { id: string }).id}` : "";
+    const text = (block.content ?? []).map((inline) => `${"text" in inline ? inline.text : ""}${(inline.marks ?? []).map(({ type, attrs }) => ` ${type} ${(attrs!.author as { id: string }).id}`).join("")}`).join("|");
+    found.push(`${block.type}${own}: ${text}`);
     block.children?.forEach(visit);
   };
   back.doc.blocks.forEach(visit);
-  expect(found).toEqual([["kept", []], ["new", [`${INSERTION_MARK} ann`]], ["gone", [`${DELETION_MARK} ben`]], ["both", [`${DELETION_MARK} ben`, `${INSERTION_MARK} cy`]]]);
+  expect(found).toEqual(["paragraph: kept", "paragraph insert ann: new", "blockquote remove ben: ", "paragraph: gone", `paragraph: both ${INSERTION_MARK} cy`]);
 });
