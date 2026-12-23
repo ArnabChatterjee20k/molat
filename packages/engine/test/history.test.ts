@@ -850,3 +850,24 @@ describe("undo of text whose pieces changed order in one block (#697)", () => {
     expect(render(state.doc)).toBe("<p>baX</p>");
   });
 });
+
+// Undoing a step elsewhere puts the caret back where it was, around the changes made since. A step
+// undone and redone in between must not move it past the text it was next to (#1100).
+describe("the caret after undoing a step elsewhere (#1100)", () => {
+  it.each(["auto", "mapped"] as const)("stays after the letter it was after, which another actor removed and put back (%s)", (path) => {
+    let state = stateOf("<p>z|</p>");
+    const agentDoes = (op: Operation, time: number) => (state = must(applyTransaction(state, { ops: [op], actor: agent }, { time })).state);
+    const added = { id: "u1", type: "paragraph", content: [{ text: "u" }] };
+    state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: 1, block: added }], actor: ann, selectionAfter: state.selection! }, { time: 0 })).state;
+    agentDoes({ type: "remove_inline", blockId: "b1", offset: 0, length: 1 }, 1000);
+    state = type(state, "c", 2000);
+    state = must(replay(state, ann, "undo", { time: 3000 }, path)).state;
+    state = must(undo(state, agent, { time: 4000 })).state;
+    agentDoes({ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "F" }] }, 5000);
+    state = must(replay(state, ann, "redo", { time: 6000 }, path)).state;
+    state = must(replay(state, ann, "undo", { time: 7000 }, path)).state;
+    expect(show(state)).toContain("Fz");
+    state = must(replay(state, ann, "undo", { time: 8000 }, path)).state;
+    expect(show(state)).toBe("<p>Fz|</p>");
+  });
+});

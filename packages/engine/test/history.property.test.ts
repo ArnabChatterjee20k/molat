@@ -285,6 +285,7 @@ describe("history performance", () => {
           [-118475777, 16],
           [-1061194006, 15],
           [0, 29], // a move's target mapped past its own block's merge and split (#568)
+          [86062650, 12], // steps undone and redone since moved the caret on one path only (#1100)
         ],
       },
     );
