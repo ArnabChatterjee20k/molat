@@ -2,6 +2,7 @@ export { canEdit, createTokenAuthorizer, signToken, type Access, type ActorKind,
 export { readConfig, type Config } from "./config.ts";
 export type { DocumentStore, StoredDocument } from "./document-store.ts";
 export { createPersistentStore, migrate, snapshotKey } from "./persistent-store.ts";
+export type { AgentCommentStore } from "./agent-comments.ts";
 export { createMcpRoute, type McpEdit, type McpOptions, type McpRoute, type McpRouteOptions } from "./mcp.ts";
 export { closeCode, messageType, Room, type Peer, type RoomOptions } from "./room.ts";
 export { createCollabServer, documentIdPattern, subprotocol, type CollabServer, type CollabServerOptions, type ConnectionFilter } from "./server.ts";
