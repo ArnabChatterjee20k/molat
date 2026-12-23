@@ -54,6 +54,20 @@ test("a name written in full becomes its emoji, and typing goes on after it", as
   await expect(line(page, "a")).toHaveText("Start writing here: ok  at 10:30 :)");
 });
 
+test("Tab in a list item picks the emoji and leaves the item where it is", async ({ page }) => {
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
+    const end = { blockId: "tip-undo-text", offset: editor.doc.blocks.find((block) => block.id === "tips")!.children!.find((item) => item.id === "tip-undo")!.children![0]!.content!.reduce((length, inline) => length + ("text" in inline ? inline.text.length : 1), 0) };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: end, head: end } });
+  });
+  await page.keyboard.type(" :roc");
+  await expect(emojiMenu(page).getByRole("option").first()).toHaveText(/:rocket:/);
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#pane-b [data-block-id=tip-undo-text]")).toHaveText(/ 🚀$/);
+  expect(await page.evaluate(() => window.molatDemo.a.doc.blocks.find((block) => block.id === "tips")!.children!.map((item) => item.id))).toContain("tip-undo");
+});
+
 test("Emoji in the slash menu opens the same menu, and a click picks one", async ({ page }) => {
   await placeCaret(page, "a");
   await page.keyboard.type("/emoji");

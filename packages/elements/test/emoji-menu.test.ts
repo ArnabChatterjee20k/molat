@@ -62,6 +62,7 @@ describe("the list of emoji", () => {
     expect(findEmoji("he", 1)[0]!.text).toBe("❤️");
     expect(findEmoji("birthday", 5).map((emoji) => emoji.text)).toContain("🎂");
     expect(findEmoji("france", 1)[0]!.text).toBe("🇫🇷");
+    expect(findEmoji("uk", 2).map((emoji) => emoji.text)).toEqual(["🇬🇧", "🇺🇦"]);
     expect(findEmoji("zzzz", 5)).toEqual([]);
     expect(findEmoji("", 5)).toHaveLength(5);
   });
@@ -111,6 +112,34 @@ describe("<molat-emoji-menu>", () => {
     expect(editor.doc.blocks[0]!.content).toEqual([{ text: "Hi 🎉", marks: [{ type: "bold" }] }]);
   });
 
+  test.each([":fire", ":fire:"])("%s gives an emoji the marks it was typed with, not those of the text beside it", async (typed) => {
+    const bold = { type: "bold" };
+    const bolded = await mountMenus();
+    bolded.editor.run("toggleMark", { type: "bold" });
+    await bolded.type(typed);
+    if (bolded.menu.open) await bolded.press("Enter");
+    await bolded.type("x");
+    expect(bolded.editor.doc.blocks[0]!.content).toEqual([{ text: "🔥x", marks: [bold] }]);
+    await cleanup();
+
+    const plain = await mountMenus(paragraph("Hi", [bold], "p1"));
+    plain.editor.run("toggleMark", { type: "bold" });
+    await plain.type(` ${typed}`);
+    if (plain.menu.open) await plain.press("Enter");
+    await plain.type(" z");
+    expect(plain.editor.doc.blocks[0]!.content).toEqual([{ text: "Hi", marks: [bold] }, { text: " 🔥 z" }]);
+  });
+
+  test("closes when the focus goes elsewhere", async () => {
+    const { root, menu, type } = await mountMenus();
+    const elsewhere = root.appendChild(document.createElement("input"));
+    await type(":sm");
+    expect(menu.open).toBe(true);
+    elsewhere.focus();
+    await settle();
+    expect(menu.open).toBe(false);
+  });
+
   test("Escape closes it, and typing on doesn't open it again", async () => {
     const { menu, type, press, text } = await mountMenus();
     await type(":sm");
@@ -126,12 +155,16 @@ describe("<molat-emoji-menu>", () => {
     await type(":qqqq");
     expect(menu.open).toBe(true);
     expect(document.querySelector(".molat-caret-menu-content .molat-slash-menu-empty")!.textContent).toBe("No matching emoji");
-    // Nothing can be chosen, so Enter is the editor's again.
-    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-    surface.dispatchEvent(enter);
-    expect(enter.defaultPrevented).toBe(false);
-    await settle();
-    expect(menu.open).toBe(false);
+    // Nothing can be chosen, so the keys are the editor's again.
+    for (const key of ["Enter", "Tab", "ArrowUp", "ArrowDown"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      surface.dispatchEvent(event);
+      expect(event.defaultPrevented, key).toBe(false);
+      await settle();
+      expect(menu.open, key).toBe(false);
+      await type("q");
+      expect(menu.open, key).toBe(true);
+    }
   });
 
   test("stays closed in a code block and in inline code", async () => {
@@ -228,6 +261,33 @@ describe("Emoji in the slash menu", () => {
     expect(text()).toBe("Hi ");
     await type(":)");
     expect(menu.open).toBe(false);
+  });
+
+  test("no colon stays behind when a space is typed or the caret goes elsewhere", async () => {
+    const { editor, menu, type, press, text } = await mountMenus(paragraph("Hi ", undefined, "p1"));
+    await type("/emoji");
+    await press("Enter");
+    await type(" ");
+    expect(menu.open).toBe(false);
+    expect(text()).toBe("Hi  ");
+    await type("/emoji");
+    await press("Enter");
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: caret("p1", 1) });
+    await settle();
+    expect(menu.open).toBe(false);
+    expect(text()).toBe("Hi  ");
+    expect(editor.selection).toEqual(caret("p1", 1));
+  });
+
+  test("Backspace takes the colon, and not one that was there before", async () => {
+    const { editor, menu, type, press, text } = await mountMenus(paragraph("Hi : there", undefined, "p1"), 3);
+    await type("/emoji");
+    await press("Enter");
+    expect(text()).toBe("Hi :: there");
+    editor.run("deleteBackward");
+    await settle();
+    expect(menu.open).toBe(false);
+    expect(text()).toBe("Hi : there");
   });
 
   test("is listed after the built-in blocks, only while the page has an emoji menu for this editor", async () => {

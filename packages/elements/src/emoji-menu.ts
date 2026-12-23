@@ -62,7 +62,9 @@ export class MolatEmojiMenu extends CaretMenu<Emoji> {
   }
 
   protected insert(controller: EditorController, emoji: Emoji, query: TypedQuery): void {
-    runEdit(controller, "insertText", { text: emoji.text }, removing(query));
+    // With the marks of what was typed: once that is gone, the text beside it may have others.
+    const marks = controller.activeMarks();
+    runEdit(controller, "insertContent", { blocks: [{ id: "emoji", type: "paragraph", content: [{ text: emoji.text, ...(marks.length > 0 ? { marks } : {}) }] }] }, removing(query));
   }
 
   protected override update(controller: EditorController, change?: EditorChange): void {
