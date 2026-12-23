@@ -3746,6 +3746,16 @@ function joinInOrder(doc: DocView, lines: LineOrder, op: Extract<Operation, { ty
   return lines.isNext(origin, op.blockId) ? [{ ...op, intoBlockId: origin }] : [];
 }
 
+/** The change that a link takes back or makes again, however often it was undone and redone: the link itself when it is neither. */
+function startOf(link: ChainLink, logged: (id: number) => ChainLink | undefined): ChainLink {
+  let start = link;
+  for (let next: ChainLink | undefined = link; next; next = start.mirror === undefined ? undefined : logged(start.mirror)) {
+    spendWork(1);
+    start = next;
+  }
+  return start;
+}
+
 /** The blocks that changes since `start` in the log added, not counting those an undo or redo put back that were there at `start`. */
 function blocksAddedIn(links: readonly ChainLink[], start: number): Set<BlockId> {
   const added = new Set<BlockId>();
@@ -4422,10 +4432,13 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const putIn = new Set<BlockId>();
   const holdsOwnLine = new Set<BlockId | null>();
   // The lines that the step itself can have moved past others, as redoing an Enter or undoing a join can:
-  // they go back past them. An Enter in a list moves its line into the item it adds, right below.
+  // they go back past them.
   const passedOn = new Set<BlockId>();
-  for (const { applied: { op } } of own) {
+  const unjoined = new Set<BlockId>();
+  for (const link of own) {
+    const { op } = link.applied;
     if (op.type === "split_block") {
+      if (startOf(link, loggedIn(history)).applied.op.type === "merge_block") unjoined.add(op.newBlockId);
       ownLines.add(op.newBlockId);
       putIn.add(op.newBlockId);
     } else if (op.type === "insert_block") subtreeIds(op.block, putIn);
@@ -4433,7 +4446,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (staying.has(op.blockId)) stayingIn.add(op.parentId);
     if (ownLines.has(op.blockId)) holdsOwnLine.add(op.parentId);
     const isShifted = op.from?.parentId === op.parentId && op.from.index !== op.index;
-    if (isShifted || (ownLines.has(op.blockId) && (op.parentId === null || !putIn.has(op.parentId)))) passedOn.add(op.blockId);
+    if (isShifted || unjoined.has(op.blockId)) passedOn.add(op.blockId);
   }
   // Read only when a line is joined or a block stays: most steps do neither.
   let known: Set<BlockId> | null = null;
