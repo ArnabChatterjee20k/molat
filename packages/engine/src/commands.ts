@@ -3549,6 +3549,13 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     }
   }
   if (undone.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  // Everything else was removed since, by others: an empty line is left, as when someone removes the last block.
+  if (siblingsOf(view(draft), null).length === 0) {
+    const applied = addOperation(draft, { type: "insert_block", parentId: null, index: 0, block: { id: newBlockId(draft), type: state.schema.defaultBlock, content: [] } });
+    if (!applied.ok) return conflict(applied.error);
+    undone.push({ id: history.length + undone.length, applied: applied.value });
+    mirrors.push(undefined);
+  }
   const held = holdKeptAgain(draft, undone.map((link) => link.applied.op));
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
