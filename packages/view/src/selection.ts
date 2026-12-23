@@ -438,6 +438,20 @@ export class SelectionMapping {
     return text?.block ?? null;
   }
 
+  /**
+   * After a double or triple click in a block of text: ends the DOM selection where the text does, when a block without
+   * text, as an image, is next. Chromium takes it past those, to the next text. Returns whether it did.
+   */
+  endSelectionBeforeAtom({ dom, contentDOM }: RenderedBlock): boolean {
+    const sel = this.#root.ownerDocument.getSelection();
+    if (!sel || sel.isCollapsed || !sel.anchorNode || !contentDOM.contains(sel.anchorNode) || contentDOM.contains(sel.focusNode)) return false;
+    const next = this.#blockAfter(dom.parentNode!, indexOf(dom) + 1, (entry) => isLeaf(entry) && (entry.dom.checkVisibility?.() ?? true));
+    if (next?.kind !== "atom") return false;
+    const end = positionInBlock(contentDOM, totalUnits(contentDOM));
+    sel.setBaseAndExtent(sel.anchorNode, sel.anchorOffset, end.node, end.offset);
+    return true;
+  }
+
   /** The DOM range around the blocks the DOM selection stands for, which its own can leave out the edges of. Null when it isn't blocks. */
   rangeAroundSelected(): Range | null {
     const sel = this.#root.ownerDocument.getSelection();

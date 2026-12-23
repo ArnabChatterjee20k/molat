@@ -603,6 +603,29 @@ test("a click at the end of the line above a selected image puts the caret there
   expect(await outline(page)).toEqual(["one!", "<image>", "<image>", "two"]);
 });
 
+for (const [name, row] of Object.entries({ ...rows, "a divider": [{ ...textless.divider, id: "1" }] })) {
+  test(`a double or triple click in the line above ${name} takes that line's text only`, async ({ page, inputMode }) => {
+    await openWith(page, inputMode, [paragraph("above", "Some words"), ...row, paragraph("below", "End")]);
+    const before = await outline(page);
+    const others = before.slice(1);
+    const line = (await block(page, "above").boundingBox())!;
+    const y = line.y + line.height / 2;
+    for (const [where, x, clicks, typed] of [["on a word", line.x + 10, 3, "Q"], ["after the text", line.x + line.width - 5, 3, "Q"], ["after the text", line.x + line.width - 5, 2, "Some wordsQ"]] as const) {
+      const at = `${clicks} clicks ${where}`;
+      await page.mouse.click(x, y, { clickCount: clicks });
+      await page.keyboard.press("Q");
+      await settle(page);
+      expect(await outline(page), at).toEqual([typed, ...others]);
+      await page.keyboard.press("ControlOrMeta+z");
+      expect(await outline(page), at).toEqual(before);
+    }
+    await page.mouse.click(line.x + 10, y, { clickCount: 3 });
+    await settle(page);
+    await page.keyboard.press("Backspace");
+    expect(await outline(page)).toEqual(["", ...others]);
+  });
+}
+
 test("an image stays selected while someone else writes in the text beside the row", async ({ page, inputMode }) => {
   await openWith(page, inputMode, [paragraph("above", "one"), image("1"), image("2"), image("3")]);
   await block(page, "2").click();
