@@ -25,7 +25,7 @@ export function addDirectEdit(d: Draft, op: Operation): Result {
       if (!applied.ok || !inserted || op.inlines.length === 0) return applied;
       // Text that comes with an insertion mark is a suggestion itself.
       if (op.inlines.every((inline) => inline.marks?.some((mark) => mark.type === INSERTION_MARK))) return applied;
-      return keepText(d, op.blockId, inserted, op.offset, op.offset + contentLength(op.inlines));
+      return keepText(d, op.blockId, inserted, [{ from: op.offset, to: op.offset + contentLength(op.inlines) }]);
     }
     case "merge_block": {
       const removed = known(op.intoBlockId) ? removedAround(view, op.intoBlockId) : undefined;
@@ -36,7 +36,7 @@ export function addDirectEdit(d: Draft, op: Operation): Result {
       const applied = plain(d, op);
       if (!applied.ok || !inserted || from?.suggestion!.suggestion === inserted.suggestion!.suggestion) return applied;
       const end = contentLength(known(op.intoBlockId)!.content!);
-      return end > start ? keepText(d, op.intoBlockId, inserted, start, end) : applied;
+      return end > start ? keepText(d, op.intoBlockId, inserted, [{ from: start, to: end }]) : applied;
     }
     case "split_block": {
       // The second half of a suggested new block is new with it.

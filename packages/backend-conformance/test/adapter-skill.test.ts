@@ -95,7 +95,7 @@ describe("the backend adapter skill", () => {
   });
 
   it("names only functions the kit exports", () => {
-    for (const name of skill.match(/\bdescribe(?:UpdateChannel|PresenceChannel|DocumentStore)\b/g) ?? []) expect(kit, name).toHaveProperty(name);
+    for (const name of skill.match(/\bdescribe(?:UpdateChannel|PresenceChannel|DocumentStore|CommentStore|SuggestionDetailsStore)\b/g) ?? []) expect(kit, name).toHaveProperty(name);
   });
 
   it("links, with the kit's README, only to files of the package and to files of the repository", () => {
@@ -126,8 +126,9 @@ describe("the backend adapter skill", () => {
   });
 
   it("names a page or a repository path only as a link", () => {
-    const outsideLinks = skill.replace(link, "");
-    expect(outsideLinks.match(/\b(?:docs|examples|packages)\/[\w./-]+|[\w-]+\.md\b/g) ?? []).toEqual([]);
+    for (const page of [skill, readFileSync(readmeUrl, "utf8")]) {
+      expect(page.replace(link, "").match(/\b(?:docs|examples|packages)\/[\w./-]+|[\w-]+\.md\b/g) ?? []).toEqual([]);
+    }
   });
 
   it("passes only kit options as the kit's options", () => {

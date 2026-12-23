@@ -5,14 +5,14 @@ import { describe, expectBackendError, expectHiddenOrRefused, expectThat, succee
 
 type DetailsRule = Rule<SuggestionDetailsStoreSubject>;
 
-const full: SuggestionDetailsInput = { reason: "shorter", alternatives: ["one", "two"], skill: "tighten" };
+const full: SuggestionDetailsInput = { kind: "Stronger verb", reason: "shorter", alternatives: ["one", "two"], skill: "tighten" };
 
 /** Ids that must find nothing, among them names a plain object would resolve to something built in. */
 const idsWithNoDetails = ["s-none", "constructor", "__proto__", "toString", "hasOwnProperty"];
 
 const storesDetails: DetailsRule = {
   id: "stores-details",
-  title: "put stores the reason, alternatives and skill, and get and list return them with the id and a createdAt",
+  title: "put stores the kind, reason, alternatives and skill, and get and list return them with the id and a createdAt",
   async check(subject, context) {
     const store = await subject.open("editor");
     const documentId = context.documentId();
@@ -21,12 +21,13 @@ const storesDetails: DetailsRule = {
     for (const [what, details] of [["put", put], ["get", got]] as const) {
       expectThat(details?.suggestion === "s-1", `${what} returned details of ${describe(details?.suggestion)}, not s-1`);
       expectThat(details.reason === "shorter" && details.skill === "tighten", `${what} returned ${describe(details)}, not the reason and skill given`);
+      expectThat(details.kind === full.kind, `${what} returned the kind ${describe(details.kind)}, not the one given`);
       expectThat(describe(details.alternatives) === describe(full.alternatives), `${what} returned the alternatives ${describe(details.alternatives)}, not the ones given, in order`);
       expectThat(typeof details.createdAt === "number" && Number.isFinite(details.createdAt), `${what} returned no createdAt`);
     }
     await succeeds(store.put(documentId, "s-2", {}), "put with no fields", context.timeoutMs);
     const bare = await succeeds(store.get(documentId, "s-2"), "get", context.timeoutMs);
-    expectThat(bare !== null && bare.alternatives.length === 0 && bare.reason === undefined && bare.skill === undefined, `details put with no fields came back as ${describe(bare)}`);
+    expectThat(bare !== null && bare.alternatives.length === 0 && bare.kind === undefined && bare.reason === undefined && bare.skill === undefined, `details put with no fields came back as ${describe(bare)}`);
     const listed = await succeeds(store.list(documentId), "list", context.timeoutMs);
     expectThat(listed.map((details) => details.suggestion).sort().join() === "s-1,s-2", `list returned ${describe(listed.map((details) => details.suggestion))}, not s-1 and s-2`);
   },
@@ -57,6 +58,7 @@ const replacesDetails: DetailsRule = {
     const got = await succeeds(store.get(documentId, "s-1"), "get", context.timeoutMs);
     expectThat(got?.reason === "clearer", `a second put left the reason ${describe(got?.reason)}, not clearer`);
     expectThat(got.alternatives.length === 0 && got.skill === undefined, `a second put without alternatives and skill kept ${describe({ alternatives: got.alternatives, skill: got.skill })}`);
+    expectThat(got.kind === undefined, `a second put without a kind kept ${describe(got.kind)}`);
     expectThat((await succeeds(store.list(documentId), "list", context.timeoutMs)).length === 1, "a second put of the same id made a second record");
   },
 };
@@ -83,17 +85,19 @@ async function expectRefusedAndNotStored(store: SuggestionDetailsStore, document
 
 const capsStrings: DetailsRule = {
   id: "caps",
-  title: "a reason, skill, alternative or list over its cap is refused with too-large and not stored; values at the caps are stored",
+  title: "a kind, reason, skill, alternative or list over its cap is refused with too-large and not stored; values at the caps are stored",
   async check(subject, context) {
     const store = await subject.open("editor");
     const documentId = context.documentId();
-    const { maxReasonChars, maxAlternatives, maxAlternativeChars, maxSkillChars } = suggestionDetailsLimits;
+    const { maxKindChars, maxReasonChars, maxAlternatives, maxAlternativeChars, maxSkillChars } = suggestionDetailsLimits;
+    await expectRefusedAndNotStored(store, documentId, { kind: "x".repeat(maxKindChars + 1) }, "too-large", "put with a kind one over the cap", context);
     await expectRefusedAndNotStored(store, documentId, { reason: "x".repeat(maxReasonChars + 1) }, "too-large", "put with a reason one over the cap", context);
     await expectRefusedAndNotStored(store, documentId, { skill: "x".repeat(maxSkillChars + 1) }, "too-large", "put with a skill one over the cap", context);
     await expectRefusedAndNotStored(store, documentId, { alternatives: Array.from({ length: maxAlternatives + 1 }, () => "x") }, "too-large", "put with one alternative too many", context);
     await expectRefusedAndNotStored(store, documentId, { alternatives: ["x".repeat(maxAlternativeChars + 1)] }, "too-large", "put with an alternative one over the cap", context);
 
     const atCaps: SuggestionDetailsInput = {
+      kind: "k".repeat(maxKindChars),
       reason: "r".repeat(maxReasonChars),
       skill: "s".repeat(maxSkillChars),
       alternatives: Array.from({ length: maxAlternatives }, () => "a".repeat(maxAlternativeChars)),
@@ -101,9 +105,27 @@ const capsStrings: DetailsRule = {
     await succeeds(store.put(documentId, "s-cap", atCaps), "put at the caps", context.timeoutMs);
     const got = await succeeds(store.get(documentId, "s-cap"), "get", context.timeoutMs);
     expectThat(
-      got?.reason?.length === maxReasonChars && got.skill?.length === maxSkillChars && got.alternatives.length === maxAlternatives && got.alternatives.every((alternative) => alternative.length === maxAlternativeChars),
+      got?.kind?.length === maxKindChars && got.reason?.length === maxReasonChars && got.skill?.length === maxSkillChars && got.alternatives.length === maxAlternatives && got.alternatives.every((alternative) => alternative.length === maxAlternativeChars),
       "details exactly at their caps were not stored whole",
     );
+  },
+};
+
+const checksKinds: DetailsRule = {
+  id: "kinds-checked",
+  title: "a kind that is blank, or isn't one line without control characters, is refused with invalid and not stored; any other text is stored as given",
+  async check(subject, context) {
+    const store = await subject.open("editor");
+    const documentId = context.documentId();
+    for (const kind of ["", " ", "two\nlines", "a\ttab", "line\u2028separator"]) {
+      await expectRefusedAndNotStored(store, documentId, { kind }, "invalid", `put with the kind ${JSON.stringify(kind)}`, context);
+    }
+    // Plain text, whatever it looks like: it is the reader that never treats it as HTML.
+    for (const kind of ["<b>Größe</b>", "constructor"]) {
+      await succeeds(store.put(documentId, "s-kind", { kind }), `put with the kind ${JSON.stringify(kind)}`, context.timeoutMs);
+      const got = await succeeds(store.get(documentId, "s-kind"), "get", context.timeoutMs);
+      expectThat(got?.kind === kind, `the kind ${JSON.stringify(kind)} came back as ${describe(got?.kind)}`);
+    }
   },
 };
 
@@ -186,6 +208,7 @@ export const suggestionDetailsStoreRules: readonly DetailsRule[] = [
   replacesDetails,
   perDocument,
   capsStrings,
+  checksKinds,
   checksIds,
   readOnly,
   noAccess,
