@@ -10,6 +10,8 @@ export type LoadEmoji = (emoji: string) => ImageBytes | null | Promise<ImageByte
 
 /** Different emoji drawn as pictures in one export; the fonts draw the rest. */
 export const maxEmoji = 500;
+/** How long one export waits for all its emoji pictures, in milliseconds; the fonts draw those not there by then. */
+export const emojiTimeoutMs = 15_000;
 /** How many pictures are drawn or loaded at the same time. */
 const loadedAtOnce = 8;
 /** Pixels in one emoji's picture, and in all of them together. Larger ones are left to the fonts. */
@@ -68,21 +70,33 @@ export async function loadEmojiPictures(fonts: FontSet, doc: Doc, chartFiles: Lo
   }
 
   const pictures: GlyphPicture[] = [];
+  if (wanted.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let isOver = false;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      isOver = true;
+      resolve(null);
+    }, emojiTimeoutMs);
+  });
   let pixels = 0;
   const emojis = [...wanted];
-  let loaded: (Uint8Array | null)[] = [];
-  for (const [i, emoji] of emojis.entries()) {
-    if (i % loadedAtOnce === 0) loaded = await Promise.all(emojis.slice(i, i + loadedAtOnce).map((each) => bytesOf(each, load ?? drawEmoji)));
-    const bytes = loaded[i % loadedAtOnce];
-    const header = bytes && readImageHeader(bytes);
-    if (!header) continue;
-    const { width, height } = header;
-    if (width * height > maxPicturePixels || pixels + width * height > maxPicturesPixels || width > height * maxPictureStretch || height > width * maxPictureStretch) continue;
-    const image = await decodeImage(bytes);
-    if (!image) continue;
-    pixels += width * height;
-    pictures.push({ text: emoji, image });
+  for (let i = 0; i < emojis.length && !isOver && pixels <= maxPicturesPixels; i += loadedAtOnce) {
+    const group = emojis.slice(i, i + loadedAtOnce);
+    const loaded = await Promise.all(group.map((emoji) => Promise.race([bytesOf(emoji, load ?? drawEmoji), timeout])));
+    for (const [at, bytes] of loaded.entries()) {
+      const header = bytes && readImageHeader(bytes);
+      if (!bytes || !header) continue;
+      const { width, height } = header;
+      if (width * height > maxPicturePixels || width > height * maxPictureStretch || height > width * maxPictureStretch) continue;
+      const image = await decodeImage(bytes);
+      if (!image) continue;
+      pixels += width * height;
+      if (pixels > maxPicturesPixels) break;
+      pictures.push({ text: group[at]!, image });
+    }
   }
+  clearTimeout(timer);
   fonts.addPictures(pictures);
 }
 

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
-import { drawEmoji, exportPdf, exportSlidesPdf, maxEmoji, type LoadEmoji } from "../src/index.ts";
+import { drawEmoji, emojiTimeoutMs, exportPdf, exportSlidesPdf, maxEmoji, type LoadEmoji } from "../src/index.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
 import { encodePng } from "./images.ts";
 import { bold, codeBlock, doc, h, link, p, text } from "./kit.ts";
@@ -61,6 +61,16 @@ describe("emoji in a PDF", () => {
   });
 });
 
+describe("the font of pictures", () => {
+  it("has a letter m, from which Poppler works out the text size: without it, readers built on it mix up the text around an emoji", async () => {
+    const bytes = await exportPdf(doc(p(text("Launch 🚀 plan"))), { loadEmoji: () => picture() });
+    const font = rawObjects(bytes).find((object) => object.dict.includes("/Type3"))!.dict;
+    expect(font).toMatch(/\/Differences \[0 \/m 1 \/p1\]/);
+    expect(font).toMatch(/\/FirstChar 0 \/LastChar 1 \/Widths \[600 1150\]/);
+    expect(font).toMatch(/\/CharProcs <<\s*\/m \d+ 0 R/);
+  });
+});
+
 describe("which characters get a picture", () => {
   it("leaves what shows as text to the fonts that have it: ©, ™ and digits, but not a bare ❤", async () => {
     const { load, asked } = pictures();
@@ -111,6 +121,15 @@ describe("emoji in hostile documents", () => {
     expect(asked).toEqual(flags.slice(0, maxEmoji));
   });
 
+  it("stops asking for pictures once they have as many pixels as an export takes", async () => {
+    const { bytes, mime } = picture(512, 512);
+    const asked: string[] = [];
+    const result = await exportPdf(doc(p(text(flags.slice(0, 200).join(" ")))), { loadEmoji: (emoji) => (asked.push(emoji), { bytes, mime }) });
+    // 76 pictures of 512 × 512 fit in 20 million pixels, and they are loaded eight at a time.
+    expect(imageObjects(result)).toHaveLength(76 * 2);
+    expect(asked).toHaveLength(80);
+  });
+
   it.each([
     ["one emoji over and over", "😀".repeat(100_000)],
     ["endlessly joined emoji", "👨\u200d".repeat(100_000)],
@@ -122,5 +141,19 @@ describe("emoji in hostile documents", () => {
     await run();
     const { ms } = await timeFastestAsync(run);
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("a loader that never answers", () => {
+  afterEach(() => void vi.useRealTimers());
+
+  it("doesn't hold up the export for ever: what has loaded by then is drawn", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const exported = exportPdf(doc(p(text("a 😀 b 🚀 c"))), { loadEmoji: (emoji) => (emoji === "😀" ? picture() : new Promise(() => {})) });
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    await vi.advanceTimersByTimeAsync(emojiTimeoutMs);
+    const bytes = await exported;
+    expect((await readPdf(bytes)).text).toBe("a 😀 b ? c");
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
