@@ -5,7 +5,7 @@ import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-mes
 import { segmentsOfDocumentId } from "./document-id.ts";
 import { readMarkdownFile, writeMarkdownFile, type MarkdownFileReadOptions } from "./markdown-file.ts";
 import { mergeIntoFile } from "./merge-file.ts";
-import type { GitHistoryEntry, GitSaveResult, SaveMerge } from "./store.ts";
+import type { GitHistoryEntry, GitSaveResult, SaveMerge } from "./saved-version.ts";
 
 /** What the store accepts from the repository and from the API. Past a limit, saves reject with `too-large`; files over `maxFileBytes` also don't load. */
 export interface GitHubLimits {
@@ -102,8 +102,14 @@ const maxJsonDepth = 16;
 const maxRetryAfterMs = 60 * 60 * 1000;
 const defaultRetryAfterMs = 60 * 1000;
 const branchMovedRetryMs = 500;
+/** How long an answer about the token's access is used before GitHub is asked again. */
+const accessKnownForMs = 60_000;
+/** How long opening a document waits to hear about access. The document itself has usually arrived by then. */
+const accessWaitMs = 1_500;
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ownerOrRepoName = /^[A-Za-z0-9_.-]{1,100}$/;
+/** How the token of a GitHub App installation starts. */
+const appTokenPrefix = "ghs_";
 const tokenCharacters = /^[\x21-\x7e]+$/;
 
 const textDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -278,6 +284,8 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     return result;
   }
 
+  /** Whether the last token used is a GitHub App installation's. */
+  let isAppToken = false;
   async function tokenValue(): Promise<string> {
     let token: unknown;
     try {
@@ -286,6 +294,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
       throw new BackendError("unauthorized", "the token function failed");
     }
     if (typeof token !== "string" || !tokenCharacters.test(token)) throw new BackendError("unauthorized", "there is no usable GitHub token");
+    isAppToken = token.startsWith(appTokenPrefix);
     return token;
   }
 
@@ -531,16 +540,57 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     return readMarkdownFile(textDecoder.decode(bytes), readOptions).doc;
   }
 
+  let knownAccess: { readonly isReadOnly: boolean; readonly until: number } | undefined;
+  function rememberAccess(isReadOnly: boolean): void {
+    knownAccess = { isReadOnly, until: now() + accessKnownForMs };
+  }
+
+  /**
+   * True only when GitHub says so: the repository is archived, or the token's user can read but not push. The answer
+   * says what the user may do, not what the token was granted, so a token with less than that is only found out by a
+   * refused save. When it can't be asked, or takes too long to answer, the document opens for editing and a save says what is wrong.
+   */
+  async function isRepositoryReadOnly(): Promise<boolean> {
+    if (knownAccess !== undefined && now() < knownAccess.until) return knownAccess.isReadOnly;
+    const before = knownAccess;
+    const assumed = { isReadOnly: false, until: now() + accessKnownForMs };
+    // A save refused in the meantime says more than this answer, so that is kept.
+    const isStillOpen = (): boolean => knownAccess === before || knownAccess === assumed;
+    const asked = askWhetherReadOnly().then(
+      (isReadOnly) => {
+        if (isStillOpen()) rememberAccess(isReadOnly);
+      },
+      () => {
+        if (isStillOpen()) knownAccess = assumed;
+      },
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([asked, new Promise<void>((resolve) => (timer = setTimeout(resolve, accessWaitMs)))]);
+    clearTimeout(timer);
+    // No answer yet: the next load doesn't wait again, and uses the answer if it came after all.
+    if (knownAccess === before) knownAccess = assumed;
+    return knownAccess!.isReadOnly;
+  }
+
+  async function askWhetherReadOnly(): Promise<boolean> {
+    const { json } = await send({ method: "GET", path: repositoryPath });
+    if (!isRecord(json)) return false;
+    const permissions = field(json, "permissions");
+    // For an app's token GitHub can list every permission as false, so `push: false` alone says nothing.
+    const isReader = isRecord(permissions) && field(permissions, "pull") === true && field(permissions, "push") === false;
+    return field(json, "archived") === true || (isReader && !isAppToken);
+  }
+
   async function load(documentId: string): Promise<LoadedDocument | null> {
     const { path } = filePath(documentId);
-    const file = await readFile(path, branch);
+    const [file, isReadOnly] = await Promise.all([readFile(path, branch), isRepositoryReadOnly()]);
     if (file === null) {
       await assertBranchReachable();
       return null;
     }
     const doc = parse(file.bytes);
     remember(documentId, file.sha, file.bytes);
-    return { doc, version: file.sha };
+    return { doc, version: file.sha, ...(isReadOnly ? { isReadOnly } : {}) };
   }
 
   interface SaveOptions {
@@ -596,6 +646,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
         body: { message, content: base64Of(bytes), branch, author: { name: author.name, email: author.email }, ...(existing === null ? {} : { sha: existing.sha }) },
       });
     } catch (error) {
+      if (isBackendError(error) && error.kind === "forbidden") rememberAccess(true);
       if (!(isBackendError(error) && error.kind === "conflict")) throw error;
       // GitHub also answers 409 when only the branch moved (a commit to another file). If this file is as it was, the save wasn't
       // in conflict: it is `unavailable` with a short wait, and the caller sends it again. The store doesn't retry by itself.
