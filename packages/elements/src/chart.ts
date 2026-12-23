@@ -21,7 +21,7 @@ const STYLE = `
 .crosshair { position: absolute; width: 0; border-left: 1px dashed var(--molat-chart-crosshair, GrayText); }
 .dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; border: 2px solid Canvas; box-sizing: content-box; background: GrayText; }
 .ring { position: absolute; box-sizing: border-box; min-width: 10px; min-height: 10px; border: 2px solid var(--molat-chart-focus, Highlight); border-radius: 3px; transform: translate(-1px, -1px); }
-.tooltip { position: absolute; z-index: 1; max-width: min(320px, 80%); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); background: Canvas; color: CanvasText; box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); font: 12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tooltip { position: absolute; z-index: 1; box-sizing: border-box; width: max-content; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); background: Canvas; color: CanvasText; box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); font: 12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .tip-heading { font-weight: 600; margin-bottom: 2px; }
 .tip-line { display: flex; gap: 6px; align-items: baseline; }
 .swatch { flex: none; width: 8px; height: 8px; border-radius: 2px; background: GrayText; }
@@ -541,13 +541,15 @@ export class MolatChart extends ElementBase {
     this.#tooltip.hidden = false;
   }
 
-  /** Puts the tooltip beside a point, on the side with more room. */
+  /** Puts the tooltip beside a point, on the side with more room, and no wider than that room. */
   #placeTooltip(x: number, y: number): void {
     const { left, top } = this.#at(x, y);
-    const toLeft = x / this.#size.width > 0.55;
+    const across = x / this.#size.width;
+    const toLeft = across > 0.5;
     const above = y / this.#size.height > 0.7;
     this.#tooltip.style.left = left;
     this.#tooltip.style.top = top;
+    this.#tooltip.style.maxWidth = `min(320px, calc(${(toLeft ? across : 1 - across) * 100}% - 12px))`;
     this.#tooltip.style.transform = `translate(${toLeft ? "calc(-100% - 12px)" : "12px"}, ${above ? "calc(-100% - 12px)" : "12px"})`;
   }
 }

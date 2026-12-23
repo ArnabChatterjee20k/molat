@@ -1,5 +1,5 @@
 // Reads what the elements need from a Doc: a block's text and the marks at a point.
-import { isTextRun, type Block, type BlockId, type Doc, type Mark, type Point, type Selection } from "@molat/engine";
+import { isTableStructureType, isTextRun, type Block, type BlockId, type Doc, type Mark, type Point, type Selection } from "@molat/engine";
 
 /** Stands for an inline atom in a block's text, as ui-sdk reads tokens. */
 export const ATOM_CHARACTER = "￼";
@@ -81,6 +81,25 @@ export function markAround(doc: Doc, point: Point, type: string, accepts: (mark:
 export function isRangeSelection(selection: Selection): boolean {
   if (selection.kind !== "text") return false;
   return selection.anchor.blockId !== selection.head.blockId || selection.anchor.offset !== selection.head.offset;
+}
+
+/**
+ * Whether there is text to format in the selection: a range of text, or several whole blocks with some text in them.
+ * One block selected alone (an image) and table cells have menus of their own.
+ */
+export function hasSelectedText(doc: Doc, selection: Selection): boolean {
+  if (selection.kind === "text") return isRangeSelection(selection);
+  if (selection.blockIds.length < 2) return false;
+  const ids = new Set(selection.blockIds);
+  const pending = doc.blocks.map((block) => ({ block, isSelected: false })).reverse();
+  while (pending.length > 0) {
+    const { block, isSelected: isInSelected } = pending.pop()!;
+    const isSelected = isInSelected || ids.has(block.id);
+    if (ids.has(block.id) && isTableStructureType(block.type) && block.type !== "table") return false;
+    if (isSelected && block.content && block.content.length > 0) return true;
+    for (let i = (block.children?.length ?? 0) - 1; i >= 0; i--) pending.push({ block: block.children![i]!, isSelected });
+  }
+  return false;
 }
 
 /** The start of a text selection, in document order when both ends share a block. */

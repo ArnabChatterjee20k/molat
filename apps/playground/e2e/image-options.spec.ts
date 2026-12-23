@@ -144,6 +144,7 @@ test("a caption is typed where it stands: a click on it, and an empty one goes a
 
 test("Ben's change to the picture stays while Ana types its caption", async ({ page }) => {
   await caption(page).click();
+  await expect(page.getByRole("textbox", { name: "Caption" })).toBeFocused();
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Ana's");
   await page.evaluate(() => window.molatDemo.b.run("setBlockAttrs", { blockId: "photo", attrs: { width: 200, height: 113, align: "left" } }));

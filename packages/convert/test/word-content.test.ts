@@ -1,7 +1,7 @@
 // What Word documents hold that Molat has no block for: it is kept as text where it was, or reported (#61, #478).
 import { strToU8 } from "fflate";
 import { describe, expect, it } from "vitest";
-import type { Block, Doc } from "@molat/engine";
+import { createEditor, type Block, type Doc } from "@molat/engine";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportDocx, importDocx, importDocxWithReview } from "../src/index.ts";
 import { bold, buildDocx, codeBlock, doc, li, ol, p, pngBytes, quote, text, ul, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
@@ -112,7 +112,30 @@ describe("text that stands beside a paragraph", () => {
     const by = `w:id="1" w:author="Jane"`;
     const body = `<w:p><w:pPr><w:rPr><w:ins ${by}/></w:rPr></w:pPr>${run("One")}<w:r>${shape}</w:r></w:p>${para("Two")}`;
     const { blocks } = await importDocx(buildDocx({ body }));
-    expect(blocks.map((block) => [block.suggestion?.kind, block.suggestion?.from])).toEqual([[undefined, undefined], [undefined, undefined], ["split", blocks[0]!.id]]);
+    expect(blocks.map((block) => [block.suggestion?.kind, block.suggestion?.from])).toEqual([[undefined, undefined], ["split", blocks[0]!.id], [undefined, undefined]]);
+  });
+
+  it("joins paragraphs with each other and not with a box between them, when changes are accepted or rejected", async () => {
+    const changed = (kind: "ins" | "del", inner: string, id = 1) => `<w:p><w:pPr><w:rPr><w:${kind} w:id="${id}" w:author="Jane"/></w:rPr></w:pPr>${inner}</w:p>`;
+    const boxed = `<w:r>${shape}</w:r>`;
+    const gone = `<w:del w:id="9" w:author="Jane"><w:r><w:delText>gone</w:delText></w:r></w:del>`;
+    const numbered = (kind: string, inner: string) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${kind}</w:pPr>${inner}</w:p>`;
+    const numbering = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+    const resolved = async (body: string, command: "acceptSuggestions" | "rejectSuggestions") => {
+      const { doc: read, suggestions } = await importDocxWithReview(buildDocx({ body, numbering }));
+      const editor = createEditor({ doc: read, actor: { kind: "user", id: "ana" } });
+      expect(editor.command(command, { suggestions: suggestions.map(({ suggestion }) => suggestion) })).toMatchObject({ ok: true });
+      return linesOf(editor.doc);
+    };
+    for (const [kind, command] of [["del", "acceptSuggestions"], ["ins", "rejectSuggestions"]] as const) {
+      const box = "paragraph In the box";
+      expect(await resolved(changed(kind, run("a") + boxed + run("b")) + para("next") + para("end"), command), kind).toEqual(["paragraph abnext", box, "paragraph end"]);
+      expect(await resolved(changed(kind, run("a") + boxed) + changed(kind, boxed + run("b"), 2) + para("c"), command), kind).toEqual(["paragraph abc", box, box]);
+      expect(await resolved(numbered(`<w:rPr><w:${kind} w:id="1" w:author="Jane"/></w:rPr>`, run("a") + boxed) + numbered("", run("b")), command), kind).toEqual(["paragraph ab", box]);
+    }
+    expect(await resolved(changed("del", run("a") + boxed) + changed("del", gone, 2) + para("b"), "acceptSuggestions")).toEqual(["paragraph ab", "paragraph In the box"]);
+    // Nothing joins here, so the box stays where it was.
+    expect(await resolved(`<w:p>${run("a")}${boxed}</w:p>` + changed("del", gone, 2) + para("b"), "acceptSuggestions")).toEqual(["paragraph a", "paragraph In the box", "paragraph b"]);
   });
 });
 
@@ -159,6 +182,16 @@ describe("equations", () => {
     const file = buildDocx({ namespaces, body: `<w:p>${m("oMath", deep)}</w:p>` });
     const { ms } = await timeFastestAsync(() => importDocx(file));
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("reads an equation with very many parts in one place, or in many changes, within the time limit", async () => {
+    const cells = m("m", m("mr", m("e", "").repeat(80_000)));
+    const nested = `<w:ins ${by}>`.repeat(200) + `<w:del ${by}>${t("x")}</w:del><w:ins ${by}>${t("y")}</w:ins>`.repeat(6_000) + `</w:ins>`.repeat(200);
+    for (const [name, equation] of Object.entries({ cells, nested })) {
+      const file = buildDocx({ namespaces, body: `<w:p>${m("oMath", equation)}</w:p>` });
+      const { ms } = await timeFastestAsync(() => importDocx(file));
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+    }
   });
 });
 
