@@ -83,7 +83,7 @@ function backtickRuns(text: string): (at: number, length: number) => number {
   };
 }
 
-/** The review spans in one paragraph, heading or table cell's text, found outside code, HTML and escapes. Linear. */
+/** The review spans in one paragraph, heading or table cell's text, found outside code, HTML and escapes. A formula holds none, so `$` is a character like any other. Linear. */
 function reviewPairsIn(text: string) {
   const review = createReviewScanner(text);
   const end = text.length;

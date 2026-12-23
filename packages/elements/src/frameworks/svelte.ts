@@ -21,6 +21,7 @@ declare module "svelte/elements" {
     "molat-emoji-menu": ElementProps<"molat-emoji-menu">;
     "molat-mention-menu": ElementProps<"molat-mention-menu">;
     "molat-block-menu": ElementProps<"molat-block-menu">;
+    "molat-math-popover": ElementProps<"molat-math-popover">;
     "molat-table-menu": ElementProps<"molat-table-menu">;
     "molat-stream-status": ElementProps<"molat-stream-status">;
     "molat-presentation": ElementProps<"molat-presentation">;

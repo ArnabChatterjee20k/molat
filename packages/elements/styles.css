@@ -45,6 +45,7 @@ molat-toolbar,
 molat-block-menu,
 molat-bubble-menu,
 molat-link-popover,
+molat-math-popover,
 molat-comment-popover,
 molat-chart-panel,
 molat-slash-menu,
@@ -195,6 +196,7 @@ molat-toolbar .molat-bar {
 
 .molat-bubble-menu-content,
 .molat-link-popover-content,
+.molat-math-popover-content,
 .molat-chart-panel-content,
 .molat-comment-popover-content {
   padding: 0;
@@ -206,6 +208,7 @@ molat-toolbar .molat-bar {
 
 .molat-bubble-menu-content[data-starting-style],
 .molat-link-popover-content[data-starting-style],
+.molat-math-popover-content[data-starting-style],
 .molat-chart-panel-content[data-starting-style],
 .molat-comment-popover-content[data-starting-style] {
   opacity: 0;
@@ -214,6 +217,7 @@ molat-toolbar .molat-bar {
 
 .molat-bubble-menu-content[data-ending-style],
 .molat-link-popover-content[data-ending-style],
+.molat-math-popover-content[data-ending-style],
 .molat-chart-panel-content[data-ending-style],
 .molat-comment-popover-content[data-ending-style] {
   opacity: 0;
@@ -224,6 +228,7 @@ molat-toolbar .molat-bar {
 /* Opened or closed from the keyboard (data-molat-instant, set by the elements): no motion. */
 .molat-bubble-menu-content[data-molat-instant],
 .molat-link-popover-content[data-molat-instant],
+.molat-math-popover-content[data-molat-instant],
 .molat-chart-panel-content[data-molat-instant],
 .molat-comment-popover-content[data-molat-instant] {
   transition: none;
@@ -809,6 +814,84 @@ molat-find-bar {
   color: var(--molat-danger);
   font-weight: 400;
   font-size: 12px;
+}
+
+/* Equation popover: the preview over the TeX it is drawn from. */
+
+.molat-math-popover-content {
+  width: 320px;
+  max-width: calc(100vw - 16px);
+}
+
+.molat-math-preview {
+  display: flex;
+  min-height: 48px;
+  max-height: 40vh;
+  padding: 12px;
+  overflow: auto;
+  border-bottom: 1px solid var(--molat-border);
+  font-size: 16px;
+}
+
+/* Centered while it fits; wider than the popover, it scrolls from its start. */
+.molat-math-preview > * {
+  margin: auto;
+}
+
+.molat-math-preview:empty::before {
+  content: "Preview";
+  margin: auto;
+  color: var(--molat-text-muted);
+  font-size: 13px;
+}
+
+.molat-math-preview[data-stale] {
+  opacity: 0.5;
+}
+
+.molat-math-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 4px;
+}
+
+.molat-math-field {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 28px;
+  max-height: 160px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 400 13px/18px ui-monospace, monospace;
+  resize: none;
+  field-sizing: content;
+}
+
+.molat-math-field:focus-visible {
+  outline: none;
+  background: var(--molat-hover);
+}
+
+.molat-math-row .molat-button[hidden] {
+  display: none;
+}
+
+.molat-math-field-note {
+  margin: 0;
+  padding: 0 12px 8px;
+  color: var(--molat-text-muted);
+  font-weight: 400;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.molat-math-field-note.molat-danger {
+  color: var(--molat-danger);
 }
 
 /* Chart panel: type picker, settings and CSV side by side, scrolling inside the popover. */
@@ -2386,6 +2469,7 @@ molat-editor figure img {
   .molat-slash-prompt-content[data-image]:is([data-starting-style], [data-ending-style]),
   .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
   .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
+  .molat-math-popover-content:is([data-starting-style], [data-ending-style]),
   .molat-comment-popover-content:is([data-starting-style], [data-ending-style]),
   .molat-suggestion-card-content:is([data-starting-style], [data-ending-style]),
   .molat-chart-panel-content:is([data-starting-style], [data-ending-style]),

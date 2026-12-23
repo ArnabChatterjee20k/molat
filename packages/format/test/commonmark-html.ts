@@ -28,6 +28,7 @@ function altText(nodes: readonly PhrasingNode[]): string {
   for (const node of nodes) {
     if (node.type === "text") out += escapeHtml(node.value);
     else if (node.type === "inlineCode") out += escapeHtml(node.value);
+    else if (node.type === "inlineMath") out += escapeHtml(`$${node.value}$`);
     else if (node.type === "html") out += node.value;
     else if (node.type === "break") out += "\n";
     else if (node.type === "image") out += altText(node.description);
@@ -42,6 +43,9 @@ function inlines(nodes: readonly PhrasingNode[]): string {
     switch (node.type) {
       case "text":
         out += escapeHtml(node.value);
+        break;
+      case "inlineMath":
+        out += `<span class="math">${escapeHtml(node.value)}</span>`;
         break;
       case "inlineCode":
         out += `<code>${escapeHtml(node.value)}</code>`;

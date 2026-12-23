@@ -15,7 +15,7 @@ const optionalString: AttrSpec = { default: null, validate: isStringOrNull };
 
 const mediaAttrs: Record<string, AttrSpec> = { src: requiredString, name: optionalString, caption: optionalString };
 
-const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "video_player", "audio_player", "file_download", "table", "callout", "toggle", "table_of_contents"];
+const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "video_player", "audio_player", "file_download", "table", "callout", "toggle", "table_of_contents", "math_block"];
 const isPositiveInteger = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
 const flag: AttrSpec = { default: false, validate: (value) => typeof value === "boolean" };
 // A cell names the table_column it starts in; its place in the row follows that column (see tableGrid).
@@ -68,6 +68,8 @@ export const defaultSchemaSpec: SchemaSpec = {
         caption: optionalString,
       },
     },
+    // A formula on a line of its own, as TeX. TeX that can't be drawn is kept, and shows as its source.
+    math_block: { kind: "atom", attrs: { tex: requiredString } },
     video_player: { kind: "atom", attrs: mediaAttrs },
     audio_player: { kind: "atom", attrs: mediaAttrs },
     // A file to download; its size is in bytes.
@@ -106,6 +108,8 @@ export const defaultSchemaSpec: SchemaSpec = {
   atoms: {
     hard_break: {},
     mention: { attrs: { id: requiredString, label: optionalString } },
+    // A formula in a line of text, as TeX.
+    math: { attrs: { tex: requiredString } },
   },
   topLevel: [...flowBlocks, "column_layout"],
   defaultBlock: "paragraph",

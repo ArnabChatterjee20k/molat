@@ -18,6 +18,7 @@ import type { MolatPresentation, MolatPresentationEventMap } from "../presentati
 import type { MolatSlashMenu } from "../slash-menu.ts";
 import type { MolatStreamStatus } from "../stream-status.ts";
 import type { MolatBlockMenu } from "../block-menu.ts";
+import type { MolatMathPopover } from "../math-popover.ts";
 import type { MolatTableMenu } from "../table-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
 
@@ -125,6 +126,7 @@ export interface MolatElements {
   "molat-emoji-menu": { element: MolatEmojiMenu; props: EmojiMenuProps; events: {} };
   "molat-mention-menu": { element: MolatMentionMenu; props: MentionMenuProps; events: {} };
   "molat-block-menu": { element: MolatBlockMenu; props: ChromeProps; events: {} };
+  "molat-math-popover": { element: MolatMathPopover; props: ChromeProps; events: {} };
   "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
   "molat-stream-status": { element: MolatStreamStatus; props: StreamStatusProps; events: {} };
   "molat-presentation": { element: MolatPresentation; props: PresentationProps; events: MolatPresentationEventMap };

@@ -4,6 +4,7 @@
 // link reference definitions are all known.
 import { parseBlocks, type Block, type Definition } from "./block-parser.ts";
 import { parseInlines, TooManyDelimiters } from "./inline-parser.ts";
+import type { Stretch } from "./math-span.ts";
 import { readCalloutMarker } from "./callout-marker.ts";
 import type { FlowNode, HeadingNode, ListItemNode, ParagraphNode, PhrasingNode, RootNode, TableRowNode } from "./syntax.ts";
 
@@ -22,22 +23,28 @@ export interface MarkdownParseOptions {
   readonly prepareInline?: (text: string) => string;
   /** Reads a quote that opens with a line like `[!NOTE]` as a callout. Off by default. */
   readonly hasCallouts?: boolean;
+  /** Reads `$…$` in text as TeX. Off by default. */
+  readonly hasInlineMath?: boolean;
+  /** Reads lines between `$$` and `$$` as a block of TeX. Off by default. */
+  readonly hasMathBlocks?: boolean;
   /** Undoes what `prepareInline` did to a piece of text, so a reference link's label still finds its definition. */
   readonly restoreInline?: (text: string) => string;
+  /** Where `prepareInline` put something in a piece of text, in order. No formula runs across one. */
+  readonly setAsideIn?: (text: string) => readonly Stretch[];
 }
 
 /** Reads `markdown`. Throws `too_deep` (a ReadFailure) when blocks nest more than maxDepth levels. */
 export function parseMarkdown(markdown: string, options: MarkdownParseOptions = {}): RootNode {
   const builder = new TreeBuilder(options);
-  const { document, definitions } = parseBlocks(markdown, (block) => builder.node(block));
+  const { document, definitions } = parseBlocks(markdown, (block) => builder.node(block), options.hasMathBlocks);
   builder.readInlines(definitions);
   return { type: "root", children: document.nodes as FlowNode[] };
 }
 
-/** Texts, already rewritten by `prepareInline`, whose inlines are read at the end, and the nodes that receive them, in order. */
+/** Texts whose inlines are read at the end, when every link definition is known, and the nodes that receive them, in order. */
 interface InlineUnit {
   texts: string[];
-  targets: { children: PhrasingNode[] }[];
+  targets: { children: PhrasingNode[]; sourceLine?: string | null }[];
   /** A task item's paragraph: one space, tab or line ending after the checkbox leaves it too. */
   isTaskText: boolean;
 }
@@ -55,9 +62,13 @@ class TreeBuilder {
   readInlines(definitions: ReadonlyMap<string, Definition>): void {
     this.definitions = definitions;
     for (const unit of this.units) {
-      if (unit.texts.length === 1) unit.targets[0]!.children = this.inline(unit.texts[0]!);
-      else {
-        const read = this.inlines(unit.texts);
+      const texts = unit.texts.map((text) => this.prepared(text));
+      if (texts.length === 1) {
+        const target = unit.targets[0]!;
+        target.children = this.inline(texts[0]!);
+        if (target.sourceLine && texts[0] !== unit.texts[0]) target.sourceLine = null;
+      } else {
+        const read = this.inlines(texts);
         for (let i = 0; i < read.length; i++) unit.targets[i]!.children = read[i]!;
       }
       if (unit.isTaskText) {
@@ -78,29 +89,29 @@ class TreeBuilder {
 
   /** The inlines of the prepared text of a paragraph or heading. */
   private inline(prepared: string): PhrasingNode[] {
-    const { restoreInline: labelAsWritten, hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
+    const { restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, setAsideIn, maxDelimiters = Infinity } = this.options;
     try {
-      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, maxDelimiters }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, maxDelimiters }).nodes;
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, isEmphasisOff: true }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, isEmphasisOff: true }).nodes;
     }
   }
 
   /** The inlines of the prepared texts of a table row's cells: the delimiter cap counts the whole row. */
   private inlines(prepared: readonly string[]): PhrasingNode[][] {
-    const { restoreInline: labelAsWritten, hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
+    const { restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, setAsideIn, maxDelimiters = Infinity } = this.options;
     const definitions = this.definitions;
     let count = 0;
     try {
       return prepared.map((text) => {
-        const result = parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, maxDelimiters: maxDelimiters - count });
+        const result = parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, maxDelimiters: maxDelimiters - count });
         count += result.delimiterCount;
         return result.nodes;
       });
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return prepared.map((text) => parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, isEmphasisOff: true }).nodes);
+      return prepared.map((text) => parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, isEmphasisOff: true }).nodes);
     }
   }
 
@@ -119,15 +130,14 @@ class TreeBuilder {
           }
         }
         const text = block.text;
-        const prepared = this.prepared(text);
-        const isOneLine = !text.includes("\n") && prepared === text;
-        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: isOneLine ? text : null, mediaLine: mediaTag.test(text) && !text.includes("\n") ? text : null };
-        this.units.push({ texts: [prepared], targets: [node], isTaskText });
+        const line = text.includes("\n") ? null : text;
+        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: line, mediaLine: line !== null && mediaTag.test(line) ? line : null };
+        this.units.push({ texts: [text], targets: [node], isTaskText });
         return node;
       }
       case "heading": {
         const node: HeadingNode = { type: "heading", depth: block.level, children: [] };
-        this.units.push({ texts: [this.prepared(block.text)], targets: [node], isTaskText: false });
+        this.units.push({ texts: [block.text], targets: [node], isTaskText: false });
         return node;
       }
       case "thematicBreak":
@@ -137,6 +147,8 @@ class TreeBuilder {
       case "fencedCode":
       case "indentedCode":
         return { type: "code", info: block.info, value: block.lines.map((line) => `${line}\n`).join("") };
+      case "math":
+        return { type: "math", value: block.lines.join("\n").trim() };
       case "html":
         return { type: "html", value: block.lines.join("\n") };
       case "list": {
@@ -150,7 +162,7 @@ class TreeBuilder {
         const children: TableRowNode[] = rows.map((cells) => {
           const kept = cells.slice(0, align.length);
           const row: TableRowNode = { type: "tableRow", children: kept.map(() => ({ type: "tableCell", children: [] })) };
-          this.units.push({ texts: kept.map((cell) => this.prepared(cell)), targets: row.children, isTaskText: false });
+          this.units.push({ texts: kept, targets: row.children, isTaskText: false });
           return row;
         });
         return { type: "table", align, children };

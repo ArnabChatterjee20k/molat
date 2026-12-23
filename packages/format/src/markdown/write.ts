@@ -11,6 +11,7 @@ import { calloutMarker, readCalloutMarker } from "./callout-marker.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
 import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
+import { hasMathOnlyAt, writeMathBlock, writeMathSpan } from "./math-span.ts";
 import { contentsLine, contentsLineBlock, isPlainContents } from "./contents-line.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withoutCommentAnchors } from "../review-marks.ts";
@@ -76,6 +77,7 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   task_item: ["checked"],
   code_block: ["language"],
   horizontal_rule: noAttrs,
+  math_block: ["tex"],
   table_of_contents: ["depth"],
   image: ["src", "alt", "title", "width", "height", "align", "caption"],
   video_player: ["src", "name", "caption"],
@@ -194,6 +196,10 @@ class MarkdownWriter {
       }
       case "horizontal_rule":
         return id ? [id, "---"] : ["---"];
+      case "math_block": {
+        const lines = writeMathBlock(block.attrs!.tex as string)!;
+        return id ? [id, ...lines] : lines;
+      }
       case "table_of_contents":
         return [joinSpace(contentsLine, id)];
       case "image": {
@@ -395,6 +401,8 @@ function isNative(block: Block, parentType: string | null): boolean {
       );
     case "horizontal_rule":
       return !block.content && !block.children;
+    case "math_block":
+      return !block.content && !block.children && typeof attrs.tex === "string" && writeMathBlock(attrs.tex) !== null;
     case "table_of_contents":
       return !block.content && !block.children && isPlainContents(attrs);
     case "image":
@@ -434,7 +442,7 @@ function summaryOf(title: Block, id: BlockId | null = null): string | null {
   if ((title.type !== "paragraph" && title.type !== "heading") || !isNative(title, TOGGLE)) return null;
   // Review marks are written in Molat Markdown's own syntax, which HTML can't hold.
   if (title.content!.some((inline) => inline.marks?.some((mark) => reviewMarkHtml(mark) !== null))) return null;
-  const html = writeInlineHtml(title.content!);
+  const html = writeInlineHtml(title.content!, null);
   if (html.includes("\n")) return null;
   const level = title.type === "heading" ? headingLevelOf(title.attrs) : null;
   const name = id === null ? "" : ` data-block-id="${escapeHtmlAttr(id)}"`;
@@ -581,16 +589,55 @@ function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean, isCell:
 export function writeInline(inlines: readonly Inline[], context: InlineContext, isDense = false, writesReviewMarkup = false): string {
   const isCell = context === "cell";
   const content = splitNewlines(normalizeInlines(inlines));
-  const dense = (): string => writeInlineWith(content, context, true, true, writesReviewMarkup).text;
+  const asRead = (markdown: string): Inline[] => readInlineMarkdown(isCell ? markdown.replace(/\\\|/g, "|") : markdown);
+  const formulas = content.filter(isMath);
+  /** TeX that would read as part of a link, a tag or an address next to it is written in a tag. */
+  const hasLostMath = (markdown: string): boolean => formulas.length > 0 && !sameInlines(withoutMarks(asRead(markdown).filter(isMath)), withoutMarks(formulas));
+  const dense = (): string => {
+    const { text } = writeInlineWith(content, context, true, true, writesReviewMarkup, true);
+    return hasLostMath(text) ? writeInlineWith(content, context, true, true, writesReviewMarkup, true, true).text : text;
+  };
   if (isDense) return dense();
-  const markdown = writeInlineWith(content, context, false, false, writesReviewMarkup);
+  let escapesDollars = false;
+  let writesMathTags = false;
+  let markdown = writeInlineWith(content, context, false, false, writesReviewMarkup);
+  // Two dollar signs in text could read as TeX. They are escaped only when they do, so prices stay as they are.
+  // Nothing here can take a formula, and only a dollar sign in the text could make another: one pass over those tells.
+  const isPlain = context === "block" && !content.some(mayTakeMath);
+  const readsBack = ({ text, mathStarts }: WrittenInline): boolean =>
+    (isPlain && mathStarts ? hasMathOnlyAt(mathStarts, text) : null) ?? sameInlines(withoutMarks(asRead(text)), withoutMarks(content));
+  if (markdown.hasTextDollar && markdown.text.indexOf("$") !== markdown.text.lastIndexOf("$") && !readsBack(markdown)) {
+    escapesDollars = true;
+    markdown = writeInlineWith(content, context, false, false, writesReviewMarkup, true);
+  }
+  if (!isPlain && hasLostMath(markdown.text)) {
+    writesMathTags = true;
+    markdown = writeInlineWith(content, context, false, false, writesReviewMarkup, escapesDollars, true);
+  }
   // Past the reader's delimiter cap, delimiters would read as literal text: write the dense form,
   // with HTML tags for emphasis and every `_` escaped.
   if (countDelimiters(markdown.text) > maxDelimiters) return dense();
   if (!markdown.usesDelimiters) return markdown.text;
-  const readBack = readInlineMarkdown(isCell ? markdown.text.replace(/\\\|/g, "|") : markdown.text);
-  if (sameInlines(readBack, content)) return markdown.text;
-  return writeInlineWith(content, context, true, false, writesReviewMarkup).text;
+  if (sameInlines(asRead(markdown.text), content)) return markdown.text;
+  return writeInlineWith(content, context, true, false, writesReviewMarkup, escapesDollars, writesMathTags).text;
+}
+
+const isMath = (inline: Inline): boolean => !isTextRun(inline) && inline.type === "math";
+
+/** What a link, a tag, code, an escape, review markup or an address has in it, and what doesn't read back as itself. */
+const takesMath = /[[\]<>(){}`\\@:&\r\0]|www\./i;
+
+/** Whether an inline could take a formula next to it, or be one that something takes. */
+function mayTakeMath(inline: Inline): boolean {
+  if (inline.marks?.length || hasAttrs(inline.extra)) return true;
+  if (isTextRun(inline)) return takesMath.test(inline.text);
+  const tex = inline.attrs?.tex;
+  return inline.type !== "math" || typeof tex !== "string" || Object.keys(inline.attrs!).length > 1 || takesMath.test(tex);
+}
+
+/** The text and atoms alone: emphasis that doesn't read back is another check's. */
+function withoutMarks(inlines: readonly Inline[]): Inline[] {
+  return inlines.map(({ marks: _marks, ...inline }) => inline as Inline);
 }
 
 function splitNewlines(inlines: readonly Inline[]): Inline[] {
@@ -621,7 +668,17 @@ function sameInlines(a: readonly Inline[], b: readonly Inline[]): boolean {
 /** Where inline content goes: a block's lines, one heading line, or one table cell. */
 type InlineContext = "block" | "heading" | "cell";
 
-function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): { text: string; usesDelimiters: boolean } {
+interface WrittenInline {
+  readonly text: string;
+  /** Whether a mark is written with characters such as `**`, not as a tag. */
+  readonly usesDelimiters: boolean;
+  /** Whether text, not a formula, holds a `$`. */
+  readonly hasTextDollar: boolean;
+  /** Where in `text` each `$…$` starts, or null when escapes at its ends moved them. */
+  readonly mathStarts: readonly number[] | null;
+}
+
+function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean, escapesDollars = false, writesMathTags = false): WrittenInline {
   const isCell = context === "cell";
   let out = "";
   // Asking `out` itself would copy it each time, which for many short runs takes their number squared.
@@ -632,6 +689,13 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
     endsLine = text.endsWith("\n");
   };
   let usesDelimiters = false;
+  let hasTextDollar = false;
+  const mathStarts: number[] = [];
+  // Without a place, everything that could need an escape gets one.
+  const escape = (text: string, place: TextPlace = { ...everyEscape, isCell, escapesEveryDelimiter: escapesEveryUnderscore, writesReviewMarkup, escapesDollars }): string => {
+    hasTextDollar ||= text.includes("$");
+    return escapeText(text, place);
+  };
   const stack: { key: string; isLink: boolean; close: string }[] = [];
   let openLinks = 0;
   const closeLast = (): void => {
@@ -667,17 +731,21 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
       const atLineStart = context === "block" && (out === "" || endsLine) && !hasAttrs(inline.extra);
       const next = inlines[i + 1];
       const isInLink = openLinks > 0;
-      const place: TextPlace = { atLineStart, isCell, isInLink, isLast: next === undefined, isBeforeLink: next?.marks?.some((m) => m.type === "link") ?? false, lone, escapesEveryDelimiter: escapesEveryUnderscore, writesReviewMarkup };
-      piece = isCode ? writeCode(inline.text, isCell, escapesEveryUnderscore, writesReviewMarkup) : escapeText(inline.text, place);
+      const place: TextPlace = { atLineStart, isCell, isInLink, isLast: next === undefined, isBeforeLink: next?.marks?.some((m) => m.type === "link") ?? false, lone, escapesEveryDelimiter: escapesEveryUnderscore, writesReviewMarkup, escapesDollars };
+      piece = isCode ? writeCode(inline.text, isCell, escape) : escape(inline.text, place);
     } else {
       const isLast = i === inlines.length - 1;
       if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
-      else piece = writeAtom(inline.type, inline.attrs, inline.extra, isCell, escapesEveryUnderscore, writesReviewMarkup);
+      else {
+        const span = writesMathTags ? null : writeMath(inline, inlines[i + 1], isCell);
+        if (span !== null) mathStarts.push(out.length);
+        piece = span ?? writeAtom(inline.type, inline.attrs, inline.extra, isCell, escape);
+      }
       if (isCode) piece = `<code>${piece}</code>`;
     }
     if (codeWithAttrs) {
       const html = markHtml(codeWithAttrs);
-      piece = `${asCellTag(html.open, isCell)}${isTextRun(inline) ? escapeText(inline.text, { ...everyEscape, isCell, writesReviewMarkup }) : piece}${html.close}`;
+      piece = `${asCellTag(html.open, isCell)}${isTextRun(inline) ? escape(inline.text) : piece}${html.close}`;
     }
     // A run's extra goes on a span inside its marks.
     if (isTextRun(inline) && hasAttrs(inline.extra)) piece = `${asCellTag(runExtraHtml(inline.extra).open, isCell)}${piece}${runExtraHtml(inline.extra).close}`;
@@ -685,10 +753,10 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
   });
   while (stack.length) closeLast();
   const text = keepEdgeSpaces(out);
-  if (context !== "block" || !definitionStart.test(text)) return { text, usesDelimiters };
+  if (context !== "block" || !definitionStart.test(text)) return { text, usesDelimiters, hasTextDollar, mathStarts: text.length === out.length ? mathStarts : null };
   // A link's own `[` can't be escaped, but readers ignore a `<wbr>`, and a definition can't come after one.
   const isLink = inlines[0]!.marks?.some((m) => m.type === "link") ?? false;
-  return { text: `${isLink ? "<wbr>" : "\\"}${text}`, usesDelimiters };
+  return { text: `${isLink ? "<wbr>" : "\\"}${text}`, usesDelimiters, hasTextDollar, mathStarts: null };
 }
 
 /** For each inline, its marks other than code by key, each with how many inlines in a row from there have it. */
@@ -710,9 +778,17 @@ const definitionStart = /^\[(?:[^[\]\\]|\\[\s\S]){0,999}\]:/;
  * An atom as `<span data-atom>`. The label inside is parsed as Markdown, so it is escaped as
  * Markdown text: a backtick in it must not open a code span across `</span>`.
  */
-function writeAtom(type: string, attrs: Attrs | undefined, extra: Attrs | undefined, isCell: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): string {
-  const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), { ...everyEscape, isCell, escapesEveryDelimiter: escapesEveryUnderscore, writesReviewMarkup }) : "";
+function writeAtom(type: string, attrs: Attrs | undefined, extra: Attrs | undefined, isCell: boolean, escape: (text: string) => string): string {
+  const label = typeof attrs?.label === "string" ? escape(attrs.label.replace(/\n/g, " ")) : "";
   return `${asCellTag(`<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}${dataExtra(extra)}>`, isCell)}${label}</span>`;
+}
+
+/** A `math` atom as `$…$`, or null for any other atom and for TeX that would not read back there. */
+function writeMath(atom: Exclude<Inline, { text: string }>, next: Inline | undefined, isCell: boolean): string | null {
+  const tex = atom.attrs?.tex;
+  if (atom.type !== "math" || typeof tex !== "string" || Object.keys(atom.attrs!).length > 1 || hasAttrs(atom.extra) || (isCell && escapedPipe.test(tex))) return null;
+  const span = writeMathSpan(tex, next && (isTextRun(next) ? next.text[0] : next.type === "math" ? "$" : undefined));
+  return span && (isCell ? span.replace(/\|/g, "\\|") : span);
 }
 
 /** An opening tag as it is written in a table cell, where a `|` in an attribute would end the cell. */
@@ -742,9 +818,9 @@ function fenceAround(text: string): string {
 /** A `\` right before a `|`, which no code span in a table cell can hold: the cell would end there. */
 const escapedPipe = /(?<!\\)\\(?:\\\\)*\|/;
 
-function writeCode(text: string, isCell: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): string {
+function writeCode(text: string, isCell: boolean, escape: (text: string) => string): string {
   // A code span can't hold a carriage return either: it would end the line.
-  if (text.includes("\r") || (isCell && escapedPipe.test(text))) return `<code>${escapeText(text, { ...everyEscape, isCell, escapesEveryDelimiter: escapesEveryUnderscore, writesReviewMarkup })}</code>`;
+  if (text.includes("\r") || (isCell && escapedPipe.test(text))) return `<code>${escape(text)}</code>`;
   const runs = new Set((text.match(/`+/g) ?? []).map((run) => run.length));
   let size = 1;
   while (runs.has(size)) size++;
@@ -772,11 +848,13 @@ interface TextPlace {
   /** Whether every `*`, `_` and `~` is escaped, for text past the reader's cap of them. */
   readonly escapesEveryDelimiter: boolean;
   readonly writesReviewMarkup: boolean;
+  /** Whether every `$` is escaped, for text that would read as an equation. */
+  readonly escapesDollars: boolean;
 }
 
 const noneLone: ReadonlySet<string> = new Set();
 /** For text whose surroundings aren't known: everything that could need an escape there gets one. */
-const everyEscape: TextPlace = { atLineStart: false, isCell: false, isInLink: true, isLast: false, isBeforeLink: true, lone: noneLone, escapesEveryDelimiter: false, writesReviewMarkup: false };
+const everyEscape: TextPlace = { atLineStart: false, isCell: false, isInLink: true, isLast: false, isBeforeLink: true, lone: noneLone, escapesEveryDelimiter: false, writesReviewMarkup: false, escapesDollars: false };
 
 /**
  * Those of `*`, `_`, `~` and the backtick that the content holds once, in text, with no other to pair with: none that
@@ -805,7 +883,7 @@ function loneDelimiters(inlines: readonly Inline[]): ReadonlySet<string> {
  * `a | b`, `[1]`, `3 * 4`, `snake_case`, `Done!`.
  */
 function escapeText(text: string, place: TextPlace): string {
-  const { atLineStart, isCell, isInLink, isLast, isBeforeLink, lone, escapesEveryDelimiter, writesReviewMarkup } = place;
+  const { atLineStart, isCell, isInLink, isLast, isBeforeLink, lone, escapesEveryDelimiter, writesReviewMarkup, escapesDollars } = place;
   let out = "";
   for (let i = 0; i < text.length; i++) {
     const char = text[i]!;
@@ -843,6 +921,9 @@ function escapeText(text: string, place: TextPlace): string {
       case "{":
         out += escapesBrace(text, i, writesReviewMarkup) ? "\\{" : "{";
         break;
+      case "$":
+        out += escapesDollars ? "\\$" : "$";
+        break;
       case "<":
         out += after !== undefined && /[A-Za-z/!?]/.test(after) ? "\\<" : "<";
         break;
@@ -874,10 +955,10 @@ function escapesBrace(text: string, at: number, writesReviewMarkup: boolean): bo
 
 /**
  * Escapes what would start a block at the start of a line, or make the line above it a table or a heading: `# `, `> `, `- `,
- * `1. `, `---`, `===`, `:---`, `| --- |`. More of the line may follow `text`, so what could still become one is escaped too.
+ * `1. `, `---`, `===`, `:---`, `| --- |`, `$$`. More of the line may follow `text`, so what could still become one is escaped too.
  */
 function escapeLineStart(text: string): string {
-  if (/^(?:#{1,6}(?:[ \t]|$)|>|[-+][ \t]|\+$|=+[ \t]*$|[-:|][-:| \t]*$)/.test(text)) return `\\${text}`;
+  if (/^(?:#{1,6}(?:[ \t]|$)|>|[-+][ \t]|\+$|=+[ \t]*$|[-:|][-:| \t]*$|\$\$)/.test(text)) return `\\${text}`;
   const numbered = /^(\d{1,9})[.)](?:[ \t]|$)/.exec(text);
   if (numbered) return `${numbered[1]}\\${text.slice(numbered[1]!.length)}`;
   return text;
