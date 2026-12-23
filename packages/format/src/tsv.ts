@@ -4,7 +4,7 @@ import { finishDrafts, ReadFailure, readDoc, type Draft, type ReadOptions } from
 import { TableBudget, tableDraft, type SourceCell } from "./table.ts";
 
 /** Most lines read; past it the read fails with `too_large`. More than one table or one paste can hold. */
-export const maxTabbedLines = 50_000;
+export const maxTabbedLines = 20_000;
 
 /** One line of the text, or several when a quoted cell holds line breaks. */
 interface TabbedLine {

@@ -58,7 +58,7 @@ describe("fromTSV", () => {
     expect(error("a\tb\n".repeat(10_001))).toBe("too_large");
     expect(error(`${"\ta".repeat(1001)}\n`.repeat(2))).toBe("read");
     expect(error(`x${"\ta".repeat(1001)}\n`.repeat(2))).toBe("too_large");
-    expect(error("a\n".repeat(50_000))).toBe("too_large");
+    expect(error("a\n".repeat(20_000))).toBe("too_large");
     expect(error("a\tb\nc\td", 5)).toBe("too_large");
   });
 
@@ -70,8 +70,8 @@ describe("fromTSV", () => {
     ["quotes only", '"'.repeat(500_000)],
     ["tabs only", "\t".repeat(500_000)],
     ["line breaks only", "\n".repeat(500_000)],
-    ["as many lines as it takes", `a\tb\na\tb\n${"\n".repeat(49_000)}`],
-    ["as many tables of two rows as it takes", "a\tb\na\tb\n\n".repeat(12_500)],
+    ["as many lines as it takes", `a\tb\na\tb\n${"\n".repeat(19_990)}`],
+    ["as many tables of two rows as it takes", "a\tb\na\tb\n\n".repeat(6_600)],
     ["a wide row over many short ones", `${"a\t".repeat(900)}\n${"b\tc\n".repeat(100_000)}`],
     ["a quoted cell of many lines", `a\t"${"x\n".repeat(150_000)}"\nb\tc`],
   ])("reads or refuses %s within the time budget", (_name, text) => {

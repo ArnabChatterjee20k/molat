@@ -319,7 +319,7 @@ Neighbouring lines with tabs become a table when at least two of them have the s
 shorter ones are padded with empty cells. Lines that all start with a tab are indented text, not a
 table. A cell in quotes holds its line breaks (as hard breaks), tabs and doubled quotes; other quotes
 stay as text. No row is taken for a header row. Every other line becomes a block of the default type,
-tabs kept. The limits below apply, and text of more than 50,000 lines is `too_large`.
+tabs kept. The limits below apply, and text of more than 20,000 lines is `too_large`.
 
 Reading limits (`too_large`): at most 1000 columns and 20,000 cells per table, counting the cells that
 pad a ragged table and the slots spans cover, so a `rowspan` of a billion costs what the table has

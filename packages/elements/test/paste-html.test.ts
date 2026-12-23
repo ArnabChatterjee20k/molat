@@ -128,7 +128,8 @@ describe("pasting HTML into <molat-editor>", () => {
 
 describe("pasting tab-separated plain text", () => {
   const tabbed = "Name\tTeam\nAnn\tEditor\n";
-  const cellsOf = (table: Block) => tableGrid(table).cells.map((cell) => cell.block.children!.map(textOf).join("/"));
+  const cellBlocks = (table: Block) => table.children!.filter((row) => row.type === "table_row").flatMap((row) => row.children!);
+  const cellsOf = (table: Block) => cellBlocks(table).map((cell) => cell.children!.map(textOf).join("/"));
   const typesIn = (doc: Doc) => doc.blocks.map((block) => block.type);
   const listDoc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [{ id: "p1", type: "paragraph", content: [{ text: "ab" }] }] }] }] };
 
@@ -149,17 +150,15 @@ describe("pasting tab-separated plain text", () => {
     expect([controller.doc.blocks[0]!, controller.doc.blocks[2]!].map(textOf)).toEqual(["abTotals", "as of May"]);
   });
 
-  it("goes into a list item and a table cell", () => {
+  it("goes into a list item, and into a table cell as lines, since a table holds no other", () => {
     const list = mount({ doc: listDoc });
     paste(list.element, { "text/plain": tabbed });
     expect(cellsOf(list.controller.doc.blocks[0]!.children![0]!.children![1]!)).toEqual(["Name", "Team", "Ann", "Editor"]);
     const table = anchoredTable([["x", "y"]]);
-    const inCell = tableGrid(table).cells[0]!.block;
+    const inCell = cellBlocks(table)[0]!;
     const cell = mount({ doc: { blocks: [table] }, selection: caretAt(inCell.children![0]!.id, 1) });
     paste(cell.element, { "text/plain": tabbed });
-    const outer = tableGrid(cell.controller.doc.blocks[0]!).cells;
-    expect(outer).toHaveLength(2);
-    expect(cellsOf(outer[0]!.block.children!.find((block) => block.type === "table")!)).toEqual(["Name", "Team", "Ann", "Editor"]);
+    expect(cellsOf(cell.controller.doc.blocks[0]!)).toEqual(["xName\tTeam/Ann\tEditor/", "y"]);
   });
 
   it("stays text, tabs kept, in a code block", () => {
@@ -179,7 +178,7 @@ describe("pasting tab-separated plain text", () => {
 
   it("is suggested in suggestion mode: rejecting it leaves the text as it was", () => {
     const { element, controller } = mount();
-    controller.setSuggesting(true);
+    controller.run("setSuggesting", { on: true });
     paste(element, { "text/plain": tabbed });
     const table = controller.doc.blocks.find((block) => block.type === "table")!;
     expect(table.suggestion).toBeDefined();
