@@ -169,3 +169,18 @@ describe("<molat-editor> with content its schema doesn't know", () => {
     expect(element.childElementCount).toBe(0);
   });
 });
+
+describe("<molat-editor> when something can't be suggested", () => {
+  it("says why below the text for a while, then shows what was there before", () => {
+    vi.useFakeTimers();
+    const element = editorWith({ blocks: [{ id: "list", type: "task_list", children: [{ id: "a", type: "task_item", attrs: { checked: true }, suggestion: { kind: "set", suggestion: "s1", author: { kind: "user", id: "ann" }, previous: { blockType: "task_item" } }, children: [{ id: "text", type: "paragraph", content: [{ text: "alpha" }] }] }] }] });
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
+    const before = element.doc;
+    element.controller!.run("setSuggesting", { on: true });
+    element.querySelector<HTMLInputElement>('[data-block-id="a"] > input')!.click();
+    expect(element.doc).toEqual(before);
+    expect(notice(element)!.textContent).toContain("accept or reject");
+    vi.advanceTimersByTime(8000);
+    expect(notice(element)!.textContent).toBe("");
+  });
+});

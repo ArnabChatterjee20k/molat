@@ -1781,7 +1781,7 @@ molat-editor {
   display: block;
 }
 
-/* Content the schema doesn't know: a quiet, static note below the text box, so appearing or
+/* Content the schema doesn't know, or a change that can't be suggested: a quiet, static note below the text box, so appearing or
    going never moves the text. It never animates (it appears on load, and a keyboard edit can
    change it). Empty, it takes no space but stays in the page as a live region. */
 .molat-unknown-notice {

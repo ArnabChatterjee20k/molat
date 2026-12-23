@@ -65,6 +65,17 @@ test("Mod+Enter ticks the item the caret is in, and Enter at its end starts an u
   await expect(box(page, "bread")).toBeChecked();
 });
 
+test("Enter at the start of a ticked item opens an unticked one above, and the caret and the tick stay with the text", async ({ page, inputMode }) => {
+  await openWithList(page, inputMode);
+  await box(page, "bread").click();
+  await select(page, ["bread-text", 0]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("x");
+  expect(await docText(page)).toBe("buy milk\n\nxbuy bread\none\ntwo");
+  await expect(box(page, "bread")).toBeChecked();
+  await expect(page.locator("#editor li > input").nth(1)).not.toBeChecked();
+});
+
 test("read-only, a box can't be changed", async ({ page, inputMode }) => {
   await openWithList(page, inputMode);
   await page.evaluate(() => window.molat.view.setReadOnly(true));

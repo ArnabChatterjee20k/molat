@@ -9,7 +9,7 @@ we check both. Tracking issue: #93.
 | --- | --- | --- | --- |
 | Editing surface (`@molat/view`) | `textbox`, `aria-multiline="true"`; name it with `aria-label` or `aria-labelledby` on the element you mount into | Focusable (`contenteditable`, or `tabindex="0"` with EditContext). The role is taken off again when the view is destroyed. Read-only, it is a `textbox` with `aria-readonly="true"` and `tabindex="0"`, and not `contenteditable`; see [Read-only](#read-only). | `mountView` |
 | `<molat-editor>` text box | Named by `aria-label` or `aria-labelledby` set on `<molat-editor>`; `aria-describedby` is copied too. With no name from the page (an empty or blank `aria-label` or `aria-labelledby` counts as none) it is named "Editor". | Kept in step when the attributes change. | `<molat-editor>` |
-| Unknown-content notice | `status` paragraph (`.molat-unknown-notice`) below the text box | Says once that the document holds content this editor can't display and keeps unchanged; written only when that changes. | `<molat-editor>` |
+| Unknown-content notice | `status` paragraph (`.molat-unknown-notice`) below the text box | Says once that the document holds content this editor can't display and keeps unchanged; written only when that changes. For 8 seconds, or until the next edit, it says instead that a shortcut or a click on a to-do box asked for something that can't be suggested there. | `<molat-editor>` |
 | Formatting announcements | `status` region (`.molat-format-announcements`) after the text box (`aria-live="polite"`, `aria-atomic="true"`), visually hidden | See [Announcements](#announcements). | `<molat-editor>` |
 | `<molat-toolbar>` | `toolbar`, named "Formatting" (or the element's `aria-label`) | One tab stop with roving focus. Mark and list toggles report `aria-pressed`; unavailable buttons report `aria-disabled` and stay reachable. Icons are `aria-hidden`; every icon-only button has an `aria-label`. | ui-sdk `ui-toolbar`, `ui-toggle` |
 | Block type select | `combobox` named "Block type", controlling a `listbox` | Selected option, `aria-expanded`. | ui-sdk `ui-select` |
@@ -80,7 +80,8 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | `/` | Opens the slash menu |
 
 A click on a to-do item's box ticks it too, and leaves the focus and the caret where they are. The boxes are named
-"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back.
+"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back. When someone else already
+suggested a change to the item, Mod+Enter and a click change nothing, and the notice below the text says why.
 
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a

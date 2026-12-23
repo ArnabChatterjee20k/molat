@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
-import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, Result, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -69,6 +69,11 @@ export interface ViewOptions {
    * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
+  /**
+   * Called when suggestion mode refuses what a shortcut or a click on a to-do box asked for (its error code is
+   * "suggestion_unsupported"), so the app can say why nothing happened.
+   */
+  readonly onSuggestionRefused?: (error: MolatError) => void;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
 }
@@ -129,6 +134,10 @@ const ASSUMED_EM_PX = 16;
 
 /** The only command keys run in a read-only view: it moves the selection and nothing else. */
 const READING_COMMAND = "selectAll";
+
+function isSuggestionRefusal(error: MolatError): boolean {
+  return error.code === "suggestion_unsupported";
+}
 
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
@@ -211,6 +220,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Keys the app bound itself: they win over table navigation. */
   readonly #ownKeys: ReadonlySet<string>;
   readonly #inputRules: readonly InputRule[];
+  readonly #onSuggestionRefused: ViewOptions["onSuggestionRefused"];
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
@@ -254,6 +264,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
     this.#ownKeys = new Set(Object.keys(options.keymap ?? {}).map((key) => normalizeKeyName(key, this.#isApple)));
     this.#inputRules = options.inputRules ?? markdownInputRules;
+    this.#onSuggestionRefused = options.onSuggestionRefused;
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
@@ -660,7 +671,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   toggleTask(blockId: BlockId): boolean {
-    this.run("toggleChecked", { blockId });
+    if (!this.#isReadOnly) this.#runAsked("toggleChecked", { blockId });
     return findBlock(this.controller.doc, blockId)?.attrs?.checked === true;
   }
 
@@ -747,10 +758,19 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const binding = this.#keymap.get(keyNameOf(event, this.#isApple));
     if (!binding) return false;
     this.readDOMSelection();
-    const ok = this.run(binding.command, binding.args);
-    if (!ok && binding.fallThrough) return false;
+    const isRunnable = !this.#isReadOnly || binding.command === READING_COMMAND;
+    const result = isRunnable ? this.#runAsked(binding.command, binding.args) : null;
+    // Refused while suggesting, the command does apply here: the browser's own Enter or Tab isn't what was asked for.
+    if (binding.fallThrough && !(result && (result.ok || isSuggestionRefusal(result.error)))) return false;
     event.preventDefault();
     return true;
+  }
+
+  /** Runs a command a person asked for by name, and says so when suggestion mode refuses it. */
+  #runAsked(command: string, args?: Readonly<Record<string, unknown>>): Result {
+    const result = this.controller.run(command, args);
+    if (!result.ok && isSuggestionRefusal(result.error)) this.#onSuggestionRefused?.(result.error);
+    return result;
   }
 
   // ---- Tables -----------------------------------------------------------------------------

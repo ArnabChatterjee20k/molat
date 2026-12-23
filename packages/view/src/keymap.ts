@@ -1,6 +1,6 @@
 import type { Actor, BlockId, EditorController } from "@molat/engine";
 
-/** A named controller command bound to a key. `fallThrough` lets the browser act when the command fails (Tab moves focus). */
+/** A named controller command bound to a key. `fallThrough` lets the browser act when the command fails (Tab moves focus), unless suggestion mode refused it. */
 export interface KeyBinding {
   readonly command: string;
   readonly args?: Readonly<Record<string, unknown>>;

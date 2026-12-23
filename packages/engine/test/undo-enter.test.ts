@@ -165,10 +165,28 @@ describe.each(paths)("undoing an Enter others edited around (%s)", (path) => {
 
   it("keeps the text of a list item whose neighbour's Enter was undone first", () => {
     let state = pressEnter(stateOf(listOf(paragraph("p", "34"))), ann, 0, 1);
-    state = pressEnter(state, bob, 1, 0);
+    // The text goes to a new item: what Enter did at the start of an item in versions before #850.
+    const text = [...textBlocks(state.doc)][1]!.id;
+    const list = state.doc.blocks[0]!;
+    state = edit(
+      state,
+      bob,
+      { type: "split_block", blockId: text, offset: 0, newBlockId: "rest" },
+      { type: "insert_block", parentId: list.id, index: 2, block: { id: "rest-item", type: list.children![0]!.type, children: [] } },
+      { type: "move_block", blockId: "rest", parentId: "rest-item", index: 0 },
+    );
     expect(lines(state)).toEqual(["3", "", "4"]);
     state = must(undo(state, ann)).state;
     expect(lines(state)).toEqual(["3", "4"]);
+    expect(lines(must(undo(state, bob)).state)).toEqual(["34"]);
+  });
+
+  it.each([["a list item", (block: Block): Block => listOf(block)], ["a paragraph", (block: Block): Block => block]] as const)("joins its halves again and leaves the empty line someone opened between them, in %s", (_name, holding) => {
+    let state = pressEnter(stateOf(holding(paragraph("p", "34"))), ann, 0, 1);
+    state = pressEnter(state, bob, 1, 0);
+    expect(lines(state)).toEqual(["3", "", "4"]);
+    state = must(undo(state, ann)).state;
+    expect(lines(state)).toEqual(["34", ""]);
     expect(lines(must(undo(state, bob)).state)).toEqual(["34"]);
   });
 

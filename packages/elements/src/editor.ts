@@ -39,6 +39,10 @@ const NOTICE_FILL_DELAY = 150;
 /** Shown below the text box while the document holds content the schema doesn't know. */
 const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
 
+/** Shown there for a while when suggestion mode refuses what a shortcut or a to-do box asked for. */
+const REFUSED_SUGGESTION_NOTICE = "This can't be suggested here. It may already have a suggested change: accept or reject that first, or turn off Suggest changes.";
+const REFUSED_SUGGESTION_NOTICE_TIME = 8000;
+
 /** Schemas compiled from view options' specs; null for a spec that doesn't compile. */
 const compiledSchemas = new WeakMap<SchemaSpec, Schema | null>();
 
@@ -497,7 +501,7 @@ export class MolatEditor extends ElementBase {
     // Pasted HTML is read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
     const options: ViewOptions = withSchema.readPastedHtml ? withSchema : { ...withSchema, readPastedHtml: (html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? [])) };
     this.#viewSchema = schema;
-    this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked() });
+    this.#view = mountView(surface, controller, { onSuggestionRefused: () => this.#showRefusedSuggestion(), ...options, readOnly: this.#isReadOnlyAsked() });
     // Menus given this controller measure and focus through this view, whoever made the controller.
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
@@ -527,6 +531,13 @@ export class MolatEditor extends ElementBase {
       this.#noticeTimer = undefined;
       this.#showNotice();
     }, delay);
+  }
+
+  #showRefusedSuggestion(): void {
+    if (!this.#notice) return;
+    this.#notice.textContent = REFUSED_SUGGESTION_NOTICE;
+    // What the notice said before comes back.
+    this.#scheduleNotice(REFUSED_SUGGESTION_NOTICE_TIME);
   }
 
   #showNotice(): void {

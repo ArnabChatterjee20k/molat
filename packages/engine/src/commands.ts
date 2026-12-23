@@ -1387,9 +1387,17 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const itemType = shellOf(view(d), itemId)!.type;
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
     if (exitsEmptyItem && isEmptyLine && keptChildren(d, peekBlock(view(d), itemId)!).every((child) => child.id === target.id || isJoinedOut(d, child, itemId))) return liftItem(d, itemId);
+    const listId = parentOf(d, itemId)!;
+    const isAtStart = d.suggest ? skipDeletedText(target.content!, offset, -1) === 0 && target.suggestion?.kind !== "join" : offset === 0;
+    if (isAtStart && !isEmptyLine && place.index === 0) {
+      // Enter at the start keeps the item (its id, its tick and what is nested in it) and opens an empty one above it.
+      const line: Block = { id: newBlockId(d), type: target.type, ...(target.attrs ? { attrs: target.attrs } : {}), content: [] };
+      step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index, block: { id: newBlockId(d), type: itemType, children: [line] } });
+      setCaret(d, { blockId: target.id, offset });
+      return;
+    }
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
-    const listId = parentOf(d, itemId)!;
     const newItemId = newBlockId(d);
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, children: [] } });
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
@@ -1534,8 +1542,19 @@ function toggleCheckedCommand(d: Draft, args: Record<string, unknown>): void {
     // Back to exactly what it was, so that suggestion mode takes its suggestion back.
     const isBack = before?.blockType === item.type && (ownValue(before.attrs, "checked") === true) === willBeChecked;
     const { checked: _checked, ...others } = item.attrs ?? {};
-    step(d, { type: "set_block", blockId: item.id, attrs: isBack ? before.attrs ?? {} : willBeChecked ? { ...others, checked: true } : others });
+    step(d, {
+      type: "set_block",
+      blockId: item.id,
+      attrs: isBack ? before.attrs ?? {} : willBeChecked ? { ...others, checked: true } : others,
+      // Taken back directly, by anyone, the suggested change is gone too.
+      ...(isBack && !d.suggest ? { suggestion: withoutChange(item.suggestion!) } : {}),
+    });
   }
+}
+
+/** What is left of a block's suggestion once its suggested type and attrs are taken back: a move, or nothing. */
+function withoutChange({ previous: _previous, ...others }: BlockSuggestion): BlockSuggestion | null {
+  return others.kind === "move" ? others : null;
 }
 
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
