@@ -1,5 +1,9 @@
 @import "../styles.css";
 
+:root {
+  color-scheme: light dark;
+}
+
 body {
   margin: 0;
   background: color-mix(in srgb, var(--molat-surface) 94%, var(--molat-text));

@@ -66,3 +66,72 @@ test("insert a 3 × 3 table, add a row, merge two cells and resize a column", as
   });
   expect(typeof width).toBe("number");
 });
+
+/** A 6 × 3 table with text above and below, and the caret in its first cell. `height`: the text box scrolls. */
+async function longPageWithTable(page: import("@playwright/test").Page, height?: number): Promise<void> {
+  await page.evaluate((height) => {
+    const pane = document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } };
+    const editor = window.molatDemo.a;
+    const words = (id: string) => ({ id, type: "paragraph", content: [{ text: id }] });
+    const cell = (id: string) => ({ id, type: "table_cell", children: [words(`${id}-text`)] });
+    const rows = [0, 1, 2, 3, 4, 5].map((row) => ({ id: `r${row}`, type: "table_row", children: [0, 1, 2].map((column) => cell(`c${row}${column}`)) }));
+    const table = { id: "t", type: "table", children: [...[0, 1, 2].map((column) => ({ id: `col${column}`, type: "table_column" })), ...rows] };
+    const blocks = [...Array.from({ length: 20 }, (_, i) => words(`above-${i}`)), table, ...Array.from({ length: 40 }, (_, i) => words(`below-${i}`))];
+    pane.view.focus();
+    const at = { blockId: "c00-text", offset: 0 };
+    const result = editor.apply({ ops: blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })), actor: editor.actor, selectionAfter: { kind: "text", anchor: at, head: at } });
+    if (!result.ok) throw new Error(result.error.message);
+    if (height) Object.assign(pane.style, { display: "block", height: `${height}px`, overflowY: "auto" });
+  }, height);
+  await page.locator('#pane-a [data-block-id="t"]').scrollIntoViewIfNeeded();
+}
+
+const scrollBlockIntoView = (page: import("@playwright/test").Page, id: string, block: ScrollLogicalPosition) =>
+  page.evaluate(([id, block]) => document.querySelector(`#pane-a [data-block-id="${id}"]`)!.scrollIntoView({ block: block as ScrollLogicalPosition, behavior: "instant" }), [id, block] as const);
+
+for (const height of [undefined, 300]) {
+  test(`the table button and column handles hide while the table is scrolled out of ${height ? "a text box" : "the page"}, and come back with it`, async ({ page }) => {
+    await longPageWithTable(page, height);
+    const pane = page.locator("section.pane:has(#pane-a)");
+    const button = pane.getByRole("button", { name: "Table options" });
+    const handles = pane.locator(".molat-column-handle");
+    await expect(button).toBeVisible();
+
+    // Past its end, then back, then before its start.
+    await scrollBlockIntoView(page, "below-12", "start");
+    await expect(button).toBeHidden();
+    await expect(handles.first()).toBeHidden();
+    await scrollBlockIntoView(page, "t", "center");
+    await expect(button).toBeVisible();
+    await expect(handles.first()).toBeVisible();
+    await scrollBlockIntoView(page, "above-0", "start");
+    await scrollBlockIntoView(page, "above-3", "end");
+    await expect(button).toBeHidden();
+
+    // Only its last rows show: the button is on them, and the handles don't reach past what shows.
+    await scrollBlockIntoView(page, "r4", "start");
+    await expect(button).toBeVisible();
+    const top = await page.evaluate((isBox) => (isBox ? document.getElementById("pane-a")!.getBoundingClientRect().top : 0), height !== undefined);
+    expect((await button.boundingBox())!.y).toBeGreaterThanOrEqual(top);
+    expect((await handles.first().boundingBox())!.y).toBeGreaterThanOrEqual(top - 1);
+
+    // It still works there, and the text still has the caret.
+    await button.click();
+    await page.getByRole("menuitem", { name: "Insert row below" }).click();
+    await expect(page.locator("#pane-a table tr")).toHaveCount(7);
+  });
+}
+
+test("a table menu open from the keyboard closes when its table is scrolled away, and the text gets the focus", async ({ page }) => {
+  await longPageWithTable(page);
+  await expect(page.locator("section.pane:has(#pane-a)").getByRole("button", { name: "Table options" })).toBeVisible();
+  await page.keyboard.press("Alt+F10");
+  const menu = page.getByRole("menu", { name: "Table options" });
+  await expect(menu).toBeVisible();
+  await scrollBlockIntoView(page, "below-12", "start");
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+  const scrolledTo = await page.evaluate(() => window.scrollY);
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolledTo);
+});
