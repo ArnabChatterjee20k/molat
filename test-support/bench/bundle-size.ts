@@ -1,10 +1,12 @@
-// Size of the playground build in gzip, against budgets (#36): every JavaScript and CSS file of every playground page
-// (the editor, presentation, offline, embeds and the rest), not what one page downloads. Sizes don't vary between runs,
-// so the budgets sit about 25% above the 404 KiB of JavaScript and 220 KiB largest file measured on CI in December 2026
-// (CSS: 5.9 KiB, budget 12 KiB): room for ordinary growth, not for a dependency that doubles it.
+// Size of the playground build in gzip, against budgets (#36). Sizes don't vary between runs.
+// - "first page" is what a visitor downloads to open the editor: index.html's scripts and everything they import at once.
+//   It is the measure to protect, so its budget sits about 10% above the 437 KiB measured in December 2026.
+// - "all JavaScript" adds up every playground page and every part loaded on demand (exports, presentation, offline, embeds).
+//   Nobody downloads all of it, so its budget sits about 25% above the 503 KiB measured: room for features, not for a
+//   dependency that doubles it. The largest file (220 KiB) and CSS (5.9 KiB, budget 12 KiB) have room the same way.
 // Run after `npm run build -w @molat/playground`: node test-support/bench/bundle-size.ts
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { report, type Measurement } from "./budget.ts";
 
@@ -16,8 +18,24 @@ const sizes = files.map((name) => ({ name, kib: gzipSync(readFileSync(join(dist,
 const total = (extension: string) => sizes.filter((s) => s.name.endsWith(extension)).reduce((sum, s) => sum + s.kib, 0);
 const largest = sizes.filter((s) => s.name.endsWith(".js")).sort((a, b) => b.kib - a.kib)[0]!;
 
+/** The page's script files with everything they import statically; `import()` loads on demand and doesn't count. */
+function filesLoadedBy(page: string): Set<string> {
+  const site = dirname(dist);
+  const loaded = new Set<string>();
+  const waiting = [...readFileSync(join(site, page), "utf8").matchAll(/(?:src|href)="\.?\/?([^"]+\.js)"/g)].map((match) => join(site, match[1]!));
+  for (let file = waiting.pop(); file !== undefined; file = waiting.pop()) {
+    if (loaded.has(file)) continue;
+    loaded.add(file);
+    for (const match of readFileSync(file, "utf8").matchAll(/(?:\bfrom|\bimport)\s*"(\.[^"]+\.js)"/g)) waiting.push(join(dirname(file), match[1]!));
+  }
+  if (loaded.size === 0) throw new Error(`${page} loads no scripts; has the build's layout changed?`);
+  return loaded;
+}
+const firstPage = [...filesLoadedBy("index.html")].reduce((sum, file) => sum + gzipSync(readFileSync(file), { level: 9 }).length / 1024, 0);
+
 const measurements: Measurement[] = [
-  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 500, envName: "MOLAT_BUNDLE_JS_KIB" },
+  { name: "first page's JavaScript, gzip", value: firstPage, unit: "KiB", budget: 480, envName: "MOLAT_BUNDLE_FIRST_PAGE_KIB" },
+  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 630, envName: "MOLAT_BUNDLE_JS_KIB" },
   { name: "all CSS, gzip", value: total(".css"), unit: "KiB", budget: 12, envName: "MOLAT_BUNDLE_CSS_KIB" },
   { name: "largest JavaScript file, gzip", value: largest.kib, unit: "KiB", budget: 280, envName: "MOLAT_BUNDLE_LARGEST_KIB", note: largest.name },
 ];

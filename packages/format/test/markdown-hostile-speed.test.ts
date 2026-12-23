@@ -109,6 +109,19 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
     expect(fromMarkdown("```\n" + sized(unit, 250_000), schema)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
+  test.each([
+    ["spaces inside a line", (blanks: string) => `a${blanks}x\n`],
+    ["tabs inside a line", (blanks: string) => `a${blanks.replaceAll(" ", "\t")}x\n`],
+    ["spaces inside a quote", (blanks: string) => `> a${blanks}x\n> b\n`],
+    ["spaces inside text before an image", (blanks: string) => `a${blanks}x ![b](c.png)\n`],
+  ])("250 KB of %s: reads within budget", (_, markdownWith) => {
+    const markdown = markdownWith(" ".repeat(250_000));
+    fromMarkdown(markdown, schema);
+    const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
+  });
+
   // Lines that look like a fence to a simple scan but are not one to the parser, followed by the
   // nested-ordered-markers unit, which is expensive on every line.
   test.each([
