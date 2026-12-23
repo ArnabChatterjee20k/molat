@@ -1,5 +1,5 @@
 // Read-only mode in a real browser: what the browser itself does with keys, links, selection and focus.
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { commands, docText, expect, modelSelection, openPlain, select, test } from "./fixtures.ts";
 
 const range = (blockId: string, from: number, to: number) => ({ kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: to } });
@@ -74,7 +74,7 @@ test("in the demo, Ana's read-only pane disables its controls and still shows Be
   await expect(surface).toHaveAttribute("aria-readonly", "true");
   await surface.locator('[data-block-id="start"]').click();
   await page.keyboard.type("/ nothing");
-  await expect(page.getByRole("listbox", { name: "Blocks" })).toBeHidden();
+  await expect(page.locator(".molat-slash-menu-content:visible")).toBeHidden();
   await page.locator('#pane-b [data-block-id="start"]').click();
   await page.keyboard.press("End");
   await page.keyboard.type("from Ben");
@@ -85,6 +85,46 @@ test("in the demo, Ana's read-only pane disables its controls and still shows Be
   await page.keyboard.press("End");
   await page.keyboard.type("!");
   await expect(surface.locator('[data-block-id="start"]')).toHaveText("Start writing here: from Ben!");
+});
+
+test("menus that are open when the text becomes read-only close, and the focus is in the text", async ({ page, inputMode }) => {
+  await page.goto(`/?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  const setReadOnly = (isReadOnly: boolean) => page.evaluate((value) => void (document.querySelector<HTMLElement & { readOnly: boolean }>("#pane-a")!.readOnly = value), isReadOnly);
+  const surface = page.locator("#pane-a .molat-editor-surface");
+  const line = surface.locator('[data-block-id="start"]');
+  const switchAndCheck = async (menu: Locator) => {
+    await expect(menu).toBeVisible();
+    await setReadOnly(true);
+    await expect(menu).toBeHidden();
+    // Long enough for a popup that hands the focus back late.
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 300)));
+    await expect(surface).toBeFocused();
+    await setReadOnly(false);
+  };
+
+  await line.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("/hea");
+  await switchAndCheck(page.locator(".molat-slash-menu-content:visible"));
+
+  await page.locator("section.pane:has(#pane-a) molat-toolbar").getByRole("combobox", { name: "Block type" }).click();
+  await switchAndCheck(page.getByRole("option", { name: "Heading 1" }));
+
+  await line.dblclick({ position: { x: 20, y: 10 } });
+  const bubble = page.locator(".molat-bubble-menu-content:visible");
+  await expect(bubble).toBeVisible();
+  await page.keyboard.press("Alt+F10");
+  await expect(bubble.locator(":focus")).toHaveCount(1);
+  await switchAndCheck(bubble);
+  // The word is still selected.
+  await expect(bubble).toBeVisible();
+
+  // They all work again.
+  await line.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" /hea");
+  await expect(page.locator(".molat-slash-menu-content:visible")).toBeVisible();
 });
 
 test("switching during a composition keeps the text composed so far, once (Chromium, CDP)", async ({ page, inputMode, browserName }) => {
