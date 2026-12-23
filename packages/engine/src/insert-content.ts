@@ -1,6 +1,8 @@
 // The insertContent command: puts a slice of blocks (a paste) at the caret. See insertContentAt.
 import { createBlockId } from "./block-id.ts";
 import { abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { leavingText, noteCopies } from "./copied-text.ts";
+import type { LeavingText } from "./copied-text.ts";
 import { childIdsOf, lastTextIn, placeOf } from "./doc-index.ts";
 import { contentLength, inlineLength, sliceContent, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
@@ -397,8 +399,9 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
     splitsTail = !joinsElsewhere && canSplitTail(d, target, tail, tailStart);
   }
   if (!splitsTail) tail = copied;
+  let leaving: readonly LeavingText[] = [];
   if (targetLength > point.offset && !splitsTail) {
-    if (d.suggest) removeUnstruck(d, target.id, point.offset, sliceContent(target.content, point.offset, targetLength));
+    if (d.suggest) leaving = leavingText(d, [target.id], () => removeUnstruck(d, target.id, point.offset, sliceContent(target.content!, point.offset, targetLength)));
     else step(d, { type: "remove_inline", blockId: target.id, offset: point.offset, length: targetLength - point.offset });
   }
 
@@ -469,11 +472,13 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
     return inserted;
   }
 
+  const beforeTail = d.run.applied.length;
   const laterSiblings = isListMode ? block(d, itemId!).children!.slice(placeOf(view(d), target.id)!.index + 1) : [];
   if (inserted.length === 0) {
     // Nothing to place (an empty list): the text after the caret goes back where it was.
     const back = fitContent(d, tail, targetSpec, false);
     if (back.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: caretPoint.offset, inlines: back });
+    noteCopies(d, leaving, beforeTail);
     setCaret(d, caretPoint);
     return inserted;
   }
@@ -507,6 +512,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
     }
     after = { blockId: textId, offset: 0 };
   }
+  noteCopies(d, leaving, beforeTail);
 
   // A block that held nothing and was not joined to the first pasted block gives way to the pasted ones.
   if (wasEmpty && !isHeadMerged) {
