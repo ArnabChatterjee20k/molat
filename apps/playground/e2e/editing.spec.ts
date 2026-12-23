@@ -116,6 +116,40 @@ test("pastes plain text with line breaks as blocks", async ({ page }) => {
   expect((await commands(page)).slice(-3)).toEqual([{ command: "insertText", args: { text: "A" } }, { command: "splitBlock" }, { command: "insertText", args: { text: "B" } }]);
 });
 
+test("'> ' starts a quote with a line beside it, and Enter twice leaves it", async ({ page }) => {
+  await select(page, ["p2", 3]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("> Said once");
+  const quote = page.locator("#editor blockquote");
+  await expect(quote).toHaveText("Said once");
+  await expect(quote).toHaveCSS("border-left-style", "solid");
+  await expect(quote).toHaveCSS("border-left-width", "3px");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("After");
+  await expect(quote).toHaveText("Said once");
+  expect(await docText(page)).toContain("After");
+});
+
+for (const name of ["editing.html?doc=plain", "offline.html"]) {
+  test(`a paste from a web page keeps its headings, lists and bold on ${name.split("?")[0]}`, async ({ page, context, browserName, inputMode: mode }) => {
+    test.skip(browserName !== "chromium", "Only Chromium lets tests write the system clipboard");
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto(`/${name}${name.includes("?") ? "&" : "?"}input=${mode}`);
+    await page.locator("#editor p").last().click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+      const html = "<h2>Plan</h2><p>Ship <b>soon</b></p><ul><li>First</li><li>Second</li></ul>";
+      return navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob(["Plan"], { type: "text/plain" }) })]);
+    });
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(page.locator("#editor h2")).toHaveText("Plan");
+    await expect(page.locator("#editor strong")).toHaveText("soon");
+    await expect(page.locator("#editor ul > li")).toHaveText(["First", "Second"]);
+  });
+}
+
 test("pastes from the real clipboard (Chromium)", async ({ page, context, browserName }) => {
   test.skip(browserName !== "chromium", "Only Chromium lets tests write the system clipboard");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
