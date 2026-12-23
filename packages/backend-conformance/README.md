@@ -2,7 +2,7 @@
 
 This kit checks that your backend adapter keeps the rules in [`docs/backend/`](../../docs/backend/README.md). Each rule becomes one Vitest test. The tests run in process against your adapter, which talks to your backend the way the editor would. The kit makes no network calls of its own.
 
-The kit also ships `createMemoryBackend`, an in-memory backend that keeps every rule. Use it as a worked example, or as a stand-in backend in your own tests.
+The backend the kit is checked against is `createMemoryBackend` from `@molat/backend/memory`: every contract in memory, keeping every rule. Use it as a worked example, or as a stand-in backend in a demo or in your own tests.
 
 ## For coding agents
 

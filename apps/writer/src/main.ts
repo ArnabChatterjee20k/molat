@@ -6,7 +6,7 @@ import { blockHash, contentText, createBlockId, createEditor, findBlock, textBlo
 import type { Actor, Block, BlockId, Doc, Editor } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
 import type { InputMode } from "@molat/view";
-import { createMemoryBackend } from "@molat/backend-conformance/memory";
+import { createMemoryBackend } from "@molat/backend/memory";
 import { applyCheckEdits, checkLimits, kindLabels, parseCheckResult } from "./check-result.ts";
 import { startSuggestedReplacement } from "./replace-stream.ts";
 import { truncateUnits } from "./plain-text.ts";
