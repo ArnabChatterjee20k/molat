@@ -121,7 +121,7 @@
 <tr><td data-label="Field"><code>selectionAfter</code></td><td data-label="What it is">The selection after the change.</td></tr>
 <tr><td data-label="Field"><code>addToHistory</code></td><td data-label="What it is">Whether undo can revert it. Default true; remote changes and normalization set false.</td></tr>
 <tr><td data-label="Field"><code>joinPreviousStep</code></td><td data-label="What it is">Adds the transaction to the actor's newest undo step, so one undo reverts both, for a change made in several transactions such as a streamed answer. Only when nothing was logged since that step.</td></tr>
-<tr><td data-label="Field"><code>keepsLateText</code></td><td data-label="What it is">For taking out text that nobody chose to delete, such as an agent's cancelled answer. In a shared document, what someone else typed in the removed blocks while offline then stays, as lines of its own.</td></tr>
+<tr><td data-label="Field"><code>keepsLateText</code></td><td data-label="What it is">For taking out text that nobody chose to delete, such as an agent's cancelled answer or a rejected suggestion. In a shared document, what someone else typed in the removed blocks while offline then stays, as lines of its own.</td></tr>
 </tbody>
 </table>
 </div>

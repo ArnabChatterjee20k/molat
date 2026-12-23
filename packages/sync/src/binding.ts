@@ -645,7 +645,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       textSortKey.delete(id);
       inDoubt.delete(id);
       shownKinds.delete(id);
-      shownAfter.delete(id);
+      // A removed container still gives the lines typed in it their place, also when only its suggestion changed.
+      if (!removedPlaces.has(id)) shownAfter.delete(id);
       sharedKeys.delete(id);
       return;
     }

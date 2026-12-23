@@ -19,10 +19,10 @@ class Copies {
   readonly ydocs: readonly Y.Doc[];
   readonly editors: readonly Editor[];
 
-  constructor(count: number, clientIds: (i: number) => number = (i) => i + 1) {
+  constructor(count: number, clientIds: (i: number) => number = (i) => i + 1, blocks: readonly Block[] = [p("title", "Title"), p("notes", "Notes")]) {
     this.ydocs = Array.from({ length: count }, (_, i) => Object.assign(new Y.Doc(), { clientID: clientIds(i) }));
     const seeding = bindYDoc(this.ydocs[0]!, { onRemoteTransaction: () => {} });
-    seeding.applyOperations([p("title", "Title"), p("notes", "Notes")].map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
+    seeding.applyOperations(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
     seeding.destroy();
     this.sync();
     this.editors = this.ydocs.map((ydoc, i) => {
@@ -161,6 +161,45 @@ it("keeps words on both sides of an Enter, in a quote that someone's own paragra
   expect(linesOf(ben)).toEqual(["Title", "Twobefore ", "afterNotes"]);
   expect(session.cancel().ok).toBe(true);
   expect(copies.lines()).toEqual(["Title", "before ", "afterNotes"]);
+});
+
+it("shows a line from a nested list in the same place to everyone, in whatever order two people's words arrive", () => {
+  const texts = ["- one\n  - two\n\n", "- one\n  - two\n\n# three\n\n", "> - one\n> - two\n\nafter\n\n", "- one\n  - two\n    - three\n\n", "> > two\n\n"];
+  const orders = [[1, 2], [2, 1]] as const;
+  for (const mode of modeNames) for (const markdown of texts) for (const [first, second] of orders) for (const isAtStart of [false, true]) {
+    const copies = new Copies(3, (i) => i + 1, [p("title", "Title"), { id: "list", type: "bullet_list", children: [{ id: "item", type: "list_item", children: [p("own", "own")] }] }, p("notes", "Notes")]);
+    const [ana, ben, cy] = copies.editors as [Editor, Editor, Editor];
+    const session = drafting(ana, mode);
+    expect(session.push(`${markdown}end\n\n`).ok).toBe(true);
+    copies.sync();
+    const { id } = lineWith(ben, "two");
+    type(ben, "X", id, isAtStart ? 0 : 3);
+    type(cy, "Z", id, 3);
+    expect(session.cancel().ok).toBe(true);
+    copies.sync([0, first]);
+    copies.sync([0, second]);
+    const lines = copies.lines();
+    expect(lines, markdown).toEqual(["Title", expect.stringMatching(/^(XZ|ZX)$/), "own", "Notes"]);
+  }
+});
+
+it("keeps words typed in a suggested answer when someone rejects it, also when they did so offline and it was cancelled too", () => {
+  for (const isCancelled of [true, false]) {
+    const { copies, ana, ben, session } = drafted("suggested", "One\n\n- Two\n- Three\n\nFour\n\n", 3);
+    const cy = copies.editors[2]!;
+    const { suggestion } = findBlock(cy.doc, session.blockIds[0]!)!.suggestion!;
+    expect(cy.run("rejectSuggestion", { suggestion }).ok).toBe(true);
+    expect(linesOf(cy)).toEqual(["Title", "Notes"]);
+    type(ben, "mine", lineWith(ben, "Two").id, 3);
+    if (isCancelled) {
+      expect(session.cancel().ok).toBe(true);
+      copies.sync([0, 1]);
+      type(ana, " and more", lineWith(ana, "mine").id, 4);
+      copies.sync([0, 1]);
+    }
+    expect(copies.lines()).toEqual(["Title", isCancelled ? "mine and more" : "mine", "Notes"]);
+    expect(findSuggestions(ana.doc)).toEqual([]);
+  }
 });
 
 it("undo of a cancelled answer of one's own still takes in what someone typed meanwhile", () => {
