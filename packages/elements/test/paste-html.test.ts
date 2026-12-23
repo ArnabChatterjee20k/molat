@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { toHTML } from "@molat/format";
-import { defaultSchemaSpec, tableGrid } from "@molat/engine";
+import { defaultSchemaSpec, MAX_INSERT_BLOCKS, tableGrid } from "@molat/engine";
 import { MolatEditor } from "../src/editor.ts";
 import { readPastedHtml, withoutUnknownNames } from "../src/paste-html.ts";
 
@@ -256,6 +256,114 @@ describe("pasting an unknown container and a table", () => {
   });
 });
 
+/** `count` paragraphs as Google Docs puts them on the clipboard: every piece of text with a long style. */
+function googleDocsHtml(count: number): string {
+  const style = (weight: number) => `font-size:11pt;font-family:Arial,sans-serif;color:#000000;background-color:transparent;font-weight:${weight};font-style:normal;font-variant:normal;text-decoration:none;vertical-align:baseline;white-space:pre;white-space:pre-wrap;`;
+  const line = (i: number) => `<p dir="ltr" style="line-height:1.38;margin-top:0pt;margin-bottom:0pt;"><span style="${style(400)}">Paragraph ${i} has </span><span style="${style(700)}">bold text</span><span style="${style(400)}"> in it.</span></p>`;
+  return `<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1">${Array.from({ length: count }, (_, i) => line(i)).join("")}</b>`;
+}
+
+const pasteNotice = (element: MolatEditor) => element.querySelector<HTMLElement>(".molat-paste-notice")!;
+
+describe("pasting a long document", () => {
+  it("keeps the formatting of 3,000 paragraphs from Google Docs, as one undo step", () => {
+    const { element, controller } = mount();
+    const source = googleDocsHtml(3000);
+    expect(source.length).toBeGreaterThan(2_000_000);
+    paste(element, { "text/html": source, "text/plain": "plain" });
+    expect(controller.doc.blocks).toHaveLength(3000);
+    expect(marksIn(controller.doc.blocks)).toHaveLength(3000);
+    expect(pasteNotice(element).textContent).toBe("");
+    controller.run("undo");
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
+  });
+
+  it("reads 10,000 of them within the time budget", () => {
+    const source = googleDocsHtml(10_000);
+    readPastedHtml(source);
+    const { ms, value } = timeFastest(() => readPastedHtml(source));
+    expect(value).toHaveLength(10_000);
+    // Forty times the length the budget is meant for (a few hundred KB).
+    expect(ms).toBeLessThan(4 * timeBudgetMs());
+  });
+
+  it("says so when the formatting had to be left out, until the next edit", () => {
+    const { element, controller } = mount();
+    const notice = pasteNotice(element);
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.textContent).toBe("");
+    paste(element, { "text/html": "<div>".repeat(300) + "x", "text/plain": "x" });
+    expect(textOf(controller.doc.blocks[0]!)).toBe("abx");
+    expect(notice.textContent).toContain("pasted as plain text");
+    // A collaborator's edit leaves it up.
+    controller.applyRemote({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "r" }] }], actor: { kind: "user", id: "peer" }, addToHistory: false });
+    expect(notice.textContent).toContain("pasted as plain text");
+    controller.run("insertText", { text: "y" });
+    expect(notice.textContent).toBe("");
+  });
+
+  it("says so when nothing could be pasted", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/plain": "\n".repeat(MAX_INSERT_BLOCKS) });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+  });
+
+  it("puts lines over a selection across list items while suggesting", () => {
+    const item = (id: string, value: string): Block => ({ id: `item-${id}`, type: "list_item", children: [{ id, type: "paragraph", content: [{ text: value }] }] });
+    const doc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [item("p1", "one"), item("p2", "two")] }] };
+    const { element, controller } = mount({ doc, selection: { ...caretAt("p1", 1), head: { blockId: "p2", offset: 1 } } });
+    controller.run("setSuggesting", { on: true });
+    paste(element, { "text/plain": "x\ny" });
+    const inserted = JSON.stringify(controller.doc);
+    expect(inserted).toContain('"text":"x"');
+    expect(inserted).toContain('"text":"y"');
+    expect(pasteNotice(element).textContent).toBe("");
+    expect(controller.run("undo").ok).toBe(true);
+    expect(controller.doc).toEqual(doc);
+  });
+
+  it("says so when the paste can't go in where the caret is, and changes nothing", () => {
+    const doc: Doc = { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "ab" }] }, { id: "p2", type: "paragraph", content: [{ text: "cd" }] }] };
+    for (const text of ["x", "x\ny"]) {
+      const { element, controller } = mount({ doc });
+      controller.run("setSuggesting", { on: true });
+      expect(controller.apply({ ops: [{ type: "remove_block", blockId: "p1" }], actor: controller.actor }).ok).toBe(true);
+      const before = controller.doc;
+      paste(element, { "text/plain": text });
+      expect(controller.doc).toBe(before);
+      // One message, with the reason: a paste is refused as typing is.
+      expect(element.querySelector(".molat-refused-edit")!.textContent).toContain("suggested for removal, so nothing can be added");
+      expect(pasteNotice(element).textContent).toBe("");
+    }
+  });
+
+  it("shows only the latest of the two messages, a refusal or what a paste lost", () => {
+    const { element, controller } = mount();
+    const refusal = () => element.querySelector(".molat-refused-edit")!.textContent;
+    const tooLong = { "text/plain": "\n".repeat(MAX_INSERT_BLOCKS) };
+    paste(element, tooLong);
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+    controller.run("setSuggesting", { on: true });
+    expect(controller.apply({ ops: [{ type: "remove_block", blockId: "p1" }], actor: controller.actor }).ok).toBe(true);
+    paste(element, { "text/plain": "x" });
+    expect(refusal()).toContain("suggested for removal");
+    expect(pasteNotice(element).textContent).toBe("");
+    paste(element, tooLong);
+    expect(refusal()).toBe("");
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+  });
+
+  it("falls back to the notice when a refused paste has no reason to give", () => {
+    const { element, controller } = mount();
+    const run = controller.run.bind(controller);
+    controller.run = (command, ...rest) => (command === "insertText" ? { ok: false, error: { code: "command_not_applicable", message: "No.", fix: "Move." } } : run(command, ...rest));
+    paste(element, { "text/plain": "x" });
+    expect(element.querySelector(".molat-refused-edit")!.textContent).toBe("");
+    expect(pasteNotice(element).textContent).toContain("can't be pasted here");
+  });
+});
+
 describe("pasting hostile HTML", () => {
   /** Runs `work` once to warm up, then times the fastest of three runs. */
   function timed<T>(work: () => T): { ms: number; value: T } {
@@ -268,7 +376,11 @@ describe("pasting hostile HTML", () => {
     ["repeated open tags", "<b>".repeat(80_000) + "x"],
     ["unclosed comments", "<!--".repeat(60_000)],
     ["unmatched markup", "<a href=".repeat(20_000) + "<p>".repeat(20_000)],
-    ["very many blocks", "<p>a</p>".repeat(30_000)],
+    ["very many blocks", "<p>a</p>".repeat(MAX_INSERT_BLOCKS + 1)],
+    ["many short runs under many marks", Array.from({ length: 190 }, (_, i) => `<span data-mark="m${i}">`).join("") + "<i>x</i>".repeat(200_000)],
+    ["one tag with very many attributes", `<p ${Array.from({ length: 700_000 }, (_, i) => `a${i}`).join(" ")}>x</p>`],
+    ["markup up to the longest read", "<b>x</b>".repeat(1_249_999)],
+    ["HTML longer than is read", "<p>a</p>".repeat(1_250_001)],
     ["many items in one list", "<ul>" + "<li>a</li>".repeat(20_000) + "</ul>"],
   ];
 

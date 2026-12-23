@@ -138,14 +138,16 @@ else console.error(result.error.code, result.error.fix);</pre>
 <pre id="code-26">a {++new++}{&gt;&gt;s:s1 a:user:ann&lt;&lt;}{--old--}{&gt;&gt;s:s1 a:agent:claude m:claude-1 r:run7&lt;&lt;} text {==anchored==}{&gt;&gt;t:t1&lt;&lt;}.</pre>
 </div>
 <p>A suggestion on a whole block (new, split, joined, removed, moved or retyped) is in the comment that names the block: <code>New text &lt;!-- b:p2 suggestion:{"kind":"insert","suggestion":"s1","author":{"kind":"user","id":"ann"}} --&gt;</code>. The block stands where the editor shows it, and nobody has accepted it yet.</p>
-<p>Input can come from anyone, so readers drop suggestions and comment anchors by default and keep the text and the blocks. Pass <code>{ keepReviewMarks: true }</code> to <code>fromMarkdown</code> only for text your own writer wrote. Without <code>ids</code>, <code>toMarkdown</code> writes the document as if every pending suggestion were rejected; <code>suggestions: "accepted"</code> writes it as if every one were accepted. <code>toHTML</code>, <code>exportPdf</code>, <code>exportSlidesPdf</code> and <code>exportPptx</code> take the same option and default, and <code>exportDocx</code> takes it as <code>suggestionsAs</code>; its <code>"markup"</code> writes suggested text, and the text of new and removed blocks, as Word's tracked changes.</p>
+<p>Input can come from anyone, so readers drop suggestions and comment anchors by default and keep the text and the blocks. Pass <code>{ keepReviewMarks: true }</code> to <code>fromMarkdown</code> only for text your own writer wrote. Without <code>ids</code>, <code>toMarkdown</code> writes the document as if every pending suggestion were rejected; <code>suggestions: "accepted"</code> writes it as if every one were accepted. <code>toHTML</code>, <code>exportPdf</code>, <code>exportSlidesPdf</code> and <code>exportPptx</code> take the same option and default, and <code>exportDocx</code> takes it as <code>suggestionsAs</code>; its <code>"markup"</code> writes suggestions as Word's own tracked changes, for text and for new, removed, split, joined, moved and restyled blocks. <code>importDocx</code> reads them back as suggestions.</p>
+
+<p><code>importDocx</code> keeps the words of what a document has no block for: footnotes and endnotes follow the text, numbered <code>[1]</code>, <code>[2]</code>, a text box follows its paragraph, and an equation is a line of text. What it can't place, such as page headers and footers, charts and diagrams, is in <code>leftOut</code> of <code>importDocxWithReview</code>, with its text.</p>
 </section>
 
 <section id="limits" class="prose">
 <h2>Limits and streaming</h2>
 <ul>
 <li><code>maxLength</code>: the longest input, in UTF-16 code units. Default 256 KiB.</li>
-<li><code>maxWork</code>: the most parsing work to accept, estimated in one pass over the text. Default 120,000, about 150 ms of parsing.</li>
+<li><code>maxWork</code>: the most parsing work to accept, estimated in one pass over the text. Default 120,000, about 150 ms of parsing. For HTML it counts elements, attributes and pieces of text, and has no default.</li>
 <li>Past either limit, the reader returns a <code>too_large</code> error instead of working on.</li>
 </ul>
 <p>For AI answers that arrive in pieces, <code>createMarkdownStreamReader</code> turns streamed Markdown into whole blocks, and <code>startStreamSession</code> inserts them into an editor as they complete. Inserts are made as the editor's actor, so one undo removes the answer, and <code>cancel()</code> takes it back.</p>

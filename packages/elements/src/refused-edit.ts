@@ -101,6 +101,8 @@ function keepInSight(message: HTMLElement, view: EditorView, controller: EditorC
 export interface RefusedEditNotice {
   /** The status region the message shows in. */
   readonly region: HTMLElement;
+  /** Whether the last refused edit had a reason to give, shown here or left to the page. */
+  readonly isExplained: boolean;
   refused(edit: RefusedEdit): void;
   /** Takes the message away when the person's own edit or caret moved on; a collaborator's change leaves it. */
   onChange(change: EditorChange): void;
@@ -148,6 +150,9 @@ export function createRefusedEditNotice(host: HTMLElement, surface: HTMLElement,
   });
   return {
     region,
+    get isExplained() {
+      return standing !== null;
+    },
     refused,
     clear,
     onChange: ({ actor }) => {

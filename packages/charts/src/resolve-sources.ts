@@ -4,7 +4,7 @@
 import type { Attrs, Block, Doc, Operation } from "@molat/engine";
 import { MAX_INLINE_CSV_LENGTH } from "./chart-block.ts";
 import { writeCsv } from "./csv.ts";
-import { type ChartSource, type ChartSourceState, isChartSource, parseChartSource, readChartSourceTable, selectChartSourceColumns } from "./source.ts";
+import { type ChartSourceState, type ChartTableSource, isChartSource, isChartUrlSource, parseChartSource, readChartSourceTable, selectChartSourceColumns } from "./source.ts";
 import { findTableBlock } from "./table-block.ts";
 
 /** Most characters of CSV one call writes in all, the size of the most text a writer takes (the PDF writer's `maxTextLength`). */
@@ -48,7 +48,7 @@ function tablesOf(doc: Doc): { tables: Map<string, Block>; hasLinkedChart: boole
  * and every character written is charged against `maxCharacters`. `read` gives null for a source whose table is not
  * there or cannot be drawn from, and once the budget is used up for every source after that.
  */
-export function createLinkedCsvReader(tableOf: (tableId: string) => Block | undefined, maxCharacters: number = MAX_RESOLVED_CSV_LENGTH): (source: ChartSource) => string | null {
+export function createLinkedCsvReader(tableOf: (tableId: string) => Block | undefined, maxCharacters: number = MAX_RESOLVED_CSV_LENGTH): (source: ChartTableSource) => string | null {
   let remaining = maxCharacters;
   let isUsedUp = false;
   const reads = new Map<string, ChartSourceState>();
@@ -101,7 +101,10 @@ export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOption
     if (block.type !== "chart") return block;
     const attr = block.attrs?.source;
     if (attr === undefined || attr === null || !isChartSource(attr)) return block;
-    const csv = read(parseChartSource(attr));
+    const source = parseChartSource(attr);
+    // A URL chart's data is what the block stores.
+    if (isChartUrlSource(source)) return block;
+    const csv = read(source);
     if (csv === null || csv === block.attrs?.csv) return block;
     return { ...block, attrs: { ...block.attrs, csv } };
   };
@@ -139,14 +142,15 @@ export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOption
   return root.isChanged ? { ...doc, blocks: root.out } : doc;
 }
 
-/** The linked charts of a document and the tables they name, in document order, from one walk with an explicit stack. */
-function linkedCharts(doc: Doc): { block: Block; source: ChartSource }[] {
-  const found: { block: Block; source: ChartSource }[] = [];
+/** The charts of a document that follow a table and the tables they name, in document order, from one walk with an explicit stack. */
+function linkedCharts(doc: Doc): { block: Block; source: ChartTableSource }[] {
+  const found: { block: Block; source: ChartTableSource }[] = [];
   const stack: Block[] = [...doc.blocks].reverse();
   while (stack.length > 0) {
     const block = stack.pop()!;
     const attr = block.type === "chart" ? block.attrs?.source : undefined;
-    if (attr !== undefined && isChartSource(attr)) found.push({ block, source: parseChartSource(attr) });
+    const source = attr !== undefined && isChartSource(attr) ? parseChartSource(attr) : undefined;
+    if (source && !isChartUrlSource(source)) found.push({ block, source });
     if (block.children) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
   }
   return found;

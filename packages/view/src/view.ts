@@ -47,6 +47,11 @@ export interface RefusedEdit {
   /** The controller's own error. Its wording is for code and agents, not for the person typing. */
   readonly error: MolatError;
 }
+/**
+ * What a paste lost. "formatting": it is too large or can't be read, so only its plain text went in.
+ * "too large": none of it went in. "refused": it can't go in where the caret or selection is.
+ */
+export type PasteLoss = "formatting" | "too large" | "refused";
 
 export interface ViewOptions {
   /** Tells text, container and atom blocks apart. Without it the view guesses from each block's shape. */
@@ -86,6 +91,11 @@ export interface ViewOptions {
    * don't fit at the caret. @molat/elements sets it to read tables with @molat/format.
    */
   readonly readPastedText?: (text: string) => readonly Block[] | null;
+  /**
+   * Called when a paste doesn't go in as it was copied, with what happened to it (see `PasteLoss`).
+   * Tell the person. @molat/elements shows a notice.
+   */
+  readonly onPasteLoss?: (loss: PasteLoss) => void;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
   /**
@@ -244,9 +254,12 @@ class View implements EditorView, InputHost, TaskBoxHost {
   readonly #inputRules: readonly InputRule[];
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
+  /** Set from a mouse press until the browser has moved the focus and the caret for it. */
+  #pressTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   readonly #onEditRefused: ((refused: RefusedEdit) => void) | undefined;
+  readonly #onPasteLoss: ((loss: PasteLoss) => void) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
@@ -295,6 +308,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#readPastedHtml = options.readPastedHtml;
     this.#readPastedText = options.readPastedText;
     this.#onEditRefused = options.onEditRefused;
+    this.#onPasteLoss = options.onPasteLoss;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
@@ -370,6 +384,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   destroy(): void {
     clearTimeout(this.#commitTimer);
+    clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
     for (const fn of this.#cleanup.splice(0)) fn();
     this.root.removeAttribute("contenteditable");
@@ -539,7 +554,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
    */
   #keepUnreadSelection(change: EditorChange): void {
     // This person's own edits start from the selection they read, and say where it ends up.
-    const isOwn = change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
+    const isOwn = !change.isRemote && change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
     if (!change.docChanged || isOwn || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
     let moved = this.mapping.selectionFromDOM();
     for (const op of change.transaction.ops) moved = moved && mapSelection(moved, { op });
@@ -599,12 +614,29 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   #onFocus(): void {
-    // A click already placed the DOM selection; only restore the model's when focus came from elsewhere.
+    // A press gives the focus before it places the caret, and the browser keeps a selection made in between: the
+    // person would type over what was selected before, not where they clicked.
+    if (this.#pressTimer === undefined) this.#restoreSelection();
+  }
+
+  /** Puts the model's selection back in the DOM, unless the DOM selection is in the text already. */
+  #restoreSelection(): void {
     const sel = this.root.ownerDocument.getSelection();
     if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) this.syncDOMSelection();
   }
 
   #onMouseDown(event: MouseEvent): void {
+    clearTimeout(this.#pressTimer);
+    this.#pressTimer = undefined;
+    // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
+    // With Shift held, the press extends the selection that was there, so that one has to be back first.
+    if (!event.shiftKey) {
+      this.#pressTimer = setTimeout(() => {
+        this.#pressTimer = undefined;
+        // Not when a control inside a block has the focus: putting the selection back would take it away.
+        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement === this.root) this.#restoreSelection();
+      });
+    }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
     // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
     let block = this.mapping.blockAt(event.target);
@@ -773,7 +805,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     else if (change.from < change.to) this.run("deleteSelection");
   }
 
-  /** Pastes clipboard data: with a "paste" command, through it; else pasted HTML as blocks (when it can be read and fits), else the plain text line by line. */
+  /** Pastes clipboard data: with a "paste" command, through it; else pasted HTML as blocks (when it can be read and fits), else the plain text, each line a block, in one step. */
   #paste(html: string, text: string): void {
     if (this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
     const args = { html, text };
@@ -781,45 +813,60 @@ class View implements EditorView, InputHost, TaskBoxHost {
       this.run("paste", args);
       return;
     }
-    if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html, text !== "")) return;
+    let isTooLarge = false;
+    if (html && this.#readPastedHtml && !this.#isCaretInCode()) {
+      const result = this.#pasteBlocks(html, text !== "");
+      if (result === "pasted") return;
+      isTooLarge = result === "too large";
+    }
     if (this.#readPastedText && !this.#isCaretInCode()) {
       const blocks = this.#readPastedText(text);
-      if (blocks && this.run("insertContent", { blocks }, true)) return;
+      if (blocks && this.run("insertContent", { blocks }, true)) {
+        if (isTooLarge) this.#onPasteLoss?.("formatting");
+        return;
+      }
     }
-    // Stops at the first refused command: what follows would land somewhere unintended (or, over a
-    // selection the editor won't replace, take its place another way).
-    const lines = text.replace(/\r\n?/g, "\n").split("\n");
-    for (const [i, line] of lines.entries()) {
-      if (i > 0 && !this.run("splitBlock")) return;
-      if (line && !this.run("insertText", { text: line })) return;
+    if (text) {
+      const lines = text.replace(/\r\n?/g, "\n");
+      const pasted = this.controller.run("insertText", { text: lines });
+      if (!pasted.ok && pasted.error.code === "suggestion_unsupported" && this.#pasteLines(lines.split("\n"))) return;
+      if (!pasted.ok && pasted.error.code === "too_large") return this.#onPasteLoss?.("too large");
+      if (!pasted.ok) {
+        this.#tellRefused({ command: "insertText", error: pasted.error });
+        return this.#onPasteLoss?.("refused");
+      }
     }
+    if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
+  }
+
+  /** Pastes lines as blocks: while suggesting, that can go over a selection across list items, where typed line breaks can't. */
+  #pasteLines(lines: readonly string[]): boolean {
+    const type = this.#schema?.defaultBlock ?? "paragraph";
+    return lines.length > 1 && this.run("insertContent", { blocks: lines.map((line, i): Block => ({ id: `line-${i}`, type, content: line ? [{ text: line }] : [] })) }, true);
   }
 
   /**
    * Inserts the blocks pasted HTML reads as. A block refused where the caret is gives what is in it.
-   * False, with the document untouched, when there are none or nothing in them fits; without `hasText`
-   * to paste instead, that is a refused edit.
+   * Unless "pasted", the document is untouched: the HTML can't be read or holds too much ("too large"),
+   * or there is nothing in it that fits, which without `hasText` to paste instead is a refused edit.
    */
-  #pasteBlocks(html: string, hasText: boolean): boolean {
+  #pasteBlocks(html: string, hasText: boolean): "pasted" | "too large" | "nothing fits" {
     let blocks: readonly Block[] | null;
     try {
       blocks = this.#readPastedHtml!(html);
     } catch {
-      return false;
+      return "too large";
     }
-    if (!blocks || blocks.length === 0) return false;
+    if (!blocks) return "too large";
+    if (blocks.length === 0) return "nothing fits";
     const pasted = this.controller.run("insertContent", { blocks });
-    if (pasted.ok) return true;
-    if (pasted.error.code !== "too_large" && this.#pasteFitting(blocks)) return true;
-    if (!hasText) this.#tellRefused({ command: "insertContent", error: pasted.error });
-    return false;
-  }
-
-  /** Inserts what of the blocks fits at the caret. False when nothing does. */
-  #pasteFitting(blocks: readonly Block[]): boolean {
+    if (pasted.ok) return "pasted";
+    if (pasted.error.code === "too_large") return "too large";
     const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some }), this.#schema?.defaultBlock ?? "paragraph");
     const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
-    return saysSomething && this.run("insertContent", { blocks: fitting }, true);
+    if (saysSomething && this.run("insertContent", { blocks: fitting }, true)) return "pasted";
+    if (!hasText) this.#tellRefused({ command: "insertContent", error: pasted.error });
+    return "nothing fits";
   }
 
   handleShortcut(event: KeyboardEvent): boolean {
