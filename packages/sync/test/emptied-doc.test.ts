@@ -69,12 +69,12 @@ describe("a document emptied by two people (#737)", () => {
     expect(sides[2]!.ydoc.getMap("blocks").size).toBe(0);
   });
 
-  it("does so when one removes a quote as the other moves the last paragraph into it", () => {
+  it("keeps the last paragraph when one moves it into a quote as the other removes that (#775)", () => {
     const { sides, sync } = open([p("b", "two"), { id: "q", type: "blockquote", children: [p("q1", "quote")] }]);
     remove(sides[0]!.editor, "q");
     apply(sides[1]!.editor, { type: "move_block", blockId: "b", parentId: "q", index: 0 });
     sync();
-    expect(textOf(sides[0]!.editor.doc)).toEqual([""]);
+    expect(textOf(sides[0]!.editor.doc)).toEqual(["two"]);
   });
 
   it("puts what two people type at once in one paragraph", () => {
@@ -517,6 +517,37 @@ const isHolding = (ydoc: Y.Doc): boolean => ydoc.store.pendingStructs !== null |
 describe("editors that keep emptying a small document", () => {
   // The parts share the runs, so each has a time limit of its own. What must have come up is counted over all of them.
   const parts = [1, 2, 3];
+  /** Histories that once failed. */
+  const found: [boolean, { side: number; kind: string; at: number; delivers: number[] }[]][] = [
+    // Types at the start of a line that was joined into a removed one, and presses Enter before that.
+    [false, [
+      { side: 0, kind: "remove", at: 0, delivers: [] },
+      { side: 0, kind: "remove", at: 0, delivers: [] },
+      { side: 1, kind: "join", at: 0, delivers: [-1, -1] },
+      { side: 0, kind: "type", at: 536870911, delivers: [] },
+      { side: 0, kind: "split", at: 521978719, delivers: [] },
+    ]],
+    // Two lines share a text, and the one that shows it goes: the other shows it from then on (#1174).
+    [false, [
+      { side: 0, kind: "remove", at: 0, delivers: [] },
+      { side: 0, kind: "insert", at: 350082698, delivers: [] },
+      { side: 0, kind: "nest", at: 0, delivers: [-1] },
+      { side: 2, kind: "remove", at: 487947958, delivers: [] },
+      { side: 0, kind: "join", at: 0, delivers: [-1, 747079855] },
+      { side: 2, kind: "type", at: 0, delivers: [] },
+      { side: 0, kind: "type", at: 0, delivers: [279499190] },
+    ]],
+    // The same after a split that was undone.
+    [false, [
+      { side: 2, kind: "split", at: 0, delivers: [] },
+      { side: 0, kind: "type", at: 0, delivers: [0, -1] },
+      { side: 2, kind: "undo", at: 0, delivers: [] },
+      { side: 0, kind: "remove", at: 0, delivers: [0, -1, 1431156365] },
+      { side: 0, kind: "type", at: 0, delivers: [1292871313] },
+    ]],
+  ];
+  /** Several times each: whether they fail can depend on the Yjs client ids, which are random. */
+  const repeated = Array.from({ length: 10 }, () => found).flat();
   let emptiedTimes = 0;
   let editsWhileHeld = 0;
   it.each(parts)("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same, part %s", (part) => {
@@ -575,7 +606,7 @@ describe("editors that keep emptying a small document", () => {
         for (const { editor } of sides) expect(editor.doc).toEqual(sides[0]!.editor.doc);
         expect(sides.map(({ ydoc }) => ydoc.clientID)).toEqual(clients);
       }),
-      { numRuns: Math.ceil(propertyRuns() / parts.length) },
+      { numRuns: Math.ceil(propertyRuns() / parts.length) + (part === 1 ? repeated.length : 0), examples: part === 1 ? repeated : [] },
     );
     if (part !== parts.length) return;
     expect(emptiedTimes).toBeGreaterThan(0);

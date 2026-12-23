@@ -367,6 +367,26 @@ describe("a paste of several blocks where other changes are suggested", () => {
     expect(render(resolveAll(editor.doc, false))).toBe("<ul><li><p>abcd</p></li><li><p>efgh</p></li></ul>");
   });
 
+  it("pasted in a line whose start someone else struck and split off, keeps that text in every order of rejecting theirs and accepting the paste (#1184)", () => {
+    const theirs = editorOn("<p>keep| me</p>", agent);
+    expectOk(theirs.run("splitBlock"));
+    const { id } = theirs.doc.blocks[0]!;
+    const at = (offset: number) => ({ blockId: id, offset });
+    expectOk(theirs.apply({ ops: [], actor: agent, selectionAfter: { kind: "text", anchor: at(0), head: at(4) } }));
+    expectOk(theirs.run("deleteSelection"));
+    const rejected = suggestionIds(theirs.doc);
+    const editor = createEditor({ doc: theirs.doc, selection: { kind: "text", anchor: at(4), head: at(4) }, actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertContent", { blocks: [list] }));
+    const [a, b, c, ...more] = suggestionIds(editor.doc);
+    expect(more).toEqual([]);
+    for (const order of [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]]) {
+      const review = createEditor({ doc: editor.doc, actor: reviewer });
+      for (const suggestion of order) expectOk(review.run(rejected.includes(suggestion!) ? "rejectSuggestion" : "acceptSuggestion", { suggestion }));
+      expect(render(review.doc)).toBe("<p>keep me</p><ul><li><p>item</p></li></ul>");
+    }
+  });
+
   it("doesn't move text with a comment into text suggested to join code, where the comment would be lost (#713)", () => {
     const suggestion: BlockSuggestion = { kind: "join", suggestion: "s", author: user };
     const doc: Doc = { blocks: [{ id: "code", type: "code_block", content: [{ text: "x" }] }, { id: "b", type: "paragraph", content: [{ text: "ab" }], suggestion }, { id: "c", type: "paragraph", content: [{ text: "cde", marks: [{ type: "comment", attrs: { thread: "t1" } }] }] }] };
