@@ -380,7 +380,7 @@ escaped too, so such a link reads as text. Molat's writer escapes literal `<` it
 The engine's default schema has three review marks: `comment` `{ thread }`, `insertion` and
 `deletion` `{ suggestion, author }`. Input can come from anyone, so **readers drop them by
 default**, and suggestions on blocks (`Block.suggestion`) with them: `fromHTML` and `fromMarkdown` keep the text and the
-blocks and remove what marks them. The one block that goes is the empty one that only keeps the former place of a moved block. An insertion's text stays
+blocks and remove what marks them. What goes is the empty block that only keeps the former place of a moved block, and a container that holds nothing else. An insertion's text stays
 as plain text, and so does a deletion's, so nothing is lost. By default, then, a reviewed passage
 reads back with the old and the new text side by side (`a newoldc`). The drop matches the three mark
 names in any schema, so a custom schema's own `comment` mark is dropped too unless the caller opts in. This holds for every syntax that can

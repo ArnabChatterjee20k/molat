@@ -1,5 +1,5 @@
 import { createEditor, defaultSchema, findSuggestions, textBlocks, blockHash } from "@molat/engine";
-import type { Actor, BlockId } from "@molat/engine";
+import type { Actor, Block, BlockId } from "@molat/engine";
 import { fromMarkdown, toMarkdown } from "@molat/format";
 import { describe, expect, test } from "vitest";
 import { applyCheckEdits, parseCheckResult } from "../src/check-result.ts";
@@ -64,4 +64,11 @@ describe("the demo model", () => {
     }
     expect(pieces).toHaveLength(3);
   });
+});
+
+test("the check reads a block something is suggested for, too", () => {
+  const { find } = stubFixes[0]!;
+  const block: Block = { id: "b2", type: "paragraph", content: [{ text: `We ${find} it.` }], suggestion: { kind: "insert", suggestion: "s1", author: agent } };
+  const answer = JSON.parse(stubCheckAnswer(toMarkdown({ blocks: [block] }, { ids: true }))) as { edits: { blockId: string }[] };
+  expect(answer.edits.map(({ blockId }) => blockId)).toContain("b2");
 });

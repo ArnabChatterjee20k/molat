@@ -5,7 +5,8 @@ import { findBlockSuggestions, withSuggestionsResolved } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { afterEach, expect, test } from "vitest";
 import { plainDoc, suggestedEdits } from "../../../test-support/suggested-edits.ts";
-import { createGitDocumentStore, type GitDocumentStoreOptions } from "../src/index.ts";
+import { createGitDocumentStore, createGitHubStore, type GitDocumentStoreOptions } from "../src/index.ts";
+import { createFakeGitHub } from "./github-fake.ts";
 import { createTestRepo, editor, type TestRepo } from "./test-repo.ts";
 
 const repos: TestRepo[] = [];
@@ -32,6 +33,14 @@ test("every kind of suggestion is there again after a load, so it can still be a
     expect(withSuggestionsResolved(loaded, "original"), name).toEqual(asRead(plainDoc));
     expect(withSuggestionsResolved(loaded, "accepted").blocks.length, name).toBe(direct.blocks.length);
   }
+});
+
+test("the GitHub store gives them back too", async () => {
+  const fake = createFakeGitHub();
+  const store = createGitHubStore({ owner: fake.owner, repo: fake.repo, branch: fake.branch, token: fake.token, actor: editor, fetch: fake.fetch });
+  const [, suggested] = suggestedEdits.find(([name]) => name === "a move")!;
+  await store.save("note", suggested, null);
+  expect((await store.load("note"))!.doc).toEqual(asRead(suggested));
 });
 
 test("a save that merges an edit made outside the editor keeps the suggestions of both", async () => {
