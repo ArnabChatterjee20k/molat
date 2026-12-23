@@ -5,7 +5,7 @@ import { createMarkdownStreamReader, type MarkdownStreamOptions, type MarkdownSt
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
 export type StreamPlace = { readonly after: BlockId } | "caret";
 
-export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPendingLength" | "maxBlocks"> {
+export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPendingLength" | "maxBlocks" | "blocks"> {
   /** The editor to insert into. Inserts and cancel are made as `controller.actor`, so the user's undo covers them. */
   readonly controller: EditorController;
   /** The schema the editor uses (`editor.schema.spec`). */
@@ -34,7 +34,7 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
  * `streaming`: text is still arriving. `finished`: everything arrived and was inserted. `cancelled`:
  * everything the stream inserted was taken out, by `cancel()` or, for an answer inserted as a suggestion, because someone
  * rejected it half way (noticed at the next `push` or `finish`, which return ok). `failed`: the stream or an insert failed; what was
- * inserted before stays until `cancel()` or undo takes it out.
+ * inserted before stays until `cancel()` takes it out, or undo does when it is the editor's own actor's and not a suggestion.
  */
 export type StreamState = "streaming" | "finished" | "cancelled" | "failed";
 
@@ -76,6 +76,7 @@ export function startStreamSession(options: StreamSessionOptions): Result<Stream
     isIdTaken: (id) => findBlock(controller.doc, id) !== undefined,
     ...(options.maxPendingLength !== undefined ? { maxPendingLength: options.maxPendingLength } : {}),
     ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
+    ...(options.blocks !== undefined ? { blocks: options.blocks } : {}),
   });
   return ok(new Session(controller, reader, anchor.value, options.asSuggestion?.author, options.actor));
 }

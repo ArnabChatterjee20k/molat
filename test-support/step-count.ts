@@ -1,6 +1,6 @@
 // Counts the work code does, to check that it grows linearly with its input. The count is how often
-// each function, loop body and branch ran, as V8's own coverage reports it, plus the characters that
-// `indexOf`, `lastIndexOf` and `includes` looked at. It is the same on every machine to within a few
+// each function, loop body and branch ran, as V8's own coverage reports it, plus the characters and
+// array items that `indexOf`, `lastIndexOf` and `includes` looked at. It is the same on every machine to within a few
 // percent, however loaded, where a time also measures the garbage collector and the other test
 // workers. It doesn't see the work inside regular expressions and other built-ins (`slice`, `join`):
 // the tests against `timeBudgetMs()` cover those.
@@ -66,27 +66,55 @@ function takeCounts(): Profiler.ScriptCoverage[] {
   return counts;
 }
 
-/** Runs `run` and returns how many characters the built-in string searches in it looked at. */
+/** Runs `run` and returns how many characters and array items the built-in searches in it looked at. */
 function countScans(run: () => unknown): number {
-  const { indexOf, lastIndexOf, includes } = String.prototype;
+  const text = String.prototype;
+  const list = Array.prototype;
+  const { indexOf, lastIndexOf, includes } = text;
+  const { indexOf: listIndexOf, lastIndexOf: listLastIndexOf, includes: listIncludes } = list;
   let scanned = 0;
-  String.prototype.indexOf = function (this: string, needle: string, from = 0): number {
+  // Counted from the start of the search to what it found, or to the end.
+  const forward = (length: number, from: number, found: number): void => {
+    const start = from < 0 ? Math.max(0, length + from) : from;
+    scanned += Math.max(0, (found === -1 ? length : found) - start);
+  };
+  text.indexOf = function (this: string, needle: string, from = 0): number {
     const found = indexOf.call(this, needle, from);
-    scanned += Math.max(0, (found === -1 ? this.length : found) - Math.max(0, from));
+    forward(this.length, Math.max(0, from), found);
     return found;
   };
-  String.prototype.lastIndexOf = function (this: string, needle: string, from = this.length): number {
+  text.lastIndexOf = function (this: string, needle: string, from = this.length): number {
     const found = lastIndexOf.call(this, needle, from);
     scanned += Math.max(0, Math.min(from, this.length) - Math.max(0, found));
     return found;
   };
-  String.prototype.includes = function (this: string, needle: string, from = 0): boolean {
+  text.includes = function (this: string, needle: string, from = 0): boolean {
     return this.indexOf(needle, from) !== -1;
+  };
+  list.indexOf = function (this: unknown[], item: unknown, from = 0): number {
+    const found = listIndexOf.call(this, item, from);
+    forward(this.length, from, found);
+    return found;
+  };
+  list.lastIndexOf = function (this: unknown[], item: unknown, from = this.length - 1): number {
+    const found = listLastIndexOf.call(this, item, from);
+    const start = from < 0 ? this.length + from : Math.min(from, this.length - 1);
+    scanned += Math.max(0, start - Math.max(0, found));
+    return found;
+  };
+  list.includes = function (this: unknown[], item: unknown, from = 0): boolean {
+    const isFound = listIncludes.call(this, item, from);
+    // NaN is found by `includes` only, so for it this counts as a full scan.
+    forward(this.length, from, isFound ? listIndexOf.call(this, item, from) : -1);
+    return isFound;
   };
   try {
     run();
   } finally {
-    Object.assign(String.prototype, { indexOf, lastIndexOf, includes });
+    Object.assign(text, { indexOf, lastIndexOf, includes });
+    list.indexOf = listIndexOf;
+    list.lastIndexOf = listLastIndexOf;
+    list.includes = listIncludes;
   }
   return scanned;
 }

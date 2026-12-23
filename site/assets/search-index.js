@@ -427,6 +427,10 @@ window.MOLAT_SEARCH_INDEX = [
     "text": "Content and output"
    },
    {
+    "id": "files",
+    "text": "Import and export files"
+   },
+   {
     "id": "services",
     "text": "AI and auth"
    },
