@@ -97,12 +97,13 @@ test("attaching and removing a data file from the keyboard keeps the panel open 
     const chartPanel = document.querySelector('molat-chart-panel[surface="pane-a"]') as unknown as { assets: unknown };
     chartPanel.assets = { upload: async () => ({ url: "https://files.example/big.csv" }) };
   });
+  // Listening from here on: Playwright needs a moment to catch file choosers, and one opened before that is cancelled.
+  const chooser = page.waitForEvent("filechooser");
   await page.locator("#pane-a molat-chart button.edit").click();
   const panel = page.locator(".molat-chart-panel-content:visible");
   const attach = panel.locator('[data-action="attach"]');
   const detach = panel.locator('[data-action="detach"]');
   await attach.focus();
-  const chooser = page.waitForEvent("filechooser");
   await page.keyboard.press("Enter");
   await (await chooser).setFiles({ name: "big.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
   await expect(detach).toBeFocused();
