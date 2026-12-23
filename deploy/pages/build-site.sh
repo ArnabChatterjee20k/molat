@@ -8,7 +8,8 @@ cd "$(dirname "$0")/../.."
 
 npm run build -w @molat/landing-demo
 npm run build -w @molat/writer
-npm run build -w @molat/playground
+# No molat-server behind this site, so the embeds page needn't look for one.
+MOLAT_WITHOUT_SERVER=1 npm run build -w @molat/playground
 
 mkdir -p "$out"
 cp -R site/. "$out"

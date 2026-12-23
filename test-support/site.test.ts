@@ -101,6 +101,15 @@ describe("site", () => {
     });
   }
 
+  it("styles every class the docs and the 404 page use", () => {
+    const css = readFileSync(join(siteDir, "assets/site.css"), "utf8");
+    const styled = new Set([...css.matchAll(/\.([a-zA-Z][\w-]*)/g)].map((match) => match[1]));
+    for (const [path, page] of pages) {
+      if (path === "index.html") continue; // Its live pieces use classes as names, too.
+      for (const { attrs } of page.tags) for (const name of (attrs.get("class") ?? "").split(/\s+/)) if (name !== "") expect(styled, `class "${name}" in ${path}`).toContain(name);
+    }
+  });
+
   it("loads nothing from other sites", () => {
     for (const [path, page] of pages) {
       for (const tag of page.tags) {
