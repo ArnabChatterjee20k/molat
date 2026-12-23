@@ -75,7 +75,7 @@ const opened = await connectBackend(backend, "my-document", document.querySelect
 document.querySelector("molat-toolbar")!.controller = opened.editor;
 ```
 
-With no server, `const backend = { identity: { actor: { kind: "user", id: "me" } } }` keeps the document in the browser. [Connect a backend to the editor](docs/backend/connect.md) covers sync status, conflicts and closing, and [docs/backend](docs/backend/README.md) how to write a backend of your own.
+With no server, `const backend: Backend = { identity: { actor: { kind: "user", id: "me" } } }` keeps the document in the browser. [Connect a backend to the editor](docs/backend/connect.md) covers sync status, conflicts and closing, and [docs/backend](docs/backend/README.md) how to write a backend of your own.
 
 ## Give it to your coding agent
 
