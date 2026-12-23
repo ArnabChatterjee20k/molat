@@ -243,6 +243,34 @@ describe("<molat-chart-panel> dropping an uploaded file", () => {
     }
   });
 
+  it("closes and removes it when the panel gets another controller, so Apply can't store its address", async () => {
+    const store = storeOf();
+    const { panel, editor } = await open(store);
+    await choose(bigFile());
+    panel.controller = null;
+    panel.controller = editor;
+    await wait();
+    expect(store.remove).toHaveBeenCalledTimes(1);
+    submit();
+    expect(attrsOf(editor).file).toBeUndefined();
+    expect(attrsOf(editor).csv).toBe(small);
+    panel.edit("c");
+    await wait();
+    expect(csvField().value).toBe(small);
+  });
+
+  it("removes the first of two files attached one after the other", async () => {
+    let count = 0;
+    const store = storeOf(vi.fn(async () => ({ url: `${url}?${++count}` })));
+    await open(store);
+    await choose(bigFile());
+    await choose(bigFile());
+    expect(store.remove.mock.calls).toEqual([[`${url}?1`, { documentId: "doc-1" }]]);
+    cancelButton().click();
+    await wait();
+    expect(store.remove).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps it once Apply put it in the document, also after Remove file and Apply", async () => {
     const store = storeOf();
     const { panel, editor } = await open(store);
