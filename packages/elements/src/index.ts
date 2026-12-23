@@ -15,6 +15,7 @@ export type { AuthorNames } from "@molat/view";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatFindBar } from "./find-bar.ts";
+export { MolatEmojiMenu } from "./emoji-menu.ts";
 export {
   HISTORY_RESTORE_EVENT,
   MAX_LISTED_VERSIONS,
@@ -33,6 +34,7 @@ export {
 } from "./version-changes.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
 export type { EditorPeer } from "./peer-carets.ts";
+export { MolatMentionMenu, type PeopleSource, type Person } from "./mention-menu.ts";
 export {
   MolatPresentation,
   type MolatPresentationEventMap,

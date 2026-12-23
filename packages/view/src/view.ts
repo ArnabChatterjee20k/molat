@@ -1210,6 +1210,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
+    // Something else on the page used the key, as a menu does Tab to choose.
+    if (event.defaultPrevented) return;
     this.#commitComposition();
     if (this.#handleTableKey(event)) return;
     if (this.handleShortcut(event)) return;

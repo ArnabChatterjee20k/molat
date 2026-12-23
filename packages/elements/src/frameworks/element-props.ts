@@ -10,7 +10,9 @@ import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
 import type { MolatFindBar } from "../find-bar.ts";
 import type { EditorPeer } from "../peer-carets.ts";
+import type { MolatEmojiMenu } from "../emoji-menu.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
+import type { MolatMentionMenu, PeopleSource } from "../mention-menu.ts";
 import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
 import type { MolatTableMenu } from "../table-menu.ts";
@@ -73,6 +75,18 @@ export interface SlashMenuProps extends ChromeProps {
   documentId?: string | null;
 }
 
+export interface EmojiMenuProps extends ChromeProps {
+  /** The element people type in, or its id. */
+  surface?: HTMLElement | string | null;
+}
+
+export interface MentionMenuProps extends ChromeProps {
+  /** The element people type in, or its id. */
+  surface?: HTMLElement | string | null;
+  /** Who can be mentioned: an array, or a function that looks them up. Without it the menu never opens. */
+  people?: PeopleSource | null;
+}
+
 /** The presentation: its editor, and the attributes that split and show the deck. */
 export interface PresentationProps extends ChromeProps {
   /** Headings at this level or above start a slide: 1 to 6, default 1. */
@@ -99,6 +113,8 @@ export interface MolatElements {
   "molat-comment-popover": { element: MolatCommentPopover; props: CommentsProps; events: {} };
   "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
+  "molat-emoji-menu": { element: MolatEmojiMenu; props: EmojiMenuProps; events: {} };
+  "molat-mention-menu": { element: MolatMentionMenu; props: MentionMenuProps; events: {} };
   "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
   "molat-presentation": { element: MolatPresentation; props: PresentationProps; events: MolatPresentationEventMap };
 }
