@@ -3,8 +3,11 @@ import { type XmlElement } from "../xml.ts";
 
 /** Something of a Word file that isn't in the document made from it. */
 export interface DocxLeftOut {
-  readonly kind: "header" | "footer" | "chart" | "diagram" | "picture" | "drawing" | "embedded_document";
-  /** The text it holds, its paragraphs on lines of their own; for a picture its description. Empty when it has none. */
+  readonly kind: "header" | "footer" | "footnotes" | "endnotes" | "chart" | "diagram" | "picture" | "drawing" | "embedded_document";
+  /**
+   * The text it holds, its paragraphs on lines of their own; for a picture its description. Empty when it has none, and
+   * for notes, which are only left out when they can't be read.
+   */
   readonly text: string;
 }
 
@@ -16,16 +19,16 @@ const maxLeftOutText = 10_000;
 /** Collects what is left out, each part of the file once. */
 export class LeftOut {
   readonly items: DocxLeftOut[] = [];
-  readonly #parts = new Set<string>();
+  readonly #parts = new Set<Uint8Array>();
 
   add(kind: DocxLeftOut["kind"], text: string): void {
     if (this.items.length < maxLeftOut) this.items.push({ kind, text: text.trim().slice(0, maxLeftOutText) });
   }
 
-  /** Whether a part has yet to be read for this; a file can name the same one many times. */
-  isNewPart(path: string): boolean {
-    if (this.#parts.has(path)) return false;
-    this.#parts.add(path);
+  /** Whether a part, by its bytes, has yet to be read for this; a file can name one many times, in several spellings. */
+  isNewPart(bytes: Uint8Array): boolean {
+    if (this.#parts.has(bytes)) return false;
+    this.#parts.add(bytes);
     return true;
   }
 }
