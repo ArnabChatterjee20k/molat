@@ -189,6 +189,32 @@ describe("chart tools with a URL source", () => {
     expect(attrsOf(editor, "c").csv).toBe("Region,Sales\nNorth,10\n");
   });
 
+  it("fetches nothing for a call that can't be applied, and that uses none of the actor's fetches", async () => {
+    const { tool, connect } = await start({ rate: { perSecond: 0, burst: 1 } });
+    await connect([paragraph, { id: "c", type: "chart", attrs: { spec, csv: "Region,Sales\nOld,1\n" } }]);
+    const [p1, c] = [await hashOf(tool, "p1"), await hashOf(tool, "c")];
+    const source = { url: at("/sales.csv") };
+    const refused: [string, object, string][] = [
+      ["create_chart", { at: { after: "p1" }, source, expectedBlocks: { p1: "old" } }, "version_conflict"],
+      ["create_chart", { at: { parentId: null, index: 0 }, source, expectedBlocks: { $root: "old" } }, "version_conflict"],
+      ["create_chart", { at: { after: "gone" }, source, expectedBlocks: { p1 } }, "expected_blocks_missing"],
+      ["update_chart", { blockId: "c", source, expectedBlocks: { c: "old" } }, "version_conflict"],
+      ["update_chart", { blockId: "p1", source, expectedBlocks: { p1 } }, "block_not_found"],
+    ];
+    for (const [name, args, code] of refused) expect((await tool(name, args)).value.error, JSON.stringify(args)).toMatchObject({ code });
+    expect(hitsOf("/sales.csv")).toBe(0);
+    expect((await tool("update_chart", { blockId: "c", source, expectedBlocks: { c } })).isError).toBe(false);
+  });
+
+  it("repeats only the start of a very long content type", async () => {
+    const { tool, connect } = await start();
+    await connect([paragraph]);
+    answers.set("/long", { type: `text/${"x".repeat(5000)}` });
+    const made = await tool("create_chart", { at: { after: "p1" }, source: { url: at("/long") }, expectedBlocks: { p1: await hashOf(tool, "p1") } });
+    expect(made.value.error.code).toBe("unsupported-content");
+    expect(made.value.error.message.length).toBeLessThan(200);
+  });
+
   it("limits how many charts one actor fetches", async () => {
     const { tool, connect, pass } = await start({ rate: { perSecond: 1, burst: 1 } });
     await connect([paragraph]);
@@ -283,6 +309,65 @@ describe("the schedule of charts that follow a URL", () => {
     expect(attrsOf(editor, "moved")).toEqual(moved);
     // Charts that share an address share its fetch.
     expect(hitsOf("/sales.csv")).toBe(1);
+  });
+
+  /** What an editor writes for a change of the chart, also when it is undone. */
+  const setAttrs = (editor: TestClient, id: string, attrs: object) => {
+    const binding = bindYDoc(editor.doc, { onRemoteTransaction: () => {} });
+    binding.applyOperations([{ type: "set_block", blockId: id, attrs: attrs as Attrs }]);
+    binding.destroy();
+  };
+
+  it("fetches again when an undo puts back the data from before a refresh, once", async () => {
+    const { connect, pass } = await start();
+    const editor = await connect([paragraph, urlChart("c", "/sales.csv")]);
+    await waitFor(() => attrsOf(editor, "c").csv.includes("10"));
+    const before = attrsOf(editor, "c");
+    setAttrs(editor, "c", { ...before, spec: { ...spec, type: "bar" } });
+    answers.set("/sales.csv", { body: "Region,Sales\nNorth,20\n" });
+    pass(30 * minute);
+    await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
+    // Two fetches, or three when the restyle reached the server while one was under way.
+    const fetched = hitsOf("/sales.csv");
+    setAttrs(editor, "c", before);
+    expect(attrsOf(editor, "c").csv).toContain("10");
+    await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
+    expect(attrsOf(editor, "c").spec).toEqual(spec);
+    await someChecks();
+    expect(hitsOf("/sales.csv")).toBe(fetched + 1);
+  });
+
+  it("waits for the next fetch when the data put back can't be replaced", async () => {
+    const { connect, pass } = await start();
+    const editor = await connect([paragraph, urlChart("c", "/sales.csv")]);
+    await waitFor(() => attrsOf(editor, "c").csv.includes("10"));
+    const before = attrsOf(editor, "c");
+    setAttrs(editor, "c", { ...before, spec: { ...spec, x: "Area" } });
+    answers.set("/sales.csv", { body: "Area,Sales\nNorth,20\n" });
+    pass(30 * minute);
+    await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
+    const fetched = hitsOf("/sales.csv");
+    // The old settings name a column the new data doesn't have.
+    setAttrs(editor, "c", before);
+    await waitFor(() => hitsOf("/sales.csv") === fetched + 1);
+    await someChecks();
+    expect(hitsOf("/sales.csv")).toBe(fetched + 1);
+    expect(attrsOf(editor, "c")).toEqual(before);
+  });
+
+  it("brings in the new data when a chart was restyled while the fetch was under way", async () => {
+    const { connect } = await start();
+    let answer = () => {};
+    answers.set("/sales.csv", { body: "Region,Sales\nNorth,10\n", after: new Promise((resolve) => (answer = resolve)) });
+    const editor = await connect([paragraph, urlChart("c", "/sales.csv")]);
+    await waitFor(() => hitsOf("/sales.csv") === 1);
+    setAttrs(editor, "c", { ...attrsOf(editor, "c"), spec: { ...spec, type: "bar" } });
+    await someChecks();
+    answer();
+    await waitFor(() => attrsOf(editor, "c").csv.includes("10"));
+    expect(attrsOf(editor, "c").spec).toEqual({ ...spec, type: "bar" });
+    await someChecks();
+    expect(hitsOf("/sales.csv")).toBe(2);
   });
 
   it("only fetches for documents someone has open, and not early when one is opened again", async () => {

@@ -9,6 +9,7 @@
 
 ```ts
 import "@molat/elements";
+import "@molat/elements/styles.css";
 import { createMolatBackend } from "@molat/backend-molat"; // or a Backend of your own
 import { connectBackend, type DocumentError } from "@molat/sync/backend";
 
@@ -28,8 +29,8 @@ To try it with no server at all, use `import type { Backend } from "@molat/backe
 
 | The backend has | `opened.kind` | What happens |
 |---|---|---|
-| `updates`, and maybe `presence` | `"realtime"` | Realtime editing, undo of your own edits only, everyone's caret position, and a copy in the browser, so edits made offline are sent later. |
-| `documents` only | `"saved"` | Loads the document, saves it a second after each edit, retries, and never overwrites someone else's version. |
+| `updates`, and maybe `presence` | `"realtime"` | Realtime editing, undo of your own edits only, everyone's caret and selection drawn in the text, and a copy in the browser, so edits made offline are sent later. |
+| `documents` only | `"saved"` | Loads the document, saves it a second after each edit, retries, and never overwrites someone else's version. Edits that aren't saved yet survive a reload or a crash. |
 | neither | `"local"` | Keeps the document in this browser, in step between its tabs. |
 
 With each of them:
@@ -40,7 +41,7 @@ With each of them:
 - **Names.** Suggestions and comments carry their author's id. Set `element.authorNames = (author) => users.get(author.id)?.name` to show names, and set it again when more names have loaded. Each time it is set, every name is looked up and drawn again, so in React keep the function stable (`useCallback`).
 - **A new document** starts as an empty paragraph. Pass `{ starter }` for other content, and give its blocks fixed ids: two people who open a new document at the same moment then get it once, not twice.
 - **It rejects** with a `DocumentError` when the document can't be opened, and leaves the element as it was. Offer to try again, or to sign in, by its [`code`](#errors). In realtime, a document this browser has a copy of opens offline.
-- **Closing.** `await opened.close()` before you leave the document inside your app. It empties the element, then keeps or saves the last edit. When that fails, or isn't done after about 10 seconds, it rejects with a `DocumentError`. `isKeptInBrowser` says whether the edits are safe in this browser: they are saved when the document is opened here again. When they aren't, `opened.editor.doc` still has the text.
+- **Closing.** `await opened.close()` before you leave the document inside your app. It empties the element, then keeps or saves the last edit. When that fails, or isn't done after about 10 seconds, it rejects with a `DocumentError`. `isKeptInBrowser` says whether the edits are safe in this browser: they are saved when the same document is opened here again. When they aren't, `opened.editor.doc` still has the text.
 - **Another document in the same element.** Close the first, then call `connectBackend` again. If two calls overlap, the element shows the document asked for last.
 
 In React, open it in an effect:
@@ -76,12 +77,12 @@ useEffect(() => {
 ```ts
 if (opened.kind === "realtime") {
   document.querySelector("molat-sync-status")!.provider = opened; // "Synced", "Offline", …
-  opened.onChange(() => showPeople(opened.peers)); // [{ peerId, name, color, caret: { blockId, offset } | null }]
+  opened.onChange(() => showPeople(opened.peers)); // [{ peerId, name, color, caret: { blockId, offset } | null, selection }]
 }
 ```
 
 - **Lost access.** Edits that weren't sent yet wait in this browser, and `opened.error` is `read-only`. They are sent if the access comes back. A backend that states the access only when it connects (over SSE) shows it by refusing an edit: the editor locks then, and the edit is tried again every 30 seconds.
-- **Carets** come as positions. Drawing them over the text is up to your app ([#862](https://github.com/ArnabChatterjee20k/molat/issues/862)): `view.rectOf(...)` of `<molat-editor>` gives the place. They move with the text, so also look at `opened.peers` when `opened.editor` changes.
+- **Carets and selections** of the others are drawn in `<molat-editor>`, in each person's colour. Their name shows when they move or type, and under the mouse. It needs `@molat/elements/styles.css`. Someone who selects more blocks than fit in a presence state (`maxPresenceStateBytes`) is in the list without a caret.
 - **Sign-out.** The copy stays in IndexedDB, in a database per user (`molat-user-<actor id>`). After `close()`, delete it with `clearLocalCopy({ documentId }, { databaseName })` from `@molat/offline`, or the edits stay readable on that computer. It refuses with `pending-changes` while there are edits the backend doesn't have: ask the user, then pass `force: true` to lose them.
 - **Trust.** The backend relays bytes it doesn't read, so people who may edit a document trust each other's clients. A server that can run JavaScript should check each update with `isSafePeerUpdate` from `@molat/sync` before it stores it.
 
@@ -109,7 +110,16 @@ if (opened.status === "saved") await opened.close();
 
 When someone else saved first, their version stays, and this one is kept as a new document (`draftId`) that further edits go to. Let the user choose: close the document and open it again to see theirs, or call `opened.replaceTheirs()`. A store without `create` can't keep a draft (`draftId` is null), so the version stays in the page, and in this browser after `close()`, until the user chooses. To show theirs then, call `opened.discard()` before you close.
 
-Edits kept in this browser are in the same database as a realtime copy (`molat-user-<actor id>`), so on sign-out delete them with `clearLocalCopy("all", { databaseName })`, as [for realtime](#realtime).
+### Edits kept in this browser
+
+While someone types, the edits that aren't saved yet are also written to this browser, at most once a second and when the page is hidden. After a reload, a crash or a failed `close()`, they come back when the document is opened again, and are saved then. If someone else saved the document meanwhile, the edits become a draft like after any other conflict.
+
+- **What can be lost.** A reload or a closed tab loses nothing, unless the document is too big for `localStorage` (about 5 million characters). A crash can lose the last second of typing, and more in a document so big that writing it takes over 50 ms: up to 20 times as long as a write takes.
+- **After a conflict**, open the document they were typed in, not only the draft: the edits come back with `opened.conflict` set and are saved to the draft. Opening the draft itself brings them back too.
+- **Two tabs** of one document each keep their own edits. A tab never shows or deletes the edits of another one that is still open. If several tabs crashed, each time the document is opened it brings back the edits of one of them.
+- **They are deleted** once a save succeeds, and by `opened.discard()`.
+- **Only over HTTPS** (or on localhost): on other pages the browser has no Web Locks to tell open tabs from closed ones, so there the edits are kept by `close()` only.
+- **Sign-out.** They are in the same database as a realtime copy (`molat-user-<actor id>`). Delete them with `clearLocalCopy("all", { databaseName })`, or with `{ documentId }` for one document, as [for realtime](#realtime). It also deletes what a page left in `localStorage` while it was going away, which deleting the database yourself doesn't. A document that is still open keeps nothing in this browser after that.
 
 ## No server
 

@@ -1,6 +1,6 @@
 # Molat in React, Vue, Svelte, Angular and plain HTML
 
-Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-table-menu>`, `<molat-block-menu>`, `<molat-math-popover>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
+Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-emoji-menu>`, `<molat-mention-menu>`, `<molat-link-popover>`, `<molat-table-menu>`, `<molat-find-bar>`, `<molat-block-menu>`, `<molat-math-popover>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
 
 Every React, Vue and Svelte example below is copied from a test fixture in `packages/elements/test/frameworks/fixtures/`. A test fails if this page and the fixture drift apart.
 
@@ -36,6 +36,7 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | `molat-change` | `EditorChange` | After every transaction: typing, commands, remote and agent edits. |
 | `molat-doc-change` | `{ doc }` | Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts with a change still pending, unless you load a new document (that drops the pending change). |
 | `molat-error` | `{ code, message }` | A `doc` or `value` the element can't load (`invalid_value`, `too_large`, or the engine's codes such as `schema_violation` and `too_deep`). It keeps showing what it showed. |
+| `molat-edit-refused` | `{ command, code, message }` | A key, typing, a paste or a drop did nothing, for a reason worth telling, such as `moved_text_place` or `too_large` (`RefusedEditCode` lists them). `message` is a plain sentence, which the element shows over the bottom of the text until the person's next edit or caret move. Call `preventDefault()` to show it yourself, or in another language. A held key fires it once. A key with nothing to do, such as Backspace at the start of the document, fires nothing; `viewOptions.onEditRefused` gets every refusal with the engine's own error. |
 
 The element renders its document by itself, so **typing never re-renders your component**. Listening to `molat-change` doesn't either, unless your handler sets state.
 
@@ -223,6 +224,48 @@ export class EditorComponent {
 
 This example isn't tested in this repo: Angular isn't one of its dependencies.
 
+## Emoji menu
+
+Add `<molat-emoji-menu>` beside the slash menu, with the same `surface` and `controller`:
+
+```html
+<molat-slash-menu surface="notes"></molat-slash-menu>
+<molat-emoji-menu surface="notes"></molat-emoji-menu>
+```
+
+Typing `:` and at least two letters at the start of a word lists the emoji whose name or keywords match; the arrow keys and Enter (or Tab, or a click) put one in place of what was typed, and one undo brings that back. A name written in full with both colons, such as `:tada:` or `:+1:`, becomes its emoji at once. `:)`, `10:30`, `http://` and `a:b` are left alone, and nothing happens in code. While the page has this menu, the slash menu also lists "Emoji", which opens it.
+
+An emoji is plain text in the document, so every format and older client reads it. The list of about 800 common emoji is a separate chunk that loads the first time the menu opens. Names are in English.
+
+## Mention menu
+
+`<molat-mention-menu>` lists people when someone types `@` at the start of a word. Set `people` from your code; until then the menu never opens and the slash menu doesn't offer it.
+
+```ts
+import type { MolatEditor } from "@molat/elements";
+
+const mentions = document.querySelector("molat-mention-menu")!;
+mentions.controller = document.querySelector<MolatEditor>("#notes")!.controller;
+mentions.surface = "notes";
+
+// Everyone, when the list is short.
+mentions.people = [{ id: "u1", label: "Ada Lovelace", description: "Engineering", avatar: "/ada.png" }];
+
+// Or a lookup, called with what was typed after the "@".
+mentions.people = async (query, { signal }) => {
+  const response = await fetch(`/people?q=${encodeURIComponent(query)}`, { signal });
+  return response.json();
+};
+```
+
+A list is searched by name and description, without case or accents. A function is called at once when the menu opens and then whenever typing pauses; `signal` is aborted when its answer is no longer wanted, and a late answer is dropped. The menu says so while it waits, when no one matches and when the lookup fails. At most 20 people are listed.
+
+Choosing someone puts a `mention` atom, `{ id, label }`, and a space in place of what was typed. Only the id and the name are kept in the document, so a mention keeps the name it was written with when the person is renamed. Names are shown as text, and a picture whose address isn't safe is left out. Style mentions with `--molat-mention-color` and `--molat-mention-background`.
+
+A mention is drawn in blue, light or dark as the page's `color-scheme` says. On a dark page that doesn't set `color-scheme: dark`, set `--molat-mention-color` and `--molat-mention-background` instead.
+
+The menu only writes the mention. Telling the person is up to your app.
+
 ## Plain HTML
 
 ```html
@@ -240,4 +283,22 @@ This example isn't tested in this repo: Angular isn't one of its dependencies.
 </script>
 ```
 
-A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. The toolbar and bubble menu show their Link button only while the page has a `<molat-link-popover>`. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward. When two `<molat-editor>` elements show the same controller, the one the user last focused places the menus and gets focus back after a toolbar or menu press. Before either has had focus, the element that made the controller (its own editor) answers, and otherwise the newest one does. Both elements show the same document and selection, so the menus act on the same content whichever element answers.
+A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. The toolbar and bubble menu show their Link button only while the page has a `<molat-link-popover>`. Put a `<molat-find-bar>` with the same `controller` right before the `<molat-editor>` to give it find and replace on Mod+F and a Find button in its toolbar; without one the key opens the browser's own find, which misses the parts of a long document that aren't drawn yet. Set `--molat-find-bar-top` to keep it clear of a header that stays at the top of the page. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward. When two `<molat-editor>` elements show the same controller, the one the user last focused places the menus and gets focus back after a toolbar or menu press. Before either has had focus, the element that made the controller (its own editor) answers, and otherwise the newest one does. Both elements show the same document and selection, so the menus act on the same content whichever element answers.
+
+## Without the element
+
+A page that mounts the view on its own with `mountView` from `@molat/view` pastes plain text only, line by line, unless it says how to read more. `@molat/elements/paste-html` has the two readers `<molat-editor>` uses, and importing it defines no elements:
+
+```ts
+import { createEditor } from "@molat/engine";
+import { readPastedHtml, readPastedText } from "@molat/elements/paste-html";
+import { mountView } from "@molat/view";
+
+const editor = createEditor({ doc });
+mountView(document.getElementById("editor")!, editor, {
+  readPastedHtml: (html) => readPastedHtml(html), // headings, lists, tables, links, …
+  readPastedText: (text) => readPastedText(text), // tab-separated text becomes a table
+});
+```
+
+Unsafe links and images are dropped. Both take a schema as their second argument, for a document with blocks of its own: `pasteSchema(customBlocks)` makes one from the default schema.

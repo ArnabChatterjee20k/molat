@@ -1,8 +1,10 @@
 export {
   mountView,
+  takesPaste,
   type EditorView,
   type InputMode,
   type PasteLoss,
+  type RefusedEdit,
   type ViewOptions,
 } from "./view.ts";
 export { renderReadOnly, type ReadOnlyBlocks, type ReadOnlyBlocksOptions } from "./read-only.ts";
@@ -34,5 +36,5 @@ export {
   SUGGESTED_CHANGE_ATTR,
 } from "./suggested-blocks.ts";
 export { authorName, commentAuthorName, type AuthorNames } from "./author-names.ts";
-export { textPreview } from "./shown-text.ts";
 export { drawMath, INLINE_MATH, MATH_BLOCK } from "./math.ts";
+export { shownText, textPreview } from "./shown-text.ts";

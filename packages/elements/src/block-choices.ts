@@ -15,6 +15,8 @@ export interface BlockChoice {
   argsFor?(typed: string): Readonly<Record<string, unknown>> | undefined;
   /** The block type and attrs that mean this choice is the current block. Absent for inserted blocks. */
   readonly current?: { readonly name: string; readonly attrs?: Attrs };
+  /** The tag of the caret menu this choice opens, instead of running `command` itself. */
+  readonly opens?: string;
   /** A value to ask for before running the command, passed as `args[input.name]`. */
   readonly input?: BlockMenuInput;
   /** Set when the value asked for is one of the block's attrs: it is passed as `args.attrs[input.name]`. */
@@ -137,6 +139,12 @@ export const slashChoices: readonly BlockChoice[] = [
   // Chosen in the slash menu, these open the equation field; the args stand in for what is typed there.
   { ...inserted("math_block", "Equation", "∑", ["math", "formula", "latex", "tex", "block equation"]), args: { type: "math_block", attrs: { tex: "x" } } },
   { ...inserted("math", "Inline equation", "x²", ["math", "formula", "latex", "tex"]), args: { type: "math", attrs: { tex: "x" } } },
+];
+
+/** Choices the slash menu offers while the page has the menu they open. */
+export const caretMenuChoices: readonly BlockChoice[] = [
+  { value: "emoji", label: "Emoji", keywords: ["smiley", "emoticon", "icon", "reaction"], glyph: "☺", command: "insertText", args: { text: "🙂" }, opens: "molat-emoji-menu" },
+  { value: "mention", label: "Mention someone", keywords: ["person", "people", "user", "at", "@"], glyph: "@", command: "insertAtom", args: { type: "mention", attrs: { id: "someone" } }, opens: "molat-mention-menu" },
 ];
 
 /**

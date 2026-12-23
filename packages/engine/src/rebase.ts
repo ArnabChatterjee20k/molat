@@ -39,6 +39,8 @@ interface TextPos {
   isPlace?: true;
   /** Set on a place past the start of text that looks to be back since: it may belong further on in it. */
   isGuess?: true;
+  /** Set on a caret or an end of a selection. */
+  readonly isCaret?: true;
   /** The link that an operation takes back, on the edges of its ranges. */
   readonly madeBy?: number;
   /** Where it was when it came to be, and the link it stands for: it is in the text as that link left it. */
@@ -626,6 +628,14 @@ function mapText(pos: TextPos, link: ChainLink, isAfterText = false): void {
         }
       }
       if (op.blockId !== pos.blockId) return;
+      // A caret goes back into its text wherever that comes back: an undone and redone step that was
+      // left out can have been what tells where its anchor belongs (#1100).
+      const missed = pos.isCaret && link.mirror !== undefined ? pos.recoveries.findIndex((r) => r.link === link.mirror && r.kind === "inline" && r.delta > 0 && r.length === length) : -1;
+      if (missed >= 0) {
+        const recovery = pos.recoveries.splice(missed, 1)[0] as Extract<Recovery, { kind: "inline" }>;
+        pos.offset = op.offset + recovery.delta;
+        return;
+      }
       // Text removed from inside a range comes back inside it, after the range's start (#230).
       if (link.mirror !== undefined && pos.removedAfter?.delete(link.mirror) === true && pos.offset === op.offset) return;
       if (waitsAfter(pos, op.blockId, op.offset)) return;
@@ -1379,7 +1389,7 @@ export class PointRebase {
   private readonly pos: TextPos;
 
   constructor(point: { readonly blockId: BlockId; readonly offset: number }) {
-    this.pos = followedPos(point.blockId, point.offset, -1);
+    this.pos = { ...followedPos(point.blockId, point.offset, -1), isCaret: true };
   }
 
   through(chain: Iterable<ChainLink>): this {

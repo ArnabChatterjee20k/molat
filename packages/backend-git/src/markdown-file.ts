@@ -1,8 +1,9 @@
 // How a document file is read and written: front matter kept as it is, then Molat Markdown with block ids.
 import { BackendError } from "@molat/backend";
-import type { Doc, Result, SchemaSpec } from "@molat/engine";
+import { createBlockId, ok, type BlockId, type Doc, type Result, type SchemaSpec } from "@molat/engine";
 import { fromMarkdown, toMarkdown } from "@molat/format";
 import { leadingPartOf } from "./front-matter.ts";
+import { withStableIds } from "./stable-ids.ts";
 
 export interface MarkdownFileReadOptions {
   readonly schema: SchemaSpec;
@@ -14,23 +15,30 @@ export interface MarkdownFileReadOptions {
   readonly keepReviewMarks?: boolean;
 }
 
-function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Result<Doc> {
-  return fromMarkdown(markdown, options.schema, {
+function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Result<ReturnType<typeof withStableIds>> {
+  const made = new Set<BlockId>();
+  const read = fromMarkdown(markdown, options.schema, {
+    createId: () => {
+      const id = createBlockId((candidate) => made.has(candidate));
+      made.add(id);
+      return id;
+    },
     maxLength: options.maxLength,
     maxWork: options.maxWork,
     keepReviewMarks: options.keepReviewMarks !== false,
   });
+  return read.ok ? ok(withStableIds(read.value, made)) : read;
 }
 
-/** The document in a file's text, and its leading part (front matter), which a save keeps. */
-export function readMarkdownFile(text: string, options: MarkdownFileReadOptions): { readonly doc: Doc; readonly leading: string } {
+/** The document in a file's text (blocks without an id get the same one on every read), and its leading part (front matter), which a save keeps. */
+export function readMarkdownFile(text: string, options: MarkdownFileReadOptions): ReturnType<typeof withStableIds> & { readonly leading: string } {
   const leading = leadingPartOf(text);
   const result = readMarkdown(text.slice(leading.length), options);
   if (!result.ok) {
     const kind = result.error.code === "too_large" || result.error.code === "too_deep" ? "too-large" : "invalid";
     throw new BackendError(kind, `the document file can't be read as Molat Markdown (${result.error.code})`);
   }
-  return { doc: result.value, leading };
+  return { ...result.value, leading };
 }
 
 /**
@@ -50,5 +58,5 @@ export function writeMarkdownFile(doc: Doc, existingText: string, options: Markd
     const kind = readBack.error.code === "too_large" || readBack.error.code === "too_deep" ? "too-large" : "invalid";
     throw new BackendError(kind, `the document can't be saved: its file would not load again (${readBack.error.code})`);
   }
-  return { text: leadingPartOf(existingText) + markdown, doc: readBack.value };
+  return { text: leadingPartOf(existingText) + markdown, doc: readBack.value.doc };
 }

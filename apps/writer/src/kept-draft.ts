@@ -3,7 +3,7 @@ import type { Doc, Editor } from "@molat/engine";
 import { clearLocalCopy, OfflineProvider, type SyncErrorCode } from "@molat/offline";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import * as Y from "yjs";
-import { checkKinds, type CheckKind } from "./check-result.ts";
+import { checkKinds, kindLabels, type CheckKind } from "./check-result.ts";
 
 /** What a suggestion carries beside the document. */
 export interface SuggestionNote {
@@ -143,5 +143,10 @@ export function readNote(value: unknown): SuggestionNote | null {
   const { reason, alternatives, skill, kind } = value as Record<string, unknown>;
   if (typeof reason !== "string" || !Array.isArray(alternatives) || !alternatives.every((wording) => typeof wording === "string")) return null;
   const known = checkKinds.find((candidate) => candidate === kind);
-  return { reason, alternatives, ...(typeof skill === "string" ? { skill } : {}), ...(known ? { kind: known } : {}) };
+  return { reason: known ? withoutKind(reason, kindLabels[known]) : reason, alternatives, ...(typeof skill === "string" ? { skill } : {}), ...(known ? { kind: known } : {}) };
+}
+
+/** Earlier versions of the page wrote the kind in front of the reason too ("Grammar: …"), and now the card shows it by itself. */
+function withoutKind(reason: string, label: string): string {
+  return reason === label ? "" : reason.startsWith(`${label}: `) ? reason.slice(label.length + 2) : reason;
 }

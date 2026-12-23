@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { findSuggestions, type Doc, type Operation, type Selection } from "@molat/engine";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mountView, type EditorView } from "../src/index.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mountView, type EditorView, type RefusedEdit } from "../src/index.ts";
 import { createTestEditor, docText, paragraphs } from "./editor.ts";
 
 /** A stand-in for Chromium's EditContext: holds text and selection; the test plays the IME. */
@@ -162,5 +162,51 @@ describe("suggestion mode (EditContext)", () => {
     expect(docText(controller.doc)).toBe("one");
     expect(el.querySelector("del")?.textContent).toBe("e");
     expect(controller.selection).toEqual(at("p1", 2));
+  });
+});
+
+describe("refused edits (EditContext)", () => {
+  /** A line suggested for removal, in suggestion mode: nothing can be added to it. */
+  function mountGoingAway() {
+    const refused: RefusedEdit[] = [];
+    const el = document.createElement("div");
+    document.body.append(el);
+    const doc: Doc = { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "old" }], suggestion: { kind: "remove", suggestion: "s1", author: { kind: "agent", id: "writer" } } }] };
+    const controller = createTestEditor(doc, at("p1", 3));
+    controller.run("setSuggesting", { on: true });
+    view = mountView(el, controller, {
+      input: "editcontext",
+      onEditRefused: (edit) => {
+        refused.push(edit);
+        throw new Error("listener");
+      },
+    });
+    controller.view = view;
+    view.focus();
+    return { el, ec: editContext!, refused };
+  }
+
+  beforeEach(() => vi.stubGlobal("reportError", () => {}));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("typing is passed on, and the EditContext and the DOM go back to the document's text, even when the listener throws", () => {
+    const { el, ec, refused } = mountGoingAway();
+    ec.compose(3, 3, "x");
+    expect(refused.map((edit) => edit.command)).toEqual(["insertText"]);
+    expect(ec.text).toBe("old");
+    expect(ec.selectionStart).toBe(3);
+    expect(el.textContent).toBe("old");
+  });
+
+  it("a composition is passed on once it ends, and leaves no trace", () => {
+    const { el, ec, refused } = mountGoingAway();
+    ec.dispatchEvent(new Event("compositionstart"));
+    ec.compose(3, 3, "に");
+    ec.compose(3, 4, "日本");
+    expect(refused).toEqual([]);
+    ec.dispatchEvent(new Event("compositionend"));
+    expect(refused.map((edit) => edit.command)).toEqual(["insertText"]);
+    expect(ec.text).toBe("old");
+    expect(el.textContent).toBe("old");
   });
 });
