@@ -143,13 +143,20 @@ describe("two people suggest, edit and resolve at the same time (property)", () 
       ),
       {
         numRuns: propertyRuns(),
-        // Someone types where an item was just moved from, while the move is accepted.
-        examples: [[["outline"], [true, false], [
-          { side: 0, at: 0, to: 1, offset: 0, command: "indent", delivers: 0 },
-          { side: 0, at: 0, to: 0, offset: 0, command: "accept", delivers: 0 },
-          { side: 0, at: 0, to: 0, offset: 0, command: "insertText", delivers: 1 },
-          { side: 1, at: 4, to: 0, offset: 0, command: "insertText", delivers: 0 },
-        ], []]],
+        examples: [
+          // Enter at the start of a line that someone else joins to the one before (#786).
+          [["text"], [true, false], [
+            { side: 0, at: 3, to: 0, offset: 0, command: "splitBlock", delivers: 0 },
+            { side: 1, at: 7, to: 0, offset: 0, command: "joinBackward", delivers: 0 },
+          ], []],
+          // Someone types where an item was just moved from, while the move is accepted.
+          [["outline"], [true, false], [
+            { side: 0, at: 0, to: 1, offset: 0, command: "indent", delivers: 0 },
+            { side: 0, at: 0, to: 0, offset: 0, command: "accept", delivers: 0 },
+            { side: 0, at: 0, to: 0, offset: 0, command: "insertText", delivers: 1 },
+            { side: 1, at: 4, to: 0, offset: 0, command: "insertText", delivers: 0 },
+          ], []],
+        ],
       },
     );
   }, 60_000);
