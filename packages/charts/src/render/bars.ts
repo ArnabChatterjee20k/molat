@@ -1,9 +1,9 @@
 // Column and bar charts (grouped, stacked, 100%), combo columns with lines, and histograms.
 
 import { ChartError } from "../error.ts";
-import { TOO_LARGE, type ValueKind } from "../format.ts";
+import { distinctLabels, TOO_LARGE, type ValueKind } from "../format.ts";
 import { columnsByName, type GroupedData, groupRows, kindOf, requireNumeric, selectRows } from "../prepare.ts";
-import { linearTicks, nextNiceStep, niceStep } from "../scale.ts";
+import { isFloatNoise, linearTicks, nextNiceStep, niceStep } from "../scale.ts";
 import type { ChartSpec } from "../spec.ts";
 import { el, fitText, isolate, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Table } from "../table.ts";
@@ -396,10 +396,10 @@ export function histogramBins(values: readonly number[], wanted: number): { star
   const tooLarge = () => new ChartError("value_out_of_range", "The histogram's values span a range too large for a number.");
   if (!Number.isFinite(max - min)) throw tooLarge();
   // Values within a few float steps of each other cannot be told apart by edges on a round grid: one bin from the minimum.
-  const isFloatNoise = max - min <= Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON * 64;
-  if (isFloatNoise) {
-    const width = max === min ? 1 : max - min;
-    return { start: min, step: width, counts: [values.length], indexOf: () => 0 };
+  if (isFloatNoise(min, max)) {
+    // Equal values get a bin 1 wide, or about a hundredth of the value where adding 1 no longer changes it.
+    const width = max > min ? max - min : min + 1 > min ? 1 : niceStep(Math.abs(min), 100);
+    return { start: Math.min(min, Number.MAX_VALUE - width), step: width, counts: [values.length], indexOf: () => 0 };
   }
   let step = niceStep(max - min, wanted);
   // Rounding a span near the largest number up to a nice step can overflow.
@@ -439,17 +439,18 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
   const kind = kindOf(column);
   // Edge labels drop float noise but keep enough digits to tell bins of large values apart.
   const edge = (i: number) => {
-    const value = start + i * step;
+    const value = Math.min(start + i * step, Number.MAX_VALUE);
     const digits = Math.min(17, Math.max(12, Math.ceil(Math.log10(Math.abs(value) / step || 1)) + 3));
     return Number(value.toPrecision(digits));
   };
-  const range = (i: number) => `${context.formatX(edge(i), kind)} to ${context.formatX(edge(i + 1), kind)}`;
+  const edgeText = distinctLabels(Array.from({ length: binCount + 1 }, (_, i) => edge(i)), step, (value, how) => context.formatValue(value, kind, how));
+  const range = (i: number) => `${edgeText[i]} to ${edgeText[i + 1]}`;
   const peak = counts.indexOf(Math.max(...counts));
 
   return {
     legend: [],
     legendDefault: "none",
-    summary: values.length === 0 ? `Histogram of ${isolate(column.name)}, no values.` : `Histogram of ${isolate(column.name)}: ${values.length} values in ${binCount} bins from ${context.formatX(edge(0), kind)} to ${context.formatX(edge(binCount), kind)}. Most values fall in ${range(peak)}.`,
+    summary: values.length === 0 ? `Histogram of ${isolate(column.name)}, no values.` : `Histogram of ${isolate(column.name)}: ${values.length} values in ${binCount} bins from ${edgeText[0]} to ${edgeText[binCount]}. Most values fall in ${range(peak)}.`,
     table: { columns: [`${column.name} range`, "Count"], numeric: [false, true], rows: counts.map((count, i) => [range(i), String(count)]), totalRows: counts.length },
     notes: [],
     draw(box) {
@@ -464,7 +465,12 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
       const yScale = scaleFor(yTicks, plot.y + plot.height, plot.y);
       const xTicksRaw = linearTicks(edge(0), edge(binCount), Math.max(2, Math.round(plot.width / 80)));
       const xTicks: ValueTicks = { kind: "linear", ticks: { ...xTicksRaw, min: edge(0), max: edge(binCount), values: xTicksRaw.values.filter((v) => v >= edge(0) && v <= edge(binCount)) }, labels: [], labelWidth: 0 };
-      xTicks.labels = xTicks.ticks.values.map((value) => context.formatX(value, kind));
+      xTicks.labels = distinctLabels(xTicks.ticks.values, xTicksRaw.step, (value, how) => context.formatValue(value, kind, how));
+      if (xTicks.ticks.values.length === 0) {
+        // No round number falls within a bin a few float steps wide: its edges are the ticks.
+        xTicks.ticks.values = [edge(0), edge(binCount)];
+        xTicks.labels = [edgeText[0]!, edgeText[binCount]!];
+      }
       const xScale = scaleFor(xTicks, plot.x, plot.x + plot.width);
       const width = plot.width / binCount;
       const parts = [horizontalGrid(yTicks, yScale, plot, context), verticalGrid(xTicks, xScale, plot, context, false)];
