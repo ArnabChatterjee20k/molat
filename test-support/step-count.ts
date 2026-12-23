@@ -35,20 +35,49 @@ export function loadCounted<T>(load: () => Promise<T>): Promise<T> {
 /** How many steps `run` takes in this repo's code. Throws when none were seen. */
 export function countSteps(run: () => unknown): number {
   takeCounts();
-  const scans = countScans(run);
+  const scans = startCountingScans();
+  try {
+    run();
+  } finally {
+    scans.stop();
+  }
+  return takeSteps() + scans.counted();
+}
+
+/** The same for work that returns a promise. It counts until the promise settles, so nothing else may run meanwhile. */
+export async function countStepsAsync(run: () => Promise<unknown>): Promise<number> {
+  takeCounts();
+  const scans = startCountingScans();
+  try {
+    await run();
+  } finally {
+    scans.stop();
+  }
+  return takeSteps() + scans.counted();
+}
+
+/** The steps in this repo's code since the counts were last taken. */
+function takeSteps(): number {
   let steps = 0;
   for (const script of takeCounts()) {
     if (!isOurs(script.url)) continue;
     for (const { ranges } of script.functions) for (const range of ranges) steps += range.count;
   }
   if (steps === 0) throw new Error("No steps were counted: load the code under test with loadCounted.");
-  return steps + scans;
+  return steps;
 }
 
 /** How many times the steps of `small` those of `large` are. */
 export function measureGrowth(small: () => unknown, large: () => unknown, limit = LINEAR_LIMIT): Growth {
-  const smallSteps = countSteps(small);
-  const largeSteps = countSteps(large);
+  return growthOf(countSteps(small), countSteps(large), limit);
+}
+
+/** The same for work that returns a promise. */
+export async function measureGrowthAsync(small: () => Promise<unknown>, large: () => Promise<unknown>, limit = LINEAR_LIMIT): Promise<Growth> {
+  return growthOf(await countStepsAsync(small), await countStepsAsync(large), limit);
+}
+
+function growthOf(smallSteps: number, largeSteps: number, limit: number): Growth {
   const ratio = largeSteps / smallSteps;
   return { ratio, text: `large ${largeSteps} steps / small ${smallSteps} steps = ${ratio.toFixed(1)}x, limit ${limit}` };
 }
@@ -66,8 +95,8 @@ function takeCounts(): Profiler.ScriptCoverage[] {
   return counts;
 }
 
-/** Runs `run` and returns how many characters and array items the built-in searches in it looked at. */
-function countScans(run: () => unknown): number {
+/** Counts how many characters and array items the built-in searches look at, until `stop` puts them back. */
+function startCountingScans(): { readonly stop: () => void; readonly counted: () => number } {
   const text = String.prototype;
   const list = Array.prototype;
   const { indexOf, lastIndexOf, includes } = text;
@@ -108,13 +137,11 @@ function countScans(run: () => unknown): number {
     forward(this.length, from, isFound ? listIndexOf.call(this, item, from) : -1);
     return isFound;
   };
-  try {
-    run();
-  } finally {
+  const stop = (): void => {
     Object.assign(text, { indexOf, lastIndexOf, includes });
     list.indexOf = listIndexOf;
     list.lastIndexOf = listLastIndexOf;
     list.includes = listIncludes;
-  }
-  return scanned;
+  };
+  return { stop, counted: () => scanned };
 }
