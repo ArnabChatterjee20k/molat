@@ -52,3 +52,43 @@ test("Mod+K opens Ana's link popover, not Ben's, with focus in its field", async
   expect(await isEditing("pane-b-links")).toBe(false);
   await expect(page.getByRole("textbox", { name: "Link address" }).first()).toBeFocused();
 });
+
+/** Puts the caret in Ana's first paragraph, then selects its first three characters and presses a key in one go, before the browser has announced the selection. */
+async function selectAndPress(page: Page, key: { key: string; code: string; ctrlKey: boolean; altKey?: boolean }): Promise<void> {
+  const id = await selectInAna(page);
+  await page.evaluate(
+    ({ id, key }) => {
+      const editor = window.molatDemo.a;
+      const caret = { blockId: id, offset: 0 };
+      editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+      const block = document.querySelector(`#pane-a [data-block-id="${id}"]`)!;
+      const text = document.createTreeWalker(block, NodeFilter.SHOW_TEXT).nextNode()!;
+      getSelection()!.setBaseAndExtent(text, 0, text, 3);
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true, composed: true }));
+    },
+    { id, key },
+  );
+}
+
+test("Mod+K right after selecting words links those words", async ({ page }) => {
+  await selectAndPress(page, { key: "k", code: "KeyK", ctrlKey: true });
+  await expect(page.getByRole("textbox", { name: "Link address" })).toBeFocused();
+  await page.keyboard.type("example.com/late");
+  await page.keyboard.press("Enter");
+  const link = page.locator('#pane-a a[href="https://example.com/late"]');
+  await expect(link).toHaveCount(1);
+  expect((await link.textContent())!.length).toBe(3);
+});
+
+test("Mod+Alt+M right after selecting words starts a comment on those words", async ({ page }) => {
+  await selectAndPress(page, { key: "m", code: "KeyM", ctrlKey: true, altKey: true });
+  await expect(page.getByRole("textbox", { name: "Comment" })).toBeFocused();
+  await page.keyboard.type("Which one?");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const commented = () =>
+    page.evaluate(() => {
+      const runs = window.molatDemo.a.doc.blocks.find((block) => block.type === "paragraph" && (block.content ?? []).some((inline) => "text" in inline && inline.text.length >= 3))!.content!;
+      return runs.flatMap((inline) => ("text" in inline && inline.marks?.some((mark) => mark.type === "comment") ? [inline.text.length] : []));
+    });
+  await expect.poll(commented).toEqual([3]);
+});

@@ -33,7 +33,8 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
 
 /**
  * `streaming`: text is still arriving. `finished`: everything arrived and was inserted. `cancelled`:
- * everything the stream inserted was taken out. `failed`: the stream or an insert failed; what was
+ * everything the stream inserted was taken out, by `cancel()` or, for an answer inserted as a suggestion, because someone
+ * rejected it half way (noticed at the next `push` or `finish`, which return ok). `failed`: the stream or an insert failed; what was
  * inserted before stays until `cancel()` takes it out, or undo does when it is the editor's own actor's and not a suggestion.
  */
 export type StreamState = "streaming" | "finished" | "cancelled" | "failed";
@@ -143,7 +144,8 @@ class Session implements StreamSession {
   finish(): Result {
     if (this.state !== "streaming") return notStreaming(this.state);
     const result = this.#insert(this.#reader.finish());
-    if (result.ok) {
+    // A rejected answer was cancelled instead.
+    if (result.ok && this.state === "streaming") {
       this.state = "finished";
       this.#notify();
     }
@@ -154,10 +156,7 @@ class Session implements StreamSession {
     if (this.state !== "streaming" && this.state !== "failed") return notStreaming(this.state);
     const removed = this.#removeInserted();
     if (!removed.ok) return removed;
-    this.state = "cancelled";
-    this.blockIds.length = 0;
-    this.#notify();
-    return ok();
+    return this.#endCancelled();
   }
 
   async consume(stream: AsyncIterable<string>, signal?: AbortSignal): Promise<Result> {
@@ -189,6 +188,18 @@ class Session implements StreamSession {
     for (const listener of [...this.#listeners]) listener();
   }
 
+  #endCancelled(): Result {
+    this.state = "cancelled";
+    this.blockIds.length = 0;
+    this.#notify();
+    return ok();
+  }
+
+  /** Whether someone rejected the suggested answer: none of its blocks is left in the document. */
+  #isRejected(): boolean {
+    return this.#hasSuggested && this.blockIds.every((id) => findBlock(this.#controller.doc, id) === undefined);
+  }
+
   #fail(error: MolatError): Result {
     this.state = "failed";
     this.error = error;
@@ -196,8 +207,9 @@ class Session implements StreamSession {
     return { ok: false, error };
   }
 
-  /** Inserts the blocks a reader call finished, or fails the session with its error. */
+  /** Inserts the blocks a reader call finished, fails the session with its error, or ends it when the answer was rejected. */
   #insert(read: Result<readonly Block[]>): Result {
+    if (this.#isRejected()) return this.#endCancelled();
     if (!read.ok) return this.#fail(read.error);
     const finished = read.value;
     if (finished.length > 0) {
