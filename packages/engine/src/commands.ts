@@ -3212,23 +3212,24 @@ function holdsMore(root: Block, length: number, own: ReadonlySet<BlockId>): bool
   return total > length;
 }
 
-/** How many blocks with something in them there are up to a place, and how many of those were added since. */
+/** How many blocks with something in them there are up to a place, and how many of those the step didn't put in. */
 interface Filled {
   readonly all: number;
-  readonly added: number;
+  readonly others: number;
 }
 
 /** The lines of a document in order, to tell whether something lies between two of them: text, or an image, rule or the like. Reads the document once. */
 class LineOrder {
   private readonly places = new Map<BlockId, { readonly index: number; readonly before: Filled; readonly after: Filled }>();
 
-  constructor(doc: Doc, added: ReadonlySet<BlockId>) {
-    let filled: Filled = { all: 0, added: 0 };
+  /** `putIn` are the blocks that the step being taken back put in, unless they are `added`: others' by now. */
+  constructor(doc: Doc, putIn: ReadonlySet<BlockId>, added: ReadonlySet<BlockId>) {
+    let filled: Filled = { all: 0, others: 0 };
     const stack = [...doc.blocks].reverse();
     for (let next = stack.pop(); next; next = stack.pop()) {
       spendWork(1);
       const before = filled;
-      if (next.content ? next.content.length > 0 : !next.children) filled = { all: filled.all + 1, added: filled.added + (added.has(next.id) ? 1 : 0) };
+      if (next.content ? next.content.length > 0 : !next.children) filled = { all: filled.all + 1, others: filled.others + (putIn.has(next.id) && !added.has(next.id) ? 0 : 1) };
       if (next.content) this.places.set(next.id, { index: this.places.size, before, after: filled });
       for (let i = (next.children?.length ?? 0) - 1; i >= 0; i--) stack.push(next.children![i]!);
     }
@@ -3244,14 +3245,15 @@ class LineOrder {
     return this.between("all", first, second) === 0;
   }
 
-  /** Whether `second` comes after `first` with text between them that was added since. */
+  /** Whether `second` comes after `first` with text between them that the step didn't put there. */
   isParted(first: BlockId, second: BlockId): boolean {
-    return (this.between("added", first, second) ?? 0) > 0;
+    return (this.between("others", first, second) ?? 0) > 0;
   }
 
-  /** Whether `first` comes before `second` with text between them, so that joining it to that one would take it past that text. */
+  /** Whether `first` comes before `second` and joining it to that one would take it past text. */
   isAhead(first: BlockId, second: BlockId): boolean {
-    return (this.between("all", first, second) ?? 0) > 0;
+    const [from, to] = [this.places.get(first), this.places.get(second)];
+    return from !== undefined && to !== undefined && from.index < to.index && from.after.all < to.after.all;
   }
 
   /** How many filled blocks are between two lines; null when the second doesn't come after the first. */
@@ -3606,9 +3608,13 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   // Enter in a list moves the new line into an item of its own, with what followed it.
   const stayingIn = new Set<BlockId | null>(staying);
   const ownLines = new Set<BlockId>();
+  const putIn = new Set<BlockId>();
   const holdsOwnLine = new Set<BlockId | null>();
   for (const { applied: { op } } of own) {
-    if (op.type === "split_block") ownLines.add(op.newBlockId);
+    if (op.type === "split_block") {
+      ownLines.add(op.newBlockId);
+      putIn.add(op.newBlockId);
+    } else if (op.type === "insert_block") subtreeIds(op.block, putIn);
     if (op.type !== "move_block") continue;
     if (staying.has(op.blockId)) stayingIn.add(op.parentId);
     if (ownLines.has(op.blockId)) holdsOwnLine.add(op.parentId);
@@ -3670,7 +3676,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
       if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, origin, movedIn);
-      return joinInOrder(view(draft), (lines ??= new LineOrder(state.doc, added())), op, reverted.blockId);
+      return joinInOrder(view(draft), (lines ??= new LineOrder(state.doc, putIn, added())), op, reverted.blockId);
     });
     if (rebase.isGuess) found.isGuess = true;
     // Without a line to join it to, the line can still go back to where that was.
