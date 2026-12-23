@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import { isSameJson } from "./peer-json.ts";
 import type { DeltaOp } from "./segments.ts";
+import type { ItemPart, UnheardChanges } from "./unheard-changes.ts";
 
 /**
  * Whether a shared text shows this content: strings, embeds and shared types, as in Yjs's own
@@ -17,6 +18,15 @@ export const isShownContent = (content: Y.Item["content"]): content is Y.Content
  * Read it while the observers run: afterwards Yjs drops the deleted content.
  */
 export function deltaOf(event: Y.YTextEvent): DeltaOp[] {
+  return deltaFrom(event.target, (item) => [{ from: 0, to: item.length, isNew: event.adds(item), isRemoved: event.deletes(item) }]);
+}
+
+/** The same for what several transactions changed together. */
+export function deltaSince(text: Y.Text, changes: UnheardChanges): DeltaOp[] {
+  return deltaFrom(text, changes.partsOf);
+}
+
+function deltaFrom(text: Y.Text, partsOf: (item: Y.Item) => readonly ItemPart[]): DeltaOp[] {
   const delta: DeltaOp[] = [];
   const before = new Map<string, unknown>();
   const after = new Map<string, unknown>();
@@ -40,27 +50,27 @@ export function deltaOf(event: Y.YTextEvent): DeltaOp[] {
     isApart = false;
   };
 
-  for (let item = event.target._start; item !== null; item = item.right) {
-    const isNew = event.adds(item);
-    const wasThere = !isNew && (!item.deleted || event.deletes(item));
+  const take = (item: Y.Item, { from, to, isNew, isRemoved }: ItemPart): void => {
+    const wasThere = !isNew && (!item.deleted || isRemoved);
     const { content } = item;
     if (content instanceof Y.ContentFormat) {
       const { key, value } = content as { key: string; value: unknown };
       if (wasThere) before.set(key, value);
       if (!item.deleted) after.set(key, value);
-      if (!wasThere && item.deleted) continue;
+      if (!wasThere && item.deleted) return;
       const now = after.get(key) ?? null;
       if (isSameJson(before.get(key) ?? null, now)) changed.delete(key);
       else changed.set(key, now);
       isApart = true;
     } else if (isShownContent(content)) {
       if (isNew && !item.deleted) {
-        if (content instanceof Y.ContentString) push({ insert: content.str }, after);
+        if (content instanceof Y.ContentString) push({ insert: content.str.slice(from, to) }, after);
         else push({ insert: content.getContent()[0] as object }, after);
-      } else if (wasThere && item.deleted) push({ delete: item.length }, changed);
-      else if (wasThere) push({ retain: item.length }, changed);
+      } else if (wasThere && item.deleted) push({ delete: to - from }, changed);
+      else if (wasThere) push({ retain: to - from }, changed);
     }
-  }
+  };
+  for (let item = text._start; item !== null; item = item.right) for (const part of partsOf(item)) take(item, part);
   while (delta.length > 0) {
     const last = delta.at(-1)!;
     if (!("retain" in last) || last.attributes !== undefined) break;
