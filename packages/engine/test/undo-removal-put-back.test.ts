@@ -85,6 +85,12 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     expect(outline(take(state).doc.blocks)).toBe(`a ${changes[0]?.type === "split_block" ? "n: two " : ""}q(x y:${text}) z`);
   });
 
+  it("puts text back in a line that came back with another line's text for a moment", () => {
+    let state = edit(open(quote("q", paragraph("y", "yes"))), ann, remove("q"));
+    state = edit(state, bob, insert(1, quote("q", paragraph("y", "other"))), { type: "split_block", blockId: "y", offset: 0, newBlockId: "n" }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "es" }] });
+    expect(outline(take(state).doc.blocks)).toBe("a q(y:yes n:other) z");
+  });
+
   it("stays quick when many lines came back with other text", () => {
     const lines = (letters: string): Block[] => Array.from({ length: 400 }, (_, i) => paragraph(`l${i}`, letters.repeat(90)));
     let state = edit(open(quote("q", ...lines("abcdefghij"))), ann, remove("q"));
@@ -204,5 +210,13 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     state = edit(state, bob, remove("q"));
     state = edit(state, bob, insert(0, paragraph("x")));
     expect(replay(state, ann, "undo", { time: (time += 5000) }, path)).toMatchObject({ ok: false, error: { code: "undo_conflict" } });
+  });
+
+  it("doesn't put text back twice that someone else put back with the block", () => {
+    const word: Operation = { type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "one " }] };
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y"))), bob, word);
+    state = edit(state, ann, { type: "remove_inline", blockId: "a", offset: 0, length: 4 }, remove("q"));
+    state = edit(state, bob, word, insert(1, quote("q", paragraph("x"))));
+    expect(outline(take(state).doc.blocks)).toBe("a:one a q(x y) z");
   });
 });

@@ -3814,6 +3814,15 @@ function intoParentAgain(doc: DocView, reverted: Operation, later: readonly Chai
   return [];
 }
 
+/** Whether text to put back is right there already, because someone else put it there. */
+function isTextBack(doc: DocView, { blockId, offset, inlines }: Extract<Operation, { type: "insert_inline" }>, later: readonly ChainLink[]): boolean {
+  const text = contentText(inlines);
+  const line = contentText(peekBlock(doc, blockId)?.content ?? []);
+  spendWork(1 + later.length + ((line.length + text.length) >> 6));
+  if (!line.startsWith(text, offset) && !line.startsWith(text, offset - text.length)) return false;
+  return later.some(({ applied: { op } }) => op.type === "insert_inline" && op.blockId === blockId && contentText(op.inlines).includes(text));
+}
+
 /** The blocks from `root` down to the one with an id. */
 function pathTo(root: Block, id: BlockId): readonly Block[] | null {
   if (root.id === id) return [root];
@@ -3827,8 +3836,9 @@ function pathTo(root: Block, id: BlockId): readonly Block[] | null {
 /**
  * The ops that put a removed block back when others have put some of what it held in the document
  * again: those blocks go back in as they are now, unless someone moved them after that. Text that they had
- * when they were removed and came back without goes back in them, but not what was taken out of them after that. The block itself
- * can be there too, without all it held. Null when none of them is there, or all are: the op then applies as it is, or fails.
+ * when they were removed and came back without goes back in them, but not what was taken out of them after
+ * that. The block itself can be there too, without all it held, or with all of it: no ops then. Null when none
+ * of them is there: the op then applies as it is.
  */
 function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { type: "insert_block" }>, later: readonly ChainLink[], budget: Pick<Found, "comparesLeft">): readonly Operation[] | null {
   const ids = subtreeIds(op.block, new Set());
@@ -3840,7 +3850,7 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
     if (change.type === "move_block") movedSince.add(change.blockId);
     if (change.type === "insert_block") for (const id of subtreeIds(change.block, new Set())) movedSince.delete(id);
   }
-  const cameBack = textsSinceBack(later, ids);
+  const cameBack = textsSinceBack(later, op.block);
   // The blocks that are there, and those that held one.
   const around = new Set<BlockId>();
   const look = (block: Block): boolean => {
@@ -3916,7 +3926,8 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
   };
   const place = placeOf(doc, op.block.id);
   putBack(op.block, null, place ? place.parentId : op.parentId, place ? place.index : op.index);
-  return ops.length + texts.length > 0 ? [...ops, ...texts] : null;
+  // With all of it there, nothing is left for this op to do. The step's others can still have something.
+  return ops.length + texts.length > 0 || place ? [...ops, ...texts] : null;
 }
 
 /** A UTF-16 unit (or atom) that a line has or had, and whether it still does. */
@@ -3927,9 +3938,23 @@ interface Unit {
 
 const unitsOf = (text: string): Unit[] => text.split("").map((unit) => ({ unit, isThere: true }));
 
-/** All the text each of these lines has had since it came back, also what was taken out again. */
-function textsSinceBack(later: readonly ChainLink[], ids: ReadonlySet<BlockId>): Map<BlockId, Unit[]> {
+/**
+ * The text each line of a removed block has had since it came back, also what was taken out again. Except
+ * text it didn't hold when it was removed: a line can come back with another's, which then goes on to that one.
+ */
+function textsSinceBack(later: readonly ChainLink[], removed: Block): Map<BlockId, Unit[]> {
+  const held = new Map<BlockId, string>();
+  for (const { id, content } of leavesOf([removed])) held.set(id, contentText(content ?? []));
   const texts = new Map<BlockId, Unit[]>();
+  /** Takes the units out of the line's text. */
+  const take = (id: BlockId, units: Unit[], taken: readonly Unit[]): void => {
+    const text = taken.map(({ unit }) => unit).join("");
+    spendWork(held.get(id)!.length >> 6);
+    for (const unit of taken) unit.isThere = false;
+    if (held.get(id)!.includes(text)) return;
+    const gone = new Set(taken);
+    texts.set(id, units.filter((unit) => !gone.has(unit)));
+  };
   const indexAt = (units: readonly Unit[], offset: number): number => {
     let left = offset;
     for (let i = 0; i < units.length; i++) if (units[i]!.isThere && left-- === 0) return i;
@@ -3937,7 +3962,7 @@ function textsSinceBack(later: readonly ChainLink[], ids: ReadonlySet<BlockId>):
   };
   for (const { applied: { op } } of later) {
     if (op.type === "insert_block") {
-      for (const { id, content } of leavesOf([op.block])) if (content && ids.has(id)) texts.set(id, unitsOf(contentText(content)));
+      for (const { id, content } of leavesOf([op.block])) if (content && held.has(id)) texts.set(id, unitsOf(contentText(content)));
       continue;
     }
     const units = "blockId" in op ? texts.get(op.blockId) : undefined;
@@ -3946,13 +3971,12 @@ function textsSinceBack(later: readonly ChainLink[], ids: ReadonlySet<BlockId>):
     spendWork(1 + (units.length >> 6));
     if (op.type === "insert_inline") units.splice(indexAt(units, op.offset), 0, ...unitsOf(contentText(op.inlines)));
     if (op.type === "remove_inline") {
-      let left = op.length;
-      for (let i = indexAt(units, op.offset); i < units.length && left > 0; i++) if (units[i]!.isThere) (units[i]!.isThere = false), left--;
+      take(op.blockId, units, units.slice(indexAt(units, op.offset)).filter(({ isThere }) => isThere).slice(0, op.length));
     }
     if (op.type === "split_block") {
       const tail = units.slice(indexAt(units, op.offset)).filter(({ isThere }) => isThere);
-      if (ids.has(op.newBlockId)) texts.set(op.newBlockId, tail.map((unit) => ({ ...unit })));
-      for (const unit of tail) unit.isThere = false;
+      if (held.has(op.newBlockId)) texts.set(op.newBlockId, tail.map((unit) => ({ ...unit })));
+      take(op.blockId, units, tail);
     }
   }
   return texts;
@@ -4346,6 +4370,8 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     spendWork(1 + removed.length + (text.length >> 6));
     return removed.some((line) => line.includes(text));
   });
+  // Others put some of what the step removed in the document again: then its text can be there again as well.
+  const isPartlyBack = own.some(({ applied: { op } }) => op.type === "remove_block" && peekBlock(view(draft), op.blockId));
   const mirrors: (number | undefined)[] = [];
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
@@ -4364,6 +4390,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
         const fitting = { ...op, index: Math.min(op.index, peekSiblings(view(draft), op.parentId).length) };
         return putBackAround(view(draft), state.schema, fitting, later, found) ?? [fitting];
       }
+      if (isPartlyBack && op.type === "insert_inline" && reverted.type === "remove_inline" && isTextBack(view(draft), op, later)) return [];
       if (isPlain) return [op];
       if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];

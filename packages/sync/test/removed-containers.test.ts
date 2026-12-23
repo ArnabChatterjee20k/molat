@@ -281,3 +281,32 @@ describe("someone changes a line after putting it back, and the one who removed 
     });
   });
 });
+
+it("brings all of a list back when one removed a line and the other a selection from above it to a deeper item", () => {
+  const item = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children });
+  const list = (id: string, ...children: Block[]): Block => ({ id, type: "bullet_list", children });
+  const pair = new Pair([
+    quote("q", paragraph("b", "cd"), quote("r", paragraph("c", "ef"), paragraph("d", "gh"))),
+    list("l", item("i", paragraph("e", "ij")), item("j", paragraph("f", "kl"), list("m", item("k", paragraph("g", "mn"))))),
+  ]);
+  const [ann, ben] = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+  const settle = (): void => {
+    pair.settle();
+    pair.expectEditorsMatch();
+  };
+  ann.apply({ ops: [{ type: "remove_block", blockId: "f" }], actor: ann.actor });
+  const selectionAfter = { kind: "text", anchor: { blockId: "b", offset: 2 }, head: { blockId: "g", offset: 1 } } as const;
+  expect(ben.run("deleteSelection", undefined, { before: { ops: [], selectionAfter } })).toMatchObject({ ok: true });
+  settle();
+  for (const editor of [ann, ben]) {
+    expect(editor.run("undo")).toMatchObject({ ok: true });
+    settle();
+  }
+  const texts: string[] = [];
+  const visit = (block: Block): void => {
+    if (block.content) texts.push(textOf(block));
+    block.children?.forEach(visit);
+  };
+  ann.doc.blocks.forEach(visit);
+  expect(texts.sort()).toEqual(["cd", "ef", "gh", "ij", "kl", "mn"]);
+});

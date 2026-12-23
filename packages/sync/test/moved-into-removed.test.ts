@@ -411,7 +411,11 @@ describe("someone removes blocks and undoes it while someone else removes blocks
         expectNothingLost({ people, missing: new Map() });
         expect([...textOf(ann.editor.doc)].sort()).toEqual([...start].sort());
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns() + 1,
+        // Line "b" comes back with the text of "g" first, and then with only a part of its own.
+        examples: [[[{ what: "selection", pick: 1, to: 378, start: 1, end: 0 }, { what: "selection", pick: 288, to: 588, start: 0, end: 0 }], [{ what: "block", pick: 0, to: 0, start: 0, end: 0 }, { what: "block", pick: 0, to: 0, start: 0, end: 0 }]]],
+      },
     );
   }, 60_000);
 
