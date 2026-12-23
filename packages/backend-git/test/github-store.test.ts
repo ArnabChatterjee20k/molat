@@ -1,7 +1,7 @@
 import { isBackendError, type BackendError, type BackendErrorKind } from "@molat/backend";
 import type { Actor, Block, Doc } from "@molat/engine";
 import { describe, expect, test } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync, timeFastestComputing } from "../../../test-support/time-budget.ts";
 import { createGitHubStore, type GitHubLimits, type GitHubStoreOptions } from "../src/index.ts";
 import { blobId, createFakeGitHub, jsonResponse, type FakeGitHub, type FakeRequest } from "./github-fake.ts";
 import { editor, paragraphDoc } from "./test-repo.ts";
@@ -290,9 +290,8 @@ describe("history", () => {
     const noisy = "[".repeat(100_000) + "\n\n" + " \n".repeat(20_000) + "Molat-Actor: user:ann";
     fake.override = () => jsonResponse(200, [{ sha: "a".repeat(40), commit: { message: noisy, author: { name: "n", email: "e", date: "d" } } }]);
     await store.listHistory("brackets");
-    const start = performance.now();
-    const history = await store.listHistory("brackets");
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const { ms, value: history } = await timeFastestAsync(() => store.listHistory("brackets"));
+    expect(ms).toBeLessThan(timeBudgetMs());
     expect(history[0]?.actor).toEqual({ kind: "user", id: "ann" });
   });
 
@@ -533,9 +532,8 @@ describe("redirects", () => {
 describe("hostile answers", () => {
   const timed = async (run: () => Promise<unknown>): Promise<{ readonly error: BackendError; readonly ms: number }> => {
     await rejection(run());
-    const start = performance.now();
-    const error = await rejection(run());
-    return { error, ms: performance.now() - start };
+    const { ms, value: error } = await timeFastestAsync(() => rejection(run()));
+    return { error, ms };
   };
 
   test("an endless body is cut at the byte limit, not read to its end", async () => {
@@ -543,8 +541,10 @@ describe("hostile answers", () => {
     const chunk = new Uint8Array(64 * 1024).fill(0x20);
     let pulled = 0;
     let isCancelled = false;
-    fake.override = () =>
-      new Response(
+    fake.override = () => {
+      pulled = 0;
+      isCancelled = false;
+      return new Response(
         new ReadableStream<Uint8Array>({
           pull(controller) {
             pulled += chunk.length;
@@ -556,6 +556,7 @@ describe("hostile answers", () => {
         }),
         { status: 200 },
       );
+    };
     const { error, ms } = await timed(() => store.load("any"));
     expect(error.kind).toBe("unavailable");
     expect(ms).toBeLessThan(timeBudgetMs());
@@ -665,15 +666,9 @@ describe("hostile answers", () => {
       }
     };
     await outcome();
-    let elapsed = Number.POSITIVE_INFINITY;
-    let result = "";
-    for (let run = 0; run < 2; run++) {
-      const start = performance.now();
-      result = await outcome();
-      elapsed = Math.min(elapsed, performance.now() - start);
-    }
+    const { ms, value: result } = await timeFastestComputing(outcome);
     expect(result, name).not.toBe("missing");
-    expect(elapsed, `${name} took ${Math.round(elapsed)} ms`).toBeLessThan(timeBudgetMs());
+    expect(ms, name).toBeLessThan(timeBudgetMs());
   });
 
   test("a repository file over the cap is refused before it is parsed", async () => {

@@ -78,12 +78,14 @@ export const defaultSilenceLimitMs = 45_000;
 async function readEvents(response: Response, onEvent: (name: string, data: string) => void, maxEventBytes: number, silenceLimitMs: number): Promise<void> {
   const reader = response.body?.getReader();
   if (!reader) return;
-  let watchdog: ReturnType<typeof setTimeout> | undefined;
-  const watch = () => {
-    clearTimeout(watchdog);
-    watchdog = setTimeout(() => void reader.cancel(new BackendError("offline", "the event stream went silent")).catch(() => {}), silenceLimitMs);
+  // One timer, set again for the rest of the wait when something was heard meanwhile: a timer per chunk costs more than reading it.
+  let heardAt = performance.now();
+  const checkSilence = () => {
+    const leftMs = heardAt + silenceLimitMs - performance.now();
+    if (leftMs > 0) watchdog = setTimeout(checkSilence, Math.ceil(leftMs));
+    else void reader.cancel(new BackendError("offline", "the event stream went silent")).catch(() => {});
   };
-  watch();
+  let watchdog = setTimeout(checkSilence, silenceLimitMs);
   const decoder = new TextDecoder();
   // The unfinished line, in the pieces it arrived in: only each new chunk is searched, so reading stays linear.
   let partial: string[] = [];
@@ -112,7 +114,7 @@ async function readEvents(response: Response, onEvent: (name: string, data: stri
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return;
-      watch();
+      heardAt = performance.now();
       const text = decoder.decode(value, { stream: true });
       let start = 0;
       for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest, timeFastestAsync, timeFastestComputing } from "../../../test-support/time-budget.ts";
 
 describe("timeBudgetMs", () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -61,5 +61,22 @@ describe("timeFastest", () => {
     expect(calls).toBe(3);
     expect(value).toBe(2);
     expect(ms).toBeLessThan(60);
+  });
+
+  it("counts the time asynchronous work waits, unless it is said to only compute", async () => {
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await timeFastestAsync(wait)).ms).toBeGreaterThan(90);
+    expect((await timeFastestComputing(wait)).ms).toBeLessThan(50);
+  });
+
+  it("counts the time asynchronous work computes", async () => {
+    const { ms, value } = await timeFastestComputing(async () => {
+      await Promise.resolve();
+      const until = process.cpuUsage().user + 60_000;
+      while (process.cpuUsage().user < until) continue;
+      return "done";
+    });
+    expect(value).toBe("done");
+    expect(ms).toBeGreaterThan(50);
   });
 });
