@@ -86,6 +86,8 @@ export interface SuggestionMode {
   mayHoldJoins?: boolean;
   /** Set while the text after the caret moves on with all that follows it in its item: what joins it still joins the same text then. */
   isMovingLineEnd?: boolean;
+  /** Lines removed because all their text was struck: they held nothing then. */
+  emptied?: Set<BlockId>;
   /** The blocks this transaction suggested removing. */
   removed?: Set<BlockId>;
   /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move, and suggested removals say what their blocks hold by then. */

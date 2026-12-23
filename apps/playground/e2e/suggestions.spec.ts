@@ -460,3 +460,27 @@ test("a list pasted in the middle of a list item, while suggesting: accepting gi
   await expect(items).toHaveText(["before ", "one", "after"]);
   await expect(surface.locator("strong")).toHaveText(["after"]);
 });
+
+test("a list pasted over a line, while suggesting: the line can be kept and the list accepted from the panel", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const surface = page.locator(".molat-editor-surface");
+  const panel = page.locator("#panel");
+  const last = surface.locator('[data-block-id="last"]');
+  const text = (await last.textContent())!;
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await last.click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+End");
+  await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob(["<ul><li>pasted item</li></ul>"], { type: "text/html" }) })]));
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(last.locator("del")).toHaveText(text);
+  // The line goes with its text, in one suggestion; the list is another.
+  const row = (words: string) => panel.locator("[data-suggestion]").filter({ hasText: words });
+  await expect(row("Remove empty line")).toContainText(text);
+  await expect(row("Remove empty line")).not.toContainText("Has content now");
+  await row("Remove empty line").getByRole("button", { name: "Reject", exact: true }).click();
+  await row("pasted item").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(last).toHaveText(text);
+  await expect(last.locator("del")).toHaveCount(0);
+  await expect(surface.locator("li", { hasText: "pasted item" })).toHaveCount(1);
+});

@@ -39,7 +39,7 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
 import type { BlockPlace, Operation, Result } from "./operation.ts";
 import type { TextRange } from "./kept-since.ts";
-import { matchesRemovalHash, removalHash } from "./removal-changes.ts";
+import { EMPTY_LINE_HASH, matchesRemovalHash, removalHash } from "./removal-changes.ts";
 import { fail, ok } from "./result.ts";
 import {
   DELETION_MARK,
@@ -412,12 +412,41 @@ function blockSuggestionOf(mode: SuggestionMode, kind: BlockSuggestion["kind"], 
   return { kind, suggestion: mode.blockSuggestion, author: authorOf(mode.actor) as unknown as Actor, ...details };
 }
 
+/** What `block` holds, for a suggestion to remove it. A line whose text was all struck first held nothing. */
+function contentHashOf(d: Draft, block: Block): string {
+  return d.suggest!.emptied?.has(block.id) && block.content?.every(isStruck) ? EMPTY_LINE_HASH : removalHash(block, d.state.schema);
+}
+
+/** The one suggestion, of `actor`, that strikes all of a line's text. */
+function soleOwnDeletion(block: Block, actor: Actor): string | undefined {
+  const ids = new Set<unknown>();
+  for (const inline of block.content ?? []) {
+    for (const mark of inline.marks ?? []) {
+      if (mark.type !== DELETION_MARK) continue;
+      const author = mark.attrs?.author;
+      if (!isPlainObject(author) || author.kind !== actor.kind || author.id !== actor.id) return undefined;
+      ids.add(mark.attrs?.suggestion);
+    }
+  }
+  const [id] = ids;
+  return ids.size === 1 && typeof id === "string" ? id : undefined;
+}
+
+/** Removes a line that reads as empty: while suggesting, the text in it may be struck. What someone writes in it later is not part of that. */
+export function removeEmptied(d: Draft, blockId: BlockId): void {
+  if (d.suggest) (d.suggest.emptied ??= new Set()).add(blockId);
+  step(d, { type: "remove_block", blockId });
+}
+
 /** The suggestion to remove `block`, which gets the type it had before its own pending change, if any. */
 function removalOf(d: Draft, block: Block): BlockSuggestion {
   const mode = d.suggest!;
   (mode.removed ??= new Set()).add(block.id);
   const previous = pendingSuggestion(block)?.previous;
-  return blockSuggestionOf(mode, "remove", { contentHash: removalHash(previous ? { ...block, type: previous.blockType, attrs: previous.attrs ?? {} } : block, d.state.schema) });
+  const removal = blockSuggestionOf(mode, "remove", { contentHash: contentHashOf(d, previous ? { ...block, type: previous.blockType, attrs: previous.attrs ?? {} } : block) });
+  // Goes with its text, whichever suggestion is resolved first.
+  const struck = mode.emptied?.has(block.id) ? soleOwnDeletion(block, mode.actor) : undefined;
+  return struck === undefined ? removal : { ...removal, suggestion: struck };
 }
 
 /** Whether a block holds a suggestion of a kind this version doesn't know, which a new one would replace for good. */
@@ -981,6 +1010,12 @@ function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
   return host && isWithin(view, host.id, block.id) ? after : undefined;
 }
 
+/** Whether someone else has a change to this block itself pending, other than to remove it. */
+export function hasOthersChange(block: Block, actor: Actor): boolean {
+  const pending = pendingSuggestion(block);
+  return pending !== undefined && pending.kind !== "remove" && !isOwnSuggestion(pending, actor);
+}
+
 /**
  * Puts a block suggested to move back in its former place, with `suggestion` (default: none) in place
  * of the move. A type changed with the move changes back too, unless `keepsType` or the list it is in then can't hold it. When the former place
@@ -1045,7 +1080,7 @@ function settle(d: Draft): Result {
     const block = blockOf(d.run.view, id);
     const suggestion = block?.suggestion;
     if (!block || suggestion?.kind !== "remove" || suggestion.contentHash === undefined) continue;
-    const contentHash = removalHash(block, d.state.schema);
+    const contentHash = contentHashOf(d, block);
     if (contentHash === suggestion.contentHash) continue;
     const updated = plain(d, { type: "set_block", blockId: id, suggestion: { ...suggestion, contentHash } });
     if (!updated.ok) return updated;

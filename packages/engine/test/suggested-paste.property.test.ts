@@ -2,7 +2,7 @@
 // what the same paste does directly, and rejecting the original (#699, #702, #713).
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { contentText, createEditor, defaultSchema, findBlockSuggestions, findSuggestions, textBlocks, validateDoc } from "../src/index.ts";
+import { contentText, createEditor, defaultSchema, findBlock, findBlockSuggestions, findSuggestions, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc, Editor, Selection } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { render } from "./doc-text.ts";
@@ -97,6 +97,47 @@ describe("a paste over a selection while suggesting (property)", () => {
         const isEmptied = start!.line !== end!.line && end!.offset === parts[end!.line]!.text.length;
         if (isEmptied && parts[end!.line + 1]?.kind === "nested") expect(textOf(accepted)).toEqual(textOf(direct.doc));
         else expect(render(accepted)).toBe(render(direct.doc));
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("rejecting what strikes text keeps that text, whatever else is accepted and in which order", () => {
+    fc.assert(
+      fc.property(fc.array(partArb, { minLength: 1, maxLength: 5 }), placeArb, placeArb, editArb, fc.boolean(), fc.array(fc.nat(99), { minLength: 8, maxLength: 8 }), (parts, anchor, head, [command, args], isStruckByOther, order) => {
+        const doc = docOf(parts);
+        const lines = [...textBlocks(doc)];
+        const pointOf = ({ line, offset }: typeof anchor) => ({ blockId: lines[line % lines.length]!.id, offset: offset % (parts[line % lines.length]!.text.length + 1) });
+        const editor = editorAt(doc, { kind: "text", anchor: pointOf(anchor), head: pointOf(head) }, true, isStruckByOther ? other : user);
+        let suggested = editor.doc;
+        if (isStruckByOther) {
+          if (!editor.run("deleteSelection").ok) return;
+          suggested = editor.doc;
+          const mine = editorAt(suggested, { kind: "text", anchor: pointOf(anchor), head: pointOf(anchor) }, true);
+          if (!mine.run(command, args).ok) return;
+          suggested = mine.doc;
+        } else {
+          if (!editor.run(command, args).ok) return;
+          suggested = editor.doc;
+        }
+        const striking = new Set(findSuggestions(suggested).filter(({ deletions }) => deletions.length > 0).map(({ id }) => id));
+        // Lines wholly inside the selection are suggested for removal as blocks, with their text.
+        for (const { blockId, suggestion, kind } of findBlockSuggestions(suggested)) {
+          const block = findBlock(suggested, blockId)!;
+          const held = [...textBlocks({ blocks: [block] })].flatMap((line) => line.content!);
+          if (kind === "remove" && held.some((inline) => !inline.marks?.some(({ type }) => type === "deletion"))) striking.add(suggestion);
+        }
+        const ids = suggestionsIn(suggested).map((id, i) => ({ id, at: order[i % order.length]! })).sort((a, b) => a.at - b.at);
+        let left = suggested;
+        for (const { id } of ids) {
+          const review = createEditor({ doc: left, actor: reviewer });
+          // One that has to wait for another is refused, and stays as it is.
+          if (review.run(striking.has(id) ? "rejectSuggestions" : "acceptSuggestions", { suggestions: [id] }).ok) left = review.doc;
+        }
+        const letters = (of: Doc) => [...textOf(of)].filter((letter) => /[a-f]/.test(letter)).sort().join("");
+        // The pasted "item" has an "e" of its own.
+        const added = textOf(left).split("item").length - 1;
+        expect(letters(left)).toBe([...letters(doc), ..."e".repeat(added)].sort().join(""));
       }),
       { numRuns: propertyRuns() },
     );

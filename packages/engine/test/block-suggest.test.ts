@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, contentText, hasChangedSinceMarked, wasEmptyWhenMarked, createEditor, createSchema, createState, defaultSchema, defaultSchemaSpec, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
+import { applyOperation, blockHash, contentLength, contentText, hasChangedSinceMarked, wasEmptyWhenMarked, createEditor, createSchema, createState, defaultSchema, defaultSchemaSpec, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Attrs, Block, BlockSuggestion, Doc, Editor, Inline, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -236,6 +236,96 @@ describe("a paste of several blocks where other changes are suggested", () => {
       expect(resolveAll(results[0]!, false)).toEqual(original);
     });
   }
+
+  describe("over all of a line's text", () => {
+    const lineIn = (doc: Doc) => [...textBlocks(doc)].find((block) => contentText(block.content!).includes("keep me"))!;
+    const lines = (doc: Doc) => [...textBlocks(doc)].map((block) => contentText(block.content!));
+    const resolveIn = (doc: Doc, ...steps: ["acceptSuggestions" | "rejectSuggestions", string][]): Doc => {
+      const editor = createEditor({ doc, actor: reviewer });
+      for (const [command, id] of steps) if (suggestionIds(editor.doc).includes(id)) expectOk(editor.run(command, { suggestions: [id] }));
+      return editor.doc;
+    };
+    const texts: [string, string][] = [["a line", "<p>top</p><p>[keep me]</p><p>end</p>"], ["a list item", "<ul><li><p>top</p></li><li><p>[keep me]</p></li><li><p>end</p></li></ul>"]];
+
+    it.each(texts)("%s: what someone writes there meanwhile stays when all is accepted or rejected", (_, text) => {
+      const editor = editorOn(text, user);
+      expectOk(editor.run("insertContent", { blocks: [list] }));
+      const ben = createEditor({ doc: editor.doc, actor: agent });
+      expectOk(ben.apply({ ops: [{ type: "insert_inline", blockId: lineIn(editor.doc).id, offset: 7, inlines: [{ text: " BEN" }] }], actor: agent }));
+      const written = ben.doc;
+      expect(lines(resolveAll(written, true))).toEqual(["top", " BEN", "item", "end"]);
+      expect(lines(resolveAll(written, false))).toEqual(["top", "keep me BEN", "end"]);
+    });
+
+    it.each(texts)("%s: the text and the paste can each be kept, in either order", (_, text) => {
+      const editor = editorOn(text, user);
+      expectOk(editor.run("insertContent", { blocks: [list] }));
+      const struck = String(lineIn(editor.doc).content![0]!.marks!.find(({ type }) => type === "deletion")!.attrs!.suggestion);
+      const pasted = suggestionIds(editor.doc).find((id) => id !== struck)!;
+      expect(suggestionIds(editor.doc)).toHaveLength(2);
+      for (const order of [1, -1]) {
+        const steps = (first: "acceptSuggestions" | "rejectSuggestions", second: "acceptSuggestions" | "rejectSuggestions") => {
+          const both: ["acceptSuggestions" | "rejectSuggestions", string][] = [[first, struck], [second, pasted]];
+          return order > 0 ? both : both.reverse();
+        };
+        expect(lines(resolveIn(editor.doc, ...steps("rejectSuggestions", "acceptSuggestions")))).toEqual(["top", "keep me", "item", "end"]);
+        expect(lines(resolveIn(editor.doc, ...steps("acceptSuggestions", "acceptSuggestions")))).toEqual(["top", "item", "end"]);
+        expect(lines(resolveIn(editor.doc, ...steps("rejectSuggestions", "rejectSuggestions")))).toEqual(["top", "keep me", "end"]);
+      }
+    });
+
+    it.each(texts)("%s that someone else struck: rejecting theirs keeps it, in either order", (_, text) => {
+      const theirs = editorOn(text, agent);
+      expectOk(theirs.run("deleteSelection"));
+      const [struck] = suggestionIds(theirs.doc);
+      const point = { blockId: lineIn(theirs.doc).id, offset: 7 };
+      const editor = createEditor({ doc: theirs.doc, selection: { kind: "text", anchor: point, head: point }, actor: user, now: () => 0 });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.run("insertContent", { blocks: [list] }));
+      const [pasted] = suggestionIds(editor.doc).filter((id) => id !== struck);
+      expect(lines(resolveIn(editor.doc, ["rejectSuggestions", struck!], ["acceptSuggestions", pasted!]))).toEqual(["top", "keep me", "item", "end"]);
+      expect(lines(resolveIn(editor.doc, ["acceptSuggestions", pasted!], ["rejectSuggestions", struck!]))).toEqual(["top", "keep me", "item", "end"]);
+      expect(lines(resolveAll(editor.doc, true))).toEqual(["top", "item", "end"]);
+    });
+
+    const code: Block = { id: "c", type: "code_block", content: [{ text: "x = 1" }] };
+    it.each<[string, Inline[]]>([
+      ["bold", [{ text: "Example", marks: [{ type: "bold" }] }]],
+      ["a link", [{ text: "Example", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }]],
+      ["a line break", [{ text: "Exam" }, { type: "hard_break" }, { text: "ple" }]],
+    ])("with %s: pasted code replaces it, as directly", (_, content) => {
+      const doc: Doc = { blocks: [{ id: "b", type: "paragraph", content }] };
+      const paste = (isSuggesting: boolean) => {
+        const editor = createEditor({ doc, actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId: "b", offset: 0 }, head: { blockId: "b", offset: contentLength(content) } } });
+        expectOk(editor.run("setSuggesting", { on: isSuggesting }));
+        expectOk(editor.run("insertContent", { blocks: [code, paragraph("after")] }));
+        return editor.doc;
+      };
+      expect(render(resolveAll(paste(true), true))).toBe(render(paste(false)));
+      expect(resolveAll(paste(true), false)).toEqual(doc);
+    });
+
+    it.each<[string, Block[]]>([["a heading and a list", [{ id: "h", type: "heading", attrs: { level: 2 }, content: [{ text: "H" }] }, list]], ["a list and code", [list, code]]])("in a line whose type someone else suggested changing, %s goes in, and their change stays theirs", (_, blocks) => {
+      const suggestion: BlockSuggestion = { kind: "set", suggestion: "theirs", author: agent, previous: { blockType: "code_block" } };
+      const editor = createEditor({ doc: { blocks: [{ id: "b", type: "paragraph", content: [{ text: "keep me" }], suggestion }] }, actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId: "b", offset: 0 }, head: { blockId: "b", offset: 7 } } });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.run("insertContent", { blocks }));
+      expect(findBlock(editor.doc, "b")!.suggestion).toEqual(suggestion);
+      expect(render(resolveAll(editor.doc, false))).toBe("<pre>keep me</pre>");
+    });
+  });
+
+  it("doesn't move text with a comment into text suggested to join code, where the comment would be lost (#713)", () => {
+    const suggestion: BlockSuggestion = { kind: "join", suggestion: "s", author: user };
+    const doc: Doc = { blocks: [{ id: "code", type: "code_block", content: [{ text: "x" }] }, { id: "b", type: "paragraph", content: [{ text: "ab" }], suggestion }, { id: "c", type: "paragraph", content: [{ text: "cde", marks: [{ type: "comment", attrs: { thread: "t1" } }] }] }] };
+    const editor = createEditor({ doc, actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId: "c", offset: 0 }, head: { blockId: "c", offset: 3 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    const move = (isCopy: boolean) => editor.run("moveContent", { anchor: { blockId: "c", offset: 0 }, head: { blockId: "c", offset: 3 }, to: { blockId: "b", offset: 1 }, isCopy });
+    const moved = move(false);
+    expect(moved.ok ? null : moved.error.code).toBe("schema_violation");
+    expect(editor.doc).toEqual(doc);
+    expectOk(move(true));
+  });
 
   it("keeps who suggested the text after the caret when it moves to an item of its own (#699)", () => {
     const first = editorOn("<ul><li><p>ab|</p></li></ul>", agent);

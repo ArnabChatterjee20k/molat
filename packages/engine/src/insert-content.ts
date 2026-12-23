@@ -12,6 +12,7 @@ import { caret } from "./selection.ts";
 import { isIdTaken } from "./state.ts";
 import type { Draft } from "./state.ts";
 import {
+  hasOthersChange,
   insertedAround,
   isJoinedByTextAfter,
   isOwnSuggestion,
@@ -21,6 +22,7 @@ import {
   MAX_BLOCK_WORK,
   MAX_REMOVAL_PIECES,
   moveLineEnd,
+  removeEmptied,
 } from "./suggest.ts";
 import { isTableStructureType } from "./table.ts";
 
@@ -225,9 +227,14 @@ function canSplitTail(d: Draft, target: Block, tail: readonly Inline[], last: Bl
   if (last === null || (last.type === target.type && attrsEqual(last.attrs, target.attrs) && !last.extra)) return true;
   const inserted = insertedAround(d, target.id);
   if (last.extra || (inserted && !isOwnSuggestion(inserted.suggestion!, d.suggest!.actor))) return false;
+  return fitsIn(d, tail, d.state.schema.blocks.get(last.type));
+}
+
+/** Whether a block of `spec` can hold all of `content` with its formatting. */
+function fitsIn(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined): boolean {
   // What fits is kept one to one, so anything left out shows as a missing inline or fewer marks.
-  const fitted = fitContent(d, tail, d.state.schema.blocks.get(last.type), false);
-  return fitted.length === tail.length && fitted.every((inline, i) => (inline.marks?.length ?? 0) === (tail[i]!.marks?.length ?? 0));
+  const fitted = fitContent(d, content, spec, false);
+  return fitted.length === content.length && fitted.every((inline, i) => (inline.marks?.length ?? 0) === (content[i]!.marks?.length ?? 0));
 }
 
 /**
@@ -303,6 +310,8 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
   const host = d.suggest ? joinHost(view(d), target) ?? target : target;
   const isPlain = (type: string) => type === "table_caption" || schema.blocks.get(type)?.code === true;
   if (host !== target && isPlain(host.type) && !isPlain(target.type)) {
+    const lost = slice.isMoved ? lostAsPlainText(d, pieces) : null;
+    if (lost !== null) return wouldLose(lost);
     const lines = plainLines(pieces);
     const text = schema.blocks.get(host.type)?.code ? lines.join("\n") : lines.join(" ").replace(/\r\n|\r|\n/g, " ");
     const inlines = fitContent(d, [{ text }], targetSpec, true);
@@ -345,9 +354,12 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
   const targetLength = contentLength(target.content);
   // While suggesting, struck text reads as gone, and the line goes on in the blocks suggested to join it.
   const line = d.suggest ? joinedRun(view(d), target) : [target];
-  const wasEmpty = d.suggest ? line.every((part) => part.content!.every(isStruck)) : targetLength === 0;
+  // With someone else's change to it pending, a line of struck text can't be changed or removed: it stays.
+  const wasEmpty = targetLength === 0 && line.length === 1 || (d.suggest !== undefined && line.every((part) => part.content!.every(isStruck) && !hasOthersChange(part, d.suggest!.actor)));
   const isJoinedByText = d.suggest !== undefined && isJoinedByTextAfter(view(d), target);
-  const isHeadMerged = kindOf(only) === "text";
+  // Struck text that the first pasted block's type can't hold, such as bold in code, would keep the line from becoming one.
+  const takesHeadType = !wasEmpty || !canHold(parentId, only.type) || line.every((part) => fitsIn(d, part.content!, schema.blocks.get(only.type)));
+  const isHeadMerged = kindOf(only) === "text" && takesHeadType;
   const rest = isHeadMerged ? pieces.slice(1) : pieces;
 
   // The text after the caret waits until the pasted blocks are in.
@@ -477,11 +489,12 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
 
   // A block that held nothing and was not joined to the first pasted block gives way to the pasted ones.
   if (wasEmpty && !isHeadMerged) {
-    const holder = isListMode && block(d, itemId!).children!.length === 1 ? itemId! : target.id;
+    // While suggesting only the line goes, so what someone else writes in it meanwhile can stay; an item left empty goes with it.
+    const holder = isListMode && block(d, itemId!).children!.length === 1 && (!d.suggest || insertedAround(d, target.id)) ? itemId! : target.id;
     // Empty lines suggested to join it join the pasted text instead.
     const joined = line.slice(0, line.indexOf(target) + 1);
-    if (joined.length > 1) for (const part of joined.reverse()) step(d, { type: "remove_block", blockId: part.id });
-    else step(d, { type: "remove_block", blockId: holder });
+    if (joined.length > 1) for (const part of joined.reverse()) removeEmptied(d, part.id);
+    else removeEmptied(d, holder);
   }
   setCaret(d, after);
   return inserted;
