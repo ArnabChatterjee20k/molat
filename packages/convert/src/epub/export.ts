@@ -2,7 +2,7 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
+import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid, withContentsWritten } from "@molat/engine";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
 import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, type ImageBytes } from "../image.ts";
@@ -84,7 +84,7 @@ const maxNavLevel = 3;
 /** Writes a Molat document as an .epub file, an e-book for Apple Books, Kobo, Kindle (through Send to Kindle) and others. */
 export async function exportEpub(input: Doc, options: EpubExportOptions = {}): Promise<Uint8Array> {
   // A chart that follows a table is written with the table's data as it is now.
-  const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"));
+  const doc = withContentsWritten(resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original")));
   const blocks = withNestingCapped(doc.blocks);
   const chapters = chaptersOf(blocks, headingLevelOption(options.headingLevel));
   const images = await loadImages(blocks, options.loadImage ?? fromDataUrl);

@@ -2,7 +2,7 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -109,7 +109,7 @@ interface SlideContent {
 /** Writes a Molat document as a .pptx file, one slide per heading at `headingLevel` or horizontal rule. */
 export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
   const level = options.headingLevel;
-  const slides = toSlides(withSuggestionsResolved(doc, options.suggestions ?? "original"), {
+  const slides = toSlides(withContentsWritten(withSuggestionsResolved(doc, options.suggestions ?? "original")), {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });

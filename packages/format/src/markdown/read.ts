@@ -16,6 +16,7 @@ import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
 import { canReadLine, offeredLine, readBlockLine } from "./custom-block.ts";
+import { contentsLineBlock } from "./contents-line.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
@@ -63,9 +64,9 @@ export function readInlineMarkdown(text: string): Inline[] {
   return withRunExtras(new MarkdownReader(undefined, tags).inline(first.children).content);
 }
 
-/** The custom blocks a line of Markdown can become: atom blocks the schema has, with a `fromMarkdown`. */
+/** The blocks a line of Markdown can become: a table of contents, and atom blocks the schema has, with a `fromMarkdown`. */
 function lineBlocksOf(blocks: readonly BlockDefinition[], schema: SchemaSpec | undefined): BlockDefinition[] {
-  return blocks.filter((definition) => canReadLine(definition) && own(schema?.blocks, definition.type)?.kind === "atom");
+  return [contentsLineBlock, ...blocks].filter((definition) => canReadLine(definition) && own(schema?.blocks, definition.type)?.kind === "atom");
 }
 
 /** Whether `line` (what the writer is about to write for a custom block) reads as one paragraph of exactly that line. */

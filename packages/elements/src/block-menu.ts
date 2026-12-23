@@ -1,4 +1,4 @@
-import { calloutTone, calloutTones, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, contentsDepth, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
 import "@ui-sdk/web/menu";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
@@ -63,8 +63,25 @@ const calloutOptions: BlockOptions = {
   remove: { label: "Remove callout, keep text", action: (block) => ({ command: "toggleContainer", args: { type: "callout", containerId: block.id } }) },
 };
 
+const contentsOptions: BlockOptions = {
+  label: "Table of contents options",
+  choices: {
+    label: "Headings listed",
+    values: [
+      { value: "1", label: "Heading 1" },
+      { value: "2", label: "Headings 1 and 2" },
+      { value: "3", label: "Headings 1 to 3" },
+      { value: "6", label: "All headings" },
+    ],
+  },
+  chosen: (block) => String(contentsDepth(block.attrs)),
+  choose: (block, depth) => ({ command: "setBlockAttrs", args: { blockId: block.id, attrs: { depth: Number(depth) } } }),
+  // The menu shows only while the table of contents is the one block selected.
+  remove: { label: "Remove table of contents", action: () => ({ command: "deleteSelection", args: {} }) },
+};
+
 /** The kinds of block with an options menu. */
-const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["image", imageOptions]]);
+const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["image", imageOptions], ["table_of_contents", contentsOptions]]);
 
 /** The innermost block around the selection that has options, or null. Walks up from the selection, so it costs the selection's depth. */
 export function blockWithOptions(doc: Doc, selection: Selection): { readonly block: Block; readonly options: BlockOptions } | null {

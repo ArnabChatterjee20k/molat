@@ -111,6 +111,7 @@ export const slashChoices: readonly BlockChoice[] = [
   codeBlockChoice,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
+  inserted("table_of_contents", "Table of contents", "≡", ["toc", "contents", "outline", "headings", "index", "summary"]),
   {
     ...inserted("image", "Image", "▣", ["picture", "photo", "img"]),
     input: { name: "src", label: "Paste an image link" },

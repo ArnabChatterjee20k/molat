@@ -1,3 +1,4 @@
+import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Block, Doc, EditorChange, EditorController } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import { renderReadOnly, type ReadOnlyBlocks } from "@molat/view";
@@ -229,7 +230,7 @@ export class MolatPresenter extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(doc, { headingLevel: headingLevel(this), notesType: notesType(this) });
+    this.#slides = toSlides(withContentsWritten(withSuggestionsResolved(doc, "original")), { headingLevel: headingLevel(this), notesType: notesType(this) });
   }
 
   #connectChannel(): void {

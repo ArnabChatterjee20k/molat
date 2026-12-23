@@ -1,3 +1,4 @@
+import { findPlace, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Doc, EditorChange, EditorController } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import { renderReadOnly, type ReadOnlyBlocks } from "@molat/view";
@@ -234,6 +235,7 @@ export class MolatPresentation extends EditorElement {
       blocks: renderReadOnly(body),
     };
     const { dialog, content, stage, list } = this.#parts;
+    body.addEventListener("click", (event) => this.#followBlockLink(event));
 
     dialog.addEventListener("openchange", (event) => {
       const detail = (event as CustomEvent).detail as { value: boolean; reason: string };
@@ -371,7 +373,24 @@ export class MolatPresentation extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(doc, { headingLevel: headingLevel(this), notesType: notesType(this) });
+    this.#slides = toSlides(withContentsWritten(withSuggestionsResolved(doc, "original")), { headingLevel: headingLevel(this), notesType: notesType(this) });
+  }
+
+  /** A link to a block of the document, as in a table of contents, goes to the slide that shows it. */
+  #followBlockLink(event: MouseEvent): void {
+    const href = (event.target as Element | null)?.closest?.("a[href]")?.getAttribute("href");
+    if (!href?.startsWith("#") || !this.#doc) return;
+    let id = href.slice(1);
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // Not percent-encoded: the id as it is.
+    }
+    for (let place = findPlace(this.#doc, id); place?.parentId != null; place = findPlace(this.#doc, id)) id = place.parentId;
+    const index = this.#slides.findIndex((slide) => slide.blockIds.includes(id));
+    if (index === -1) return;
+    event.preventDefault();
+    this.goTo(index, "pointer");
   }
 
   /** A slide index for an index or a slide id, or null if there is no such slide. */

@@ -1,7 +1,7 @@
 // Molat Doc → PDF: load images, lay out blocks, split into pages, add header and footer, write the file.
 import { resolveChartSources } from "@molat/charts";
 import type { Block, Doc } from "@molat/engine";
-import { isSafeImageUrl, withSuggestionsResolved } from "@molat/engine";
+import { isSafeImageUrl, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
 import { decodeImage, fromDataUrl, maxJpegPixels, maxPixels, maxPngExpansion, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
 import { layoutBlocks, type Fragment, type ImageSkipReason, type PlacedImageSource } from "./layout/blocks.ts";
@@ -89,7 +89,7 @@ export async function exportPdf(input: Doc, options: PdfExportOptions = {}): Pro
   // Too deep to settle its suggestions is too deep to draw.
   checkExportSize(input);
   // A chart that follows a table is drawn with the table's data as it is now, so the size is checked with that data in.
-  const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"), { maxCharacters: maxTextLength });
+  const doc = withContentsWritten(resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"), { maxCharacters: maxTextLength }));
   checkExportSize(doc);
   const page = pageSizeOf(options.pageSize);
   const margins = marginsOf(options.margins, page);

@@ -3,6 +3,7 @@ import { ATTRS_CHANGE_EVENT, findBlock, findPlace, isTableCellType, mapSelection
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
+import { contentsEntryAt, ContentsLists } from "./contents.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -222,6 +223,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   /** Custom block types rendered as their own elements. */
+  readonly #contents: ContentsLists;
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
   readonly #ownDrawnBlocks: string;
@@ -280,6 +282,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       options.schema,
     );
     this.mapping = new SelectionMapping(element, this.tree);
+    this.#contents = new ContentsLists(element, (id) => this.#goToHeading(id), () => this.root.focus({ preventScroll: true }));
 
     element.classList.add("molat-view");
     element.setAttribute("role", "textbox");
@@ -400,6 +403,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void {
     if (this.tree.hasDeferred) this.#materializeSelection();
     this.tree.update(this.controller.doc.blocks, force, preview);
+    this.#contents.update(this.controller.doc.blocks);
     this.#markSelectedBlocks();
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
   }
@@ -514,6 +518,17 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
   }
 
+  /** Puts the caret at a heading's start and scrolls it to the top. */
+  #goToHeading(id: BlockId): void {
+    if (!findBlock(this.controller.doc, id)) return;
+    const point = { blockId: id, offset: 0 };
+    this.root.focus({ preventScroll: true });
+    this.setSelection({ kind: "text", anchor: point, head: point });
+    this.#materializeNow(id);
+    this.syncDOMSelection();
+    this.tree.get(id)?.dom.scrollIntoView?.({ block: "start" });
+  }
+
   // ---- Selection --------------------------------------------------------------------------
 
   hasFocus(): boolean {
@@ -562,6 +577,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     let block = this.mapping.blockAt(event.target);
     if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
     if (block?.kind !== "atom") return;
+    // A line of a table of contents leads somewhere; beside its lines, a click selects the block.
+    if (contentsEntryAt(event.target)) return event.preventDefault();
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
     event.preventDefault();
@@ -987,10 +1004,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   /**
-   * An arrow at the edge of the text beside an image selects the image, which the browser's caret would pass over.
-   * From an image, it goes on to the image or text beside it.
+   * An arrow at the edge of the text beside an image or a table of contents selects it, which the browser's caret would
+   * pass over. From one, it goes on to what is beside it.
    */
-  #arrowToImage(event: KeyboardEvent): boolean {
+  #arrowToAtom(event: KeyboardEvent): boolean {
     const arrow = ARROWS[event.key];
     if (!arrow || this.#isReadOnly || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
     this.readDOMSelection();
@@ -1002,14 +1019,14 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const isRtl = isAcross && this.root.ownerDocument.defaultView?.getComputedStyle(from.dom).direction === "rtl";
     const isForward = arrow === "down" || (isAcross && (arrow === "right") !== isRtl);
     if (sel.kind === "blocks") {
-      if (sel.blockIds.length > 1 || from.block.type !== "image") return false;
+      if (sel.blockIds.length > 1 || !arrowStops.has(from.block.type)) return false;
     } else {
       const edge = { blockId: from.block.id, offset: isForward ? blockText(from.block).length : 0 };
       if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
       if (isAcross ? sel.head.offset !== edge.offset : !this.#isOnLineOf(this.rectOf(sel), edge)) return false;
     }
     const next = blockBeside(this.controller.doc, from.block.id, isForward);
-    if (next?.type === "image") {
+    if (next && arrowStops.has(next.type)) {
       const selection: Selection = { kind: "blocks", blockIds: [next.id] };
       this.setSelection(selection);
       this.mapping.setDOMSelection(selection);
@@ -1064,7 +1081,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     this.#commitComposition();
-    if (this.#handleTableKey(event) || this.#arrowToImage(event)) return;
+    if (this.#handleTableKey(event) || this.#arrowToAtom(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
@@ -1466,6 +1483,9 @@ function hasControlBefore(path: readonly EventTarget[], host: Element): boolean 
   }
   return false;
 }
+
+/** Blocks without text of their own that arrows stop at. */
+const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents"]);
 
 /** The innermost block right after `id` in reading order, or right before it. */
 function blockBeside(doc: Doc, id: BlockId, isForward: boolean): Block | undefined {

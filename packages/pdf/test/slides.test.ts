@@ -26,6 +26,11 @@ describe("exportSlidesPdf", () => {
     expect(slidePageSize.width / slidePageSize.height).toBeCloseTo(16 / 9, 5);
   });
 
+  it("writes a table of contents as the headings of the whole deck", async () => {
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Agenda")), { id: "toc", type: "table_of_contents" }, ...deck().blocks)));
+    expect(read.pageTexts[0]!.match(/Agenda|Welcome|Plan/g)).toEqual(["Agenda", "Agenda", "Welcome", "Plan"]);
+  });
+
   it("puts each slide's title and body on its page, and leaves speaker notes out", async () => {
     const read = await readPdf(await exportSlidesPdf(deck()));
     expect(read.pageTexts[0]).toContain("Welcome");

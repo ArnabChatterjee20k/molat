@@ -44,6 +44,18 @@ export type { AnchoredThread, SuggestedBlock, Suggestion, TextRange } from "./re
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
 // Callouts.
+export {
+  blockHref,
+  contentsDepth,
+  contentsEntries,
+  contentsReader,
+  defaultContentsDepth,
+  maxContentsEntries,
+  maxWrittenContentsEntries,
+  TABLE_OF_CONTENTS,
+  withContentsWritten,
+} from "./contents.ts";
+export type { ContentsEntry } from "./contents.ts";
 export { calloutTone, calloutTones, isCalloutTone } from "./callout.ts";
 export type { CalloutTone } from "./callout.ts";
 // Images.

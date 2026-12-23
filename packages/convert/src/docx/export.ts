@@ -2,7 +2,7 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, withSuggestionsResolved, type GridCell, type TableGrid, withContentsWritten } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { withNestingCapped } from "../nesting.ts";
@@ -124,7 +124,8 @@ const topLevel: Placement = { quoteDepth: 0, listIndent: 0 };
 export async function exportDocx(input: Doc, options: DocxExportOptions = {}): Promise<Uint8Array> {
   // A chart that follows a table is written with the table's data as it is now.
   const suggestionsAs = options.suggestionsAs ?? "original";
-  const doc = resolveChartSources(suggestionsAs === "markup" ? withoutFormerPlaces(input) : withSuggestionsResolved(input, suggestionsAs));
+  // Its lines are not links: the file has no bookmarks for them to lead to.
+  const doc = withContentsWritten(resolveChartSources(suggestionsAs === "markup" ? withoutFormerPlaces(input) : withSuggestionsResolved(input, suggestionsAs)), { links: false });
   const ctx: ExportContext = {
     relationships: [
       { id: "rId1", type: relTypes.styles, target: "styles.xml" },
