@@ -27,19 +27,25 @@ export const renderContents: BlockRenderer = (block, document) => {
   return { dom, update };
 };
 
+/** What the lines ask of the view they are in. */
+export interface ContentsHost {
+  readonly isReadOnly: boolean;
+  goToHeading(id: BlockId): void;
+  /** Gives the focus back to the text. */
+  focus(): void;
+}
+
 /** The tables of contents drawn in `root`, kept showing the headings as they are. */
 export class ContentsLists {
   /** Live, so a document without one costs nothing. */
   readonly #lists: HTMLCollectionOf<Element>;
-  readonly #goTo: ((heading: BlockId) => void) | undefined;
-  readonly #leave: (() => void) | undefined;
+  readonly #host: ContentsHost | undefined;
   readonly #listening = new WeakSet<Element>();
 
-  /** With `goTo`, the lines can be clicked and used with the keyboard; `leave` gives the focus back to the text. */
-  constructor(root: Element, goTo?: (heading: BlockId) => void, leave?: () => void) {
+  /** Without a host, the lines are plain text. */
+  constructor(root: Element, host?: ContentsHost) {
     this.#lists = root.getElementsByClassName(LIST_CLASS);
-    this.#goTo = goTo;
-    this.#leave = leave;
+    this.#host = host;
   }
 
   update(blocks: readonly Block[]): void {
@@ -67,7 +73,7 @@ export class ContentsLists {
     if (ul?.tagName !== "UL") {
       ul = document.createElement("ul");
       nav.replaceChildren(ul);
-      if (this.#goTo) this.#listen(nav);
+      if (this.#host) this.#listen(nav);
     }
     while (ul.children.length > entries.length) ul.lastElementChild!.remove();
     entries.forEach(({ id, text, indent }, i) => {
@@ -77,9 +83,9 @@ export class ContentsLists {
         const link = document.createElement("a");
         link.className = ENTRY_CLASS;
         // Not an href: a copy would take the page's address along, and the address bar would change.
-        if (this.#goTo) {
+        if (this.#host) {
           link.setAttribute("role", "link");
-          link.tabIndex = i === 0 ? 0 : -1;
+          link.tabIndex = -1;
         }
         line.append(link);
         ul.append(line);
@@ -90,19 +96,28 @@ export class ContentsLists {
       const inset = String(indent);
       if (line.style.getPropertyValue("--molat-contents-indent") !== inset) line.style.setProperty("--molat-contents-indent", inset);
     });
-    // The line Tab goes to may have been one of those removed.
-    if (this.#goTo && !ul.querySelector('[tabindex="0"]')) (ul.firstElementChild!.firstElementChild as HTMLElement).tabIndex = 0;
+    this.#keepOneTabStop(nav);
   }
 
-  /** The list is one stop for Tab; arrows move in it. */
+  /** Moves the focus to the first line of a table of contents. Returns whether it has one. */
+  focus(nav: Element): boolean {
+    const link = nav.querySelector<HTMLElement>(`.${ENTRY_CLASS}`);
+    link?.focus();
+    return link !== null;
+  }
+
+  /** For a reader, each list is one stop for Tab. While editing it is none: Tab enters it from the selected block. */
+  #keepOneTabStop(nav: Element, stop: Element | null = nav.querySelector('[tabindex="0"]') ?? nav.querySelector(`.${ENTRY_CLASS}`)): void {
+    if (!this.#host) return;
+    for (const link of nav.querySelectorAll<HTMLElement>('[tabindex="0"]')) if (link !== stop || !this.#host.isReadOnly) link.tabIndex = -1;
+    if (stop && this.#host.isReadOnly) (stop as HTMLElement).tabIndex = 0;
+  }
+
   #listen(nav: HTMLElement): void {
     if (this.#listening.has(nav)) return;
     this.#listening.add(nav);
     nav.addEventListener("click", (event) => this.#follow(event));
-    nav.addEventListener("focusin", ({ target }) => {
-      for (const link of nav.querySelectorAll<HTMLElement>('[tabindex="0"]')) link.tabIndex = -1;
-      (target as HTMLElement).tabIndex = 0;
-    });
+    nav.addEventListener("focusin", ({ target }) => this.#keepOneTabStop(nav, contentsEntryAt(target)));
     nav.addEventListener("keydown", (event) => {
       const links = [...nav.querySelectorAll<HTMLElement>(`.${ENTRY_CLASS}`)];
       const at = links.indexOf(event.target as HTMLElement);
@@ -112,7 +127,7 @@ export class ContentsLists {
       const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: links.length - 1 }[event.key];
       if (to !== undefined) links[Math.max(0, Math.min(to, links.length - 1))]!.focus();
       else if (event.key === "Enter" || event.key === " ") this.#follow(event);
-      else if (event.key === "Escape") this.#leave?.();
+      else if (event.key === "Escape") this.#host?.focus();
       else return;
       event.preventDefault();
     });
@@ -122,7 +137,7 @@ export class ContentsLists {
     const id = contentsEntryAt(event.target)?.getAttribute(HEADING_ATTR);
     if (id == null) return;
     event.preventDefault();
-    this.#goTo?.(id);
+    this.#host?.goToHeading(id);
   }
 }
 

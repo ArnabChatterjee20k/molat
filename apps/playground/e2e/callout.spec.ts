@@ -14,7 +14,7 @@ const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
         : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
     const blocks = window.molatDemo[pane].doc.blocks;
     const at = (id: string) => blocks.findIndex((block) => block.id === id);
-    return blocks.slice(at("start") + 1, at("photo")).map(outline);
+    return blocks.slice(at("start") + 1, at("contents")).map(outline);
   }, pane);
 
 test.beforeEach(async ({ page, inputMode }) => {

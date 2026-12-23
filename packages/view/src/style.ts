@@ -19,6 +19,7 @@ const CSS = `
 .molat-view [data-callout-tone] > div > :first-child { margin-block-start: 0; }
 .molat-view [data-callout-tone] > div > :last-child { margin-block-end: 0; }
 .molat-view .molat-contents { margin-block: 0.75em; padding: 0.5em 40px 0.5em 0.5em; border-radius: 8px; background-color: color-mix(in srgb, currentColor 5%, transparent); white-space: normal; cursor: default; }
+.molat-view .molat-contents.molat-selected ::selection { color: inherit; background-color: transparent; }
 .molat-view .molat-contents ul { margin: 0; padding: 0; list-style: none; }
 .molat-view .molat-contents li { margin: 0; padding-inline-start: calc(var(--molat-contents-indent, 0) * 1.25em); }
 .molat-view .molat-contents p { margin: 0; padding: 0.125em 0.375em; color: color-mix(in srgb, currentColor 65%, transparent); }

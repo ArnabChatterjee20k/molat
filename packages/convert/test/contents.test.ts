@@ -24,8 +24,10 @@ it("is a list on its slide in PowerPoint", async () => {
 });
 
 it("is a list of working links in an e-book", async () => {
-  const chapter = strFromU8(unzipSync(await exportEpub(input))["EPUB/chapter-1.xhtml"]!);
-  const targets = [...chapter.matchAll(/<a href="(?:chapter-1\.xhtml)?#([^"]+)"/g)].map((match) => match[1]!);
+  const files = unzipSync(await exportEpub(input));
+  const page = (name: string): string => strFromU8(files[`EPUB/${name}`]!);
+  // The first heading starts a page of its own, after the list.
+  const targets = [...page("chapter-1.xhtml").matchAll(/<a href="([^"#]+)#([^"]+)"/g)];
   expect(targets).toHaveLength(2);
-  for (const id of targets) expect(chapter).toMatch(new RegExp(`<h[12] id="${id}"`));
+  for (const [, name, id] of targets) expect(page(name!)).toMatch(new RegExp(`<h[12] id="${id}"`));
 });

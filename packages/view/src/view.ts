@@ -3,7 +3,7 @@ import { ATTRS_CHANGE_EVENT, findBlock, findPlace, isTableCellType, mapSelection
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
-import { contentsEntryAt, ContentsLists } from "./contents.ts";
+import { contentsEntryAt, ContentsLists, type ContentsHost } from "./contents.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -204,7 +204,7 @@ export interface InputHost {
   rectOfSelection(): DOMRect | null;
 }
 
-class View implements EditorView, InputHost, TaskBoxHost {
+class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   readonly dom: HTMLElement;
   readonly root: HTMLElement;
   readonly controller: EditorController;
@@ -282,7 +282,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       options.schema,
     );
     this.mapping = new SelectionMapping(element, this.tree);
-    this.#contents = new ContentsLists(element, (id) => this.#goToHeading(id), () => this.root.focus({ preventScroll: true }));
+    this.#contents = new ContentsLists(element, this);
 
     element.classList.add("molat-view");
     element.setAttribute("role", "textbox");
@@ -362,6 +362,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#isReadOnly = isReadOnly;
     this.#applyReadOnly();
     setTaskBoxesDisabled(this.root, isReadOnly);
+    this.#contents.update(this.controller.doc.blocks);
     this.syncDOMSelection();
   }
 
@@ -519,7 +520,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   /** Puts the caret at a heading's start and scrolls it to the top. */
-  #goToHeading(id: BlockId): void {
+  goToHeading(id: BlockId): void {
     if (!findBlock(this.controller.doc, id)) return;
     const point = { blockId: id, offset: 0 };
     this.root.focus({ preventScroll: true });
@@ -997,6 +998,16 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return this.#arrowToCellOrOut(!isUp, target, at.table.id);
   }
 
+  /** Tab on a selected table of contents goes to its first line. */
+  #tabIntoContents(event: KeyboardEvent): boolean {
+    const sel = this.controller.selection;
+    if (event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || sel.kind !== "blocks" || sel.blockIds.length !== 1) return false;
+    const entry = this.tree.get(sel.blockIds[0]!);
+    if (entry?.block.type !== "table_of_contents" || !this.#contents.focus(entry.dom)) return false;
+    event.preventDefault();
+    return true;
+  }
+
   /** Whether the caret at `caretRect` is on the same line as `point`. True when nothing can be measured. */
   #isOnLineOf(caretRect: Rect | null, point: Point): boolean {
     const rect = this.rectOf({ kind: "text", anchor: point, head: point });
@@ -1081,7 +1092,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     this.#commitComposition();
-    if (this.#handleTableKey(event) || this.#arrowToAtom(event)) return;
+    if (this.#handleTableKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;

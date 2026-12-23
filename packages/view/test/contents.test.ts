@@ -70,8 +70,21 @@ describe("a table of contents", () => {
     }
   });
 
-  it("is one Tab stop; arrows, Home and End move in it, Enter goes, Escape goes back to the text", () => {
-    const { el, editor, links } = mount(doc(toc(), h("a", 1), h("b", 2), h("c", 2)));
+  it("is entered with Tab from the selected block, and is no Tab stop until read-only", () => {
+    const { el, editor, links } = mount(doc(toc(), h("a", 1), h("b", 2)));
+    const stops = () => links().map((link) => link.tabIndex);
+    el.focus();
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "blocks", blockIds: ["toc"] } });
+    press(el, "Tab");
+    expect([document.activeElement, stops()]).toEqual([links()[0], [-1, -1]]);
+    view!.setReadOnly(true);
+    expect(stops()).toEqual([0, -1]);
+    view!.setReadOnly(false);
+    expect(stops()).toEqual([-1, -1]);
+  });
+
+  it("is one Tab stop for a reader; arrows, Home and End move in it, Enter goes, Escape goes back to the text", () => {
+    const { el, editor, links } = mount(doc(toc(), h("a", 1), h("b", 2), h("c", 2)), true);
     const stops = () => links().map((link) => link.tabIndex);
     expect(stops()).toEqual([0, -1, -1]);
     links()[0]!.focus();
