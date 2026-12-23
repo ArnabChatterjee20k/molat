@@ -1,5 +1,5 @@
 // Checks the default stylesheet against the design rules in AGENTS.md.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { contrast, darkSurface, over, parsePaint, resolveLightDark, reviewStacks, white } from "../../../test-support/contrast.ts";
 
@@ -11,6 +11,9 @@ function rules(): { selector: string; body: string }[] {
   for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) found.push({ selector: match[1]!.trim(), body: match[2]! });
   return found;
 }
+
+/** The colour tokens. */
+const tokens = () => rules().find(({ selector, body }) => selector === ":root" && body.includes("--molat-text:"))!.body;
 
 function declarations(property: string): string[] {
   return rules().flatMap(({ body }) =>
@@ -140,12 +143,10 @@ describe("styles.css", () => {
     for (const name of ["comment-background", "insertion-color", "insertion-background", "deletion-color", "deletion-background"]) {
       expect(css, name).toMatch(new RegExp(`--molat-${name}:\\s*light-dark\\(`));
     }
-    const media = /@media \(prefers-color-scheme: dark\) \{([^@]*?\n  \})\n\}/.exec(css)?.[1] ?? "";
-    expect(media).not.toMatch(/--molat-(comment|insertion|deletion)-/);
   });
 
   test("review mark text keeps 4.5:1 contrast in every stack of highlights, on a light and on a dark page", () => {
-    const body = rules().find(({ selector }) => selector.endsWith(":root"))!.body;
+    const body = tokens();
     const token = (name: string, scheme: "light" | "dark") => parsePaint(resolveLightDark(new RegExp(`--molat-${name}:\\s*([^;]+);`).exec(body)![1]!, scheme));
     for (const [scheme, page] of [["light", white], ["dark", darkSurface]] as const) {
       for (const { layers, text } of reviewStacks()) {
@@ -153,6 +154,50 @@ describe("styles.css", () => {
         for (const layer of layers) background = over(token(layer === "comment" ? "comment-background" : `${layer}-background`, scheme), background);
         const ratio = contrast(token(`${text}-color`, scheme).color, background);
         expect(ratio, `${scheme} ${layers.join(" > ")}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
+
+describe("one theme switch", () => {
+  const repo = new URL("../../../", import.meta.url);
+  const sources = ["packages/elements/src", "packages/embeds/src", "packages/view/src"].flatMap((folder) =>
+    readdirSync(new URL(folder, repo), { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".ts"))
+      .map((file) => `${folder}/${file}`),
+  );
+  const pages = ["apps/playground", "apps/writer"].flatMap((folder) =>
+    readdirSync(new URL(folder, repo))
+      .filter((file) => file.endsWith(".html"))
+      .map((file) => `${folder}/${file}`),
+  );
+  const read = (file: string) => readFileSync(new URL(file, repo), "utf8");
+
+  test("nothing reads the system's preference: every colour follows the page's color-scheme", () => {
+    expect(sources.length).toBeGreaterThan(20);
+    expect(pages.length).toBeGreaterThan(5);
+    const files = ["packages/elements/styles.css", "packages/elements/demo/demo.css", ...sources, ...pages];
+    expect(files.filter((file) => read(file).includes("prefers-color-scheme"))).toEqual([]);
+  });
+
+  test("no element declares both schemes itself, which would follow the system on a page that doesn't", () => {
+    expect(css).not.toMatch(/color-scheme:\s*light dark/);
+    expect(sources.filter((file) => /color-scheme:\s*light dark/.test(read(file)))).toEqual([]);
+  });
+
+  test("every colour token has a light and a dark value", () => {
+    const roots = rules().filter(({ selector }) => selector.endsWith(":root")).map(({ body }) => body).join("");
+    for (const [, name, value] of roots.matchAll(/(--molat-[\w-]+):\s*([^;]+);/g)) {
+      if (/#|rgb\(/.test(value!)) expect(value!.replace(/light-dark\((?:[^()]|\([^()]*\))*\)/g, ""), name).not.toMatch(/#|rgb\(/);
+    }
+  });
+
+  test("text on the default surface keeps 4.5:1 contrast in both schemes", () => {
+    const body = tokens();
+    const token = (name: string, scheme: "light" | "dark") => parsePaint(resolveLightDark(new RegExp(`--molat-${name}:\\s*([^;]+);`).exec(body)![1]!, scheme)).color;
+    for (const scheme of ["light", "dark"] as const) {
+      for (const [text, surface] of [["text", "surface"], ["text-muted", "surface"], ["danger", "surface"], ["tooltip-text", "tooltip-bg"]] as const) {
+        expect(contrast(token(text, scheme), token(surface, scheme)), `${scheme} ${text}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

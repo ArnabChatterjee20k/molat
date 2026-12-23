@@ -487,5 +487,5 @@ test("the focus on a thread in Ana's panel stays there while Ben answers it, and
   await expect(item).toContainText("1 reply");
   await expect(item).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+  await expect(page.getByRole("textbox", { name: "Reply" })).toBeFocused();
 });
