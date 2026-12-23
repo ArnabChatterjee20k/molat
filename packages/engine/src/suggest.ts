@@ -452,19 +452,54 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   return plain(d, { type: "set_block", blockId: op.newBlockId, suggestion });
 }
 
+/** The blocks with a split suggestion made off each block, and how many of the run's operations that covers. */
+interface SplitsByOrigin {
+  readonly splits: Map<BlockId, Set<BlockId>>;
+  readSoFar: number;
+}
+
+const splitsOfRuns = new WeakMap<Draft["run"], SplitsByOrigin>();
+
+/**
+ * The blocks that a split suggestion was made on off `from` at some point in this run: check that each
+ * still has it. The document is read once per run, then only what later operations wrote, because a
+ * range over many splits asks for each of them.
+ */
+function splitsOff(run: Draft["run"], from: BlockId): ReadonlySet<BlockId> {
+  let known = splitsOfRuns.get(run);
+  const add = (id: BlockId, suggestion: BlockSuggestion | null | undefined): void => {
+    if (suggestion?.kind !== "split" || typeof suggestion.from !== "string") return;
+    const ids = known!.splits.get(suggestion.from);
+    if (ids) ids.add(id);
+    else known!.splits.set(suggestion.from, new Set([id]));
+  };
+  const addAll = (blocks: readonly Block[]): void => {
+    const stack = [...blocks].reverse();
+    while (stack.length > 0) {
+      const block = stack.pop()!;
+      add(block.id, block.suggestion);
+      for (let i = (block.children?.length ?? 0) - 1; i >= 0; i--) stack.push(block.children![i]!);
+    }
+  };
+  if (!known) {
+    splitsOfRuns.set(run, (known = { splits: new Map(), readSoFar: run.applied.length }));
+    addAll(peekSiblings(run.view, null));
+  }
+  for (; known.readSoFar < run.applied.length; known.readSoFar++) {
+    const { op } = run.applied[known.readSoFar]!;
+    if (op.type === "set_block") add(op.blockId, op.suggestion);
+    else if (op.type === "insert_block") addAll([op.block]);
+  }
+  return known.splits.get(from) ?? new Set();
+}
+
 /** Points every split suggestion made off `from` at `to` instead. */
 function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
   const { view } = d.run;
-  // Only looked at before the first change: a range over many splits comes here for each of them.
-  const splits: BlockId[] = [];
-  const stack = [...peekSiblings(view, null)].reverse();
-  while (stack.length > 0) {
-    const block = stack.pop()!;
-    if (block.suggestion?.kind === "split" && block.suggestion.from === from && block.id !== to) splits.push(block.id);
-    for (let i = (block.children?.length ?? 0) - 1; i >= 0; i--) stack.push(block.children![i]!);
-  }
-  for (const blockId of splits) {
-    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...peekBlock(view, blockId)!.suggestion!, from: to } });
+  for (const blockId of [...splitsOff(d.run, from)]) {
+    const suggestion = peekBlock(view, blockId)?.suggestion;
+    if (blockId === to || suggestion?.kind !== "split" || suggestion.from !== from) continue;
+    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...suggestion, from: to } });
     if (!moved.ok) return moved;
   }
   return ok();

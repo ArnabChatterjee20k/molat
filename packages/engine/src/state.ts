@@ -76,7 +76,7 @@ export interface SuggestionMode {
   blockSuggestion?: string;
   /** While a command deletes one range across blocks: the id every removal of the range is marked under. */
   rangeDeletion?: string;
-  /** How many own suggested splits this transaction has joined back to suggest removing them (each reads the whole document). */
+  /** How many own suggested splits this transaction has joined back to suggest removing them. */
   splitsTakenBack?: number;
   /** Whether this transaction moved a block, so `settle` has something to look at. */
   hasMoves?: boolean;
