@@ -32,10 +32,11 @@ export { HISTORY_DEPTH, LOG_LIMIT, TYPING_GROUP_DELAY } from "./history.ts";
 export type { History, HistoryStep } from "./history.ts";
 
 // Commands and the headless editor.
-export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
+export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, setHistoryStepAside, undo } from "./commands.ts";
 export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
+export { skipDeletedText } from "./suggest.ts";
 export { holdsOnlyFormerPlaces, isFormerPlace, withoutFormerPlaces } from "./former-place.ts";
 export { withSuggestionsResolved } from "./resolved-doc.ts";
 export type { SuggestionsMode } from "./resolved-doc.ts";
@@ -51,7 +52,7 @@ export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NE
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
 // Agent operations.
-export { agentLimits, planAgentEdit, readDoc, runAgentEdit, searchDoc } from "./agent.ts";
+export { agentBlockOf, agentLimits, planAgentEdit, readDoc, runAgentEdit, searchDoc } from "./agent.ts";
 export type { AgentBlock, AgentEdit, AgentEditResult, AgentRead, AgentReadResult, AgentSearch, AgentSearchResult, BlockInput, InsertPlace, SearchHit } from "./agent.ts";
 
 // Tables.

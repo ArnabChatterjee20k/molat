@@ -5,18 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Connect an agent over MCP</title>
 <meta name="description" content="molat-server's MCP endpoint: how an agent reads and edits a document while people have it open, with tokens, tools, errors and limits.">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -133,6 +131,7 @@ Content-Type: application/json</pre>
 </div>
 <p>Every edit tool takes <code>expectedBlocks</code>, the hashes from <code>read_document</code> or <code>search_document</code> of each block the edit addresses (and <code>$root</code>’s <code>rootHash</code> when it gives a top-level index), and an optional <code>dryRun</code>. A dry run checks the edit and returns the operations it would make, and changes nothing.</p>
 <p>An applied edit returns <code>blocks</code> (as they are now), <code>rootHash</code> and <code>saved: true</code>: the edit is stored. If it was applied and sent to connected editors but could not be stored yet, the call fails with <code>not_saved</code>; the server keeps the edit and retries, so do not repeat it. <code>document_unavailable</code> means the document could not be loaded or could not take the edit; part of the edit may be in it, so read the document again before you retry.</p>
+<p>An edit that removes a table gives its last data to the charts that followed it, up to the first 1,000 charts in the document and 2,000,000 characters of CSV. <code>blocks</code> lists each of them with its new <code>hash</code> and without its <code>attrs</code>; <code>read_document</code> has those. Their updates are not in <code>opCount</code>, nor in the <code>ops</code> of a dry run. <code>chartsNotRefreshed</code>, when present, is the number of charts that keep the data they already stored, because they are past those limits or the table could not be drawn. If the document has no room for the data, the edit fails with <code>document_too_large</code>: unlink the charts first (<code>update_chart</code> with <code>source: null</code>), then remove the table.</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-7" data-js-only hidden>Copy</button></div>
 <pre id="code-7">curl -X POST http://127.0.0.1:8080/mcp/doc-42 \

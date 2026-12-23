@@ -5,10 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Molat Writer</title>
     <style>
-      :root { color-scheme: light dark; --page-text: #1c1c1e; --page-muted: #6b6b72; --page-bg: #fafafa; --pane-bg: #ffffff; --pane-border: rgb(0 0 0 / 0.1); --accent: #3b5bdb; }
-      @media (prefers-color-scheme: dark) {
-        :root { --page-text: #ececf0; --page-muted: #9a9aa3; --page-bg: #151518; --pane-bg: #1f1f23; --pane-border: rgb(255 255 255 / 0.12); --accent: #8da2fb; }
-      }
+      :root { color-scheme: light dark; --page-text: light-dark(#1c1c1e, #ececf0); --page-muted: light-dark(#6b6b72, #9a9aa3); --page-bg: light-dark(#fafafa, #151518); --pane-bg: light-dark(#ffffff, #1f1f23); --pane-border: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.12)); --accent: light-dark(#3b5bdb, #8da2fb); }
       * { box-sizing: border-box; }
       body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 24px 16px; color: var(--page-text); background: var(--page-bg); }
       header, .layout, .intro { max-width: 1100px; margin: 0 auto; }
@@ -36,9 +33,11 @@
       .main { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
       .brief { display: flex; gap: 8px; align-items: flex-start; }
       .brief textarea { flex: 1; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--pane-border); border-radius: 8px; background: var(--pane-bg); color: var(--page-text); resize: vertical; min-height: 56px; }
+      .kept { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--page-muted); }
+      .kept button { font-size: 13px; }
       .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
       .actions .spacer { flex: 1; }
-      button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+      button.primary { background: var(--accent); color: light-dark(#ffffff, #1c1c1e); border-color: transparent; }
       .molat-button.primary { height: 32px; padding: 0 14px; font-size: 14px; font-weight: 600; }
       /* Keeps the accent under the pointer: a plain button's hover colour would leave white text on grey. */
       .molat-button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #000); }
@@ -113,6 +112,10 @@
         <div class="brief">
           <textarea id="brief" aria-label="Brief" rows="2">A launch post for the offline-sync feature, 600 words, for developers</textarea>
           <button type="button" class="molat-button primary" id="draft" data-agent>Draft</button>
+        </div>
+        <div class="kept">
+          <span id="kept-state" aria-live="polite"></span>
+          <button type="button" class="molat-button" id="start-over">Start over</button>
         </div>
         <molat-toolbar id="toolbar" aria-label="Formatting"></molat-toolbar>
         <molat-editor id="editor" aria-label="Document"></molat-editor>

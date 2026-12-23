@@ -36,9 +36,10 @@ import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
 import type { BlockPlace, Operation, Result } from "./operation.ts";
-import { removalHash } from "./removal-changes.ts";
+import { matchesRemovalHash, removalHash } from "./removal-changes.ts";
 import { fail, ok } from "./result.ts";
 import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
+import { SplitOrigins } from "./split-origins.ts";
 import { isTableStructureType } from "./table.ts";
 import { addOperation } from "./state.ts";
 import type { Draft, SuggestionMode, SuggestionRun } from "./state.ts";
@@ -398,10 +399,11 @@ function blockSuggestionOf(mode: SuggestionMode, kind: BlockSuggestion["kind"], 
 }
 
 /** The suggestion to remove `block`, which gets the type it had before its own pending change, if any. */
-function removalOf(mode: SuggestionMode, block: Block): BlockSuggestion {
+function removalOf(d: Draft, block: Block): BlockSuggestion {
+  const mode = d.suggest!;
   (mode.removed ??= new Set()).add(block.id);
   const previous = pendingSuggestion(block)?.previous;
-  return blockSuggestionOf(mode, "remove", { contentHash: removalHash(previous ? { ...block, type: previous.blockType, attrs: previous.attrs ?? {} } : block) });
+  return blockSuggestionOf(mode, "remove", { contentHash: removalHash(previous ? { ...block, type: previous.blockType, attrs: previous.attrs ?? {} } : block, d.state.schema) });
 }
 
 /** Whether a block holds a suggestion of a kind this version doesn't know, which a new one would replace for good. */
@@ -452,54 +454,12 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   return plain(d, { type: "set_block", blockId: op.newBlockId, suggestion });
 }
 
-/** The blocks with a split suggestion made off each block, and how many of the run's operations that covers. */
-interface SplitsByOrigin {
-  readonly splits: Map<BlockId, Set<BlockId>>;
-  readSoFar: number;
-}
-
-const splitsOfRuns = new WeakMap<Draft["run"], SplitsByOrigin>();
-
-/**
- * The blocks that a split suggestion was made on off `from` at some point in this run: check that each
- * still has it. The document is read once per run, then only what later operations wrote, because a
- * range over many splits asks for each of them.
- */
-function splitsOff(run: Draft["run"], from: BlockId): ReadonlySet<BlockId> {
-  let known = splitsOfRuns.get(run);
-  const add = (id: BlockId, suggestion: BlockSuggestion | null | undefined): void => {
-    if (suggestion?.kind !== "split" || typeof suggestion.from !== "string") return;
-    const ids = known!.splits.get(suggestion.from);
-    if (ids) ids.add(id);
-    else known!.splits.set(suggestion.from, new Set([id]));
-  };
-  const addAll = (blocks: readonly Block[]): void => {
-    const stack = [...blocks].reverse();
-    while (stack.length > 0) {
-      const block = stack.pop()!;
-      add(block.id, block.suggestion);
-      for (let i = (block.children?.length ?? 0) - 1; i >= 0; i--) stack.push(block.children![i]!);
-    }
-  };
-  if (!known) {
-    splitsOfRuns.set(run, (known = { splits: new Map(), readSoFar: run.applied.length }));
-    addAll(peekSiblings(run.view, null));
-  }
-  for (; known.readSoFar < run.applied.length; known.readSoFar++) {
-    const { op } = run.applied[known.readSoFar]!;
-    if (op.type === "set_block") add(op.blockId, op.suggestion);
-    else if (op.type === "insert_block") addAll([op.block]);
-  }
-  return known.splits.get(from) ?? new Set();
-}
-
 /** Points every split suggestion made off `from` at `to` instead. */
 function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
   const { view } = d.run;
-  for (const blockId of [...splitsOff(d.run, from)]) {
-    const suggestion = peekBlock(view, blockId)?.suggestion;
-    if (blockId === to || suggestion?.kind !== "split" || suggestion.from !== from) continue;
-    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...suggestion, from: to } });
+  const splits = (d.splitOrigins ??= new SplitOrigins(d.run)).madeOff(from).filter((id) => id !== to);
+  for (const blockId of splits) {
+    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...peekBlock(view, blockId)!.suggestion!, from: to } });
     if (!moved.ok) return moved;
   }
   return ok();
@@ -511,7 +471,7 @@ function joinForReal(d: Draft, op: Extract<Operation, { type: "merge_block" }>):
   const mode = d.suggest!;
   const into = mode.removed?.has(op.intoBlockId) ? undefined : blockOf(d.run.view, op.intoBlockId);
   const removal = into?.suggestion?.kind === "remove" && isOwnSuggestion(into.suggestion, mode.actor) ? into.suggestion.contentHash : undefined;
-  if (into && removal !== undefined && removal === removalHash(into)) (mode.removed ??= new Set()).add(into.id);
+  if (into && removal !== undefined && matchesRemovalHash(into, removal, d.state.schema)) (mode.removed ??= new Set()).add(into.id);
   // Text that isn't new, joining a suggested new block, stays when that block is rejected.
   const inserted = insertedAround(d, op.blockId) ? undefined : insertedAround(d, op.intoBlockId);
   const start = contentLength(blockOf(d.run.view, op.intoBlockId)!.content!);
@@ -699,14 +659,14 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
     return ok();
   }
   // Removing a block suggested to move removes it where it was.
-  if (pending?.kind === "move") return putBack(d, block, { suggestion: removalOf(mode, block) });
+  if (pending?.kind === "move") return putBack(d, block, { suggestion: removalOf(d, block) });
   if (pending?.kind === "split") {
     const origin = originOf(view, block);
     if (origin) return removeSplit(d, mode, block, origin);
   }
   // A suggested type change goes with the removal: rejecting it gives back the block as it was.
   const before = pending?.kind === "set" && pending.previous ? { blockType: pending.previous.blockType, attrs: pending.previous.attrs ?? {} } : {};
-  return plain(d, { type: "set_block", blockId: block.id, ...before, suggestion: removalOf(mode, block) });
+  return plain(d, { type: "set_block", blockId: block.id, ...before, suggestion: removalOf(d, block) });
 }
 
 /** Suggests removing an own suggested split: the split is taken back, and the text it moved is struck in the block it came from. */
@@ -977,7 +937,7 @@ function settle(d: Draft): Result {
     const block = blockOf(d.run.view, id);
     const suggestion = block?.suggestion;
     if (!block || suggestion?.kind !== "remove" || suggestion.contentHash === undefined) continue;
-    const contentHash = removalHash(block);
+    const contentHash = removalHash(block, d.state.schema);
     if (contentHash === suggestion.contentHash) continue;
     const updated = plain(d, { type: "set_block", blockId: id, suggestion: { ...suggestion, contentHash } });
     if (!updated.ok) return updated;

@@ -5,18 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Bring your own backend</title>
 <meta name="description" content="What the Molat editor needs from a backend, as small optional contracts in @molat/backend, and how to check an adapter with the conformance kit.">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -116,6 +114,7 @@ const backend: Backend = {
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest"><code>examples/backends/rest</code></a></td><td data-label="What it is">A <code>DocumentStore</code> over plain REST, with a small Node server on SQLite.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest-sse"><code>examples/backends/rest-sse</code></a></td><td data-label="What it is">The update and presence channels over REST and Server-Sent Events, with a small Node server on SQLite.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/appwrite"><code>examples/backends/appwrite</code></a></td><td data-label="What it is">Every contract on Appwrite Databases, Realtime and Storage, through Appwrite's public web SDK.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/github"><code>examples/backends/github</code></a></td><td data-label="What it is">A page on a GitHub repository: a Markdown file in the editor, and its commits in the history panel.</td></tr>
 </tbody>
 </table>
 </div>
@@ -138,7 +137,7 @@ document.querySelector(&quot;molat-toolbar&quot;)!.controller = opened.editor;</
 <li>With <code>updates</code> the document is edited in realtime, and offline edits are kept and sent later. With only <code>documents</code> it is saved as people type, and nobody's version is overwritten. With neither, it stays in this browser.</li>
 <li>The editor is read-only for people your backend takes no edits from, also when that changes while the document is open.</li>
 <li>Pasted and chosen images are uploaded to the backend's <code>assets</code>.</li>
-<li><code>await opened.close()</code> keeps the last edit before you leave the document.</li>
+<li><code>await opened.close()</code> saves the last edit before you leave the document. When it can't, it rejects, and says whether the edits are kept in this browser.</li>
 </ul>
 <p>Comments, suggestion details, link previews and AI are connected on their own. <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/connect.md">Connect a backend to the editor</a> covers sync status, conflicts, sign-out and React.</p>
 </section>
