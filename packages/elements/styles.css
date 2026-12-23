@@ -1464,8 +1464,10 @@ figure[data-unplayable]::after {
   cursor: pointer;
 }
 
-.molat-file-download:hover {
-  background: color-mix(in srgb, currentColor 10%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .molat-file-download:hover {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+  }
 }
 
 .molat-slide-body .molat-file {
