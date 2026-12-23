@@ -1,6 +1,7 @@
 import { createBlockId, fail, findBlock, findPlace, ok } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, EditorController, MolatError, Operation, Result, SchemaSpec } from "@molat/engine";
 import { createMarkdownStreamReader, type MarkdownStreamOptions, type MarkdownStreamReader } from "./markdown/stream.ts";
+import { append } from "./append.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
 export type StreamPlace = { readonly after: BlockId } | "caret";
@@ -277,7 +278,7 @@ function topLevelBlockOf(doc: Doc, id: BlockId): Block | undefined {
     while (stack.length) {
       const block = stack.pop()!;
       if (block.id === id) return top;
-      if (block.children) stack.push(...block.children);
+      if (block.children) append(stack, block.children);
     }
   }
   return undefined;
