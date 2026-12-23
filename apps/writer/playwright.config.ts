@@ -12,7 +12,8 @@ export default defineConfig<InputModeOption>({
   // A retry shows whether a failure is flaky; failOnFlakyTests still fails the run.
   retries: isCI ? 1 : 0,
   failOnFlakyTests: isCI,
-  workers: isCI ? undefined : 1,
+  // These tests mostly wait for the scripted agent to write, so one worker per CPU is faster than the default half.
+  workers: isCI ? "100%" : 1,
   reporter: isCI ? [["list"], ["github"]] : "list",
   use: { baseURL: `http://localhost:${port}`, trace: "retain-on-failure" },
   webServer: {
