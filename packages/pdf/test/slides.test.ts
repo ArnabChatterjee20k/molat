@@ -4,8 +4,8 @@ import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budge
 import { exportPdf, exportSlidesPdf, slidePageSize, type SkippedImage } from "../src/index.ts";
 import { createFontSet } from "../src/fonts/faces.ts";
 import { chartPaints } from "../src/layout/chart.ts";
-import { doc, h, hr, image, p, pngDataUrl, text, ul, li } from "./kit.ts";
-import { imageObjects, pageContents, readPdf } from "./read-pdf.ts";
+import { doc, h, hr, image, li, link, p, pngDataUrl, text, ul } from "./kit.ts";
+import { imageObjects, pageContents, rawObjects, readPdf } from "./read-pdf.ts";
 
 const notes = (...children: Block[]): Block => ({ id: `notes-${children.length}-${Math.random()}`, type: "notes", children });
 
@@ -200,6 +200,27 @@ it("pages keep their own text and order when there are more than are compressed 
   const { pageTexts } = await readPdf(await exportSlidesPdf(doc(...Array.from({ length: 40 }, (_, i) => h(1, text(`Slide ${i}.`))))));
   expect(pageTexts).toHaveLength(40);
   pageTexts.forEach((page, i) => expect(page).toContain(`Slide ${i}.`));
+});
+
+it("writes short pages as they are and compresses the rest, and both read the same", async () => {
+  const bytes = await exportSlidesPdf(doc(h(1, text("Short")), h(1, text("Long")), p(text("Some words. ".repeat(30))), h(1, text("End"))));
+  const objects = rawObjects(bytes);
+  const isCompressed = objects.filter((object) => object.dict.startsWith("<</Type /Page ")).map((page) => {
+    const id = Number(/\/Contents (\d+) 0 R/.exec(page.dict)![1]);
+    return objects.find((object) => object.id === id)!.dict.includes("/FlateDecode");
+  });
+  expect(isCompressed).toEqual([false, true, false]);
+  const { pageTexts } = await readPdf(bytes);
+  ["Short", "Long", "End"].forEach((title, i) => expect(pageTexts[i]).toContain(title));
+});
+
+it("puts each link on its own page", async () => {
+  const slides = Array.from({ length: 20 }, (_, i) => [h(1, text(`Slide ${i}`)), ...(i % 3 === 0 ? [p(text("one ", link(`https://example.com/${i}/a`)), text("two", link(`https://example.com/${i}/b`)))] : [])]).flat();
+  const objects = rawObjects(await exportSlidesPdf(doc(...slides)));
+  const pages = objects.filter((object) => object.dict.startsWith("<</Type /Page ")).map((page) =>
+    [...(/\/Annots \[(.*?)\]/.exec(page.dict)?.[1] ?? "").matchAll(/(\d+) 0 R/g)].map((ref) => /\/URI \((.*?)\)/.exec(objects.find((object) => object.id === Number(ref[1]))!.dict)![1]),
+  );
+  expect(pages).toEqual(Array.from({ length: 20 }, (_, i) => (i % 3 === 0 ? [`https://example.com/${i}/a`, `https://example.com/${i}/b`] : [])));
 });
 
 describe("exportSlidesPdf on worst-case input", () => {
