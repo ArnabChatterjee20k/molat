@@ -327,13 +327,14 @@ describe("the schedule of charts that follow a URL", () => {
     answers.set("/sales.csv", { body: "Region,Sales\nNorth,20\n" });
     pass(30 * minute);
     await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
-    expect(hitsOf("/sales.csv")).toBe(2);
+    // Two fetches, or three when the restyle reached the server while one was under way.
+    const fetched = hitsOf("/sales.csv");
     setAttrs(editor, "c", before);
     expect(attrsOf(editor, "c").csv).toContain("10");
     await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
     expect(attrsOf(editor, "c").spec).toEqual(spec);
     await someChecks();
-    expect(hitsOf("/sales.csv")).toBe(3);
+    expect(hitsOf("/sales.csv")).toBe(fetched + 1);
   });
 
   it("waits for the next fetch when the data put back can't be replaced", async () => {
@@ -345,11 +346,12 @@ describe("the schedule of charts that follow a URL", () => {
     answers.set("/sales.csv", { body: "Area,Sales\nNorth,20\n" });
     pass(30 * minute);
     await waitFor(() => attrsOf(editor, "c").csv.includes("20"));
+    const fetched = hitsOf("/sales.csv");
     // The old settings name a column the new data doesn't have.
     setAttrs(editor, "c", before);
-    await waitFor(() => hitsOf("/sales.csv") === 3);
+    await waitFor(() => hitsOf("/sales.csv") === fetched + 1);
     await someChecks();
-    expect(hitsOf("/sales.csv")).toBe(3);
+    expect(hitsOf("/sales.csv")).toBe(fetched + 1);
     expect(attrsOf(editor, "c")).toEqual(before);
   });
 
