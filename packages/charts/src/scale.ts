@@ -14,8 +14,8 @@ export interface Ticks {
 const MAX_TICKS = 50;
 /** Tick values stay within this, so rounding outward never overflows. */
 const LARGEST_TICK = 1e300;
-/** Values all closer to zero than this get the axis of zero: floats there hold too few digits for evenly spaced ticks. */
-const SMALLEST_TICK = 1e-300;
+/** Between these sizes the distance between ticks can be too small for a float to hold accurately. */
+const SMALL_VALUES = { from: 1e-308, to: 1e-290 };
 
 /** 1, 2 or 5 times a power of ten, near span / count. */
 export function niceStep(span: number, count: number): number {
@@ -45,12 +45,20 @@ export function isFloatNoise(min: number, max: number): boolean {
 /** Round ticks covering [min, max], about `count` of them. */
 export function linearTicks(min: number, max: number, count: number, wholeNumbers = false): Ticks {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1, values: [0, 1], step: 1 };
+  const largest = Math.max(Math.abs(min), Math.abs(max));
+  if (!wholeNumbers && largest >= SMALL_VALUES.from && largest < SMALL_VALUES.to) {
+    // Work them out 100 powers of ten larger, then move the exponents back.
+    const larger = linearTicks(min * 1e100, max * 1e100, count);
+    const back = (value: number) => {
+      const [digits, exponent] = value.toExponential().split("e");
+      return Number(`${digits}e${Number(exponent) - 100}`);
+    };
+    return { min: Math.min(back(larger.min), min), max: Math.max(back(larger.max), max), values: larger.values.map(back), step: back(larger.step) };
+  }
   // Keep the span and the rounded outer ticks finite.
   min = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, min));
   max = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, max));
-  if (Math.max(Math.abs(min), Math.abs(max)) < SMALLEST_TICK) {
-    max += 1;
-  } else if (isFloatNoise(min, max)) {
+  if (isFloatNoise(min, max)) {
     const pad = min === 0 ? 1 : Math.abs(min) * 0.1;
     min -= min === 0 ? 0 : pad;
     max += pad;
@@ -76,6 +84,8 @@ export function linearTicks(min: number, max: number, count: number, wholeNumber
 
 /** Removes float noise such as 0.30000000000000004. */
 function clean(value: number): number {
+  // The smallest floats hold fewer than 15 digits, and multiples of a step are exact there.
+  if (Math.abs(value) < 2 ** -1022) return value === 0 ? 0 : value;
   const rounded = Number(value.toPrecision(15));
   return rounded === 0 ? 0 : rounded;
 }
