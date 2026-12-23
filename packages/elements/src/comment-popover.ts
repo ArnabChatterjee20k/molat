@@ -9,7 +9,7 @@ import { isRangeSelection } from "./doc-reading.ts";
 import { COMMENTS_CHANGE_EVENT, define, EditorElement, setMarkup } from "./editor-element.ts";
 import { isPointerDown, markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
-import { authorNamesOf, focusText, textBoxOf } from "./shown-views.ts";
+import { authorNamesOf, focusText, shownView, textBoxOf } from "./shown-views.ts";
 import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
@@ -657,9 +657,20 @@ export class MolatCommentPopover extends EditorElement {
     content.setAttribute("initial-focus", isFocused ? "[data-autofocus]" : "none");
     // Opened by an arrow key or a shortcut: no entrance animation.
     if (!wasOpen) markInstant(content);
+    if (isFocused) this.#scrollToSelection();
     void popover.api.open({ anchor: this.#anchor });
     // The popover would move the focus a frame later, and only when it wasn't open: keys pressed until then would go to the text.
     if (isFocused) this.#focusFirst();
+  }
+
+  /** Someone who chose a thread in the panel, or pressed the shortcut after scrolling away, sees the words and the box beside them. */
+  #scrollToSelection(): void {
+    const selection = this.controller?.selection;
+    if (!this.controller || selection?.kind !== "text") return;
+    const { anchor, head } = selection;
+    const from = anchor.blockId === head.blockId ? Math.min(anchor.offset, head.offset) : head.offset;
+    const to = anchor.blockId === head.blockId ? Math.max(anchor.offset, head.offset) : head.offset;
+    shownView(this.controller)?.scrollToText({ blockId: head.blockId, from, to });
   }
 
   #close(): void {
