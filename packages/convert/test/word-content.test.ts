@@ -5,6 +5,7 @@ import type { Block, Doc } from "@molat/engine";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportDocx, importDocx, importDocxWithReview } from "../src/index.ts";
 import { bold, buildDocx, codeBlock, doc, li, ol, p, pngBytes, quote, text, ul, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
+import { trackedChangeProblems } from "./word-review.ts";
 
 const run = (value: string) => `<w:r><w:t xml:space="preserve">${value}</w:t></w:r>`;
 const para = (value: string) => `<w:p>${run(value)}</w:p>`;
@@ -159,6 +160,21 @@ describe("round trip", () => {
       quote(p(text("not in the list"))),
     );
     expect(await roundTrip(input)).toEqual(withoutIds(input));
+  });
+
+  it("keeps mentions suggested for removal, and quotes in list items suggested as new, as Word's tracked changes", async () => {
+    const author = { kind: "user", id: "Ann" } as const;
+    const [deleted, inserted] = (["deletion", "insertion"] as const).map((type) => ({ type, attrs: { suggestion: type, author } }));
+    const suggestion = { suggestion: "insertion", author, kind: "insert" } as const;
+    const newQuote: Block = { ...quote({ ...p(text("quoted", inserted!)), suggestion }), suggestion };
+    const input = doc(p(text("Hi "), { type: "mention", attrs: { id: "u1", label: "Ann" }, marks: [deleted!] }, text("!")), ul(li(p(text("one")), newQuote), li(p(text("two")))));
+    const file = await exportDocx(input, { suggestionsAs: "markup" });
+    expect(trackedChangeProblems(file)).toEqual([]);
+    const back = await importDocx(file);
+    expect(back.blocks[0]!.content!.map((inline) => [("text" in inline ? inline.text : inline.type), (inline.marks ?? []).map((mark) => mark.type)])).toEqual([["Hi ", []], ["mention", ["deletion"]], ["!", []]]);
+    const item = back.blocks[1]!.children![0]!;
+    expect(item.children!.map((block) => block.type)).toEqual(["paragraph", "blockquote"]);
+    expect(item.children![1]!.suggestion?.kind).toBe("insert");
   });
 
   it("keeps a quote that starts a list item, after the empty paragraph with the number", async () => {
