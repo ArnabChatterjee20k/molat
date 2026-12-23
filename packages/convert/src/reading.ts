@@ -14,11 +14,18 @@ export const isElement = (node: XmlElement | string): node is XmlElement => type
 export function randomIds(): () => BlockId {
   const used = new Set<string>();
   const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const idLength = 10;
+  // Drawn for many ids at a time: a call for each id took over half the time of reading a large file.
+  const random = new Uint8Array(512 * idLength);
+  let next = random.length;
   return () => {
     for (;;) {
-      const bytes = crypto.getRandomValues(new Uint8Array(10));
+      if (next === random.length) {
+        crypto.getRandomValues(random);
+        next = 0;
+      }
       let id = "";
-      for (const byte of bytes) id += alphabet[byte % alphabet.length];
+      for (const end = next + idLength; next < end; next++) id += alphabet[random[next]! % alphabet.length];
       if (!used.has(id)) {
         used.add(id);
         return id;
