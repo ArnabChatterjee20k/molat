@@ -837,6 +837,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     if (!isTab && !arrow && !isSelectAll && !isEscape) return false;
     // Read-only there is no caret to see: Tab goes to the next link or control, and arrows scroll.
     if (this.#isReadOnly && (isTab || (arrow && !name.startsWith("Shift-")))) return false;
+    // Also for #selectAllInModel, which runs after this: selectAll widens from the current selection.
     this.readDOMSelection();
     const sel = this.controller.selection;
     const ends = this.mapping.cellEnds(sel);
@@ -1088,8 +1089,6 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
    */
   #selectAllInModel(event: KeyboardEvent): boolean {
     if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
-    // selectAll widens from the current selection (a table cell first), so read the DOM's in first.
-    this.readDOMSelection();
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
