@@ -8,7 +8,8 @@ import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } 
 import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { applyCheckEdits, checkLimits, kindLabels, parseCheckResult } from "./check-result.ts";
-import { startSuggestedReplacement } from "./replace-stream.ts";
+import { startSuggestedReplacement, takeOutReplacement } from "./replace-stream.ts";
+import { openKeptDraft, type SuggestionNote } from "./kept-draft.ts";
 import { truncateUnits } from "./plain-text.ts";
 import { learnSkill } from "./brand-voice.ts";
 import { messageForFailure } from "./run-message.ts";
@@ -43,14 +44,16 @@ const tryItBrief = "A launch post for the offline-sync feature, 600 words, for d
 /** The most Markdown one check sends to a model. */
 const MAX_CHECK_MARKDOWN = 100_000;
 
-const initialDoc: Doc = {
+const starterDoc = (titleId: BlockId, notesId: BlockId): Doc => ({
   blocks: [
-    { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Launch post: offline sync" }] },
-    { id: "notes", type: "paragraph", content: [{ text: "My notes:" }] },
+    { id: titleId, type: "heading", attrs: { level: 1 }, content: [{ text: "Launch post: offline sync" }] },
+    { id: notesId, type: "paragraph", content: [{ text: "My notes:" }] },
   ],
-};
+});
 
-const editor = createEditor({ doc: initialDoc, actor: you });
+const kept = await openKeptDraft(documentId, starterDoc("title", "notes"));
+const editor = createEditor({ doc: kept.doc, actor: you });
+kept.follow(editor);
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
 element.controller = editor;
@@ -78,6 +81,22 @@ async function showKinds(): Promise<void> {
   const stored = await store.list(documentId);
   panel.kinds = new Map(stored.flatMap(({ suggestion, kind }) => (kind === undefined ? [] : [[suggestion, kind] as const])));
 }
+
+/** What the store keeps of a note: the kind as the person reads it. */
+const detailsOf = ({ kind, ...details }: SuggestionNote) => ({ ...details, ...(kind ? { kind: kindLabels[kind] } : {}) });
+/** Saves what a suggestion carries, for its card now and after a reload. */
+async function saveNote(suggestion: string, note: SuggestionNote): Promise<void> {
+  await store.put(documentId, suggestion, detailsOf(note));
+  kept.keepNote(suggestion, note);
+}
+/** Shows kept notes on their suggestions' cards and in the list of kinds. */
+async function showNotes(notes: Iterable<readonly [string, SuggestionNote]>): Promise<void> {
+  // One note the store refuses must not keep the others from showing.
+  await Promise.allSettled([...notes].map(([suggestion, note]) => store.put(documentId, suggestion, detailsOf(note))));
+  await showKinds();
+}
+void showNotes(kept.notes);
+kept.onNoteFromOtherTab((suggestion, note) => void showNotes([[suggestion, note]]));
 
 const changes: Window["molatWriter"]["changes"] = [];
 editor.subscribe((change) => {
@@ -278,6 +297,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
   const started = startSuggestedReplacement(editor, target, actor);
   if (!started.ok) return say(started.error.message);
   const replacement = started.value;
+  const isWritten = kept.startWriting(replacement.suggestion);
   const abort = new AbortController();
   begin(`${command === "rewrite" ? "Rewriting…" : "Shortening…"}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false });
   let message = "";
@@ -295,7 +315,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
     else if (message === "") {
       const finished = replacement.finish();
       if (finished.ok) {
-        await store.put(documentId, replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) }).catch(() => undefined);
+        await saveNote(replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) }).catch(() => undefined);
         message = "Suggested. Accept or reject it on the card.";
       } else message = finished.error.message;
     }
@@ -303,6 +323,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
     replacement.cancel();
     message = messageForFailure(error, abort.signal.aborted);
   } finally {
+    isWritten();
     end(message);
   }
 }
@@ -350,7 +371,7 @@ async function runCheck(): Promise<void> {
         const outcome = await applyCheckEdits(editor, parsed.value.edits, {
           actor,
           shown,
-          saveDetails: (suggestion, { kind, ...details }) => store.put(documentId, suggestion, { ...details, kind: kindLabels[kind] }),
+          saveDetails: saveNote,
         });
         await showKinds();
         const skipped = outcome.skipped.length + parsed.value.dropped;
@@ -367,6 +388,34 @@ async function runCheck(): Promise<void> {
 
 // ---- Buttons and keys.
 
+kept.onStateChange((state) => {
+  const line = byId("kept-state");
+  if (line.textContent !== state) line.textContent = state;
+});
+// Half a rewrite looks like a finished one, and accepting it would lose the rest of the words.
+kept.onCutOff((suggestion) => {
+  takeOutReplacement(editor, suggestion, you);
+  say("The page closed while the agent was rewriting. Your words are as they were.");
+});
+// No question first: it is one undo step, so nothing is lost by a wrong press.
+byId("start-over").addEventListener("click", () => {
+  active?.cancel();
+  const title = createBlockId();
+  const notes = createBlockId();
+  const starter = starterDoc(title, notes).blocks;
+  const caret = { blockId: notes, offset: contentText(starter[1]!.content!).length };
+  const result = editor.apply({
+    ops: [
+      ...editor.doc.blocks.map((block) => ({ type: "remove_block" as const, blockId: block.id })),
+      ...starter.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })),
+    ],
+    actor: you,
+    selectionAfter: { kind: "text", anchor: caret, head: caret },
+  });
+  element.view?.focus();
+  say(result.ok ? "Started over. Undo brings your text back." : result.error.message);
+  if (result.ok && kept.isUnreadable) void kept.forgetUnreadable().catch(() => undefined);
+});
 byId("draft").addEventListener("click", draftFromBrief);
 // The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
 byId("try-it").addEventListener("click", () => {
