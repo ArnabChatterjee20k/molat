@@ -1673,6 +1673,8 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const ids = containerId !== undefined ? [containerId] : selectedBlocks(d).filter((id) => isKept(d, id));
   if (ids.length === 0) return notApplicable("No block is selected.");
+  // Every block in it is suggested to go elsewhere: it goes too once that is accepted.
+  if (containerId !== undefined && keptChildren(d, block(d, containerId)).length === 0) return notApplicable(`The ${type} holds nothing any more.`);
   refuseJoinedElsewhere(d, containerId === undefined ? ids : keptChildren(d, block(d, containerId)).map((child) => child.id));
   const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
   const replaced = new Map<BlockId, BlockId[]>();
