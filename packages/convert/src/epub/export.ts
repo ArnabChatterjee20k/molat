@@ -6,6 +6,7 @@ import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCel
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
 import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, type ImageBytes } from "../image.ts";
+import { checkExportSize } from "../export-size.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
 import { headingLevel, inlineText, isHardBreak } from "../writing.ts";
@@ -84,6 +85,7 @@ const maxNavLevel = 3;
 
 /** Writes a Molat document as an .epub file, an e-book for Apple Books, Kobo, Kindle (through Send to Kindle) and others. */
 export async function exportEpub(input: Doc, options: EpubExportOptions = {}): Promise<Uint8Array> {
+  checkExportSize(input.blocks);
   // A chart that follows a table is written with the table's data as it is now.
   const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"));
   const blocks = withNestingCapped(doc.blocks);

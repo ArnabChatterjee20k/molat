@@ -3,6 +3,7 @@
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
 import { calloutTone, calloutTones, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { checkExportSize } from "../export-size.ts";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -106,6 +107,7 @@ interface SlideContent {
 
 /** Writes a Molat document as a .pptx file, one slide per heading at `headingLevel` or horizontal rule. */
 export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
+  checkExportSize(doc.blocks);
   const level = options.headingLevel;
   const slides = toSlides(withSuggestionsResolved(doc, options.suggestions ?? "original"), {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
