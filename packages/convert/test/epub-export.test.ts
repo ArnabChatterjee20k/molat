@@ -77,8 +77,8 @@ const cell = (content: string, attrs: Record<string, unknown> = {}): Block => ({
 describe("exportEpub", () => {
   it("writes a video, a sound and a file as a line with a link, or only words when it can't be followed", async () => {
     const { files } = await book(doc(
-      { id: "a", type: "audio", attrs: { src: "https://a.b/talk.mp3", name: "The <talk>", caption: "Part 1" } },
-      { id: "f", type: "file", attrs: { src: "local.pdf", size: 2000 } },
+      { id: "a", type: "audio_player", attrs: { src: "https://a.b/talk.mp3", name: "The <talk>", caption: "Part 1" } },
+      { id: "f", type: "file_download", attrs: { src: "local.pdf", size: 2000 } },
     ));
     const page = Object.entries(files).filter(([name]) => name.endsWith(".xhtml")).map(([, bytes]) => strFromU8(bytes)).join("");
     expect(page).toContain('<p><a href="https://a.b/talk.mp3">Audio: The &lt;talk&gt;</a> · Part 1</p>');

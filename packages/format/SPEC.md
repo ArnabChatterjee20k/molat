@@ -27,7 +27,7 @@ when reading.
 
 | Anchor | Placement |
 |---|---|
-| paragraph, heading, image, video, audio, file | end of the block's line: `Text <!-- b:p1 -->` |
+| paragraph, heading, image, video_player, audio_player, file_download | end of the block's line: `Text <!-- b:p1 -->` |
 | code block | after the info string on the opening fence: ```` ```ts <!-- b:c1 --> ```` |
 | horizontal rule | on its own line right before it: `<!-- b:r1 -->` then `---` |
 | empty paragraph | `<p></p> <!-- b:p1 -->` (Markdown has no empty paragraph) |
@@ -84,8 +84,8 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | horizontal_rule | `---` |
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
 | image (src, alt, title, width, height, align, caption) | `![alt](src "title")`; `<img …>` when it has any of the others, with `align` ("left", "center", "right") and `caption` in `data-attrs`: `<img src="a.png" width="320" data-attrs='{"align":"center","caption":"A cat"}'>` |
-| video, audio (src, name, caption) | one line: `<video src="a.mp4" title="Take two" controls><a href="a.mp4">Take two</a></video>`, or `<audio …>`, with `title` for a given name and `caption` in `data-attrs`. The link shows where players don't |
-| file (src, name, size, caption) | one line: `<a href="a.pdf" download="Report.pdf" rel="noopener" data-attrs='{"size":1200}'>Report.pdf</a>`, with a bare `download` when it has no name of its own. A name with control, invisible or direction-changing characters, slashes or more than 200 characters is written in its plain form, and exactly in `data-attrs` |
+| video_player, audio_player (src, name, caption) | one line: `<video src="a.mp4" title="Take two" controls><a href="a.mp4">Take two</a></video>`, or `<audio …>`, with `title` for a given name and `caption` in `data-attrs`. The link shows where players don't |
+| file_download (src, name, size, caption) | one line: `<a href="a.pdf" download="Report.pdf" rel="noopener" data-attrs='{"size":1200}'>Report.pdf</a>`, with a bare `download` when it has no name of its own. A name with control, invisible or direction-changing characters, slashes or more than 200 characters is written in its plain form, and exactly in `data-attrs` |
 | table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
 
 **Callout.** A callout is a quote whose first line is `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or
@@ -345,9 +345,10 @@ around one with a caption, and a file without a caption in a `<p>`. `fromHTML` r
 
 - `<video>` and `<audio>`, wherever they are, as a block: the address is their `src`, or that of the first `<source>`
   whose address is allowed, and the name is their `title`. What is inside is for browsers without players and is left
-  out. `autoplay`, `loop`, sizes and tracks aren't kept.
-- `<a download>` as a file when it is all of a paragraph, named by `download`, or by its text when `download` is empty.
-  Beside other text, or in a heading, it stays a link.
+  out. Without an address that is allowed, they are read as what is inside. `autoplay`, `loop`, sizes and tracks aren't kept.
+- `<a download>` as a file when it is all of a paragraph and its text is the file's name (with or without its size) or
+  nothing. With an empty `download`, its text is the name. With other words or a picture in it, beside other text, or in
+  a heading, it stays a link.
 
 Markdown reads them the same way from a line that holds nothing else. A schema without these blocks reads the link.
 

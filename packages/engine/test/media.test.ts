@@ -44,16 +44,16 @@ it("says a size in words", () => {
 
 it("is a line of text where nothing plays, linked only when the address can be followed", () => {
   const line = (type: string, attrs: Attrs) => mediaAsText({ id: "m", type, attrs }).content;
-  expect(line("file", { src: "https://a.b/r.pdf", size: 2000, caption: "Signed" })).toEqual([{ text: "File: r.pdf", marks: [{ type: "link", attrs: { href: "https://a.b/r.pdf" } }] }, { text: " · 2 KB · Signed" }]);
-  expect(line("video", { src: "blob:https://a.b/1", name: "Clip" })).toEqual([{ text: "Video: Clip" }]);
-  expect(line("audio", { src: "javascript:x" })).toEqual([{ text: "Audio" }]);
+  expect(line("file_download", { src: "https://a.b/r.pdf", size: 2000, caption: "Signed" })).toEqual([{ text: "File: r.pdf", marks: [{ type: "link", attrs: { href: "https://a.b/r.pdf" } }] }, { text: " · 2 KB · Signed" }]);
+  expect(line("video_player", { src: "blob:https://a.b/1", name: "Clip" })).toEqual([{ text: "Video: Clip" }]);
+  expect(line("audio_player", { src: "javascript:x" })).toEqual([{ text: "Audio" }]);
 });
 
 describe("media blocks in the editor", () => {
-  const video: Block = { id: "v", type: "video", attrs: { src: "a.mp4" } };
+  const video: Block = { id: "v", type: "video_player", attrs: { src: "a.mp4" } };
   const start = (): Doc => ({ blocks: [{ id: "p", type: "paragraph", content: [] }] });
 
-  it.each(["video", "audio", "file"])("a %s goes in with its attrs, takes a caption, and each is one undo", (type) => {
+  it.each(["video_player", "audio_player", "file_download"])("a %s goes in with its attrs, takes a caption, and each is one undo", (type) => {
     const editor = createEditor({ doc: start() });
     expect(editor.run("insertAtom", { type, attrs: { src: "a.mp4" } }).ok).toBe(true);
     const added = editor.doc.blocks.find((block) => block.type === type)!;
@@ -67,8 +67,8 @@ describe("media blocks in the editor", () => {
   it("refuses attrs of the wrong kind, and a custom block of the same name", () => {
     const editor = createEditor({ doc: { blocks: [video] } });
     for (const attrs of [{ src: null }, { name: 3 }, { caption: [] }]) expect(editor.run("setBlockAttrs", { blockId: "v", attrs }).ok).toBe(false);
-    for (const size of [-1, "3", Number.NaN]) expect(createEditor({ doc: { blocks: [{ ...video, type: "file" }] } }).run("setBlockAttrs", { blockId: "v", attrs: { size } }).ok, String(size)).toBe(false);
-    expect(() => defineBlock({ type: "video", spec: { kind: "atom" } })).toThrow("built-in");
+    for (const size of [-1, "3", Number.NaN]) expect(createEditor({ doc: { blocks: [{ ...video, type: "file_download" }] } }).run("setBlockAttrs", { blockId: "v", attrs: { size } }).ok, String(size)).toBe(false);
+    expect(() => defineBlock({ type: "video_player", spec: { kind: "atom" } })).toThrow("built-in");
   });
 });
 
@@ -78,5 +78,11 @@ it("reads the longest names and addresses within the time budget", () => {
     { src: "x", name: "\u202e".repeat(long) }, { src: "x", name: " /".repeat(long) }, { src: "x", name: "\ud800 ".repeat(long) },
     { src: `/${"%".repeat(long)}` }, { src: `${"a:".repeat(long)}` }, { src: `/${"/?#".repeat(long)}` }, { src: "&#".repeat(long) },
   ];
-  for (const attrs of hostile) expect(timeFastest(() => mediaAsText({ id: "m", type: "file", attrs })).ms).toBeLessThan(timeBudgetMs());
+  for (const attrs of hostile) expect(timeFastest(() => mediaAsText({ id: "m", type: "file_download", attrs })).ms).toBeLessThan(timeBudgetMs());
+});
+
+it("opens a document whose app has blocks of its own called video, audio and file, and lets it define them", () => {
+  const doc = { blocks: [{ id: "v", type: "video", attrs: { url: "https://a.b/1" } }, { id: "f", type: "file", content: [{ text: "my words" }] }] };
+  expect(createEditor({ doc }).doc).toEqual(doc);
+  expect(() => defineBlock({ type: "audio", spec: { kind: "atom" } })).not.toThrow();
 });

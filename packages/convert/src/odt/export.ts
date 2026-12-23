@@ -266,9 +266,9 @@ function blockPieces(block: Block, place: Placement, ctx: ExportContext): Piece[
       return inItem(paragraphElement("text:p", { "text:style-name": encodedStyleName(styleNames.rule) }, "", ctx));
     case "image":
       return inItem(imageXml(block, place, ctx));
-    case "video":
-    case "audio":
-    case "file":
+    case "video_player":
+    case "audio_player":
+    case "file_download":
       return inItem(paragraphXml(mediaAsText(block).content ?? [], place, ctx));
     case "chart":
       return chartPieces(block, place, ctx);

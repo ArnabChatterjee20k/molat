@@ -172,9 +172,9 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   table_cell: (_b, d) => ({ dom: element(d, "td") }),
   table_header: (_b, d) => ({ dom: element(d, "th") }),
   image: renderImage,
-  video: renderPlayer,
-  audio: renderPlayer,
-  file: renderFile,
+  video_player: renderPlayer,
+  audio_player: renderPlayer,
+  file_download: renderFile,
 };
 
 export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {

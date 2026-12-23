@@ -3,9 +3,9 @@ import type { BlockOptions } from "./block-menu.ts";
 import { captionEdit, editCaptionAt, loadImageTools, replaceEdit } from "./image-options.ts";
 
 const own: Readonly<Record<MediaType, Pick<BlockOptions, "edits" | "drawnIn">>> = {
-  video: { edits: [{ value: "play", label: () => "Play or pause" }], drawnIn: "video" },
-  audio: { edits: [{ value: "play", label: () => "Play or pause" }] },
-  file: { edits: [{ value: "download", label: () => "Download" }, { value: "name", label: () => "Rename" }], drawnIn: ".molat-file" },
+  video_player: { edits: [{ value: "play", label: () => "Play or pause" }], drawnIn: "video" },
+  audio_player: { edits: [{ value: "play", label: () => "Play or pause" }] },
+  file_download: { edits: [{ value: "download", label: () => "Download" }, { value: "name", label: () => "Rename" }], drawnIn: ".molat-file" },
 };
 
 /** The options of a video, a sound and a file to download. */

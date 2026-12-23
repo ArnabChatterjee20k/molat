@@ -21,7 +21,7 @@ function figureOf(block: Block, document: Document): HTMLElement {
 
 export const renderPlayer: BlockRenderer = (block, document) => {
   const dom = figureOf(block, document);
-  const player = document.createElement(block.type === "audio" ? "audio" : "video");
+  const player = document.createElement(block.type === "audio_player" ? "audio" : "video");
   player.controls = true;
   // Enough to show how long it is and its first picture.
   player.preload = "metadata";
@@ -71,7 +71,7 @@ export const renderFile: BlockRenderer = (block, document) => {
 
   const update = ({ attrs }: Block): boolean => {
     const src = mediaSrc(attrs);
-    const shownName = mediaName(attrs) || mediaTypes.file;
+    const shownName = mediaName(attrs) || mediaTypes.file_download;
     if (src === null) link.removeAttribute("href");
     else link.setAttribute("href", src);
     link.download = shownName;

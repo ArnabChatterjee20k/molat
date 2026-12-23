@@ -237,9 +237,9 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
       layoutImage(block, place, flow, parent);
       layoutCaption(block, place, flow, parent);
       return;
-    case "video":
-    case "audio":
-    case "file":
+    case "video_player":
+    case "audio_player":
+    case "file_download":
       layoutBlock({ ...mediaAsText(block), id: `${block.id}/text` }, place, flow, parent);
       return;
     case "chart":

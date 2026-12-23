@@ -206,7 +206,7 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
     const { caption, ...rest } = block.attrs!;
     const element = mediaHtml(isCaptioned ? { ...block, attrs: rest } : block, ` data-block-id="${escapeHtmlAttr(block.id)}"${dataExtra(block.extra)}${suggestionAttribute(block, context)}`);
     if (isCaptioned) return `<figure>${element}<figcaption>${escapeHtmlText(caption as string)}</figcaption></figure>`;
-    return block.type === "file" ? `<p>${element}</p>` : element;
+    return block.type === "file_download" ? `<p>${element}</p>` : element;
   }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
   const rendition = renditionOf(context.customBlocks.get(block.type), block);

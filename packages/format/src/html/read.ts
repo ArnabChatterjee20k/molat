@@ -1,6 +1,6 @@
 import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
-import { isMediaType, isSafeMediaSrc, mediaName } from "@molat/engine";
+import { isMediaType, isSafeMediaSrc, mediaName, mediaSize, mediaTypes } from "@molat/engine";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, MediaType, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
 import { finishDrafts, lacksAttr, maxDepth, ReadFailure, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
@@ -169,7 +169,7 @@ class HtmlReader {
     };
     for (const node of nodes) {
       if (this.isMarkerComment(node)) continue;
-      if (isTag(node) && !ignored.has(node.name) && !this.isPlayer(node) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
+      if (isTag(node) && !ignored.has(node.name) && !this.player(node) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
         flush();
         const inner = isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks));
         // Taken over, not copied: nested elements would copy all their blocks once per level.
@@ -231,9 +231,10 @@ class HtmlReader {
     return type !== undefined && this.readsUnknownByTag && !own(this.schema?.blocks, type) ? undefined : type;
   }
 
-  /** Whether the element is a video or a sound to read as a block. Its own content is for browsers without players. */
-  private isPlayer(element: Element): boolean {
-    return (element.name === "video" || element.name === "audio") && this.readsMedia(element.name, element);
+  /** An element that is a video or a sound with an address that may be opened, as its block. What is in it is for browsers without players; without such an address, that is what it is read as. */
+  private player(element: Element): Draft | null {
+    const type = players.get(element.name);
+    return type && this.readsMedia(type, element) ? playerDraft(type, element) : null;
   }
 
   /** Whether the schema has a block for media of this type; one it doesn't know is kept when toHTML or toMarkdown wrote it with its id, as any other. */
@@ -351,6 +352,7 @@ class HtmlReader {
   }
 
   private inline(node: ChildNode, marks: readonly Mark[], pieces: Piece[]): void {
+    let player: Draft | null;
     if (this.isMarkerComment(node)) return;
     if (node.type === "text") {
       if (this.inListMarker) {
@@ -378,9 +380,8 @@ class HtmlReader {
     } else if (name === "img") {
       const image = imageDraft(node);
       if (image) pieces.push({ block: image });
-    } else if (this.isPlayer(node)) {
-      const player = playerDraft(node);
-      if (player) pieces.push({ block: player });
+    } else if ((name === "video" || name === "audio") && (player = this.player(node))) {
+      pieces.push({ block: player });
     } else if (attribs["data-atom"]) {
       const attrs = readJsonObject(attribs["data-attrs"]);
       const spec = own(this.schema?.atoms, attribs["data-atom"]);
@@ -392,15 +393,20 @@ class HtmlReader {
       const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
       pieces.push(withMarks(atom, marks));
     } else {
-      const file = name === "a" && this.readsMedia("file", node) ? fileDraft(node) : null;
-      const target: Piece[] = file ? [] : pieces;
+      const isDownload = name === "a" && attribs.download !== undefined && this.readsMedia("file_download", node);
+      const target: Piece[] = isDownload ? [] : pieces;
       const inner = this.marksOf(node, marks);
       const wasExact = this.isExact;
       const whiteSpace = parseStyle(attribs.style)["white-space"];
       if (whiteSpace !== undefined) this.isExact = /^(pre|pre-wrap|break-spaces)$/.test(whiteSpace);
       node.children.forEach((child) => this.inline(child, inner, target));
       this.isExact = wasExact;
-      if (file) pieces.push({ block: file, asText: target.flatMap(asTextPieces) });
+      if (isDownload) {
+        const asText = target.flatMap(asTextPieces);
+        const file = fileDraft(node, asText);
+        if (file) pieces.push({ block: file, asText });
+        else append(pieces, asText);
+      }
     }
   }
 
@@ -709,22 +715,32 @@ function asTextPieces(piece: Piece): readonly Piece[] {
   return "block" in piece && piece.asText ? piece.asText : [piece];
 }
 
+/** The block each player element is. */
+const players: ReadonlyMap<string, MediaType> = new Map([["video", "video_player"], ["audio", "audio_player"]]);
+
 /** A `<video>` or `<audio>` as its block: its own address, or the first of its `<source>`s that may be opened. */
-function playerDraft(element: Element): Draft | null {
+function playerDraft(type: MediaType, element: Element): Draft | null {
   const sources = [element, ...element.children.filter((child): child is Element => isTag(child) && child.name === "source")];
   const src = sources.map((source) => source.attribs.src).find((address) => address !== undefined && address !== "" && isSafeMediaSrc(address));
   if (src === undefined) return null;
   const { title } = element.attribs;
-  return withIdentity({ type: element.name, attrs: title ? { src, name: title } : { src } }, element);
+  return withIdentity({ type, attrs: title ? { src, name: title } : { src } }, element);
 }
 
-/** An `<a download>` as a file, named by `download`, else by its text when that says more than its address. */
-function fileDraft(element: Element): Draft | null {
+/**
+ * An `<a download>` as a file, when a file shows all that is in it: its name (with its size) or nothing. A bare `download`
+ * is named by its text. Null for one that holds other words, a picture or anything else, which stays a link.
+ */
+function fileDraft(element: Element, inner: readonly Piece[]): Draft | null {
   const { href, download } = element.attribs;
-  if (download === undefined || !href || !isSafeMediaSrc(href)) return null;
-  const text = download === "" ? mediaName({ name: codeText(element.children) }) : download;
-  const isGiven = text !== "" && (download !== "" || text !== (mediaName({ src: href }) || "File"));
-  return withIdentity({ type: "file", attrs: isGiven ? { src: href, name: text } : { src: href } }, element);
+  if (!href || !isSafeMediaSrc(href) || !inner.every((piece) => "text" in piece)) return null;
+  const file = withIdentity({ type: "file_download", attrs: download ? { src: href, name: download } : { src: href } }, element);
+  const text = inner.map((piece) => ("text" in piece ? piece.text : "")).join("").replace(/\s+/g, " ").trim();
+  const name = mediaName(file.attrs) || mediaTypes.file_download;
+  if (text === "" || text === name || text === `${name} ${mediaSize(file.attrs)}`) return file;
+  if (download || mediaName({ name: text }) !== text) return null;
+  file.attrs = { ...file.attrs, name: text };
+  return file;
 }
 
 /** Checked state of a task list item, from any of the forms editors write; undefined when not a task. */

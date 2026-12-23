@@ -18,7 +18,7 @@ const definition = (type: string, start: string): BlockDefinition =>
     fromMarkdown: (line) => (line.startsWith(start) ? { value: line } : null),
   });
 
-const blocks = [definition("card", "https://"), definition("clip", "https://video"), definition("figure", "![")];
+const blocks = [definition("card", "https://"), definition("video", "https://video"), definition("figure", "![")];
 const schema: SchemaSpec = { ...baseSchema, blocks: { ...baseSchema.blocks, ...Object.fromEntries(blocks.map(({ type, spec }) => [type, spec])) }, topLevel: [...baseSchema.topLevel, ...blocks.map(({ type }) => type)] };
 
 const many = (make: (index: number) => Omit<Block, "id">) => (count: number): Doc => ({ blocks: Array.from({ length: count }, (_, index) => ({ id: `b${index}`, ...make(index) })) });

@@ -9,7 +9,7 @@ const media = (type: string, attrs: Attrs): Block => ({ id: "m", type, attrs: { 
 const after: Block = { id: "p", type: "paragraph", content: [{ text: "after" }] };
 const readHTML = (html: string, schema: SchemaSpec = defaultSchemaSpec) => unwrap(fromHTML(html, schema));
 const readMarkdown = (text: string, schema: SchemaSpec = defaultSchemaSpec) => unwrap(fromMarkdown(text, schema));
-const types = ["video", "audio", "file"];
+const types = ["video_player", "audio_player", "file_download"];
 /** What a document holds: a media block as its type and attrs, text as its words. */
 const shape = (doc: Doc) => doc.blocks.map((block) => (types.includes(block.type) ? [block.type, block.attrs] : [block.type, (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "?")).join("")]));
 
@@ -45,7 +45,7 @@ describe.each(types)("a %s reads back as it was written", (type) => {
 });
 
 test("a file keeps its size", () => {
-  const doc = { blocks: [media("file", { name: "a.pdf", size: 1_234_567 }), after] };
+  const doc = { blocks: [media("file_download", { name: "a.pdf", size: 1_234_567 }), after] };
   expect(readHTML(toHTML(doc))).toEqual(doc);
   expect(readMarkdown(toMarkdown(doc, { ids: true }))).toEqual(doc);
 });
@@ -53,13 +53,13 @@ test("a file keeps its size", () => {
 describe("how each is written", () => {
   test("Markdown has the HTML element, with a link where players aren't shown", () => {
     const write = (type: string, attrs: Attrs) => toMarkdown({ blocks: [media(type, attrs)] }).trim();
-    expect(write("video", { name: "Take two" })).toBe(`<video src="a/clip.mp4" title="Take two" controls><a href="a/clip.mp4">Take two</a></video>`);
-    expect(write("audio", {})).toBe(`<audio src="a/clip.mp4" controls><a href="a/clip.mp4">clip.mp4</a></audio>`);
-    expect(write("file", { size: 10 })).toBe(`<a href="a/clip.mp4" download rel="noopener" data-attrs='{"size":10}'>clip.mp4</a>`);
+    expect(write("video_player", { name: "Take two" })).toBe(`<video src="a/clip.mp4" title="Take two" controls><a href="a/clip.mp4">Take two</a></video>`);
+    expect(write("audio_player", {})).toBe(`<audio src="a/clip.mp4" controls><a href="a/clip.mp4">clip.mp4</a></audio>`);
+    expect(write("file_download", { size: 10 })).toBe(`<a href="a/clip.mp4" download rel="noopener" data-attrs='{"size":10}'>clip.mp4</a>`);
   });
 
   test("a file is saved under a name that reads as what it is", () => {
-    const doc = { blocks: [media("file", { name: "report\u202efdp.exe" })] };
+    const doc = { blocks: [media("file_download", { name: "report\u202efdp.exe" })] };
     for (const text of [toHTML(doc), toMarkdown(doc)]) {
       expect(text).toContain(`download="reportfdp.exe"`);
       expect(text).toContain(">reportfdp.exe</a>");
@@ -67,7 +67,7 @@ describe("how each is written", () => {
   });
 
   test("HTML has a figure for a caption, and never plays on its own", () => {
-    const html = toHTML({ blocks: [media("video", { caption: "1 < 2" }), media("audio", {}), media("file", {})] });
+    const html = toHTML({ blocks: [media("video_player", { caption: "1 < 2" }), media("audio_player", {}), media("file_download", {})] });
     expect(html).toMatch(/^<figure><video [^>]*controls[^>]*>.*<\/video><figcaption>1 &lt; 2<\/figcaption><\/figure><audio /);
     expect(html).toMatch(/<p><a [^>]*download rel="noopener">clip.mp4<\/a><\/p>$/);
     expect(html).not.toMatch(/autoplay/i);
@@ -76,16 +76,21 @@ describe("how each is written", () => {
 
 describe("from elsewhere", () => {
   test.each<[string, string, unknown[]]>([
-    ["a player with sources", `<video controls autoplay loop><source src="data:text/html,x"><source src="a.webm" type="video/webm"><p>No video here</p></video>`, [["video", { src: "a.webm" }]]],
-    ["a player in a figure", `<figure class="wp-block-video"><video controls src="a.mp4"></video><figcaption>By <b>Ana</b></figcaption></figure>`, [["video", { src: "a.mp4", caption: "By Ana" }]]],
-    ["a caption with a link", `<figure><video src="a.mp4"></video><figcaption>By <a href="https://a.b">Ana</a></figcaption></figure>`, [["video", { src: "a.mp4" }], ["paragraph", "By Ana"]]],
-    ["a caption with something other than text in it", `<figure><audio src="a.mp3"></audio><figcaption>By <span data-atom="stamp">x</span></figcaption></figure>`, [["audio", { src: "a.mp3" }], ["paragraph", "By ?"]]],
-    ["a second caption", `<figure><figure><a href="r.pdf" download>r.pdf</a><figcaption>Inner</figcaption></figure><figcaption>Outer</figcaption></figure>`, [["file", { src: "r.pdf", caption: "Inner" }], ["paragraph", "Outer"]]],
+    ["a player with sources", `<video controls autoplay loop><source src="data:text/html,x"><source src="a.webm" type="video/webm"><p>No video here</p></video>`, [["video_player", { src: "a.webm" }]]],
+    ["a player in a figure", `<figure class="wp-block-video"><video controls src="a.mp4"></video><figcaption>By <b>Ana</b></figcaption></figure>`, [["video_player", { src: "a.mp4", caption: "By Ana" }]]],
+    ["a caption with a link", `<figure><video src="a.mp4"></video><figcaption>By <a href="https://a.b">Ana</a></figcaption></figure>`, [["video_player", { src: "a.mp4" }], ["paragraph", "By Ana"]]],
+    ["a caption with something other than text in it", `<figure><audio src="a.mp3"></audio><figcaption>By <span data-atom="stamp">x</span></figcaption></figure>`, [["audio_player", { src: "a.mp3" }], ["paragraph", "By ?"]]],
+    ["a second caption", `<figure><figure><a href="r.pdf" download>r.pdf</a><figcaption>Inner</figcaption></figure><figcaption>Outer</figcaption></figure>`, [["file_download", { src: "r.pdf", caption: "Inner" }], ["paragraph", "Outer"]]],
     ["a refused address with a caption", `<figure><video src="javascript:alert(1)"></video><figcaption>Kept</figcaption></figure>`, [["paragraph", "Kept"]]],
-    ["a refused address in our own attrs", `<figure data-type="video" data-attrs='{"src":"javascript:alert(1)"}'><video src="a.mp4"></video><figcaption>Kept</figcaption></figure>`, [["paragraph", "Kept"]]],
-    ["a player in a paragraph", `<p>Listen: <audio src="a.mp3" title="Talk"></audio> twice</p>`, [["paragraph", "Listen:"], ["audio", { src: "a.mp3", name: "Talk" }], ["paragraph", "twice"]]],
-    ["a file alone", `<p> <a class="x" href="r.pdf" download="Report.pdf">Get <b>it</b></a> </p>`, [["file", { src: "r.pdf", name: "Report.pdf" }]]],
-    ["a file named by its text", `<div><a href="/f?id=3" download>The report</a></div>`, [["file", { src: "/f?id=3", name: "The report" }]]],
+    ["a refused address in our own attrs", `<figure data-type="video_player" data-attrs='{"src":"javascript:alert(1)"}'><video src="a.mp4"></video><figcaption>Kept</figcaption></figure>`, [["paragraph", "Kept"]]],
+    ["a player in a paragraph", `<p>Listen: <audio src="a.mp3" title="Talk"></audio> twice</p>`, [["paragraph", "Listen:"], ["audio_player", { src: "a.mp3", name: "Talk" }], ["paragraph", "twice"]]],
+    ["a file alone", `<p> <a class="x" href="r.pdf" download="Report.pdf">Report<b>.pdf</b></a> </p>`, [["file_download", { src: "r.pdf", name: "Report.pdf" }]]],
+    ["a file named by its text", `<div><a href="/f?id=3" download>The report</a></div>`, [["file_download", { src: "/f?id=3", name: "The report" }]]],
+    ["a file link with nothing in it", `<p><a href="r.pdf" download="Report.pdf"></a></p>`, [["file_download", { src: "r.pdf", name: "Report.pdf" }]]],
+    ["a download link with words of its own", `<p><a href="/r.pdf" download="r.pdf">Download the <b>annual</b> report</a></p>`, [["paragraph", "Download the annual report"]]],
+    ["words that would not fit in a name", `<p><a href="/r.pdf" download>${"Report ".repeat(60)}and/or more</a></p>`, [["paragraph", `${"Report ".repeat(60)}and/or more`]]],
+    ["a download link around a picture", `<ul><li><a href="/full.png" download="full.png"><img src="/t.png" alt="A cat"></a></li></ul><a href="/full.png" download><img src="/t.png"></a>`, [["bullet_list", ""], ["image", ""]]],
+    ["a player without a usable address", `<video><source src="data:video/mp4;base64,AAAA">Your browser: <a href="/x.mp4">get the film</a></video><audio><p>No sound</p></audio>`, [["paragraph", "Your browser: get the film"], ["paragraph", "No sound"]]],
     ["a file among words", `<p>Get <a href="r.pdf" download>it</a> now</p><h2><a href="r.pdf" download>A title</a></h2>`, [["paragraph", "Get it now"], ["heading", "A title"]]],
     ["a file inside a file", `<h2><a href="r.pdf" download>A <a href="q.pdf" download>title</a></a></h2>`, [["heading", "A title"]]],
     ["an ordinary link", `<p><a href="r.pdf">it</a></p>`, [["paragraph", "it"]]],
@@ -95,18 +100,18 @@ describe("from elsewhere", () => {
   });
 
   test("Markdown with a player as others write it, on one line or more", () => {
-    expect(shape(readMarkdown(`# Demo\n\n<video controls width="300">\n  <source src="a.mp4">\n</video>\n\n<audio controls><source src="a.mp3"></audio>\n\nSee <a href="r.pdf" download>it</a>.`))).toEqual([["heading", "Demo"], ["video", { src: "a.mp4" }], ["audio", { src: "a.mp3" }], ["paragraph", "See it."]]);
+    expect(shape(readMarkdown(`# Demo\n\n<video controls width="300">\n  <source src="a.mp4">\n</video>\n\n<audio controls><source src="a.mp3"></audio>\n\nSee <a href="r.pdf" download>it</a>.`))).toEqual([["heading", "Demo"], ["video_player", { src: "a.mp4" }], ["audio_player", { src: "a.mp3" }], ["paragraph", "See it."]]);
   });
 
   test("a copy from the editor, whose figure says what it holds", () => {
-    const figure = `<figure data-block-id="m" data-type="file" contenteditable="false"><a class="molat-file" href="a.pdf" download="a.pdf" target="_blank" data-attrs='{"size":5}'><svg><path d=""></path></svg><span>a.pdf</span> <span>5 bytes</span></a><figcaption>C</figcaption></figure>`;
-    expect(readHTML(figure).blocks).toEqual([{ id: "m", type: "file", attrs: { src: "a.pdf", name: "a.pdf", size: 5, caption: "C" } }]);
+    const figure = `<figure data-block-id="m" data-type="file_download" contenteditable="false"><a class="molat-file" href="a.pdf" download="a.pdf" target="_blank" data-attrs='{"size":5}'><svg><path d=""></path></svg><span>a.pdf</span> <span>5 bytes</span></a><figcaption>C</figcaption></figure>`;
+    expect(readHTML(figure).blocks).toEqual([{ id: "m", type: "file_download", attrs: { src: "a.pdf", name: "a.pdf", size: 5, caption: "C" } }]);
   });
 
   test("a schema without them keeps the link", () => {
-    const { video: _v, audio: _a, file: _f, ...blocks } = defaultSchemaSpec.blocks;
+    const { video_player: _v, audio_player: _a, file_download: _f, ...blocks } = defaultSchemaSpec.blocks;
     const schema = { ...defaultSchemaSpec, blocks };
-    const doc = { blocks: [media("video", {}), media("file", {})] };
+    const doc = { blocks: [media("video_player", {}), media("file_download", {})] };
     const linked = [{ type: "paragraph", content: [{ text: "clip.mp4", marks: [{ type: "link", attrs: { href: "a/clip.mp4" } }] }] }];
     expect(readMarkdown(toMarkdown(doc), schema).blocks).toMatchObject([...linked, ...linked]);
   });
@@ -119,7 +124,7 @@ test("an address that may not be opened is never written as a player or a link",
       for (const text of [toHTML(doc), toMarkdown(doc)]) expect(text, `${type} ${src}`).not.toMatch(/<(?:video|audio|a)\b/);
     }
   }
-  expect(validateDoc({ blocks: [media("video", { src: "javascript:x" })] }, defaultSchemaSpec).ok).toBe(false);
+  expect(validateDoc({ blocks: [media("video_player", { src: "javascript:x" })] }, defaultSchemaSpec).ok).toBe(false);
 });
 
 describe("hostile input", () => {
@@ -141,4 +146,13 @@ describe("hostile input", () => {
     if (!value.ok) expect(["too_deep", "too_large"]).toContain(value.error.code);
     expect(ms).toBeLessThan(timeBudgetMs());
   });
+});
+
+test("a Markdown block of an app's own type called file keeps its text", () => {
+  expect(shape(readMarkdown(`<!-- block:file text {"src":"/a"} -->\nmy words\n<!-- /block:file -->\n`))).toEqual([["file", "my words"]]);
+});
+
+test("a download link keeps its words and its link in Markdown too", () => {
+  const { blocks } = readMarkdown(`<a href="/r.pdf" download="r.pdf">Download the report</a>\n`);
+  expect(blocks).toMatchObject([{ type: "paragraph", content: [{ text: "Download the report", marks: [{ type: "link", attrs: { href: "/r.pdf" } }] }] }]);
 });

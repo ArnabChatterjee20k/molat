@@ -3,8 +3,8 @@ import { imageCaption } from "./image.ts";
 import type { Attrs, Block } from "./model.ts";
 import { decodeCharacterReferences, isSafeHref, isSafeSrc } from "./url.ts";
 
-/** The blocks that hold a file other than a picture, and what each is called on screen. */
-export const mediaTypes = Object.freeze({ video: "Video", audio: "Audio", file: "File" });
+/** The blocks that hold a file other than a picture, and what each is called on screen. The types are long so that they aren't those of an app's own blocks. */
+export const mediaTypes = Object.freeze({ video_player: "Video", audio_player: "Audio", file_download: "File" });
 export type MediaType = keyof typeof mediaTypes;
 
 /** The longest name shown. A longer one is cut in its middle, so its start and its extension stay in sight. */

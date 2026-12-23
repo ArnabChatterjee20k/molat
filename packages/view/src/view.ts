@@ -336,6 +336,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #isSelectionDisplaced = false;
   /** Whether someone may have moved the DOM selection, with a pointer or a key, since it was last set. */
   #hasMovedSelection = false;
+  /** Whether the last key was pressed with blocks selected: Chrome may move the selection some time after it. */
+  #wasKeyOnBlocks = false;
   #selectedBlockEls: HTMLElement[] = [];
   /** The text being dragged from here, kept in place through others' edits, and the value the drag carries as `DRAG_TYPE`. */
   #dragged: { readonly selection: Selection; readonly key: string } | null = null;
@@ -392,7 +394,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.render();
 
     this.#listen(element, "keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
-    this.#listen(element, "pointerdown", () => (this.#hasMovedSelection = true));
+    this.#listen(element, "pointerdown", () => {
+      this.#hasMovedSelection = true;
+      this.#wasKeyOnBlocks = false;
+    });
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
@@ -663,11 +668,15 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   /**
    * Whether Chrome took the selection off the selected blocks by itself. With no text right beside them, it puts a caret at the
-   * start of the text around any key, some time before or after the page hears of the key. Nobody chose that place.
+   * start of the text around any key, some time before or after the page hears of the key, even once the key took the blocks
+   * out. Nobody chose that place.
    */
   #wasDisplaced(): boolean {
-    if (this.#hasMovedSelection || this.controller.selection.kind !== "blocks" || !this.mapping.hasLeftBlocks()) return false;
-    const { anchorNode, anchorOffset } = this.root.ownerDocument.getSelection()!;
+    if (this.#hasMovedSelection) return false;
+    const sel = this.root.ownerDocument.getSelection();
+    const hasLeft = this.controller.selection.kind === "blocks" ? this.mapping.hasLeftBlocks() : this.#wasKeyOnBlocks && !!sel?.isCollapsed && this.mapping.hasUnreadDOMSelection();
+    if (!sel || !hasLeft) return false;
+    const { anchorNode, anchorOffset } = sel;
     const point = this.mapping.pointFromDOM(anchorNode!, anchorOffset);
     const first = this.controller.doc.blocks.find((block) => textEnds(block));
     return !point || !first || (point.offset === 0 && point.blockId === textEnds(first)!.first.id);
@@ -687,7 +696,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (active && active !== this.root.ownerDocument.body && !this.hasFocus()) return;
     this.readDOMSelection();
     // Not with contenteditable: around such blocks Chrome sends no input for a key, but it does from where it put the caret.
-    if (this.#isSelectionDisplaced && this.#editContext) this.syncDOMSelection();
+    if (this.#isSelectionDisplaced && (this.#editContext || this.controller.selection.kind !== "blocks")) this.syncDOMSelection();
   }
 
   #onFocus(): void {
@@ -1358,6 +1367,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (event.defaultPrevented) return;
     // A player that was used has the focus, and keys of its own.
     if (isPlayer(event.target)) return;
+    if (this.#wasKeyOnBlocks) {
+      this.readDOMSelection();
+      if (this.#isSelectionDisplaced && this.controller.selection.kind !== "blocks") this.syncDOMSelection();
+    }
+    this.#wasKeyOnBlocks = this.controller.selection.kind === "blocks";
     if (movingKeys.test(event.key)) {
       this.readDOMSelection();
       // A key that moves the selection starts from the selected blocks.
@@ -1369,6 +1383,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
+    if (this.#deleteBlocks(event)) return;
     this.#editContext?.onKeyDown(event);
   }
 
@@ -1381,6 +1396,17 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
     if (!this.run("selectAll")) return false;
     event.preventDefault();
+    return true;
+  }
+
+  /** Backspace or Delete on selected blocks. With contenteditable, Chrome sends no input for a key where no text is beside them. */
+  #deleteBlocks(event: KeyboardEvent): boolean {
+    if (this.#editContext || this.#isReadOnly || (event.key !== "Backspace" && event.key !== "Delete")) return false;
+    this.readDOMSelection();
+    if (this.controller.selection.kind !== "blocks") return false;
+    event.preventDefault();
+    this.run(event.key === "Backspace" ? "deleteBackward" : "deleteForward");
+    this.syncDOMSelection();
     return true;
   }
 
@@ -1417,8 +1443,27 @@ class View implements EditorView, InputHost, TaskBoxHost {
    */
   #onCopy(event: ClipboardEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.clipboardData) return;
+    const blocks = this.#selectedBlocksRange();
+    if (blocks) {
+      event.preventDefault();
+      return this.#putCopy(blocks, event.clipboardData);
+    }
     const range = this.#selectedRange();
     if (range && this.#putOwnCopy(range, event.clipboardData)) event.preventDefault();
+  }
+
+  /** Around the selected blocks, wherever Chrome left the DOM selection; null when text is selected. The browser copies nothing for a block without words. */
+  #selectedBlocksRange(): Range | null {
+    if (!this.hasFocus()) return null;
+    this.readDOMSelection();
+    const { selection } = this.controller;
+    if (selection.kind !== "blocks") return null;
+    const elements = selection.blockIds.flatMap((id) => this.tree.get(id)?.dom ?? []);
+    if (elements.length === 0) return null;
+    const range = this.root.ownerDocument.createRange();
+    range.setStartBefore(elements[0]!);
+    range.setEndAfter(elements[elements.length - 1]!);
+    return range;
   }
 
   /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
@@ -1523,10 +1568,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #onCut(event: ClipboardEvent): void {
     if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
     const sel = this.root.ownerDocument.getSelection();
-    if (!event.clipboardData || !sel || sel.isCollapsed) return;
+    const blocks = this.#selectedBlocksRange();
+    if (!event.clipboardData || (!blocks && (!sel || sel.isCollapsed))) return;
     event.preventDefault();
     this.readDOMSelection();
-    this.#putCopy(sel.getRangeAt(0), event.clipboardData);
+    this.#putCopy(blocks ?? sel!.getRangeAt(0), event.clipboardData);
     // Same deletion as Backspace: unknown blocks and atoms inside a range stay, an exact single-atom
     // or whole-block selection is removed. The copy above is what the clipboard holds.
     this.run("deleteSelection");

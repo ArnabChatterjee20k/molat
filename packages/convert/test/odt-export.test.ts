@@ -37,8 +37,8 @@ describe("ODT export", () => {
 
   it("writes a video, a sound and a file as a line with a link and their caption", async () => {
     const xml = await contentXml(doc(
-      { id: "v", type: "video", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },
-      { id: "f", type: "file", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
+      { id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },
+      { id: "f", type: "file_download", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
     ));
     expect(xml).toMatch(/xlink:href="https:\/\/a\.b\/clip\.mp4".*Video: clip\.mp4.* · Take two.*File: a\.pdf.* · 2 KB/s);
     expect(xml).not.toContain("javascript:");

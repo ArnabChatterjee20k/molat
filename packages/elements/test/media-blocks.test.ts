@@ -12,7 +12,7 @@ import { cleanup, settle } from "./dom.ts";
 afterEach(cleanup);
 
 type TriggerMenu = HTMLElement & { api: { choose(value: string): boolean; setOpen(open: boolean): boolean } };
-const types = ["video", "audio", "file"] as const;
+const types = ["video_player", "audio_player", "file_download"] as const;
 const fileOf = (name: string, type: string, size = 5) => new File([new Uint8Array(size)], name, { type });
 
 async function page(blocks: Block[], assets: ImageUploader | null = null) {
@@ -76,38 +76,38 @@ describe.each(types)("a %s from the slash menu", (type) => {
 
 describe("uploading", () => {
   test.each([
-    ["video", "clip.mp4", "video/mp4", {}],
-    ["audio", "talk.mp3", "audio/mpeg", {}],
-    ["file", "report.pdf", "", { size: 5 }],
+    ["video_player", "clip.mp4", "video/mp4", {}],
+    ["audio_player", "talk.mp3", "audio/mpeg", {}],
+    ["file_download", "report.pdf", "", { size: 5 }],
   ] as const)("a %s puts it in with its name", async (type, name, fileType, more) => {
     const upload = vi.fn(async () => ({ url: "/assets/1" }));
     const at = await page([empty], { upload });
     await ask(at, type);
     const input = document.querySelector("ui-file-input")!;
     expect(document.querySelector(".molat-image-choose")!.textContent).toBe(fileRules.get(type)!.uploadLabel);
-    expect(input.getAttribute("accept")).toBe(type === "file" ? null : `${type}/*`);
+    expect(input.getAttribute("accept")).toBe(type === "file_download" ? null : `${type.replace("_player", "")}/*`);
     const file = fileOf(name, fileType);
     input.dispatchEvent(new CustomEvent("valuechange", { detail: { value: [file] } }));
     await vi.waitFor(() => expect(mediaIn(at.editor)).toEqual([[type, { src: "/assets/1", name, ...more }]]));
-    expect(upload).toHaveBeenCalledWith(file, { documentId: "doc-1", name, kind: type });
+    expect(upload).toHaveBeenCalledWith(file, { documentId: "doc-1", name, kind: type.split("_").find((word) => /video|audio|file/.test(word)) });
     await settle();
     expect(at.slashMenu.isAsking).toBe(false);
   });
 
   test("says why a file isn't taken", async () => {
-    const run = (type: "video" | "audio" | "file", file: File, upload: () => Promise<{ url: string }>) => uploadFile({ upload }, "d", file, type, mediaRules[type]);
+    const run = (type: "video_player" | "audio_player" | "file_download", file: File, upload: () => Promise<{ url: string }>) => uploadFile({ upload }, "d", file, type, mediaRules[type]);
     const never = vi.fn(async () => ({ url: "/a" }));
-    expect(await run("video", fileOf("a.png", "image/png"), never)).toEqual({ ok: false, message: "Choose a video." });
+    expect(await run("video_player", fileOf("a.png", "image/png"), never)).toEqual({ ok: false, message: "Choose a video." });
     const big = fileOf("a.mp4", "video/mp4");
     Object.defineProperty(big, "size", { value: 100 * 1024 * 1024 + 1 });
-    expect(await run("video", big, never)).toEqual({ ok: false, message: "That video is over 100 MB. Choose a smaller one." });
+    expect(await run("video_player", big, never)).toEqual({ ok: false, message: "That video is over 100 MB. Choose a smaller one." });
     expect(never).not.toHaveBeenCalled();
     const audio = fileOf("a.mp3", "audio/mpeg");
     for (const [thrown, message] of [["invalid", "That kind of audio file can't be uploaded here. Try another one."], ["too-large", "The server refused that audio file as too large. Choose a smaller one."], ["offline", "Couldn't upload that audio file. Try again."]]) {
-      expect(await run("audio", audio, () => Promise.reject({ kind: thrown }))).toEqual({ ok: false, message });
+      expect(await run("audio_player", audio, () => Promise.reject({ kind: thrown }))).toEqual({ ok: false, message });
     }
     for (const url of ["data:text/html,x", "javascript:x", "//a.b/c", "/a&#58;b/../&#106;avascript:", 3 as never]) {
-      const result = await run("file", fileOf("a", ""), async () => ({ url }));
+      const result = await run("file_download", fileOf("a", ""), async () => ({ url }));
       if (typeof url === "string" && url.startsWith("/a")) continue;
       expect(result).toMatchObject({ ok: false });
     }
@@ -136,9 +136,9 @@ describe("the options of a media block", () => {
   }
 
   test.each([
-    ["video", ["Play or pause", "Add caption", "Replace", "Remove video"]],
-    ["audio", ["Play or pause", "Add caption", "Replace", "Remove audio"]],
-    ["file", ["Download", "Rename", "Add caption", "Replace", "Remove file"]],
+    ["video_player", ["Play or pause", "Add caption", "Replace", "Remove video"]],
+    ["audio_player", ["Play or pause", "Add caption", "Replace", "Remove audio"]],
+    ["file_download", ["Download", "Rename", "Add caption", "Replace", "Remove file"]],
   ])("a %s has its own", async (type, labels) => {
     const { menu, entries } = await selected(type);
     menu.focusFloatingMenu();
@@ -149,7 +149,7 @@ describe("the options of a media block", () => {
   });
 
   test("a caption, and removing it, are one undo step each", async () => {
-    const { menu, choose, attrs, editor } = await selected("audio");
+    const { menu, choose, attrs, editor } = await selected("audio_player");
     await choose("Add caption");
     const field = menu.querySelector("textarea")!;
     expect(field.hidden).toBe(false);
@@ -165,7 +165,7 @@ describe("the options of a media block", () => {
   });
 
   test("a file is renamed, and is named by its address again when the field is emptied", async () => {
-    const { menu, choose, attrs } = await selected("file", { size: 3 });
+    const { menu, choose, attrs } = await selected("file_download", { size: 3 });
     const input = () => document.querySelector<HTMLInputElement>(".molat-image-alt input")!;
     await choose("Rename");
     expect(input().value).toBe("A");
@@ -182,7 +182,7 @@ describe("the options of a media block", () => {
   });
 
   test("playing starts and stops it", async () => {
-    const { element, choose } = await selected("video");
+    const { element, choose } = await selected("video_player");
     const video = element.querySelector("video")!;
     const calls: string[] = [];
     let isPaused = true;
@@ -195,7 +195,7 @@ describe("the options of a media block", () => {
   });
 
   test("another file takes its place, with nothing left of the one before but the caption", async () => {
-    const at = await selected("file", { size: 9, caption: "C" }, { upload: async () => ({ url: "/assets/2" }) });
+    const at = await selected("file_download", { size: 9, caption: "C" }, { upload: async () => ({ url: "/assets/2" }) });
     await at.choose("Replace");
     await submit(at.field(), "https://example.com/b.pdf");
     expect(at.attrs()).toEqual({ src: "https://example.com/b.pdf", caption: "C" });

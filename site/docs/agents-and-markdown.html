@@ -96,7 +96,7 @@ else console.error(result.error.code, result.error.fix);</pre>
 <table>
 <thead><tr><th scope="col">Block</th><th scope="col">Where its id goes</th></tr></thead>
 <tbody>
-<tr><td data-label="Block">paragraph, heading, image, video, audio, file</td><td data-label="Where its id goes">End of the block's line: <code>Text &lt;!-- b:p1 --&gt;</code></td></tr>
+<tr><td data-label="Block">paragraph, heading, image, video_player, audio_player, file_download</td><td data-label="Where its id goes">End of the block's line: <code>Text &lt;!-- b:p1 --&gt;</code></td></tr>
 <tr><td data-label="Block">code block</td><td data-label="Where its id goes">After the info string on the opening fence</td></tr>
 <tr><td data-label="Block">horizontal rule</td><td data-label="Where its id goes">On its own line right before it</td></tr>
 <tr><td data-label="Block">empty paragraph</td><td data-label="Where its id goes"><code>&lt;p&gt;&lt;/p&gt; &lt;!-- b:p1 --&gt;</code></td></tr>
@@ -120,8 +120,8 @@ else console.error(result.error.code, result.error.fix);</pre>
 <tr><td data-label="Block or mark">heading, blockquote, lists</td><td data-label="Markdown"><code>#</code>…<code>######</code>, <code>&gt; </code>, <code>- </code>, <code>1. </code></td></tr>
 <tr><td data-label="Block or mark">callout</td><td data-label="Markdown">a quote that starts with <code>&gt; [!NOTE]</code>, <code>[!TIP]</code>, <code>[!IMPORTANT]</code>, <code>[!WARNING]</code> or <code>[!CAUTION]</code>, as on GitHub</td></tr>
 <tr><td data-label="Block or mark">image</td><td data-label="Markdown"><code>![alt](src "title")</code>; with a size, a place in the column or a caption, <code>&lt;img src="…" width="320"&gt;</code> with <code>align</code> and <code>caption</code> in its <code>data-attrs</code></td></tr>
-<tr><td data-label="Block or mark">video, audio</td><td data-label="Markdown"><code>&lt;video src="…" controls&gt;&lt;a href="…"&gt;clip.mp4&lt;/a&gt;&lt;/video&gt;</code> on a line of its own, or <code>&lt;audio …&gt;</code>; <code>title</code> is its name</td></tr>
-<tr><td data-label="Block or mark">file</td><td data-label="Markdown"><code>&lt;a href="…" download="Report.pdf"&gt;Report.pdf&lt;/a&gt;</code> on a line of its own; a link without <code>download</code> stays a link</td></tr>
+<tr><td data-label="Block or mark">video_player, audio_player</td><td data-label="Markdown"><code>&lt;video src="…" controls&gt;&lt;a href="…"&gt;clip.mp4&lt;/a&gt;&lt;/video&gt;</code> on a line of its own, or <code>&lt;audio …&gt;</code>; <code>title</code> is its name</td></tr>
+<tr><td data-label="Block or mark">file_download</td><td data-label="Markdown"><code>&lt;a href="…" download="Report.pdf"&gt;Report.pdf&lt;/a&gt;</code> on a line of its own; a link without <code>download</code> stays a link</td></tr>
 <tr><td data-label="Block or mark">task list</td><td data-label="Markdown"><code>- [ ] </code> and <code>- [x] </code></td></tr>
 <tr><td data-label="Block or mark">code block, horizontal rule</td><td data-label="Markdown">fenced with backticks (info string is the language), <code>---</code></td></tr>
 <tr><td data-label="Block or mark">table</td><td data-label="Markdown">a GFM pipe table when GFM can hold all of it; otherwise the fallback syntax</td></tr>

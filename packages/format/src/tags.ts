@@ -168,8 +168,9 @@ export function mediaHtml(block: Block, identity = ""): string {
   const kept = dataAttrs((isWhole ? rest : { ...rest, name }) as Attrs);
   const label = escapeHtmlText(mediaName(block.attrs) || mediaTypes[block.type as keyof typeof mediaTypes]);
   const given = escapeHtmlAttr(plain);
-  if (block.type === "file") return `<a${identity} href="${address}" download${given && `="${given}"`} rel="noopener"${kept}>${label}</a>`;
-  return `<${block.type}${identity} src="${address}"${given && ` title="${given}"`} controls${kept}><a href="${address}">${label}</a></${block.type}>`;
+  if (block.type === "file_download") return `<a${identity} href="${address}" download${given && `="${given}"`} rel="noopener"${kept}>${label}</a>`;
+  const player = block.type === "audio_player" ? "audio" : "video";
+  return `<${player}${identity} src="${address}"${given && ` title="${given}"`} controls${kept}><a href="${address}">${label}</a></${player}>`;
 }
 
 /** Atom written as `<span data-atom>`: the text inside is its label, for readers only. */

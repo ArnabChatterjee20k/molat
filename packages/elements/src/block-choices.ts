@@ -127,9 +127,9 @@ export const slashChoices: readonly BlockChoice[] = [
     accepts: isImageLink,
     refusedValueMessage: "Enter an image link, like example.com/cat.png.",
   },
-  linkedFile("video", "Video", "▷", ["movie", "clip", "film", "mp4"], "Paste a link to a video file", "Enter a link to a video file, like example.com/clip.mp4."),
-  linkedFile("audio", "Audio", "♪", ["sound", "music", "recording", "podcast", "mp3"], "Paste a link to an audio file", "Enter a link to an audio file, like example.com/talk.mp3."),
-  linkedFile("file", "File", "⇩", ["attachment", "download", "document", "pdf", "upload"], "Paste a link to a file", "Enter a link to a file, like example.com/report.pdf."),
+  linkedFile("video_player", "Video", "▷", ["movie", "clip", "film", "mp4"], "Paste a link to a video file", "Enter a link to a video file, like example.com/clip.mp4."),
+  linkedFile("audio_player", "Audio", "♪", ["sound", "music", "recording", "podcast", "mp3"], "Paste a link to an audio file", "Enter a link to an audio file, like example.com/talk.mp3."),
+  linkedFile("file_download", "File", "⇩", ["attachment", "download", "document", "pdf", "upload"], "Paste a link to a file", "Enter a link to a file, like example.com/report.pdf."),
   // Chosen in the slash menu, it opens the table size grid; the args are the grid's starting size.
   {
     value: "table",

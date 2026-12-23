@@ -32,7 +32,7 @@ function schemaWith(definitions: readonly BlockDefinition[]): SchemaSpec {
 }
 
 const linkCard = lineBlock("link_card", (url) => url, (line) => (/^https?:\/\/\S+$/.test(line) ? line : null));
-const video = lineBlock("clip", (url) => url, (line) => (/^https:\/\/video\.example\/\S+$/.test(line) ? line : null));
+const video = lineBlock("video", (url) => url, (line) => (/^https:\/\/video\.example\/\S+$/.test(line) ? line : null));
 const figure = lineBlock("figure", (src) => `![](${src})`, (line) => /^!\[[^\]]*\]\(([^)\s]*)[^)]*\)$/.exec(line)?.[1] ?? null);
 /** Takes every line. */
 const anyLine = lineBlock("any_line", (text) => text, (line) => line);
@@ -51,7 +51,7 @@ function through(doc: Doc, writers: readonly BlockDefinition[], readers: readonl
 
 describe("a custom block's line read back", () => {
   test("a line another custom block takes too is written so it reads as its own block, in either order", () => {
-    const doc: Doc = { blocks: [atom("v1", "clip", "https://video.example/1"), atom("c1", "link_card", "https://video.example/2"), atom("c2", "link_card", "https://example.com/3")] };
+    const doc: Doc = { blocks: [atom("v1", "video", "https://video.example/1"), atom("c1", "link_card", "https://video.example/2"), atom("c2", "link_card", "https://example.com/3")] };
     const orders = [[linkCard, video], [video, linkCard]];
     for (const writers of orders) for (const readers of orders) expect(through(doc, writers, readers)).toEqual(doc);
     // The line stays for the one no other block takes.
@@ -71,8 +71,8 @@ describe("a custom block's line read back", () => {
   });
 
   test("two definitions of one type that read a line differently leave it out", () => {
-    const shout = lineBlock("clip", (url) => url, (line) => line.toUpperCase());
-    const doc: Doc = { blocks: [atom("v1", "clip", "https://video.example/1")] };
+    const shout = lineBlock("video", (url) => url, (line) => line.toUpperCase());
+    const doc: Doc = { blocks: [atom("v1", "video", "https://video.example/1")] };
     for (const blocks of [[video, shout], [shout, video]]) expect(through(doc, blocks)).toEqual(doc);
     expect(toMarkdown(doc, { blocks: [video, video] })).toBe("https://video.example/1\n");
   });
@@ -121,7 +121,7 @@ describe("a custom block's line read back", () => {
 const affixes = ["", "@", ":: ", "https://", "[", "[ ] ", "[x] ", "![](", "- ", "# ", "\\", "{>>", "&#104;", "a ", "| ", "`"];
 const pieces = ["a", "b", " ", "https://a.b/c", ")", "]", "[ ] ", "![x](y)", "<!-- b:p9 -->", "<!--", "-->", "\n", "\r", "\0", "\uFFFD", "\u2028", "\\", "`", "*", "_", "<b>", "<", ">", "&amp;", "{++", "++}{>>s:1 a:b<<}", "---", "===", "|", "#", "1. ", "\u2E2E", "é", "\uD83D", "__proto__", '"'];
 // No attr that holds a URL (`src`): those are checked, and dropped when unsafe (SPEC.md §7).
-const typeNames = ["constructor", "clip", "card", "tostring", "x", "note_1"];
+const typeNames = ["constructor", "video", "card", "tostring", "x", "note_1"];
 const attrNames = ["value", "constructor", "toString", "hasOwnProperty", "title", "type"];
 
 /** Lines that are Markdown syntax by themselves, or nearly. */

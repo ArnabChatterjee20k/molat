@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { Pair } from "./support/editor-pair.ts";
 
-describe.each(["video", "audio", "file"])("a %s two people edit at once", (type) => {
+describe.each(["video_player", "audio_player", "file_download"])("a %s two people edit at once", (type) => {
   const start = () => new Pair([{ id: "m", type, attrs: { src: "a.mp4", later: 1 } }, { id: "p", type: "paragraph", content: [{ text: "Under it" }] }]);
 
   it("keeps one's caption and the other's text and file, and each undoes only their own", () => {

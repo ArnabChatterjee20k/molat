@@ -334,9 +334,9 @@ function blockXml(block: Block, ctx: ExportContext, prefix = ""): string {
       return element("hr", { id });
     case "image":
       return imageXml(block, id, ctx);
-    case "video":
-    case "audio":
-    case "file":
+    case "video_player":
+    case "audio_player":
+    case "file_download":
       return textBlockXml("p", mediaAsText(block).content ?? [], id, ctx, prefix);
     case "chart":
       return chartXml(block, id, ctx);

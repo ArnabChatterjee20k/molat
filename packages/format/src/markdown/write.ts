@@ -73,9 +73,9 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   code_block: ["language"],
   horizontal_rule: noAttrs,
   image: ["src", "alt", "title", "width", "height", "align", "caption"],
-  video: ["src", "name", "caption"],
-  audio: ["src", "name", "caption"],
-  file: ["src", "name", "size", "caption"],
+  video_player: ["src", "name", "caption"],
+  audio_player: ["src", "name", "caption"],
+  file_download: ["src", "name", "size", "caption"],
   table: noAttrs,
 };
 
@@ -193,9 +193,9 @@ class MarkdownWriter {
         // An `<img>` tag is never offered to a custom block.
         return [isTakenLine(this.customBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
       }
-      case "video":
-      case "audio":
-      case "file":
+      case "video_player":
+      case "audio_player":
+      case "file_download":
         return [joinSpace(mediaHtml(block), id)];
       case "blockquote":
         return this.quote(block, path);
@@ -375,9 +375,9 @@ function isNative(block: Block, parentType: string | null): boolean {
       return !block.content && !block.children;
     case "image":
       return !block.content && !block.children && typeof attrs.src === "string";
-    case "video":
-    case "audio":
-    case "file":
+    case "video_player":
+    case "audio_player":
+    case "file_download":
       return isMediaBlock(block);
     case "blockquote":
       return hasChildren(block);

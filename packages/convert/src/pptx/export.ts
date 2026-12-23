@@ -256,9 +256,9 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
       case "image":
         figures.push({ kind: "image", block });
         break;
-      case "video":
-      case "audio":
-      case "file":
+      case "video_player":
+      case "audio_player":
+      case "file_download":
         line(mediaAsText(block).content ?? []);
         break;
       case "chart":

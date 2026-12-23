@@ -328,7 +328,7 @@ export class MolatBlockMenu extends EditorElement {
     const end = Math.min(rect.x + rect.width, window.innerWidth);
     this.#anchorBox.dataset.block = block.type;
     // In the middle of a block one line high, such as a file.
-    const isLine = block.type === "file" || (options.drawnIn === undefined && rect.height < 2 * BUTTON_SIZE);
+    const isLine = block.type === "file_download" || (options.drawnIn === undefined && rect.height < 2 * BUTTON_SIZE);
     const isBeside = !isLine && options.drawnIn !== undefined && Math.min(rect.width, rect.height) < ROOM_FOR_BUTTON && end + INSET + BUTTON_SIZE <= window.innerWidth;
     this.#anchorBox.style.left = `${isBeside ? end + INSET : Math.max(0, end - BUTTON_SIZE - INSET)}px`;
     this.#anchorBox.style.top = `${rect.y + (isLine ? Math.max(0, (rect.height - BUTTON_SIZE) / 2) : INSET)}px`;

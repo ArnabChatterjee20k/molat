@@ -224,8 +224,8 @@ describe("PPTX export", () => {
 
   it("writes a video, a sound and a file as a line with a link, or only words when it can't be followed", async () => {
     const parts = unzipText(await exportPptx(doc(
-      { id: "v", type: "video", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },
-      { id: "f", type: "file", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
+      { id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } },
+      { id: "f", type: "file_download", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
     )));
     expect(slidePart(parts, 1)).toMatch(/Video: clip\.mp4.* · Take two.*File: a\.pdf.* · 2 KB/s);
     expect(JSON.stringify(parts).match(/Take two/g)).toHaveLength(1);
@@ -234,7 +234,7 @@ describe("PPTX export", () => {
   });
 
   it("writes a video once on a slide of a table and pictures, in the cell or beside them", async () => {
-    const clip = (id: string): Block => ({ id, type: "video", attrs: { src: `https://a.b/${id}.mp4` } });
+    const clip = (id: string): Block => ({ id, type: "video_player", attrs: { src: `https://a.b/${id}.mp4` } });
     const cell: Block = { id: "cell", type: "table_cell", children: [clip("inside")] };
     const table: Block = { id: "t", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] };
     const parts = unzipText(await exportPptx(doc(table, image(pngDataUrl, "dot", 100, 50), clip("beside"))));

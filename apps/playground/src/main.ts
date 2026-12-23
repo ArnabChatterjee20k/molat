@@ -33,9 +33,9 @@ if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
 
 // Shown at `./?media`, so the page everyone opens first stays short.
 const media: Doc["blocks"] = [
-  { id: "clip", type: "video", attrs: { src: "./dusk.webm", name: "Dusk", caption: "A video plays when you press play, never before." } },
-  { id: "sound", type: "audio", attrs: { src: "./chime.mp3", name: "Chime" } },
-  { id: "list", type: "file", attrs: { src: "./packing-list.txt", name: "Packing list.txt", size: 71 } },
+  { id: "clip", type: "video_player", attrs: { src: "./dusk.webm", name: "Dusk", caption: "A video plays when you press play, never before." } },
+  { id: "sound", type: "audio_player", attrs: { src: "./chime.mp3", name: "Chime" } },
+  { id: "list", type: "file_download", attrs: { src: "./packing-list.txt", name: "Packing list.txt", size: 71 } },
 ];
 
 const welcome: Doc = {

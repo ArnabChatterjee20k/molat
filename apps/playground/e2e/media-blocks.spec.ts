@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
+import type { Block } from "@molat/engine";
 import { expect, test } from "./fixtures.ts";
 
 const sample = (name: string) => readFileSync(fileURLToPath(new URL(`../public/${name}`, import.meta.url)));
@@ -43,7 +44,7 @@ test.beforeEach(async ({ page, inputMode }) => {
   await page.waitForFunction(() => !!window.molatDemo);
 });
 
-for (const [type, label, address] of [["video", "video", "/dusk.webm"], ["audio", "audio", "/chime.mp3"], ["file", "file", "/packing-list.txt"]] as const) {
+for (const [type, label, address] of [["video_player", "video", "/dusk.webm"], ["audio_player", "audio", "/chime.mp3"], ["file_download", "file", "/packing-list.txt"]] as const) {
   test(`a link to ${label === "audio" ? "a sound" : `a ${label}`} goes in with the keyboard alone, for both people, and one undo takes it back`, async ({ page }) => {
     await caretAtEnd(page);
     await page.keyboard.type(`/${label}`);
@@ -189,7 +190,7 @@ test("a video and a file are uploaded and go in with their names, and another on
   await page.keyboard.type("/video");
   await page.keyboard.press("Enter");
   await choose("Upload a video", { name: "Dusk.webm", mimeType: "video/webm", buffer: sample("dusk.webm") });
-  await expect.poll(() => added(page, "video")).toEqual([{ src: expect.stringMatching(/\/assets\/playground-welcome\/1$/), name: "Dusk.webm" }]);
+  await expect.poll(() => added(page, "video_player")).toEqual([{ src: expect.stringMatching(/\/assets\/playground-welcome\/1$/), name: "Dusk.webm" }]);
   await expect.poll(() => page.locator("#pane-b video").last().evaluate((player: HTMLVideoElement) => player.videoWidth)).toBe(640);
   await shown(page, "list").locator(".molat-file-name").click();
   await pick(page, "Replace");
@@ -239,3 +240,57 @@ test("a file's button is inside its line, not in the margin", async ({ page }) =
   expect(box.x + box.width).toBeLessThanOrEqual(line.x + line.width);
   expect(Math.abs(box.y + box.height / 2 - line.y - line.height / 2)).toBeLessThan(2);
 });
+
+/** Selects one block with the focus in Ana's text. */
+const select = (page: Page, id: string) =>
+  page.evaluate((id) => {
+    const editor = window.molatDemo.a;
+    (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "blocks", blockIds: [id] } });
+  }, id);
+
+test("each in a row can be copied and pasted, and cut", async ({ page }) => {
+  const copies = (type: string) => page.evaluate((type) => {
+    // Where the caret is after a cut can be inside another block, such as the callout.
+    const inside = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...inside(block.children ?? [])]);
+    return inside(window.molatDemo.b.doc.blocks).filter((block) => block.type === type).map((block) => ({ ...block.attrs }));
+  }, type);
+  for (const [id, type] of [["photo", "image"], ["clip", "video_player"], ["sound", "audio_player"], ["list", "file_download"]] as const) {
+    const [original] = await copies(type);
+    await select(page, id);
+    await page.keyboard.press("ControlOrMeta+c");
+    await caretAtEnd(page);
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect.poll(async () => (await copies(type)).length, id).toBe(2);
+    const [, copy] = await copies(type);
+    expect({ ...copy, src: new URL(String(copy!.src), page.url()).pathname }).toEqual({ ...original, src: new URL(String(original!.src), page.url()).pathname });
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await copies(type)).length, id).toBe(1);
+    await select(page, id);
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect.poll(async () => (await copies(type)).length, id).toBe(0);
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect.poll(async () => (await copies(type)).length, id).toBe(1);
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => page.evaluate((id) => window.molatDemo.b.doc.blocks.some((block) => block.id === id), id)).toBe(true);
+  }
+});
+
+for (const key of ["Backspace", "Delete"]) {
+  test(`${key} takes out each in a row, and the caret never goes to the start of the document`, async ({ page }) => {
+    const has = (id: string) => page.evaluate((id) => window.molatDemo.b.doc.blocks.some((block) => block.id === id), id);
+    for (let round = 0; round < 4; round++) {
+      for (const id of ["photo", "clip", "sound", "list"]) {
+        await select(page, id);
+        await page.keyboard.press(key);
+        await expect.poll(() => has(id), id).toBe(false);
+        // Chrome may move the caret some time after the key.
+        await page.waitForTimeout(60);
+        expect(JSON.stringify(await selection(page)), `${id}, round ${round}`).not.toContain('"title"');
+        await page.keyboard.press("ControlOrMeta+z");
+        await expect.poll(() => has(id), id).toBe(true);
+      }
+    }
+  });
+}

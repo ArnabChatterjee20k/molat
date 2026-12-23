@@ -143,9 +143,9 @@ export async function uploadFile(uploader: ImageUploader, documentId: string, fi
   }
   if (!isAccepted(rule.accept, file)) return { ok: false, message: rule.messages.type };
   if (file.size > rule.maxBytes) return { ok: false, message: rule.messages.size };
-  const uploaded = await send(uploader, { documentId, name: file.name, kind: type }, file, rule.messages, isSafeMediaSrc);
+  const uploaded = await send(uploader, { documentId, name: file.name, kind: rule.kind }, file, rule.messages, isSafeMediaSrc);
   if (!uploaded.ok) return uploaded;
-  return { ok: true, attrs: { src: uploaded.url, ...(file.name ? { name: file.name } : {}), ...(type === "file" ? { size: file.size } : {}) } };
+  return { ok: true, attrs: { src: uploaded.url, ...(file.name ? { name: file.name } : {}), ...(type === "file_download" ? { size: file.size } : {}) } };
 }
 
 async function send(uploader: ImageUploader, context: Parameters<ImageUploader["upload"]>[1], file: File, messages: FileMessages, isSafe: (url: string) => boolean): Promise<Upload> {

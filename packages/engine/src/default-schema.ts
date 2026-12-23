@@ -15,7 +15,7 @@ const optionalString: AttrSpec = { default: null, validate: isStringOrNull };
 
 const mediaAttrs: Record<string, AttrSpec> = { src: requiredString, name: optionalString, caption: optionalString };
 
-const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "video", "audio", "file", "table", "callout"];
+const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "video_player", "audio_player", "file_download", "table", "callout"];
 const isPositiveInteger = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
 const flag: AttrSpec = { default: false, validate: (value) => typeof value === "boolean" };
 // A cell names the table_column it starts in; its place in the row follows that column (see tableGrid).
@@ -63,10 +63,10 @@ export const defaultSchemaSpec: SchemaSpec = {
         caption: optionalString,
       },
     },
-    video: { kind: "atom", attrs: mediaAttrs },
-    audio: { kind: "atom", attrs: mediaAttrs },
+    video_player: { kind: "atom", attrs: mediaAttrs },
+    audio_player: { kind: "atom", attrs: mediaAttrs },
     // A file to download; its size is in bytes.
-    file: { kind: "atom", attrs: { ...mediaAttrs, size: { default: null, validate: (value) => value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0) } } },
+    file_download: { kind: "atom", attrs: { ...mediaAttrs, size: { default: null, validate: (value) => value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0) } } },
     table: { kind: "container", children: ["table_caption", "table_column", "table_row"] },
     table_caption: { kind: "text" },
     table_column: {

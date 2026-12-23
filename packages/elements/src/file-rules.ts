@@ -1,8 +1,10 @@
 import type { Attrs, MediaType } from "@molat/engine";
-import { imageFileMessages, imageFileTypes, maxImageFileBytes, type FileMessages } from "./image-upload.ts";
+import { imageFileMessages, imageFileTypes, maxImageFileBytes, type FileMessages, type ImageUploader } from "./image-upload.ts";
 
 /** What someone may choose for a kind of block, and what they are told about it. */
 export interface FileRule {
+  /** What the backend is told the file is for; none for an image. */
+  readonly kind?: Parameters<ImageUploader["upload"]>[1]["kind"];
   /** Types and patterns, as a file field takes them; empty takes any file. */
   readonly accept: readonly string[];
   readonly maxBytes: number;
@@ -16,8 +18,9 @@ export interface FileRule {
 /** The largest video, sound or file taken, in bytes. A backend may set a lower limit of its own. */
 const maxMediaFileBytes = 100 * 1024 * 1024;
 
-function mediaRule(noun: string, article: string, accept: readonly string[], outdated: Attrs): FileRule {
+function mediaRule(kind: FileRule["kind"], noun: string, article: string, accept: readonly string[], outdated: Attrs): FileRule {
   return {
+    kind,
     accept,
     maxBytes: maxMediaFileBytes,
     uploadLabel: `Upload ${article} ${noun}`,
@@ -34,9 +37,9 @@ function mediaRule(noun: string, article: string, accept: readonly string[], out
 }
 
 export const mediaRules: Readonly<Record<MediaType, FileRule>> = {
-  video: mediaRule("video", "a", ["video/*"], { name: null }),
-  audio: mediaRule("audio file", "an", ["audio/*"], { name: null }),
-  file: mediaRule("file", "a", [], { name: null, size: null }),
+  video_player: mediaRule("video", "video", "a", ["video/*"], { name: null }),
+  audio_player: mediaRule("audio", "audio file", "an", ["audio/*"], { name: null }),
+  file_download: mediaRule("file", "file", "a", [], { name: null, size: null }),
 };
 
 /** The blocks that show a file someone links or uploads, by type. */

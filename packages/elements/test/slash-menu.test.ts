@@ -63,9 +63,9 @@ describe("<molat-slash-menu>", () => {
       "task_list",
       "horizontal_rule",
       "image",
-      "video",
-      "audio",
-      "file",
+      "video_player",
+      "audio_player",
+      "file_download",
       "table",
     ]);
   });
