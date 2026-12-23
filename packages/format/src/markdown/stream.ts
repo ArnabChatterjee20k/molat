@@ -3,7 +3,7 @@ import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } 
 import { ReadFailure } from "../draft.ts";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { BlockParser, type Block as ParsedBlock } from "./block-parser.ts";
-import { fromMarkdown } from "./read.ts";
+import { readMarkdownPart } from "./read.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
 export const DEFAULT_MAX_PENDING_LENGTH = 128 * 1024;
@@ -88,7 +88,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     if (ready === "") return null;
     const text = ready;
     ready = "";
-    const read = fromMarkdown(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] });
+    const read = readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] });
     if (!read.ok) return read.error;
     produced += countBlocks(read.value.blocks);
     if (produced > maxBlocks) {
