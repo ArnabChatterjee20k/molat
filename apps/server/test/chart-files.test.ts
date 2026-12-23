@@ -48,18 +48,18 @@ const slidesOf = (deck: Uint8Array): string => {
   return Object.keys(files).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).map((name) => strFromU8(files[name]!)).join("");
 };
 
-/** The real program, with a policy that lets it reach this test's host. */
-function writerFor(testHost: boolean, limits: Parameters<typeof createSlidesWriter>[0] = {}) {
-  if (!testHost) return createSlidesWriter(limits);
+/** The program's deck writing, with a policy that lets it reach this test's host. */
+function writerFor(testHost: boolean) {
+  if (!testHost) return createSlidesWriter();
   const program = join(folder, "write.ts");
   const source = (name: string) => JSON.stringify(new URL(`../src/${name}`, import.meta.url).href);
   writeFileSync(
     program,
-    `import { writeSlides } from ${source("write-slides.ts")};
+    `import { writeSlides } from ${source("slides-deck.ts")};
 import { publicChartFiles } from ${source("chart-files.ts")};
 await writeSlides(JSON.parse(process.argv[2]!), publicChartFiles({ resolve: async () => ["127.0.0.1"], isAllowedAddress: () => true, ports: [${port}] }));`,
   );
-  return createSlidesWriter(limits, program);
+  return createSlidesWriter({}, program);
 }
 const never = new AbortController().signal;
 
