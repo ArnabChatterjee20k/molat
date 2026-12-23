@@ -1,4 +1,5 @@
 import { createBlockId, findPlace, type Attrs, type BlockDefinition, type BlockId, type Block, type EditorController } from "@molat/engine";
+import { takesPaste } from "@molat/view";
 import "@ui-sdk/web/file-input";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
@@ -10,7 +11,7 @@ import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, removing, typedQuery, type TypedQuery } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
-import { forgetUpload, imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
+import { forgetUpload, fitWidth, imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader, type PictureSize } from "./image-upload.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { addressProblem, isNetworkPath, linkProblem, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
@@ -61,6 +62,8 @@ export class MolatSlashMenu extends SurfaceElement {
   #asking: BlockChoice | null = null;
   /** The "/query" typed for the choice being asked about, removed when its value is submitted. */
   #askedQuery: TypedQuery | null = null;
+  /** The image block the picture asked for goes in, instead of a new one. */
+  #replacedImage: BlockId | null = null;
   readonly #anchor = selectionAnchor(() => this.controller);
   readonly #errorId = uniqueId("molat-slash-prompt-error");
   #assets: ImageUploader | null = null;
@@ -68,7 +71,6 @@ export class MolatSlashMenu extends SurfaceElement {
   /** Counts uploads started: a chosen file's answer is dropped when the popover closed or another upload started. A pasted image is kept either way. */
   #uploadCount = 0;
   #pasteTarget: HTMLElement | null = null;
-  #isComposing = false;
   #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement; file: HTMLElement; status: HTMLElement };
 
   /**
@@ -126,6 +128,14 @@ export class MolatSlashMenu extends SurfaceElement {
     const custom = customBlockChoices(this.#blocks).filter((choice) => !seen.has(choice.value) && seen.add(choice.value));
     this.#choices = [...slashChoices, ...menus, ...custom];
     this.#renderAddedItems();
+  }
+
+  /** Asks for another picture for the image block `blockId`, by link or file. The block keeps its width, caption and alt text. */
+  replaceImage(blockId: BlockId): void {
+    const choice = this.#choices.find((candidate) => candidate.value === "image");
+    if (!choice) return;
+    this.#ask({ ...choice, label: "Replace image" }, null);
+    this.#replacedImage = blockId;
   }
 
   protected build(): void {
@@ -271,6 +281,7 @@ export class MolatSlashMenu extends SurfaceElement {
     const label = choice.input!.label;
     this.#asking = choice;
     this.#askedQuery = query;
+    this.#replacedImage = null;
     // A popover opened to report a background failure leaves focus in the text.
     if (keepsFocus) content.setAttribute("initial-focus", "none");
     else content.removeAttribute("initial-focus");
@@ -331,6 +342,7 @@ export class MolatSlashMenu extends SurfaceElement {
       return;
     }
     const documentId = this.documentId;
+    const replaced = this.#replacedImage;
     const count = ++this.#uploadCount;
     this.#showError(null);
     this.#setUploading(true);
@@ -351,7 +363,7 @@ export class MolatSlashMenu extends SurfaceElement {
       return;
     }
     const attrs = { src, width, height };
-    const isInserted = pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
+    const isInserted = replaced ? replacePicture(controller, replaced, src, result.image) : pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
     if (!isInserted) {
       forgetUpload(assets, src, documentId);
       if (isShown) this.#showError(messages.refused);
@@ -400,8 +412,7 @@ export class MolatSlashMenu extends SurfaceElement {
     const data = (event as ClipboardEvent).clipboardData;
     const controller = this.controller;
     const surface = this.#pasteTarget;
-    if (!this.assets || !controller || !data || !surface || this.#isComposing || isViewComposing(surface)) return;
-    if (isPasteForOtherElement(event, surface)) return;
+    if (!this.assets || !controller || !data || !surface || !takesPaste(surface, event)) return;
     const file = [...(data.files ?? [])].find((candidate) => candidate.type.startsWith("image/"));
     // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.
     if (!file || data.getData("text/plain")) return;
@@ -413,14 +424,6 @@ export class MolatSlashMenu extends SurfaceElement {
     const selection = controller.selection;
     const anchorId = selection.kind === "text" ? selection.head.blockId : (selection.blockIds[selection.blockIds.length - 1] ?? null);
     void this.#insertFile(file, null, followBlock(controller, anchorId));
-  };
-
-  readonly #onCompositionStart = (): void => {
-    this.#isComposing = true;
-  };
-
-  readonly #onCompositionEnd = (): void => {
-    this.#isComposing = false;
   };
 
   /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
@@ -450,14 +453,16 @@ export class MolatSlashMenu extends SurfaceElement {
       // The "/query" goes with the value, unless someone changed it while the field was open.
       const query = this.#queryStillThere(controller, this.#askedQuery);
       const insertedImage = choice.value === "image" ? watchInsertedImage(controller) : null;
-      const result = runEdit(controller, choice.command, args, removing(query));
-      const imageId = insertedImage?.stop() ?? null;
+      const replaced = this.#replacedImage;
+      const width = replaced ? findBlock(controller.doc, replaced)?.attrs?.width : undefined;
+      const result = replaced ? runEdit(controller, "setBlockAttrs", { blockId: replaced, attrs: { src: value, height: null } }) : runEdit(controller, choice.command, args, removing(query));
+      const imageId = insertedImage?.stop() ?? replaced;
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
         return;
       }
       // The page doesn't wait for the size: it is set on the block once the picture has loaded.
-      if (imageId) void sizeLinkedImage(controller, imageId);
+      if (imageId) void sizeLinkedImage(controller, imageId, typeof width === "number" ? width : undefined);
     }
     this.#asking = null;
     this.#askedQuery = null;
@@ -488,10 +493,7 @@ export class MolatSlashMenu extends SurfaceElement {
   #unwatchPaste(): void {
     const surface = this.#pasteTarget;
     surface?.removeEventListener("paste", this.#onPaste, true);
-    surface?.removeEventListener("compositionstart", this.#onCompositionStart, true);
-    surface?.removeEventListener("compositionend", this.#onCompositionEnd, true);
     this.#pasteTarget = null;
-    this.#isComposing = false;
   }
 
   protected connectSurface(controller: EditorController): void {
@@ -501,8 +503,6 @@ export class MolatSlashMenu extends SurfaceElement {
     if (this.#pasteTarget !== surface) {
       this.#unwatchPaste();
       surface.addEventListener("paste", this.#onPaste, true);
-      surface.addEventListener("compositionstart", this.#onCompositionStart, true);
-      surface.addEventListener("compositionend", this.#onCompositionEnd, true);
       this.#pasteTarget = surface;
     }
     if (!isReadOnly(controller)) menu.editor = editorTextAdapter(controller, surface, { isOpen: () => menu.open });
@@ -534,30 +534,6 @@ function imageSource(typed: string): string {
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
 }
 
-/** Whether the editor's view is composing: it knows in EditContext mode too, where there are no composition events. */
-function isViewComposing(surface: HTMLElement): boolean {
-  const editor = surface.closest("molat-editor") as (HTMLElement & { view?: { isComposing?: boolean } | null }) | null;
-  return editor?.view?.isComposing === true;
-}
-
-/**
- * Whether a paste came from something inside the surface that takes it itself: a form field, or the
- * element of a custom atom block (a field in its shadow root counts, so this reads the whole event path).
- * The same rule as the view's, which leaves these pastes alone.
- */
-function isPasteForOtherElement(event: Event, surface: HTMLElement): boolean {
-  // The menu may be pointed at the <molat-editor> rather than its text box: the text box (contenteditable when the
-  // view doesn't use EditContext) is the editor's own text, not another element.
-  const textBox = (surface.closest("molat-editor") as (HTMLElement & { view?: { dom?: Element } | null }) | null)?.view?.dom ?? null;
-  for (const target of event.composedPath()) {
-    if (target === surface || target === textBox) return false;
-    if (!(target instanceof Element)) continue;
-    if (target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
-    if (target.hasAttribute("data-block-id") && target.localName.includes("-") && target.getAttribute("contenteditable") === "false") return true;
-  }
-  return false;
-}
-
 /** Starts listening for the image block the next change inserts; `stop` ends it and returns that block's id, if any. */
 function watchInsertedImage(controller: EditorController): { stop(): BlockId | null } {
   let imageId: BlockId | null = null;
@@ -570,6 +546,12 @@ function watchInsertedImage(controller: EditorController): { stop(): BlockId | n
       return imageId;
     },
   };
+}
+
+/** Puts another picture in an image block. Returns whether it did. */
+function replacePicture(controller: EditorController, blockId: BlockId, src: string, size: PictureSize): boolean {
+  const width = findBlock(controller.doc, blockId)?.attrs?.width;
+  return runEdit(controller, "setBlockAttrs", { blockId, attrs: { src, ...fitWidth(size, typeof width === "number" ? width : undefined) } }).ok;
 }
 
 /** Inserts an image block after the block `anchorId` (or after its nearest ancestor that takes one), else at the end of the document. */

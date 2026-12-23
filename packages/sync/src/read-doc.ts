@@ -1,6 +1,7 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, field, isBlockId, isContainerType, isKindInDoubt, kindByContent, leftOutBlocks, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, readType, segmentInlines, textsOf, type BlockKind } from "./layout.ts";
+import { blocksOf, field, isBlockId, isContainerType, isJoined, isKindInDoubt, kindByContent, leftOutBlocks, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readStoredText, readTextPlace, readType, segmentInlines, textsOf, type BlockKind, type TextPlace } from "./layout.ts";
+import { claimantOf, homesOf, type LooseText, type StoredText } from "./joined-text.ts";
 import { comesBefore, createPlacer, textSortKeys, type SharedKey, type SortKey, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { placeholderOf } from "./placeholder.ts";
 import { shownContent, shownFormsOf } from "./shown-form.ts";
@@ -39,21 +40,37 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
   const refused: BlockId[] = [];
   /** Blocks whose stored kind is missing or not their type's. */
   const inDoubt = new Set<BlockId>();
+  const storedText = (id: BlockId): StoredText | undefined => readStoredText(entries.get(id));
+  const segmentAt = (place: TextPlace): Segment | undefined => texts.get(place.text)?.segmentOf(place.token);
+  const loose: LooseText[] = [];
+  /** The block that shows each segment. */
+  const shownBy = new Map<Segment, BlockId>();
+  for (const [text, shared] of texts) {
+    shared.all().forEach((segment, ordinal) => {
+      const claimant = claimantOf(segment, storedText);
+      if (claimant !== undefined) shownBy.set(segment, claimant);
+      else if (segment.boundary !== null && segment.length > 0) loose.push({ text, segment, ordinal });
+    });
+  }
+  const homes = homesOf(loose, storedText, segmentAt);
+  for (const [id, { text, token }] of homes) shownBy.set(texts.get(text)!.segmentOf(token)!, id);
   for (const [id, entry] of entries) {
     // A peer can put anything in the map; only Y.Maps are blocks.
     if (!(entry instanceof Y.Map)) continue;
     // Every block is stored with its parent (null at the top). A missing one is a value still on its
     // way (an update that arrived early deleted the old one): the block is not placed until it lands.
     if (!entry.has(field.parent)) continue;
+    const home = homes.get(id);
+    if (home === undefined && isJoined(entry)) continue;
     if (!isBlockId(id)) {
       refused.push(id);
       continue;
     }
     positions.set(id, { parent: readParent(entry), order: readOrder(entry) });
     if (isKindInDoubt(entry, schema)) inDoubt.add(id);
-    const place = readKind(entry) === "text" || inDoubt.has(id) ? readTextPlace(entry) : undefined;
-    const segment = place === undefined ? undefined : texts.get(place.text)?.segmentOf(place.token);
-    if (place !== undefined && segment?.boundary?.block === id) segments.set(id, { text: place.text, segment });
+    const place = readKind(entry) === "text" || inDoubt.has(id) ? (home ?? readTextPlace(entry)) : undefined;
+    const segment = place === undefined ? undefined : segmentAt(place);
+    if (place !== undefined && segment !== undefined && shownBy.get(segment) === id) segments.set(id, { text: place.text, segment });
   }
   const rankOf = (id: BlockId): { text: string; ordinal: number } | undefined => {
     const found = segments.get(id);
@@ -81,7 +98,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
   for (const [key, text] of texts) {
     const shown: TextBlockPosition[] = [];
     for (const segment of text.all()) {
-      const id = segment.boundary?.block;
+      const id = shownBy.get(segment);
       const placement = id === undefined ? undefined : placer.placementOf(id);
       if (id === undefined || placement?.isShown !== true || placement.after !== undefined || segments.get(id)?.segment !== segment || segments.get(id)?.text !== key) continue;
       shown.push({ id, parent: placement.parent, order: positions.get(id)!.order, sortsByText: readSortsByText(entries.get(id)!) });

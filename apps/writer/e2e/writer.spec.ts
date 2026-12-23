@@ -411,6 +411,18 @@ test("a dropped file is read like a chosen one, and files that are not skills ar
 
   await drop("ok.md", "---\nname: Dropped\n---\nBe kind.\n");
   await expect(popover.locator("#skill-preview-title")).toHaveText("Dropped");
+  // A file that is no skill closes the preview. Focus was on one of its buttons, and goes to the file button.
+  for (const button of ["#skill-install", "#skill-preview-close"]) {
+    await drop("ok.md", "---\nname: Dropped\n---\nBe kind.\n");
+    await expect(popover.locator("#skill-preview-title")).toHaveText("Dropped");
+    await popover.locator(button).focus();
+    await drop("notes.md", "Just some notes, no front matter.");
+    await expect(popover.locator("#skill-preview")).toBeHidden();
+    await expect(popover.locator("#skill-file-button")).toBeFocused();
+  }
+
+  await drop("ok.md", "---\nname: Dropped\n---\nBe kind.\n");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
   await popover.getByRole("button", { name: "Cancel" }).click();
   await expect(popover.locator("#skill-preview")).toBeHidden();
   await expect(popover.locator("#skills-installed")).toContainText("No skills installed yet.");
@@ -772,6 +784,34 @@ test("Draft, Check and Rewrite stay enabled while the agent works: focus stays o
   expect(await focusedLabel(page)).not.toBe("BODY");
   await expect(page.locator("#cancel")).toBeHidden();
 });
+
+for (const [command, status] of [["rewrite", "Rewriting…"], ["shorten", "Shortening…"], ["expand", "Expanding…"], ["continue", "Continuing…"]] as const) {
+  test(`pressing the ${command} button again while it is writing changes nothing`, async ({ page, inputMode }) => {
+    await openWriter(page, inputMode);
+    await page.evaluate(() => {
+      const counted = window as unknown as { modelRuns: number };
+      counted.modelRuns = 0;
+      window.molatWriter.useModel({
+        name: "slow-model",
+        isDemo: false,
+        async *run() {
+          counted.modelRuns++;
+          yield "Slowly";
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          yield " written.";
+        },
+      });
+    });
+    await page.locator('.molat-editor-surface [data-block-id="notes"]').click();
+    await page.locator(`#cmd-${command}`).focus();
+    for (let press = 0; press < 3; press++) await page.keyboard.press("Enter");
+    // Without the guard a second Rewrite finds the first one's suggestion and says so here; a second Expand starts writing.
+    expect(await page.locator("#status").textContent()).toBe(status);
+    expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+    await waitUntilIdle(page);
+    expect(await page.evaluate(() => (window as unknown as { modelRuns: number }).modelRuns)).toBe(1);
+  });
+}
 
 /** Double-clicks the first word of a block, as a person selects it. */
 async function selectFirstWord(page: Page, block: Locator): Promise<void> {

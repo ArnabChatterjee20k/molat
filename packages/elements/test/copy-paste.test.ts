@@ -2,10 +2,11 @@
 // Copying each kind of block and inline from <molat-editor> and pasting it back: it comes back as itself.
 import { chartBlock } from "@molat/charts";
 import { embedAttrsFor, embedBlock } from "@molat/embeds";
-import { createEditor, defineBlock, isTextRun, type Attrs, type Block, type BlockId, type Editor, type Inline } from "@molat/engine";
+import { createEditor, createSchema, defaultSchemaSpec, defineBlock, isTextRun, type Attrs, type Block, type BlockId, type Editor, type Inline } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { BLOCKS_TYPE } from "../../view/src/copied-blocks.ts";
 import { MolatEditor } from "../src/editor.ts";
 
 afterEach(() => document.body.replaceChildren());
@@ -95,16 +96,61 @@ function shape(block: Block, columns: readonly BlockId[] = []): unknown {
 }
 
 describe("copying from the editor and pasting back", () => {
-  for (const [name, block] of Object.entries(cases)) {
-    it(`keeps a ${name}`, () => {
+  for (const [name, block] of Object.entries(cases)) for (const form of ["the blocks", "HTML alone"]) {
+    it(`keeps a ${name}, with ${form} on the clipboard`, () => {
       const from = mount([line("before"), block, line("after")], "before");
       const data = copyAll(from.element);
+      if (form === "HTML alone") delete data[BLOCKS_TYPE];
       from.element.remove();
       const { element, controller } = mount([p("empty")], "empty");
       paste(element, data);
       expect(controller.doc.blocks.map((pasted) => shape(pasted))).toEqual([line("before"), block, line("after")].map((copied) => shape(copied)));
     });
   }
+
+  it("keeps what HTML can't say: a block of a type neither editor knows, with its extra fields and children, and a block's own", () => {
+    const newer: Block = { id: "n", type: "callout_v9", attrs: { tone: { deep: [1] } }, extra: { by: "v9" }, children: [p("in", { text: "x", marks: [{ type: "glow" }] })] };
+    const pinned: Block = { ...line("pinned"), extra: { pinned: true } };
+    const from = mount([pinned, newer, line("end")], "end");
+    const data = copyAll(from.element);
+    from.element.remove();
+    const { element, controller } = mount([p("empty")], "empty");
+    paste(element, data);
+    const withoutIds = ({ id: _, children, ...block }: Block): unknown => ({ ...block, ...(children ? { children: children.map(withoutIds) } : {}) });
+    expect(controller.doc.blocks.map(withoutIds)).toEqual([pinned, newer, line("end")].map(withoutIds));
+    controller.run("undo");
+    expect(controller.doc.blocks).toEqual([p("empty")]);
+  });
+
+  it("pastes a whole code block on an empty line as code, and into code as its text", () => {
+    const code = cases["code block"]!;
+    const from = mount([code], "x");
+    const data = copyAll(from.element);
+    from.element.remove();
+    const line = mount([p("empty")], "empty");
+    paste(line.element, data);
+    expect(line.controller.doc.blocks.map((pasted) => shape(pasted))).toEqual([shape(code)]);
+    line.element.remove();
+    const inCode = mount([{ ...code, content: [] }], "x");
+    paste(inCode.element, data);
+    expect(inCode.controller.doc.blocks.map((pasted) => shape(pasted))).toEqual([shape(code)]);
+  });
+
+  it("gives an editor made without headings and bold the text, and no block it can't display", () => {
+    const from = mount([cases.heading!, line("b")], "b");
+    const data = copyAll(from.element);
+    from.element.remove();
+    const { heading: _h, ...blocks } = defaultSchemaSpec.blocks;
+    const spec = { ...defaultSchemaSpec, blocks: Object.fromEntries(Object.entries(blocks).map(([type, block]) => [type, "children" in block && block.children ? { ...block, children: block.children.filter((child) => child !== "heading") } : block])), topLevel: defaultSchemaSpec.topLevel.filter((type) => type !== "heading") };
+    const at = { blockId: "empty", offset: 0 };
+    const controller = createEditor({ doc: { blocks: [p("empty")] }, schema: createSchema(spec), selection: { kind: "text", anchor: at, head: at } });
+    const element = document.createElement("molat-editor") as MolatEditor;
+    element.viewOptions = { schema: spec };
+    element.controller = controller;
+    document.body.append(element);
+    paste(element, data);
+    expect(controller.doc.blocks.map(({ type, content }) => ({ type, content }))).toEqual([{ type: "paragraph", content: [{ text: "Title" }] }, { type: "paragraph", content: [{ text: "b" }] }]);
+  });
 
   /** Cuts from one block's text to another's, and pastes that into an empty document. */
   function cutAndPaste(block: Block, from: readonly [BlockId, number], to: readonly [BlockId, number]): unknown[] {
@@ -137,7 +183,8 @@ describe("copying from the editor and pasting back", () => {
     const html = `<figure data-type="image"><img src="https://example.com/a.png"><figcaption>Cap</figcaption></figure><div data-type="image"><p>no image</p></div><div data-type="embed"><p>no address</p></div><div data-type="poll" data-attrs='{"question":"Q"}'>with it</div><div data-block-id="u" data-type="unheard" data-rendition=""><p>shown</p></div><p>by <span data-atom="unheard">@ana</span></p>`;
     paste(element, { "text/html": html, "text/plain": "plain" });
     const read = controller.doc.blocks.map((block) => (block.content ? block.content.map((inline) => (isTextRun(inline) ? inline.text : "?")).join("") : block.type));
-    expect(read).toEqual(["image", "Cap", "no image", "no address", "poll", "with it", "shown", "by @ana"]);
+    expect(read).toEqual(["image", "no image", "no address", "poll", "with it", "shown", "by @ana"]);
+    expect(controller.doc.blocks[0]!.attrs).toEqual({ src: "https://example.com/a.png", caption: "Cap" });
   });
 
   it("reads custom blocks when one is listed twice", () => {

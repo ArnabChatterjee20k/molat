@@ -18,7 +18,7 @@ export interface PageMeta {
 const HEAD_LIMIT = 256_000;
 
 /** The attributes of one start tag, e.g. '<meta name="a" content="b">'. First value wins; values are decoded. */
-function attributesOf(tag: string): Map<string, string> {
+export function attributesOf(tag: string): Map<string, string> {
   const attributes = new Map<string, string>();
   let at = tag.search(/[\s/>]/);
   if (at < 0) return attributes;

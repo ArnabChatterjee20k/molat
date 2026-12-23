@@ -93,6 +93,7 @@ import {
   MAX_INSERT_TEXT,
   readSlice,
   tooLarge,
+  type Slice,
 } from "./insert-content.ts";
 import {
   checkReviewedTextEdit,
@@ -145,7 +146,8 @@ export interface CommandArgs {
   replaceText: { readonly ranges: readonly TextRange[]; readonly text: string };
   deleteBackward: undefined;
   deleteForward: undefined;
-  deleteSelection: undefined;
+  /** A range leaves blocks and atoms the schema doesn't know in place, unless `removesUnknown`: a cut that has put them on the clipboard. While suggesting they always stay. */
+  deleteSelection: { readonly removesUnknown?: boolean } | undefined;
   replaceSelectedBlocks: undefined;
   splitBlock: undefined;
   joinBackward: undefined;
@@ -153,7 +155,8 @@ export interface CommandArgs {
   toggleMark: { readonly type: string; readonly attrs?: Attrs };
   setMark: { readonly type: string; readonly attrs?: Attrs };
   removeMark: { readonly type: string; readonly attrs?: Attrs };
-  setBlockType: { readonly type: string; readonly attrs?: Attrs };
+  /** Makes the selected text blocks, or `blockId`, blocks of `type` with just these `attrs`. */
+  setBlockType: { readonly type: string; readonly attrs?: Attrs; readonly blockId?: BlockId };
   toggleList: { readonly type: string };
   /**
    * Puts the selected blocks in a container of `type` with `attrs`, or takes them out of the one they are in. When they are
@@ -162,12 +165,18 @@ export interface CommandArgs {
   toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId };
   /** Ticks or unticks the to-do items of the selection, or `blockId`. Ticks all of them unless all are ticked. */
   toggleChecked: { readonly blockId?: BlockId } | undefined;
+  /** Sets these attrs of the block `blockId` and keeps its others. `null` takes an attr off. */
+  setBlockAttrs: { readonly blockId: BlockId; readonly attrs: Attrs };
   indent: undefined;
   outdent: undefined;
   insertHardBreak: undefined;
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
-  /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
-  insertContent: { readonly blocks: readonly Block[] };
+  /**
+   * Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. `isCopied`: they are from
+   * `copiedBlocks`, so what the schema doesn't know in them is kept (except while suggesting), and a whole block pasted
+   * in an empty default block takes its place.
+   */
+  insertContent: { readonly blocks: readonly Block[]; readonly isCopied?: boolean };
   /**
    * Moves the text between two points, or with `isCopy` a copy of it, to the caret `to`, as one undo step, and selects
    * it there. Moved text keeps its comments and suggestions; a copy has neither. Refused when `to` is within the text.
@@ -610,6 +619,15 @@ function fitsType(d: Draft, content: readonly Inline[], spec: BlockSpec): boolea
 
 /** Appends a text block's content to another text block, then removes containers left empty. Returns where the two texts meet. */
 function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
+  const ticked = itemToTick(d, sourceId, targetId);
+  const joined = joinTextOnly(d, sourceId, targetId);
+  // A suggested join moves nothing yet, so the tick stays too.
+  if (ticked === null || blockOf(view(d), sourceId)) return joined;
+  setTicked(d, block(d, ticked), true);
+  return joined;
+}
+
+function joinTextOnly(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   const parentId = parentOf(d, sourceId);
   if (d.suggest) {
     const target = block(d, targetId);
@@ -643,6 +661,48 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   removeEmptyAncestors(d, parentId);
   if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, targetId);
   return { blockId: targetId, offset: joinOffset };
+}
+
+/**
+ * The unticked item that holds only the empty line `targetId`, when the text of the ticked item right after it, `sourceId`,
+ * is about to join that line: Enter at the start of a ticked item leaves the two like that, and the tick goes with the text.
+ */
+function itemToTick(d: Draft, sourceId: BlockId, targetId: BlockId): BlockId | null {
+  const from = itemStartingWith(d, sourceId);
+  const to = itemStartingWith(d, targetId);
+  if (from === null || to === null || from === to || parentOf(d, sourceId) !== from || parentOf(d, targetId) !== to || parentOf(d, from) !== parentOf(d, to)) return null;
+  const item = block(d, to);
+  const isEmptyLine = d.suggest ? skipDeletedText(block(d, targetId).content!, 0, 1) >= lengthOf(d, targetId) : lengthOf(d, targetId) === 0;
+  return isChecked(block(d, from)) && !isChecked(item) && isEmptyLine && keptChildren(d, item).length === 1 ? to : null;
+}
+
+/** Ticks or unticks an item. Back to exactly what it was, so that suggestion mode takes its suggestion back. */
+function setTicked(d: Draft, item: Block, isNowTicked: boolean): void {
+  const before = item.suggestion?.previous;
+  const isBack = before?.blockType === item.type && (ownValue(before.attrs, "checked") === true) === isNowTicked;
+  const { checked: _checked, ...others } = item.attrs ?? {};
+  step(d, {
+    type: "set_block",
+    blockId: item.id,
+    attrs: isBack ? before.attrs ?? {} : isNowTicked ? { ...others, checked: true } : others,
+    // Taken back directly, by anyone, the suggested change is gone too.
+    ...(isBack && !d.suggest ? { suggestion: withoutChange(item.suggestion!) } : {}),
+  });
+}
+
+/**
+ * Backspace at the start of a ticked item below an empty one: takes Enter back at once. Moving the text out of the list first, as
+ * for any other item, would lose the tick. While suggesting only for the actor's own Enter, which can be taken back for real.
+ */
+function joinsWithTick(d: Draft, textId: BlockId, itemId: BlockId): BlockId | null {
+  const items = siblingsOf(view(d), parentOf(d, itemId));
+  const above = items.slice(0, placeOf(view(d), itemId)!.index).findLast((item) => !(d.suggest ? isGone : isFormerPlace)(item));
+  const line = above && isItem(d, above.id) ? keptChildren(d, above)[0] : undefined;
+  if (!line?.content || itemToTick(d, textId, line.id) === null) return null;
+  if (!d.suggest) return line.id;
+  const { suggestion } = block(d, textId);
+  const isOwnEnter = suggestion !== undefined && isOwnSuggestion(suggestion, d.suggest.actor) && (suggestion.kind === "insert" || (suggestion.kind === "split" && suggestion.from === line.id));
+  return isOwnEnter ? line.id : null;
 }
 
 /**
@@ -995,11 +1055,16 @@ function isExactlyUnknownAtom(d: Draft, from: Point, to: Point): boolean {
  * range, before any atom kept there. `isExplicit` is Backspace, Delete or deleteSelection: a range
  * that is exactly one unknown atom is removed then; typing, Enter and inserts leave it.
  */
-function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void {
+function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true, removesUnknown = false): void {
+  const removes = removesUnknown && !d.suggest;
+  const removeInline = (blockId: BlockId, offset: number, length: number): void => {
+    if (removes) step(d, { type: "remove_inline", blockId, offset, length });
+    else removeInlineKeepingUnknownAtoms(d, blockId, offset, length);
+  };
   if (from.blockId === to.blockId) {
     const hasRange = to.offset > from.offset;
     if (isExplicit && isExactlyUnknownAtom(d, from, to)) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: 1 });
-    else if (hasRange) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, to.offset - from.offset);
+    else if (hasRange) removeInline(from.blockId, from.offset, to.offset - from.offset);
     // A suggested deletion leaves the text in place: the caret goes after it, where a replacement is typed.
     setCaret(d, d.suggest && hasRange ? { blockId: from.blockId, offset: to.offset - d.suggest.removedCount } : from);
     return;
@@ -1017,11 +1082,11 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   }
   // While suggesting, the whole range is one suggestion: one deletion id, its join, and the text typed in its place.
   const deletion = d.suggest ? startRangeDeletion(d.suggest) : undefined;
-  if (to.offset > 0) removeInlineKeepingUnknownAtoms(d, to.blockId, 0, to.offset);
+  if (to.offset > 0) removeInline(to.blockId, 0, to.offset);
   // While suggesting: how much of the last block's range is still there, struck (the rest was the actor's own text, removed).
   const toStruck = d.suggest && to.offset > 0 ? to.offset - d.suggest.removedCount : 0;
   const fromLength = lengthOf(d, from.blockId);
-  if (fromLength > from.offset) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, fromLength - from.offset);
+  if (fromLength > from.offset) removeInline(from.blockId, from.offset, fromLength - from.offset);
   // Tables holding either end keep their rows and cells: covered cells and captions are emptied.
   const partTables = new Set<BlockId>();
   for (const end of [from.blockId, to.blockId]) {
@@ -1038,10 +1103,10 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
     else if (d.suggest && isGone(current)) current = nextBlock(view(d), current.id, true);
-    else if (!specOf(d, current.type)) {
+    else if (!removes && !specOf(d, current.type)) {
       keepsUnknown = true;
       current = nextBlock(view(d), current.id, true);
-    } else if (unknownBlockIn(d, current) || hasUnknownAtom(d, current) || holdsUnknownAtom(d, current)) {
+    } else if (!removes && (unknownBlockIn(d, current) || hasUnknownAtom(d, current) || holdsUnknownAtom(d, current))) {
       // A table kept for what it holds is a table the range only partly covers: its columns, rows and cells stay, and cells are emptied.
       if (current.type === "table") partTables.add(current.id);
       // A text block kept for an unknown atom keeps only the atoms.
@@ -1149,13 +1214,13 @@ function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" |
   if (point) setCaret(d, point);
 }
 
-function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", isExplicit = true): void {
+function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", isExplicit = true, removesUnknown = false): void {
   const selection = d.selection;
   if (!selection) return notApplicable("Nothing is selected.");
   if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
-  deleteRange(d, from, to, isExplicit);
+  deleteRange(d, from, to, isExplicit, removesUnknown);
 }
 
 /**
@@ -1596,7 +1661,11 @@ function joinBackwardCommand(d: Draft): void {
   if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
     return notApplicable("The caret is at the start of a table cell.");
   }
-  if (isFirst && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
+  if (isFirst && isItem(d, place.parentId)) {
+    const above = joinsWithTick(d, id, place.parentId!);
+    if (above !== null) return setCaret(d, joinText(d, id, above));
+    return liftItem(d, place.parentId!);
+  }
   if (before >= 0) {
     const previous = siblingsOf(view(d), place.parentId)[before]!;
     if (specOf(d, previous.type)?.kind === "atom") {
@@ -1684,14 +1753,21 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
-    const itemType = shellOf(view(d), itemId)!.type;
+    // Without its children: reading those here would copy the whole list again for each line of inserted text.
+    const item = shellOf(view(d), itemId)!;
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
     if (exitsEmptyItem && isEmptyLine && keptChildren(d, peekBlock(view(d), itemId)!).every((child) => child.id === target.id || isJoinedOut(d, child, itemId))) return liftItem(d, itemId);
+    const listId = parentOf(d, itemId)!;
+    const isAtStart = d.suggest ? skipDeletedText(target.content!, offset, -1) === 0 && target.suggestion?.kind !== "join" : offset === 0;
+    // At the start of a ticked item the tick goes with the text: the item left above is a new, empty one to the reader.
+    // Where someone else suggested a change to the item, no other can be suggested, so it stays.
+    const isOthers = d.suggest && item.suggestion && !isOwnSuggestion(item.suggestion, d.suggest.actor);
+    const movesTick = isAtStart && !isEmptyLine && place.index === 0 && isChecked(item) && !isOthers;
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
-    const listId = parentOf(d, itemId)!;
     const newItemId = newBlockId(d);
-    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, children: [] } });
+    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
+    if (movesTick) setTicked(d, item, false);
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
     setCaret(d, { blockId: newTextId, offset: 0 });
@@ -1733,7 +1809,11 @@ function setBlockTypeCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const attrs = args.attrs;
   if (!isAttrsArg(attrs)) return badArgs("setBlockType", "attrs must be an object.", "Pass attrs as a JSON object.");
-  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
+  const blockId = args.blockId;
+  if (blockId !== undefined && (typeof blockId !== "string" || specOf(d, blockOf(view(d), blockId)?.type ?? "")?.kind !== "text")) {
+    return badArgs("setBlockType", "blockId must be the id of a text block.", "Pass the id of a text block in the document, or leave it out.");
+  }
+  const ids = (blockId === undefined ? selectedTextBlocks(d) : [blockId]).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
   // While suggesting, text suggested to join a block takes that block's type, so that is the one to change.
   const hosts = d.suggest ? new Set(ids.map((id) => joinHost(view(d), block(d, id))?.id ?? id)) : ids;
@@ -1829,13 +1909,22 @@ function toggleCheckedCommand(d: Draft, args: Record<string, unknown>): void {
   if (items.length === 0) return notApplicable("No to-do item is selected.", "Put the caret in a to-do item, or pass blockId.");
   const willBeChecked = !items.every(isChecked);
   for (const item of items) {
-    if (isChecked(item) === willBeChecked) continue;
-    const before = item.suggestion?.previous;
-    // Back to exactly what it was, so that suggestion mode takes its suggestion back.
-    const isBack = before?.blockType === item.type && (ownValue(before.attrs, "checked") === true) === willBeChecked;
-    const { checked: _checked, ...others } = item.attrs ?? {};
-    step(d, { type: "set_block", blockId: item.id, attrs: isBack ? before.attrs ?? {} : willBeChecked ? { ...others, checked: true } : others });
+    if (isChecked(item) !== willBeChecked) setTicked(d, item, willBeChecked);
   }
+}
+
+function setBlockAttrsCommand(d: Draft, args: Record<string, unknown>): void {
+  const { blockId, attrs } = args;
+  if (typeof blockId !== "string" || !isKept(d, blockId)) return badArgs("setBlockAttrs", "blockId must be the id of a block in the document.", "Pass { blockId, attrs }.");
+  if (typeof attrs !== "object" || attrs === null || Array.isArray(attrs)) return badArgs("setBlockAttrs", "attrs must be an object.", "Pass { blockId, attrs: { ... } }.");
+  const before = block(d, blockId).attrs ?? {};
+  const after = Object.fromEntries(Object.entries({ ...before, ...attrs }).filter(([name, value]) => value !== null || !Object.hasOwn(attrs, name))) as Attrs;
+  if (!attrsEqual(before, after)) step(d, { type: "set_block", blockId, attrs: after });
+}
+
+/** What is left of a block's suggestion once its suggested type and attrs are taken back: a move, or nothing. */
+function withoutChange({ previous: _previous, ...others }: BlockSuggestion): BlockSuggestion | null {
+  return others.kind === "move" ? others : null;
 }
 
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
@@ -2165,7 +2254,7 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
 }
 
 function insertContentCommand(d: Draft, args: Record<string, unknown>): void {
-  const slice = readSlice(args);
+  const slice: Slice = { ...readSlice(args), isCopied: args.isCopied === true };
   if (slice.blocks.length === 0) return;
   replaceSelectionWithCaret(d);
   const point = requireCaret(d);
@@ -2799,7 +2888,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   replaceText: replaceTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
-  deleteSelection: (d: Draft) => deleteSelectionCommand(d),
+  deleteSelection: (d: Draft, args: Record<string, unknown>) => deleteSelectionCommand(d, "before", true, args.removesUnknown === true),
   replaceSelectedBlocks: replaceSelectedBlocksCommand,
   splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
@@ -2814,6 +2903,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   toggleList: toggleListCommand,
   toggleContainer: toggleContainerCommand,
   toggleChecked: toggleCheckedCommand,
+  setBlockAttrs: setBlockAttrsCommand,
   indent: indentCommand,
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,
@@ -3227,6 +3317,12 @@ export function replayAroundLater(
   const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
+    undone.push({ id: state.history.length + undone.length, applied });
+    mirrors.push(undefined);
+  }
+  const retyped = matchItemTypes(draft, undone.map((link) => link.applied.op));
+  if (!retyped.ok) return conflict(retyped.error);
+  for (const applied of retyped.value) {
     undone.push({ id: state.history.length + undone.length, applied });
     mirrors.push(undefined);
   }
@@ -3649,6 +3745,38 @@ function hasPlainText(line: Block, ranges: readonly KeptRange[]): boolean {
   return false;
 }
 
+/**
+ * Gives the items of a list whose type a replay changed the type that list takes, and an item whose
+ * type it changed the one its list takes: others can have added or moved items since (#755).
+ */
+function matchItemTypes(draft: Draft, undone: readonly Operation[]): Result<AppliedOperation[]> {
+  const { listItems } = draft.state.schema;
+  const itemTypes = new Set(listItems.values());
+  const lists = new Set<BlockId>();
+  for (const op of undone) {
+    if (op.type === "set_block" && op.blockType !== undefined && listItems.has(op.blockType)) lists.add(op.blockId);
+    // The item itself, given its type back or put back itself.
+    const id = op.type === "insert_block" ? op.block.id : op.type === "set_block" || op.type === "move_block" ? op.blockId : null;
+    const item = id === null ? undefined : peekBlock(view(draft), id);
+    if (!item || !itemTypes.has(item.type)) continue;
+    const parentId = placeOf(view(draft), item.id)?.parentId;
+    if (parentId) lists.add(parentId);
+  }
+  const applied: AppliedOperation[] = [];
+  for (const id of lists) {
+    const list = peekBlock(view(draft), id);
+    const itemType = list && listItems.get(list.type);
+    if (!itemType) continue;
+    for (const item of list.children ?? []) {
+      if (item.type === itemType || !itemTypes.has(item.type)) continue;
+      const result = addOperation(draft, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
+      if (!result.ok) return result;
+      applied.push(result.value);
+    }
+  }
+  return ok(applied);
+}
+
 /** How many texts of a step that weren't found are looked for in the document. */
 const LOST_TEXT_LIMIT = 8;
 
@@ -3804,6 +3932,12 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
+    undone.push({ id: history.length + undone.length, applied });
+    mirrors.push(undefined);
+  }
+  const retyped = matchItemTypes(draft, undone.map((link) => link.applied.op));
+  if (!retyped.ok) return conflict(retyped.error);
+  for (const applied of retyped.value) {
     undone.push({ id: history.length + undone.length, applied });
     mirrors.push(undefined);
   }

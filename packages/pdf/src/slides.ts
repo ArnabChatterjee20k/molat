@@ -1,7 +1,7 @@
 // Molat Doc → PDF with one 16:9 page per slide. Slides come from toSlides, the same split as the
 // presentation element and the PPTX export. Speaker notes are drawn only on notes pages, when asked for.
 import { loadChartFiles, resolveChartSources } from "@molat/charts";
-import { withSuggestionsResolved } from "@molat/engine";
+import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import { createFontSet } from "./fonts/faces.ts";
@@ -51,7 +51,7 @@ const repeatedTitleRoom = 24;
 export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
   checkExportSize(input);
   // As in exportPdf: a chart that follows a table is drawn with the table's data as it is now.
-  const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"), { maxCharacters: maxTextLength });
+  const doc = withContentsWritten(resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"), { maxCharacters: maxTextLength }));
   checkExportSize(doc);
   const level = options.headingLevel;
   const slides = toSlides(doc, {
