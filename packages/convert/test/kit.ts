@@ -319,3 +319,31 @@ export function zipWithDeflatedEntry(base: Uint8Array, name: string, deflated: U
   }
   return zip;
 }
+
+export const odfNamespaces =
+  'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" ' +
+  'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" ' +
+  'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" ' +
+  'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" ' +
+  'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"';
+
+export interface OdtFixtureParts {
+  /** Inner XML of `<office:text>`. */
+  readonly body: string;
+  readonly automaticStyles?: string;
+  readonly fonts?: string;
+  /** Inner XML of `<office:styles>` in styles.xml. */
+  readonly styles?: string;
+  readonly files?: Readonly<Record<string, Uint8Array>>;
+}
+
+/** Packs hand-written OpenDocument XML into an .odt, the way LibreOffice lays out a package. */
+export function buildOdt({ body, automaticStyles = "", fonts = "", styles = "", files = {} }: OdtFixtureParts): Uint8Array {
+  const xml = (root: string, inner: string) => strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n<office:${root} ${odfNamespaces} office:version="1.3">${inner}</office:${root}>`);
+  return zipSync({
+    mimetype: [strToU8("application/vnd.oasis.opendocument.text"), { level: 0 }],
+    "content.xml": xml("document-content", `<office:font-face-decls>${fonts}</office:font-face-decls><office:automatic-styles>${automaticStyles}</office:automatic-styles><office:body><office:text>${body}</office:text></office:body>`),
+    "styles.xml": xml("document-styles", `<office:styles>${styles}</office:styles>`),
+    ...files,
+  });
+}
