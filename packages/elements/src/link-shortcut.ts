@@ -8,7 +8,7 @@ import { canEditLink, linkHint } from "./formatting.ts";
  * Opens `host`'s link popover on Mod+K in `surface`. With no popover for this editor the key is left to
  * the browser; where no link can go it is still taken, so it never jumps to the browser's search box.
  */
-export function listenForLinkShortcut(host: Element, surface: HTMLElement, controller: EditorController): void {
+export function listenForLinkShortcut(host: Element, surface: HTMLElement, controller: EditorController, view: { readDOMSelection(): void } | null = null): void {
   surface.addEventListener("keydown", (event) => {
     // Only from the text itself: a field inside a custom block keeps its own keys.
     if (event.target !== surface || event.defaultPrevented || event.isComposing || !matchesShortcut(event, linkHint.shortcut!)) return;
@@ -16,6 +16,8 @@ export function listenForLinkShortcut(host: Element, surface: HTMLElement, contr
     const popover = findLinkPopover(host, controller, false);
     if (!popover) return;
     event.preventDefault();
+    // Words selected just before the key may not have reached the model yet.
+    view?.readDOMSelection();
     if (canEditLink(controller)) popover.edit();
   });
 }

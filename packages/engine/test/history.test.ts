@@ -517,13 +517,14 @@ describe("undo per actor", () => {
 
     it.each(["auto", "mapped"] as const)("keeps the redone text that lands where the user deleted up to their typing, past it (%s)", (path) => {
       // As above, with "w" between "Z" and the typing: the typing's start was past "Z", not at it.
+      // "Z" was before "w", so that is where "wa" goes back.
       let state = edit(stateOf("<p>xwy</p>"), agent, { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "Z" }] }, 0);
       state = edit(state, ann, { type: "insert_inline", blockId: "b1", offset: 3, inlines: [{ text: "abc" }] }, 1000);
       state = must(undo(state, agent, { time: 2000 })).state;
       state = edit(state, ann, { type: "remove_inline", blockId: "b1", offset: 1, length: 2 }, 5000);
       state = must(redo(state, agent, { time: 6000 })).state;
       expect(render(state.doc)).toBe("<p>xZbcy</p>");
-      expect(undoAll(state, path)).toEqual(["<p>xwaZbcy</p>", "<p>xwZy</p>"]);
+      expect(undoAll(state, path)).toEqual(["<p>xZwabcy</p>", "<p>xZwy</p>"]);
     });
   });
 
@@ -667,21 +668,21 @@ describe("text restored just before a range the undo removes (#214)", () => {
     state = remove(state, agent2, 4, 2000);
     state = must(undo(state, agent, { time: 3000 })).state;
     state = must(undo(state, agent2, { time: 4000 })).state;
-    expect(render(state.doc)).toBe("<p>0123CbQ</p>");
+    expect(render(state.doc)).toBe("<p>0123bCQ</p>");
     state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
-    expect(show(state)).toBe("<p>0123Cb|</p>");
+    expect(show(state)).toBe("<p>0123bC|</p>");
   });
 
-  it.each(["auto", "mapped"] as const)("undo keeps the text other actors put back in a different order (ab: a and b removed and put back) (%s)", (path) => {
+  it.each(["auto", "mapped"] as const)("undo keeps the text other actors put back, each where it was (ab: a and b removed and put back) (%s)", (path) => {
     let state = stateOf("<p>ab|</p>");
     state = type(state, "Q", 0);
     state = remove(state, agent, 0, 1000);
     state = remove(state, agent2, 0, 2000);
     state = must(undo(state, agent, { time: 3000 })).state;
     state = must(undo(state, agent2, { time: 4000 })).state;
-    expect(render(state.doc)).toBe("<p>baQ</p>");
+    expect(render(state.doc)).toBe("<p>abQ</p>");
     state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
-    expect(show(state)).toBe("<p>ba|</p>");
+    expect(show(state)).toBe("<p>ab|</p>");
   });
 
   // From review of #229: the user types abcd, the agent removes a (at the range start), another
