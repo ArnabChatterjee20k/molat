@@ -50,6 +50,16 @@ const noteOf = (element: MolatChart): { text: string; isShown: boolean } => {
   return { text: note.textContent!, isShown: !note.hidden };
 };
 
+describe("a chart that follows a URL", () => {
+  it("draws the data the block stores, without a note", () => {
+    const { editor, chartElement } = mount();
+    editor.apply({ ops: [{ type: "set_block", blockId: "c", attrs: { spec, csv: "Region,Sales\nWest,7\n", source: { url: "https://data.example/sales.csv" } } }], actor: user });
+    expect(dataOf(chartElement())).toContain("West");
+    expect(chartElement().sourceState).toBeNull();
+    expect(noteOf(chartElement()).isShown).toBe(false);
+  });
+});
+
 describe("a chart that follows a table", () => {
   it("draws the table, not the stored data, and redraws when a cell changes", () => {
     const { editor, chartElement } = mount();
