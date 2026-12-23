@@ -44,7 +44,8 @@ function parseShallow(html: string): Document {
     open--;
     closeTag();
   };
-  new Parser(handler).end(html);
+  // HTML can't hold a NUL character: LibreOffice ends what it copies with one.
+  new Parser(handler).end(html.replaceAll("\0", ""));
   return handler.root;
 }
 

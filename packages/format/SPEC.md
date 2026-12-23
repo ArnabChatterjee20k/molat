@@ -294,7 +294,8 @@ and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
 shading, so it is dropped), monospace font → code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
-the document, and comments, `<style>` and Office tags are dropped.
+the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
+document each must become, is in `test/fixtures/clipboard/`.
 
 A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
 from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
