@@ -443,9 +443,13 @@ function withoutLongTables(body: SlideContent, area: Box, ctx: PackageContext): 
   const figures = visibleFigures(body, ctx);
   const tables = figures.flatMap((figure) => (figure.kind === "table" ? [figure.table] : []));
   const heightAt = (size: number) => tables.reduce((sum, table) => sum + tableHeight(table, area.cx, size), gap * (tables.length - 1));
-  if (tables.length === 0 || heightAt(smallestTableSize) <= area.cy) return { body, more: [] };
+  if (tables.length === 0) return { body, more: [] };
   const others = figures.filter((figure) => figure.kind !== "table");
-  const above = body.lines.some((line) => line.content.length > 0 || line.bullet) ? textHeight(body.lines, area.cx) + gap : 0;
+  const height = body.lines.some((line) => line.content.length > 0 || line.bullet) ? textHeight(body.lines, area.cx) : 0;
+  const above = height > 0 ? height + gap : 0;
+  // A table that fits alone can still be too high for the place it gets beside a chart or text.
+  const fits = () => placeOnSlide(area, height, figures).figures.every(({ box }) => box.y + box.cy <= area.y + area.cy);
+  if (heightAt(smallestTableSize) <= area.cy && (above + others.length === 0 || fits())) return { body, more: [] };
   const room = others.length === 0 && above <= area.cy * 0.4 ? area.cy - above : 0;
   const parts = tables.flatMap((table, index) => splitTable(table, area.cx, longTableSize, index === 0 ? room : 0, area.cy));
   const slides = parts.flatMap((table): SlideFigure[] => (table ? [{ kind: "table", table }] : []));
@@ -585,6 +589,13 @@ async function loadImages(images: readonly Block[], ctx: PackageContext, loadIma
   });
 }
 
+const placeOnSlide = (area: Box, height: number, figures: readonly SlideFigure[]) =>
+  placeFigures(
+    area,
+    height,
+    figures.map((figure) => ({ ...figure, tableHeight: figure.kind === "table" ? (width: number, size: number) => tableHeight(figure.table, width, size) : null })),
+  );
+
 function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelationships, ctx: PackageContext): string {
   let shapeId = 1;
   let shapes = "";
@@ -603,11 +614,7 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
       if (figure.kind === "image") shapes += pictureXml(++shapeId, figure.block, slot, rels, ctx);
     });
   } else {
-    const placed = placeFigures(
-      area,
-      hasText ? textHeight(content.lines, area.cx) : 0,
-      figures.map((figure) => ({ ...figure, tableHeight: figure.kind === "table" ? (width: number, size: number) => tableHeight(figure.table, width, size) : null })),
-    );
+    const placed = placeOnSlide(area, hasText ? textHeight(content.lines, area.cx) : 0, figures);
     if (hasText) shapes += textXml(placed.text);
     for (const { figure, box, size } of placed.figures) {
       if (figure.kind === "table") {

@@ -1568,7 +1568,7 @@ molat-editor figure img {
 
 .molat-slide-media .molat-slide-body img {
   max-height: 88cqh;
-  object-fit: contain;
+  object-position: center;
 }
 
 /* Keys change slides instantly; a click or a tap crossfades. */

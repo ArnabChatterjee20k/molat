@@ -312,6 +312,16 @@ describe("crowded PowerPoint slides (the review of #933)", () => {
     }
   });
 
+  it("gives a table its own slide when it is too high for its place beside a chart", async () => {
+    // At 10 points it fits the slide's full width, but not half of it.
+    const tall = table("tall", [["A", "B"], ["word ".repeat(350), "x"]]);
+    for (const above of [[], [p(text("Above."))]]) {
+      const slides = await slidesOf(h(1, text("Title")), ...above, tall, chart());
+      expect(slides.map((slide) => [all(slide, "a:tbl").length, all(slide, "p:grpSp").length])).toEqual([[0, 1], [1, 0]]);
+      for (const slide of slides) expectNoOverlap(slide);
+    }
+  });
+
   it("writes many headings in a row on a few slides", async () => {
     const headings = Array.from({ length: 30 }, (_, i) => h(2, text(`Heading ${i}`)));
     const slides = await slidesOf(h(1, text("Contents")), ...headings);
