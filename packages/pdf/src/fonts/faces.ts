@@ -1,8 +1,11 @@
 // Picking a font for each character: the app's fonts first, then its fallbacks, then the PDF standard fonts.
-import { parseTrueType, type TrueTypeFont } from "./truetype.ts";
+import { parseFont, type OpenTypeFont } from "./opentype.ts";
 import { standardWidth, winAnsiByte, type StandardFontName } from "./standard.ts";
 
-/** Font files (TrueType outlines, .ttf/.otf/.ttc) for each text style. Every one is optional. */
+/**
+ * Font files (.ttf, .otf, or the first font of a .ttc or .otc) for each text style, with TrueType or PostScript (CFF)
+ * outlines. Variable fonts with PostScript outlines (CFF2) are refused. Every one is optional.
+ */
 export interface PdfFonts {
   readonly regular?: Uint8Array;
   readonly bold?: Uint8Array;
@@ -20,7 +23,7 @@ export type Face = EmbeddedFace | StandardFace;
 export interface EmbeddedFace {
   readonly kind: "embedded";
   readonly resourceName: string;
-  readonly font: TrueTypeFont;
+  readonly font: OpenTypeFont;
   /** Glyph id → the text it stands for, for the ToUnicode map ("" for .notdef, which is left out of it). */
   readonly usedGlyphs: Map<number, string>;
 }
@@ -95,7 +98,7 @@ export function createFontSet(fonts: PdfFonts = {}): FontSet {
   const embed = (bytes: Uint8Array, label: string): EmbeddedFace => {
     let face = embedded.get(bytes);
     if (!face) {
-      face = { kind: "embedded", resourceName: nextName(), font: parseTrueType(bytes, label), usedGlyphs: new Map() };
+      face = { kind: "embedded", resourceName: nextName(), font: parseFont(bytes, label), usedGlyphs: new Map() };
       embedded.set(bytes, face);
       faces.push(face);
     }
