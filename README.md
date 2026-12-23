@@ -34,7 +34,7 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 | [`@molat/offline`](packages/offline) | Offline-first sync: IndexedDB storage and a reconnecting connection shared by every tab. |
 | [`@molat/backend`](packages/backend) | Types for the backend contracts: documents, updates, presence, identity. |
 | [`@molat/embeds`](packages/embeds) | Paste a link, get an embed: YouTube, tweets and more, with a server-side link preview handler. |
-| [`@molat/convert`](packages/convert) | DOCX import and export. |
+| [`@molat/convert`](packages/convert) | DOCX import and export, EPUB and PPTX export. |
 | [`@molat/present`](packages/present) | Turns a document into slides, split at top-level headings and horizontal rules. |
 | [`@molat/ai`](packages/ai) | Model providers with your own API key, encrypted key storage and usage budgets. |
 | [`@molat/auth`](packages/auth) | OIDC and SAML sign-in, SCIM provisioning, roles for people and agents, an audit log. |
