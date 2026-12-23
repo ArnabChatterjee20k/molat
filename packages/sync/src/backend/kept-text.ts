@@ -41,9 +41,11 @@ export async function openKeptText(documentId: string, databaseName: string, cur
   // Until the first edit the document may still be opening, so `current` isn't asked.
   let isEdited = false;
   const now = (): UnsavedEdits | null => (isEdited ? current() : null);
+  /** The document as it was when the database was deleted. It isn't written back, but what is typed after that is. */
+  let lostDoc: Doc | null = null;
   let store: UnsavedTextStore;
   try {
-    store = await answer(UnsavedTextStore.open(documentId, { databaseName, hasUnsavedEdits: () => now() !== null }));
+    store = await answer(UnsavedTextStore.open(documentId, { databaseName, hasUnsavedEdits: () => now() !== null, onDatabaseLost: () => void (lostDoc = now()?.doc ?? null) }));
   } catch (cause) {
     if (typeof indexedDB === "object") console.warn("unsaved text can't be kept in this browser", cause);
     return null;
@@ -64,6 +66,7 @@ export async function openKeptText(documentId: string, databaseName: string, cur
   async function keep(edits: UnsavedEdits, isPageLeaving = false): Promise<boolean> {
     stopTimer();
     const { doc, target, unanswered } = edits;
+    if (doc === lostDoc) return false;
     const isDraft = target.documentId !== documentId;
     const startedAt = performance.now();
     const text = JSON.stringify({ doc, version: isDraft ? null : target.version, unanswered, ...(isDraft ? { draftVersion: target.version } : {}) } satisfies StoredEdits);
