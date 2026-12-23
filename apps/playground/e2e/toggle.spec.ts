@@ -101,7 +101,7 @@ const more = (page: Page): Promise<Outline[]> =>
     const text = (block: Block): string => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
     const { blocks } = window.molatDemo.b.doc;
     const at = blocks.findIndex((block) => block.id === "more");
-    return at === -1 ? [] : [blocks[at]!.children!.map(text), ...blocks.slice(at + 1).map(text)];
+    return at === -1 ? [] : [blocks[at]!.children!.map(text), ...blocks.slice(at + 1, blocks.findIndex((block) => block.id === "end") + 1).map(text)];
   });
 
 test("editing at the title of a closed toggle keeps what it hides", async ({ page }) => {

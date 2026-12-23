@@ -71,7 +71,7 @@ describe("text in a block of unknown type is kept as written", () => {
   test.each<[string, Doc]>([
     ["at the top", { blocks: [aside] }],
     ["in a quote", { blocks: [{ id: "q", type: "blockquote", children: [aside] }] }],
-    ["in a container of unknown type", { blocks: [{ id: "q", type: "columns", children: [aside, { id: "p", type: "paragraph", content: [{ text: "x" }] }] }] }],
+    ["in a container of unknown type", { blocks: [{ id: "q", type: "shelf", children: [aside, { id: "p", type: "paragraph", content: [{ text: "x" }] }] }] }],
   ])("%s, through Markdown and HTML, and an editor loads it", (_name, doc) => {
     loaded(doc);
     expect(unwrap(fromMarkdown(toMarkdown(doc, { ids: true }), defaultSchemaSpec))).toEqual(doc);

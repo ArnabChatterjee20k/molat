@@ -66,6 +66,15 @@ const welcome: Doc = {
       ],
     },
     { id: "end", type: "paragraph", content: [] },
+    {
+      id: "sides",
+      type: "columns",
+      children: [
+        { id: "side-left", type: "column", children: [{ id: "side-left-text", type: "paragraph", content: [{ text: "Two columns keep things side by side." }] }] },
+        { id: "side-right", type: "column", children: [{ id: "side-right-text", type: "paragraph", content: [{ text: "Type /columns to make some. In a narrow window they stack." }] }] },
+      ],
+    },
+    { id: "last", type: "paragraph", content: [] },
   ],
 };
 

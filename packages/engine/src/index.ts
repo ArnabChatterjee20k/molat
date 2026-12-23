@@ -74,6 +74,8 @@ export { partsOfToggle, TOGGLE } from "./toggle.ts";
 // Callouts.
 export { calloutTone, calloutTones, isCalloutTone } from "./callout.ts";
 export type { CalloutTone } from "./callout.ts";
+// Columns.
+export { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./columns.ts";
 // Custom blocks.
 export {
   ATTRS_CHANGE_EVENT,

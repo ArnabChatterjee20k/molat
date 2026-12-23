@@ -94,6 +94,18 @@ A click on a to-do item's box ticks it too, and leaves the focus and the caret w
 "Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back. When someone else already
 suggested a change to the item, Mod+Enter and a click change nothing, and the refused-edit message says why.
 
+### Columns
+
+| Keys | Does |
+| --- | --- |
+| ArrowRight at the end of a column, ArrowLeft at its start | The next or previous column; past the last or first one, the text after or before the columns |
+| ArrowDown on a column's last line, ArrowUp on its first | The column shown below or above when they are stacked, else the text after or before the columns |
+| Tab | As anywhere else: indents a list item, or moves focus |
+| Enter on an empty last line of the last column | Goes on below the columns |
+| Backspace at a column's start, Delete at its end | Nothing: text never joins another column. In columns with nothing written in them, Backspace takes the columns away. |
+
+The button above the columns opens "Column options": how many there are, or "Remove columns, keep text". Alt+F10 reaches it from the text.
+
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
 digit is left alone, so characters typed with it still type. Letters follow the keycap: on Dvorak, Mod+B

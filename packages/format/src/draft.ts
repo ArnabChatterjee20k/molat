@@ -1,5 +1,5 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
+import { COLUMN, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, BlockSuggestion, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { withoutBlockSuggestions } from "./block-suggestion.ts";
 import { isPortableId, randomBlockId } from "./ids.ts";
@@ -350,7 +350,8 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
 function isUnwrapped(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): boolean {
   if (!draft.children || hasUnsafeUrl(draft.attrs) || own(schema.blocks, draft.type)?.kind !== "container") return false;
   const way = wayInto(draft.type, allowed, schema);
-  return !way.isAccepted && way.wrapper === undefined;
+  // A column outside its layout, as in a copy of part of one, is just its blocks.
+  return !way.isAccepted && (way.wrapper === undefined || draft.type === COLUMN);
 }
 
 /**
@@ -365,7 +366,7 @@ function place(fitted: Draft, allowed: readonly string[] | null, schema: SchemaS
   }
   const way = wayInto(fitted.type, allowed, schema);
   if (way.isAccepted) into.push(fitted);
-  else if (way.wrapper) {
+  else if (way.wrapper && fitted.type !== COLUMN) {
     const children: Draft[] = [];
     place(fitted, own(schema.blocks, way.wrapper)!.children!, schema, children);
     into.push({ type: way.wrapper, children });

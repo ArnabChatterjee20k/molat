@@ -1,6 +1,7 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { renderCallout } from "./callout.ts";
+import { renderColumn, renderColumns } from "./columns.ts";
 import { renderToggle } from "./toggle.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
@@ -115,6 +116,8 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   blockquote: (_b, d) => ({ dom: element(d, "blockquote") }),
   callout: renderCallout,
   toggle: renderToggle,
+  columns: renderColumns,
+  column: renderColumn,
   bullet_list: (_b, d) => ({ dom: element(d, "ul") }),
   ordered_list: (b, d) => {
     const ol = element(d, "ol");

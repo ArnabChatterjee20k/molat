@@ -36,6 +36,7 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
   toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list"]) }),
   toggleContainer: () => ({ type: "blockquote" }),
+  setColumns: (r) => ({ count: 1 + r.int(3) }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
   replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),

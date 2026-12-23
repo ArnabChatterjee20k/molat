@@ -50,3 +50,18 @@ return a;
 </details>
 
 <!-- block:embed {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+
+<!-- block:columns -->
+<!-- block:column -->
+On the left
+
+<!-- /block:column -->
+
+<!-- block:column -->
+On the right
+
+- too
+
+<!-- /block:column -->
+
+<!-- /block:columns -->
