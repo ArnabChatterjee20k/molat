@@ -590,7 +590,7 @@ export function stated(link: ChainLink): ChainLink {
   return link.isInferred ? { id: link.id, applied: link.applied, ...(link.change === undefined ? {} : { change: link.change }) } : link;
 }
 
-function mapText(pos: TextPos, link: ChainLink): void {
+function mapText(pos: TextPos, link: ChainLink, isAfterText = false): void {
   if (link.isInferred && pos.isPlace && link.applied.op.type !== "split_block") {
     if (pos.recoveries.some((r) => r.link === link.mirror && r.kind === "inline" && r.delta > 0)) pos.isGuess = true;
     link = stated(link);
@@ -631,7 +631,7 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (waitsAfter(pos, op.blockId, op.offset)) return;
       // Text removed from before the point comes back before it, even where later removals brought
       // the point to it. So does text removed from a block before the point was merged into it.
-      const isTextBefore = link.mirror !== undefined && (pos.removedBefore?.delete(link.mirror) === true || (pos.offset === op.offset && (isRemovedBeforeJoin(pos, link.mirror) || wasRemovedBefore(pos, link.mirror))));
+      const isTextBefore = link.mirror !== undefined && (pos.removedBefore?.delete(link.mirror) === true || (pos.offset === op.offset && (isRemovedBeforeJoin(pos, link.mirror) || (!isAfterText && wasRemovedBefore(pos, link.mirror)))));
       if (isTextBefore && pos.offset === op.offset) {
         pos.offset += length;
         return;
@@ -991,8 +991,10 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     mapText(end, link);
     return [before, { start: afterStart, end }];
   }
+  // What goes in right at the end of a range that still holds text is after that text.
+  const holdsText = !start.gone && !end.gone && start.blockId === end.blockId && start.offset < end.offset;
   mapText(start, link);
-  mapText(end, link);
+  mapText(end, link, holdsText);
   return [range];
 }
 

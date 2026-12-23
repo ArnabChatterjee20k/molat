@@ -373,8 +373,10 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const time = options.time ?? Date.now();
   const selectionBefore = base?.selectionBefore ?? state.selection;
   const lead = mode === "record" ? Math.min(draft.unrecordedOps ?? 0, run.applied.length) : 0;
-  let elsewhere = null;
-  if (mode === "skip" && options.origin === "remote" && ops.length > 0 && !options.dryRun) elsewhere = followElsewhere(state.history.elsewhere, run.applied, state.doc, doc, state.schema, state.history.length, (from) => logRange(state.history, from));
+  const isFromElsewhere = mode === "skip" && options.origin === "remote" && ops.length > 0 && !options.dryRun;
+  const elsewhere = isFromElsewhere
+    ? followElsewhere(state.history.elsewhere, run.applied, state.doc, doc, state.schema, state.history.length, (from) => logRange(state.history, from))
+    : null;
   const history = options.dryRun
     ? state.history
     : elsewhere
