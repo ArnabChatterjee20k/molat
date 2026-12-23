@@ -266,6 +266,12 @@ export class TextOrigin {
     return pieces;
   }
 
+  /** Whether any of a line's text is the step's, also in the middle of other text that moved with it, or can't be told from it. */
+  holdsStepText({ id, content }: Block): boolean {
+    const runs = this.lines.get(id);
+    return runs !== undefined && cutOut(runs.slice(), 0, contentText(content ?? []).length).some((run) => this.isOf(run, "step", 0, true));
+  }
+
   /** The changes of others arrive whole: text one moves can be put in before it is taken out. */
   private addChange(links: readonly ChainLink[]): void {
     const takenBy = links.map(({ id, applied: { op } }) => this.takenBy(op, id));
@@ -368,22 +374,24 @@ export class TextOrigin {
     return line;
   }
 
-  private isOf(run: Run, origin: Origin, depth: number): boolean {
+  /** Whether all of a run comes from there, or with `isAny` whether some of it can. */
+  private isOf(run: Run, origin: Origin, depth: number, isAny = false): boolean {
     spendWork(1);
     if (typeof run.origin === "string") return run.origin === origin;
-    if (depth === RETURN_DEPTH_LIMIT) return false;
+    if (depth === RETURN_DEPTH_LIMIT) return isAny;
     let start = 0;
     let isFound = false;
     for (const part of run.origin.runs) {
       const from = Math.max(start, run.at);
       const to = Math.min(start + part.length, run.at + run.length);
       if (from < to) {
-        if (!this.isOf({ length: to - from, origin: part.origin, at: part.at + from - start }, origin, depth + 1)) return false;
+        const isIt = this.isOf({ length: to - from, origin: part.origin, at: part.at + from - start }, origin, depth + 1, isAny);
+        if (isIt === isAny) return isAny;
         isFound = true;
       }
       start += part.length;
     }
-    return isFound;
+    return isFound && !isAny;
   }
 }
 

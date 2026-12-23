@@ -3663,7 +3663,7 @@ export function replayAroundLater(
   // Out of work, or not exact: mapping decides (and is bounded itself).
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
-  if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  if (mirrors.length === 0) return conflict(allGone(state.doc, own, later));
   const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
@@ -4754,7 +4754,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       id = parentId;
     }
   }
-  if (undone.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  if (undone.length === 0) return conflict(allGone(state.doc, own, later));
   // Everything else was removed since, by others: an empty line is left, as when someone removes the last block.
   if (siblingsOf(view(draft), null).length === 0) {
     const applied = addOperation(draft, { type: "insert_block", parentId: null, index: 0, block: { id: newBlockId(draft), type: state.schema.defaultBlock, content: [] } });
@@ -4782,7 +4782,28 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   return finished.ok || finished.error.code !== "schema_violation" ? finished : conflict(finished.error);
 }
 
-/** Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. */
+/** Ops that take nothing out of the document or from its place. */
+const addingOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "insert_block", "add_mark", "remove_mark", "set_block"]);
+
+/**
+ * Says that nothing the step changed is in the document any more. `details.isNothingLeft` says that nothing of the
+ * actor's is lost by that either: the step only added text, formatting or a block type, also not as a suggested removal,
+ * and none of its text is anywhere else by now.
+ */
+function allGone(doc: Doc, own: readonly ChainLink[], later: readonly ChainLink[]): MolatError {
+  const isAdding = own.every(({ applied: { op } }) => addingOps.has(op.type) && !(op.type === "add_mark" && op.mark.type === "deletion") && !(op.type === "set_block" && op.suggestion));
+  const hasText = isAdding && own.some(({ applied: { op } }) => [...textsIn(op).values()].some((text) => text !== ""));
+  const isNothingLeft = isAdding && (!hasText || withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => {
+    const origin = new TextOrigin(own, later);
+    return ![...textBlocks(doc)].some((block) => origin.holdsStepText(block));
+  }) === true);
+  return { code: "target_gone", message: "Everything the step changed was removed since.", ...(isNothingLeft ? { details: { isNothingLeft } } : {}) };
+}
+
+/**
+ * Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. When the error's
+ * `details.cause.details.isNothingLeft` is true, an editor goes on to the step before it at once.
+ */
 export function discardHistoryStep(state: EditorState, actor: Actor, stack: "undo" | "redo"): EditorState {
   return { ...state, history: dropNext(state.history, actor, stack) };
 }
