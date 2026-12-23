@@ -8,14 +8,12 @@ import { readEventStream, type EventStreamMessage } from "./event-stream.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
 import { signRequest } from "./sigv4.ts";
-import { guardAbort, maxErrorTextChars, parseJson, redact } from "./sse.ts";
+import { errorText, guardAbort, maxErrorBodyBytes, parseJson, readCapped, redact } from "./sse.ts";
 
 export const bedrockDefaultModel = "anthropic.claude-opus-5-5-v1:0";
 /** Sent as the budget's output limit when the request sets none. */
 const bedrockDefaultOutputLimit = 8192;
 const name = "bedrock";
-/** The most error-body text read from a failed response. */
-const maxErrorBodyBytes = 8 * 1024;
 /** The most text one streamed block (tool input, reasoning text or signature) may collect. */
 const maxBlockChars = 1024 * 1024;
 /** The most content blocks open at once. Models open one or two. */
@@ -141,38 +139,11 @@ async function post(options: {
       code: codeForStatus(response.status),
       provider: name,
       status: response.status,
-      message: `HTTP ${response.status}: ${options.scrub(errorMessage(text)).slice(0, maxErrorTextChars)}`,
+      message: `HTTP ${response.status}: ${errorText(errorMessage(text), options.scrub)}`,
     });
   }
   if (!response.body) throw new ModelProviderError({ code: "stream_interrupted", provider: name, message: "empty response body" });
   return response.body;
-}
-
-/** Reads at most `limit` bytes of a body as text and cancels the rest. */
-async function readCapped(response: Response, limit: number): Promise<string> {
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (size < limit) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value.subarray(0, limit - size));
-      size += chunks.at(-1)!.length;
-    }
-  } catch {
-    // Use what arrived.
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return new TextDecoder().decode(bytes);
 }
 
 /** Bedrock errors are `{"message": "..."}`; anything else is shown as it is. Not cut: mask first, then cut. */
@@ -276,12 +247,12 @@ async function* translate(messages: AsyncIterable<EventStreamMessage>, scrub: (t
     }
 
     if (messageType === "exception" || messageType === "error") {
-      const kind = (message.headers.get(":exception-type") ?? message.headers.get(":error-code") ?? "error").slice(0, 100);
-      const detail = typeof payload.message === "string" ? scrub(payload.message).slice(0, maxErrorTextChars) : "unknown error";
+      const kind = message.headers.get(":exception-type") ?? message.headers.get(":error-code") ?? "error";
+      const detail = typeof payload.message === "string" ? errorText(payload.message, scrub) : "unknown error";
       throw new ModelProviderError({
         code: exceptionCodes.get(kind) ?? "stream_error",
         provider: name,
-        message: `${scrub(kind)}: ${detail}`,
+        message: `${scrub(kind).slice(0, 100)}: ${detail}`,
       });
     }
     if (messageType !== "event") continue;
