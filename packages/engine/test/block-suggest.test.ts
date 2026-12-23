@@ -1253,6 +1253,51 @@ describe("a block changed since it was suggested for removal (#722)", () => {
     expect(findBlock(resolveAll(edited(marked(nested, "z"), { type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "x" }] }), true), "z")).toBeUndefined();
   });
 
+  it("text someone wrote on an empty line that is suggested for removal isn't struck when it is joined to the block before", () => {
+    const line = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+    const editor = createEditor({ doc: { blocks: [line("a", "one"), line("e", ""), line("z", "end")] }, actor: agent, now: () => 0, selection: caretAt("e", 0) });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertTable", { rows: 1, columns: 1 }));
+    const writer = createEditor({ doc: editor.doc, actor: user, now: () => 0, selection: caretAt("e", 0) });
+    expectOk(writer.run("insertText", { text: "two" }));
+    const typed = writer.doc;
+    expectOk(writer.apply({ ops: [], actor: user, selectionAfter: caretAt("e", 0) }));
+    expectOk(writer.run("joinBackward"));
+    for (const accept of [true, false]) expect(outline(resolveAll(writer.doc, accept))).toEqual(["onetwo", ...(accept ? [""] : []), "end"]);
+    // The other way round: the line takes in the text after it.
+    const below = createEditor({ doc: { blocks: [typed.blocks[1]!, line("y", "three")] }, actor: user, now: () => 0, selection: caretAt("y", 0) });
+    expectOk(below.run("joinBackward"));
+    expect(outline(below.doc)).toEqual(["twothree"]);
+  });
+
+  it("text whose join to a suggested new line was accepted stays when the suggested quote around that line is rejected", () => {
+    const line = (id: string, text: string, suggestion: BlockSuggestion): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [], suggestion });
+    const doc: Doc = { blocks: [
+      { id: "q", type: "blockquote", children: [line("n", "", { kind: "insert", suggestion: "line", author: agent })], suggestion: { kind: "insert", suggestion: "quote", author: agent } },
+      line("a", "text", { kind: "join", suggestion: "join", author: agent }),
+    ] };
+    const editor = createEditor({ doc, actor: reviewer, now: () => 0 });
+    expectOk(editor.run("acceptSuggestion", { suggestion: "join" }));
+    expectOk(editor.run("rejectSuggestion", { suggestion: "quote" }));
+    expect(editor.doc.blocks).toEqual([{ id: "n", type: "paragraph", content: [{ text: "text" }] }]);
+  });
+
+  it("a suggested Enter is rejected on its own in a container suggested for removal, whose other blocks are still suggested to go", () => {
+    const line = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
+    const removal = (suggestion: string): BlockSuggestion => ({ kind: "remove", suggestion, author: agent });
+    const half: Block = { ...line("h", "cd"), suggestion: { kind: "split", suggestion: "enter", author: user, from: "l" } };
+    const inner: Block = { id: "i", type: "blockquote", children: [line("l", "ab"), line("n", "next")] };
+    const doc: Doc = { blocks: [{ id: "q", type: "blockquote", children: [line("p", "first"), inner, line("s", "last")], suggestion: removal("gone") }, half, line("z", "end")] };
+    const editor = createEditor({ doc, actor: reviewer, now: () => 0 });
+    expectOk(editor.run("rejectSuggestion", { suggestion: "enter" }));
+    expect(outline(editor.doc)).toEqual(["first", "{-1:ab}cd", "next", "last", "end"]);
+    expect(findBlockSuggestions(editor.doc).map(({ blockId, kind, suggestion }) => [blockId, kind, suggestion])).toEqual([["p", "remove", "gone"], ["n", "remove", "gone"], ["s", "remove", "gone"]]);
+    expect(outline(resolveAll(editor.doc, true))).toEqual(["cd", "end"]);
+    expect(outline(resolveAll(editor.doc, false))).toEqual(["first", "abcd", "next", "last", "end"]);
+    expectOk(editor.run("undo"));
+    expect(editor.doc).toEqual(doc);
+  });
+
   it("accepting a removed range keeps what someone typed since in an empty line it went over, and the end of the range joins that line", () => {
     const line = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
     const before: Doc = { blocks: [line("a", "aaaa"), line("e", ""), line("z", "zzzz")] };
