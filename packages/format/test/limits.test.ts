@@ -88,6 +88,39 @@ describe("readers stay linear and never throw on hostile input", () => {
   });
 });
 
+describe("maxWork for HTML", () => {
+  const read = (html: string, maxWork: number) => fromHTML(html, schema, { maxWork, maxLength: 20_000_000 });
+
+  test("counts elements, attributes, comments and pieces of text", () => {
+    // One element, three attributes, one comment, one text.
+    const html = '<p a="1" b c>x<!-- y --></p>';
+    expect(read(html, 6).ok).toBe(true);
+    expect(read(html, 5)).toMatchObject({ ok: false, error: { code: "too_large", details: { maxWork: 5 } } });
+  });
+
+  test("counts the marks around each element", () => {
+    const html = `<p>${"<b><i><u>".repeat(5)}${"<s>x</s>".repeat(100)}`;
+    expect(read(html, 1000)).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(read(html, 2000).ok).toBe(true);
+  });
+
+  test("is not limited by default", () => {
+    expect(fromHTML("<p>x</p>".repeat(20_000), schema).ok).toBe(true);
+  });
+
+  test.each([
+    ["elements", "<b>x</b>".repeat(1_250_000)],
+    ["comments", "<!--x-->".repeat(1_250_000)],
+    ["attributes of one element", `<p ${"a b ".repeat(2_500_000)}`],
+    ["short runs under many marks", `<p>${Array.from({ length: 190 }, (_, i) => `<span data-mark="m${i}">`).join("")}${"<i>x</i>".repeat(190_000)}`],
+    ["table cells", `<table><tr>${"<td>x".repeat(2_000_000)}`],
+  ])("stops within budget on 10 MB of %s", (_, html) => {
+    const { result, ms } = timed(() => read(html, 400_000));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+});
+
 /** `unit` repeated to exactly 16 KB. */
 const kb16 = (unit: string): string => unit.repeat(Math.ceil(16_384 / unit.length)).slice(0, 16_384);
 /**
@@ -160,7 +193,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   });
 
   test("past 1000 delimiters, a paragraph's * _ ~ read as text; code, URLs and HTML in it are kept", () => {
-    const markdown = `${"*a* ".repeat(600)}\`*_~\` [l](http://x/a_b) <span data-mark="note">c_d</span> snake_case\n\n*kept*\n`;
+    const markdown = `${"*a* ".repeat(600)}\`*_~\` [l](http://x/a_b) <span data-mark="note" data-attrs="{&quot;id&quot;:1}">c_d</span> snake_case\n\n*kept*\n`;
     const blocks = unwrap(fromMarkdown(markdown, schema, { createId: countingIds() })).blocks;
     expect(blocks[0]!.content).toEqual([
       t(`${"*a* ".repeat(600)}`),
@@ -168,7 +201,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
       t(" "),
       t("l", { type: "link", attrs: { href: "http://x/a_b" } }),
       t(" "),
-      t("c_d", "note"),
+      t("c_d", { type: "note", attrs: { id: 1 } }),
       t(" snake_case"),
     ]);
     expect(blocks[1]!.content).toEqual([t("kept", "italic")]);
@@ -190,14 +223,14 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   test("openers that can't close or form a link read as text; closed HTML, links, references, code and tasks are kept", () => {
     const loose = "a <!-- b <? c <!D e <![CDATA[ f <g h [i] [j][k] l] [m ";
     const brackets = "[i] [j][k] l] [m ".repeat(8);
-    const kept = '<!-- c --> <span data-mark="note">x_y</span> [l](http://a_b) [r] `[code] <!--` <http://x>';
+    const kept = '<!-- c --> <span data-mark="note" data-attrs="{&quot;id&quot;:1}">x_y</span> [l](http://a_b) [r] `[code] <!--` <http://x>';
     const markdown = `- [ ] task\n\n${loose.repeat(8)}\n\n${brackets}${kept}\n\n[r]: /u\n`;
     const blocks = unwrap(fromMarkdown(markdown, schema, { createId: countingIds() })).blocks;
     expect(blocks[0]).toMatchObject({ type: "task_list" });
     expect(blocks[1]!.content).toEqual([t(loose.repeat(8).trimEnd())]);
     expect(blocks[2]!.content).toEqual([
       t(`${brackets} `),
-      t("x_y", "note"),
+      t("x_y", { type: "note", attrs: { id: 1 } }),
       t(" "),
       t("l", { type: "link", attrs: { href: "http://a_b" } }),
       t(" "),

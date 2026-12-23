@@ -52,3 +52,36 @@ describe("deleting many selected blocks", () => {
     expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
   });
 });
+
+describe("suggesting the removal of a range over the actor's own suggested splits", () => {
+  /** A block, then `count` blocks each split off the one before, with a selection from the first to the last. */
+  function overSplits(count: number, unrelated = 0): EditorState {
+    const split = (i: number): Block => ({ ...paragraph(`b${i}`), suggestion: { kind: "split", suggestion: "s1", author: user, from: `b${i - 1}` } });
+    const blocks = [paragraph("b0"), ...Array.from({ length: count }, (_, i) => split(i + 1)), ...Array.from({ length: unrelated }, (_, i) => paragraph(`after${i}`))];
+    return createState({ doc: { blocks }, selection: { kind: "text", anchor: { blockId: "b0", offset: 0 }, head: { blockId: `b${count}`, offset: 4 } } });
+  }
+  const remove = (state: EditorState) => runCommand(state, "deleteSelection", undefined, user, { suggesting: createSuggestionMode(user, null) });
+
+  it("takes steps that grow linearly with the splits (#823)", () => {
+    const small = overSplits(125);
+    const large = overSplits(1_000);
+    expect(must(remove(large)).doc.blocks.map((block) => block.id)).toEqual(["b0"]);
+    const growth = measureGrowth(() => must(remove(small)), () => must(remove(large)));
+    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+  });
+
+  it("takes about as many steps in a long document as in a short one", () => {
+    const short = overSplits(500);
+    const long = overSplits(500, 8_000);
+    const growth = measureGrowth(() => must(remove(short)), () => must(remove(long)), 2);
+    expect(growth.ratio, growth.text).toBeLessThan(2);
+  });
+
+  it("is refused without more work for each split past the most one removal can take back", () => {
+    const small = overSplits(1_500);
+    const large = overSplits(12_000);
+    for (const state of [small, large]) expect(remove(state)).toMatchObject({ ok: false, error: { code: "suggestion_unsupported" } });
+    const growth = measureGrowth(() => remove(small), () => remove(large));
+    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+  });
+});

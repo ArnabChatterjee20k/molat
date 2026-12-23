@@ -18,6 +18,11 @@ export interface Presence {
   setSelection(selection: Selection | null): void;
   /** Everyone else currently present. */
   peers(): Peer[];
+  /**
+   * The actor present under a Yjs client id, for `bindEditor`'s `actorOf`. It is what that participant says about itself,
+   * unless the server sets it from its own check, as molat-server does.
+   */
+  actorOf(clientId: number): Actor | undefined;
   /** Called when anyone's presence changes. Returns an unsubscribe function. */
   onChange(listener: () => void): () => void;
   /** Clears this participant's presence and stops listening. */
@@ -36,7 +41,7 @@ export interface PresenceOptions {
 const presenceField = "molat";
 
 /** A selection as shared. Text points are anchors from `YDocBinding.anchorPoint`. */
-type SharedSelection =
+export type SharedSelection =
   | { readonly kind: "text"; readonly anchor: unknown; readonly head: unknown }
   | { readonly kind: "blocks"; readonly blockIds: readonly BlockId[] };
 
@@ -71,7 +76,7 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
 
   return {
     setSelection(selection) {
-      publish(selection === null ? null : share(binding, selection));
+      publish(selection === null ? null : shareSelection(binding, selection));
     },
     peers() {
       const peers: Peer[] = [];
@@ -85,10 +90,14 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
           actor,
           isAgent: actor.kind === "agent",
           color: isPlainColor(shared.color) ? shared.color : colorFor(actor.id),
-          selection: typeof shared.selection === "object" && shared.selection !== null ? resolve(binding, shared.selection) : null,
+          selection: resolveSelection(binding, shared.selection),
         });
       }
       return peers;
+    },
+    actorOf(clientId) {
+      const shared = awareness.getStates().get(clientId)?.[presenceField] as SharedPresence | null | undefined;
+      return readActor(shared?.actor);
     },
     onChange(listener) {
       listeners.add(listener);
@@ -102,12 +111,15 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
   };
 }
 
-function share(binding: YDocBinding, selection: Selection): SharedSelection {
+export function shareSelection(binding: YDocBinding, selection: Selection): SharedSelection {
   if (selection.kind === "blocks") return { kind: "blocks", blockIds: [...selection.blockIds] };
   return { kind: "text", anchor: binding.anchorPoint(selection.anchor), head: binding.anchorPoint(selection.head) };
 }
 
-function resolve(binding: YDocBinding, selection: SharedSelection): Selection | null {
+/** Where a shared selection is now. Peers send them, so anything can be in one; null when it says nothing here. */
+export function resolveSelection(binding: YDocBinding, value: unknown): Selection | null {
+  if (typeof value !== "object" || value === null) return null;
+  const selection = value as SharedSelection;
   if (selection.kind === "blocks") {
     const blockIds = Array.isArray(selection.blockIds) ? selection.blockIds.filter((id: BlockId) => typeof id === "string" && binding.isShown(id)) : [];
     return blockIds.length > 0 ? { kind: "blocks", blockIds } : null;
