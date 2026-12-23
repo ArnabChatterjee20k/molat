@@ -137,7 +137,7 @@ else console.error(result.error.code, result.error.fix);</pre>
 <div class="code-head"><span class="code-label">review.md</span><button type="button" class="copy-button" data-copy-target="code-26" data-js-only hidden>Copy</button></div>
 <pre id="code-26">a {++new++}{&gt;&gt;s:s1 a:user:ann&lt;&lt;}{--old--}{&gt;&gt;s:s1 a:agent:claude m:claude-1 r:run7&lt;&lt;} text {==anchored==}{&gt;&gt;t:t1&lt;&lt;}.</pre>
 </div>
-<p>Input can come from anyone, so readers drop review marks by default and keep the text. Pass <code>{ keepReviewMarks: true }</code> to <code>fromMarkdown</code> only for text your own writer wrote. Without <code>ids</code>, <code>toMarkdown</code> writes the document without pending suggestions; <code>suggestions: "accepted"</code> writes it as if every one were accepted.</p>
+<p>Input can come from anyone, so readers drop review marks by default and keep the text. Pass <code>{ keepReviewMarks: true }</code> to <code>fromMarkdown</code> only for text your own writer wrote. Without <code>ids</code>, <code>toMarkdown</code> writes the document as if every pending suggestion were rejected; <code>suggestions: "accepted"</code> writes it as if every one were accepted. <code>toHTML</code>, <code>exportPdf</code>, <code>exportSlidesPdf</code> and <code>exportPptx</code> take the same option and default, and <code>exportDocx</code> takes it as <code>suggestionsAs</code>; its <code>"markup"</code> writes suggested text as Word's tracked changes.</p>
 </section>
 
 <section id="limits" class="prose">
