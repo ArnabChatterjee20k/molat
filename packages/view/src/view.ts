@@ -20,6 +20,7 @@ import {
   type Keymap,
 } from "./keymap.ts";
 import {
+  GAP_ATTR,
   ATTRS_ATTR,
   BLOCK_ATTR,
   BlockTree,
@@ -42,7 +43,7 @@ import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPo
 import type { AuthorNames } from "./author-names.ts";
 import { describeAgain, suggestionMarkRenderers } from "./review-marks.ts";
 import { installStyles } from "./style.ts";
-import { cellsBetween, cellToward, gridOf, textEnds, type Direction } from "./table.ts";
+import { cellsBetween, cellToward, gapBeside, gridOf, layoutOf, textEnds, type Direction } from "./table.ts";
 import { diffText, type TextChange } from "./text-change.ts";
 
 export type InputMode = "editcontext" | "contenteditable";
@@ -740,6 +741,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
     let block = this.mapping.blockAt(event.target);
     if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
+    const gap = event.target instanceof Element ? event.target.closest<HTMLElement>(`[${GAP_ATTR}]`) : null;
+    if (gap && this.root.contains(gap)) return this.#pressEmptySlot(event, gap);
     if (block?.kind !== "atom") return;
     // A line of a table of contents leads somewhere; beside its lines, a click selects the block.
     if (contentsEntryAt(event.target)) return event.preventDefault();
@@ -749,6 +752,30 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!this.hasFocus()) this.root.focus({ preventScroll: true });
     this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
     this.mapping.setDOMSelection(this.controller.selection);
+  }
+
+  /** A press on an empty slot of a table makes its cell and puts the caret there. */
+  #pressEmptySlot(event: MouseEvent, gap: HTMLElement): void {
+    if (this.#isReadOnly || event.shiftKey) return;
+    const row = this.mapping.blockAt(gap)?.block;
+    const table = gap.closest("table");
+    const tableId = table && this.mapping.blockAt(table)?.block.id;
+    const grid = tableId ? this.#gridOf(tableId) : null;
+    const layout = grid && layoutOf(grid);
+    const r = row && layout?.rowIndex.get(row.id);
+    if (!tableId || !grid || r === undefined) return;
+    const gaps = [...gap.parentElement!.children].filter((el) => el.hasAttribute(GAP_ATTR));
+    const run = layout!.gaps.get(r)?.[gaps.indexOf(gap)];
+    if (!run) return;
+    // Neighbouring empty slots are drawn as one; a cell elsewhere in the column shows where each is.
+    const pressed = grid.cells.find((cell) => {
+      if (cell.colspan !== 1 || cell.column < run.column || cell.column >= run.column + run.span) return false;
+      const box = this.tree.get(cell.block.id)?.dom.getBoundingClientRect();
+      return box !== undefined && event.clientX >= box.left && event.clientX < box.right;
+    });
+    event.preventDefault();
+    if (!this.hasFocus()) this.root.focus({ preventScroll: true });
+    this.run("insertCell", { tableId, row: r, column: pressed?.column ?? run.column });
   }
 
   /**
@@ -1208,6 +1235,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (sel.kind === "text" && this.#isInListWithin(id, at.place.block.id) && this.run(isForward ? "indent" : "outdent", undefined, true)) return true;
     const index = at.grid.cells.findIndex((cell) => cell.block.id === at.place.block.id);
     const target = at.grid.cells[index + (isForward ? 1 : -1)];
+    const gap = gapBeside(at.grid, at.place, isForward);
+    // Where no cell can be added, as in suggestion mode, the empty slot is passed over.
+    if (gap && this.run("insertCell", { tableId: at.table.id, ...gap }, true)) return true;
     if (target) {
       this.#enterCell(target.block, "all");
       return true;
