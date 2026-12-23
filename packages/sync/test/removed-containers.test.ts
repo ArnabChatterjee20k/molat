@@ -381,7 +381,7 @@ describe("someone removes a line that someone else joins into the one before it"
     settle();
     undo(ben);
     settle();
-    expect(shown(ann.doc.blocks)).toEqual(["b:Milk", "c:xBread and butter"]);
+    expect(shown(ann.doc.blocks)).toEqual(["b:Milk", "c:Bread and butterx"]);
     undo(ann);
     settle();
     expect(shown(ben.doc.blocks)).toEqual(["b:Milk", "c:Bread and butter"]);

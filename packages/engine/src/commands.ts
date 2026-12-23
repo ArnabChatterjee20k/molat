@@ -4069,7 +4069,8 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
     if (change.type === "move_block") movedSince.add(change.blockId);
     if (change.type === "insert_block") for (const id of subtreeIds(change.block, new Set())) movedSince.delete(id);
   }
-  const cameBack = textsSinceBack(later, op.block, budget);
+  const cameBackEmpty = new Set<BlockId>();
+  const cameBack = textsSinceBack(later, op.block, budget, cameBackEmpty);
   // The blocks that are there, and those that held one.
   const around = new Set<BlockId>();
   const look = (block: Block): boolean => {
@@ -4095,6 +4096,8 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
     // This undo can have changed it already.
     if (since.filter(({ isThere }) => isThere).map(({ unit }) => unit).join("") !== now) since = unitsOf(now);
     const held = contentText(content);
+    // It came back without any of its text: what it has is someone else's, and goes after that (#1302).
+    if (cameBackEmpty.has(id) && !since.map(({ unit }) => unit).join("").includes(held)) return void texts.push({ type: "insert_inline", blockId: id, offset: 0, inlines: inlines(0, contentLength(content)) });
     const pieces = missingPieces(held, since.map(({ unit }) => unit).join(""), budget);
     // Someone typed over it before others got it back: what it was put back with is text of its own.
     const shared = held.length - pieces.reduce((length, { from, to }) => length + to - from, 0);
@@ -4167,8 +4170,9 @@ const unitsOf = (text: string): Unit[] => text.split("").map((unit) => ({ unit, 
 /**
  * The text each line of a removed block has had since it came back, also what was taken out again. Except
  * text it didn't hold when it was removed: a line can come back with another's, which then goes on to that one.
+ * Adds to `cameBackEmpty` the lines that came back without any text.
  */
-function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pick<Found, "comparesLeft">): Map<BlockId, Unit[]> {
+function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pick<Found, "comparesLeft">, cameBackEmpty: Set<BlockId>): Map<BlockId, Unit[]> {
   const held = new Map<BlockId, string>();
   for (const { id, content } of leavesOf([removed])) held.set(id, contentText(content ?? []));
   const texts = new Map<BlockId, Unit[]>();
@@ -4188,7 +4192,12 @@ function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pic
   };
   for (const { applied: { op } } of later) {
     if (op.type === "insert_block") {
-      for (const { id, content } of leavesOf([op.block])) if (content && held.has(id)) texts.set(id, unitsOf(contentText(content)).map((unit) => ({ ...unit, isFirst: true })));
+      for (const { id, content } of leavesOf([op.block])) {
+        if (!content || !held.has(id)) continue;
+        texts.set(id, unitsOf(contentText(content)).map((unit) => ({ ...unit, isFirst: true })));
+        if (content.length === 0) cameBackEmpty.add(id);
+        else cameBackEmpty.delete(id);
+      }
       continue;
     }
     const units = "blockId" in op ? texts.get(op.blockId) : undefined;
@@ -4202,6 +4211,7 @@ function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pic
     if (op.type === "split_block") {
       const tail = units.slice(indexAt(units, op.offset)).filter(({ isThere }) => isThere);
       if (held.has(op.newBlockId)) texts.set(op.newBlockId, tail.map(({ unit }) => ({ unit, isThere: true })));
+      cameBackEmpty.delete(op.newBlockId);
       take(op.blockId, units, tail);
     }
   }
