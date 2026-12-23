@@ -72,8 +72,8 @@ test("Enter at the start of a ticked item opens an unticked one above, and the c
   await page.keyboard.press("Enter");
   await page.keyboard.type("x");
   expect(await docText(page)).toBe("buy milk\n\nxbuy bread\none\ntwo");
-  await expect(box(page, "bread")).toBeChecked();
   await expect(page.locator("#editor li > input").nth(1)).not.toBeChecked();
+  await expect(page.locator("#editor li > input").nth(2)).toBeChecked();
 });
 
 test("read-only, a box can't be changed", async ({ page, inputMode }) => {

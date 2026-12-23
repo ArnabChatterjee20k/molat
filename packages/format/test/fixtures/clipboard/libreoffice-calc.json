@@ -1,0 +1,331 @@
+{
+  "blocks": [
+    {
+      "id": "n1",
+      "type": "table",
+      "children": [
+        {
+          "id": "n2",
+          "type": "table_column",
+          "attrs": {
+            "width": 85,
+            "align": "center"
+          }
+        },
+        {
+          "id": "n3",
+          "type": "table_column",
+          "attrs": {
+            "width": 85,
+            "align": "left"
+          }
+        },
+        {
+          "id": "n4",
+          "type": "table_column",
+          "attrs": {
+            "width": 85,
+            "align": "left"
+          }
+        },
+        {
+          "id": "n5",
+          "type": "table_row",
+          "children": [
+            {
+              "id": "n6",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n2",
+                "colspan": 3
+              },
+              "children": [
+                {
+                  "id": "n7",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Team",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n8",
+          "type": "table_row",
+          "children": [
+            {
+              "id": "n9",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n2"
+              },
+              "children": [
+                {
+                  "id": "n10",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Name",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n11",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n3"
+              },
+              "children": [
+                {
+                  "id": "n12",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Hours",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n13",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n4"
+              },
+              "children": [
+                {
+                  "id": "n14",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Notes",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n15",
+          "type": "table_row",
+          "children": [
+            {
+              "id": "n16",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n2"
+              },
+              "children": [
+                {
+                  "id": "n17",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Ann",
+                      "marks": [
+                        {
+                          "type": "italic"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n18",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n3"
+              },
+              "children": [
+                {
+                  "id": "n19",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "12.5"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n20",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n4"
+              },
+              "children": [
+                {
+                  "id": "n21",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Mondays"
+                    },
+                    {
+                      "type": "hard_break"
+                    },
+                    {
+                      "text": "Tuesdays"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n22",
+          "type": "table_row",
+          "children": [
+            {
+              "id": "n23",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n2"
+              },
+              "children": [
+                {
+                  "id": "n24",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Bo"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n25",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n3"
+              },
+              "children": [
+                {
+                  "id": "n26",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "8"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n27",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n4"
+              },
+              "children": [
+                {
+                  "id": "n28",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Part-time"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n29",
+          "type": "table_row",
+          "children": [
+            {
+              "id": "n30",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n2"
+              },
+              "children": [
+                {
+                  "id": "n31",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Total"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n32",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n3"
+              },
+              "children": [
+                {
+                  "id": "n33",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "20.5",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n34",
+              "type": "table_cell",
+              "attrs": {
+                "column": "n4"
+              },
+              "children": [
+                {
+                  "id": "n35",
+                  "type": "paragraph",
+                  "content": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
