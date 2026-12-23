@@ -361,6 +361,10 @@ export function insertTableCommand(d: Draft, args: Record<string, unknown>, poin
 
 // Cell commands: merge and split cells, header rows and columns, column widths, the caption.
 
+function mergesTooMuch(): never {
+  return notApplicable(`A merge may move at most ${MAX_MERGED_BLOCKS} cells and blocks.`, "Merge a smaller area.");
+}
+
 /** The cells a merge covers: `args.cellIds`, else the selected cells, or the cells at both ends of a text selection. */
 function selectedCells(d: Draft, args: Record<string, unknown>): { tableId: BlockId; cellIds: BlockId[] } {
   let starts: BlockId[];
@@ -389,6 +393,8 @@ function selectedCells(d: Draft, args: Record<string, unknown>): { tableId: Bloc
     if (seenCells.has(target.cellId)) continue;
     seenCells.add(target.cellId);
     cellIds.push(target.cellId);
+    // The merge covers at least these, so it is refused before the rest are looked up.
+    if (cellIds.length > MAX_MERGED_BLOCKS) return mergesTooMuch();
   }
   if (tableId === null) return notApplicable("No cells are selected.");
   return { tableId, cellIds };
@@ -453,7 +459,7 @@ function mergeCellsCommand(d: Draft, args: Record<string, unknown>): void {
   if (d.suggest && !(inserted && isOwnSuggestion(inserted.suggestion!, d.suggest.actor))) throw new Abort(suggestionUnsupported("changing the structure of a table").error);
   let moving = covered.length;
   for (const cell of covered) if (!isEmptyCell(cell.block)) moving += cell.block.children!.length;
-  if (moving > MAX_MERGED_BLOCKS) return notApplicable(`A merge may move at most ${MAX_MERGED_BLOCKS} cells and blocks.`, "Merge a smaller area.");
+  if (moving > MAX_MERGED_BLOCKS) return mergesTooMuch();
   const merged = covered[0]!;
   const mergedId = merged.block.id;
   if (merged.row !== top) step(d, { type: "move_block", blockId: mergedId, parentId: grid.rows[top]!.id, index: cellIndex(d, grid, grid.rows[top]!.id, left) });
