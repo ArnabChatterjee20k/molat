@@ -1084,6 +1084,18 @@ describe("a block changed since it was suggested for removal (#722)", () => {
     expect(findBlock(resolveAll(edited(marked(nested, "z"), { type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "x" }] }), true), "z")).toBeUndefined();
   });
 
+  it("accepting a removed range keeps what someone typed since in an empty line it went over, and the end of the range joins that line", () => {
+    const line = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+    const before: Doc = { blocks: [line("a", "aaaa"), line("e", ""), line("z", "zzzz")] };
+    const editor = createEditor({ doc: before, actor: agent, now: () => 0, selection: { kind: "text", anchor: { blockId: "a", offset: 2 }, head: { blockId: "z", offset: 2 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("deleteSelection"));
+    expect(outline(resolveAll(editor.doc, true))).toEqual(["aazz"]);
+    const typed = edited(editor.doc, { type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "BO" }] });
+    expect(outline(resolveAll(typed, true))).toEqual(["aa", "BOzz"]);
+    expect(outline(resolveAll(typed, false))).toEqual(["aaaa", "BO", "zzzz"]);
+  });
+
   it("reads a large or deeply nested block within the time budget, and after an edit only what changed", () => {
     const wide: Block = { id: "w", type: "blockquote", children: Array.from({ length: 5_000 }, (_, i) => ({ id: `w${i}`, type: "paragraph", content: Array.from({ length: 10 }, (_, j) => ({ text: `word ${j}`, ...(j % 2 ? { marks: [{ type: "bold" }] } : {}) })) })) };
     let deep: Block = { id: "d", type: "paragraph", content: [{ text: "deep" }] };

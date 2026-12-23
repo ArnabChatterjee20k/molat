@@ -118,6 +118,25 @@ describe("the panel", () => {
     expect(lines("molat-suggestions-panel")).toEqual(["Remove block: Quote Old", "Remove block: Text"]);
   });
 
+  test("an empty line written in since is not said to stay when a block around it is suggested for removal too", async () => {
+    const quoted: Block = { id: "q", type: "blockquote", children: [para("e", ""), para("q1", "Old")] };
+    const controller = createTestEditor({ doc: markedForRemoval([quoted, para("z", "Plain.")], ["e", "q"]), selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "Mine" }] }], actor: bo });
+    await settle();
+    const lines = [...root.querySelectorAll(".molat-suggestion-block-change")].map((line) => line.textContent);
+    expect(lines).toContain("Remove empty line Changed since it was marked");
+    expect(lines.join()).not.toContain("keeps it");
+  });
+
+  test("an empty line that accepting keeps is not counted as changed", async () => {
+    const controller = createTestEditor({ doc: markedForRemoval([para("a", "a"), para("b", "b"), para("c", "c"), para("e", ""), para("z", "Plain.")], ["a", "b", "c", "e"]), selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "Mine" }] }], actor: bo });
+    await settle();
+    expect([...root.querySelectorAll(".molat-suggestion-block-change")].at(-1)!.textContent).toBe("and 1 more block");
+  });
+
   test("changes in the blocks it only counts are counted too", async () => {
     const ids = Array.from({ length: 6 }, (_, i) => `g${i}`);
     const controller = createTestEditor({ doc: markedForRemoval([...ids.map((id) => para(id, id)), para("z", "Plain.")], ids), selection: caret("z", 0) });
