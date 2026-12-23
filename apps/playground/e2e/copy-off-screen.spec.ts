@@ -4,7 +4,8 @@ import type { Page } from "@playwright/test";
 import type { Selection } from "@molat/engine";
 import { docText, openPlain, test, expect, type InputModeOption } from "./fixtures.ts";
 
-const LARGE = 10_000;
+// Many times what is drawn at first, and few enough that scrolling to all of it stays quick.
+const LARGE = 3_000;
 
 test.skip(({ browserName }) => browserName !== "chromium", "Only Chromium lets tests read the system clipboard");
 test.beforeEach(({ context }) => context.grantPermissions(["clipboard-read", "clipboard-write"]));
