@@ -525,8 +525,8 @@ export class MolatEditor extends ElementBase {
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
-    listenForLinkShortcut(this, surface, controller);
-    listenForCommentShortcut(this, surface, controller);
+    listenForLinkShortcut(this, surface, controller, this.#view);
+    listenForCommentShortcut(this, surface, controller, this.#view);
     listenForSuggestionShortcuts(surface, controller, this.#view);
     listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
