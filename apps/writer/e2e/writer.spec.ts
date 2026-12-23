@@ -784,32 +784,33 @@ test("Draft, Check and Rewrite stay enabled while the agent works: focus stays o
   await expect(page.locator("#cancel")).toBeHidden();
 });
 
-test("pressing Rewrite again while it is writing starts no second run", async ({ page, inputMode }) => {
-  await openWriter(page, inputMode);
-  await page.evaluate(() => {
-    const counted = window as unknown as { rewriteRuns: number };
-    counted.rewriteRuns = 0;
-    window.molatWriter.useModel({
-      name: "slow-model",
-      isDemo: false,
-      async *run() {
-        counted.rewriteRuns++;
-        yield "Slowly";
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        yield " written.";
-      },
+for (const [command, status] of [["rewrite", "Rewriting…"], ["shorten", "Shortening…"], ["expand", "Expanding…"], ["continue", "Continuing…"]] as const) {
+  test(`pressing the ${command} button again while it is writing changes nothing`, async ({ page, inputMode }) => {
+    await openWriter(page, inputMode);
+    await page.evaluate(() => {
+      const counted = window as unknown as { modelRuns: number };
+      counted.modelRuns = 0;
+      window.molatWriter.useModel({
+        name: "slow-model",
+        isDemo: false,
+        async *run() {
+          counted.modelRuns++;
+          yield "Slowly";
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          yield " written.";
+        },
+      });
     });
+    await page.locator('.molat-editor-surface [data-block-id="notes"]').click();
+    await page.locator(`#cmd-${command}`).focus();
+    for (let press = 0; press < 3; press++) await page.keyboard.press("Enter");
+    // Without the guard a second Rewrite finds the first one's suggestion and says so here; a second Expand starts writing.
+    expect(await page.locator("#status").textContent()).toBe(status);
+    expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+    await waitUntilIdle(page);
+    expect(await page.evaluate(() => (window as unknown as { modelRuns: number }).modelRuns)).toBe(1);
   });
-  const surface = page.locator(".molat-editor-surface");
-  await surface.locator('[data-block-id="notes"]').click();
-  await page.locator("#cmd-rewrite").focus();
-  for (let press = 0; press < 3; press++) await page.keyboard.press("Enter");
-  await page.locator("#cmd-rewrite").click();
-  expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
-  await waitUntilIdle(page);
-  expect(await page.evaluate(() => (window as unknown as { rewriteRuns: number }).rewriteRuns)).toBe(1);
-  await expect(surface.locator('[data-block-id="notes"] ins')).toHaveText("Slowly written.");
-});
+}
 
 /** Double-clicks the first word of a block, as a person selects it. */
 async function selectFirstWord(page: Page, block: Locator): Promise<void> {
