@@ -163,21 +163,23 @@ class MarkdownWriter {
         // A line a custom block would read as itself is written so it reads back as this text.
         if (lines.length === 1 && this.customBlocks.length > 0) {
           const text = lineForText(this.customBlocks, lines[0]!, id);
-          // Written as text only when it reads back as the same inline content; else the fallback syntax, whose lines are never offered.
-          if (text === null || (text !== lines[0] && stableJson(readInlineMarkdown(text)) !== stableJson(readInlineMarkdown(lines[0]!)))) return this.fallback(block, path);
-          lines[0] = text;
+          const readsAsText = text !== null && (text === lines[0] || stableJson(readInlineMarkdown(text)) === stableJson(readInlineMarkdown(lines[0]!)));
+          // A line with a tag in it is never offered, and readers ignore a `<wbr>`.
+          lines[0] = readsAsText ? text : `${lines[0]}<wbr>`;
         }
         return id ? appendToLast(lines, id) : asParagraph(lines);
       }
       case "heading": {
-        const text = writeInline(block.content!, "heading", false, this.writesReviewMarkup).replace(/#$/, "\\#");
+        const inline = writeInline(block.content!, "heading", false, this.writesReviewMarkup);
+        // A `#` run at the end of the line, after a space or alone, would close the heading. An id comment after it keeps it text.
+        const text = id ? inline : inline.replace(/(^|[ \t])(#+)$/, "$1\\$2");
         return [joinSpace(`${"#".repeat(headingLevelOf(block.attrs) as number)}${text ? ` ${text}` : ""}`, id)];
       }
       case "code_block": {
         const code = block.content!.map((inline) => (isTextRun(inline) ? inline.text : "")).join("");
         const longestRun = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
         const fence = "`".repeat(Math.max(3, longestRun + 1));
-        const language = typeof block.attrs?.language === "string" ? block.attrs.language : "";
+        const language = typeof block.attrs?.language === "string" ? escapeReferences(block.attrs.language.replace(/\\/g, "\\\\")) : "";
         return [joinSpace(`${fence}${language}`, id), ...(code === "" ? [] : code.split("\n")), fence];
       }
       case "horizontal_rule":
@@ -231,7 +233,7 @@ class MarkdownWriter {
       const body = this.blocks(item.children!, item.type, itemPath);
       // "- ---" would read as a rule rather than an item holding one.
       if (body[0] === "---") body[0] = "___";
-      body.forEach((line, j) => lines.push(j === 0 ? `${marker}${line}`.trimEnd() : line ? `${indent}${line}` : ""));
+      body.forEach((line, j) => lines.push(j === 0 ? line ? `${marker}${line}` : marker.trimEnd() : line ? `${indent}${line}` : ""));
     });
     return lines;
   }
@@ -360,7 +362,7 @@ function isNative(block: Block, parentType: string | null): boolean {
       return (
         Array.isArray(block.content) &&
         block.content.every((inline) => isTextRun(inline) && !inline.marks?.length && !hasAttrs(inline.extra)) &&
-        (attrs.language === undefined || attrs.language === null || (typeof attrs.language === "string" && attrs.language !== chartFenceLanguage && /^[^\s`]+$/.test(attrs.language)))
+        (attrs.language === undefined || attrs.language === null || (typeof attrs.language === "string" && attrs.language !== chartFenceLanguage && !attrs.language.includes("<!--") && /^[^\s`]+$/.test(attrs.language)))
       );
     case "horizontal_rule":
       return !block.content && !block.children;
@@ -458,7 +460,7 @@ function writeImage(attrs: Attrs, asTag = false): string {
   const isText = (value: unknown): value is string => typeof value === "string" && value !== "" && !/[\n\r]/.test(value);
   const isPlain = isText(src) && width === undefined && height === undefined && !hasAttrs(rest);
   if (!asTag && isPlain && (alt === undefined || isText(alt)) && (title === undefined || isText(title))) {
-    const altText = isText(alt) ? escapeText(alt, false, false) : "";
+    const altText = isText(alt) ? escapeText(alt, false) : "";
     const titlePart = isText(title) ? ` "${escapeReferences(title.replace(/["\\]/g, "\\$&"))}"` : "";
     return `![${altText}](${writeDestination(src as string)}${titlePart})`;
   }
@@ -478,12 +480,14 @@ function writeImage(attrs: Attrs, asTag = false): string {
 }
 
 function writeDestination(url: string, writesReviewMarkup = false): string {
-  if (/^[^\s()<>\\]*$/.test(url) && url !== "") return escapeBraces(escapeReferences(url), writesReviewMarkup);
-  return `<${escapeBraces(escapeReferences(url.replace(/[<>\\]/g, "\\$&")), writesReviewMarkup)}>`;
+  if (/^[^\s()<>\\]*$/.test(url) && url !== "") return escapeForReview(escapeReferences(url), writesReviewMarkup);
+  return `<${escapeForReview(escapeReferences(url.replace(/[<>\\]/g, "\\$&")), writesReviewMarkup)}>`;
 }
 
-/** `text` with the `{` that escapesBrace names backslash-escaped, for a URL or title that review markup could otherwise reach into. */
-function escapeBraces(text: string, writesReviewMarkup: boolean): string {
+/** `text` with what could hide or join review markup backslash-escaped, for a URL or title: the `{` that escapesBrace names, backticks, and a `<` that could start a tag. */
+function escapeForReview(text: string, writesReviewMarkup: boolean): string {
+  // Finding spans skips code and tags, and doesn't know a URL's backtick or `<` from one that starts them.
+  if (writesReviewMarkup) text = text.replace(/`|(?<!\\)<(?=[A-Za-z/!?])/g, "\\$&");
   if (!text.includes("{")) return text;
   let out = "";
   for (let i = 0; i < text.length; i++) out += text[i] === "{" && escapesBrace(text, i, writesReviewMarkup) ? "\\{" : text[i]!;
@@ -496,7 +500,7 @@ function escapeReferences(text: string): string {
 }
 
 /** How a mark is written: Markdown delimiters, or an HTML tag. Code is handled separately. */
-function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean, writesReviewMarkup: boolean): { open: string; close: string; isDelimiter: boolean } {
+function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean, isCell: boolean, writesReviewMarkup: boolean): { open: string; close: string; isDelimiter: boolean } {
   const plain = !hasAttrs(m.attrs) && !hasAttrs(m.extra);
   if (!emphasisAsHtml && plain) {
     if (m.type === "bold") return { open: "**", close: "**", isDelimiter: true };
@@ -507,14 +511,15 @@ function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean, writesR
     const { href, title, ...rest } = m.attrs;
     const isOneLine = (value: unknown): boolean => typeof value === "string" && !/[\n\r]/.test(value);
     if (isOneLine(href) && !hasAttrs(rest) && (title === undefined || (isOneLine(title) && title !== ""))) {
-      const titlePart = typeof title === "string" ? ` "${escapeBraces(escapeReferences(title.replace(/["\\]/g, "\\$&")), writesReviewMarkup)}"` : "";
-      return { open: "[", close: `](${writeDestination(href as string, writesReviewMarkup)}${titlePart})`, isDelimiter: false };
+      const titlePart = typeof title === "string" ? ` "${escapeForReview(escapeReferences(title.replace(/["\\]/g, "\\$&")), writesReviewMarkup)}"` : "";
+      const target = `(${writeDestination(href as string, writesReviewMarkup)}${titlePart})`;
+      return { open: "[", close: `]${isCell ? target.replace(/\|/g, "\\|") : target}`, isDelimiter: false };
     }
   }
   const review = reviewMarkup(m);
   if (review) return { ...review, isDelimiter: false };
   const html = markHtml(m);
-  return { ...html, isDelimiter: false };
+  return { open: asCellTag(html.open, isCell), close: html.close, isDelimiter: false };
 }
 
 /**
@@ -588,7 +593,7 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
       .filter((m) => m.type !== "code" && !open.has(markKey(m)))
       .sort((a, b) => runLength(markKey(b), i) - runLength(markKey(a), i) || markKey(a).localeCompare(markKey(b)));
     for (const m of toOpen) {
-      const syntax = markSyntax(m, emphasisAsHtml, stack.some((entry) => entry.isLink), writesReviewMarkup);
+      const syntax = markSyntax(m, emphasisAsHtml, stack.some((entry) => entry.isLink), isCell, writesReviewMarkup);
       usesDelimiters ||= syntax.isDelimiter;
       out += syntax.open;
       stack.push({ key: markKey(m), isLink: syntax.open === "[", close: syntax.close });
@@ -597,20 +602,21 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
     const codeWithAttrs = inline.marks?.find((m) => m.type === "code" && (hasAttrs(m.attrs) || hasAttrs(m.extra)));
     let piece: string;
     if (isTextRun(inline)) {
-      const atLineStart = out === "" || out.endsWith("\n");
-      piece = isCode ? writeCodeSpan(inline.text, isCell) : escapeText(inline.text, atLineStart && !hasAttrs(inline.extra), isCell, escapesEveryUnderscore, writesReviewMarkup);
+      // Nothing after a heading's `#` or a cell's `|` starts a block.
+      const atLineStart = context === "block" && (out === "" || out.endsWith("\n"));
+      piece = isCode ? writeCode(inline.text, isCell, escapesEveryUnderscore, writesReviewMarkup) : escapeText(inline.text, atLineStart && !hasAttrs(inline.extra), escapesEveryUnderscore, writesReviewMarkup);
     } else {
       const isLast = i === inlines.length - 1;
       if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
-      else piece = writeAtom(inline.type, inline.attrs, inline.extra, escapesEveryUnderscore, writesReviewMarkup);
+      else piece = writeAtom(inline.type, inline.attrs, inline.extra, isCell, escapesEveryUnderscore, writesReviewMarkup);
       if (isCode) piece = `<code>${piece}</code>`;
     }
     if (codeWithAttrs) {
       const html = markHtml(codeWithAttrs);
-      piece = `${html.open}${isTextRun(inline) ? escapeText(inline.text, false, isCell, escapesEveryUnderscore, writesReviewMarkup) : piece}${html.close}`;
+      piece = `${asCellTag(html.open, isCell)}${isTextRun(inline) ? escapeText(inline.text, false, escapesEveryUnderscore, writesReviewMarkup) : piece}${html.close}`;
     }
     // A run's extra goes on a span inside its marks.
-    if (isTextRun(inline) && hasAttrs(inline.extra)) piece = `${runExtraHtml(inline.extra).open}${piece}${runExtraHtml(inline.extra).close}`;
+    if (isTextRun(inline) && hasAttrs(inline.extra)) piece = `${asCellTag(runExtraHtml(inline.extra).open, isCell)}${piece}${runExtraHtml(inline.extra).close}`;
     out += piece;
   });
   while (stack.length) out += stack.pop()!.close;
@@ -621,9 +627,14 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
  * An atom as `<span data-atom>`. The label inside is parsed as Markdown, so it is escaped as
  * Markdown text: a backtick in it must not open a code span across `</span>`.
  */
-function writeAtom(type: string, attrs: Attrs | undefined, extra: Attrs | undefined, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): string {
-  const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), false, true, escapesEveryUnderscore, writesReviewMarkup) : "";
-  return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}${dataExtra(extra)}>${label}</span>`;
+function writeAtom(type: string, attrs: Attrs | undefined, extra: Attrs | undefined, isCell: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): string {
+  const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), false, escapesEveryUnderscore, writesReviewMarkup) : "";
+  return `${asCellTag(`<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}${dataExtra(extra)}>`, isCell)}${label}</span>`;
+}
+
+/** An opening tag as it is written in a table cell, where a `|` in an attribute would end the cell. */
+function asCellTag(tag: string, isCell: boolean): string {
+  return isCell ? tag.replace(/\|/g, "&#124;") : tag;
 }
 
 /** Markdown drops spaces at the start and end of a line; writes those as `&#32;`/`&#9;`. */
@@ -638,7 +649,12 @@ function keepEdgeSpaces(text: string): string {
     .join("\n");
 }
 
-function writeCodeSpan(text: string, isCell: boolean): string {
+/** A `\` right before a `|`, which no code span in a table cell can hold: the cell would end there. */
+const escapedPipe = /(?<!\\)\\(?:\\\\)*\|/;
+
+function writeCode(text: string, isCell: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean): string {
+  // A code span can't hold a carriage return either: it would end the line.
+  if (text.includes("\r") || (isCell && escapedPipe.test(text))) return `<code>${escapeText(text, false, escapesEveryUnderscore, writesReviewMarkup)}</code>`;
   const runs = (text.match(/`+/g) ?? []).map((run) => run.length);
   let size = 1;
   while (runs.includes(size)) size++;
@@ -651,7 +667,7 @@ function writeCodeSpan(text: string, isCell: boolean): string {
 const isWordChar = (char: string | undefined): boolean => !!char && /[\p{L}\p{N}]/u.test(char);
 
 /** Escapes text so Markdown reads it back as the same text. */
-function escapeText(text: string, atLineStart: boolean, isCell: boolean, escapesEveryUnderscore = false, writesReviewMarkup = false): string {
+function escapeText(text: string, atLineStart: boolean, escapesEveryUnderscore = false, writesReviewMarkup = false): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
     const char = text[i]!;
@@ -679,6 +695,10 @@ function escapeText(text: string, atLineStart: boolean, isCell: boolean, escapes
       case "<":
         out += after !== undefined && /[A-Za-z/!?]/.test(after) ? "\\<" : "<";
         break;
+      case "\r":
+        // Written as itself, it would end the line.
+        out += "&#13;";
+        break;
       case "&":
         out += /^&(#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/i.test(text.slice(i)) ? "&amp;" : "&";
         break;
@@ -686,7 +706,7 @@ function escapeText(text: string, atLineStart: boolean, isCell: boolean, escapes
         out += char;
     }
   }
-  if (atLineStart && !isCell) out = escapeLineStart(out);
+  if (atLineStart) out = escapeLineStart(out);
   return out;
 }
 
@@ -702,10 +722,10 @@ function escapesBrace(text: string, at: number, writesReviewMarkup: boolean): bo
   return writesReviewMarkup && /^(?:[+\-=]{1,2})?$/.test(rest) && (rest.length < 2 || rest[0] === rest[1]);
 }
 
-/** Escapes what would start a block at the start of a line: headings, lists, quotes, rules. */
+/** Escapes what would start a block at the start of a line, or make the line above it a table: headings, lists, quotes, rules, `:---`. */
 function escapeLineStart(text: string): string {
   if (/^#{1,6}(?:[ \t]|$)/.test(text)) return `\\${text}`;
-  if (/^[-+=>]/.test(text)) return `\\${text}`;
+  if (/^(?:[-+=>]|:-)/.test(text)) return `\\${text}`;
   const numbered = /^(\d{1,9})([.)])/.exec(text);
   if (numbered) return `${numbered[1]}\\${text.slice(numbered[1]!.length)}`;
   return text;

@@ -211,7 +211,11 @@ claimed, as brackets do. An opener with no close reads as the self-closing form:
 in the blocks after it.
 
 JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
-plus `&#32;` for a leading or trailing space.
+plus `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
+is written `\|` in text, code spans and link targets, and `&#124;` in a tag's attributes. Code a span can't
+hold (a carriage return, or in a cell a `\` right before a `|`) is written with `<code>`. In a code fence a
+carriage return is a line ending, so it reads back as a line feed. A NUL character reads back as U+FFFD, as
+CommonMark has it.
 
 **Custom blocks** (`defineBlock`, passed as `blocks` to `toMarkdown` and `fromMarkdown`). Every custom
 block, defined or not, can be written with the syntax above, which keeps its declared attrs and
@@ -233,7 +237,7 @@ before ids meant the syntax above have one), in order, to the `fromMarkdown` of 
 throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
 returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
 or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
-as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or with the fallback syntax when that doesn't. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
+as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or, when a block still takes that line, as it is with a `<wbr>` after it: readers ignore that tag, and a line with a tag is never offered. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
 don't offer lines.
 
 ## 5. Schema
@@ -309,7 +313,8 @@ and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
 shading, so it is dropped), monospace font → code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
-the document, and comments, `<style>` and Office tags are dropped.
+the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
+document each must become, is in `test/fixtures/clipboard/`.
 
 A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
 from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
@@ -328,7 +333,15 @@ the next free slot after the spans from above; a span is clipped to the table an
 a short row is padded with empty cells; `<thead>` rows, or a first row of only `<th>`, are header
 rows; a column whose body cells are all `<th>` is a header column; `<col>` widths in pixels (the
 `width` attribute or style), `<col>` or cell `align` and `text-align`, and the first `<caption>` are
-kept; other table markup is ignored. A table with no cells is dropped.
+kept; `font-weight` on a cell itself makes its text bold or not bold; other table markup is ignored.
+A table with no cells is dropped.
+
+`fromTSV(text, schema)` reads tab-separated plain text, as spreadsheets and databases copy it.
+Neighbouring lines with tabs become a table when at least two of them have the same number of tabs;
+shorter ones are padded with empty cells. Lines that all start with a tab are indented text, not a
+table. A cell in quotes holds its line breaks (as hard breaks), tabs and doubled quotes; other quotes
+stay as text. No row is taken for a header row. Every other line becomes a block of the default type,
+tabs kept. The limits below apply, and text of more than 20,000 lines is `too_large`.
 
 Reading limits (`too_large`): at most 1000 columns and 20,000 cells per table, counting the cells that
 pad a ragged table and the slots spans cover, so a `rowspan` of a billion costs what the table has
@@ -495,7 +508,7 @@ With it, the spans become marks.
 The writer escapes what would be read as a span: `{>>` is always written `\{>>`. When it writes spans
 (`suggestions: "markup"` or `commentAnchors`), it also escapes a `{` that could join a neighbouring
 span: one followed by `++`, `--` or `==`, or by one or no such character at the end of its text; the
-same holds in link destinations and titles. Text reads back as written.
+same holds in link destinations and titles, where a backtick and a `<` that could start a tag are escaped too. Text reads back as written.
 
 **Limits.** The reader finds spans in one pass per paragraph: openers wait on a stack of at most 200
 per kind (more are text), and a suffix is looked for with cursors that only move forward and may not
