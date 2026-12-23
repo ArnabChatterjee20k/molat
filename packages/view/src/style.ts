@@ -102,6 +102,7 @@ const CSS = `
 ::highlight(molat-found) { background-color: #ffdf6b; color: #1c1c1e; }
 ::highlight(molat-found-current) { background-color: #ff9a3d; color: #1c1c1e; }
 .molat-view.molat-blocks-selected { caret-color: transparent; }
+.molat-view.molat-blocks-selected :is(input, textarea, [contenteditable=""], [contenteditable="true"]) { caret-color: auto; }
 .molat-view.molat-cells-selected *::selection { background-color: transparent; }
 `;
 

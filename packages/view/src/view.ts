@@ -723,7 +723,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   #onFocus(): void {
     // A press gives the focus before it places the caret, and the browser keeps a selection made in between: the
     // person would type over what was selected before, not where they clicked.
-    if (this.#pressTimer === undefined) this.#restoreSelection();
+    if (this.#pressTimer !== undefined) return;
+    // Coming back by a key or a call, Chromium has put a caret at the start of the text, which nobody chose.
+    const isBackOnBlocks = this.controller.selection.kind === "blocks" && this.root.ownerDocument.getSelection()?.isCollapsed;
+    if (isBackOnBlocks) this.syncDOMSelection();
+    else this.#restoreSelection();
   }
 
   /** Puts the model's selection back in the DOM, unless the DOM selection is in the text already. */
@@ -752,12 +756,20 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       this.#pressTimer = setTimeout(() => this.#finishPress());
     }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
+    if (event.shiftKey) this.#extendFromBlocks(event.target);
     // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
     let block = this.mapping.blockAt(event.target);
     if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
     const gap = event.target instanceof Element ? event.target.closest<HTMLElement>(`[${GAP_ATTR}]`) : null;
     if (gap && this.root.contains(gap)) return this.#pressEmptySlot(event, gap);
-    if (block?.kind !== "atom") return;
+    if (block?.kind !== "atom") {
+      // Chromium takes a press at the end of the line above a selected image for one on that selection, and keeps it.
+      // Without it, the press places a caret; if it places none, #finishPress puts the selection back.
+      const { selection } = this.controller;
+      const isOnAtoms = selection.kind === "blocks" && selection.blockIds.every((id) => this.tree.get(id)?.kind === "atom");
+      if (isOnAtoms && !event.shiftKey && this.hasFocus()) this.root.ownerDocument.getSelection()?.removeAllRanges();
+      return;
+    }
     // A line of a table of contents leads somewhere; beside its lines, a click selects the block.
     if (contentsEntryAt(event.target)) return event.preventDefault();
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
@@ -1540,9 +1552,28 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
+    const extendsTo = event.shiftKey ? LEAVING_KEYS[event.key] : undefined;
+    if (extendsTo && this.#extendFromBlocks(extendsTo)) return event.preventDefault();
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
     this.#editContext?.onKeyDown(event);
     this.#leaveBlocksWith(event);
+  }
+
+  /**
+   * Shift with a key or a press, from blocks the browser's caret stands for from other text: it goes on from the text on
+   * the side it goes to, so other blocks between aren't taken along. Returns whether there is no text on that side.
+   */
+  #extendFromBlocks(to: "start" | "end" | Node): boolean {
+    const { selection } = this.controller;
+    if (!this.mapping.isInTextNearby(selection)) return false;
+    const last = this.tree.get(selection.blockIds.at(-1)!)?.dom;
+    const isAfter = to instanceof Node ? !!last && (last.compareDocumentPosition(to) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 : to === "end";
+    const text = this.mapping.textBeside(selection, isAfter);
+    if (!text) return true;
+    const point = { blockId: text.id, offset: isAfter ? 0 : blockText(text).length };
+    this.setSelection({ kind: "text", anchor: point, head: point });
+    this.mapping.setDOMSelection(this.controller.selection);
+    return false;
   }
 
   /** An arrow, Home, End or a page key leaves a selection of several blocks also where the browser doesn't move for it. */
