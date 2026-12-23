@@ -56,6 +56,9 @@ export function mathBlockOpening(line: string, at: number, isInParagraph: boolea
   return next === rest.length - 2 && rest.slice(0, -2).trim() !== "" ? "whole" : null;
 }
 
+/** Whether a code fence starts at `line[at]`: TeX has no such line, so no `$$` is closed past one. */
+export const startsCode = (line: string, at: number): boolean => line.startsWith("```", at) || line.startsWith("~~~", at);
+
 const mayOpenBlock = /^(?:[ \t>*+-]|\d{1,9}[.)])*\$\$/;
 
 /** Whether `line` can hold a `$$` that a later line closes, wherever it stands. */
@@ -73,5 +76,5 @@ export function settlesMath(line: string): boolean {
 export function writeMathBlock(tex: string): string[] | null {
   if (tex === "" || tex !== tex.trim() || /[\r\0]/.test(tex)) return null;
   const lines = tex.split("\n");
-  return lines.some((line) => /^[ \t]*$/.test(line) || line.trimEnd().endsWith("$$")) ? null : ["$$", ...lines, "$$"];
+  return lines.some((line) => /^[ \t]*(?:$|```|~~~)/.test(line) || line.trimEnd().endsWith("$$")) ? null : ["$$", ...lines, "$$"];
 }

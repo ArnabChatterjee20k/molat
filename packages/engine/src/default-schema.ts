@@ -36,6 +36,9 @@ export const defaultSchemaSpec: SchemaSpec = {
     blockquote: { kind: "container", children: flowBlocks },
     // A tone this version doesn't know (from a newer one) is kept, and shows as a note: see calloutTone.
     callout: { kind: "container", children: flowBlocks, attrs: { tone: { default: "note", validate: isWord } } },
+    // Two to four columns side by side: see columns.ts. Only at the top level, so never one in another.
+    column_layout: { kind: "container", children: ["layout_column"] },
+    layout_column: { kind: "container", children: flowBlocks },
     bullet_list: { kind: "container", children: ["list_item"], list: true },
     ordered_list: {
       kind: "container",
@@ -100,7 +103,7 @@ export const defaultSchemaSpec: SchemaSpec = {
     // A formula in a line of text, as TeX.
     math: { attrs: { tex: requiredString } },
   },
-  topLevel: flowBlocks,
+  topLevel: [...flowBlocks, "column_layout"],
   defaultBlock: "paragraph",
 };
 

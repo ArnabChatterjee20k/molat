@@ -181,6 +181,12 @@ describe("exportEpub", () => {
     expect(page("nav.xhtml")).toContain("On \\pi");
   });
 
+  it("writes the text of one column after the other, for a page as narrow as a phone", async () => {
+    const columns: Block = { id: "l", type: "column_layout", children: [{ id: "c1", type: "layout_column", children: [p(text("left")), ul(li(p(text("listed"))))] }, { id: "c2", type: "layout_column", children: [p(text("right"))] }] };
+    const { page } = await book(doc(p(text("go", link("#c2"))), columns, p(text("after"))));
+    expect(body(page("chapter-1.xhtml"))).toMatch(/<p>left<\/p><ul><li>(<p>)?listed(<\/p>)?<\/li><\/ul><div id="block-1"><p>right<\/p><\/div><p>after<\/p>/);
+  });
+
   it("uses an id once when two blocks share it", async () => {
     const twin = (): Block => ({ id: "twin", type: "paragraph", content: [{ text: "x" }] });
     const { page } = await book(doc(p(text("go", link("#twin"))), twin(), h(1, text("Next")), twin()));

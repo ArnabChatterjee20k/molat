@@ -58,11 +58,20 @@ const welcome: Doc = {
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "code", type: "code_block", attrs: { language: "typescript" }, content: [{ text: '// Click in the code to change its language.\nconst greet = (name: string) => `Hello, ${name}!`;\ngreet("Molat");' }] },
-    { id: "contents", type: "table_of_contents" },
-    { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
     { id: "equation", type: "math_block", attrs: { tex: "\\int_{-\\infty}^{\\infty} e^{-x^2} \\, dx = \\sqrt{\\pi}" } },
     { id: "equation-text", type: "paragraph", content: [{ text: "Click an equation to edit it, in a line of text too: " }, { type: "math", attrs: { tex: "E = mc^2" } }, { text: "." }] },
+    { id: "contents", type: "table_of_contents" },
+    { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
     { id: "end", type: "paragraph", content: [] },
+    {
+      id: "sides",
+      type: "column_layout",
+      children: [
+        { id: "side-left", type: "layout_column", children: [{ id: "side-left-text", type: "paragraph", content: [{ text: "Two columns keep things side by side." }] }] },
+        { id: "side-right", type: "layout_column", children: [{ id: "side-right-text", type: "paragraph", content: [{ text: "Type /columns to make some. In a narrow window they stack." }] }] },
+      ],
+    },
+    { id: "last", type: "paragraph", content: [] },
   ],
 };
 

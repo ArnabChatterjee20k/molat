@@ -1,7 +1,8 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { CodeColors } from "./code-colors.ts";
+import { columnToward, type ShownColumn } from "./columns.ts";
 import { INLINE_MATH, MATH_BLOCK, withMathAsTex } from "./math.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentsEntryAt, ContentsLists, type ContentsHost } from "./contents.ts";
@@ -1095,7 +1096,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     else if (arrow && ends) handled = this.#arrowFromCells(arrow, isShift, ends);
     else if ((arrow === "left" || arrow === "right") && !isShift && sel.kind === "text") handled = this.#arrowOverCellEdge(arrow, sel);
     else if (arrow && !isShift && sel.kind === "blocks") handled = this.#arrowOutOfTextlessCell(arrow, sel);
-    else if ((arrow === "up" || arrow === "down") && !isShift && sel.kind === "text") handled = this.#arrowOverRowEdge(arrow, sel);
+    else if ((arrow === "up" || arrow === "down") && !isShift && sel.kind === "text") handled = this.#arrowOverColumnEdge(arrow === "up", sel) || this.#arrowOverRowEdge(arrow, sel);
     if (handled) event.preventDefault();
     return handled;
   }
@@ -1345,6 +1346,31 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     this.mapping.setDOMSelection(selection);
     event.preventDefault();
     return true;
+  }
+
+  /**
+   * A collapsed caret on the first line of a column (Up) or its last line (Down) goes to the column shown above or
+   * below it, else past the columns: the browser would go to the one beside it, which comes next in the text.
+   */
+  #arrowOverColumnEdge(isUp: boolean, sel: Selection & { kind: "text" }): boolean {
+    const { head, anchor } = sel;
+    if (head.blockId !== anchor.blockId || head.offset !== anchor.offset) return false;
+    const { doc } = this.controller;
+    let columnId: BlockId | undefined;
+    let top = head.blockId;
+    for (let parent = findPlace(doc, top)?.parentId; parent != null; parent = findPlace(doc, parent)?.parentId) [columnId, top] = [top, parent];
+    const layout = findBlock(doc, top);
+    if (layout?.type !== COLUMNS) return false;
+    const shown = layout.children!.flatMap((block): ShownColumn[] => {
+      const rect = this.rectOf(block.id);
+      return rect ? [{ block, rect }] : [];
+    });
+    const from = shown.find(({ block }) => block.id === columnId);
+    const text = from && textEnds(from.block);
+    if (!text) return false;
+    const caretRect = this.rectOf(sel);
+    if (!this.#isOnLineOf(caretRect, isUp ? { blockId: text.first.id, offset: 0 } : { blockId: text.last.id, offset: blockText(text.last).length })) return false;
+    return this.#arrowToCellOrOut(!isUp, columnToward(shown, from, isUp, caretRect?.x ?? 0)?.block ?? null, top);
   }
 
   /**

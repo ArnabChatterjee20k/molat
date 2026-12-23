@@ -64,6 +64,8 @@ describe("<molat-slash-menu>", () => {
       "horizontal_rule",
       "table_of_contents",
       "image",
+      "columns-2",
+      "columns-3",
       "table",
       "math_block",
       "math",

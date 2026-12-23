@@ -134,7 +134,7 @@ export function parseInlines(text: string, options: InlineOptions): InlineResult
 }
 
 /**
- * Where `text`, read without TeX, has the brackets, addresses and titles of its links and images, its autolinks, bare
+ * Where `text`, read without TeX, has its images, the brackets, addresses and titles of its links, its autolinks, bare
  * addresses and tags, in order. A dollar sign there belongs to them.
  */
 export function addressesIn(text: string, options: InlineOptions): Stretch[] {
@@ -639,7 +639,7 @@ class InlineParser {
       this.appendLiteral(at, at + 1);
       return at + 1;
     }
-    this.taken?.push({ start: opener.textStart - (opener.isImage ? 2 : 1), end: opener.textStart }, { start: at, end: target.end });
+    if (this.taken) this.takeLink(this.taken, opener, at, target.end);
     this.flush();
     const first = this.splitAt(opener);
     this.processEmphasis(opener.previousDelimiter);
@@ -657,6 +657,16 @@ class InlineParser {
     if (!opener.isImage) this.inactiveBelow = this.brackets.length;
     else this.inactiveBelow = Math.min(this.inactiveBelow, this.brackets.length);
     return target.end;
+  }
+
+  /** Notes the brackets and the address of a link, or all of an image: its description is plain text. */
+  private takeLink(taken: Stretch[], opener: Bracket, closeAt: number, end: number): void {
+    const start = opener.textStart - (opener.isImage ? 2 : 1);
+    if (opener.isImage) {
+      // What was noted since the image opened is inside it.
+      while (taken.length > 0 && taken.at(-1)!.start >= start) taken.pop();
+      taken.push({ start, end });
+    } else taken.push({ start, end: opener.textStart }, { start: closeAt, end });
   }
 
   /** Pops the last bracket, which formed no link: it stays in the text as written. */
@@ -975,7 +985,6 @@ export function plainText(nodes: readonly PhrasingNode[]): string {
   while (stack.length) {
     const node = stack.pop()!;
     if (node.type === "text" || node.type === "inlineCode" || node.type === "html") out += node.value;
-    else if (node.type === "inlineMath") out += `$${node.value}$`;
     else if (node.type === "image") out += node.alt;
     else if ("children" in node) for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
   }

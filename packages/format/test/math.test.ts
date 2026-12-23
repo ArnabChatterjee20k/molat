@@ -122,6 +122,20 @@ describe("$…$ in Markdown", () => {
     expect(JSON.stringify(read(markdown))).not.toContain('"math"');
   });
 
+  const descriptions = ["$x^*$", "$[a, b]$", "$\\{a, b\\}$", "$\\int f \\, dx$", "$a \\\\ b$", "$a<b$", "$a$ b", "$x_i$", "$HOME/[a]:$PATH", "Prices: $5* to US$ 9*", "$5 [a](b) US$", "`$a$`", "costs $5"];
+  test.each(descriptions)("an image's description is plain text, saved and loaded without change: %j", (alt) => {
+    const image = (id: string): Block => ({ id, type: "image", attrs: { src: "https://a.b/c.png", alt } });
+    for (const written of [doc(image("i")), doc(ul(li(image("i")))), doc({ ...image("i"), attrs: { ...image("i").attrs, title: "$t$" } }), doc({ ...image("i"), attrs: { ...image("i").attrs, width: 20 } })]) {
+      let read = written;
+      for (let i = 0; i < 3; i++) read = unwrap(fromMarkdown(toMarkdown(read, { ids: true }), spec));
+      expect(read).toEqual(written);
+    }
+  });
+
+  test("a formula never runs into or out of a description, and one beside it is still read", () => {
+    expect(read("$a ![b$ c](https://a.b/c.png) $d$")).toMatchObject([{ content: [{ text: "$a" }] }, { attrs: { alt: "b$ c" } }, { content: [{ type: "math", attrs: { tex: "d" } }] }]);
+  });
+
   test("a formula next to links, in one and with brackets of its own is still read", () => {
     expect(outline(read("[$x$](https://a.b/$c) $a[i][j]$, $f(x)$ and $[0,1)$ or [see](u),$y$"))).toBe("⟨x⟩ ⟨a[i][j]⟩, ⟨f(x)⟩ and ⟨[0,1)⟩ or see,⟨y⟩");
   });
@@ -188,6 +202,9 @@ describe("$$ in Markdown", () => {
     "$$ a\n<!-- b:t -->\n| a | b |\n| - | - |\n| 1 | 2 |\n",
     "$$ cost\n```sh\necho a\n\necho b\n```\n# Rest\n",
     "$$ cost\n```sh\n$$ a\n```\n# Rest\n\nend $$\n",
+    "$$ cost\n```sh\necho $$\n```\n# Rest\n",
+    "$$\n~~~\na $$\n~~~\n",
+    "- $$ cost\n  ```\n  a $$\n  ```\n",
     "$$\n- a\n- b\n",
     "$$\n> quote\n",
     "> $$ a\n> - b\n\nlater $$\n",
@@ -238,7 +255,7 @@ describe("$$ in Markdown", () => {
     expect(toMarkdown(doc(mathBlock("a \\\\\nb")))).toBe("$$\na \\\\\nb\n$$\n");
     expect(toMarkdown(doc(mathBlock("x")), { ids: true })).toBe("<!-- b:m -->\n$$\nx\n$$\n");
     expect(toMarkdown(doc(ul(li(p(t("a")), mathBlock("x")))))).toBe("- a\n\n  $$\n  x\n  $$\n");
-    for (const tex of ["", "a\n\nb", "a$$", " x", "a\r"]) expect(toMarkdown(doc(mathBlock(tex)))).toContain("<!-- block:math_block");
+    for (const tex of ["", "a\n\nb", "a$$", " x", "a\r", "a\n```\nb", "a\n  ~~~"]) expect(toMarkdown(doc(mathBlock(tex)))).toContain("<!-- block:math_block");
   });
 
   test("streams as blocks", () => {
@@ -295,7 +312,7 @@ describe("hostile input", () => {
     const pushed = reader.push(text);
     return pushed.ok ? reader.finish() : pushed;
   };
-  test.each(["$", "$a ", "$a\\", "$a`", "$ ", "\\$", "$$", "$$\n", "$$a\n", "$$\na\n", "$a$", "$a$5", "<math>", '<math><annotation encoding="application/x-tex">{', "$5 {++a++}{>>s:b<<}", "$$ a\n- b\n", "> $$ a\n", "- $$ a\n", "- $$ a\n\n", "> $$ a\n>\n", "$$ a\n```\n```\n", "> - $$ a\n>   b\n", "$a [b](", "$a](b) ", "$a <b c=", "$a <!-- ", "$a$ https://a.b/$", "$[a]$ ", "$a@b.c$"])("reads %j over and over in time", (unit) => {
+  test.each(["$", "$a ", "$a\\", "$a`", "$ ", "\\$", "$$", "$$\n", "$$a\n", "$$\na\n", "$a$", "$a$5", "<math>", '<math><annotation encoding="application/x-tex">{', "$5 {++a++}{>>s:b<<}", "$$ a\n- b\n", "> $$ a\n", "- $$ a\n", "- $$ a\n\n", "> $$ a\n>\n", "$$ a\n```\n```\n", "> - $$ a\n>   b\n", "$a [b](", "$a](b) ", "$a <b c=", "$a <!-- ", "$a$ https://a.b/$", "$[a]$ ", "$a@b.c$", "![$a$", "![$a$](b)", "![![$a$](b) "])("reads %j over and over in time", (unit) => {
     const text = unit.repeat(Math.ceil(size / unit.length));
     const run = (): void => {
       for (const result of [fromMarkdown(text, schema), fromHTML(text, schema), wholeStream(text)]) if (!result.ok) expect(["too_large", "too_deep", "stream_too_large", "stream_too_long"]).toContain(result.error.code);

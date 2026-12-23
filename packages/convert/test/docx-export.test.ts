@@ -42,6 +42,12 @@ describe("DOCX export", () => {
     ]);
   });
 
+  it("writes the text of one column after the other", async () => {
+    const columns: Block = { id: "l", type: "column_layout", children: [{ id: "c1", type: "layout_column", children: [p(text("left")), quote(p(text("quoted")))] }, { id: "c2", type: "layout_column", children: [p(text("right")), { id: "m", type: "math_block", attrs: { tex: "x^2" } }] }] };
+    const xml = unzipText(await exportDocx(doc(columns, p(text("after")))))["word/document.xml"]!;
+    expect([...xml.matchAll(/<w:t[^>]*>([^<]*)</g)].map((match) => match[1]).filter(Boolean)).toEqual(["left", "quoted", "right", "x^2", "after"]);
+  });
+
   it("embeds data URL images and links the rest", async () => {
     const file = await exportDocx(doc(image(pngDataUrl, "dot", 10, 10), image("https://example.com/x.png", null, 10, 10)));
     expect(unzipSync(file)["word/media/image1.png"]).toEqual(pngBytes);

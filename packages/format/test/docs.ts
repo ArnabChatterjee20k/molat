@@ -47,6 +47,7 @@ export function everything(): Doc {
     table(["Name", "Role"], ["Ann", "Editor"], ["Bob", ""]),
     block("callout", [p(t("Heads up"))], { tone: "warning" }),
     { id: id(), type: "embed", attrs: { url: "https://example.com/v?a=1&b=-->" } },
+    block("column_layout", [block("layout_column", [p(t("On the left"))]), block("layout_column", [p(t("On the right")), ul(li(p(t("too"))))])]),
   );
 }
 

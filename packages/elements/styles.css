@@ -1087,6 +1087,10 @@ molat-find-bar {
   color: var(--molat-text-muted);
 }
 
+.molat-chart-panel-content .molat-button[hidden] {
+  display: none;
+}
+
 .molat-chart-file:not([hidden]) {
   display: flex;
   align-items: center;

@@ -91,6 +91,42 @@ test("an equation of its own goes in and out in one undo step, and typing goes o
   await expect.poll(() => written(page)).toEqual(["[a\n+ b]", "after"]);
 });
 
+test("equations work in a column: put in, reached with the arrows and changed", async ({ page }) => {
+  const column = (pane: "a" | "b" = "b") =>
+    page.evaluate((pane) => {
+      const left = window.molatDemo[pane].doc.blocks.find(({ id }) => id === "sides")!.children![0]!;
+      return left.children!.map((block) => (block.type === "math_block" ? `[${String(block.attrs!.tex)}]` : block.content!.map((inline) => ("text" in inline ? inline.text : `<${String(inline.attrs!.tex)}>`)).join("")));
+    }, pane);
+  const text = "Two columns keep things side by side.";
+  await page.evaluate((offset) => {
+    const editor = window.molatDemo.a;
+    const end = { blockId: "side-left-text", offset };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: end, head: end } });
+  }, text.length);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/equation");
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type("a^2");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await column()).slice(0, 2)).toEqual([text, "[a^2]"]);
+  await page.keyboard.type("so /inline");
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type("b");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => column()).toEqual([text, "[a^2]", "so <b>"]);
+
+  // Up goes to the equation in this column, not past it.
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await expect(field(page)).toHaveValue("a^2");
+  await page.keyboard.type("+1");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => column()).toEqual([text, "[a^2+1]", "so <b>"]);
+  await expect(page.locator("#pane-b [data-block-id=side-left] math")).toHaveCount(2);
+});
+
 test("Escape leaves the text as it was", async ({ page }) => {
   await page.keyboard.type("a /inline");
   await page.keyboard.press("Enter");

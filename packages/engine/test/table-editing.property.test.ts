@@ -38,6 +38,7 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   toggleContainer: () => ({ type: "blockquote" }),
   setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: { level: r.pick([1, 3, null]) } }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "math", attrs: { tex: "x^2" } }, { type: "horizontal_rule" }, { type: "math_block", attrs: { tex: "x" } }]),
+  setColumns: (r) => ({ count: 1 + r.int(3) }),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
   replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),
   moveContent: (r, doc) => {
