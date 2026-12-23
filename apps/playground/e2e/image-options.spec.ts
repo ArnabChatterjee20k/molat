@@ -293,6 +293,80 @@ test.describe("typing for an edit of the picture before its field has loaded (#1
     await expect.poll(() => attrsIn(page)).toMatchObject({ caption: "日本!" });
   });
 
+  test.describe("in the alt text", () => {
+    async function chooseAlt(page: Page) {
+      await picture(page).click();
+      await options(page).click();
+      await page.getByRole("menuitem", { name: "Alt text" }).click();
+      await expect(page.getByRole("textbox", { name: "Alt text" })).toBeFocused();
+    }
+    const input = (page: Page) => page.locator(".molat-image-alt input");
+
+    test("replaces the old text, before and after the field has loaded", async ({ page, inputMode }) => {
+      const end = await openHeldBack(page, inputMode);
+      await chooseAlt(page);
+      await page.keyboard.type("Du");
+      end("loads");
+      await expect(input(page)).toBeFocused();
+      await page.keyboard.type("sk");
+      await expect(input(page)).toHaveValue("Dusk");
+    });
+
+    test("replaces the old text when the field loads first", async ({ page, inputMode }) => {
+      const end = await openHeldBack(page, inputMode);
+      await chooseAlt(page);
+      end("loads");
+      await expect(input(page)).toBeFocused();
+      await page.keyboard.type("Dusk");
+      await expect(input(page)).toHaveValue("Dusk");
+    });
+
+    test("stays when the window loses the focus for a while, and on Tab", async ({ page, inputMode }) => {
+      const end = await openHeldBack(page, inputMode);
+      await chooseAlt(page);
+      await page.keyboard.type("Dusk");
+      await page.keyboard.press("Tab");
+      // What the browser does for another tab or window: the field stays the active element.
+      await page.evaluate(() => {
+        document.hasFocus = () => false;
+        document.activeElement!.dispatchEvent(new FocusEvent("blur"));
+      });
+      const loaded = page.waitForResponse(/image-tools/);
+      end("loads");
+      await loaded;
+      await page.waitForTimeout(300);
+      await page.evaluate(() => {
+        document.hasFocus = () => true;
+        document.activeElement!.dispatchEvent(new FocusEvent("focus"));
+      });
+      await expect(input(page)).toBeFocused();
+      await expect(input(page)).toHaveValue("Dusk");
+    });
+
+    test("is saved by Tab when the field can't load", async ({ page, inputMode }) => {
+      const end = await openHeldBack(page, inputMode);
+      await chooseAlt(page);
+      const failed = page.waitForEvent("requestfailed", (request) => /image-tools/.test(request.url()));
+      end("fails");
+      await failed;
+      await page.keyboard.type("Dusk");
+      await page.keyboard.press("Tab");
+      await expect.poll(() => attrsIn(page)).toMatchObject({ alt: "Dusk" });
+      await expect(page.getByRole("textbox", { name: "Alt text" })).toHaveCount(0);
+    });
+
+    test("keeps two pasted lines apart", async ({ page, inputMode, context }) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      const end = await openHeldBack(page, inputMode);
+      await chooseAlt(page);
+      await page.evaluate(() => navigator.clipboard.writeText("one\ntwo"));
+      await page.keyboard.press("ControlOrMeta+v");
+      end("loads");
+      await expect(input(page)).toBeFocused();
+      await expect(input(page)).toHaveValue("one two");
+    });
+  });
+
   test("starts at the end of the caption", async ({ page, inputMode }) => {
     const end = await openHeldBack(page, inputMode);
     await caption(page).click();

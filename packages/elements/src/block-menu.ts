@@ -349,6 +349,7 @@ export class MolatBlockMenu extends EditorElement {
       return;
     }
     if (!tools) {
+      early.dataset.isAlone = "true";
       // What is typed can still be saved with Enter. With nothing to type there is nothing to wait for.
       if (early.readOnly && this.#dropEarlyField() && this.controller) focusText(this.controller);
       return;
@@ -356,6 +357,8 @@ export class MolatBlockMenu extends EditorElement {
     const handOver = () => {
       // Left, or let go, meanwhile.
       if (this.#earlyField !== early) return;
+      // In another tab or window: moving the focus sends no events until the person is back.
+      if (!this.ownerDocument.hasFocus()) return early.addEventListener("focus", handOver, { once: true });
       // Taking the focus would cut short a word an input method is still composing. The next one can start right after it.
       if (early.dataset.isComposing) return early.addEventListener("compositionend", () => setTimeout(handOver), { once: true });
       this.relayout();
@@ -375,7 +378,8 @@ export class MolatBlockMenu extends EditorElement {
     const before = text?.(attrs) ?? "";
     // Tells the tools whether anything was typed.
     field.defaultValue = before;
-    field.setSelectionRange(before.length, before.length);
+    // As in the field that follows: typing replaces an alt text or a name, and adds to a caption.
+    field.setSelectionRange(savesWhenLeft ? before.length : 0, before.length);
     field.readOnly = !text;
     field.setAttribute("aria-label", label);
     const line = this.controller && attr === "caption" && blockElement(this.controller, id)?.querySelector("figcaption");
@@ -389,9 +393,15 @@ export class MolatBlockMenu extends EditorElement {
     };
     field.addEventListener("compositionstart", () => (field.dataset.isComposing = "true"));
     field.addEventListener("compositionend", () => delete field.dataset.isComposing);
-    field.addEventListener("blur", () => end(!!savesWhenLeft));
+    field.addEventListener("blur", () => {
+      // Still the active element: only the window lost the focus.
+      if ((field.getRootNode() as Document | ShadowRoot).activeElement !== field) end(!!savesWhenLeft);
+    });
     field.addEventListener("keydown", (event) => {
-      if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+      if (event.isComposing) return;
+      // Tab would leave a popover's field before there is anything in it to go to. If it never comes, Tab leaves and saves.
+      if (event.key === "Tab" && !savesWhenLeft) return field.dataset.isAlone ? end(true) : event.preventDefault();
+      if (event.key !== "Enter" && event.key !== "Escape") return;
       event.preventDefault();
       if (this.#earlyField !== field) return;
       end(event.key === "Enter" || !!savesWhenLeft);

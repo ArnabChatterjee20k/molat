@@ -221,7 +221,11 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       if (!at) return;
       const { block, element } = at;
       // Without a change to it, the text is the one it had then, and someone else may have changed it since.
-      const early = typed && typed.value !== typed.defaultValue ? typed.value : null;
+      const early = () => (typed && typed.value !== typed.defaultValue ? typed.value : null);
+      /** Selects what was selected, unless the text is another one now. */
+      const select = (shown: HTMLInputElement | HTMLTextAreaElement) => {
+        if (typed && (early() !== null || shown.value === typed.defaultValue)) shown.setSelectionRange(typed.selectionStart, typed.selectionEnd);
+      };
       if (edit === "size") slider.focus({ preventScroll: true });
       else if (edit === "play") {
         const player = element.querySelector<HTMLMediaElement>("video, audio");
@@ -232,11 +236,11 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       else if (edit === "caption") {
         endCaption(true);
         captioning = { id: block.id, before: imageCaption(block.attrs) };
-        field.value = early ?? captioning.before;
+        field.value = early() ?? captioning.before;
         field.hidden = false;
         drawCaption();
         field.focus();
-        if (typed) field.setSelectionRange(typed.selectionStart, typed.selectionEnd);
+        select(field);
       } else {
         const { label, placeholder, hint } = fields[edit]!;
         writing = { id: block.id, attr: edit };
@@ -247,9 +251,10 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
         box.querySelector(".molat-image-hint")!.textContent = hint;
         markInstant(popup);
         typed?.addEventListener("blur", () => {
-          if (typed.value !== typed.defaultValue) textInput.value = typed.value;
+          // One line: the input would drop the breaks and join the words.
+          textInput.value = early()?.replaceAll("\n", " ") ?? textInput.value;
           // The popover selects all of the text as it moves the focus: put the caret back after that.
-          textInput.addEventListener("focus", () => queueMicrotask(() => textInput.setSelectionRange(typed.selectionStart, typed.selectionEnd)), { once: true });
+          textInput.addEventListener("focus", () => queueMicrotask(() => select(textInput)), { once: true });
         });
         void popover.api.open({ anchor: element.querySelector(".molat-file") ?? frame });
       }
