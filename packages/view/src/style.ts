@@ -23,9 +23,10 @@ const CSS = `
 .molat-view .molat-math-block { box-sizing: border-box; min-height: 1.6em; align-content: center; margin-block: 0.75em; padding: 0.25em 0.5em; overflow-x: auto; overflow-y: hidden; text-align: center; white-space: normal; cursor: default; border-radius: 4px; }
 .molat-view :is(.molat-math, .molat-math-block):hover { background-color: color-mix(in srgb, currentColor 6%, transparent); }
 .molat-view .molat-math-source { font-family: ui-monospace, monospace; font-size: 0.875em; white-space: pre-wrap; }
-.molat-view .molat-math-blank { display: inline-block; box-sizing: border-box; max-width: 100%; overflow: hidden; vertical-align: bottom; white-space: nowrap; text-overflow: ellipsis; opacity: 0; animation: molat-math-slow 0s 2s forwards; }
+.molat-view .molat-math-blank { display: inline-block; box-sizing: border-box; max-width: 100%; overflow: hidden; vertical-align: bottom; white-space: nowrap; text-overflow: ellipsis; opacity: 0; }
+.molat-view .molat-math-blank.molat-math-slow { opacity: 1; }
+@media print { .molat-view .molat-math-blank { opacity: 1; } }
 .molat-view .molat-math-block > .molat-math-blank { display: block; font-size: 1em; }
-@keyframes molat-math-slow { to { opacity: 1; } }
 .molat-view .molat-math-source[data-problem] { text-decoration: underline dotted color-mix(in srgb, currentColor 60%, transparent); text-underline-offset: 0.25em; }
 .molat-view .molat-math-note { font-size: 0.8125em; color: var(--molat-text-muted, inherit); }
 .molat-formula mtd[columnalign="left"] { text-align: left; }

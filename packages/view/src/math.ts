@@ -13,15 +13,24 @@ type MathReader = typeof import("@molat/engine/math");
 let reader: MathReader | null = null;
 let loading: Promise<MathReader> | null = null;
 
+/** How long a formula stays blank while what draws it loads. After that its TeX shows. */
+const slowAfterMs = 2_000;
+
 /** Loads what draws formulas, and draws those that wait for it. When that fails they show their TeX, and the next formula drawn tries again. */
 export function loadMath(): Promise<MathReader> {
-  loading ??= import("@molat/engine/math").then(
+  if (loading) return loading;
+  const slow = setTimeout(() => {
+    for (const ref of blanks) ref.deref()?.querySelector(BLANK)?.classList.add("molat-math-slow");
+  }, slowAfterMs);
+  loading = import("@molat/engine/math").then(
     (loaded) => {
+      clearTimeout(slow);
       reader = loaded;
       fillBlanks((host, tex, isBlock) => draw(host, tex, isBlock, loaded));
       return loaded;
     },
     (error: unknown) => {
+      clearTimeout(slow);
       loading = null;
       fillBlanks((host, tex, isBlock) => showSource(host, tex, null, isBlock));
       throw error;
@@ -84,8 +93,8 @@ function fillBlanks(show: (host: HTMLElement, tex: string, isBlock: boolean) => 
 const BLANK = ".molat-math-blank";
 
 /**
- * A blank of about the formula's size, which holds its TeX for screen readers and find in page. A slow connection shows
- * the TeX after a while (see style.ts).
+ * A blank of about the formula's size, which holds its TeX for screen readers and find in page. Its TeX shows in print, and
+ * when loading takes long.
  */
 function showBlank(host: HTMLElement, tex: string, isBlock: boolean): void {
   const blank = host.ownerDocument.createElement("code");

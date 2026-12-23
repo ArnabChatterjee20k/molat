@@ -112,6 +112,20 @@ describe("equations", () => {
     expect(el.querySelectorAll("math")).toHaveLength(2);
   });
 
+  it("show their TeX while loading what draws them takes long", async () => {
+    const { el, comeNear } = await freshPage(() => new Promise<never>(() => {}));
+    vi.useFakeTimers();
+    try {
+      comeNear(true);
+      vi.advanceTimersByTime(1_500);
+      expect(el.querySelectorAll(".molat-math-slow")).toHaveLength(0);
+      vi.advanceTimersByTime(1_000);
+      expect(el.querySelectorAll(".molat-math-slow")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("show their TeX when what draws them doesn't load", async () => {
     const { el, comeNear } = await freshPage(() => Promise.reject(new Error("offline")));
     comeNear(true);
