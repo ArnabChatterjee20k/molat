@@ -768,9 +768,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const gap = event.target instanceof Element ? event.target.closest<HTMLElement>(`[${GAP_ATTR}]`) : null;
     if (gap && this.root.contains(gap)) return this.#pressEmptySlot(event, gap);
     if (block?.kind !== "atom") {
+      if (block?.kind === "text" && event.detail > 1) this.#pressedAgain = block.block.id;
       // Chromium takes a press at the end of the line above a selected image for one on that selection, and keeps it.
       // Without it, the press places a caret; if it places none, #finishPress puts the selection back.
-      if (block?.kind === "text" && event.detail > 1) this.#pressedAgain = block.block.id;
       const { selection } = this.controller;
       const isOnAtoms = selection.kind === "blocks" && selection.blockIds.every((id) => this.tree.get(id)?.kind === "atom");
       if (isOnAtoms && !event.shiftKey && this.hasFocus()) this.root.ownerDocument.getSelection()?.removeAllRanges();
