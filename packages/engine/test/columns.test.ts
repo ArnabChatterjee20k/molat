@@ -162,6 +162,23 @@ describe("columns left with a wrong number", () => {
     expect(after(six, caret("y", 1), ["insertText", { text: "!" }])).toBe("[a | - | b | c | d | f] y!");
   });
 
+  it("commenting in one leaves it as it is, as undo doesn't take comments back", () => {
+    const one = () => [p("x"), columns(col("c1", p("a"), p("b"))), p("y")];
+    const editor = steps(one(), range("a", 0, "a", 1), ["addComment", { thread: "t1" }], ["removeComment", { thread: "t1" }]);
+    expect(outline(editor.doc.blocks)).toBe("x [a b] y");
+    expect(editor.can("undo")).toBe(false);
+  });
+
+  it("text dragged out of a column goes back whole after a comment on it", () => {
+    const start = () => [p("title"), p("note"), columns(col("c1", p("a", "code")), col("c2", p("b")))];
+    const editor = steps(start(), caret("title"), ["moveContent", { anchor: { blockId: "note", offset: 2 }, head: { blockId: "a", offset: 3 }, to: { blockId: "title", offset: 0 }, isCopy: false }]);
+    const dragged = editor.doc.blocks.find((block) => block.type === "column_layout")!.children![0]!.children![0]!;
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: range(dragged.id, 0, dragged.id, 3) });
+    expect(editor.run("addComment", { thread: "t1" }).ok).toBe(true);
+    expect(editor.run("undo").ok).toBe(true);
+    expect(outline(editor.doc.blocks)).toBe(outline(start()));
+  });
+
   it("moving the caret changes nothing", () => {
     expect(outline(steps([columns(col("c1", p("a"))), p("y")], caret("a"), ["selectAll"]).doc.blocks)).toBe("[a] y");
   });

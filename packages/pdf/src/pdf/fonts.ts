@@ -20,6 +20,9 @@ export async function writeFonts(file: PdfFile, faces: readonly Face[], writeIma
   return ids;
 }
 
+/** Width of an "m" in a typical font, in thousandths of the text size. */
+const letterMWidth = 600;
+
 /** A Type 3 font, whose glyphs are drawings: here one image each. To a reader they are text like any other. */
 async function writePictures(file: PdfFile, face: PictureFace, writeImage: (image: PdfImage) => Promise<number>): Promise<number> {
   const codes = [...face.used].sort((a, b) => a - b);
@@ -37,16 +40,19 @@ async function writePictures(file: PdfFile, face: PictureFace, writeImage: (imag
     file.setStream(glyph, "", latin1(`${num(width)} 0 d0 ${num(width)} 0 0 ${pictureHeight} 0 ${-pictureDescent} cm /P${code} Do`));
     glyphs += ` /p${code} ${ref(glyph)}`;
   }
-  const first = codes[0]!;
+  // Never shown. Poppler takes a Type 3 font's text size from the width of its "m", or else of its first character,
+  // and with a size too large it puts the text around a picture in another order.
+  const letterM = file.allocate();
+  file.setStream(letterM, "", latin1(`${letterMWidth} 0 d0`));
   const last = codes[codes.length - 1]!;
-  const widths = Array.from({ length: last - first + 1 }, (_, i) => (face.used.has(first + i) ? num(pictureAdvance(face.pictures[first + i - 1]!)) : "0"));
+  const widths = Array.from({ length: last }, (_, i) => (face.used.has(i + 1) ? num(pictureAdvance(face.pictures[i]!)) : "0"));
   const box = `[0 ${-pictureDescent} ${num(widest)} ${pictureHeight - pictureDescent}]`;
   const descriptor = file.add(`<</Type /FontDescriptor /FontName /MolatEmoji /Flags 4 /FontBBox ${box} /ItalicAngle 0 /Ascent ${pictureHeight - pictureDescent} /Descent ${-pictureDescent} /StemV 0>>`);
   const toUnicode = file.allocate();
   file.setStream(toUnicode, " /Filter /FlateDecode", await deflate(latin1(toUnicodeCMap(texts, 1))));
   return file.add(
-    `<</Type /Font /Subtype /Type3 /Name ${name(face.resourceName)} /FontBBox ${box} /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs <<${glyphs}>>` +
-      ` /Encoding <</Type /Encoding /Differences [${codes.map((code) => `${code} /p${code}`).join(" ")}]>> /FirstChar ${first} /LastChar ${last} /Widths [${widths.join(" ")}]` +
+    `<</Type /Font /Subtype /Type3 /Name ${name(face.resourceName)} /FontBBox ${box} /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs <</m ${ref(letterM)}${glyphs}>>` +
+      ` /Encoding <</Type /Encoding /Differences [0 /m ${codes.map((code) => `${code} /p${code}`).join(" ")}]>> /FirstChar 0 /LastChar ${last} /Widths [${letterMWidth} ${widths.join(" ")}]` +
       ` /Resources <</XObject <<${images}>>>> /FontDescriptor ${ref(descriptor)} /ToUnicode ${ref(toUnicode)}>>`,
   );
 }

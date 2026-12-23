@@ -176,6 +176,34 @@ function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly
   return { moves: planned, isWrittenBefore: ({ id }) => leftBehind.has(id) || planned.has(rootOf(id)) };
 }
 
+/**
+ * What takes everything in a block away: `insertion` when that is rejected, `deletion` when it is accepted. What is to
+ * join the text before it goes there. Remembers the
+ * blocks it was asked about, so asking for blocks inside each other stays linear.
+ */
+export function goneWithContent(changes: ReadonlyMap<Block, TrackedBlock>): (block: Block) => TrackedBlock {
+  const known = new Map<Block, TrackedBlock>();
+  const goneWith = (block: Block): TrackedBlock => {
+    const found = known.get(block);
+    if (found) return found;
+    const own = changes.get(block);
+    const { suggestion } = block;
+    const suggested = isBlockSuggestion(suggestion) ? suggestion : undefined;
+    let insertion = own?.insertion ?? (own?.move?.element === "w:moveTo" ? own.move.change : undefined) ?? (suggested?.kind === "insert" ? suggested : undefined);
+    let deletion = own?.deletion ?? (own?.move?.element === "w:moveFrom" ? own.move.change : undefined) ?? (suggested?.kind === "join" ? suggested : undefined);
+    // A table stays when all in its cells goes.
+    if (block.children?.length && block.type !== "table") {
+      const inside = block.children.map(goneWith);
+      if (inside.every((child) => child.insertion)) insertion ??= inside[0]!.insertion;
+      if (inside.every((child) => child.deletion)) deletion ??= inside[0]!.deletion;
+    }
+    const gone: TrackedBlock = { ...(insertion ? { insertion } : {}), ...(deletion ? { deletion } : {}) };
+    known.set(block, gone);
+    return gone;
+  };
+  return goneWith;
+}
+
 /** Visits every block in document order; what `visit` returns is passed on to the block's children. */
 function eachBlock<T>(blocks: readonly Block[], start: T, visit: (block: Block, passed: T) => T): void {
   const stack: [Block, T][] = blocks.map((block): [Block, T] => [block, start]).reverse();
@@ -201,6 +229,8 @@ export interface TrackedBreaks {
   readonly deleted: Map<Block, Change>;
   /** For a block split off or to be joined: the paragraph before it, whose look the joined paragraph keeps, unless nothing is left of it. */
   readonly partnerOf: Map<Block, { readonly block: Block; readonly kind: "split" | "join"; readonly change: Change }>;
+  /** For a block to be joined to a paragraph that nothing is left of: that paragraph. The joined one looks as the block does, where that one stands. */
+  readonly emptiedBefore: Map<Block, { readonly block: Block; readonly change: Change }>;
   /**
    * Text that a split took away to where no paragraph mark can bring it back, by the block it was in: what was split off
    * is written as new, and this as removed.
@@ -216,7 +246,7 @@ export interface TrackedBreaks {
  * order they are written, each as the block it is written for, with null where a table stands. Linear in the paragraphs.
  */
 export function trackedBreaks(stories: readonly (readonly (Block | null)[])[], { changes, textBlocks }: TrackedDoc): TrackedBreaks {
-  const breaks: TrackedBreaks = { inserted: new Map(), deleted: new Map(), partnerOf: new Map(), takenFrom: new Map(), moveStarts: new Map(), moveEnds: new Map() };
+  const breaks: TrackedBreaks = { inserted: new Map(), deleted: new Map(), partnerOf: new Map(), emptiedBefore: new Map(), takenFrom: new Map(), moveStarts: new Map(), moveEnds: new Map() };
   writeLonePlacesWithoutMove(stories, changes);
   /** Blocks split off one that isn't before them. No search goes past them, so many of them take no longer. */
   const apart = new Set<Block>();
@@ -261,6 +291,7 @@ export function trackedBreaks(stories: readonly (readonly (Block | null)[])[], {
       if (!partner?.content || partner.type === calloutLabelType) return;
       for (const paragraph of [partner, ...numbers]) (isSplit ? breaks.inserted : breaks.deleted).set(paragraph, own);
       if (isSplit || !partner.content.every((inline) => inline.marks?.some(({ type }) => type === DELETION_MARK))) breaks.partnerOf.set(block, { block: partner, kind: own.kind, change: own });
+      else breaks.emptiedBefore.set(block, { block: partner, change: own });
     });
   }
   return breaks;

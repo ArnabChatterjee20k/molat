@@ -16,7 +16,9 @@
   "dependencies": {
     "@molat/backend": "*",
     "@molat/engine": "*",
-    "yjs": "~13.6.9",
     "vitest": "^5.1.2"
+  },
+  "peerDependencies": {
+    "yjs": "~13.6.9"
   }
 }
