@@ -33,12 +33,14 @@ Whatever language your server is written in, it must get these right:
 
 ## Use it
 
+Serve the API from the editor's own origin, or behind a reverse proxy on it (`/molat` below). The server sends no CORS headers, so a browser blocks every request from a page on another origin, and the store reports `offline`.
+
 ```ts
 import { createRestDocumentStore } from "@molat/example-backend-rest";
 
 const backend = {
   identity,
-  documents: createRestDocumentStore({ baseUrl: "https://api.example.com/molat", token: identity.token }),
+  documents: createRestDocumentStore({ baseUrl: "/molat", token: identity.token }),
 };
 ```
 
@@ -51,6 +53,8 @@ createRestServer({
   accessFor: (userId, documentId) => "edit", // your permissions: "edit" | "read" | "none"
 }).listen(8080);
 ```
+
+Then open a document in `<molat-editor>` with `openSaved(backend, documentId, { starter })` from the [editor example](../editor/README.md). It saves, retries and handles conflicts.
 
 ## Run the kit
 

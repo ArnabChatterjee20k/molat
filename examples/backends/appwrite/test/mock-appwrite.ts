@@ -5,6 +5,7 @@
 //   GET|POST /v1/tablesdb/:db/tables/:table/rows      queries: equal, greaterThan, orderAsc, orderDesc, limit
 //   GET /v1/presences, PUT|DELETE /v1/presences/:id   expired logs are left out
 //   POST /v1/storage/buckets/:bucket/files            multipart
+//   OPTIONS                                           a browser's preflight, from any origin
 //   WS  /v1/realtime                                  connected, authentication, subscribe, ping; events
 // Tables have table-level permissions only (row security off), unique indexes, and string column sizes.
 import { randomUUID } from "node:crypto";
@@ -232,6 +233,15 @@ export async function startMockAppwrite(options: MockAppwriteOptions): Promise<M
   }
 
   const server: Server = createServer((request, response) => {
+    // Appwrite answers a browser on an origin added to the project as a web platform with these; the mock allows any.
+    const { origin } = request.headers;
+    if (origin !== undefined) {
+      response.setHeader("Access-Control-Allow-Origin", origin);
+      response.setHeader("Access-Control-Allow-Credentials", "true");
+      response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE");
+      response.setHeader("Access-Control-Allow-Headers", String(request.headers["access-control-request-headers"] ?? ""));
+    }
+    if (request.method === "OPTIONS") return send(response, 204);
     handle(request, response).catch((error: unknown) => {
       if (!(error instanceof AppwriteError)) console.error(error);
       const { code, type, message } = error instanceof AppwriteError ? error : new AppwriteError(500, "general_unknown", "Server Error");

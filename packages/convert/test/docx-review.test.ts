@@ -58,7 +58,7 @@ const suggestions: DocxSuggestion[] = [
 
 describe("DOCX comments and tracked changes: round trip", () => {
   it("keeps threads with replies, suggestions, authors, dates and ranges", async () => {
-    const file = await exportDocx(reviewed, { threads, suggestions, authorName });
+    const file = await exportDocx(reviewed, { threads, suggestions, suggestionsAs: "markup", authorName });
     const back = await importDocxWithReview(file, { createReviewId: counter() });
     // Ids are made again on import: threads first, then suggestions in document order.
     const names = { t1: "r1", t2: "r2", t3: "r3", s1: "r4", s2: "r5" };
@@ -68,15 +68,15 @@ describe("DOCX comments and tracked changes: round trip", () => {
   });
 
   it("is stable: exporting the imported review gives the same bytes", async () => {
-    const first = await exportDocx(reviewed, { threads, suggestions, authorName });
+    const first = await exportDocx(reviewed, { threads, suggestions, suggestionsAs: "markup", authorName });
     const back = await importDocxWithReview(first);
-    const second = await exportDocx(back.doc, { threads: back.threads, suggestions: back.suggestions, authorName });
+    const second = await exportDocx(back.doc, { threads: back.threads, suggestions: back.suggestions, suggestionsAs: "markup", authorName });
     expect(second).toEqual(first);
   });
 
   it("writes Word's comment ranges, references and tracked changes", async () => {
     const input = doc(p(text("Plain "), text("commented", comment("t1")), text(" "), text("old", del("s1", ana)), text("new", ins("s1", ana))));
-    const parts = unzipText(await exportDocx(input, { threads, suggestions, authorName }));
+    const parts = unzipText(await exportDocx(input, { threads, suggestions, suggestionsAs: "markup", authorName }));
     const body = parts["word/document.xml"]!;
     expect(body).toContain(
       '<w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t xml:space="preserve">commented</w:t></w:r>' +
@@ -94,7 +94,7 @@ describe("DOCX comments and tracked changes: round trip", () => {
   });
 
   it("leaves out comment marks whose thread it was not given, and writes no comment parts", async () => {
-    const parts = unzipText(await exportDocx(doc(p(text("a", comment("missing")), text("b", ins("s1", ana))))));
+    const parts = unzipText(await exportDocx(doc(p(text("a", comment("missing")), text("b", ins("s1", ana)))), { suggestionsAs: "markup" }));
     expect(parts["word/document.xml"]).not.toContain("commentRange");
     expect(parts["word/comments.xml"]).toBeUndefined();
     // Without a name callback an author is written by id.
@@ -208,7 +208,7 @@ describe("DOCX comments and tracked changes: files from Word", () => {
   it("keeps comments and suggestions on code", async () => {
     const input = doc(codeWithComment, { id: "c2", type: "code_block", attrs: { language: null }, content: [text("a", del("s1", ana)), text("b", ins("s1", ana))] });
     // Only the thread the document anchors is written, so it is the first id made on import.
-    const back = await importDocxWithReview(await exportDocx(input, { threads }), { createReviewId: counter() });
+    const back = await importDocxWithReview(await exportDocx(input, { threads, suggestionsAs: "markup" }), { createReviewId: counter() });
     expect(withoutIds(back.doc)).toEqual(withoutIds(renamed(input, { t3: "r1", s1: "r2" })));
   });
 });

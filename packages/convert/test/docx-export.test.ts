@@ -267,6 +267,6 @@ it("leaves out the empty blocks that keep the former places of blocks suggested 
   const moved: Block = { ...p(text("moved")), suggestion: { kind: "move", suggestion: "s1", author: { kind: "user", id: "u1" }, from: "spot" } };
   const spot = (id: string): Block => ({ ...p(), id, suggestion: { kind: "remove", suggestion: "s1", author: { kind: "user", id: "u1" }, moved: moved.id } });
   const [a, b] = [p(text("a")), p(text("b"))];
-  const exported = async (value: Doc) => unzipText(await exportDocx(value))["word/document.xml"];
-  expect(await exported(doc(spot("spot"), a, quote(spot("spot2")), moved, b))).toBe(await exported(doc(a, moved, b)));
+  const exported = async (value: Doc, suggestionsAs: "accepted" | "markup") => unzipText(await exportDocx(value, { suggestionsAs }))["word/document.xml"];
+  for (const as of ["accepted", "markup"] as const) expect(await exported(doc(spot("spot"), a, quote(spot("spot2")), moved, b), as)).toBe(await exported(doc(a, moved, b), as));
 });

@@ -389,14 +389,16 @@ thread id or suggestion id is not 1-64 of `A-Z a-z 0-9 _ -`, or whose author is 
 (`kind` user, agent or system; `id`, `model`, `runId` 1-256 characters; no other keys), is dropped
 with its text kept.
 
-**Writing.** `toHTML` is lossless: `<ins data-suggestion="s1" data-author='{"kind":"user","id":"ann"}'>`,
-`<del …>` and `<span data-comment="t1">`. A plain `<ins>` or `<del>` (no `data-suggestion`) is still
+**Writing.** `toHTML(doc, options)` takes `suggestions` as below, `"original"` by default. With
+`"markup"` it writes suggested text as `<ins data-suggestion="s1" data-author='{"kind":"user","id":"ann"}'>`
+and `<del …>`, which `fromHTML` reads back exactly with `keepReviewMarks`. It always writes comment
+anchors, as `<span data-comment="t1">`. A plain `<ins>` or `<del>` (no `data-suggestion`) is still
 underline and strike. `toMarkdown(doc, options)` takes:
 
 | option | values | meaning |
 |---|---|---|
-| `suggestions` | `"original"` (default) | pending suggestions are not part of the document: insertions are left out, deletions stay as plain text |
-| | `"accepted"` | as if every suggestion were accepted: insertions are plain text, deletions are left out |
+| `suggestions` | `"original"` (default) | pending suggestions are not part of the document: it is written as if every one were rejected |
+| | `"accepted"` | as if every suggestion were accepted |
 | | `"markup"` | both texts stay, with their marks, ids and authors, as `{++…++}` and `{--…--}` spans (below) |
 | `commentAnchors` | `false` (default) | the commented text is written plain |
 | | `true` | anchors are written with their thread id, as `{==…==}` spans (below) |
@@ -406,6 +408,13 @@ is `false`. With `ids: true` (Molat Markdown, the agent format), `suggestions` i
 `commentAnchors` is `true`, so a document with suggestions or comments reads back exactly from
 `toMarkdown(doc, { ids: true })` with `fromMarkdown(text, schema, { keepReviewMarks: true })`. Options
 passed explicitly win over these defaults.
+
+`"original"` and `"accepted"` cover suggestions on text and on blocks (new, split, joined, removed, moved and
+retyped blocks). The writers get the document from the engine's `withSuggestionsResolved`, which runs what the
+editor runs to reject or accept them all, so an export never differs from the editor. `"markup"` has no form
+for suggestions on blocks yet: each block is written where it is now, as if new blocks, splits, moves and type
+changes were accepted, and joins and removals weren't. The empty block that keeps a moved block's former place
+is never written.
 
 **Syntax in Molat Markdown.** Suggestions and comment anchors are CriticMarkup spans, each followed
 at once (no space) by a suffix `{>>…<<}` that carries the ids:

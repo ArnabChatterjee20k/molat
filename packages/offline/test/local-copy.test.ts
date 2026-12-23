@@ -1,9 +1,9 @@
 import "fake-indexeddb/auto";
 import { BackendError, defaultMaxUpdateBytes, type ChannelLimits, type ChannelStatus, type UpdateChannel, type UpdatesSince } from "@molat/backend";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { LocalStore, LocalStoreError } from "../src/local-store.ts";
+import { clearLocalCopy, LocalStore, LocalStoreError, reencryptLocalData } from "../src/local-store.ts";
 import { withLocalCopy, type LocalCopyChannel, type LocalCopyOptions } from "../src/local-copy.ts";
 
 let databaseCount = 0;
@@ -520,5 +520,46 @@ describe("withLocalCopy: input from the backend and other tabs", () => {
 
   it("refuses to open without IndexedDB", async () => {
     await expect(withLocalCopy(new FakeChannel(), { documentId: "doc", indexedDB: null })).rejects.toBeInstanceOf(LocalStoreError);
+  });
+});
+
+describe("withLocalCopy: closing", () => {
+  it("keeps the edits made just before the close", async () => {
+    const databaseName = newDatabaseName();
+    const updates = editsOf(["one ", "two ", "three"]);
+    const copy = await open(new FakeChannel(), { databaseName });
+    for (const update of updates) void copy.send(update).catch(() => undefined);
+    await copy.close();
+
+    const reopened = await open(new FakeChannel(), { databaseName });
+    expect(reopened.copyStatus.unsentCount).toBe(3);
+    expect(textOf([(await reopened.exportLocalCopy()).update])).toBe("one two three");
+  });
+});
+
+describe("withLocalCopy: clearing the copy for sign-out", () => {
+  const free = { request: async (_name: string, _options: unknown, run: (lock: unknown) => unknown) => run({}) } as unknown as LockManager;
+
+  it.each(["one document", "every document"])("refuses while %s has unsent edits, also after its key changed, and clears once they are sent", async (which) => {
+    const databaseName = newDatabaseName();
+    const channel = new FakeChannel();
+    const copy = await open(channel, { databaseName });
+    const documentId = "doc";
+    const scope = which === "one document" ? { documentId } : ("all" as const);
+    for (const update of editsOf(["one ", "two"])) void copy.send(update).catch(() => undefined);
+    await copy.close();
+    await expect(clearLocalCopy(scope, { databaseName })).rejects.toMatchObject({ code: "pending-changes", documentIds: [documentId] });
+
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    await reencryptLocalData(documentId, { from: null, to: key, databaseName, locks: free });
+    await expect(clearLocalCopy(scope, { databaseName })).rejects.toMatchObject({ code: "pending-changes" });
+
+    channel.setState("online");
+    const again = await open(channel, { databaseName, encryptionKey: key });
+    await vi.waitFor(() => expect(again.copyStatus.unsentCount).toBe(0));
+    await again.close();
+    await clearLocalCopy(scope, { databaseName });
+    const empty = await open(new FakeChannel(), { databaseName });
+    expect(textOf([(await empty.exportLocalCopy()).update])).toBe("");
   });
 });

@@ -1,0 +1,22 @@
+{
+  "name": "@molat/example-backend-editor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Example: the code between a @molat/backend Backend and <molat-editor>, for realtime, save-and-load and local-only documents.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/backend": "*",
+    "@molat/engine": "*",
+    "@molat/offline": "*",
+    "@molat/sync": "*",
+    "yjs": "~13.6.9"
+  },
+  "devDependencies": {
+    "@molat/backend-conformance": "*",
+    "fake-indexeddb": "^6.0.0"
+  }
+}
