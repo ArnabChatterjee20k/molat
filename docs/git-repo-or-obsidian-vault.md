@@ -100,7 +100,16 @@ const opened = await connectBackend(backend, "guides/setup", document.querySelec
 When the main branch is protected, or others read a text before it goes live, give each person or document a branch:
 
 ```ts
-const documents = createGitHubStore({ owner: "acme", repo: "handbook", branch: "ann/setup-guide", folder: "docs", token, actor });
+import { createGitHubStore } from "@molat/backend-git/github";
+
+const documents = createGitHubStore({
+  owner: "acme",
+  repo: "handbook",
+  branch: "ann/setup-guide",
+  folder: "docs",
+  token: () => installationToken(),
+  actor: { kind: "user", id: "ann" },
+});
 
 await documents.startBranch("main"); // made from main the first time, left as it is after that
 // …open, edit and save documents as usual, then:
@@ -108,8 +117,7 @@ const { number, url, isNew } = await documents.openPullRequest("main", { title: 
 ```
 
 - Asking again while the pull request is open returns the same one, so one button can both open it and show it.
-- With nothing changed on the branch the call is `invalid`. Save in the editor first: only saves that were already started are waited for.
-- Save first, and check that the save succeeded: a pull request opened after a failed save doesn't have the last text.
+- With nothing changed on the branch the call is `invalid`. Save in the editor first, as only saves that were already started are waited for, and check that the save succeeded: a pull request opened after a failed save doesn't have the last text.
 - The token also needs **Pull requests: Read and write**. Without it `openPullRequest` is `forbidden`, and everything else works.
 - Merging, closing and deleting the branch happen on GitHub. After a merge, delete the branch there: the next `startBranch` makes it again from the new `main`.
 
