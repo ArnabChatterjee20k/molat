@@ -63,6 +63,8 @@ export interface NumberTextOptions {
   compact?: boolean;
   compactFrom?: number;
   decimals?: number;
+  /** Write the number as 1.23e+21, with this many digits after the point. */
+  exponentDigits?: number;
 }
 
 /** A value as a label, in the spec's number format or the column's own style. */
@@ -74,21 +76,43 @@ export function formatNumber(value: number, kind: ValueKind, format: NumberForma
   if (!Number.isFinite(value)) return TOO_LARGE;
   const decimals = format.decimals ?? options.decimals;
   const style = format.style ?? "auto";
-  if (style === "plain") return plainNumber(value, decimals);
+  const plain = (each: number) => (options.exponentDigits === undefined || format.decimals !== undefined || each === 0 ? plainNumber(each, decimals) : each.toExponential(options.exponentDigits));
+  if (style === "plain") return plain(value);
   if (style === "compact") return compactNumber(value, decimals);
-  if (style === "percent") return `${plainNumber(value, decimals)}%`;
+  if (style === "percent") return `${plain(value)}%`;
   const from = options.compact ? (options.compactFrom ?? 10_000) : Number.POSITIVE_INFINITY;
-  if (style === "currency") return currency(value, format.currency ?? kind.unit ?? "$", decimals, from);
-  if (kind.type === "percent") return `${plainNumber(value, decimals)}%`;
-  if (kind.type === "currency") return currency(value, kind.unit ?? "$", decimals, from);
+  if (style === "currency") return currency(value, format.currency ?? kind.unit ?? "$", plain, decimals, from);
+  if (kind.type === "percent") return `${plain(value)}%`;
+  if (kind.type === "currency") return currency(value, kind.unit ?? "$", plain, decimals, from);
   if (kind.isYearLike && Number.isInteger(value)) return String(value);
   if (Math.abs(value) >= from) return compactNumber(value, decimals);
-  return plainNumber(value, decimals);
+  return plain(value);
 }
 
-function currency(value: number, symbol: string, decimals: number | undefined, compactFrom: number): string {
-  const amount = Math.abs(value) >= compactFrom ? compactNumber(Math.abs(value), decimals) : plainNumber(Math.abs(value), decimals);
+function currency(value: number, symbol: string, plain: (value: number) => string, decimals: number | undefined, compactFrom: number): string {
+  const amount = Math.abs(value) >= compactFrom ? compactNumber(Math.abs(value), decimals) : plain(Math.abs(value));
   return `${value < 0 && amount !== "0" ? "-" : ""}${symbol}${amount}`;
+}
+
+/**
+ * Labels for rising values `step` apart, written by `text` with the `usual` options. Where two neighbours would read
+ * the same, all of them get the digits the step needs. A spec that fixes its own decimals or a compact style keeps
+ * what it asked for.
+ */
+export function distinctLabels(values: readonly number[], step: number, text: (value: number, options: NumberTextOptions) => string, usual: NumberTextOptions = {}): string[] {
+  const written = (options: NumberTextOptions) => values.map((value) => text(value, options));
+  const isDistinct = (labels: readonly string[]) => labels.every((label, i) => i === 0 || label !== labels[i - 1]);
+  const labels = written(usual);
+  if (isDistinct(labels)) return labels;
+  const largest = values.reduce((high, value) => Math.max(high, Math.abs(value)), 0);
+  const stepExponent = Math.floor(Math.log10(step) + 1e-9);
+  // Outside this range plain digits are mostly zeros.
+  const isPlain = largest >= 1e-6 && largest < 1e21;
+  const finer = written(isPlain ? { decimals: Math.max(0, Math.min(20, -stepExponent)) } : { exponentDigits: Math.max(0, Math.min(16, Math.floor(Math.log10(largest)) - stepExponent)) });
+  if (isDistinct(finer)) return finer;
+  // A step of a few float steps is no round number: every digit it takes to tell two numbers apart.
+  const exact = written({ exponentDigits: 16 });
+  return isDistinct(exact) ? exact : labels;
 }
 
 /** Fraction digits that tell apart ticks `step` apart: 0.25 needs 2. */

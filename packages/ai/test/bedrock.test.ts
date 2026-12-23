@@ -266,6 +266,15 @@ describe("Bedrock adapter", () => {
       }
     });
 
+    it("masks a secret that crosses the cut of an exception's type", async () => {
+      const sessionToken = `tok${"Zq9".repeat(40)}`;
+      const key = encodeBedrockCredentials({ ...credentials, sessionToken });
+      const frame = concat(exceptionFrame(`${"x".repeat(80)}${sessionToken}`, { message: "no" }));
+      const failure = await collect(provider(frame, { key }).provider.stream(prompt)).catch((error: unknown) => error);
+      expect((failure as ModelProviderError).message).toContain("[redacted]");
+      expect((failure as ModelProviderError).message).not.toContain(sessionToken.slice(0, 10));
+    });
+
     it("masks the session token and access key id when the response body breaks mid-stream", async () => {
       const sessionToken = `tok${"Zq9".repeat(40)}`;
       const key = encodeBedrockCredentials({ ...credentials, sessionToken });

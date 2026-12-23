@@ -2,12 +2,13 @@
 // beside this file. Types only: nothing here runs.
 import type { CommentStore } from "@molat/backend";
 import type { Doc, EditorController, Schema } from "@molat/engine";
-import type { ViewOptions } from "@molat/view";
+import type { AuthorNames, ViewOptions } from "@molat/view";
 import type { ImageUploader } from "../image-upload.ts";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatCommentPanel } from "../comment-panel.ts";
 import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
+import type { EditorPeer } from "../peer-carets.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
@@ -29,10 +30,16 @@ export interface MolatEditorProps {
   /** People can read, select and copy the text but not change it. Can be switched at any time. */
   readOnly?: boolean;
   readonly?: boolean | "";
+  /** The document takes no edits from this person: read-only, whatever `readOnly` says. */
+  isLocked?: boolean;
   /** Where image files are uploaded (a backend's `assets`). The slash menu for this editor then offers a file and uploads pasted images. */
   assets?: ImageUploader | null;
   /** The document's id, passed to `assets` with each upload. */
   documentId?: string | null;
+  /** Finds the name an author of suggestions and comments is shown by, instead of their id. Set it again when it knows more names. */
+  authorNames?: AuthorNames | null;
+  /** The other people in the document, whose carets are drawn in the text. */
+  peers?: readonly EditorPeer[] | null;
   "doc-change-delay"?: number | string;
 }
 

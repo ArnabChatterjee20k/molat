@@ -7,7 +7,8 @@ import type { Schema } from "./create-schema.ts";
 import { defaultSchema } from "./default-schema.ts";
 import { blockOf, entryOf, findBlock, firstTextIn, nextTextBlock, previousTextBlock } from "./doc-index.ts";
 import { addDirectEdit } from "./direct-edit.ts";
-import { createHistory, recordHistory } from "./history.ts";
+import { createHistory, logRange, recordHistory } from "./history.ts";
+import { followElsewhere } from "./undone-elsewhere.ts";
 import type { History, HistoryMode } from "./history.ts";
 import { contentLength, normalizeContent } from "./inline.ts";
 import type { Actor, Block, BlockId, Doc, Mark, Point, Selection } from "./model.ts";
@@ -16,6 +17,7 @@ import type { Operation, Result, Transaction } from "./operation.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { caret, checkSelectionIn, mapSelectionThrough, selectionsEqual, startSelection } from "./selection.ts";
+import type { SplitOrigins } from "./split-origins.ts";
 import { checkTouched, validateReadableDoc } from "./validate.ts";
 import { checkLocalOperation, outermostUnknownBlock, unknownNamesOf } from "./unknown.ts";
 
@@ -76,10 +78,12 @@ export interface SuggestionMode {
   blockSuggestion?: string;
   /** While a command deletes one range across blocks: the id every removal of the range is marked under. */
   rangeDeletion?: string;
-  /** How many own suggested splits this transaction has joined back to suggest removing them (each reads the whole document). */
+  /** How many own suggested splits this transaction has joined back to suggest removing them (each join goes over the text joined so far). */
   splitsTakenBack?: number;
   /** Whether this transaction moved a block, so `settle` has something to look at. */
   hasMoves?: boolean;
+  /** Whether the document may hold a suggested join: looked up at the transaction's first move, and set when it suggests one. */
+  mayHoldJoins?: boolean;
   /** The blocks this transaction suggested removing. */
   removed?: Set<BlockId>;
   /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move, and suggested removals say what their blocks hold by then. */
@@ -204,6 +208,8 @@ export interface Draft {
   unrecordedOps?: number;
   /** Set to turn the edits added with `addEdit` into suggestions. */
   suggest?: SuggestionMode;
+  /** The suggested splits by the block they were made off; read from the document by the first suggested edit that needs them. */
+  splitOrigins?: SplitOrigins;
   /** Set while accepting or rejecting suggestions: its edits put nothing new in a suggested new block. */
   isResolving?: boolean;
 }
@@ -369,8 +375,14 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const time = options.time ?? Date.now();
   const selectionBefore = base?.selectionBefore ?? state.selection;
   const lead = mode === "record" ? Math.min(draft.unrecordedOps ?? 0, run.applied.length) : 0;
+  const isFromElsewhere = mode === "skip" && options.origin === "remote" && ops.length > 0 && !options.dryRun;
+  const elsewhere = isFromElsewhere
+    ? followElsewhere(state.history.elsewhere, run.applied, state.doc, doc, state.schema, state.history.length, (from) => logRange(state.history, from))
+    : null;
   const history = options.dryRun
     ? state.history
+    : elsewhere
+    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors), elsewhere: elsewhere.changes }
     : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors, base?.joinPreviousStep === true);
 
 

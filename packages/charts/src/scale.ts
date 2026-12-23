@@ -14,6 +14,8 @@ export interface Ticks {
 const MAX_TICKS = 50;
 /** Tick values stay within this, so rounding outward never overflows. */
 const LARGEST_TICK = 1e300;
+/** Values all closer to zero than this get the axis of zero: floats there hold too few digits for evenly spaced ticks. */
+const SMALLEST_TICK = 1e-300;
 
 /** 1, 2 or 5 times a power of ten, near span / count. */
 export function niceStep(span: number, count: number): number {
@@ -35,19 +37,28 @@ export function nextNiceStep(step: number): number {
   return (normalized < 1.5 ? 2 : normalized < 3.5 ? 5 : 10) * magnitude;
 }
 
+/** Whether two values are only a few float steps apart, too close for round numbers between them to be told apart. */
+export function isFloatNoise(min: number, max: number): boolean {
+  return max - min <= Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON * 64;
+}
+
 /** Round ticks covering [min, max], about `count` of them. */
 export function linearTicks(min: number, max: number, count: number, wholeNumbers = false): Ticks {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1, values: [0, 1], step: 1 };
   // Keep the span and the rounded outer ticks finite.
   min = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, min));
   max = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, max));
-  if (min === max) {
+  if (Math.max(Math.abs(min), Math.abs(max)) < SMALLEST_TICK) {
+    max += 1;
+  } else if (isFloatNoise(min, max)) {
     const pad = min === 0 ? 1 : Math.abs(min) * 0.1;
     min -= min === 0 ? 0 : pad;
     max += pad;
   }
   let step = niceStep(max - min, count);
   if (wholeNumbers) step = Math.max(1, Math.round(step));
+  // Ticks are printed to 15 digits, so a step below the 15th digit of the largest value would repeat them.
+  step = Math.max(step, 10 ** (Math.floor(Math.log10(Math.max(Math.abs(min), Math.abs(max)))) - 14));
   while ((max - min) / step > MAX_TICKS) step *= 2;
   // The tolerance keeps float noise from adding a tick; the checks keep the data inside the range.
   let first = Math.floor(min / step + 1e-9) * step;

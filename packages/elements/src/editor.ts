@@ -1,11 +1,28 @@
-import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
-import { mountView, type EditorView, type ViewOptions } from "@molat/view";
+import {
+  createEditor,
+  createSchema,
+  findUnknownContent,
+  type Doc,
+  type Editor,
+  type EditorChange,
+  type EditorController,
+  type Schema,
+  type SchemaSpec,
+} from "@molat/engine";
+import {
+  mountView,
+  type AuthorNames,
+  type EditorView,
+  type PasteLoss,
+  type ViewOptions,
+} from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
 import { pasteSchema, readPastedHtml, readPastedText } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
-import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts";
+import { startShowing, stopShowing, tellAnswersChange } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
+import { PeerCarets, type EditorPeer } from "./peer-carets.ts";
 import { trackInput } from "./input-modality.ts";
 import { listenForCommentShortcut } from "./comment-shortcut.ts";
 import { listenForLinkShortcut } from "./link-shortcut.ts";
@@ -35,6 +52,13 @@ export const DEFAULT_SURFACE_LABEL = "Editor";
  * inserted is often missed, so screen readers get time to register it empty first.
  */
 const NOTICE_FILL_DELAY = 150;
+
+/** Said when a paste doesn't go in as it was copied, by what it lost. */
+const PASTE_NOTICES: Readonly<Record<PasteLoss, string>> = {
+  formatting: "What you pasted is too large or complex to keep its formatting, so it was pasted as plain text. To keep the formatting, undo and paste it in smaller parts.",
+  "too large": "What you copied is too large to paste at once. Paste it in smaller parts.",
+  refused: "This can't be pasted here. Put the cursor in another line of text, without selecting anything, and paste again.",
+};
 
 /** Shown below the text box while the document holds content the schema doesn't know. */
 const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
@@ -128,14 +152,21 @@ export class MolatEditor extends ElementBase {
   #hasConnected = false;
   /** The last `doc` or `value` set before the element first joined the page. */
   #sourceBeforeConnect: { readonly doc: Doc } | { readonly value: string } | null = null;
+  #isLocked = false;
   #assets: ImageUploader | null = null;
   #documentId = "";
+  #authorNames: AuthorNames | null = null;
+  #peers: readonly EditorPeer[] = [];
+  /** Draws `#peers` over the text; null while there are none. */
+  #peerCarets: PeerCarets | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
   /** The schema the mounted view reads the document with; the notice uses the same one. */
   #viewSchema: Schema | undefined;
   /** Says, as a polite live region, that the document holds content the schema doesn't know. */
   #notice: HTMLElement | null = null;
+  /** Says, as a polite live region, what of a paste was left out, until the next edit. */
+  #pasteNotice: HTMLElement | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** The document the view was mounted in: its listeners and styles live there. */
   #mountedIn: Document | null = null;
@@ -300,6 +331,19 @@ export class MolatEditor extends ElementBase {
   }
 
   /**
+   * Whether the document takes no edits from this person. While true the text is read-only whatever `readOnly` says, and
+   * `readOnly` stays the page's own choice. `connectBackend` (`@molat/sync/backend`) sets it from the backend's access.
+   */
+  get isLocked(): boolean {
+    return this.#isLocked;
+  }
+
+  set isLocked(isLocked: boolean | null | undefined) {
+    this.#isLocked = Boolean(isLocked);
+    this.#followReadOnly();
+  }
+
+  /**
    * Milliseconds the document must stay unchanged before `molat-doc-change`. Attribute:
    * `doc-change-delay`; a value set on the property wins over the attribute.
    */
@@ -326,6 +370,28 @@ export class MolatEditor extends ElementBase {
     this.#assets = assets ?? null;
   }
 
+  /**
+   * Finds the name people know an author by, such as `(author) => users.get(author.id)?.name`. Suggestions and comments
+   * then show that name, here and in the cards and panels with this editor's controller; an author it has no name for
+   * shows by id. It answers at once: set it again (the same function will do) when it knows more names.
+   */
+  get authorNames(): AuthorNames | null {
+    return this.#authorNames;
+  }
+
+  set authorNames(names: AuthorNames | null | undefined) {
+    this.#authorNames = names ?? null;
+    if (!this.#view || !this.#controller) return;
+    this.#view.setAuthorNames(this.#namesForView());
+    tellAnswersChange(this.#controller);
+  }
+
+  /** A new function each time, so setting the same one again counts as a change. */
+  #namesForView(): AuthorNames | null {
+    const names = this.#authorNames ?? this.#viewOptions.authorNames;
+    return names ? (author) => names(author) : null;
+  }
+
   /** The id of the document shown, passed to `assets` with each upload. */
   get documentId(): string {
     return this.#documentId;
@@ -335,6 +401,31 @@ export class MolatEditor extends ElementBase {
     this.#documentId = documentId ?? "";
   }
 
+  /**
+   * The other people in the document: each one's caret is drawn in the text with their name and colour, and what they
+   * selected is tinted. Set a new list whenever one of them joins, moves or leaves; edits in between move the carets
+   * along. `connectBackend` sets it. Anyone whose caret is in a block that is gone isn't drawn.
+   */
+  get peers(): readonly EditorPeer[] {
+    return this.#peers;
+  }
+
+  set peers(peers: readonly EditorPeer[] | null | undefined) {
+    this.#peers = peers ?? [];
+    this.#showPeers();
+  }
+
+  #showPeers(): void {
+    if (this.#peers.length === 0) {
+      this.#peerCarets?.destroy();
+      this.#peerCarets = null;
+      return;
+    }
+    if (!this.#view || !this.#controller) return;
+    this.#peerCarets ??= new PeerCarets(this, this.#view, this.#controller);
+    this.#peerCarets.show(this.#peers);
+  }
+
   /** The mounted view, or null while there's no controller or the element is out of the page. */
   get view(): EditorView | null {
     return this.#view;
@@ -342,7 +433,7 @@ export class MolatEditor extends ElementBase {
 
   connectedCallback(): void {
     trackInput();
-    adoptEarlyProperties(this, ["viewOptions", "readOnly", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
+    adoptEarlyProperties(this, ["viewOptions", "readOnly", "isLocked", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId", "authorNames", "peers"]);
     if (!this.#hasConnected) {
       // The schema is in now, whatever order a framework set things in: load the last doc or value.
       this.#hasConnected = true;
@@ -352,6 +443,7 @@ export class MolatEditor extends ElementBase {
       else if (source) this.value = source.value;
     }
     this.#mount();
+    this.#showPeers();
   }
 
   disconnectedCallback(): void {
@@ -371,8 +463,7 @@ export class MolatEditor extends ElementBase {
       return;
     }
     if (name === "readonly") {
-      this.#view?.setReadOnly(this.#isReadOnlyAsked());
-      if (this.#controller) tellReadOnlyChange(this.#controller);
+      this.#followReadOnly();
       return;
     }
     const surface = this.#view?.dom;
@@ -393,9 +484,14 @@ export class MolatEditor extends ElementBase {
     else surface.setAttribute("aria-label", DEFAULT_SURFACE_LABEL);
   }
 
-  /** `viewOptions.readOnly` asks for it too, whatever the attribute says. */
+  #followReadOnly(): void {
+    this.#view?.setReadOnly(this.#isReadOnlyAsked());
+    if (this.#controller) tellAnswersChange(this.#controller);
+  }
+
+  /** `isLocked` and `viewOptions.readOnly` ask for it too, whatever the attribute says. */
   #isReadOnlyAsked(): boolean {
-    return this.readOnly || this.#viewOptions.readOnly === true;
+    return this.readOnly || this.#isLocked || this.#viewOptions.readOnly === true;
   }
 
   /** Shows the controller in use, if it isn't shown already. `dropPending`: forget an unreported change. */
@@ -490,7 +586,11 @@ export class MolatEditor extends ElementBase {
     this.#notice = notice;
     const announcements = createAnnouncementRegion(this.ownerDocument);
     // Below the text box: appearing or going moves none of the text being read or typed.
-    this.replaceChildren(surface, notice, announcements);
+    const pasteNotice = this.ownerDocument.createElement("p");
+    pasteNotice.className = "molat-paste-notice";
+    pasteNotice.setAttribute("role", "status");
+    this.#pasteNotice = pasteNotice;
+    this.replaceChildren(surface, notice, announcements, pasteNotice);
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
@@ -500,19 +600,22 @@ export class MolatEditor extends ElementBase {
       ...withSchema,
       readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, schemaOfPastes())),
       readPastedText: withSchema.readPastedText ?? ((text) => readPastedText(text, schemaOfPastes())),
+      onPasteLoss: withSchema.onPasteLoss ?? ((loss) => void (pasteNotice.textContent = PASTE_NOTICES[loss])),
     };
     this.#viewSchema = schema;
-    this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked() });
+    const names = this.#namesForView();
+    this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked(), ...(names ? { authorNames: names } : {}) });
     // Menus given this controller measure and focus through this view, whoever made the controller.
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
-    listenForLinkShortcut(this, surface, controller);
-    listenForCommentShortcut(this, surface, controller);
+    listenForLinkShortcut(this, surface, controller, this.#view);
+    listenForCommentShortcut(this, surface, controller, this.#view);
     listenForSuggestionShortcuts(surface, controller, this.#view);
     listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#chartSources = followChartSources(surface, controller);
+    this.#showPeers();
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }
 
@@ -548,6 +651,8 @@ export class MolatEditor extends ElementBase {
     if (!this.#view) return null;
     this.#unsubscribe?.();
     this.#unsubscribe = null;
+    this.#peerCarets?.destroy();
+    this.#peerCarets = null;
     this.#chartSources?.stop();
     this.#chartSources = null;
     if (this.#controller) stopShowing(this.#controller, this.#view);
@@ -561,6 +666,8 @@ export class MolatEditor extends ElementBase {
     this.#noticeTimer = undefined;
     this.#notice?.remove();
     this.#notice = null;
+    this.#pasteNotice?.remove();
+    this.#pasteNotice = null;
     const isPending = this.#docChangeTimer !== undefined;
     clearTimeout(this.#docChangeTimer);
     this.#docChangeTimer = undefined;
@@ -569,8 +676,11 @@ export class MolatEditor extends ElementBase {
 
   #onChange(change: EditorChange): void {
     this.#announce?.(change);
+    this.#peerCarets?.follow(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
+      // A collaborator's edit leaves it up: the person may not have read it yet.
+      if (this.#pasteNotice?.textContent && change.transaction.addToHistory !== false) this.#pasteNotice.textContent = "";
       this.#chartSources?.update(change);
       // Checked once the document settles, not on every keystroke: it reads the whole document.
       this.#scheduleNotice(this.docChangeDelay);

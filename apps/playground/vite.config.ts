@@ -37,6 +37,25 @@ function precacheServiceWorker(): Plugin {
   };
 }
 
+/**
+ * Fails the build when a page's own script holds code that another file loads: loading it would run that page's code on
+ * the wrong page (#994). Load such code with `import()` in both pages.
+ */
+function pageScriptsStayApart(): Plugin {
+  return {
+    name: "molat-page-scripts-stay-apart",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      const chunks = Object.values(bundle).filter((output) => output.type === "chunk");
+      for (const page of chunks) {
+        if (!page.moduleIds.some((id) => id.endsWith(".html"))) continue;
+        const loader = chunks.find((chunk) => [...chunk.imports, ...chunk.dynamicImports].includes(page.fileName));
+        if (loader) this.error(`${loader.fileName} loads ${page.fileName}, the script of a page. Load what they share with import() in that page's code.`);
+      }
+    },
+  };
+}
+
 /** Every page of the playground that a build holds; bench.html is for the benchmarks only. */
 const pages = ["index", "editing", "suggestions", "embeds", "present", "presenter", "offline"];
 
@@ -46,7 +65,9 @@ export default defineConfig({
   // Every page in this folder, not only the built ones: a dependency first found when a page opens makes the dev server
   // reload every open page, which broke other e2e tests now and then (#718).
   optimizeDeps: { entries: ["*.html"] },
-  plugins: [precacheServiceWorker()],
+  plugins: [pageScriptsStayApart(), precacheServiceWorker()],
+  // Set by deploy/pages/build-site.sh, whose site is static files only. Read by src/embeds.ts.
+  define: { MOLAT_WITHOUT_SERVER: JSON.stringify(process.env.MOLAT_WITHOUT_SERVER === "1") },
   server: {
     port: 5199,
     strictPort: true,

@@ -611,6 +611,83 @@ describe("the panel", () => {
     expect(items(panel, "open")[0]!.textContent).toContain("<b>ana</b>");
   });
 
+  test.each(["pushes", "doesn't push"])("a reply sent after someone else answered and resolved the thread shows it as it is now, in a store that %s changes", async (kind) => {
+    const memory = createMemoryBackend();
+    const { subscribe, ...quiet } = memory.backend({ actor: writer }).comments!;
+    const mine: CommentStore = kind === "pushes" ? { ...quiet, subscribe: subscribe! } : quiet;
+    const bens = memory.backend({ actor: { kind: "user", id: "ben" } }).comments!;
+    const { thread, controller } = await threadOnBrave(mine);
+    const { popover, panel } = await mountComments(controller, mine);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    replyInput().value = "Mine";
+    await bens.reply(thread.id, "Ben's answer");
+    await bens.resolve(thread.id, true);
+    submitForm(replyForm());
+
+    await until(() => expect(bodies()).toEqual(["Is this the right word?", "Ben's answer", "Mine"]));
+    expect(content().querySelector('button[data-action="resolve"]')!.textContent).toBe("Reopen");
+    expect(items(panel, "open")).toEqual([]);
+    expect(items(panel, "resolved")[0]!.textContent).toContain("2 replies");
+    expect(replyInput().value).toBe("");
+  });
+
+  test("resolving keeps an answer that arrived since the thread was opened", async () => {
+    const memory = createMemoryBackend();
+    const mine = memory.backend({ actor: writer }).comments!;
+    const { thread, controller } = await threadOnBrave(mine);
+    const { popover, panel } = await mountComments(controller, mine);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    await memory.backend({ actor: { kind: "user", id: "ben" } }).comments!.reply(thread.id, "Ben's answer");
+    content().querySelector<HTMLButtonElement>('button[data-action="resolve"]')!.click();
+    await until(() => expect(items(panel, "resolved")).toHaveLength(1));
+    expect(items(panel, "resolved")[0]!.textContent).toContain("1 reply");
+  });
+
+  test("the focus stays on a thread when someone else changes it or another one, and goes to the next when it is resolved", async () => {
+    const memory = createMemoryBackend();
+    const mine = memory.backend({ actor: writer }).comments!;
+    const bens = memory.backend({ actor: { kind: "user", id: "ben" } }).comments!;
+    const first = await mine.create(documentId, { quote: "brave", blockId: "p1" }, "One");
+    const second = await mine.create(documentId, { quote: "Second", blockId: "p2" }, "Two");
+    const controller = createTestEditor({ doc: commentedDoc(first.id, second.id), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, mine);
+    await until(() => expect(items(panel, "open")).toHaveLength(2));
+    const focused = () => (document.activeElement as HTMLElement).dataset["thread"];
+    const button = items(panel, "open")[0]!;
+    button.focus();
+
+    // Another thread changes: this one isn't even drawn again.
+    await bens.reply(second.id, "Answer");
+    await until(() => expect(items(panel, "open")[1]!.textContent).toContain("1 reply"));
+    expect(document.activeElement).toBe(button);
+
+    await bens.reply(first.id, "Answer");
+    await until(() => expect(items(panel, "open")[0]!.textContent).toContain("1 reply"));
+    expect(focused()).toBe(first.id);
+
+    await bens.resolve(first.id, true);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(focused()).toBe(second.id);
+
+    // The last one goes into the closed Resolved list: the focus is on what opens it.
+    await bens.resolve(second.id, true);
+    await until(() => expect(items(panel, "open")).toHaveLength(0));
+    expect(document.activeElement).toBe(panel.querySelector("summary"));
+  });
+
+  test("a change by someone else never brings the focus into the panel", async () => {
+    const memory = createMemoryBackend();
+    const mine = memory.backend({ actor: writer }).comments!;
+    const { thread, controller } = await threadOnBrave(mine);
+    const { panel } = await mountComments(controller, mine);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    await memory.backend({ actor: { kind: "user", id: "ben" } }).comments!.reply(thread.id, "Answer");
+    await until(() => expect(items(panel, "open")[0]!.textContent).toContain("1 reply"));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   test("names an agent's comment as an agent's", async () => {
     const agent = createMemoryBackend().backend({ actor: { kind: "agent", id: "claude" } }).comments!;
     const thread = await agent.create(documentId, { quote: "brave", blockId: "p1" }, "From an agent");
@@ -618,6 +695,22 @@ describe("the panel", () => {
     const { panel } = await mountComments(controller, agent);
     await until(() => expect(items(panel, "open")).toHaveLength(1));
     expect(items(panel, "open")[0]!.querySelector(".molat-comment-meta .molat-comment-author")!.textContent).toBe("claude (agent)");
+  });
+
+  test("the panel and the popover show the names the editor is given, and keep a reply being typed", async () => {
+    const store = storeFor();
+    const { controller } = await threadOnBrave(store);
+    const { root, popover, panel } = await mountComments(controller, store, "<molat-editor></molat-editor>");
+    const editor = root.querySelector<MolatEditor>("molat-editor")!;
+    editor.controller = controller;
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    replyInput().value = "Half a reply";
+    const names = () => [panel, content()].map((place) => place.querySelector(".molat-comment-author")!.textContent);
+    expect(names()).toEqual(["ana", "ana"]);
+    editor.authorNames = (author) => (author.id === "ana" ? "Ana María" : null);
+    expect(names()).toEqual(["Ana María", "Ana María"]);
+    expect(replyInput().value).toBe("Half a reply");
   });
 
   test("choosing a thread selects its words in the text", async () => {
@@ -629,6 +722,20 @@ describe("the panel", () => {
     expect(controller.selection).toEqual(range("p1", 6, 11));
     expect(controller.focusCount).toBe(1);
     expect(items(panel, "open")[0]!.dataset["thread"]).toBe(thread.id);
+  });
+
+  test.each([
+    ["its words are in the text", { quote: "brave", blockId: "p1" }, true],
+    ["its words were deleted", { quote: "gone", blockId: "p1" }, false],
+  ])("choosing a thread opens it with the focus in its reply box, when %s", async (_when, anchor, isInText) => {
+    const store = storeFor();
+    const { thread, controller } = isInText ? await threadOnBrave(store) : { thread: await store.create(documentId, anchor, "Where did it go?"), controller: createTestEditor({ doc: commentedDoc(), selection: caret("p1", 0) }) };
+    const { root, popover, panel } = await mountComments(controller, store);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    items(panel, "open")[0]!.click();
+    await until(() => expect(popover.isOpen).toBe(true));
+    const reply = root.ownerDocument.querySelector<HTMLTextAreaElement>(`[data-thread="${thread.id}"] textarea`)!;
+    expect(document.activeElement).toBe(reply);
   });
 
   test("choosing a detached thread selects the words it quoted, where they still are in its block", async () => {
@@ -1051,11 +1158,12 @@ describe("a request that finishes changes its own form, and leaves the person wh
     expect(popover.isOpen).toBe(true);
     expect(document.activeElement).toBe(replyInput());
     expect(replyInput().value).toBe(" two");
-    // A thread with nothing unsent isn't opened: choosing it goes to the place it was, as before.
+    // A thread with nothing unsent opens too: with its words gone, the panel is the only way to read or answer it.
     escape(root);
     items(panel, "open").find((entry) => entry.textContent!.includes("On brave"))!.click();
     await settle();
-    expect(popover.isOpen).toBe(false);
+    expect(popover.isOpen).toBe(true);
+    expect(replyInput().value).toBe("");
   });
 
   test("an unsent comment is there again when the same words are selected the other way", async () => {

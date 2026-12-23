@@ -109,6 +109,19 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
     expect(fromMarkdown("```\n" + sized(unit, 250_000), schema)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
+  test.each([
+    ["spaces inside a line", (blanks: string) => `a${blanks}x\n`],
+    ["tabs inside a line", (blanks: string) => `a${blanks.replaceAll(" ", "\t")}x\n`],
+    ["spaces inside a quote", (blanks: string) => `> a${blanks}x\n> b\n`],
+    ["spaces inside text before an image", (blanks: string) => `a${blanks}x ![b](c.png)\n`],
+  ])("250 KB of %s: reads within budget", (_, markdownWith) => {
+    const markdown = markdownWith(" ".repeat(250_000));
+    fromMarkdown(markdown, schema);
+    const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
+  });
+
   // Lines that look like a fence to a simple scan but are not one to the parser, followed by the
   // nested-ordered-markers unit, which is expensive on every line.
   test.each([
@@ -129,6 +142,17 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
     const fastest = timeFastest(() => fromMarkdown(accepted, schema));
     expect(fastest.ms).toBeLessThan(budget);
     expect(fastest.value.ok).toBe(true);
+  });
+
+  // Lines after a line that only looks like a fence count for less than they would without it (#549).
+  test.each(
+    ["```a`\n", "<div>\n```\n\n", "- a\n  ```\n"].flatMap((head) => ["a  \n", "a\n"].map((unit): [string, string] => [head, unit])),
+  )("%j, then lines of %j: the most the reader accepts reads within budget", (head, unit) => {
+    const markdown = largestAccepted(unit, head);
+    fromMarkdown(markdown, schema);
+    const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
   });
 
   test("a 60-deep list followed by lines indented 118 spaces: the most the reader accepts reads within budget", () => {

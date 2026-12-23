@@ -3,8 +3,9 @@ import type { Browser, Page } from "@playwright/test";
 import { createRestServer } from "@molat/example-backend-rest/server";
 import { createSyncServer } from "@molat/example-backend-rest-sse/server";
 import { startProject } from "../../../examples/backends/appwrite/test/project.ts";
+import { gitHubWithVault } from "../../../examples/backends/github/test/vault.ts";
 import { startServer } from "../../../packages/backend-molat/test/molat-server.ts";
-import { serveSameOrigin, type SameOrigin } from "./backend-servers.ts";
+import { createGitHubServer, serveSameOrigin, type SameOrigin } from "./backend-servers.ts";
 import { expect, test } from "./fixtures.ts";
 
 const userOf = (token: string): string | undefined => /^token:(\w+)$/.exec(token)?.[1];
@@ -22,9 +23,9 @@ async function type(page: Page, text: string, at: "End" | "Home" = "End"): Promi
 }
 
 /** A page of its own browser profile, as another person's. */
-async function openAs(browser: Browser, url: string, credential?: string): Promise<Page> {
+async function openAs(browser: Browser, url: string, credential?: string, key = "credential"): Promise<Page> {
   const context = await browser.newContext();
-  if (credential !== undefined) await context.addInitScript((secret) => sessionStorage.setItem("credential", secret), credential);
+  if (credential !== undefined) await context.addInitScript(([name, secret]) => sessionStorage.setItem(name!, secret!), [key, credential]);
   const page = await context.newPage();
   await page.goto(url);
   return page;
@@ -50,6 +51,8 @@ async function editTogether(ada: Page, grace: Page): Promise<void> {
   // Each sees where the other's caret is.
   await expect(ada.locator("#peers")).toHaveText("grace at start:10");
   await expect(grace.locator("#peers")).toHaveText("ada at start:25");
+  await expect(ada.locator(".molat-peer:not([data-away]) .molat-peer-name")).toHaveAttribute("data-name", "grace");
+  await expect(grace.locator(".molat-peer:not([data-away]) .molat-peer-name")).toHaveAttribute("data-name", "ada");
 
   // Undo takes back only one's own typing. Ada's keys can land between Grace's and split hers into up to three steps.
   let steps = 0;
@@ -116,6 +119,16 @@ test.describe("REST + SSE", () => {
     await type(ada, " here");
     await expect(blocks(reader)).toHaveText(["Start here"]);
     await expect(blocks(ada)).toHaveText(["Start here"]);
+
+    // Back while the server is away: the text is in this browser, and still not theirs to change.
+    await reader.evaluate(() => window.closeDocument());
+    site.setDown(true);
+    await reader.reload();
+    await expect(blocks(reader)).toHaveText(["Start here"]);
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
+    site.setDown(false);
+    await expect(status(reader)).toHaveText("synced", { timeout: 15_000 });
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
     for (const page of [ada, reader]) await page.context().close();
   });
 });
@@ -196,6 +209,25 @@ test.describe("plain REST, save and load only", () => {
     await reader.context().close();
   });
 
+  test("leaving a document that can't be saved keeps the text here, and saves it on the next visit", async ({ page, inputMode }) => {
+    await page.goto(url("ada", inputMode));
+    await type(page, " saved");
+    await expect(status(page)).toHaveText("saved");
+    site.setDown(true);
+    await type(page, " kept");
+    const failure = await page.evaluate(() => window.closeDocument().then(() => null, (error: { code: string; isKeptInBrowser: boolean }) => [error.code, error.isKeptInBrowser]));
+    expect(failure).toEqual(["offline", true]);
+    await expect(blocks(page)).toHaveCount(0);
+
+    site.setDown(false);
+    page.on("dialog", (dialog) => void dialog.accept());
+    await page.reload();
+    await expect(blocks(page)).toHaveText(["Start saved kept"]);
+    await expect(status(page)).toHaveText("saved");
+    await page.reload();
+    await expect(blocks(page)).toHaveText(["Start saved kept"]);
+  });
+
   test("of two people's versions neither is lost, and the second chooses", async ({ browser, inputMode }) => {
     const ada = await openAs(browser, url("ada", inputMode));
     await type(ada, " together");
@@ -221,6 +253,87 @@ test.describe("plain REST, save and load only", () => {
     await expect(blocks(ada)).toHaveText(["Start together Grace's"]);
     for (const page of [ada, grace, draft]) await page.context().close();
   });
+});
+
+test("GitHub: a vault file is edited, each save is a commit in the history, and an old version is restored", async ({ browser, baseURL, inputMode }) => {
+  const github = gitHubWithVault();
+  const site = await serveSameOrigin(baseURL!, () => createGitHubServer(github));
+  try {
+    const { owner, repo, token } = github;
+    const url = (user: string) => `${site.origin}/backends.html?${new URLSearchParams({ backend: "github", endpoint: "/molat", owner, repo, folder: "vault", doc: "Welcome", user, input: inputMode })}`;
+    const versions = (page: Page) => page.locator("molat-history-panel .molat-history-subject");
+    const ada = await openAs(browser, url("ada"), token, "github-token");
+    await expect(blocks(ada).first()).toHaveText("Welcome");
+    await expect(versions(ada)).toHaveText(["Add Welcome.md"]);
+
+    await type(ada, " Ada");
+    await expect(status(ada)).toHaveText("saved");
+    await expect(versions(ada)).toHaveText(["Add block ids to Welcome", "Add Welcome.md"]);
+    expect(github.commits[0]!.authorName).toBe("ada");
+
+    await ada.getByRole("button", { name: /^Restore the version from/ }).last().click();
+    await ada.getByRole("alertdialog").getByRole("button", { name: "Restore" }).click();
+    await expect(versions(ada)).toHaveText([/^Restore Welcome to /, "Add block ids to Welcome", "Add Welcome.md"]);
+    await expect(blocks(ada).first()).toHaveText("Welcome");
+
+    // Someone pushes while the page is open: their version stays, and hers is kept as a draft in the folder.
+    github.commitFile("vault/Welcome.md", "# Pushed\n", "Push");
+    await type(ada, " again");
+    await expect(ada.locator("#conflict")).toBeVisible();
+    expect(new TextDecoder().decode(github.files.get("vault/Welcome.md"))).toBe("# Pushed\n");
+    const draft = [...github.files.keys()].find((path) => path.startsWith("vault/draft-"))!;
+    expect(new TextDecoder().decode(github.files.get(draft))).toContain("Welcome again");
+
+    github.access = { permissions: { pull: true, push: false } };
+    const reader = await openAs(browser, url("reader"), token, "github-token");
+    await expect(blocks(reader)).toHaveText(["Pushed"]);
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
+    await expect(versions(reader).first()).toBeVisible();
+    await expect(reader.getByRole("button", { name: /^Restore the version from/ })).toHaveCount(0);
+    for (const page of [ada, reader]) await page.context().close();
+  } finally {
+    await site.close();
+  }
+});
+
+test("GitHub: the token goes to no other server than the page's own, and one that doesn't work is asked for again", async ({ browser, baseURL }) => {
+  const github = gitHubWithVault();
+  const site = await serveSameOrigin(baseURL!, () => createGitHubServer(github));
+  const other = await serveSameOrigin(baseURL!, () => createGitHubServer(github));
+  try {
+    const { owner, repo, token } = github;
+    const url = (endpoint: string) => `${site.origin}/backends.html?${new URLSearchParams({ backend: "github", endpoint, owner, repo, folder: "vault", doc: "Welcome" })}`;
+    const page = await (await browser.newContext()).newPage();
+    const answers = [null, "mistyped", token];
+    const asked: string[] = [];
+    page.on("dialog", (dialog) => {
+      asked.push(dialog.message());
+      const answer = answers.shift();
+      void (answer ? dialog.accept(answer) : dialog.dismiss());
+    });
+    await page.goto(url("/molat"));
+    await expect(status(page)).toHaveText(/needs a GitHub token/);
+    await page.reload();
+    await expect(status(page)).toHaveText(/^error: /);
+    await expect(status(page)).not.toHaveText(/needs a GitHub token/);
+    await page.reload();
+    await expect(blocks(page).first()).toHaveText("Welcome");
+    await page.reload();
+    await expect(blocks(page).first()).toHaveText("Welcome");
+    expect(asked).toHaveLength(3);
+
+    // The token is in the tab now.
+    const before = github.requests.length;
+    for (const endpoint of [`${other.origin}/molat`, `//${new URL(other.origin).host}/molat`]) {
+      await page.goto(url(endpoint));
+      await expect(status(page)).toHaveText(/must be on this page's own server/);
+    }
+    expect(github.requests).toHaveLength(before);
+    await page.context().close();
+  } finally {
+    await site.close();
+    await other.close();
+  }
 });
 
 test("local only: two tabs share the document and it is there again later, with no server asked", async ({ context, inputMode }) => {

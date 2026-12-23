@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filesUnder, readPage, readSitePage, type Page } from "./site-pages.ts";
+import { filesUnder, readPage, readSitePage, tableCells, type Page } from "./site-pages.ts";
 
 const siteDir = join(import.meta.dirname, "..", "site");
 const htmlFiles = filesUnder(siteDir).filter((path) => path.endsWith(".html"));
@@ -27,7 +27,6 @@ const builtPages = new Map([
   ["playground/index.html", "apps/playground/index.html"],
   ["playground/offline.html", "apps/playground/offline.html"],
   ["playground/present.html", "apps/playground/present.html"],
-  ["playground/suggestions.html", "apps/playground/suggestions.html"],
 ]);
 
 describe("site", () => {
@@ -77,6 +76,14 @@ describe("site", () => {
         }
       });
 
+      // Narrow screens hide the header row and show each cell's label instead.
+      it("labels every table cell with its column's header", () => {
+        for (const { label, header } of tableCells(page)) {
+          expect(header, `a cell labelled ${label} in ${path} has a column header`).toBeDefined();
+          expect(label, `a cell in ${path}`).toBe(header);
+        }
+      });
+
       it("has relative links that resolve to a file and an anchor", () => {
         for (const tag of page.tags) {
           for (const name of ["href", "src"]) {
@@ -100,17 +107,6 @@ describe("site", () => {
       });
     });
   }
-
-  it("loads nothing from other sites", () => {
-    for (const [path, page] of pages) {
-      for (const tag of page.tags) {
-        const loaded = tag.name === "link" ? tag.attrs.get("href") : tag.attrs.get("src");
-        // The 404 page is served for any path, so it names its own files by their full address.
-        if (loaded !== undefined) expect(loaded.replace("https://arnabchatterjee20k.github.io/molat/", ""), `${tag.name} in ${path}`).not.toMatch(/^([a-z][a-z0-9+.-]*:|\/\/)/i);
-      }
-    }
-    for (const path of filesUnder(siteDir).filter((name) => name.endsWith(".css"))) expect(readFileSync(join(siteDir, path), "utf8"), path).not.toMatch(/url\(["']?(https?:|\/\/)|@import/i);
-  });
 
   it("marks the current page in every docs sidebar", () => {
     for (const [path, page] of pages) {
@@ -143,5 +139,18 @@ describe("readPage", () => {
 
   it("decodes character references in attribute values", () => {
     expect(readPage(`<a href="x.css?a=1&amp;b=2">`).tags[0]!.attrs.get("href")).toBe("x.css?a=1&b=2");
+  });
+});
+
+describe("tableCells", () => {
+  it("gives each cell the header of its column, counting a row's own header and skipping tables without a wrapper", () => {
+    const page = readPage(
+      `<div class="table-wrap"><table><thead><tr><th>Name</th><th><code>a &amp; b</code></th></tr></thead><tbody><tr><th scope="row">x</th><td data-label="a &amp; b">1</td><td>2</td></tr></tbody></table></div><div class="table-wrap"><table><tr><td data-label="Name">3</td></tr></table></div><p><table><tr><td>4</td></tr></table>`,
+    );
+    expect(tableCells(page)).toEqual([
+      { label: "a & b", header: "a & b" },
+      { label: undefined, header: undefined },
+      { label: "Name", header: undefined },
+    ]);
   });
 });

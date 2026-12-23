@@ -1,7 +1,10 @@
 import { createBlockId, ok } from "@molat/engine";
-import type { Block, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
+import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
+import { ReadFailure } from "../draft.ts";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
-import { fromMarkdown } from "./read.ts";
+import { BlockParser, type Block as ParsedBlock } from "./block-parser.ts";
+import { readMarkdownPart } from "./read.ts";
+import { append } from "../append.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
 export const DEFAULT_MAX_PENDING_LENGTH = 128 * 1024;
@@ -17,6 +20,8 @@ export interface MarkdownStreamOptions {
   readonly maxPendingLength?: number;
   /** Most blocks the whole stream may produce, nested ones included. Past it, the reader fails with `stream_too_long`. */
   readonly maxBlocks?: number;
+  /** The custom blocks of the schema, offered each paragraph of one line as in `fromMarkdown` (its `blocks` option). */
+  readonly blocks?: readonly BlockDefinition[];
 }
 
 /**
@@ -35,9 +40,10 @@ export interface MarkdownStreamReader {
 }
 
 /**
- * A reader for streamed Markdown. A block is finished at a blank line, except that a list or quote
- * waits for the next line to show it doesn't go on, and a code fence waits for its closing line. A
- * table is finished at the blank line after its last row. Work and memory stay linear in the text
+ * A reader for streamed Markdown. The block parser says where a top-level block ends, so
+ * the blocks are the ones `fromMarkdown` reads. A block is returned at the blank line after it, except that a list
+ * waits for the next line to show it doesn't go on, and a code fence is returned at its closing line. A link
+ * reference works only when its definition came before it, close enough to be read with it. Work and memory stay linear in the text
  * received, and the unfinished tail never passes `maxPendingLength`.
  */
 export function createMarkdownStreamReader(schema: SchemaSpec, options: MarkdownStreamOptions = {}): MarkdownStreamReader {
@@ -49,20 +55,29 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   // The unfinished unit: whole lines, each ending in "\n".
   let unit = "";
   let unitLength = 0;
-  // The unit has a list item or quote, so a blank line doesn't end it.
-  let holdsOpen = false;
   let isAfterBlank = false;
-  let fence: Fence | null = null;
   // Fallback blocks opened (`<!-- block:TYPE -->`) and not yet closed: blank lines inside them don't end the unit.
   let openBlocks = 0;
-  // Inside an HTML comment that started on an earlier line and has not reached its `-->`.
-  let isInComment = false;
+  // The unit nests too deep to follow. It is read, which gives the error, when a line comes after it.
+  let isTooDeep = false;
   // The last, unfinished line.
   let tail = "";
   // Finished units not read yet.
   let ready = "";
   let finished = false;
   let failure: MolatError | null = null;
+
+  /** Counts the comments that open and close fallback blocks. Nothing else of a closed block is needed. */
+  const noteClosed = (block: ParsedBlock): null => {
+    if (block.kind !== "html" || block.level !== 2 || block.parent?.kind !== "document") return null;
+    const comment = block.lines.join("\n").trim();
+    const opener = readBlockOpener(comment);
+    if (opener) {
+      if (!opener.isSelfClosing) openBlocks++;
+    } else if (readBlockCloser(comment) !== null && openBlocks > 0) openBlocks--;
+    return null;
+  };
+  let parser = new BlockParser(noteClosed);
 
   const stop = (error: MolatError): Result<readonly Block[]> => {
     failure = error;
@@ -74,7 +89,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     if (ready === "") return null;
     const text = ready;
     ready = "";
-    const read = fromMarkdown(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY });
+    const read = readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] });
     if (!read.ok) return read.error;
     produced += countBlocks(read.value.blocks);
     if (produced > maxBlocks) {
@@ -85,35 +100,24 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   };
 
   const endUnit = (): void => {
-    if (unit !== "") ready += unit + "\n";
+    // A blank line keeps the unit apart from the next one. At the end of the text it would be a line of an unclosed fence.
+    ready += unit === "" || isAfterBlank || finished ? unit : unit + "\n";
     unit = "";
     unitLength = 0;
-    holdsOpen = false;
     isAfterBlank = false;
-    fence = null;
     openBlocks = 0;
-    isInComment = false;
+    isTooDeep = false;
+    parser = new BlockParser(noteClosed);
   };
 
-  /** Follows the comment a line starts or ends: a fallback block's opener or closer, or a comment that goes on to the next line. */
-  const followComments = (line: string): void => {
-    if (isInComment) {
-      if (line.includes("-->")) isInComment = false;
-      return;
+  /** Lets the block parser read the line. */
+  const follow = (line: string): void => {
+    try {
+      parser.addLine(line);
+    } catch (error) {
+      if (!(error instanceof ReadFailure)) throw error;
+      isTooDeep = true;
     }
-    const text = line.trimEnd();
-    let start = 0;
-    while (start < text.length && start < 4 && text[start] === " ") start++;
-    if (start > 3 || !text.startsWith("<!--", start)) return;
-    if (!text.includes("-->", start + 4)) {
-      isInComment = true;
-      return;
-    }
-    const comment = text.slice(start);
-    const opener = readBlockOpener(comment);
-    if (opener) {
-      if (!opener.isSelfClosing) openBlocks++;
-    } else if (readBlockCloser(comment) !== null && openBlocks > 0) openBlocks--;
   };
 
   const add = (line: string): MolatError | null => {
@@ -123,38 +127,40 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   };
 
   const readLine = (line: string): MolatError | null => {
-    if (fence) {
-      const error = add(line);
-      if (!error && closesFence(line, fence)) {
-        fence = null;
-        if (openBlocks === 0) endUnit();
-      }
-      return error;
-    }
-    if (isInComment) {
-      const error = add(line);
-      followComments(line);
-      return error;
-    }
     if (isBlank(line)) {
-      if (unit === "") return null;
-      if (openBlocks > 0) return add(line);
-      if (!holdsOpen) {
+      if (unit === "" || isTooDeep) return null;
+      // More blank lines in a list say nothing new.
+      if (isAfterBlank && !parser.isInLiteralText) return null;
+      follow(line);
+      if (openBlocks === 0 && parser.openTop === null) {
         endUnit();
         return null;
       }
-      if (isAfterBlank) return null;
       isAfterBlank = true;
       return add(line);
     }
-    if (isAfterBlank && !goesOnAfterBlank(line)) endUnit();
-    const opened = fenceOf(line, holdsOpen);
-    const error = add(line);
-    if (!opened) followComments(line);
-    if (opensAcrossBlank(line)) holdsOpen = true;
+    if (isTooDeep) endUnit();
+    const top = parser.openTop;
+    // After a blank line, a list or indented code ends when a line doesn't go on with it.
+    const mayEnd = isAfterBlank && openBlocks === 0 && (top?.kind === "list" || top?.kind === "indentedCode");
+    follow(line);
+    if (mayEnd && parser.openTop !== top) {
+      endUnit();
+      follow(line);
+    }
     isAfterBlank = false;
-    if (opened) fence = opened;
+    const error = add(line);
+    if (!error && openBlocks === 0 && top?.kind === "fencedCode" && parser.openTop === null) endUnit();
     return error;
+  };
+
+  /** A line as it came may hold carriage returns that end lines of their own. */
+  const readLines = (line: string): MolatError | null => {
+    for (const part of line.endsWith("\r") ? line.slice(0, -1).split("\r") : line.split("\r")) {
+      const error = readLine(part);
+      if (error) return error;
+    }
+    return null;
   };
 
   const takeLines = (text: string, out: Block[]): MolatError | null => {
@@ -162,10 +168,9 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     for (;;) {
       const newline = text.indexOf("\n", from);
       if (newline === -1) break;
-      let line = tail + text.slice(from, newline);
+      const line = tail + text.slice(from, newline);
       tail = "";
-      if (line.endsWith("\r")) line = line.slice(0, -1);
-      const error = readLine(line);
+      const error = readLines(line);
       if (error) return error;
       if (ready.length >= READ_BATCH_LENGTH) {
         const readError = readReady(out);
@@ -193,9 +198,9 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
       const out: Block[] = [];
       let error: MolatError | null = null;
       if (tail !== "") {
-        const line = tail.endsWith("\r") ? tail.slice(0, -1) : tail;
+        const line = tail;
         tail = "";
-        error = readLine(line);
+        error = readLines(line);
       }
       endUnit();
       error ??= readReady(out);
@@ -220,63 +225,9 @@ function streamFinished(): MolatError {
   return { code: "stream_finished", message: "The stream has already finished.", fix: "Create a new reader for the next stream." };
 }
 
-interface Fence {
-  readonly char: string;
-  readonly length: number;
-  /** Opened inside a list or quote, where the closing line may be indented any amount. */
-  readonly anyIndent: boolean;
-}
-
-/** The fence a line opens: three or more backticks or tildes, indented at most three spaces unless `anyIndent`. */
-function fenceOf(line: string, anyIndent: boolean): Fence | null {
-  let start = 0;
-  while (start < line.length && (line[start] === " " || line[start] === "\t")) start++;
-  if (!anyIndent && indentColumns(line, start) > 3) return null;
-  const char = line[start];
-  if (char !== "`" && char !== "~") return null;
-  let end = start;
-  while (line[end] === char) end++;
-  if (end - start < 3) return null;
-  // A backtick fence's info string has no backtick.
-  if (char === "`" && line.indexOf("`", end) !== -1) return null;
-  return { char, length: end - start, anyIndent };
-}
-
-/** The width of the first `end` characters of a line, a tab reaching the next multiple of four. */
-function indentColumns(line: string, end: number): number {
-  let columns = 0;
-  for (let i = 0; i < end; i++) columns += line[i] === "\t" ? 4 - (columns % 4) : 1;
-  return columns;
-}
-
-/** A closing fence: the same character at least as many times, and nothing else; at the top level indented at most three spaces. */
-function closesFence(line: string, fence: Fence): boolean {
-  let start = 0;
-  while (start < line.length && (line[start] === " " || line[start] === "\t")) start++;
-  if (!fence.anyIndent && indentColumns(line, start) > 3) return false;
-  let end = start;
-  while (line[end] === fence.char) end++;
-  if (end - start < fence.length) return false;
-  for (let i = end; i < line.length; i++) if (line[i] !== " " && line[i] !== "\t") return false;
-  return true;
-}
-
 function isBlank(line: string): boolean {
   for (let i = 0; i < line.length; i++) if (line[i] !== " " && line[i] !== "\t") return false;
   return true;
-}
-
-const listMarker = /^[ \t]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
-const quoteMarker = /^ {0,3}>/;
-
-/** Whether a line starts a list item or a quote, which can go on after a blank line. */
-function opensAcrossBlank(line: string): boolean {
-  return listMarker.test(line) || quoteMarker.test(line);
-}
-
-/** Whether a line after a blank line still belongs to the list or quote above it. */
-function goesOnAfterBlank(line: string): boolean {
-  return line.startsWith("  ") || line.startsWith("\t") || opensAcrossBlank(line);
 }
 
 function countBlocks(blocks: readonly Block[]): number {
@@ -285,7 +236,7 @@ function countBlocks(blocks: readonly Block[]): number {
   while (stack.length) {
     const block = stack.pop()!;
     count++;
-    if (block.children) stack.push(...block.children);
+    if (block.children) append(stack, block.children);
   }
   return count;
 }

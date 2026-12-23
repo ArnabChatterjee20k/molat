@@ -1,4 +1,4 @@
-import type { Actor, BlockId, EditorController } from "@molat/engine";
+import type { Actor, Block, BlockId, EditorController } from "@molat/engine";
 
 /** A named controller command bound to a key. `fallThrough` lets the browser act when the command fails (Tab moves focus). */
 export interface KeyBinding {
@@ -105,29 +105,40 @@ export interface InputRule {
   readonly apply: (rule: InputRuleMatch) => boolean;
 }
 
-/** An input rule that deletes the typed marker and runs a block command, if the controller can. */
+/** An input rule that deletes the typed marker and runs a block command, if the controller can. One undo brings the marker back as text. */
 export function blockCommandRule(match: RegExp, command: string, args: (m: RegExpExecArray) => Record<string, unknown>): InputRule {
   return {
     match,
-    apply: ({ controller, actor, blockId, from, to, match: m }) => {
+    apply: ({ controller, blockId, from, to, match: m }) => {
       const commandArgs = args(m);
       if (!controller.can(command, commandArgs)) return false;
-      const removed = controller.apply({
-        ops: [{ type: "remove_inline", blockId, offset: from, length: to - from }],
-        actor,
-        selectionAfter: { kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: from } },
-      });
-      if (!removed.ok) return false;
-      return controller.run(command, commandArgs).ok;
+      const caret = { blockId, offset: from };
+      const before = { ops: [{ type: "remove_inline" as const, blockId, offset: from, length: to - from }], selectionAfter: { kind: "text" as const, anchor: caret, head: caret } };
+      return controller.run(command, commandArgs, { before }).ok;
     },
   };
 }
 
-/** Markdown shortcuts typed at the start of a block: "# ", "- ", "1. ", "```". */
+/** Whether a block is in a quote, at any depth. */
+function isInQuote(blocks: readonly Block[], blockId: BlockId): boolean {
+  const open = blocks.map((block) => ({ block, isQuoted: false }));
+  for (let next = open.pop(); next; next = open.pop()) {
+    const { block, isQuoted } = next;
+    if (block.id === blockId) return isQuoted;
+    for (const child of block.children ?? []) open.push({ block: child, isQuoted: isQuoted || block.type === "blockquote" });
+  }
+  return false;
+}
+
+const quoteRule = blockCommandRule(/^> $/, "toggleContainer", () => ({ type: "blockquote" }));
+
+/** Markdown shortcuts typed at the start of a block: "# ", "- ", "1. ", "[] ", "> ", "```". */
 export const markdownInputRules: readonly InputRule[] = [
   blockCommandRule(/^(#{1,6}) $/, "setBlockType", (m) => ({ type: "heading", attrs: { level: m[1]!.length } })),
   blockCommandRule(/^[-*] $/, "toggleList", () => ({ type: "bullet_list" })),
   blockCommandRule(/^1\. $/, "toggleList", () => ({ type: "ordered_list" })),
   blockCommandRule(/^\[ ?\] $/, "toggleList", () => ({ type: "task_list" })),
+  // In a quote the command would take the block out of it, so there "> " stays as typed.
+  { match: quoteRule.match, apply: (rule) => !isInQuote(rule.controller.doc.blocks, rule.blockId) && quoteRule.apply(rule) },
   blockCommandRule(/^```$/, "setBlockType", () => ({ type: "code_block" })),
 ];

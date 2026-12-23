@@ -251,6 +251,22 @@ describe("the search for the text the editor loaded", () => {
     expect(textsOf(saved.merge!.doc)).toEqual(["alpha edited", "beta from a commit", "gamma"]);
   });
 
+  test("goes on to older versions when the newer ones fill git's output cap", async () => {
+    const repo = newRepo();
+    const limits = { maxFileBytes: 10 * 1024 * 1024 };
+    const { version } = await storeFor(repo, { limits }).save("note", notes("alpha", "beta", "gamma"), null);
+    const loadedText = readFileSync(join(repo.root, "note.md"), "utf8");
+    // Two versions the store may read, but not with one command (16 MiB).
+    for (const text of ["x".repeat(9 * 1024 * 1024), "y".repeat(9 * 1024 * 1024), loadedText.replace("beta", "beta from a commit")]) {
+      writeFileSync(join(repo.root, "note.md"), text);
+      repo.git("add", "--", "note.md");
+      repo.git("commit", "--quiet", "-m", "Edit outside");
+    }
+
+    const saved = await storeFor(repo, { limits }).save("note", notes("alpha edited", "beta", "gamma"), version);
+    expect(textsOf(saved.merge!.doc)).toEqual(["alpha edited", "beta from a commit", "gamma"]);
+  });
+
   test("goes past a commit that deleted the file, for a document id with spaces", async () => {
     const repo = newRepo();
     const { version } = await storeFor(repo).save("my notes", notes("alpha", "beta", "gamma"), null);
@@ -263,6 +279,35 @@ describe("the search for the text the editor loaded", () => {
 
     const saved = await storeFor(repo).save("my notes", notes("alpha edited", "beta", "gamma"), version);
     expect(textsOf(saved.merge!.doc)).toEqual(["alpha edited", "beta from a commit", "gamma"]);
+  });
+});
+
+describe("merging into a file that was emptied outside the editor", () => {
+  test("the editor's new block is all that is left, with no empty paragraph before it", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", { blocks: [para("a", "one"), para("b", "two")] }, null);
+    editOutside(repo, "note.md", readFileSync(join(repo.root, "note.md"), "utf8"), "");
+    await store.save("note", notes("one", "two", "three"), version);
+    expect((await store.load("note"))!.doc).toEqual({ blocks: [para("c", "three")] });
+  });
+
+  test.each([["#\n", "heading"], ["```\n```\n", "code_block"]])("an empty block written there, %j, stays", async (written, type) => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", { blocks: [para("a", "one"), para("b", "two")] }, null);
+    editOutside(repo, "note.md", readFileSync(join(repo.root, "note.md"), "utf8"), written);
+    await store.save("note", notes("one", "two", "three"), version);
+    expect((await store.load("note"))!.doc.blocks.map((block) => block.type)).toEqual([type, "paragraph"]);
+  });
+
+  test("with nothing new in the editor, the document is empty and can be opened", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", { blocks: [para("a", "one")] }, null);
+    editOutside(repo, "note.md", readFileSync(join(repo.root, "note.md"), "utf8"), "");
+    await store.save("note", { blocks: [para("a", "one")] }, version);
+    expect((await store.load("note"))!.doc.blocks).toEqual([{ id: expect.any(String), type: "paragraph", content: [] }]);
   });
 });
 
