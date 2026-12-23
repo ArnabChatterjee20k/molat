@@ -314,6 +314,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   readonly #customBlocks: readonly BlockDefinition[];
   /** Set from a mouse press until the browser has moved the focus and the caret for it. */
   #pressTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The block of text the last press was in, when it was the second or third of a double or triple click. */
+  #pressedAgain: BlockId | null = null;
   /** Set from a key that leaves a selection of blocks until the selection is next read: puts the caret where the browser didn't. */
   #finishLeaving: (() => void) | null = null;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
@@ -799,12 +801,15 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     // Not when a control inside a block has the focus: putting the selection back would take it away.
     if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
     this.#restoreSelection();
-    if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
+    const pressed = this.#pressedAgain && this.tree.get(this.#pressedAgain);
+    const isEnded = pressed ? this.mapping.endSelectionBeforeAtom(pressed) : false;
+    if (this.mapping.forgetBlocksAtCaret() || isEnded) this.readDOMSelection();
   }
 
   #onMouseDown(event: MouseEvent): void {
     clearTimeout(this.#pressTimer);
     this.#pressTimer = undefined;
+    this.#pressedAgain = null;
     this.#isKeyMovingCaret = false;
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
     // With Shift held, the press extends the selection that was there, so that one has to be back first.
@@ -819,6 +824,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const gap = event.target instanceof Element ? event.target.closest<HTMLElement>(`[${GAP_ATTR}]`) : null;
     if (gap && this.root.contains(gap)) return this.#pressEmptySlot(event, gap);
     if (block?.kind !== "atom") {
+      if (block?.kind === "text" && event.detail > 1) this.#pressedAgain = block.block.id;
       // Chromium takes a press at the end of the line above a selected image for one on that selection, and keeps it.
       // Without it, the press places a caret; if it places none, #finishPress puts the selection back.
       const { selection } = this.controller;
