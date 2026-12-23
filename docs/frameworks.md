@@ -56,7 +56,7 @@ import type {} from "@molat/elements/svelte"; // Svelte markup: SvelteHTMLElemen
 
 Props are typed as properties (`doc={doc}`), and events as `on` plus the event name (`onmolat-doc-change`, which React 19 and Svelte 5 both map to the `molat-doc-change` event).
 
-`<molat-presentation>` is typed the same way: `controller` as a property, its attributes (`heading-level`, `notes-type`, `theme`, `presenter-channel`, `deep-link`, `fullscreen`), and its two events, `slidechange` (`detail` is `{ index, slide, via }`) and `presentationclose`. In React 19 and Svelte 5 that is `onslidechange` and `onpresentationclose`; in Vue, `@slidechange` and `@presentationclose`:
+`<molat-presentation>` is typed the same way: `controller` and `customBlocks` as properties, its attributes (`heading-level`, `notes-type`, `theme`, `presenter-channel`, `deep-link`, `fullscreen`), and its two events, `slidechange` (`detail` is `{ index, slide, via }`) and `presentationclose`. In React 19 and Svelte 5 that is `onslidechange` and `onpresentationclose`; in Vue, `@slidechange` and `@presentationclose`:
 
 ```tsx
 <molat-presentation controller={editor} heading-level={2} onslidechange={(event) => setSlide(event.detail.index)} />

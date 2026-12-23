@@ -13,6 +13,8 @@ export const MAX_RESOLVED_CSV_LENGTH = 2_000_000;
 export interface ResolveChartSourcesOptions {
   /** Most characters of CSV written for all charts together. Charts past it keep their stored data. Defaults to MAX_RESOLVED_CSV_LENGTH. */
   readonly maxCharacters?: number;
+  /** The document the source tables are looked up in, when `doc` is only a part of it (one slide). Defaults to `doc`. */
+  readonly tablesFrom?: Doc;
 }
 
 interface Frame {
@@ -26,7 +28,7 @@ interface Frame {
 
 const frameOf = (source: readonly Block[]): Frame => ({ source, out: [], index: 0, isChanged: false, child: null });
 
-/** The table blocks of a document by id, and whether any chart follows a table, from one walk with an explicit stack. */
+/** The table blocks of a document by id, and whether any chart in it follows a table, from one walk with an explicit stack. */
 function tablesOf(doc: Doc): { tables: Map<string, Block>; hasLinkedChart: boolean } {
   const tables = new Map<string, Block>();
   let hasLinkedChart = false;
@@ -90,8 +92,9 @@ export function createLinkedCsvReader(tableOf: (tableId: string) => Block | unde
  * charts past it keep their stored data. Walks with explicit stacks, so a deeply nested document cannot overflow the call stack.
  */
 export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOptions = {}): Doc {
-  const { tables, hasLinkedChart } = tablesOf(doc);
-  if (!hasLinkedChart) return doc;
+  const own = tablesOf(doc);
+  if (!own.hasLinkedChart) return doc;
+  const tables = options.tablesFrom ? tablesOf(options.tablesFrom).tables : own.tables;
   const read = createLinkedCsvReader((id) => tables.get(id), options.maxCharacters);
 
   const resolve = (block: Block): Block => {
