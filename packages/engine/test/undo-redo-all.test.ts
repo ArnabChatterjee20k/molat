@@ -1,0 +1,397 @@
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { applyOperation, applyTransaction, contentLength, createEditor, createState, redo, runCommand, setHistoryStepAside, undo } from "../src/index.ts";
+import type { Actor, Block, EditorState, Operation } from "../src/index.ts";
+import { withoutCancelled } from "../src/cancelled.ts";
+import { replay } from "../src/commands.ts";
+import { actorKey, createHistory, logRange, nextStep, setNextAside } from "../src/history.ts";
+import type { History, HistoryStep } from "../src/history.ts";
+import type { SuggestionMode } from "../src/state.ts";
+import { createSuggestionMode } from "../src/suggest.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+
+// Undoing everything and redoing it gives back the same document, whoever else edits meanwhile (#833).
+
+const ann: Actor = { kind: "user", id: "ann" };
+const ben: Actor = { kind: "user", id: "ben" };
+const paragraph = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+type Args = Readonly<Record<string, unknown>>;
+
+function linesOf(state: EditorState): Block[] {
+  const lines: Block[] = [];
+  const visit = (blocks: readonly Block[]): void => blocks.forEach((block) => (block.children ? visit(block.children) : block.content && lines.push(block)));
+  visit(state.doc.blocks);
+  return lines;
+}
+
+const textOf = (block: Block): string => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "*")).join("");
+
+class Session {
+  state: EditorState;
+  time = 0;
+  suggesting: SuggestionMode | undefined;
+
+  constructor(blocks: readonly Block[] = [paragraph("p")]) {
+    this.state = createState({ doc: { blocks } });
+  }
+
+  run(who: Actor, name: string, args?: Args, wait = 8): boolean {
+    this.time += wait;
+    const mode = who === ann ? this.suggesting : undefined;
+    const result = runCommand(this.state, name, args, who, { time: this.time, ...(mode ? { suggesting: mode } : {}) });
+    if (result.ok) this.state = result.value.state;
+    return result.ok;
+  }
+
+  caret(who: Actor, blockId: string, offset: number, end = offset): void {
+    const result = applyTransaction(this.state, { ops: [], actor: who, selectionAfter: { kind: "text", anchor: { blockId, offset }, head: { blockId, offset: end } } });
+    if (!result.ok) throw new Error(result.error.message);
+    this.state = result.value.state;
+  }
+
+  /** Puts a caret in the line that says `text`, and runs a command there. */
+  runIn(who: Actor, text: string, offset: number, name: string, args?: Args): void {
+    const line = linesOf(this.state).find((block) => textOf(block) === text);
+    if (!line) throw new Error(`No line says ${JSON.stringify(text)}.`);
+    this.caret(who, line.id, offset);
+    if (!this.run(who, name, args, 1000)) throw new Error(`${name} failed in ${JSON.stringify(text)}.`);
+  }
+
+  type(who: Actor, lines: number, from = 0): void {
+    for (let i = from; i < from + lines; i++) {
+      if (i > 0) this.run(who, "splitBlock");
+      for (const text of `Line ${i} of it`) this.run(who, "insertText", { text });
+    }
+  }
+
+  /** Takes back (or redoes) up to `most` steps, and says how many and why it stopped. */
+  steps(which: "undo" | "redo", most = Infinity): { count: number; stop: string | null } {
+    for (let count = 0; ; count++) {
+      if (count >= most) return { count, stop: null };
+      const result = (which === "undo" ? undo : redo)(this.state, ann, { time: (this.time += 1000) });
+      if (!result.ok) return { count, stop: result.error.code };
+      this.state = result.value.state;
+    }
+  }
+
+  undoAndRedoAll(between?: () => void): void {
+    const undone = this.steps("undo");
+    expect(undone.stop).toBe("nothing_to_undo");
+    between?.();
+    expect(this.steps("redo")).toEqual({ count: undone.count, stop: "nothing_to_redo" });
+  }
+}
+
+const commands: readonly (readonly [string, Args?])[] = [
+  ["insertText", { text: "ab" }], ["insertText", { text: "c" }], ["splitBlock"], ["splitBlock"], ["deleteBackward"], ["deleteForward"], ["toggleMark", { type: "bold" }],
+  ["toggleList", { type: "bullet_list" }], ["toggleContainer", { type: "blockquote" }], ["indent"], ["outdent"], ["insertTable", { rows: 2, columns: 2 }], ["addRowAfter"], ["deleteColumn"],
+  ["setBlockType", { type: "heading", attrs: { level: 2 } }], ["insertContent", { blocks: [paragraph("x", "one"), paragraph("y", "two")] }],
+];
+const edit = fc.record({ command: fc.constantFrom(...commands), line: fc.nat(), from: fc.nat(), to: fc.nat(), isRange: fc.boolean() });
+type Edit = { command: readonly [string, Args?]; line: number; from: number; to: number; isRange: boolean };
+
+function runEdit(session: Session, who: Actor, { command, line, from, to, isRange }: Edit): void {
+  const lines = linesOf(session.state);
+  const block = lines[line % lines.length]!;
+  const length = contentLength(block.content!);
+  session.caret(who, block.id, from % (length + 1), isRange ? to % (length + 1) : from % (length + 1));
+  session.run(who, command[0], command[1], 1000);
+}
+
+describe("undoing everything and redoing it", () => {
+  it("gives back 300 short lines in time", () => {
+    const session = new Session();
+    session.type(ann, 300);
+    const typed = session.state;
+    const { ms } = timeFastest(() => {
+      session.state = typed;
+      session.undoAndRedoAll();
+    });
+    expect(session.state.doc).toEqual(typed.doc);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("gives back the lines after many rounds, some of them partial", () => {
+    const session = new Session();
+    session.type(ann, 12);
+    const typed = session.state.doc;
+    for (let round = 0; round < 12; round++) {
+      session.steps("undo", 3 + round);
+      session.steps("redo", 2 + (round % 3));
+      session.steps("redo");
+      session.undoAndRedoAll();
+      expect(session.state.doc).toEqual(typed);
+    }
+  });
+
+  it.each<{ name: string; edit: (session: Session) => void; blocks?: readonly Block[] }>([
+    { name: "a list", edit: (s) => {
+      s.run(ann, "toggleList", { type: "bullet_list" });
+      s.type(ann, 15);
+      s.run(ann, "indent");
+      s.type(ann, 5, 15);
+    } },
+    { name: "a table", edit: (s) => {
+      s.run(ann, "insertTable", { rows: 3, columns: 3 });
+      for (const line of linesOf(s.state).slice(0, 6)) {
+        s.caret(ann, line.id, 0);
+        s.type(ann, 3);
+      }
+    } },
+    { name: "suggestion mode", edit: (s) => {
+      s.suggesting = createSuggestionMode(ann, null);
+      s.type(ann, 15);
+    }, blocks: [paragraph("p"), paragraph("q", "after")] },
+    { name: "a paste, typed in", edit: (s) => {
+      s.type(ann, 3);
+      s.run(ann, "insertContent", { blocks: [paragraph("x", "one"), { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("y", "two")] }] }, paragraph("z", "three")] });
+      s.type(ann, 12, 1);
+    } },
+  ])("gives back $name", ({ edit, blocks }) => {
+    const session = new Session(blocks);
+    edit(session);
+    const typed = session.state.doc;
+    for (let round = 0; round < 3; round++) {
+      session.undoAndRedoAll();
+      expect(session.state.doc).toEqual(typed);
+    }
+  });
+
+  it.each([520, 3000])("takes back an outdent that moved a line below text after its list, once Enter and %i letters there are undone (#828)", (letters) => {
+    const session = new Session([{ id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("a", "one"), { id: "n", type: "bullet_list", children: [{ id: "j", type: "list_item", children: [paragraph("b", "sub")] }] }, paragraph("c", "after")] }] }]);
+    const start = session.state.doc;
+    session.caret(ann, "b", 0);
+    expect(session.run(ann, "outdent")).toBe(true);
+    expect(session.run(ann, "splitBlock")).toBe(true);
+    for (let i = 0; i < letters; i++) session.run(ann, "insertText", { text: "x" });
+    const typed = session.state.doc;
+    expect(session.steps("undo").stop).toBe("nothing_to_undo");
+    expect(session.state.doc).toEqual(start);
+    expect(session.steps("redo").stop).toBe("nothing_to_redo");
+    expect(session.state.doc).toEqual(typed);
+  });
+
+  const around = [paragraph("before", "before"), paragraph("p", "start"), paragraph("after", "after")];
+  it.each<[string, (session: Session) => void]>([
+    ["types in the line Ann started in", (s) => s.runIn(ben, "start", 2, "insertText", { text: "BEN" })],
+    ["types at the end of the line Ann started in", (s) => s.runIn(ben, "start", 5, "insertText", { text: "BEN" })],
+    ["deletes a letter from it", (s) => s.runIn(ben, "start", 2, "deleteBackward")],
+    ["presses Enter in it", (s) => s.runIn(ben, "start", 2, "splitBlock")],
+    ["presses Enter in the line above", (s) => s.runIn(ben, "before", 3, "splitBlock")],
+    ["presses Enter at the end of the line above", (s) => s.runIn(ben, "before", 6, "splitBlock")],
+    ["presses Enter in the line below", (s) => s.runIn(ben, "after", 3, "splitBlock")],
+    ["joins it to the line above", (s) => s.runIn(ben, "start", 0, "deleteBackward")],
+    ["makes the line above a list", (s) => s.runIn(ben, "before", 0, "toggleList", { type: "bullet_list" })],
+  ])("gives back 30 lines while Ben %s", (_name, edit) => {
+    const session = new Session(around);
+    session.caret(ann, "p", 5);
+    session.type(ann, 30);
+    session.undoAndRedoAll(() => edit(session));
+    const text = linesOf(session.state).map(textOf).join("\n");
+    for (let i = 1; i < 30; i++) expect(text).toContain(`Line ${i} of it`);
+    // And once more, with Ben's edit now older than Ann's steps.
+    const redone = session.state.doc;
+    session.undoAndRedoAll();
+    expect(session.state.doc).toEqual(redone);
+  });
+
+  it("gives back 30 lines while Ben types and presses Enter between Ann's steps", () => {
+    const session = new Session(around);
+    session.caret(ann, "p", 5);
+    session.type(ann, 30);
+    const turns = (which: "undo" | "redo"): void => {
+      for (;;) {
+        const { count, stop } = session.steps(which, 3);
+        session.caret(ben, "before", 3);
+        session.run(ben, "insertText", { text: "b" }, 1000);
+        session.run(ben, "splitBlock");
+        if (stop) expect(stop).toBe(`nothing_to_${which}`);
+        if (count < 3) return;
+      }
+    };
+    turns("undo");
+    turns("redo");
+    const text = linesOf(session.state).map(textOf);
+    for (let i = 1; i < 30; i++) expect(text).toContain(`Line ${i} of it`);
+    expect(text.filter((line) => line === "").length).toBe(0);
+  });
+
+  it("always gives back the same document for one person", () => {
+    fc.assert(
+      fc.property(fc.array(edit, { minLength: 1, maxLength: 25 }), fc.boolean(), fc.array(fc.nat(8), { maxLength: 4 }), (edits, isSuggesting, partial) => {
+        const session = new Session([paragraph("p", "start"), paragraph("q", "more")]);
+        if (isSuggesting) session.suggesting = createSuggestionMode(ann, null);
+        for (const each of edits) runEdit(session, ann, each);
+        const typed = session.state.doc;
+        partial.forEach((count, i) => session.steps(i % 2 ? "redo" : "undo", count));
+        session.steps("redo");
+        expect(session.state.doc).toEqual(typed);
+        session.undoAndRedoAll();
+        expect(session.state.doc).toEqual(typed);
+      }),
+      {
+        numRuns: propertyRuns(),
+        // Enter undone and redone twice, then a paste redone above it: the pasted line went below the split-off one.
+        examples: [[[{ command: ["splitBlock"], line: 0, from: 1, to: 0, isRange: false }, { command: ["insertContent", { blocks: [paragraph("x", "one"), paragraph("y", "two")] }], line: 0, from: 0, to: 0, isRange: false }, { command: ["insertText", { text: "ab" }], line: 0, from: 0, to: 0, isRange: false }], false, [3, 1, 1]]],
+      },
+    );
+  }, 60_000);
+});
+
+/** The text and the nesting, without types. */
+function placesIn(blocks: readonly Block[]): unknown[] {
+  return blocks.map((block) => ({ id: block.id, inside: block.children ? placesIn(block.children) : textOf(block) }));
+}
+
+describe("a step that is too much work to take back", () => {
+  it("stays while the steps after it are redone", () => {
+    let now = 0;
+    const editor = createEditor({ actor: ann, now: () => (now += 1000), doc: { blocks: [paragraph("p", "start"), paragraph("far", "far")] }, selection: { kind: "text", anchor: { blockId: "p", offset: 5 }, head: { blockId: "p", offset: 5 } } });
+    const text = (): string => linesOf(editor.state).map(textOf).join("\n");
+    const run = (name: string, args?: Args): string => {
+      const result = editor.run(name, args);
+      return result.ok ? "ok" : String((result.error.details?.cause as { code?: string } | undefined)?.code ?? result.error.code);
+    };
+    const remote = (op: Operation): void => expect(editor.applyRemote({ ops: [op], actor: ben }).ok).toBe(true);
+    const pasted = Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\n");
+    expect(run("insertText", { text: pasted })).toBe("ok");
+    expect(editor.apply({ ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "far", offset: 3 }, head: { blockId: "far", offset: 3 } } }).ok).toBe(true);
+    expect(run("insertText", { text: "!" })).toBe("ok");
+    expect([run("undo"), run("undo")]).toEqual(["ok", "ok"]);
+    remote({ type: "split_block", blockId: "p", offset: 2, newBlockId: "cut" });
+
+    expect(run("redo")).toBe("too_complex");
+    expect(run("redo")).toBe("ok");
+    expect(text()).toBe("st\nart\nfar!");
+    // Only the refused step is left. Refused again, it waits for a change, and the redo button turns off meanwhile.
+    const heard: boolean[] = [];
+    editor.subscribe(() => heard.push(editor.can("redo")));
+    expect([run("redo"), run("redo"), heard]).toEqual(["too_complex", "nothing_to_redo", [false]]);
+    remote({ type: "insert_inline", blockId: "far", offset: 0, inlines: [{ text: "so " }] });
+    expect([editor.can("redo"), run("redo"), editor.can("undo"), run("undo")]).toEqual([true, "too_complex", true, "ok"]);
+  });
+
+  it("is redone once it can be", () => {
+    const session = new Session([paragraph("p", "start")]);
+    session.caret(ann, "p", 5);
+    session.run(ann, "insertText", { text: Array.from({ length: 300 }, (_, i) => `line ${i}`).join("\n") });
+    const pasted = session.state.doc;
+    session.steps("undo");
+    session.runIn(ben, "start", 2, "splitBlock");
+    expect(session.steps("redo")).toEqual({ count: 0, stop: "redo_conflict" });
+    session.state = setHistoryStepAside(session.state, ann, "redo");
+    const undone = undo(session.state, ben);
+    if (!undone.ok) throw new Error(undone.error.message);
+    session.state = undone.value.state;
+    expect(session.steps("redo")).toEqual({ count: 1, stop: "nothing_to_redo" });
+    expect(session.state.doc).toEqual(pasted);
+  });
+
+  it("gives each its turn when several are set aside, and again after a change", () => {
+    const step = (start: number): HistoryStep => ({ start, end: start + 1, selection: { kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 0 } }, time: 0 });
+    let history: History = { ...createHistory(), length: 3, actors: new Map([[actorKey(ann), { undo: [step(0), step(1), step(2)], redo: [] }]]) };
+    const round = (): (number | undefined)[] =>
+      [0, 1, 2, 3].map(() => {
+        const next = nextStep(history, ann, "undo")?.start;
+        history = setNextAside(history, ann, "undo");
+        return next;
+      });
+    expect(round()).toEqual([2, 1, 0, undefined]);
+    history = { ...history, length: 4 };
+    expect(round()).toEqual([2, 1, 0, undefined]);
+  });
+});
+
+describe("changes that were taken back", () => {
+  it("leaves nothing to map once everything was undone and redone", () => {
+    const session = new Session();
+    session.type(ann, 5);
+    const from = session.state.history.length;
+    session.undoAndRedoAll();
+    expect(logRange(session.state.history, from).length).toBeGreaterThan(100);
+    expect(withoutCancelled(logRange(session.state.history, from), false)).toEqual([]);
+  });
+
+  it("leaves someone else's edit as it would have been without them", () => {
+    const session = new Session([paragraph("p", "start")]);
+    session.caret(ann, "p", 2);
+    session.run(ann, "insertText", { text: "ANN" });
+    const from = session.state.history.length;
+    session.steps("undo", 1);
+    session.runIn(ben, "start", 4, "insertText", { text: "B" });
+    session.steps("redo", 1);
+    expect(linesOf(session.state).map(textOf)).toEqual(["stANNarBt"]);
+    const left = withoutCancelled(logRange(session.state.history, from), true).map((link) => link.applied.op);
+    expect(left).toMatchObject([{ type: "insert_inline", blockId: "p", offset: 7 }]);
+  });
+
+  it("leaves edits that put everything where it is now, whatever others did between", () => {
+    const step = fc.oneof(fc.constant("undo" as const), fc.constant("redo" as const), edit);
+    fc.assert(
+      fc.property(fc.array(edit, { minLength: 1, maxLength: 8 }), fc.array(step, { minLength: 3, maxLength: 16 }), (edits, steps) => {
+        const session = new Session([paragraph("p", "start"), paragraph("q", "more"), paragraph("r", "last")]);
+        for (const each of edits) runEdit(session, ann, each);
+        const from = session.state.history.length;
+        const start = session.state.doc;
+        for (const each of steps) {
+          if (typeof each === "string") session.steps(each, 1);
+          else runEdit(session, ben, each);
+        }
+        for (const isAroundOthers of [false, true]) {
+          let doc = start;
+          const put = (op: Operation): void => {
+            const result = applyOperation(doc, op, session.state.schema);
+            if (!result.ok) throw new Error(`${JSON.stringify(op)}: ${result.error.message}`);
+            doc = result.value.doc;
+          };
+          for (const { applied: { op, insertedAt } } of withoutCancelled(logRange(session.state.history, from), isAroundOthers)) {
+            put(op);
+            // Where the first line is back in a quote or list, the one Ben split off can be outside it.
+            if (op.type === "split_block" && insertedAt) put({ type: "move_block", blockId: op.newBlockId, ...insertedAt });
+          }
+          // A line split off takes the type of the line it was in, which may be another one now.
+          expect(placesIn(doc.blocks)).toEqual(placesIn(session.state.doc.blocks));
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
+  }, 60_000);
+
+  it("gives what mapping around everything gives, or a refusal, with ordinary words", () => {
+    const words = ["Write ", "the ", "report ", "please ", "Friday "];
+    const step = fc.record({ who: fc.constantFrom(ann, ben), what: fc.constantFrom("undo", "undo", "redo", "redo", "type", "type", "type", "enter", "join", "cut"), line: fc.nat(), from: fc.nat(), to: fc.nat(), word: fc.constantFrom(...words) });
+    const letters = (state: EditorState): string => [...linesOf(state).map(textOf).join("")].sort().join("");
+    let differing = 0;
+    fc.assert(
+      fc.property(fc.array(step, { minLength: 6, maxLength: 22 }), (steps) => {
+        const session = new Session([paragraph("p", "Buy milk today"), paragraph("q", "Call the bank"), paragraph("r", "Book a flight")]);
+        let isDiffering = false;
+        for (const { who, what, line, from, to, word } of steps) {
+          if (what === "undo" || what === "redo") session.run(who, what, undefined, 1000);
+          else {
+            const lines = linesOf(session.state);
+            const block = lines[line % lines.length]!;
+            const text = textOf(block);
+            const stops = [0, ...[...text].flatMap((letter, i) => (letter === " " ? [i, i + 1] : [])), text.length];
+            const at = stops[from % stops.length]!;
+            session.caret(who, block.id, at, what === "cut" ? stops[to % stops.length]! : at);
+            session.run(who, what === "type" ? "insertText" : what === "enter" ? "splitBlock" : "deleteBackward", what === "type" ? { text: word } : undefined, 1000);
+          }
+          for (const actor of [ann, ben]) {
+            for (const mode of ["undo", "redo"] as const) {
+              const [slow, shortened] = (["mapped", "shortened"] as const).map((path) => replay(session.state, actor, mode, { time: session.time }, path));
+              if (!slow!.ok || !shortened!.ok) continue;
+              expect(letters(shortened!.value.state)).toBe(letters(slow!.value.state));
+              if (JSON.stringify(shortened!.value.state.doc) !== JSON.stringify(slow!.value.state.doc)) isDiffering = true;
+            }
+          }
+        }
+        if (isDiffering) differing++;
+      }),
+      { numRuns: propertyRuns() },
+    );
+    // In about 1 session of 20,000 the two put a word back on different sides of where others' text was deleted. Both are right.
+    expect(differing).toBeLessThanOrEqual(2);
+  }, 60_000);
+});

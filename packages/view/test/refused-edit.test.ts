@@ -89,6 +89,13 @@ describe("onEditRefused", () => {
     expect(told()).toEqual([]);
   });
 
+  it("isn't called for a pasted table that doesn't fit when its lines go in", () => {
+    const { controller, el, told } = mount(paragraphs("ab"), at("p1", 2), { readPastedText: () => [{ id: "x", type: "no_such_block", content: [] }] });
+    paste(el, { "text/plain": "c\td" });
+    expect(docText(controller.doc)).toBe("abc\td");
+    expect(told()).toEqual([]);
+  });
+
   it("is called for pasted blocks that don't fit when there is no plain text to paste instead", () => {
     const { controller, el, told } = mount(paragraphs("ab"), at("p1", 2), { readPastedHtml: () => [{ id: "x", type: "no_such_block" }] });
     paste(el, { "text/html": "<x></x>" });

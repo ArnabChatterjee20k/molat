@@ -383,7 +383,8 @@ describe("many damaged blocks", () => {
 describe("many misplaced blocks after ones with a long order key", () => {
   // Every key that starts with this one is read in full to compare it, and none may be copied per block.
   const long = `a0${"V".repeat(400_000)}`;
-  const count = 2000;
+  // Enough that one copy per block takes seconds; more would only spend the time budget on the blocks themselves.
+  const count = 200;
   const block = (parent: string | null, order: string): Y.Map<unknown> => new Y.Map<unknown>(Object.entries({ type: "horizontal_rule", kind: "atom", parent, order }));
   function stored(heads: readonly string[]) {
     const ydoc = new Y.Doc();
