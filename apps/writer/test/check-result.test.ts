@@ -158,6 +158,13 @@ describe("applying check edits as suggestions", () => {
     expect(contentText(editor.doc.blocks[0]!.content!)).toBe("Hey. We utilize tools.");
   });
 
+  test("an edit to words the check may not change is left out", async () => {
+    const editor = setup([paragraph("p1", "We utilize a lot of tools.")]);
+    const outcome = await applyCheckEdits(editor, [edit("p1", "utilize", "use"), edit("p1", "a lot of", "many")], { actor: agent, shown: shownOf(editor.doc), mayChange: (blockId, from, to) => blockId === "p1" && from === 3 && to === 10, saveDetails: async () => {} });
+    expect(outcome.applied.map((a) => a.edit.find)).toEqual(["utilize"]);
+    expect(outcome.skipped.map((s) => s.why)).toEqual(["not_asked"]);
+  });
+
   test("several edits in one block all apply, and a later edit never lands on words an earlier suggestion holds", async () => {
     const editor = setup([paragraph("p1", "In order to win, we utilize a lot of tools.")]);
     const outcome = await applyCheckEdits(

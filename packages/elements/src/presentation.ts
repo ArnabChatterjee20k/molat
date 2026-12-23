@@ -1,6 +1,5 @@
-import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { BlockDefinition, Doc, EditorChange, EditorController } from "@molat/engine";
-import { slideTitleText, toSlides, type Slide } from "@molat/present";
+import { slideTitleText, type Slide } from "@molat/present";
 import "@ui-sdk/web/dialog";
 import "@ui-sdk/web/listbox";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
@@ -8,7 +7,7 @@ import { escapeHtml } from "./formatting.ts";
 import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts";
 import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
 import { isKeyOfControl, isOnControl } from "./slide-controls.ts";
-import { clampIndex as clamp, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
+import { clampIndex as clamp, fitSlide, indexOfSlide, slidesFor, slideStep } from "./slide-frame.ts";
 import { linkedSlide } from "./slide-link.ts";
 
 type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
@@ -38,7 +37,8 @@ const HASH_PREFIX = "#slide=";
 
 /**
  * `<molat-presentation>`: shows the document as slides, full screen. Set its `controller` and call
- * `open()`. Headings at `heading-level` (default 1) and horizontal rules start slides; edits from
+ * `open()`. Headings at `heading-level` or above (by default the
+ * highest level the document has more than once) and horizontal rules start slides; edits from
  * anyone show up live. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, O for
  * the overview, Escape to leave. With `deep-link`, the URL names the slide (`#slide=<slide id>`).
  * With `presenter-channel="name"`, a `<molat-presenter channel="name">` in another window of the
@@ -377,7 +377,7 @@ export class MolatPresentation extends EditorElement {
     const previous = this.#slides[this.#index];
     this.#readDoc();
     // Stay on the same slide while others edit around it; if it went away, stay at its place.
-    const kept = previous ? this.#slides.findIndex((slide) => slide.id === previous.id) : -1;
+    const kept = previous ? indexOfSlide(this.#slides, previous.id) : -1;
     const index = clamp(kept >= 0 ? kept : this.#index, this.#slides.length);
     // A different slide on screen is a change; the same slide at a new place is not.
     const moved = this.#slides[index]?.id !== previous?.id;
@@ -395,7 +395,7 @@ export class MolatPresentation extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(withContentsWritten(withSuggestionsResolved(doc, "original")), { headingLevel: headingLevel(this), notesType: notesType(this) });
+    this.#slides = slidesFor(this, doc);
   }
 
   /** A link to a block of the document, as in a table of contents, goes to the slide that shows it. */
@@ -409,7 +409,7 @@ export class MolatPresentation extends EditorElement {
   /** A slide index for an index or a slide id, or null if there is no such slide. */
   #resolve(target: number | string): number | null {
     if (typeof target === "number") return Number.isFinite(target) ? Math.trunc(target) : null;
-    const index = this.#slides.findIndex((slide) => slide.id === target);
+    const index = indexOfSlide(this.#slides, target);
     return index >= 0 ? index : null;
   }
 

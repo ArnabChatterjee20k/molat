@@ -9,6 +9,7 @@ import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
+import { MarksAhead } from "./marks-ahead.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { append } from "../append.ts";
 
@@ -34,6 +35,7 @@ export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableB
 /** What one read may still cost (see ReadOptions.maxWork). */
 class WorkBudget {
   private used = 0;
+  private expected = 0;
   private readonly slack: number;
   readonly max: number;
 
@@ -46,7 +48,17 @@ class WorkBudget {
   /** Counts `amount` more work, failing with `too_large` past the most accepted. */
   spend(amount: number): void {
     this.used += amount;
-    if (this.used <= this.max + this.slack) return;
+    this.check(this.used);
+  }
+
+  /** Counts work that is sure to be spent later, failing now when there won't be enough for it. */
+  expect(amount: number): void {
+    this.expected += amount;
+    this.check(this.used + this.expected);
+  }
+
+  private check(needed: number): void {
+    if (needed <= this.max + this.slack) return;
     throw new ReadFailure({ code: "too_large", message: `The HTML takes more than ${this.max} steps to read, counting its elements, attributes, comments and pieces of text.`, fix: "Read it in smaller parts, or raise the maxWork read option.", details: { maxWork: this.max } });
   }
 }
@@ -103,13 +115,16 @@ function parseShallow(source: string, work: WorkBudget): Document {
   const closeTag = handler.onclosetag.bind(handler);
   const text = handler.ontext.bind(handler);
   const comment = handler.oncomment.bind(handler);
+  const marks = work.max === Number.POSITIVE_INFINITY ? undefined : new MarksAhead(ignored);
   handler.onopentag = (name, attribs) => {
     spendOne();
     if (++open > maxDepth) throw tooDeep("The HTML");
+    if (marks) work.expect(marks.openElement(name, attribs));
     openTag(name, attribs);
   };
   handler.onclosetag = () => {
     open--;
+    marks?.closeElement();
     closeTag();
   };
   handler.ontext = (data) => {
@@ -118,6 +133,7 @@ function parseShallow(source: string, work: WorkBudget): Document {
   };
   handler.oncomment = (data) => {
     spendOne();
+    marks?.comment(data);
     comment(data);
   };
   // Attributes are counted as they are read: one tag can hold as many as the whole input.
@@ -154,11 +170,11 @@ const transparentBlocks = new Set([
   "center", "form", "fieldset", "address", "thead", "tbody", "tfoot", "colgroup", "caption",
 ]);
 const textBlocks = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "figcaption", "summary", "legend"]);
-const otherBlocks = new Set(["blockquote", "ul", "ol", "li", "pre", "hr", "table", "tr", "td", "th"]);
+const blockTags: ReadonlySet<string> = new Set([...transparentBlocks, ...textBlocks, "blockquote", "ul", "ol", "li", "pre", "hr", "table", "tr", "td", "th"]);
 
 function isBlockElement(node: ChildNode): boolean {
   if (!isTag(node)) return false;
-  return transparentBlocks.has(node.name) || textBlocks.has(node.name) || otherBlocks.has(node.name) || node.attribs["data-type"] !== undefined;
+  return blockTags.has(node.name) || node.attribs["data-type"] !== undefined;
 }
 
 /** A block among text. `asText` is what it reads as beside other text: a link to a file is a block only when it stands alone. */
@@ -345,7 +361,7 @@ class HtmlReader {
     if (kind === "text") {
       const wasUnknownText = this.isUnknownText;
       this.isUnknownText = known === undefined;
-      const { inlines } = this.content(element.children, marks);
+      const inlines = this.inlines(element.children, marks);
       this.isUnknownText = wasUnknownText;
       return { type, ...attrs, content: inlines };
     }
@@ -380,7 +396,8 @@ class HtmlReader {
     const attrs = heading ? { level: Number(heading[1]) } : undefined;
     const { pieces, marker } = this.content(element.children, marks);
     const drafts = this.textBlocks(type, attrs, pieces, this.keepsWhitespace);
-    const wordList = /mso-list:\s*(l\d+)\s+level(\d+)/i.exec(element.attribs.style ?? "");
+    const { style } = element.attribs;
+    const wordList = style === undefined ? null : /mso-list:\s*(l\d+)\s+level(\d+)/i.exec(style);
     if (wordList && drafts[0]) {
       const isOrdered = /^\(?[0-9a-zA-Z]{1,5}[.)]$/.test(marker.replace(/\s/g, ""));
       // Word nests lists 9 levels at most; a deeper level reads as the 9th.
@@ -391,12 +408,17 @@ class HtmlReader {
 
   /** Text blocks from inline pieces, split around images and players. Empty blocks are kept only when asked. */
   private textBlocks(type: string, attrs: Draft["attrs"], given: readonly Piece[], keepsEmpty: boolean): Draft[] {
+    // Most text has no blocks in it, and is then one block.
+    if (!given.some((piece) => "block" in piece)) {
+      const content = this.withSpacesRead(given as readonly Inline[]);
+      return content.length || keepsEmpty ? [{ type, ...(attrs ? { attrs } : {}), content }] : [];
+    }
     const isAlone = type === "paragraph" && given.filter((piece) => !("text" in piece) || piece.text.trim() !== "").length === 1;
     const pieces = isAlone ? given : given.flatMap(asTextPieces);
     const drafts: Draft[] = [];
     let run: Inline[] = [];
     const flush = (): void => {
-      const content = this.keepsWhitespace ? normalizeInlines(run) : collapseSpaces(run, this.exactRuns);
+      const content = this.withSpacesRead(run);
       if (content.length) drafts.push({ type, ...(attrs ? { attrs } : {}), content });
       run = [];
     };
@@ -413,13 +435,23 @@ class HtmlReader {
     return drafts;
   }
 
+  /** What an element's children hold as text, without the blocks among it. */
+  private inlines(nodes: readonly ChildNode[], marks: readonly Mark[]): Inline[] {
+    const inlines = this.content(nodes, marks).pieces.flatMap(asTextPieces).filter((piece): piece is Inline => !("block" in piece));
+    return this.withSpacesRead(inlines);
+  }
+
+  /** The text with its white space kept, or collapsed as a browser does. */
+  private withSpacesRead(inlines: readonly Inline[]): Inline[] {
+    return this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines, this.exactRuns);
+  }
+
   /** Inline content of an element's children, plus Word's typed list marker if there was one. */
-  private content(nodes: readonly ChildNode[], marks: readonly Mark[]): { pieces: Piece[]; inlines: Inline[]; marker: string } {
+  private content(nodes: readonly ChildNode[], marks: readonly Mark[]): { pieces: Piece[]; marker: string } {
     const pieces: Piece[] = [];
     this.listMarker = "";
     for (const node of nodes) this.inline(node, marks, pieces);
-    const inlines = pieces.flatMap(asTextPieces).filter((piece): piece is Inline => !("block" in piece));
-    return { pieces, inlines: this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines, this.exactRuns), marker: this.listMarker };
+    return { pieces, marker: this.listMarker };
   }
 
   private inline(node: ChildNode, marks: readonly Mark[], pieces: Piece[]): void {
@@ -488,6 +520,7 @@ class HtmlReader {
     let marks = [...outer];
     const tagMark = markOfElement(element.name, element.attribs);
     if (tagMark) marks = tagMark.type === "link" ? [...marks.filter((m) => m.type !== "link"), tagMark] : [...marks, tagMark];
+    if (element.attribs.style === undefined) return marks;
     const style = parseStyle(element.attribs.style);
     const add = (m: Mark): void => {
       if (!marks.some((existing) => existing.type === m.type)) marks.push(m);
@@ -590,7 +623,7 @@ class HtmlReader {
           if (isHead) row.attrs = { ...row.attrs, header: true };
           children.push(row);
         } else if (node.name === "caption") {
-          children.push(withIdentity({ type: "table_caption", content: this.content(node.children, marks).inlines }, node));
+          children.push(withIdentity({ type: "table_caption", content: this.inlines(node.children, marks) }, node));
         } else if (node.name === "col") {
           if (++columns > maxTableColumns) throw tableTooLarge();
           children.push(withIdentity({ type: "table_column", ...columnAttrs(node) }, node));
@@ -618,7 +651,7 @@ class HtmlReader {
           }
           rows.push({ isHeader: isHead || saysHeader(node), cells });
         } else if (node.name === "caption") {
-          const inlines = caption ? [] : this.content(node.children, marks).inlines;
+          const inlines = caption ? [] : this.inlines(node.children, marks);
           if (inlines.length) caption = { type: "table_caption", content: inlines };
         } else if (node.name === "col") {
           if (columns.length < maxTableColumns) columns.push(columnRun(node));
@@ -845,7 +878,8 @@ function codeText(nodes: readonly ChildNode[]): string {
 
 function parseStyle(style: string | undefined): Record<string, string> {
   const result: Record<string, string> = {};
-  for (const declaration of (style ?? "").split(";")) {
+  if (style === undefined) return result;
+  for (const declaration of style.split(";")) {
     const colon = declaration.indexOf(":");
     if (colon < 0) continue;
     const property = declaration.slice(0, colon).trim().toLowerCase();
@@ -872,9 +906,9 @@ function collapseSpaces(inlines: readonly Inline[], exact: WeakSet<Inline>): Inl
       continue;
     }
     let text = inline.text;
-    if (afterSpace) text = text.replace(/^ /, "");
+    if (afterSpace && text.startsWith(" ")) text = text.slice(1);
     if (!text) continue;
-    result.push({ ...inline, text });
+    result.push(text === inline.text ? inline : { ...inline, text });
     afterSpace = text.endsWith(" ");
   }
   trimEnd(result, exact);
@@ -888,7 +922,8 @@ function collapseSpaces(inlines: readonly Inline[], exact: WeakSet<Inline>): Inl
 function trimEnd(inlines: Inline[], exact: WeakSet<Inline>): void {
   const last = inlines[inlines.length - 1];
   if (!last || !("text" in last) || exact.has(last)) return;
-  const text = last.text.replace(/ $/, "");
+  if (!last.text.endsWith(" ")) return;
+  const text = last.text.slice(0, -1);
   if (text) inlines[inlines.length - 1] = { ...last, text };
   else inlines.pop();
 }

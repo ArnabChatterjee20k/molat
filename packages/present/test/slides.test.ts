@@ -98,6 +98,22 @@ describe("toSlides", () => {
     expect(custom[0]!.notes.map((b) => b.id)).toEqual(["c"]);
   });
 
+  it.each([
+    ["one title and sections: a title slide and one slide for each section", [h("t", 1), p("x"), h("a", 2), h("a1", 3), h("a2", 3), h("b", 2)], ["t", "a", "b"]],
+    ["several H1s: one slide each, their H2s in the body", [h("a", 1), h("a1", 2), h("a2", 2), h("b", 1), h("b1", 2)], ["a", "b"]],
+    ["sections without a title", [p("x"), h("a", 2), h("b", 2)], [undefined, "a", "b"]],
+    ["one title, one chapter and its sections", [h("t", 1), h("c", 2), h("a", 3), h("b", 3)], ["t", "c", "a", "b"]],
+    ["no level more than once: level 1", [h("t", 1), h("a", 2), h("b", 3)], ["t"]],
+    ["headings inside other blocks and in notes don't count", [h("t", 1), h("a", 2), { id: "q", type: "blockquote", children: [h("i", 2)] }, { id: "n", type: "notes", children: [h("j", 2)] }], ["t"]],
+    ["a heading that is only suggested doesn't count", [h("t", 1), h("a", 2), { ...h("b", 2), suggestion: { kind: "insert", suggestion: "s", author: { kind: "agent", id: "x" } } } as Block], ["t"]],
+  ] as [string, Block[], (string | undefined)[]][])("without a level, starts slides at the highest level used more than once: %s", (_name, blocks, titles) => {
+    expect(toSlides(doc(...blocks)).map((slide) => slide.title?.id)).toEqual(titles);
+  });
+
+  it("keeps to a level that is given, whatever the document has", () => {
+    expect(toSlides(doc(h("t", 1), h("a", 2), h("b", 2)), { headingLevel: 1 }).map((slide) => slide.title?.id)).toEqual(["t"]);
+  });
+
   it("splits only at top-level headings, not at headings inside other blocks", () => {
     const quote: Block = { id: "q", type: "blockquote", children: [h("inner", 1)] };
     expect(shape(toSlides(doc(h("a", 1), quote)))).toEqual([{ title: "a", body: ["q"], notes: [], ids: ["a", "q"] }]);

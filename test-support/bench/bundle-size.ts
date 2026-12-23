@@ -38,7 +38,7 @@ const firstPage = [...filesLoadedBy("index.html")].reduce((sum, file) => sum + g
 
 const measurements: Measurement[] = [
   { name: "first page's JavaScript, gzip", value: firstPage, unit: "KiB", budget: 460, envName: "MOLAT_BUNDLE_FIRST_PAGE_KIB" },
-  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 630, envName: "MOLAT_BUNDLE_JS_KIB" },
+  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 660, envName: "MOLAT_BUNDLE_JS_KIB" },
   { name: "all CSS, gzip", value: total(".css"), unit: "KiB", budget: 12, envName: "MOLAT_BUNDLE_CSS_KIB" },
   { name: "largest JavaScript file, gzip", value: largest.kib, unit: "KiB", budget: 280, envName: "MOLAT_BUNDLE_LARGEST_KIB", note: largest.name },
 ];

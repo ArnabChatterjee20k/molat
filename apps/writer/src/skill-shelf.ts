@@ -1,8 +1,14 @@
-// The skills installed in this tab and which are on for the document. Held in memory only. No DOM.
+// The skills installed for the document and which are on. kept-draft.ts keeps them with the document. No DOM.
 import { fail, ok } from "@molat/engine";
 import type { Result } from "@molat/engine";
 import { skillLimits } from "./skill.ts";
 import type { Skill } from "./skill.ts";
+
+/** A skill with whether it is on. */
+export interface ShelvedSkill {
+  readonly skill: Skill;
+  readonly isOn: boolean;
+}
 
 export interface SkillShelf {
   /** Installed skills, in the order they were installed. */
@@ -15,6 +21,8 @@ export interface SkillShelf {
   remove(id: string): void;
   /** Turns a skill on or off. Fails when it would pass the limits of skills or text on at once. */
   setActive(id: string, isOn: boolean): Result;
+  /** Puts `shelved` in place of everything installed, within the same limits: a skill past them is left out, or left off. */
+  restore(shelved: readonly ShelvedSkill[]): void;
   /** Calls `listener` after any change. Returns an unsubscribe function. */
   subscribe(listener: () => void): () => void;
 }
@@ -23,9 +31,12 @@ export function createSkillShelf(): SkillShelf {
   const skills = new Map<string, Skill>();
   const on = new Set<string>();
   const listeners = new Set<() => void>();
-  const changed = () => listeners.forEach((listener) => listener());
+  let isRestoring = false;
+  const changed = () => {
+    if (!isRestoring) listeners.forEach((listener) => listener());
+  };
   const active = (): Skill[] => [...skills.values()].filter((skill) => on.has(skill.id));
-  return {
+  const shelf: SkillShelf = {
     installed: () => [...skills.values()],
     active,
     isActive: (id) => on.has(id),
@@ -59,9 +70,18 @@ export function createSkillShelf(): SkillShelf {
       changed();
       return ok();
     },
+    restore(shelved) {
+      isRestoring = true;
+      skills.clear();
+      on.clear();
+      for (const { skill, isOn } of shelved) if (shelf.install(skill).ok && isOn) shelf.setActive(skill.id, true);
+      isRestoring = false;
+      changed();
+    },
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
   };
+  return shelf;
 }
