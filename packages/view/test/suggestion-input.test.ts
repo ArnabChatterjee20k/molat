@@ -100,17 +100,47 @@ describe("typing in suggestion mode", () => {
 });
 
 describe("deleting a word in suggestion mode", () => {
-  it("strikes the word, leaves the caret after it, and the next typing goes after the struck word", () => {
+  it("strikes the word and steps back over it, as Backspace does, so the next press and typing go on from there", () => {
     const { el, controller } = suggesting(paragraphs("hello world"), at("p1", 11));
     beforeInputOver(el, "deleteWordBackward", 6, 11);
     expect(docText(controller.doc)).toBe("hello world");
     expect(textOf(el, "del")).toBe("world");
-    expect(controller.selection).toEqual(at("p1", 11));
+    expect(controller.selection).toEqual(at("p1", 6));
 
     beforeInput(el, "insertText", { data: "there" });
-    expect(docText(controller.doc)).toBe("hello worldthere");
+    expect(docText(controller.doc)).toBe("hello thereworld");
     expect(textOf(el, "ins")).toBe("there");
-    expect(controller.selection).toEqual(at("p1", 16));
+    expect(textOf(el, "del")).toBe("world");
+    expect(controller.selection).toEqual(at("p1", 11));
+  });
+
+  it("with only struck text before the caret, goes on as Backspace does", () => {
+    const { el, controller } = suggesting(paragraphs("one", "two"), span("p2", 0, 3));
+    controller.run("deleteSelection");
+    expect(controller.selection).toEqual(at("p2", 3));
+    const text = el.querySelector("del")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 3);
+    const event = new InputEvent("beforeinput", { inputType: "deleteWordBackward", bubbles: true, cancelable: true });
+    Object.defineProperty(event, "getTargetRanges", { value: () => [range] });
+    el.dispatchEvent(event);
+    expect(controller.doc.blocks[1]!.suggestion).toMatchObject({ kind: "join" });
+    expect(controller.selection).toEqual(at("p1", 3));
+  });
+
+  it("with suggesting off, deletes the struck word the browser picked, not the word before it", () => {
+    const { el, controller } = suggesting(paragraphs("hello world"), span("p1", 6, 11));
+    controller.run("deleteSelection");
+    controller.run("setSuggesting", { on: false });
+    const text = el.querySelector("del")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 5);
+    const event = new InputEvent("beforeinput", { inputType: "deleteWordBackward", bubbles: true, cancelable: true });
+    Object.defineProperty(event, "getTargetRanges", { value: () => [range] });
+    el.dispatchEvent(event);
+    expect(docText(controller.doc)).toBe("hello ");
   });
 
   it("deleteWordForward strikes the word after the caret and leaves the caret after it", () => {
