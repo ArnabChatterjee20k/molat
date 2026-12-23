@@ -22,7 +22,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
@@ -1679,6 +1679,8 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const ids = containerId !== undefined ? [containerId] : selectedBlocks(d).filter((id) => isKept(d, id));
   if (ids.length === 0) return notApplicable("No block is selected.");
+  // Every block in it is suggested to go elsewhere: it goes too once that is accepted.
+  if (containerId !== undefined && keptChildren(d, block(d, containerId)).length === 0) return notApplicable(`The ${type} holds nothing any more.`);
   refuseJoinedElsewhere(d, containerId === undefined ? ids : keptChildren(d, block(d, containerId)).map((child) => child.id));
   const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
   const replaced = new Map<BlockId, BlockId[]>();
@@ -1955,6 +1957,7 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
     for (const span of (accept ? insertions : deletions).get(id) ?? []) kept.push(span);
     for (const span of (accept ? deletions : insertions).get(id) ?? []) removed.push(span);
   }
+  if (accept) for (const blockId of new Set(kept.map((span) => span.blockId))) keepAcceptedText(d, blockId, chosen);
   // Mark removals first: they don't move text, so every range below is still where it was found.
   for (const span of kept) {
     step(d, { type: "remove_mark", blockId: span.blockId, from: span.from, to: span.to, markType: span.mark.type, attrs: span.mark.attrs ?? {} });
@@ -1979,6 +1982,17 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
   }
   if (blockSuggestions.length > 0) resolveBlockSuggestions(d, blockSuggestions, accept);
   d.isResolving = false;
+}
+
+/**
+ * Before text suggested in someone's suggested new block is accepted: the rest of that block's text is marked as new
+ * with it, so rejecting that block later leaves the accepted text.
+ */
+function keepAcceptedText(d: Draft, blockId: BlockId, resolving: ReadonlySet<string>): void {
+  const inserted = insertedAround(d, blockId);
+  if (!inserted || resolving.has(inserted.suggestion!.suggestion)) return;
+  const kept = keepText(d, blockId, inserted, 0, 0);
+  if (!kept.ok) throw new Abort(kept.error);
 }
 
 /**
@@ -2040,6 +2054,11 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
       return;
     }
     if (accept && (kind === "move" || kind === "split")) refuseInNewContainer(d, blockId, resolving);
+    if (accept && kind === "insert") {
+      // Accepted on its own, it stays when a suggested new block around it is rejected later. One accepted with it has lost its suggestion by now.
+      const held = holdKept(d, parentOf(d, blockId));
+      if (!held.ok) throw new Abort(held.error);
+    }
     // An empty line someone has written in since stays, with their text.
     if (accept && kind === "remove" && !wasEmptyWhenMarked(block(d, blockId))) removals.push(suggestion);
     else if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);

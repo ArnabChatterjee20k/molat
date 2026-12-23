@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { blockIn, expect, openPage, test } from "./fixtures.ts";
+import { expect, openDemo, surfaceOf, test } from "./fixtures.ts";
 
 /** Collects the site's own files that didn't load, which is what a path that only works from the root causes. */
 function missingFiles(page: Page): string[] {
@@ -13,19 +13,19 @@ function missingFiles(page: Page): string[] {
 
 test("the landing page's demo runs from a subfolder", async ({ page, inputMode }) => {
   const missing = missingFiles(page);
-  const opening = await openPage(page, inputMode);
-  const title = blockIn(opening, "title");
-  await title.click({ position: { x: 5, y: 20 } });
-  await page.keyboard.press("Home");
-  await page.keyboard.type("Typed. ");
-  await expect(title).toHaveText(/^Typed. People/);
+  await openDemo(page, inputMode);
+  const title = surfaceOf(page).locator('[data-block-id="h1"]');
+  await title.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" typed");
+  await expect(title).toHaveText("Q3 launch plan typed");
   expect(missing).toEqual([]);
 });
 
 test("Molat Writer runs from a subfolder, reached from the landing page", async ({ page }) => {
   const missing = missingFiles(page);
   await page.goto("");
-  await page.getByRole("link", { name: "Open Molat Writer" }).click();
+  await page.getByRole("link", { name: "Try Molat Writer" }).first().click();
   const notes = page.locator('[data-block-id="notes"]');
   await notes.click();
   await page.keyboard.press("End");
