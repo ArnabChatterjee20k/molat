@@ -43,7 +43,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeld
     if (text instanceof Y.Text) texts.set(key, SegmentedText.from(readContent(text, reviewIndex)));
   }
   const positions = new Map<BlockId, StoredPosition>();
-  /** Where the removed containers were. */
+  /** Where the removed containers were, and the lines held by others. */
   const removedPlaces = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();
   const refused: BlockId[] = [];
@@ -96,9 +96,16 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeld
       }
     }
   }
-  const held = heldTexts(holders, { segmentOf: shownSegmentOf, joinedAt: (id) => readJoinedAt(entries.get(id)) });
-  // A held block is part of another's line: it has no place of its own.
-  for (const id of held.holderOf.keys()) positions.delete(id);
+  const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id) ?? removedPlaces.get(id);
+  // Which text blocks have a place depends only on what they are stored under, so before anything is held.
+  const unheld = createPlacer(positionOf);
+  const held = heldTexts(holders, { segmentOf: shownSegmentOf, joinedAt: (id) => readJoinedAt(entries.get(id)), hasPlace: (id) => unheld.placementOf(id).isShown });
+  // A held block is part of another's line and has no place of its own. What is stored under it goes where it was.
+  for (const id of [...held.holderOf.keys()]) {
+    const position = positions.get(id);
+    if (position !== undefined) removedPlaces.set(id, position);
+    positions.delete(id);
+  }
   const unitsOf = (id: BlockId): Iterable<Unit> => {
     const segment = shownSegmentOf(id);
     return segment === undefined ? [] : segment.holds.length === 0 ? segment.units : lineUnits(segment, held, shownSegmentOf);
@@ -124,7 +131,6 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeld
     const entry = entries.get(id)!;
     return inDoubt.has(id) ? kindByContent(entry, schema, segments.has(id), storedChildren.has(id)) : readKind(entry);
   };
-  const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id) ?? removedPlaces.get(id);
   const typeOf = (id: BlockId): string => readType(entries.get(id)!);
   const placer = createPlacer(
     positionOf,

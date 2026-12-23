@@ -12,6 +12,8 @@ export interface TextBlocks {
   readonly segmentOf: (id: BlockId) => Segment | undefined;
   /** The marker that a block's entry names. */
   readonly joinedAt: (id: BlockId) => string | undefined;
+  /** Whether a block would be shown if no other held it: not one stored under a missing block, or too deep. */
+  readonly hasPlace: (id: BlockId) => boolean;
 }
 
 /** Which blocks show the text of others. */
@@ -25,9 +27,10 @@ export interface HeldTexts {
 /**
  * Works out which blocks are held, given the blocks whose segments have markers, in the order of their texts. Of two
  * markers with the token an entry names, the first counts. Blocks that hold each other in a ring would show
- * nowhere: the one with the smallest id shows itself. Linear in the markers.
+ * nowhere: the one with the smallest id shows itself, of those with a place if any has one. A block whose holder is
+ * shown nowhere shows itself. Linear in the markers.
  */
-export function heldTexts(holders: Iterable<BlockId>, { segmentOf, joinedAt }: TextBlocks): HeldTexts {
+export function heldTexts(holders: Iterable<BlockId>, { segmentOf, joinedAt, hasPlace }: TextBlocks): HeldTexts {
   const holderOf = new Map<BlockId, BlockId>();
   /** The marker that shows each held block. */
   const shownAt = new Map<BlockId, Hold>();
@@ -39,21 +42,38 @@ export function heldTexts(holders: Iterable<BlockId>, { segmentOf, joinedAt }: T
       shownAt.set(block, hold);
     }
   }
-  const isChecked = new Set<BlockId>();
+  const showItself = (id: BlockId): void => {
+    holderOf.delete(id);
+    shownAt.delete(id);
+  };
+  /** Whether each block passed shows, by itself or held. */
+  const isShown = new Map<BlockId, boolean>();
   for (const start of [...holderOf.keys()]) {
     const passed = new Set<BlockId>();
     let at: BlockId | undefined = start;
-    while (at !== undefined && !isChecked.has(at) && !passed.has(at)) {
+    while (at !== undefined && !isShown.has(at) && !passed.has(at)) {
       passed.add(at);
       at = holderOf.get(at);
     }
     if (at !== undefined && passed.has(at)) {
-      let smallest = at;
-      for (let next = holderOf.get(at)!; next !== at; next = holderOf.get(next)!) if (next < smallest) smallest = next;
-      holderOf.delete(smallest);
-      shownAt.delete(smallest);
+      const ring = [at];
+      for (let next = holderOf.get(at)!; next !== at; next = holderOf.get(next)!) ring.push(next);
+      const placed = ring.filter(hasPlace);
+      const top = (placed.length > 0 ? placed : ring).reduce((least, id) => (id < least ? id : least));
+      showItself(top);
+      isShown.set(top, placed.length > 0);
     }
-    for (const id of passed) isChecked.add(id);
+    // From the holder at the end back to where this started. A ring is passed from its first block on, so going
+    // twice reaches its top and then everything the top holds.
+    const back = [...passed].reverse();
+    for (const id of at !== undefined && passed.has(at) ? [...back, ...back] : back) {
+      if (isShown.has(id)) continue;
+      const holder = holderOf.get(id);
+      const isHeld = holder === undefined ? false : isShown.get(holder);
+      if (isHeld === undefined) continue;
+      if (!isHeld) showItself(id);
+      isShown.set(id, isHeld || hasPlace(id));
+    }
   }
   return { holderOf, heldBy: (hold) => (shownAt.get(hold.block) === hold ? hold.block : undefined) };
 }

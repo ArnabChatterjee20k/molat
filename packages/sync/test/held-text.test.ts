@@ -132,6 +132,39 @@ describe("a held line shows itself", () => {
   });
 });
 
+describe("a held line whose holder has no place in the document", () => {
+  it("shows itself, with what it holds", () => {
+    const { ydoc } = docOf(five);
+    joinApart(ydoc, "c", "a");
+    joinApart(ydoc, "e", "c");
+    entry(ydoc, "a").set("parent", "missing");
+    expect(read(ydoc)).toEqual(["b:two", "c:threefive", "d:four"]);
+  });
+
+  it("is still shown through a line that has none either but is held by one that does", () => {
+    const { ydoc } = docOf(five);
+    joinApart(ydoc, "c", "a");
+    joinApart(ydoc, "e", "c");
+    entry(ydoc, "c").set("parent", "missing");
+    expect(read(ydoc)).toEqual(["a:onethreefive", "b:two", "d:four"]);
+  });
+
+  it("shows itself in a ring where the smallest has no place", () => {
+    const { ydoc } = docOf(five);
+    joinApart(ydoc, "b", "d");
+    joinApart(ydoc, "d", "b");
+    entry(ydoc, "b").set("parent", "missing");
+    expect(read(ydoc)).toEqual(["a:one", "c:three", "d:fourtwo", "e:five"]);
+  });
+});
+
+it("still shows a block stored under a held line", () => {
+  const { ydoc } = docOf(five);
+  joinApart(ydoc, "d", "a");
+  entry(ydoc, "b").set("parent", "d");
+  expect(read(ydoc).sort()).toEqual(["a:onefour", "b:two", "c:three", "e:five"]);
+});
+
 it("leaves out a held line that was removed", () => {
   const { ydoc, binding } = docOf(five);
   joinApart(ydoc, "d", "a");
@@ -193,6 +226,31 @@ it("shows every text once, whatever holds what", () => {
       if (removed.length > 0) binding.applyOperations(removed.map((blockId) => ({ type: "remove_block", blockId })));
       const characters = (blocks: readonly Block[]) => [...blocks.map(textOf).join("")].sort().join("");
       expect(characters(readDoc(ydoc, undefined, { showsHeldText: true }).blocks)).toBe(characters(five.filter(({ id }) => !removed.includes(id))));
+    }),
+    { numRuns: propertyRuns() },
+  );
+});
+
+it("shows every text that shows without markers, and none twice, whatever is stored under what", () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  const pick = fc.constantFrom(...ids);
+  const lines = ids.map((id) => paragraph(id, id.repeat(3)));
+  const marker = fc.record({ block: pick, into: pick, offset: fc.nat(4) });
+  const parent = fc.record({ block: pick, parent: fc.constantFrom(...ids, "missing", "$refused", null) });
+  fc.assert(
+    fc.property(fc.array(marker, { maxLength: 8 }), fc.array(parent, { maxLength: 4 }), (markers, parents) => {
+      const { ydoc } = docOf(lines);
+      for (const { block, into, offset } of markers) {
+        putMarker(ydoc, block, "t", into, offset);
+        entry(ydoc, block).set("joinedAt", "t");
+      }
+      for (const { block, parent } of parents) entry(ydoc, block).set("parent", parent);
+      const plain = readDoc(ydoc).blocks.map(textOf).join("");
+      const text = readDoc(ydoc, undefined, { showsHeldText: true }).blocks.map(textOf).join("");
+      for (const id of ids) {
+        const times = text.split(id).length - 1;
+        expect(times === 3 || (times === 0 && !plain.includes(id)), `${id} in ${text}, without markers ${plain}`).toBe(true);
+      }
     }),
     { numRuns: propertyRuns() },
   );
