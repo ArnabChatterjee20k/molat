@@ -88,14 +88,24 @@ describe("text that stands beside a paragraph", () => {
 
   it("reads text boxes once, also when the file has them in two forms, and pictures in them", async () => {
     const both = `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox>${box(para("In the box"))}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>`;
-    for (const drawing of [shape, both, `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback/></mc:AlternateContent>`]) {
+    for (const drawing of [shape, both, `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback/></mc:AlternateContent>`, `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback><w:pict></w:pict></mc:Fallback></mc:AlternateContent>`]) {
       const { doc: result, leftOut } = await importDocxWithReview(buildDocx({ body: `<w:p>${run("Before ")}<w:r>${drawing}</w:r>${run("after")}</w:p>` }));
-      expect(linesOf(result)).toEqual(["paragraph Before ", "paragraph In the box", "paragraph after"]);
+      expect(linesOf(result)).toEqual(["paragraph Before after", "paragraph In the box"]);
       expect(leftOut).toEqual([]);
     }
     const picture = `<w:p><w:r><w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r></w:p>`;
     const withPicture = buildDocx({ body: `<w:p><w:r><w:pict><v:shape><v:textbox>${box(picture + para("Below"))}</v:textbox></v:shape></w:pict></w:r></w:p>`, rels: { rIdImg: ["image", "media/image1.png"] }, media: { "word/media/image1.png": pngBytes } });
     expect(linesOf(await importDocx(withPicture))).toEqual(["image", "paragraph Below"]);
+  });
+
+  it("keeps a heading whole around a box, and a box beside a picture there", async () => {
+    const styled = (pPr: string, inner: string) => `<w:p><w:pPr>${pPr}</w:pPr>${inner}</w:p>`;
+    const around = `${run("The sentence goes ")}<w:r>${shape}</w:r>${run("on and ends.")}`;
+    const picture = `<w:r><w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r>`;
+    const read = async (body: string) => linesOf(await importDocx(buildDocx({ body, rels: { rIdImg: ["image", "media/image1.png"] }, media: { "word/media/image1.png": pngBytes } })));
+    expect(await read(styled(`<w:outlineLvl w:val="0"/>`, around))).toEqual(["heading The sentence goes on and ends.", "paragraph In the box"]);
+    expect(await read(`<w:p>${run("a")}${picture}<w:r>${shape}</w:r>${run("b")}</w:p>`)).toEqual(["paragraph a", "image", "paragraph In the box", "paragraph b"]);
+    expect(await read(`<w:p><w:r>${shape}</w:r></w:p>${para("next")}`)).toEqual(["paragraph In the box", "paragraph next"]);
   });
 
   it("doesn't take the text of a box for that of its paragraph when a tracked change is read", async () => {
@@ -117,6 +127,39 @@ it("reads equations, form fields and readings above text as text", async () => {
     `<w:p><w:r><w:ruby><w:rt>${run("かんじ")}</w:rt><w:rubyBase>${run("漢字")}</w:rubyBase></w:ruby></w:r></w:p>`;
   const namespaces = `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
   expect(linesOf(await importDocx(buildDocx({ body, namespaces })))).toEqual(["paragraph So x^2=(a+b)/c+√(y)", "paragraph x^2=(a+b)/c+√(y)", "paragraph ☒ yes ☐ no Blue", "paragraph 漢字(かんじ)"]);
+});
+
+describe("equations", () => {
+  const m = (name: string, inner: string) => `<m:${name}>${inner}</m:${name}>`;
+  const t = (value: string) => m("r", m("t", value));
+  const namespaces = `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
+  const by = `w:id="1" w:author="Jane" w:date="2026-01-02T03:04:05Z"`;
+  const contentOf = async (equation: string) => (await importDocx(buildDocx({ namespaces, body: `<w:p>${m("oMath", equation)}</w:p>` }))).blocks[0]!.content!;
+  /** The text with `+` before what is suggested as new and `-` before what is suggested to go. */
+  const tracked = async (equation: string) => (await contentOf(equation)).map((inline) => `${(inline.marks ?? []).map(({ type }) => (type === "insertion" ? "+" : "-")).join("")}${"text" in inline ? inline.text : "?"}`);
+
+  it("keeps the rows of an array apart and reads limits as an index", async () => {
+    expect(await contentOf(m("eqArr", m("e", t("x=1")) + m("e", t("y=2"))))).toEqual([text("x=1; y=2")]);
+    expect(await contentOf(m("func", m("fName", m("limLow", m("e", t("lim")) + m("lim", t("n→0")))) + m("e", t("f"))))).toEqual([text("lim_(n→0) f")]);
+    expect(await contentOf(m("limUpp", m("e", t("x")) + m("lim", t("n"))))).toEqual([text("x^n")]);
+  });
+
+  it("keeps the changes tracked in an equation, those to a whole fraction too", async () => {
+    expect(await tracked(`${t("a=")}<w:del ${by}>${t("old")}</w:del><w:ins ${by}>${t("new")}</w:ins>`)).toEqual(["a=", "-old", "+new"]);
+    expect(await tracked(m("sSup", m("e", t("x")) + m("sup", `<w:del ${by}>${t("2")}</w:del><w:ins ${by}>${t("3")}</w:ins>`)))).toEqual(["x^", "-2", "+3"]);
+    const fraction = m("f", m("fPr", m("ctrlPr", `<w:ins ${by}><w:rPr/></w:ins>`)) + m("num", `<w:ins ${by}>${t("a+b")}</w:ins>`) + m("den", `<w:ins ${by}>${t("c")}</w:ins>`));
+    const content = await contentOf(t("y=") + fraction);
+    expect(content.map((inline) => ("text" in inline ? inline.text : "?"))).toEqual(["y=", "(a+b)/c"]);
+    expect(content[1]!.marks!.map(({ type }) => type)).toEqual(["insertion"]);
+  });
+
+  it("reads many tracked changes deep in fractions within the time limit", async () => {
+    const changes = Array.from({ length: 3000 }, (_, i) => `<w:${i % 2 ? "ins" : "del"} ${by}>${t("x")}</w:${i % 2 ? "ins" : "del"}>`).join("");
+    const deep = `<m:f><m:num>`.repeat(120) + changes + `</m:num></m:f>`.repeat(120);
+    const file = buildDocx({ namespaces, body: `<w:p>${m("oMath", deep)}</w:p>` });
+    const { ms } = await timeFastestAsync(() => importDocx(file));
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
 });
 
 describe("tables", () => {
