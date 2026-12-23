@@ -95,6 +95,20 @@ describe("the readonly attribute", () => {
     expect(element.readOnly).toBe(false);
   });
 
+  it("is on while the element is locked, and then as readOnly says, which the lock never changes", async () => {
+    const { element, root } = await page();
+    const isEditable = () => element.view!.dom.getAttribute("aria-readonly") !== "true";
+    element.isLocked = true;
+    await settle();
+    expect([isEditable(), isDisabled(root, "Bold"), element.readOnly]).toEqual([false, true, false]);
+    element.readOnly = true;
+    element.isLocked = false;
+    expect(isEditable()).toBe(false);
+    element.readOnly = false;
+    await settle();
+    expect([isEditable(), isDisabled(root, "Bold")]).toEqual([true, false]);
+  });
+
   it("leaves the controller to the app, whose changes show", async () => {
     const { editor, element, select } = await page("readonly");
     await select(at("p1", 0, 5));

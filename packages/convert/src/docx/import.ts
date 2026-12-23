@@ -24,7 +24,7 @@ import {
   type DocxThread,
   type ReadComment,
 } from "./review.ts";
-import { blockquoteTag, commentStretchGroup, isChartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames, mentionTag } from "./conventions.ts";
+import { blockquoteTag, commentKey, commentStretch, isChartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames, mentionTag } from "./conventions.ts";
 
 export interface DocxImportOptions {
   /** Stores an embedded image and returns the `src` to use for it. The default makes a `data:` URL. */
@@ -130,12 +130,14 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
       openMoves: { "w:moveFrom": { names: new Map(), order: [] }, "w:moveTo": { names: new Map(), order: [] } },
       paragraphMoves: {},
       suggestionOfMove: new Map(),
+      threadsByKey: threadsByKey(threads),
       stretches: new Map(),
       stretchOfThread: new Map(),
       openBookmarks: new Map(),
       flow: { paragraphs: [], isCell: false },
       flows: [],
       pictures: new Map(),
+      pictureParts: new Map(),
       tables: new Map(),
       lists: new Map(),
     },
@@ -143,12 +145,11 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
   const body = firstChild(documentXml, "w:body");
   const blocks = body ? readBody(body.children.filter(isElement), ctx, 0) : [];
   for (const block of readNotes(ctx, pathOfType)) blocks.push(block);
-  if (blocks.length === 0) blocks.push(textBlock(ctx, "paragraph", undefined, []));
   reportHeadersAndFooters(rels, ctx);
   ctx.review.flows.push(ctx.review.flow);
-  // Whether a picture is the same at both places of a move shows from what it was uploaded as.
   await uploadImages(ctx.pendingImages, options.uploadImage ?? ((bytes, mime) => toDataUrl({ bytes, mime })));
   readBlockSuggestions(blocks, ctx.review);
+  if (blocks.length === 0) blocks.push(textBlock(ctx, "paragraph", undefined, []));
   return { doc: { blocks }, threads, suggestions: suggestionsIn(blocks, ctx.review.suggestions), leftOut: ctx.leftOut.items };
 }
 
@@ -699,6 +700,8 @@ export interface ReviewReading {
   readonly paragraphMoves: Partial<Record<"w:moveFrom" | "w:moveTo", string | undefined>>;
   /** The suggestion of each named move, so both places are one. */
   readonly suggestionOfMove: Map<string, string>;
+  /** The threads without stretches yet, by the key of their first comment, which our own bookmarks name. */
+  readonly threadsByKey: ReadonlyMap<string, Set<string>>;
   /** Threads that are only on the stretches our own bookmarks mark, by the number in the bookmark names. */
   readonly stretches: Map<string, CommentStretch>;
   /** The same, by thread. */
@@ -711,6 +714,8 @@ export interface ReviewReading {
   readonly flows: ParagraphFlow[];
   /** What is tracked for each picture. */
   readonly pictures: Map<MutableBlock, { readonly insertion: Revision | undefined; readonly deletion: Revision | undefined }>;
+  /** What each picture shows: the bytes of its part of the file, or its link. One object for every picture that shows the same. */
+  readonly pictureParts: Map<MutableBlock, object>;
   /** Tables whose rows are all tracked as new or removed. */
   readonly tables: Map<MutableBlock, Revision>;
   /** Lists with items whose numbering has a tracked change from another kind of list; null when not all of them do. */
@@ -758,19 +763,38 @@ function closeComment(element: XmlElement, review: ReviewReading): void {
   if (review.openComments.delete(element.attrs["w:id"] ?? "")) review.marks = null;
 }
 
-/** Our own bookmarks around the stretches of a comment that is on several: the comment opened last before the first of them. */
+function threadsByKey(threads: readonly DocxThread[]): Map<string, Set<string>> {
+  const byKey = new Map<string, Set<string>>();
+  for (const { id, comments } of threads) {
+    const key = commentKey(comments[0]!.body);
+    const known = byKey.get(key);
+    if (known) known.add(id);
+    else byKey.set(key, new Set([id]));
+  }
+  return byKey;
+}
+
+/**
+ * Our own bookmarks around the stretches of a comment that is on several. The comment is the one the bookmark's key
+ * names, which can start after the bookmark: LibreOffice writes them in that order. Of several with the key, or when the
+ * comment was edited since, it is the one opened last.
+ */
 function openStretch(element: XmlElement, review: ReviewReading): void {
-  const group = commentStretchGroup(element.attrs["w:name"]);
-  if (group === undefined) return;
+  const named = commentStretch(element.attrs["w:name"]);
+  if (!named) return;
+  const { group, key } = named;
   const id = element.attrs["w:id"] ?? "";
   if (review.openBookmarks.has(id)) return;
   let stretch = review.stretches.get(group);
   if (!stretch) {
-    const thread = [...review.openComments.values()].at(-1);
+    const sameKey = review.threadsByKey.get(key);
+    const last = [...review.openComments.values()].at(-1);
+    const thread = !sameKey || (last !== undefined && sameKey.has(last)) ? last : sameKey.values().next().value;
     if (thread === undefined || review.stretchOfThread.has(thread)) return;
     stretch = { thread, openCount: 0 };
     review.stretches.set(group, stretch);
     review.stretchOfThread.set(thread, stretch);
+    sameKey?.delete(thread);
   }
   stretch.openCount++;
   review.openBookmarks.set(id, stretch);
@@ -1724,7 +1748,9 @@ function imageFromRelationship(ctx: ReadContext, relId: string | undefined, isLi
   } else if (!isExportableImageSrc(rel.target)) {
     return undefined;
   }
-  return { id: ctx.createId(), type: "image", attrs };
+  const image: MutableBlock = { id: ctx.createId(), type: "image", attrs };
+  ctx.review.pictureParts.set(image, isLinked || rel.isExternal ? rel : fileAt(ctx.files, rel.target)!);
+  return image;
 }
 
 function readDrawing(drawing: XmlElement, ctx: ReadContext): MutableBlock | undefined {

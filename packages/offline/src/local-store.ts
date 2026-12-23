@@ -38,6 +38,8 @@ interface DocumentRecord extends SyncProgress {
   /** True once sending stopped for good because an update is over the limit; only discarding the copy ends it. */
   isSendingStopped?: boolean;
   isSendingRefused?: boolean;
+  /** Whether the backend last took this user's edits, so opening offline knows. Absent until it has said so. */
+  canEdit?: boolean;
 }
 
 interface UpdateRecord extends StoredBytes {
@@ -63,6 +65,8 @@ export interface CopyState {
   isSendingStopped: boolean;
   /** The backend refused an update with `too-large`: nothing is sent again, whatever the local limit says. */
   isSendingRefused: boolean;
+  /** Whether the backend last took this user's edits; null when it never said. */
+  canEdit: boolean | null;
 }
 
 /** `cleared`: the local copy was deleted (sign-out) while this store had it open; nothing more is written. */
@@ -312,6 +316,22 @@ export class LocalStore {
     return key;
   }
 
+  /** Puts an unsaved update in the place of the one under `key` (either may be null), in one step. Returns the new key. */
+  async replaceRecord(key: IDBValidKey | null, update: Uint8Array | null): Promise<IDBValidKey | null> {
+    const stored = update && (await seal(update, this.key, this.documentId));
+    let newKey: IDBValidKey | null = null;
+    await this.write([updatesStore], (tx) => {
+      const store = tx.objectStore(updatesStore);
+      if (key !== null) store.delete(key);
+      if (!stored) return;
+      const request = store.add({ documentId: this.documentId, ...stored, isSaved: false } satisfies UpdateRecord);
+      request.onsuccess = () => {
+        newKey = request.result;
+      };
+    });
+    return newKey;
+  }
+
   /** Every stored update, decrypted, in storage order, with its key and whether the backend has it. */
   async loadRecords(): Promise<StoredUpdate[]> {
     const { keys, records } = await this.readAll();
@@ -367,16 +387,18 @@ export class LocalStore {
       maxUpdateBytes: typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : null,
       isSendingStopped: stored?.isSendingStopped === true,
       isSendingRefused: stored?.isSendingRefused === true,
+      canEdit: typeof stored?.canEdit === "boolean" ? stored.canEdit : null,
     };
   }
 
-  /** Keeps the learned limit and/or the stopped flag with the copy. */
+  /** Keeps the learned limit, the stopped flags and/or the last access with the copy. */
   async saveCopyState(change: Partial<CopyState>): Promise<void> {
     await this.write([], (tx, record) => {
       const next: DocumentRecord = { ...record };
       if (change.maxUpdateBytes !== undefined && change.maxUpdateBytes !== null) next.maxUpdateBytes = change.maxUpdateBytes;
       if (change.isSendingStopped !== undefined) next.isSendingStopped = change.isSendingStopped;
       if (change.isSendingRefused !== undefined) next.isSendingRefused = change.isSendingRefused;
+      if (typeof change.canEdit === "boolean") next.canEdit = change.canEdit;
       tx.objectStore(documentsStore).put(next);
     });
   }
