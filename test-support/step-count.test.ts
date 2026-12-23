@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { countSteps, LINEAR_LIMIT, loadCounted, measureGrowth } from "./step-count.ts";
+import { countSteps, countStepsAsync, LINEAR_LIMIT, loadCounted, measureGrowth, measureGrowthAsync } from "./step-count.ts";
 
 await loadCounted(async () => undefined);
 
@@ -64,7 +64,21 @@ test("the array searches find the same while they are counted, and count only th
   expect(countSteps(() => long.lastIndexOf(99_990))).toBeLessThan(1_000);
 });
 
-test("counting puts the built-in searches back, also when the work throws", () => {
+test("work that waits is counted to its end, before and after the wait", async () => {
+  const afterWaiting = (work: (input: string) => number, length: number) => async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return work(text(length));
+  };
+  const once = await measureGrowthAsync(afterWaiting(readOnce, 1_000), afterWaiting(readOnce, 8_000));
+  expect(once.ratio, once.text).toBeGreaterThan(7);
+  expect(once.ratio, once.text).toBeLessThan(9);
+  for (const rescan of [rescanFromEach, searchFromEach]) {
+    const growth = await measureGrowthAsync(afterWaiting(rescan, 1_000), afterWaiting(rescan, 8_000));
+    expect(growth.ratio, growth.text).toBeGreaterThan(LINEAR_LIMIT);
+  }
+});
+
+test("counting puts the built-in searches back, also when the work throws", async () => {
   const { indexOf, lastIndexOf, includes } = String.prototype;
   const list = { indexOf: Array.prototype.indexOf, lastIndexOf: Array.prototype.lastIndexOf, includes: Array.prototype.includes };
   expect(() =>
@@ -72,6 +86,7 @@ test("counting puts the built-in searches back, also when the work throws", () =
       throw new Error("stopped");
     }),
   ).toThrow("stopped");
+  await expect(countStepsAsync(async () => Promise.reject(new Error("stopped later")))).rejects.toThrow("stopped later");
   expect(String.prototype.indexOf).toBe(indexOf);
   expect(String.prototype.lastIndexOf).toBe(lastIndexOf);
   expect(String.prototype.includes).toBe(includes);

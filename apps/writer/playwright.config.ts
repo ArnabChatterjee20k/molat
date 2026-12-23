@@ -15,12 +15,15 @@ export default defineConfig<InputModeOption>({
   // These tests mostly wait for the scripted agent to write, so one worker per CPU is faster than the default half.
   workers: isCI ? "100%" : 1,
   reporter: isCI ? [["list"], ["github"]] : "list",
-  use: { baseURL: `http://localhost:${port}`, trace: "retain-on-failure" },
+  // Recording a trace of every test takes about a third of the run, so in CI only the retry of a failed test has one.
+  use: { baseURL: `http://localhost:${port}`, trace: isCI ? "on-first-retry" : "retain-on-failure", screenshot: "only-on-failure" },
   webServer: {
-    command: `npx vite --port ${port} --strictPort`,
+    // The production build, as people get it. The dev server's hundreds of requests per page made the tests slow.
+    command: `npx vite build --outDir e2e/dist && npx vite preview --outDir e2e/dist --port ${port} --strictPort`,
     url: `http://localhost:${port}`,
     // Never test against some other process that happens to hold the port.
     reuseExistingServer: false,
+    timeout: 180_000,
   },
   projects: [
     { name: "chromium-editcontext", use: { ...devices["Desktop Chrome"], inputMode: "editcontext" as const } },
