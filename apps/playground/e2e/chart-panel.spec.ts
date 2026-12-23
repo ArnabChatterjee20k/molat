@@ -18,6 +18,8 @@ test("inserts the sample chart, opens its panel, changes the type and applies it
   await chart.locator("button.edit").click();
   const panel = page.locator(".molat-chart-panel-content:visible");
   await expect(panel).toBeVisible();
+  // There is no file to remove yet.
+  await expect(panel.locator('[data-action="detach"]')).toBeHidden();
   await expect(panel.locator('button[data-type="line"]')).toHaveAttribute("aria-pressed", "true");
   await panel.locator('button[data-type="area"]').click();
   await expect(panel.locator('button[data-type="area"]')).toHaveAttribute("aria-pressed", "true");
