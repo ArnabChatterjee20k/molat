@@ -1,4 +1,4 @@
-import { calloutTone, calloutTones, COLUMNS, contentsDepth, findBlock, findPlace, type Attrs, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, COLUMNS, contentLength, contentsDepth, findBlock, findPlace, type Attrs, type Block, type BlockId, type Doc, type EditorController, type Point, type Rect, type Selection } from "@molat/engine";
 import { codeLanguageOf, codeLanguages } from "@molat/view";
 import "@ui-sdk/web/combobox";
 import "@ui-sdk/web/menu";
@@ -181,6 +181,23 @@ function matchesSearch(item: { readonly label: string; readonly keywords?: reado
   return item.label.toLowerCase().includes(typed) || (item.keywords ?? []).some((name) => name.startsWith(typed));
 }
 
+/** The start of the first text that shows after a block without text, or the end of the last one before it. */
+function caretBeside(controller: EditorController, id: BlockId): Point | null {
+  const isShown = (block: Block) => blockElement(controller, block.id)?.checkVisibility?.() ?? true;
+  const before: Block[] = [];
+  const pending = [...controller.doc.blocks].reverse();
+  let isAfter = false;
+  while (pending.length > 0) {
+    const block = pending.pop()!;
+    if (block.id === id) isAfter = true;
+    else if (block.content && !isAfter) before.push(block);
+    else if (block.content && isShown(block)) return { blockId: block.id, offset: 0 };
+    if (block.children) for (let i = block.children.length - 1; i >= 0; i--) pending.push(block.children[i]!);
+  }
+  const last = before.reverse().find(isShown);
+  return last ? { blockId: last.id, offset: contentLength(last.content!) } : null;
+}
+
 /**
  * `<molat-block-menu>`: while the selection is in a block with settings of its own, such as a callout or
  * a code block, a button in the block's top corner opens a menu of them. Each entry is one undo step.
@@ -212,7 +229,7 @@ export class MolatBlockMenu extends EditorElement {
     const searchButtonId = uniqueId("molat-block-search-button");
     setMarkup(this, `
       <div class="molat-block-menu-anchor" hidden>
-        <ui-menu class="molat-block-menu">
+        <ui-menu class="molat-block-menu" modal="false">
           <ui-menu-trigger>
             <button type="button" class="molat-button molat-block-menu-button" aria-label="Block options">${icons.more}</button>
           </ui-menu-trigger>
@@ -249,10 +266,17 @@ export class MolatBlockMenu extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       markInstant(this.#menuContent);
       if (value) this.#syncEntries();
-      if (!value && reason === "escape-key" && this.controller) focusText(this.controller);
       const edit = this.#chosenEdit;
       this.#chosenEdit = null;
-      if (!value && edit) void this.#start(edit);
+      if (value) return;
+      // The menu gives the focus to nothing as it closes. Without a field to go to, or Tab to go on, it is the text's again.
+      const chosen = this.#current?.options.edits?.find((entry) => entry.value === edit);
+      const hadFocus = this.#menuContent.contains((this.getRootNode() as Document | ShadowRoot).activeElement);
+      if (hadFocus && !chosen?.field && !chosen?.start && reason !== "focus-out" && this.controller) {
+        focusText(this.controller);
+        if (reason === "outside-press") this.#settleAfterPress();
+      }
+      if (edit) void this.#start(edit);
     });
     // ui-sdk's events don't bubble; the group is written later, so it is heard on the way down.
     this.#menuContent.addEventListener("valuechange", (event) => choose((event as CustomEvent).detail.value), { capture: true });
@@ -276,6 +300,30 @@ export class MolatBlockMenu extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       if (reason === "item-press") choose(value);
     });
+  }
+
+  /**
+   * The press that closes the menu goes on to what was pressed, which takes the focus. On the empty page nothing does: the
+   * caret goes after the block, as someone who pressed elsewhere doesn't mean to type over it.
+   */
+  #settleAfterPress(): void {
+    const { controller, ownerDocument: page } = this;
+    const id = this.#current?.block.id;
+    const press = new AbortController();
+    const options = { capture: true, signal: press.signal };
+    for (const type of ["pointerdown", "pointercancel"]) window.addEventListener(type, () => press.abort(), options);
+    window.addEventListener("mouseup", () => {
+      press.abort();
+      // Once the page has handled the click too.
+      setTimeout(() => {
+        const isFocusLost = !page.activeElement || page.activeElement === page.body;
+        // Text of the page someone selected stays selected.
+        if (!isFocusLost || !controller || controller !== this.controller || id === undefined || id !== this.#current?.block.id || page.getSelection()?.toString()) return;
+        const caret = controller.selection.kind === "blocks" && caretBeside(controller, id);
+        if (caret) controller.apply({ ops: [], actor: controller.actor, selectionAfter: { kind: "text", anchor: caret, head: caret }, addToHistory: false });
+        focusText(controller);
+      });
+    }, options);
   }
 
   protected update(controller: EditorController): void {
