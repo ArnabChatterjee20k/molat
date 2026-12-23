@@ -129,6 +129,15 @@ const syncSource: SyncStatusSource & { lastSyncedAt: number } = {
     return () => stops.forEach((stop) => stop());
   },
 };
+// Ana's pane can be made read-only: Ben's edits still show in it.
+const readOnlyToggle = document.getElementById("read-only-toggle") as HTMLInputElement;
+const showReadOnly = () => {
+  document.querySelector<MolatEditor>("#pane-a")!.readOnly = readOnlyToggle.checked;
+};
+readOnlyToggle.addEventListener("change", showReadOnly);
+// A browser can bring the box back checked after a reload.
+showReadOnly();
+
 const syncToggle = document.getElementById("sync-toggle") as HTMLButtonElement;
 const waiting = document.getElementById("waiting-changes")!;
 syncSource.onChange(() => {

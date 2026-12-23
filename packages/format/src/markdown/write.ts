@@ -1,6 +1,6 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun, withoutFormerPlaces } from "@molat/engine";
-import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
+import { isTextRun, withoutFormerPlaces, withSuggestionsResolved } from "@molat/engine";
+import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { isPortableId, writeColumnsComment, writeIdComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
@@ -9,7 +9,7 @@ import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
 import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
-import { withReviewMarksResolved, type SuggestionsMode } from "../review-marks.ts";
+import { withoutCommentAnchors } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
 import { withSafeUrls } from "../url.ts";
 import { own } from "../own.ts";
@@ -18,8 +18,8 @@ export interface MarkdownWriteOptions {
   /** Write each block's id as an HTML comment (Molat Markdown). Default false: plain Markdown. */
   readonly ids?: boolean;
   /**
-   * Pending suggestions (insertion and deletion marks): "original" (default without `ids`) writes the text as it
-   * is without them, "accepted" as it would be with all accepted, "markup" keeps both texts with
+   * Pending suggestions, on text and on blocks: "original" (default without `ids`) writes the document as if all
+   * were rejected, "accepted" as if all were accepted. "markup" writes blocks where they are now, whatever is suggested for them, and keeps both texts with
    * their marks and ids as `{++inserted++}{>>s:ID a:AUTHOR<<}` and `{--deleted--}{>>…<<}` (SPEC.md §9),
    * which `fromMarkdown` reads back with `keepReviewMarks`. With `ids` the default is "markup":
    * Molat Markdown is the agent format and shows pending suggestions.
@@ -44,9 +44,11 @@ export interface MarkdownWriteOptions {
  */
 export function toMarkdown(doc: Doc, options: MarkdownWriteOptions = {}): string {
   const withIds = options.ids ?? false;
-  const reviewOptions = { suggestions: options.suggestions ?? (withIds ? "markup" : "original"), commentAnchors: options.commentAnchors ?? withIds };
-  const writesReviewMarkup = reviewOptions.suggestions === "markup" || reviewOptions.commentAnchors;
-  const lines = new MarkdownWriter(withIds, writesReviewMarkup, options.blocks ?? []).blocks(withReviewMarksResolved(withSafeUrls(resolveChartSources(withoutFormerPlaces(doc)).blocks), reviewOptions), null, []);
+  const suggestions = options.suggestions ?? (withIds ? "markup" : "original");
+  const commentAnchors = options.commentAnchors ?? withIds;
+  const settled = suggestions === "markup" ? withoutFormerPlaces(doc) : withSuggestionsResolved(doc, suggestions);
+  const safe = withSafeUrls(resolveChartSources(settled).blocks);
+  const lines = new MarkdownWriter(withIds, suggestions === "markup" || commentAnchors, options.blocks ?? []).blocks(commentAnchors ? safe : withoutCommentAnchors(safe), null, []);
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
 

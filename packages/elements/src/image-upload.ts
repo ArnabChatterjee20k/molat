@@ -1,5 +1,6 @@
 import { isSafeSrc, type BlockId, type EditorController } from "@molat/engine";
 import { findBlock } from "./doc-reading.ts";
+import { isReadOnly } from "./read-only.ts";
 
 /**
  * Where the editor puts an image file someone chose or pasted. The same shape as `AssetStore` in
@@ -151,7 +152,7 @@ export async function sizeLinkedImage(controller: EditorController, blockId: Blo
   const src = findBlock(controller.doc, blockId)?.attrs?.src;
   if (typeof src !== "string") return;
   const size = await readLinkedImageSize(src);
-  if (!size) return;
+  if (!size || isReadOnly(controller)) return;
   const block = findBlock(controller.doc, blockId);
   const attrs = block?.attrs;
   if (!block || block.type !== "image" || !attrs || attrs.src !== src || attrs.width !== undefined || attrs.height !== undefined) return;

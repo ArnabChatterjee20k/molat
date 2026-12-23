@@ -7,7 +7,7 @@ we check both. Tracking issue: #93.
 
 | Part | Role and name | States and relations | Set by |
 | --- | --- | --- | --- |
-| Editing surface (`@molat/view`) | `textbox`, `aria-multiline="true"`; name it with `aria-label` or `aria-labelledby` on the element you mount into | Focusable (`contenteditable`, or `tabindex="0"` with EditContext). The role is taken off again when the view is destroyed. There is no read-only mode yet, so no `aria-readonly` (#280). | `mountView` |
+| Editing surface (`@molat/view`) | `textbox`, `aria-multiline="true"`; name it with `aria-label` or `aria-labelledby` on the element you mount into | Focusable (`contenteditable`, or `tabindex="0"` with EditContext). The role is taken off again when the view is destroyed. Read-only, it is a `textbox` with `aria-readonly="true"` and `tabindex="0"`, and not `contenteditable`; see [Read-only](#read-only). | `mountView` |
 | `<molat-editor>` text box | Named by `aria-label` or `aria-labelledby` set on `<molat-editor>`; `aria-describedby` is copied too. With no name from the page (an empty or blank `aria-label` or `aria-labelledby` counts as none) it is named "Editor". | Kept in step when the attributes change. | `<molat-editor>` |
 | Unknown-content notice | `status` paragraph (`.molat-unknown-notice`) below the text box | Says once that the document holds content this editor can't display and keeps unchanged; written only when that changes. | `<molat-editor>` |
 | Paste notice | `status` paragraph (`.molat-paste-notice`) below the text box | Says when a paste was too large or complex to keep its formatting, or to go in at all; emptied by the next edit here. | `<molat-editor>` |
@@ -72,12 +72,16 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Shift+8 | Bulleted list (again: back to a paragraph) |
 | Mod+Shift+7 | Numbered list |
 | Mod+Shift+9 | To-do list |
+| Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. Outside a to-do list: Enter |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
 | Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | ```` ``` ```` | Code block |
 | `/` | Opens the slash menu |
+
+A click on a to-do item's box ticks it too, and leaves the focus and the caret where they are. The boxes are named
+"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back.
 
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
@@ -111,6 +115,30 @@ shortcut in its tooltip and in `aria-keyshortcuts`.
 Keys an app binds itself with the view's `keymap` option win over these. Merged cells, header rows and columns,
 widths and the caption are changed through commands (`mergeCells`, `toggleHeaderRow`, …) until the table menu
 lands (#269).
+
+### Read-only
+
+`<molat-editor readonly>` (property `readOnly`), or `mountView` with `readOnly: true` and `view.setReadOnly()`, shows
+text that people can read, select and copy but not change. It can be switched at any time; the selection and the
+focus stay. Typing, paste, cut, drop, undo, ticking to-do items and the formatting shortcuts do nothing, and so do keys the app binds with
+the view's `keymap` option.
+
+| Keys | Does |
+| --- | --- |
+| Tab, Shift+Tab | The next or previous link or control in the text, then out of it; in a table too |
+| Enter on a link | Opens it, as a click does |
+| Mod+A | Selects the text (in a table cell, the cell's text first) |
+| Shift+arrow | Selects from the last caret or selection |
+| Arrow, Page Up, Page Down, Home, End | Scroll: no caret is shown, as in any text on a page |
+
+The toolbar, the slash and table menus and the suggestion buttons for the editor are disabled or closed, the bubble
+menu doesn't open, and the link preview only offers Open link. New comments can't be added; existing threads can be
+read and answered.
+
+Only what people do in the editor is refused. Changes made through the controller are applied and shown: edits from
+collaborators and agents, and any command the app itself runs (`controller.run`, `controller.apply`). An app that
+adds its own buttons decides for them what read-only means. It is a mode of the editor, not access control: a
+server must still check who may write.
 
 ### Slash menu
 

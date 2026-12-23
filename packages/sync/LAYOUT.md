@@ -32,7 +32,8 @@ Y.Doc
   mix one side's type with the other side's attrs (e.g. a paragraph with a heading level). The
   cost: concurrent changes to two different attrs of one block keep one side's attrs, not both.
 - **`kind`** says whether the block has `content` (text), `children` (container) or neither (atom).
-  The schema decides kind per type; storing it means the Y.Doc can be read without the schema.
+  The schema decides kind per type; storing it means the Y.Doc can be read without the schema. One that is
+  missing or not its type's is not taken as it is: see "Blocks the schema doesn't allow".
 
 ## Text: shared texts and segments
 
@@ -293,7 +294,19 @@ stored state into the same tree on every replica:
 | Deeper than `MAX_BLOCK_DEPTH` (the engine's limit; level 1 is the top) | Not shown | A block the local editor accepts shows on every replica, and a peer can store chains of any length without making the shown tree deeper. |
 | A block with stored children, none of them shown | Not shown | See below. |
 | A container of a type the schema knows, with no stored child (peers removed its last children at once) | Not shown | See below. |
+| Stored under a block that can't hold blocks (a text block, an image) | Right after that block, at the same level | It would hide, or be hidden by, the block it is under. See below. |
+| An id the engine refuses: empty, or starting with `$` | Not shown, nor anything stored under it | No editor can hold such a block, and Molat never writes one. See below. |
 | Anything else | Under its stored parent | |
+
+**Misplaced blocks.** A block stored under one that can't hold it has no order key among the blocks it
+is shown with. It sorts by the key of the block it is stored under and then its own, compared one
+after the other (`SortKey`): after that block, and after blocks split off it that share its key. Opening and
+watching write nothing. The first local edit that needs a key next to it, or that moves, removes, splits
+or merges the block it is stored under, stores it where it is shown.
+
+**Blocks left out.** `readDoc` and the binding report the ids of blocks they leave out because of an
+invalid id, with all blocks stored under them (`onLeftOut`), and the server logs them once per open
+document (`document.blocks_left_out`). They stay stored: no local edit removes them.
 
 **Containers left empty.** A container at level `MAX_BLOCK_DEPTH` whose children all sit past the
 limit would be shown with no children, which the schema refuses. So a block that has stored
@@ -429,12 +442,19 @@ fresh load and the server's REST, MCP and exports show the same, and nobody writ
 |---|---|
 | A type its parent (as shown) doesn't allow | The first type the parent allows of the same kind that can hold the same children. The parent comes first, so the rule runs down the tree |
 | ... and there is none, or the block is an atom | No type (`""`), which an editor shows anywhere, read-only |
+| A `kind` that is missing, or not the one its type has | What it holds decides: with text of its own it is a text block, else with blocks stored under it a container, else what its type is. The type is then judged by that kind |
 | A type of another kind than the block's, or a required attr missing or refused by its `validate` | No type |
 | Attrs the shown type can't have, or values it refuses | Left out |
 | Marks the block's type can't have | Left out |
 | A line break or a mention in a code block | A newline; `@` and the mention's label, or its id |
 | Another inline item the schema has but not in this block | Its name in brackets, such as `[sticker]` |
 | A type, mark or inline item the schema doesn't have | As it is |
+
+When what a block holds or its stored `kind` changes that kind, an open editor gets the block taken out and put back,
+since no operation changes a block's kind.
+
+A text block whose stored text is missing gets one with the first edit to it. Of blocks with the same order key, those with
+text come first, so when that would move it, the edit also gives it a key of its own (#767).
 
 A block that fits where it is, which is nearly all of them, has no state for this and isn't changed.
 

@@ -1,3 +1,4 @@
+import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
@@ -74,6 +75,8 @@ export interface ViewOptions {
    * was. Tell the person. @molat/elements shows a notice.
    */
   readonly onPasteTooLarge?: (kept: "text" | "nothing") => void;
+  /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
+  readonly readOnly?: boolean;
 }
 
 /** A document rendered into an element and kept editable through an EditorController. */
@@ -97,6 +100,14 @@ export interface EditorView {
   /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
   focus(): void;
+  /** Whether what people do in the text (typing, paste, cut, drop, undo, shortcuts) leaves the document as it is. */
+  readonly isReadOnly: boolean;
+  /**
+   * Makes the text read-only, or editable again, keeping the selection and the focus. Text can still be selected
+   * and copied, links open with a click, and changes from the controller (remote edits, the app's own commands) still show.
+   * Text an input method is composing is committed first.
+   */
+  setReadOnly(isReadOnly: boolean): void;
   destroy(): void;
 }
 
@@ -121,6 +132,9 @@ const BLOCKS_DRAWN_AROUND_SELECTION = 2;
 const NEAR_VIEWPORT_MARGIN = "100% 0px";
 /** Assumed size of 1em, in CSS pixels, when sizing the first render against the viewport. */
 const ASSUMED_EM_PX = 16;
+
+/** The only command keys run in a read-only view: it moves the selection and nothing else. */
+const READING_COMMAND = "selectAll";
 
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
@@ -189,7 +203,7 @@ export interface InputHost {
   rectOfSelection(): DOMRect | null;
 }
 
-class View implements EditorView, InputHost {
+class View implements EditorView, InputHost, TaskBoxHost {
   readonly dom: HTMLElement;
   readonly root: HTMLElement;
   readonly controller: EditorController;
@@ -213,7 +227,11 @@ class View implements EditorView, InputHost {
   readonly #ownDrawnBlocks: string;
   readonly #isApple: boolean;
   readonly #cleanup: (() => void)[] = [];
-  readonly #editContext: EditContextInput | undefined;
+  /** Undefined in contenteditable mode, and while read-only. */
+  #editContext: EditContextInput | undefined;
+  #isReadOnly = false;
+  /** Whether the view made the element focusable (it had no tabindex of its own). */
+  #hasOwnTabStop = false;
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
   #compositionBlock: BlockId | null = null;
   #commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -250,11 +268,12 @@ class View implements EditorView, InputHost {
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
+    this.#isReadOnly = options.readOnly ?? false;
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
-        blocks: { ...defaultBlockRenderers, ...customBlockRenderers(this.#customBlocks), ...options.blocks },
+        blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
         marks: { ...defaultMarkRenderers, ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
       },
@@ -287,17 +306,15 @@ class View implements EditorView, InputHost {
         element,
         ATTRS_CHANGE_EVENT,
         (e) => {
-          if (e.target instanceof Element && element.contains(e.target)) applyAttrsChange(this.controller, this.#actor, e.target, customTypes, e);
+          if (!this.#isReadOnly && e.target instanceof Element && element.contains(e.target)) applyAttrsChange(this.controller, this.#actor, e.target, customTypes, e);
         },
         { capture: true },
       );
     }
     this.#listen(element.ownerDocument, "selectionchange", () => this.#onSelectionChange());
-    if (this.inputMode === "editcontext") {
-      this.#editContext = attachEditContext(this);
-      this.#cleanup.push(() => this.#editContext?.detach());
-    } else {
-      element.contentEditable = "true";
+    this.#cleanup.push(() => this.#editContext?.detach());
+    this.#applyReadOnly();
+    if (this.inputMode === "contenteditable") {
       this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
       this.#listen(element, "input", (e) => this.#onInput(e as InputEvent));
       this.#listen(element, "compositionstart", (e) => {
@@ -323,7 +340,59 @@ class View implements EditorView, InputHost {
     this.root.removeAttribute("contenteditable");
     this.root.removeAttribute("role");
     this.root.removeAttribute("aria-multiline");
+    this.root.removeAttribute("aria-readonly");
+    if (this.#hasOwnTabStop) this.root.removeAttribute("tabindex");
     this.root.classList.remove("molat-view");
+  }
+
+  // ---- Read-only --------------------------------------------------------------------------
+
+  get isReadOnly(): boolean {
+    return this.#isReadOnly;
+  }
+
+  setReadOnly(isReadOnly: boolean): void {
+    if (isReadOnly === this.#isReadOnly) return;
+    this.#finishComposition();
+    // selectionchange can still be on its way.
+    if (this.hasFocus()) this.readDOMSelection();
+    this.#isReadOnly = isReadOnly;
+    this.#applyReadOnly();
+    setTaskBoxesDisabled(this.root, isReadOnly);
+    this.syncDOMSelection();
+  }
+
+  /**
+   * Read-only, the element is an ordinary one that can be focused, not a place to type: links open with a click,
+   * nothing can be dropped in it, and no on-screen keyboard or input method starts.
+   */
+  #applyReadOnly(): void {
+    const { root } = this;
+    // Before the element stops being editable, so that it keeps the focus.
+    if (!root.hasAttribute("tabindex") && (this.#isReadOnly || this.inputMode === "editcontext")) {
+      root.tabIndex = 0;
+      this.#hasOwnTabStop = true;
+    }
+    if (this.#isReadOnly) root.setAttribute("aria-readonly", "true");
+    else root.removeAttribute("aria-readonly");
+    if (this.inputMode === "contenteditable") {
+      if (this.#isReadOnly) root.removeAttribute("contenteditable");
+      else root.contentEditable = "true";
+    } else if (this.#isReadOnly) {
+      this.#editContext?.detach();
+      this.#editContext = undefined;
+    } else {
+      this.#editContext = attachEditContext(this);
+    }
+  }
+
+  /** Commits what an input method has composed so far, as ending the composition would. */
+  #finishComposition(): void {
+    if (this.#editContext) this.#editContext.finishComposition();
+    else if (this.#compositionBlock) {
+      this.isComposing = false;
+      this.#commitComposition();
+    } else if (this.isComposing) this.endCompositionWithoutCaret("");
   }
 
   // ---- Rendering --------------------------------------------------------------------------
@@ -594,7 +663,13 @@ class View implements EditorView, InputHost {
   // ---- Commands ---------------------------------------------------------------------------
 
   run(command: string, args?: Readonly<Record<string, unknown>>): boolean {
+    if (this.#isReadOnly && command !== READING_COMMAND) return false;
     return this.controller.run(command, args).ok;
+  }
+
+  toggleTask(blockId: BlockId): boolean {
+    this.run("toggleChecked", { blockId });
+    return findBlock(this.controller.doc, blockId)?.attrs?.checked === true;
   }
 
   insertTyped(text: string): void {
@@ -713,6 +788,8 @@ class View implements EditorView, InputHost {
     const isEscape = name === "Escape" && !event.defaultPrevented && (popupOwner === null || popupOwner.getAttribute("aria-expanded") === "false");
     const arrow = ARROWS[name.replace(/^Shift-/, "")];
     if (!isTab && !arrow && !isSelectAll && !isEscape) return false;
+    // Read-only there is no caret to see: Tab goes to the next link or control, and arrows scroll.
+    if (this.#isReadOnly && (isTab || (arrow && !name.startsWith("Shift-")))) return false;
     this.readDOMSelection();
     const sel = this.controller.selection;
     const ends = this.mapping.cellEnds(sel);
@@ -951,16 +1028,18 @@ class View implements EditorView, InputHost {
     this.#commitComposition();
     if (this.#handleTableKey(event)) return;
     if (this.handleShortcut(event)) return;
-    if (this.#selectAllDeferred(event)) return;
+    if (this.#selectAllInModel(event)) return;
+    if (this.#isReadOnly && this.#extendFromCaret(event)) return;
     this.#editContext?.onKeyDown(event);
   }
 
   /**
-   * Mod+A while some blocks are not drawn yet: the document is selected through the model, so the
-   * selection is the document's whatever the browser's own select-all would make of the placeholders.
+   * Mod+A while some blocks are not drawn yet, or read-only: the document is selected through the model, so the
+   * selection is the document's whatever the browser's own select-all would make of the placeholders, or of a
+   * page with no editable text in focus (it takes the whole page).
    */
-  #selectAllDeferred(event: KeyboardEvent): boolean {
-    if (!this.tree.hasDeferred || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
+  #selectAllInModel(event: KeyboardEvent): boolean {
+    if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
     // selectAll widens from the current selection (a table cell first), so read the DOM's in first.
     this.readDOMSelection();
     if (!this.run("selectAll")) return false;
@@ -968,8 +1047,22 @@ class View implements EditorView, InputHost {
     return true;
   }
 
+  /**
+   * Shift+arrow from a caret in read-only text. Browsers only extend a range there, so this makes the first step
+   * (a character or line, or a word with Ctrl or Alt) and the browser the ones after it.
+   */
+  #extendFromCaret(event: KeyboardEvent): boolean {
+    const direction = ARROWS[event.key];
+    const sel = this.root.ownerDocument.getSelection();
+    if (!direction || !event.shiftKey || !sel?.isCollapsed || !sel.anchorNode || !this.root.contains(sel.anchorNode)) return false;
+    if (direction === "up" || direction === "down") sel.modify("extend", direction === "up" ? "backward" : "forward", "line");
+    else sel.modify("extend", direction, event.ctrlKey || event.altKey ? "word" : "character");
+    event.preventDefault();
+    return true;
+  }
+
   #onPaste(event: ClipboardEvent): void {
-    if (this.isComposing || this.#isFromCustomElement(event)) return;
+    if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
     event.preventDefault();
     this.#commitComposition();
     this.readDOMSelection();
@@ -1050,7 +1143,7 @@ class View implements EditorView, InputHost {
   }
 
   #onCut(event: ClipboardEvent): void {
-    if (this.isComposing || this.#isFromCustomElement(event)) return;
+    if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
     const sel = this.root.ownerDocument.getSelection();
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
@@ -1075,7 +1168,7 @@ class View implements EditorView, InputHost {
   }
 
   #onBeforeInput(event: InputEvent): void {
-    if (this.#isFromCustomElement(event)) return;
+    if (this.#isReadOnly || this.#isFromCustomElement(event)) return;
     const type = event.inputType;
     if (event.isComposing) return; // The IME owns the DOM until compositionend.
     if (this.isComposing) {

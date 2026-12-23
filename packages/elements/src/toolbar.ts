@@ -28,6 +28,7 @@ import { focusText } from "./shown-views.ts";
 import { suggestionShortcuts } from "./suggestion-shortcuts.ts";
 import type { MolatTablePicker } from "./table-picker.ts";
 import "./table-picker.ts";
+import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 const containerIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
@@ -56,7 +57,7 @@ export const toolbarHints: Record<string, Hint> = {
 /** The suggest-mode toggle's name and shortcut. Mod+Alt+S is bound by `<molat-editor>`, so it isn't in `toolbarHints`. */
 export const suggestHint: Hint = { label: "Suggest changes", shortcut: suggestionShortcuts.toggle };
 
-type SelectElement = HTMLElement & { value: string | null; disabled: boolean };
+type SelectElement = HTMLElement & { value: string | null; disabled: boolean; open: boolean; api: { close(): unknown } };
 
 /**
  * `<molat-toolbar>`: the editor's formatting bar. Set its `controller`; it shows
@@ -65,6 +66,8 @@ type SelectElement = HTMLElement & { value: string | null; disabled: boolean };
  */
 export class MolatToolbar extends EditorElement {
   #disconnectControls: (() => void) | null = null;
+  /** The block type list. Held from the start: without top-layer support ui-sdk moves open content to <body>. */
+  #blockTypes: Element | null = null;
 
   protected build(): void {
     const tooltipId = uniqueId("molat-toolbar-tip");
@@ -134,15 +137,14 @@ export class MolatToolbar extends EditorElement {
         const { source } = (event as CustomEvent).detail;
         queueMicrotask(() => {
           if (source !== "keyboard") focusText(controller);
-          controller.run("setSuggesting", { on: !controller.isActive("suggesting") });
+          runEdit(controller, "setSuggesting", { on: !controller.isActive("suggesting") });
         });
       },
       { capture: true },
     );
 
     const select = this.querySelector("ui-select")!;
-    // Held from the start: without top-layer support ui-sdk moves open content to <body>.
-    const menu = this.querySelector("ui-select-content")!;
+    const menu = (this.#blockTypes = this.querySelector("ui-select-content")!);
     select.addEventListener("openchange", () => markInstant(menu));
     select.addEventListener("valuechange", (event) => {
       const controller = this.controller;
@@ -175,15 +177,16 @@ export class MolatToolbar extends EditorElement {
     if (suggest) {
       const isSuggesting = controller.isActive("suggesting");
       setIfChanged(suggest, "pressed", isSuggesting);
-      setIfChanged(suggest, "disabled", !controller.can("setSuggesting", { on: !isSuggesting }));
+      setIfChanged(suggest, "disabled", !canEdit(controller, "setSuggesting", { on: !isSuggesting }));
     }
 
     for (const command of ["undo", "redo"]) {
-      this.querySelector(`ui-toolbar-button[data-action="${command}"]`)?.toggleAttribute("disabled", !controller.can(command));
+      this.querySelector(`ui-toolbar-button[data-action="${command}"]`)?.toggleAttribute("disabled", !canEdit(controller, command));
     }
 
     const select = this.querySelector<SelectElement>("ui-select");
     if (select) {
+      if (isReadOnly(controller)) closeForReading(controller, select, this.#blockTypes!);
       const current = textBlockChoices.find((choice) => isCurrent(controller, choice));
       setIfChanged(select, "value", current?.value ?? null);
       for (const item of select.querySelectorAll<HTMLElement>("ui-select-item[data-block]")) {

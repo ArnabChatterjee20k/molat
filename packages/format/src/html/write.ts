@@ -1,12 +1,18 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun, withoutFormerPlaces } from "@molat/engine";
-import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline } from "@molat/engine";
+import { isTextRun, withoutFormerPlaces, withSuggestionsResolved } from "@molat/engine";
+import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, SuggestionsMode } from "@molat/engine";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
 import { checkedRendition } from "./rendition.ts";
 import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
 export interface HtmlWriteOptions {
+  /**
+   * Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected,
+   * "accepted" as if all were accepted. "markup" writes blocks where they are now, whatever is suggested for them, and keeps both texts in
+   * `<ins data-suggestion>` and `<del data-suggestion>`, which `fromHTML` reads back with `keepReviewMarks`.
+   */
+  readonly suggestions?: SuggestionsMode;
   /**
    * The custom blocks of the document. An atom block with `toHTML` is written with what `toHTML` gives as the content of its
    * element, marked `data-rendition`; `fromHTML` ignores that content and reads the block from `data-type` and `data-attrs`.
@@ -15,10 +21,12 @@ export interface HtmlWriteOptions {
   readonly blocks?: readonly BlockDefinition[];
 }
 
-/** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. A chart that follows a table is written with the table's data as it is now. */
+/** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly, comment anchors and (with "markup") suggested text only with `keepReviewMarks`. A chart that follows a table is written with the table's data as it is now. */
 export function toHTML(doc: Doc, options: HtmlWriteOptions = {}): string {
   const customBlocks = new Map((options.blocks ?? []).filter((definition) => definition.toHTML !== undefined && definition.spec.kind === "atom").map((definition) => [definition.type, definition]));
-  return withSafeUrls(resolveChartSources(withoutFormerPlaces(doc)).blocks).map((block) => writeBlock(block, undefined, undefined, customBlocks)).join("");
+  const suggestions = options.suggestions ?? "original";
+  const settled = suggestions === "markup" ? withoutFormerPlaces(doc) : withSuggestionsResolved(doc, suggestions);
+  return withSafeUrls(resolveChartSources(settled).blocks).map((block) => writeBlock(block, undefined, undefined, customBlocks)).join("");
 }
 
 /** What a custom block's `toHTML` gives for the block, or null when it gives nothing the writer may keep. */

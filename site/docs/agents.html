@@ -72,36 +72,14 @@
 <p class="lede">An agent can edit a Molat document three ways: as Markdown with block ids, as transactions through the engine, or over MCP on molat-server. Paste the prompt below into your agent, and it knows the rules.</p>
 </div>
 <p class="pill pill-start"><span class="dot dot-green"></span>Written for agents, readable by people</p>
+<!-- The build fills in the prompt from docs/agents.md (deploy/pages/agent-files.ts). -->
 <section id="prompts" class="prose">
 <h2>Copy the prompt</h2>
 <p class="note">One prompt for any agent: it covers editing as Markdown, through the engine and over MCP, and working in the repository.</p>
+<p class="note">Your agent can also fetch it: <a href="../agents.md">agents.md</a> is this prompt, <a href="../setup.md">setup.md</a> has the setup steps with a check after each, and <a href="../llms.txt">llms.txt</a> lists every docs page. Each page has a Markdown copy at the same address, ending in <code>.md</code> instead of <code>.html</code>.</p>
 <div class="code-panel">
-<div class="code-head"><span class="code-label">molat-agent-prompt.md</span><button type="button" class="button button-small" data-copy-target="agent-prompt" data-js-only hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg><span data-copy-label>Copy prompt</span></button></div>
-<pre id="agent-prompt" class="wrap">You are working with Molat, a rich-text editor. Documents are trees of blocks, and every block has a stable id. Address blocks by id, never by position.
-
-## Editing a document as Markdown
-Molat Markdown is CommonMark plus GFM tables, task lists and strikethrough. Every block ends with an HTML comment holding its id, like &lt;!-- b:p1 --&gt;. A path like &lt;!-- b:l1/i1/p2 --&gt; names the containers that start on that line, outermost first; the last id is the block's own.
-- Keep every id comment exactly as it is, on the same block. When you move a block, move its comment with it.
-- Do not invent ids. Leave a new block without a comment; Molat gives it a fresh id.
-- Never copy an id onto a second block. A repeated id is ignored and that block gets a new one.
-- Change only the blocks you were asked to change, and return the whole document.
-
-## Editing through code (@molat/engine)
-- Create a headless editor: createEditor({ doc, actor }), where actor is { kind: &quot;agent&quot;, id, model, runId }, so every edit shows who made it.
-- Make each logical change one Transaction: { ops, actor }, applied with editor.apply(transaction). It is undone as one step.
-- Operations: insert_inline, remove_inline, add_mark, remove_mark, insert_block, remove_block, move_block, set_block, split_block, merge_block.
-- When your ops come from an earlier read, guard them: expectedBlocks: { [blockId]: blockHash(block) }. On error code &quot;version_conflict&quot;, read the document again and recompute.
-- Every call returns a Result. On { ok: false }, read error.code, error.message and error.fix, and follow the fix. Never catch and ignore it.
-- Undo is per actor: your transactions are undone separately from the user's.
-- Check links and image URLs with isSafeLinkUrl and isSafeImageUrl before you insert them.
-
-## Editing over MCP (molat-server)
-- Each document has an endpoint: POST /mcp/&lt;documentId&gt; with Authorization: Bearer &lt;token&gt;. Call tools/list to see the tools your token may use.
-- Read before you edit: read_document and search_document return each block's hash. Pass those hashes in expectedBlocks with every edit; on &quot;version_conflict&quot;, read again and retry.
-- not_saved means the edit was applied and will be stored; do not repeat it. document_unavailable means read the document again before you retry.
-
-## Changing Molat itself
-If you are working in the Molat repository, read AGENTS.md first and follow it: nothing from Tiptap or ProseMirror, one issue per PR, tests with every change, and run only the narrowest test.</pre>
+<div class="code-head"><span class="code-label">agents.md</span><button type="button" class="button button-small" data-copy-target="agent-prompt" data-js-only hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg><span data-copy-label>Copy prompt</span></button></div>
+<pre id="agent-prompt" class="wrap" data-setup-prompt></pre>
 </div>
 </section>
 
