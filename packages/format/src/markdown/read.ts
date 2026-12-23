@@ -499,7 +499,7 @@ class MarkdownReader {
       const { name, attribs } = tag;
       if (name === "br") {
         endRun();
-        content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+        content.push(withMarks({ type: "hard_break" }, runMarks(marks)));
       } else if (name === "img") {
         const extra = readJsonObject(attribs["data-attrs"]) ?? {};
         for (const key of ["width", "height"] as const) {
@@ -512,7 +512,7 @@ class MarkdownReader {
         const attrs = readJsonObject(attribs["data-attrs"]);
         const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
         endRun();
-        content.push(withMarks(atom, [...marks, ...tagMarks()]));
+        content.push(withMarks(atom, runMarks(marks)));
         if (!/\/>$/.test(value.trim())) atomDepth = 1;
       } else if (!voidElements.has(name) && !/\/>$/.test(value.trim()) && tagStack.length < maxDepth) {
         // Void and self-closed tags never hold text, so they don't open. Past maxDepth open tags,
@@ -542,7 +542,7 @@ class MarkdownReader {
         case "inlineMath":
           if (atomDepth > 0) return;
           endRun();
-          content.push(withMarks({ type: "math", attrs: { tex: node.value } }, [...marks, ...tagMarks()]));
+          content.push(withMarks({ type: "math", attrs: { tex: node.value } }, runMarks(marks)));
           return;
         case "inlineCode":
           return pushText(node.value, [...marks, mark("code")]);
@@ -555,7 +555,7 @@ class MarkdownReader {
         case "break":
           if (atomDepth === 0) {
             endRun();
-            content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+            content.push(withMarks({ type: "hard_break" }, runMarks(marks)));
           }
           return;
         case "link":
