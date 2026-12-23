@@ -67,3 +67,18 @@ test("the presenter frames are 16:9", async ({ context }) => {
     expect(box.width / box.height, selector).toBeCloseTo(16 / 9, 1);
   }
 });
+
+test("slides are readable in the light theme, and show charts", async ({ context }) => {
+  const { presenter } = await openPages(context);
+  await presenter.evaluate(() => {
+    window.molatPresenter.element.setAttribute("theme", "light");
+    window.molatPresenter.editor.apply({
+      ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "chart", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"] }, csv: "Region,Sales\nNorth,120\nSouth,80\n" } } }],
+      actor: { kind: "agent", id: "e2e" },
+    });
+  });
+  const current = presenter.locator(".molat-presenter-current-slide .molat-slide");
+  await expect(current).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(current.locator("h1")).toHaveCSS("color", "rgb(28, 28, 30)");
+  await expect(current.locator("molat-chart svg")).toBeVisible();
+});
