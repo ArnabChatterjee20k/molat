@@ -1,6 +1,6 @@
 // Molat Doc → .pptx (PresentationML, ECMA-376 transitional). Slides come from toSlides: one per
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
-import { resolveChartSources } from "@molat/charts";
+import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
 import { isTextRun, withSuggestionsResolved } from "@molat/engine";
@@ -41,6 +41,12 @@ export interface PptxExportOptions {
   /** Top-level blocks of this type are speaker notes, written to each slide's notes page. Default "notes". */
   readonly notesType?: string;
   /**
+   * Loads the data of a chart that keeps it in an uploaded file, such as `fetchChartData` from `@molat/charts`. By
+   * default nothing is fetched, and such a chart is written as its title; so is one whose file fails to load, or past
+   * `MAX_CHART_FILES`, `MAX_CHART_FILES_LENGTH` or `CHART_FILES_TIMEOUT_MS`.
+   */
+  readonly loadChartFile?: LoadChartFile;
+  /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only. When it returns
    * null, the picture links to `src` instead, unless `src` is a `data:` URL: then it is left out. Sources
    * that fail `isSafeImageUrl` (as written or with character references decoded) or name a network
@@ -79,6 +85,7 @@ const smallestTextScale = 0.5;
 type ImagePart = { readonly kind: "embedded"; readonly target: string } | { readonly kind: "linked"; readonly target: string };
 
 interface PackageContext {
+  readonly chartFiles: LoadedChartFiles;
   readonly images: Map<string, ImagePart>;
   readonly imagePixelSizes: Map<string, { width: number; height: number } | null>;
   readonly media: Map<string, Uint8Array>;
@@ -127,6 +134,8 @@ interface SlideContent {
 
 /** What is left of the deck's limits on charts and tables. */
 interface DrawingBudget {
+  /** The data of charts that keep it in a file. */
+  readonly chartFiles: LoadedChartFiles;
   charts: number;
   chartShapes: number;
   chartCsvLength: number;
@@ -137,13 +146,15 @@ interface DrawingBudget {
 export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
   const level = options.headingLevel;
   // A chart that follows a table is drawn with the table's data as it is now.
-  const slides = toSlides(resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original")), {
+  const written = resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original"));
+  const chartFiles = await loadChartFiles(written.blocks, options.loadChartFile);
+  const slides = toSlides(written, {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
-  const budget: DrawingBudget = { charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
+  const budget: DrawingBudget = { chartFiles, charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
   const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(slide.notes, notesSize, null) }));
-  const ctx: PackageContext = { images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
+  const ctx: PackageContext = { chartFiles, images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
     contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),
     ctx,
@@ -316,7 +327,7 @@ function spendOnChart(block: Block, budget: DrawingBudget): boolean {
   if (budget.charts <= 0 || budget.chartShapes <= 0 || length > budget.chartCsvLength) return false;
   budget.charts--;
   budget.chartCsvLength -= length;
-  const chart = renderedChart(block);
+  const chart = renderedChart(block, undefined, budget.chartFiles);
   if (!chart) return false;
   const shapes = chart.svg.match(/<(?:rect|circle|line|path|text)\b/g)?.length ?? 0;
   const fits = shapes <= budget.chartShapes;
@@ -538,7 +549,7 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
       if (figure.kind === "table") {
         shapes += tableXml(figure.table, box, size, ++shapeId, (lines, isHeader) => lines.map((line) => paragraphXml(cellLine(line, size, isHeader), rels, 0)).join(""));
       } else if (figure.kind === "chart") {
-        const chart = renderedChart(figure.block, box);
+        const chart = renderedChart(figure.block, box, ctx.chartFiles);
         if (chart) shapes += chartXml(chart, box, () => ++shapeId);
       } else {
         shapes += pictureXml(++shapeId, figure.block, box, rels, ctx);

@@ -1,6 +1,6 @@
 // A chart block on a slide: a group of PowerPoint shapes and text boxes made from the charts package's own drawing, so it
 // shows in every program that opens a .pptx and stays sharp at any size.
-import { chartDrawing, ChartError, chartSizeIn, type ChartType, type DrawingStep, type DrawnShape, type DrawnText, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type RenderedChart } from "@molat/charts";
+import { chartDrawing, ChartError, chartSizeIn, chartTableOf, type ChartType, type DrawingStep, type DrawnShape, type DrawnText, type LoadedChartFiles, renderChart, type RenderedChart } from "@molat/charts";
 import type { Block } from "@molat/engine";
 import { el, escapeText } from "../xml.ts";
 import type { Box } from "./layout.ts";
@@ -9,11 +9,10 @@ import type { Box } from "./layout.ts";
 const emuPerSizeUnit = 127;
 
 /** The chart drawn to fill `space`, or at its own size without one; null when its data or spec can't be drawn. Errors other than ChartError are not hidden. */
-export function renderedChart(block: Block, space?: Box): RenderedChart | null {
-  const { spec, csv } = block.attrs ?? {};
-  if (typeof csv !== "string" || csv.length > MAX_INLINE_CSV_LENGTH) return null;
+export function renderedChart(block: Block, space?: Box, files?: LoadedChartFiles): RenderedChart | null {
+  const spec = block.attrs?.spec;
   try {
-    const table = readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+    const table = chartTableOf(block, files);
     const type = (spec as { type?: ChartType } | null | undefined)?.type;
     return renderChart(table, spec, { background: false, ...(space ? chartSizeIn(type, { width: space.cx, height: space.cy }) : {}) });
   } catch (error) {

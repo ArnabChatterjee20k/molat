@@ -1,5 +1,5 @@
 // Molat Doc → PDF: load images, lay out blocks, split into pages, add header and footer, write the file.
-import { resolveChartSources } from "@molat/charts";
+import { loadChartFiles, type LoadChartFile, resolveChartSources } from "@molat/charts";
 import type { Block, Doc } from "@molat/engine";
 import { isSafeImageUrl, withSuggestionsResolved } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
@@ -53,6 +53,12 @@ export interface PdfExportOptions {
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
   /**
+   * Loads the data of a chart that keeps it in an uploaded file, such as `fetchChartData` from `@molat/charts`. By
+   * default nothing is fetched, and such a chart is written as its title; so is one whose file fails to load, or past
+   * `MAX_CHART_FILES`, `MAX_CHART_FILES_LENGTH` or `CHART_FILES_TIMEOUT_MS`.
+   */
+  readonly loadChartFile?: LoadChartFile;
+  /**
    * Called once for each image `src` drawn as a placeholder box (with its alt text, tagged as a Figure) instead of
    * the image: unsafe or missing source, not loaded, not PNG or JPEG, a PNG over `maxPixels`, past the export's
    * work budget (`maxImageWork`) or image count (`maxImages`), or data that turned out unreadable while writing.
@@ -99,9 +105,10 @@ export async function exportPdf(input: Doc, options: PdfExportOptions = {}): Pro
   const alts = imageAlts(doc.blocks);
   const reportSkipped = (src: string, reason: ImageSkipReason) => options.onImageSkipped?.({ src, alt: alts.get(src), reason });
   const { sources, decoders, embedded } = await loadImages(doc.blocks, options.loadImage ?? fromDataUrl, reportSkipped);
+  const chartFiles = await loadChartFiles(doc.blocks, options.loadChartFile);
 
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
-  const { fragments, root } = layoutBlocks(doc.blocks, { fonts, images: sources, ...column, fontSize });
+  const { fragments, root } = layoutBlocks(doc.blocks, { fonts, images: sources, chartFiles, ...column, fontSize });
   const pages = paginate(fragments, column.height);
 
   const pageItems: PageItem[][] = pages.map((placed, index) => {

@@ -4,6 +4,7 @@ import { tableGrid, type GridCell, type TableGrid } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
 import { colors, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
+import type { LoadedChartFiles } from "@molat/charts";
 import { chartFallbackText, chartPaints, chartPicture, maxChartSvgLength, maxCharts } from "./chart.ts";
 
 /** A node of the tagged-PDF structure tree: a heading, paragraph, list, figure… */
@@ -86,6 +87,8 @@ export interface BlockLayoutInput {
   readonly pictureScale?: number;
   /** On a slide, a chart is drawn as wide as the column and this high, in points, with labels to match. By default it keeps its own size. */
   readonly chartHeight?: number;
+  /** The data of charts that keep it in a file. */
+  readonly chartFiles?: LoadedChartFiles;
 }
 
 /** Where blocks go: their left edge, width, the quote bars beside them, and how they are set. */
@@ -440,7 +443,7 @@ function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode)
   const share = flow.input.pictureScale ?? 1;
   const { chartHeight } = flow.input;
   const space = chartHeight === undefined ? undefined : { width: place.width, height: chartHeight * share };
-  let picture = flow.chartCount < maxCharts ? chartPicture(block, space) : null;
+  let picture = flow.chartCount < maxCharts ? chartPicture(block, space, flow.input.chartFiles) : null;
   if (picture && flow.chartSvgLength + picture.svg.length > maxChartSvgLength) picture = null;
   if (!picture) {
     const text = chartFallbackText(block);

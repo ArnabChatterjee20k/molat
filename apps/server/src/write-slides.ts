@@ -3,12 +3,15 @@
 import { writeFileSync } from "node:fs";
 import { setPriority } from "node:os";
 import { buffer } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import * as Y from "yjs";
 import { exportPptx } from "@molat/convert";
 import { defaultSchemaSpec, type Doc } from "@molat/engine";
 import { checkExportSize, PdfExportError } from "@molat/pdf";
 import { readDoc } from "@molat/sync";
+import type { LoadChartFile } from "@molat/charts";
+import { publicChartFiles } from "./chart-files.ts";
 import { refusalExitCodes, type SlidesOptions } from "./slides-writer.ts";
 
 // The rooms come first, for the processor and when memory runs out. Neither is needed to write the deck.
@@ -30,7 +33,8 @@ async function readDocument(): Promise<Doc> {
   return readDoc(ydoc, defaultSchemaSpec);
 }
 
-async function writeSlides(options: SlidesOptions): Promise<void> {
+/** Writes the deck. `loadChartFile` is used only when the options ask for chart files. */
+export async function writeSlides({ hasChartFiles, ...options }: SlidesOptions, loadChartFile: LoadChartFile = publicChartFiles()): Promise<void> {
   const doc = await readDocument();
   try {
     // The same caps as the PDF exports: nesting and text that layout and writing pay for.
@@ -40,7 +44,7 @@ async function writeSlides(options: SlidesOptions): Promise<void> {
     process.exitCode = refusalExitCodes[error.code];
     return;
   }
-  process.stdout.write(await exportPptx(doc, options));
+  process.stdout.write(await exportPptx(doc, { ...options, ...(hasChartFiles ? { loadChartFile } : {}) }));
 }
 
-await writeSlides(JSON.parse(process.argv[2]!) as SlidesOptions);
+if (process.argv[1] === fileURLToPath(import.meta.url)) await writeSlides(JSON.parse(process.argv[2]!) as SlidesOptions);

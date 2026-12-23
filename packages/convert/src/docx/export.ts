@@ -1,5 +1,5 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
-import { resolveChartSources } from "@molat/charts";
+import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, MAX_BLOCK_DEPTH, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
@@ -48,6 +48,12 @@ export interface DocxExportOptions {
    * network path is never loaded or linked. Images whose format Word cannot hold are left out too.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
+  /**
+   * Loads the data of a chart that keeps it in an uploaded file, such as `fetchChartData` from `@molat/charts`. By
+   * default nothing is fetched, and such a chart is written as its title; so is one whose file fails to load, or past
+   * `MAX_CHART_FILES`, `MAX_CHART_FILES_LENGTH` or `CHART_FILES_TIMEOUT_MS`.
+   */
+  readonly loadChartFile?: LoadChartFile;
   /** Custom blocks (from `defineBlock`): each is written as a paragraph of its `toInlines`, e.g. an embed as a link. */
   readonly blocks?: readonly BlockDefinition[];
   /**
@@ -88,6 +94,8 @@ interface ExportContext {
   /** Charts written as pictures so far, and the relationship of the PNG stand-in they share (set by the first). */
   chartCount: number;
   chartStandInRelId: string | undefined;
+  /** The data of charts that keep it in a file. */
+  readonly chartFiles: LoadedChartFiles;
   readonly review: ReviewWriting;
 }
 
@@ -140,6 +148,7 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
     drawingCount: 0,
     chartCount: 0,
     chartStandInRelId: undefined,
+    chartFiles: await loadChartFiles(doc.blocks, options.loadChartFile),
     review: {
       threads: threadsById(options.threads ?? []),
       suggestionDates: new Map((options.suggestions ?? []).map((details) => [details.suggestion, details.createdAt])),
@@ -788,7 +797,7 @@ function highlightXml(color: unknown): { name?: string; fill?: string } {
  * has the numbers. A chart that can't be drawn, or past `maxCharts`, is written as its title.
  */
 function chartXml(block: Block, place: Placement, ctx: ExportContext): string {
-  const chart = ctx.chartCount < maxCharts ? chartForDocx(block) : null;
+  const chart = ctx.chartCount < maxCharts ? chartForDocx(block, ctx.chartFiles) : null;
   if (!chart) return paragraphXml([{ text: chartTitle(block) }], { place }, ctx);
   ctx.chartCount++;
   const addMedia = (bytes: Uint8Array, extension: string, mime: string): string => {
