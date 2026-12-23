@@ -422,7 +422,9 @@ describe("controls inside a text custom block's element", () => {
   });
 
   it("still handles paste and cut targeted at the element while the editor has focus", () => {
-    const { editor, element } = mountCallout();
+    const { el, editor, element } = mountCallout();
+    view!.focus();
+    expect(el.contains(document.activeElement)).toBe(true);
     const pasted = new Event("paste", { bubbles: true, composed: true, cancelable: true });
     Object.defineProperty(pasted, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? "X" : "") } });
     element.dispatchEvent(pasted);
@@ -436,6 +438,8 @@ describe("controls inside a text custom block's element", () => {
     Object.defineProperty(cut, "clipboardData", { value: { getData: () => "", setData: (type: string, value: string) => (copied[type] = value) } });
     element.dispatchEvent(cut);
     expect(cut.defaultPrevented).toBe(true);
+    expect(copied["text/plain"]).toBe("a");
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "Xb" }]);
   });
 
   it("leaves events from a part marked contenteditable=false to that part", () => {

@@ -2,7 +2,7 @@ import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, compareBlocks, firstTextIn, lastTextIn, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { contentLength } from "./inline.ts";
-import type { Doc, Point, Selection } from "./model.ts";
+import type { BlockId, Doc, Point, Selection } from "./model.ts";
 import type { Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 
@@ -123,19 +123,28 @@ export function mapSelection(selection: Selection, applied: AppliedOperation): S
 
 /**
  * Maps a selection through a run of applied operations, in order. Null when nothing selected survives.
- * Linear in the selection plus the run, unless many selected blocks merge: each such merge costs the selection's length.
+ * Linear in the selection plus the run.
  */
 export function mapSelectionThrough(selection: Selection, run: readonly AppliedOperation[]): Selection | null {
   if (run.length === 0) return selection;
   if (selection.kind === "text") return mapRangeThrough(selection, run);
-  let ids = new Set(selection.blockIds);
+  // Each id with its place in the order: a merge hands the place on to the block merged into.
+  const places = new Map<BlockId, number>();
+  for (const id of selection.blockIds) if (!places.has(id)) places.set(id, places.size);
+  let isReordered = false;
   for (let i = 0; i < run.length; i++) {
     const { op, removedIds, relocation } = run[i]!;
-    if (op.type === "merge_block" && ids.has(op.blockId)) ids = new Set(Array.from(ids, (id) => (id === op.blockId ? op.intoBlockId : id)));
-    if (removedIds) for (const id of removedIds) ids.delete(id);
-    if (ids.size === 0) return relocation ? mapSelectionThrough(caret(relocation), run.slice(i + 1)) : null;
+    const merged = op.type === "merge_block" ? places.get(op.blockId) : undefined;
+    if (op.type === "merge_block" && merged !== undefined) {
+      places.delete(op.blockId);
+      places.set(op.intoBlockId, Math.min(merged, places.get(op.intoBlockId) ?? merged));
+      isReordered = true;
+    }
+    if (removedIds) for (const id of removedIds) places.delete(id);
+    if (places.size === 0) return relocation ? mapSelectionThrough(caret(relocation), run.slice(i + 1)) : null;
   }
-  const blockIds = [...ids];
+  const blockIds = [...places.keys()];
+  if (isReordered) blockIds.sort((a, b) => places.get(a)! - places.get(b)!);
   if (blockIds.length === selection.blockIds.length && blockIds.every((id, i) => id === selection.blockIds[i])) return selection;
   return { kind: "blocks", blockIds };
 }

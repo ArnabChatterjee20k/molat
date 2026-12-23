@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlockSuggestions, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, textBlocks, validateDoc } from "../src/index.ts";
+import { applyOperation, blockHash, contentText, createEditor, createState, defaultSchema, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Block, BlockSuggestion, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -95,6 +95,16 @@ describe("block suggestions: reject all gives the original, accept all gives the
     ["<p>ab|</p><hr/><p>cd</p>", [["deleteForward"], ["deleteForward"]]],
     ["<bq><p>ab</p><hr/></bq><p>|cd</p>", [["deleteBackward"]]],
     ["<p>|</p><p>ab</p>", [["insertAtom", { type: "horizontal_rule" }]]],
+    ["<p>ab</p><p>c|d</p>", [["toggleContainer", { type: "blockquote" }]]],
+    ["<bq><p>a[b</p><p>c]d</p></bq><p>ef</p>", [["toggleContainer", { type: "blockquote" }]]],
+    ["<p>ab</p><p>c|d</p>", [["toggleList", { type: "bullet_list" }]]],
+    ["<p>a[b</p><p>c]d</p>", [["toggleList", { type: "task_list" }], ["insertText", { text: "X" }]]],
+    ["<ul><li><p>a|b</p></li></ul>", [["toggleList", { type: "bullet_list" }]]],
+    ["<ul><li><p>a|b</p></li><li><p>cd</p></li></ul>", [["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<ul><li><p>a|b</p><ul><li><p>cd</p></li></ul></li></ul>", [["splitBlock"]]],
+    ["<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", [["outdent"]]],
+    ["<bq><p>|ab</p><p>cd</p></bq>", [["deleteBackward"]]],
+    ["<bq><p>ab</p><p>|</p></bq>", [["splitBlock"], ["insertText", { text: "x" }]]],
   ];
   for (const [text, steps] of cases) {
     it(`${steps.map(([command]) => command).join(", ")} on ${text}`, () => {
@@ -124,6 +134,8 @@ function selectBlocks(editor: Editor, blockIds: string[]): void {
 }
 
 const removedIds = (doc: Doc) => findBlockSuggestions(doc).filter((found) => found.kind === "remove").map((found) => found.blockId);
+
+const rowsOf = (table: Block) => table.children!.filter((child) => child.type === "table_row");
 
 describe("suggested removal of whole blocks (#543)", () => {
   const three = "<p>ab</p><h2>cd</h2><p>ef</p>";
@@ -187,11 +199,62 @@ describe("suggested removal of whole blocks (#543)", () => {
     const editor = createEditor({ doc, selection: caretAt("px", 0), actor: user, now: () => 0 });
     expectOk(editor.run("setSuggesting", { on: true }));
     const before = editor.doc;
-    for (const command of ["deleteRow", "deleteColumn"]) expect(codeOf(editor.run(command)), command).toBe("suggestion_unsupported");
+    const refusals: [string, Record<string, unknown>?][] = [["deleteRow"], ["deleteColumn"], ["insertRowAfter"], ["insertColumnAfter"], ["mergeCells", { cellIds: doc.blocks.flatMap((block) => (block.id === "t" ? rowsOf(block).flatMap((row) => row.children!.map((cell) => cell.id)) : [])) }]];
+    for (const [command, args] of refusals) {
+      expect(editor.run(command, args), command).toMatchObject({ ok: false, error: { code: "suggestion_unsupported", message: expect.stringContaining("the structure of a table") } });
+    }
     expect(editor.doc).toBe(before);
     expectOk(editor.run("deleteTable"));
     expect(removedIds(editor.doc)).toEqual(["t"]);
     expect(resolveAll(editor.doc, false)).toEqual(before);
+  });
+
+  it("a pasted or inserted table is one suggested new block: accepting keeps all of it, rejecting takes all of it", () => {
+    const pasted = anchoredTable([["x", "y"], ["z", "w"]]);
+    const inserts: [string, (editor: Editor) => unknown][] = [
+      ["insertContent", (editor) => expectOk(editor.run("insertContent", { blocks: [{ id: "s", type: "paragraph", content: [{ text: "S" }] }, pasted, { id: "e", type: "paragraph", content: [{ text: "E" }] }] }))],
+      ["insertTable", (editor) => expectOk(editor.run("insertTable", { rows: 2, columns: 2 }))],
+    ];
+    for (const [name, insert] of inserts) {
+      const editor = editorOn("<p>a|b</p>");
+      const original = editor.doc;
+      insert(editor);
+      const table = editor.doc.blocks.find((block) => block.type === "table")!;
+      expect(table.suggestion?.kind, name).toBe("insert");
+      expect(tableGrid(table).ok, name).toBe(true);
+      // Changes the author makes in it belong to it, its structure too.
+      const cellText = table.children!.find((child) => child.type === "table_row")!.children![0]!.children![0]!.id;
+      expectOk(editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: { blockId: cellText, offset: 0 }, head: { blockId: cellText, offset: 0 } } }));
+      expectOk(editor.run("insertText", { text: "new " }));
+      for (const command of ["insertRowAfter", "insertColumnAfter", "toggleHeaderRow", "deleteColumn"]) expectOk(editor.run(command));
+      expect(findBlockSuggestions(editor.doc).filter((found) => found.blockId !== table.id && found.blockId.startsWith(table.id)), name).toEqual([]);
+      expect(resolveAll(editor.doc, false), name).toEqual(original);
+      const accepted = resolveAll(editor.doc, true);
+      const { suggestion: _gone, ...kept } = editor.doc.blocks.find((block) => block.id === table.id)!;
+      expect(accepted.blocks.find((block) => block.id === table.id), name).toEqual(kept);
+      expect(suggestionIds(accepted), name).toEqual([]);
+      // Someone else can suggest text in it, but no rows or columns.
+      const other = createEditor({ doc: editor.doc, selection: caretAt(cellText, 0), actor: { kind: "user", id: "other" }, now: () => 0 });
+      expectOk(other.run("setSuggesting", { on: true }));
+      expect(codeOf(other.run("insertRowAfter")), name).toBe("suggestion_unsupported");
+      expectOk(other.run("insertText", { text: "o" }));
+      expect(resolveAll(other.doc, false), name).toEqual(original);
+    }
+  });
+
+  it("merging cells is refused in terms of the table, with text in them and without, and works in the author's own new table", () => {
+    const filled = docWith(anchoredTable([["x", "y"]]));
+    const empty = JSON.parse(JSON.stringify(filled).replaceAll(/\{"text":"[xy]"\}/g, "")) as Doc;
+    for (const doc of [filled, empty]) {
+      const editor = createEditor({ doc, actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      const refused = editor.run("mergeCells", { cellIds: ["x", "y"] });
+      expect(refused.ok ? "" : refused.error.message).toContain("changing the structure of a table");
+      expect(editor.doc).toEqual(doc);
+      expectOk(editor.run("insertTable", { rows: 1, columns: 2 }));
+      const table = editor.doc.blocks.find((block) => block.suggestion?.kind === "insert")!;
+      expectOk(editor.run("mergeCells", { cellIds: table.children!.flatMap((row) => row.children ?? []).map((cell) => cell.id) }));
+    }
   });
 
   it("removing all of a cell's blocks leaves it a suggested empty line", () => {
@@ -311,14 +374,20 @@ describe("suggested removal of whole blocks (#543)", () => {
     expect(outline(resolveAll(alsoRemoved.editor.doc, true))).toEqual(["ij"]);
   });
 
-  it("with everything before it in its quote or item suggested for removal, Backspace never joins text outside (#722)", () => {
+  it("with everything before it in its quote or item suggested for removal, Backspace moves it out as in a direct edit, never joining text outside (#722)", () => {
     for (const text of ["<p>ab</p><bq><p>cd</p><p>|ef</p></bq>", "<p>ab</p><ul><li><p>cd</p><p>|ef</p></li></ul>", "<p>ab</p><bq><bq><p>cd</p></bq><p>|ef</p></bq>"]) {
-      const editor = editorOn(text);
-      expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: findText(editor.doc, "cd").id }], actor: user }));
-      const before = editor.doc;
-      // The direct edit moves the block out of the quote or item, which can't be suggested yet.
-      expect(codeOf(editor.run("deleteBackward")), text).toBe("suggestion_unsupported");
-      expect(editor.doc).toEqual(before);
+      const steps = (isSuggesting: boolean) => {
+        const editor = editorOn(text, user, isSuggesting);
+        const cd = findText(editor.doc, "cd").id;
+        const holder = findPlace(editor.doc, cd)!.parentId!;
+        expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: findBlock(editor.doc, holder)!.children!.length === 1 ? holder : cd }], actor: user }));
+        expectOk(editor.run("deleteBackward"));
+        return editor.doc;
+      };
+      const suggested = steps(true);
+      expect(kinds(suggested).sort(), text).toEqual(["move", "remove", "remove"]);
+      expect(render(resolveAll(suggested, true)), text).toBe(render(steps(false)));
+      expect(resolveAll(suggested, false), text).toEqual(editorOn(text, user, false).doc);
     }
   });
 
@@ -688,9 +757,10 @@ describe("text joined into a suggested new block is never removed with it", () =
     for (const [command, args] of [["deleteSelection", undefined], ["insertText", { text: "z" }]] as const) {
       const direct = createEditor({ doc: editor.doc, selection: range, actor: user, now: () => 0 });
       expectOk(direct.run(command, args));
+      // What is typed directly is no part of the suggested quote, so it stays when that is rejected.
       expect(kinds(direct.doc)).toEqual(["insert"]);
       expect(validateDoc(direct.doc, direct.schema).ok).toBe(true);
-      resolveAll(direct.doc, false);
+      expect([...textBlocks(resolveAll(direct.doc, false))].map((block) => contentText(block.content!)).join("")).toBe(command === "insertText" ? "z" : "");
     }
   });
 
@@ -713,18 +783,21 @@ describe("the block suggestion field", () => {
     expect(isBlockSuggestion({ kind: "insert", suggestion: "s", author })).toBe(true);
     expect(isBlockSuggestion({ kind: "join", suggestion: "s", author })).toBe(true);
     expect(isBlockSuggestion({ kind: "remove", suggestion: "s", author })).toBe(true);
+    expect(isBlockSuggestion({ kind: "insert", suggestion: "s", author, holdsKept: true })).toBe(true);
     expect(isBlockSuggestion({ kind: "split", suggestion: "s", author, from: "b1" })).toBe(true);
     expect(isBlockSuggestion({ kind: "set", suggestion: "s", author, previous: { blockType: "heading", attrs: { level: 1 } } })).toBe(true);
     for (const bad of [
       null,
       "insert",
-      { kind: "move", suggestion: "s", author },
       { kind: "insert", suggestion: "bad id", author },
       { kind: "insert", suggestion: "s", author: { kind: "robot", id: "x" } },
       { kind: "insert", suggestion: "s", author, extra: 1 },
       { kind: "split", suggestion: "s", author },
       { kind: "split", suggestion: "s", author, from: "$root" },
       { kind: "join", suggestion: "s", author, from: "b1" },
+      { kind: "move", suggestion: "s", author },
+      { kind: "insert", suggestion: "s", author, holdsKept: false },
+      { kind: "move", suggestion: "s", author, from: "b1", holdsKept: true },
       { kind: "remove", suggestion: "s", author, from: "b1" },
       { kind: "remove", suggestion: "s", author, previous: { blockType: "p" } },
       { kind: "set", suggestion: "s", author },

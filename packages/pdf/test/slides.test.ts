@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Block, Doc } from "@molat/engine";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
-import { exportSlidesPdf, slidePageSize, type SkippedImage } from "../src/index.ts";
+import { exportPdf, exportSlidesPdf, slidePageSize, type SkippedImage } from "../src/index.ts";
 import { doc, h, hr, image, p, pngDataUrl, text, ul, li } from "./kit.ts";
 import { imageObjects, pageContents, readPdf } from "./read-pdf.ts";
 
@@ -164,4 +164,13 @@ describe("exportSlidesPdf on worst-case input", () => {
     expect(large.result).toMatchObject({ name: "PdfExportError", code: "too_large" });
     expect(large.ms).toBeLessThan(timeBudgetMs());
   });
+});
+
+it("leaves out the empty blocks that keep the former places of blocks suggested to move, on slides and pages (#543)", async () => {
+  const moved: Block = { ...p(text("moved")), suggestion: { kind: "move", suggestion: "s1", author: { kind: "user", id: "u1" }, from: "spot" } };
+  const spot: Block = { ...p(), id: "spot", suggestion: { kind: "remove", suggestion: "s1", author: { kind: "user", id: "u1" }, moved: moved.id } };
+  const [a, b] = [p(text("a")), p(text("b"))];
+  const contents = async (bytes: Uint8Array) => pageContents(bytes);
+  expect(await contents(await exportSlidesPdf(doc(a, spot, moved, b)))).toEqual(await contents(await exportSlidesPdf(doc(a, moved, b))));
+  expect(await contents(await exportPdf(doc(a, spot, moved, b)))).toEqual(await contents(await exportPdf(doc(a, moved, b))));
 });

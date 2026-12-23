@@ -1,5 +1,5 @@
 import type { CommentAnchor, CommentStore, CommentThread } from "@molat/backend";
-import { mapPoint, textBlocks, type Doc, type EditorChange, type EditorController, type Operation, type Point, type Selection } from "@molat/engine";
+import { findCommentThreads, mapPoint, textBlocks, type Doc, type EditorChange, type EditorController, type Operation, type Point, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { authorLabel, textElement, timeElement } from "./comment-view.ts";
 import { commentThreadsAt, quoteSelection, threadSelection } from "./comment-text.ts";
@@ -18,57 +18,82 @@ type PopoverElement = HTMLElement & {
 /** A thread id the engine accepts, for asking whether the selection could be commented on before a thread exists. */
 const PLACEHOLDER_THREAD = "new-thread";
 
-/** What the popover shows: a form for a new thread on the selected words, or the threads at the caret. */
-type Shown = Composing | { readonly kind: "threads"; readonly caretKey: string };
+/** What the popover is open for, from when it opens until it closes or shows something else: a new thread being written, or the threads at the caret. */
+type Visit = Draft | { readonly kind: "threads"; readonly caretKey: string };
 
 /**
- * A new thread being written. `selection` follows the words through every edit made meanwhile, by anyone,
- * so the mark lands on the words the comment was written for; null once they are gone.
+ * A new thread being written, with its own form: words typed are never lost, also when the popover closes or
+ * other words are commented on meanwhile. `selection` follows the words through every edit made meanwhile, by
+ * anyone, so the mark lands on the words the comment was written for; null once they are gone.
  */
-interface Composing {
+interface Draft {
   readonly kind: "compose";
+  readonly root: HTMLFormElement;
+  readonly input: HTMLTextAreaElement;
+  readonly error: HTMLElement;
+  readonly submit: HTMLButtonElement;
+  readonly controller: EditorController;
   selection: Selection | null;
-  readonly anchor: CommentAnchor;
+  anchor: CommentAnchor;
   /** The selection runs from its head back to its anchor. */
   readonly isBackward: boolean;
-}
-
-/** A new thread being written. It outlives the popover closing, so words typed are never lost; `created` is set once the store has the thread. */
-interface Draft {
-  readonly key: string;
-  created: CommentThread | null;
+  /** Set once the store has the thread, with the text it was made from. */
+  created: { readonly thread: CommentThread; readonly typed: string } | null;
+  isBusy: boolean;
 }
 
 /** One thread in the popover: its comments, and the reply box that belongs to it. */
 interface ThreadSection {
+  readonly id: string;
   readonly root: HTMLElement;
   readonly list: HTMLElement;
+  /** One line on the thread itself, over its box: that it is loading, why that failed, that its words are gone. */
+  readonly status: HTMLElement;
   readonly input: HTMLTextAreaElement;
   readonly error: HTMLElement;
   readonly submit: HTMLButtonElement;
   readonly resolve: HTMLButtonElement;
-  thread: CommentThread;
+  /** Null until it is read, or when it couldn't be. */
+  thread: CommentThread | null;
+  /** What to say about reading it, until that succeeds. */
+  loadStatus: string | null;
+  /** The text no longer carries the thread. */
+  isDetached: boolean;
   isBusy: boolean;
 }
 
 const threadMarkup = `
   <section class="molat-comment-thread">
     <ol class="molat-comment-list"></ol>
+    <p class="molat-comment-status" role="status" hidden></p>
     <form class="molat-comment-form" novalidate>
       <textarea class="molat-comment-input" aria-label="Reply" placeholder="Reply" rows="2"></textarea>
       <p class="molat-comment-error" hidden></p>
       <div class="molat-comment-actions">
         <button type="submit" class="molat-comment-button" data-primary>Reply</button>
-        <button type="button" class="molat-comment-button" data-action="resolve">Resolve</button>
+        <button type="button" class="molat-comment-button" data-action="resolve" hidden>Resolve</button>
       </div>
     </form>
   </section>
 `;
 
+const draftMarkup = `
+  <form class="molat-comment-form" data-compose novalidate>
+    <textarea class="molat-comment-input" aria-label="Comment" placeholder="Add a comment" rows="3"></textarea>
+    <p class="molat-comment-error" hidden></p>
+    <div class="molat-comment-actions">
+      <button type="submit" class="molat-comment-button" data-primary>Comment</button>
+    </div>
+  </form>
+`;
+
 const messages = {
+  loading: "Loading comments…",
+  wordsRemoved: "The commented words were removed from the text. You can still reply, or copy what you wrote.",
   emptyComment: "Write a comment first.",
   emptyReply: "Write a reply first.",
-  notAnchored: "The comment is saved, but the words it belongs to changed. It is listed in the comments panel.",
+  threadGone: "This comment thread no longer exists.",
+  notAnchored: "The comment is saved, but its words couldn't be marked. Try again, or find it listed in the comments panel.",
 };
 
 /**
@@ -83,17 +108,25 @@ export class MolatCommentPopover extends EditorElement {
   #store: CommentStore | null = null;
   #documentId: string | null = null;
   #source: { readonly list: DocumentThreads; readonly stop: () => void } | null = null;
-  #shown: Shown | null = null;
-  /** The newest form for a new thread, kept following edits until its mark is on, even after the popover closed. */
-  #composing: Composing | null = null;
-  #draft: Draft | null = null;
+  #shown: Visit | null = null;
+  /** New threads being written or on their way to the store. */
+  readonly #drafts = new Set<Draft>();
   /** The threads at the caret the person dismissed the popover over, so it stays closed until the caret moves to other text. */
   #dismissedFor: string | null = null;
   /** The text the popover sits beside; null for the selection. */
   #target: Selection | null = null;
   /** The newest request for threads; an answer to an older one is dropped. */
   #request = 0;
-  #isCreating = false;
+  /** The threads being read; null when none are. */
+  #loading: readonly string[] | null = null;
+  /** The popover itself is moving the selection: nothing opens or closes over it. */
+  #isPlacingCaret = false;
+  /** Whether the form with the focus was in view when it was last looked at: a person who scrolled away from it stays there. */
+  #isFormInView = false;
+  /** The popover's size and that of what is in it, when it was last looked at. */
+  #lastSize = "";
+  /** The box an input method is composing in. */
+  #composition: { readonly box: EventTarget | null; readonly ended: Promise<void>; readonly end: () => void } | null = null;
   #events: AbortController | null = null;
   readonly #sections = new Map<string, ThreadSection>();
 
@@ -105,10 +138,6 @@ export class MolatCommentPopover extends EditorElement {
   #parts!: {
     popover: PopoverElement;
     content: HTMLElement;
-    compose: HTMLFormElement;
-    composeInput: HTMLTextAreaElement;
-    composeError: HTMLElement;
-    composeSubmit: HTMLButtonElement;
     threads: HTMLElement;
     loadError: HTMLElement;
   };
@@ -172,20 +201,35 @@ export class MolatCommentPopover extends EditorElement {
     const selection = controller.selection;
     const anchor = quoteSelection(controller.doc, selection);
     if (!anchor) return false;
-    const { composeInput, composeError } = this.#parts;
     // Asking again for the same words keeps what was typed; other words start a new comment.
-    const key = JSON.stringify(selection);
-    if (this.#draft?.key !== key) {
-      this.#draft = { key, created: null };
-      composeInput.value = "";
+    let draft = [...this.#drafts].find((kept) => kept.controller === controller && kept.selection !== null && isSameWords(kept.selection, selection));
+    if (!draft) this.#drafts.add((draft = this.#draftFor(controller, selection, anchor)));
+    else if (!draft.isBusy && !draft.created) draft.anchor = anchor;
+    for (const other of this.#drafts) {
+      if (other !== draft && !other.isBusy && (other.input.value === "" || other.selection === null)) this.#dropDraft(other);
     }
-    this.#showError(composeError, null);
-    const composing: Composing = { kind: "compose", selection, anchor, isBackward: isBackwardSelection(controller.doc, selection) };
-    this.#shown = composing;
-    this.#composing = composing;
+    const inPlace = this.#parts.content.querySelector("form[data-compose]");
+    if (inPlace !== draft.root) {
+      inPlace?.remove();
+      this.#parts.loadError.before(draft.root);
+    }
+    this.#showError(draft.error, null);
+    this.#cancelLoad();
+    this.#shown = draft;
     this.#target = selection;
     this.#showView("compose");
     this.#open(true);
+    return true;
+  }
+
+  /**
+   * Opens a thread whose words are gone from the text when a reply to it is still unsent, with the focus in its
+   * box: there are no words left to open it from. Returns false when nothing is waiting there.
+   */
+  openUnsentReply(thread: string): boolean {
+    const controller = this.controller;
+    if (!controller || !this.#parts || !this.isAvailable || !this.#sections.get(thread)?.input.value.trim()) return false;
+    void this.#showThreads(controller, [thread], true);
     return true;
   }
 
@@ -194,46 +238,58 @@ export class MolatCommentPopover extends EditorElement {
       <ui-popover class="molat-comment-popover">
         <ui-popover-content class="molat-popup molat-comment-popover-content" aria-label="Comments"
           side="bottom" side-offset="8" collision-padding="8" initial-focus="none" final-focus="none">
-          <form class="molat-comment-form" data-compose novalidate hidden>
-            <textarea class="molat-comment-input" aria-label="Comment" placeholder="Add a comment" rows="3"></textarea>
-            <p class="molat-comment-error" hidden></p>
-            <div class="molat-comment-actions">
-              <button type="submit" class="molat-comment-button" data-primary>Comment</button>
-            </div>
-          </form>
-          <p class="molat-comment-error" data-load hidden></p>
+          <p class="molat-comment-error" data-load tabindex="-1" hidden></p>
           <div class="molat-comment-threads"></div>
         </ui-popover-content>
       </ui-popover>
     `);
-    const compose = this.querySelector<HTMLFormElement>("form[data-compose]")!;
     this.#parts = {
       popover: this.querySelector("ui-popover")!,
       content: this.querySelector("ui-popover-content")!,
-      compose,
-      composeInput: compose.querySelector("textarea")!,
-      composeError: compose.querySelector(".molat-comment-error")!,
-      composeSubmit: compose.querySelector("button[type=submit]")!,
       threads: this.querySelector(".molat-comment-threads")!,
       loadError: this.querySelector(".molat-comment-error[data-load]")!,
     };
     const { popover, content, threads } = this.#parts;
 
-    compose.addEventListener("submit", (event) => {
+    content.addEventListener("submit", (event) => {
       event.preventDefault();
-      void this.#create();
-    });
-    threads.addEventListener("submit", (event) => {
-      event.preventDefault();
+      const draft = [...this.#drafts].find(({ root }) => root === event.target);
       const section = this.#sectionOf(event.target);
-      if (section) void this.#reply(section);
+      if (draft) void this.#create(draft);
+      else if (section) void this.#reply(section);
     });
     threads.addEventListener("click", (event) => {
       if (!(event.target as Element).closest('button[data-action="resolve"]')) return;
       const section = this.#sectionOf(event.target);
       if (section) void this.#toggleResolved(section);
     });
-    // Typing again clears the last failure, and Mod+Enter sends.
+    content.addEventListener("compositionstart", (event) => {
+      this.#composition?.end();
+      let end!: () => void;
+      const ended = new Promise<void>((resolve) => (end = resolve));
+      this.#composition = { box: event.target, ended, end };
+    });
+    const endComposition = () => {
+      this.#composition?.end();
+      this.#composition = null;
+    };
+    content.addEventListener("compositionend", endComposition);
+    content.addEventListener("focusout", endComposition);
+    // The comments arriving above the box, or a phone's keyboard taking room, would push it out of view.
+    if (typeof ResizeObserver !== "undefined") {
+      const sizes = new ResizeObserver(() => {
+        if (this.#isFormInView) this.#showFocusedForm();
+        else this.#lookAtForm();
+      });
+      sizes.observe(content);
+      sizes.observe(threads);
+    }
+    content.addEventListener("focusin", () => this.#lookAtForm());
+    content.addEventListener("scroll", () => {
+      // Scrolled by a change in size, not by the person: the observer above answers that.
+      if (this.#lastSize === this.#size()) this.#lookAtForm();
+    });
+    // Typing again clears the last failure to send, and Mod+Enter sends.
     content.addEventListener("input", (event) => {
       const form = (event.target as Element).closest("form");
       form?.querySelector<HTMLElement>(".molat-comment-error")?.toggleAttribute("hidden", true);
@@ -248,6 +304,8 @@ export class MolatCommentPopover extends EditorElement {
       if (value || reason === "imperative") return;
       // Dismissed: Escape, a press outside, or focus leaving.
       markInstant(content);
+      // Threads still being read don't open it again.
+      this.#cancelLoad();
       if (this.#shown?.kind === "threads") this.#dismissedFor = this.#shown.caretKey;
       this.#shown = null;
       if (reason === "escape-key" && this.controller) focusText(this.controller);
@@ -260,21 +318,40 @@ export class MolatCommentPopover extends EditorElement {
     if (change) this.#place(controller, change.docChanged ? "typing" : "selection");
   }
 
-  /** Moves the words a new comment is being written for along with an edit made meanwhile. */
+  /** Moves the words new comments are being written for along with an edit made meanwhile. */
   #followEdits(change: EditorChange): void {
-    const composing = this.#composing;
-    if (!composing?.selection) return;
-    let selection: Selection | null = composing.selection;
-    for (const op of change.transaction.ops) {
-      selection = mapWords(selection, composing.isBackward, op);
-      if (!selection) break;
+    for (const draft of this.#drafts) {
+      if (!draft.selection || draft.controller !== this.controller) continue;
+      let selection: Selection | null = draft.selection;
+      for (const op of change.transaction.ops) {
+        selection = mapWords(selection, draft.isBackward, op);
+        if (!selection) break;
+      }
+      if (selection === draft.selection) continue;
+      draft.selection = selection;
+      if (this.#shown === draft && selection) this.#moveTo(selection);
     }
-    if (selection === composing.selection) return;
-    composing.selection = selection;
-    if (this.#shown !== composing) return;
-    this.#target = selection;
-    // The form stays beside the words, wherever they moved to.
-    if (selection && this.#parts?.popover.open) void this.#parts.popover.api.open({ anchor: this.#anchor });
+  }
+
+  /** Puts the popover beside these words. */
+  #moveTo(words: Selection): void {
+    this.#target = words;
+    if (this.isOpen) void this.#parts.popover.api.open({ anchor: this.#anchor });
+  }
+
+  /** After an edit while the person is in the popover: stays beside the thread's words, and says so when they are gone. */
+  #followThreads(controller: EditorController): void {
+    const anchored = new Set(findCommentThreads(controller.doc).map(({ thread }) => thread));
+    let first: ThreadSection | null = null;
+    for (const section of this.#sections.values()) {
+      if (!section.root.isConnected) continue;
+      section.isDetached = !anchored.has(section.id);
+      this.#renderStatus(section);
+      if (section.input.hasAttribute("data-autofocus")) first = section;
+    }
+    const words = first && threadSelection(controller.doc, first.id);
+    // With the words gone it stays where it is.
+    if (words && JSON.stringify(words) !== JSON.stringify(this.#target)) this.#moveTo(words);
   }
 
   protected override release(): void {
@@ -327,7 +404,7 @@ export class MolatCommentPopover extends EditorElement {
         // Not the text box's own Tab: the view would act on it too.
         event.preventDefault();
         event.stopPropagation();
-        input.focus();
+        this.#focus(input);
       },
       { capture: true, signal },
     );
@@ -344,7 +421,12 @@ export class MolatCommentPopover extends EditorElement {
 
   /** Opens for the threads at the caret, or closes, after the selection moved, text was typed, or the pointer was released in the text. */
   #place(controller: EditorController, cause: "selection" | "typing" | "pointer"): void {
-    if (!this.#parts || !this.isAvailable || this.#shown?.kind === "compose") return;
+    if (!this.#parts || !this.isAvailable || this.#isPlacingCaret || this.#shown?.kind === "compose") return;
+    // The person is in the popover: only they close it, or the next key would go somewhere else.
+    if (this.#shown && this.isOpen && this.#hasFocus()) {
+      if (cause === "typing") this.#followThreads(controller);
+      return;
+    }
     const ids = this.#threadsAtCaret(controller);
     if (ids.length === 0) {
       this.#dismissedFor = null;
@@ -377,58 +459,184 @@ export class MolatCommentPopover extends EditorElement {
     return controller.can("addComment", { thread: PLACEHOLDER_THREAD });
   }
 
-  /** Reads the threads and opens beside their text. A thread the store doesn't have is left out; with none, nothing opens. */
+  /**
+   * Reads the threads and shows them beside their text. `isFocused`: the person asked for them, so the popover opens
+   * and takes the focus before they are read, and what is typed meanwhile is already in the reply box. Otherwise it
+   * opens once they are read. A thread the store doesn't have is left out, unless a reply to it was typed.
+   */
   async #showThreads(controller: EditorController, ids: readonly string[], isFocused: boolean): Promise<void> {
     const store = this.#store;
     const documentId = this.#documentId;
     if (!store || documentId === null || !this.#parts) return;
-    const request = ++this.#request;
+    this.#cancelLoad();
+    const request = this.#request;
     const caretKey = ids.join(" ");
-    const found = await Promise.all(
-      ids.map(async (id): Promise<{ thread: CommentThread | null; error: string | null }> => {
-        try {
-          const thread = await store.get(id);
-          // Another document's thread isn't this document's: shown as no thread.
-          return { thread: thread && thread.documentId === documentId ? thread : null, error: null };
-        } catch (error) {
-          return { thread: null, error: describeStoreError(error) };
-        }
-      }),
-    );
-    // The caret moved on, or the popover was asked for again: this answer is old.
+    this.#loading = ids;
+    if (isFocused) {
+      // The first thread takes the reply; another one is shown already when it was read before.
+      const sections = ids.filter((id, index) => index === 0 || this.#sections.get(id)?.thread).map((id) => this.#sectionFor(id));
+      for (const section of sections) {
+        this.#showError(section.error, null);
+        if (!section.thread) section.loadStatus = messages.loading;
+      }
+      this.#showSections(controller, sections, caretKey, null);
+      this.#open(true);
+    }
+    const found = await Promise.all(ids.map(async (id) => ({ id, ...(await readThread(store, documentId, id)) })));
+    // The caret moved on, the popover was dismissed, or it was asked for again: this answer is old.
     if (request !== this.#request || this.controller !== controller || this.#shown?.kind === "compose") return;
-    if (this.#threadsAtCaret(controller).join(" ") !== caretKey) return;
-    const threads = found.flatMap(({ thread }) => (thread ? [thread] : []));
-    const error = found.find((result) => result.error !== null)?.error ?? null;
-    if (threads.length === 0 && error === null) {
+    this.#loading = null;
+    const hadFocus = this.#hasFocus();
+    if (!hadFocus && this.#threadsAtCaret(controller).join(" ") !== caretKey) return;
+    // Whoever is in the popover is told what became of it, also when another request had the threads read again.
+    const isWaitedFor = isFocused || hadFocus;
+    const list = documentThreads(store, documentId);
+    for (const { thread } of found) if (thread) list.change(thread);
+    const sections: ThreadSection[] = [];
+    let unread: string | null = null;
+    for (const { id, thread, error } of found) {
+      const section = thread ? this.#sectionFor(id) : this.#sections.get(id);
+      if (section && thread) {
+        section.thread = thread;
+        this.#renderThread(section);
+        sections.push(section);
+      } else if (section && (section.input.value !== "" || (error !== null && section.root.isConnected && hadFocus))) {
+        // What was typed is never taken away, and a box being typed in stays: Reply tries again.
+        section.loadStatus = error ?? messages.threadGone;
+        sections.push(section);
+      } else {
+        unread ??= error ?? (isWaitedFor ? messages.threadGone : null);
+      }
+    }
+    if (sections.length === 0 && unread === null) {
       this.#closeThreads();
       return;
     }
-    const list = documentThreads(store, documentId);
-    for (const thread of threads) list.change(thread);
+    this.#showSections(controller, sections, caretKey, unread);
+    if (!this.isOpen) this.#open(false);
+    // The box that had the focus is gone (its thread doesn't exist): the message has it, not another thread's box.
+    else if (hadFocus && !this.#hasFocus()) this.#focus(this.#parts.loadError);
+  }
+
+  /** Shows these threads' sections, and `unread`, why a thread without a section can't be shown. */
+  #showSections(controller: EditorController, sections: readonly ThreadSection[], caretKey: string, unread: string | null): void {
     const { threads: container, loadError } = this.#parts;
-    const sections = threads.map((thread) => this.#section(thread));
     // A reply that wasn't sent stays with its thread, hidden, until it is sent.
     for (const [id, section] of this.#sections) {
-      if (!threads.some((thread) => thread.id === id) && section.input.value === "") this.#sections.delete(id);
+      if (sections.includes(section)) continue;
+      section.root.remove();
+      if (section.input.value === "") this.#sections.delete(id);
     }
-    container.replaceChildren(...sections.map((section) => section.root));
-    for (const input of container.querySelectorAll("textarea")) input.toggleAttribute("data-autofocus", input === sections[0]?.input);
-    loadError.hidden = error === null;
-    loadError.textContent = error ?? "";
-    this.#shown = { kind: "threads", caretKey };
-    this.#target = threads[0] ? threadSelection(controller.doc, threads[0].id) : null;
+    // Only a section out of place is moved: moving the box being typed in would end the typing.
+    sections.forEach((section, index) => {
+      if (container.children[index] !== section.root) container.insertBefore(section.root, container.children[index] ?? null);
+      section.input.toggleAttribute("data-autofocus", index === 0);
+    });
+    this.#showError(loadError, unread);
+    // With no reply box to go to, the message takes the focus: what the person types next must not land in the text.
+    loadError.toggleAttribute("data-autofocus", sections.length === 0);
+    // The same visit goes on when its threads arrive.
+    if (this.#shown?.kind !== "threads" || this.#shown.caretKey !== caretKey) {
+      this.#shown = { kind: "threads", caretKey };
+      this.#target = null;
+    }
+    this.#followThreads(controller);
     this.#showView("threads");
-    this.#open(isFocused);
+  }
+
+  /** Whether the focus is in the popover. */
+  #hasFocus(): boolean {
+    const { content } = this.#parts;
+    return content.contains(this.#focused());
+  }
+
+  #focused(): Element | null {
+    return (this.#parts.content.getRootNode() as Document | ShadowRoot).activeElement;
+  }
+
+  #focusFirst(): void {
+    const first = this.#parts.content.querySelector<HTMLElement>("[data-autofocus]");
+    if (first) this.#focus(first);
+  }
+
+  #focus(element: HTMLElement): void {
+    // The popover may not be beside its text yet: focusing it must not scroll the page there.
+    element.focus({ preventScroll: true });
+    this.#showFocusedForm();
+  }
+
+  /** The form the focus is in, if it is in one of the popover's. */
+  #focusedForm(): HTMLFormElement | null {
+    return this.#hasFocus() ? this.#focused()!.closest("form") : null;
+  }
+
+  /** Scrolls the popover, and only that, so the form with the focus is in view: its box first, when not all of it fits. */
+  #showFocusedForm(): void {
+    const { content } = this.#parts;
+    const form = this.#focusedForm();
+    if (form) {
+      // Offsets, not rectangles: the popover may be growing in. It is the form's offset parent.
+      const bottom = form.offsetTop + form.offsetHeight - content.clientHeight;
+      if (content.scrollTop < bottom) content.scrollTop = bottom;
+      if (content.scrollTop > form.offsetTop) content.scrollTop = form.offsetTop;
+    }
+    this.#lookAtForm();
+  }
+
+  /** Notes whether the form with the focus is in view, for the next change in size. */
+  #lookAtForm(): void {
+    const { content } = this.#parts;
+    const form = this.#focusedForm();
+    this.#lastSize = this.#size();
+    if (!form) {
+      this.#isFormInView = false;
+      return;
+    }
+    const top = form.offsetTop - content.scrollTop;
+    // All of it, or as much as there is room for. A pixel off is rounding.
+    this.#isFormInView = top >= -1 && (top + form.offsetHeight <= content.clientHeight + 1 || top <= 1);
+  }
+
+  #size(): string {
+    const { content } = this.#parts;
+    return `${content.clientHeight} ${content.scrollHeight}`;
+  }
+
+  /** Settles once no input method is composing in `box`: changing a box before that writes the composed text twice. */
+  async #compositionEnd(box: HTMLElement): Promise<void> {
+    while (this.#composition?.box === box) await this.#composition.ended;
+  }
+
+  /**
+   * The rule for a request that finishes, a write or a read: it changes its own form, and ends the visit (the popover
+   * closes and the person is back in the text, after the words) only when this is true. The popover still shows what
+   * the request was sent from, the person isn't in another form, and nothing more was written in this one. Otherwise
+   * the person stays in the popover and is told there what happened, so the next key goes where the last one did.
+   */
+  #isDone(visit: Visit | null, { root, input }: Draft | ThreadSection): boolean {
+    if (visit === null || this.#shown !== visit || !this.isOpen || input.value.trim() !== "") return false;
+    // Its own button is disabled while the request runs, which can put the focus on the popover itself.
+    const form = this.#focusedForm();
+    return form === null || root.contains(form);
+  }
+
+  /** Drops the answer of the threads being read. */
+  #cancelLoad(): void {
+    this.#request++;
+    this.#loading = null;
   }
 
   #showView(view: "compose" | "threads"): void {
-    const { compose, threads, loadError, content, composeInput } = this.#parts;
-    compose.hidden = view !== "compose";
+    const { threads, loadError, content } = this.#parts;
+    const compose = content.querySelector<HTMLElement>("form[data-compose]");
+    compose?.toggleAttribute("hidden", view !== "compose");
+    compose?.querySelector("textarea")!.toggleAttribute("data-autofocus", view === "compose");
     threads.hidden = view !== "threads";
-    if (view === "compose") loadError.hidden = true;
+    if (view === "compose") {
+      loadError.hidden = true;
+      loadError.removeAttribute("data-autofocus");
+    }
     content.dataset["view"] = view;
-    composeInput.toggleAttribute("data-autofocus", view === "compose");
   }
 
   /** Opens beside the text, or moves there when open. `isFocused`: focus goes into the box (the person asked for it), else it stays in the text. */
@@ -439,12 +647,13 @@ export class MolatCommentPopover extends EditorElement {
     // Opened by an arrow key or a shortcut: no entrance animation.
     if (!wasOpen) markInstant(content);
     void popover.api.open({ anchor: this.#anchor });
-    // Already open, so it won't focus anything itself.
-    if (isFocused && wasOpen) content.querySelector<HTMLElement>("textarea[data-autofocus]")?.focus();
+    // The popover would move the focus a frame later, and only when it wasn't open: keys pressed until then would go to the text.
+    if (isFocused) this.#focusFirst();
   }
 
   #close(): void {
     const { popover, content } = this.#parts;
+    this.#cancelLoad();
     this.#shown = null;
     if (!popover.open) return;
     markInstant(content);
@@ -453,32 +662,51 @@ export class MolatCommentPopover extends EditorElement {
 
   /** Closes the thread view (and only that: a new comment being written stays). */
   #closeThreads(): void {
-    this.#request++;
-    if (this.#shown?.kind === "compose") return;
-    this.#close();
+    if (this.#shown?.kind !== "compose") this.#close();
   }
 
-  #section(thread: CommentThread): ThreadSection {
-    let section = this.#sections.get(thread.id);
+  #draftFor(controller: EditorController, selection: Selection, anchor: CommentAnchor): Draft {
+    const template = this.ownerDocument.createElement("template");
+    template.innerHTML = draftMarkup;
+    const root = template.content.firstElementChild as HTMLFormElement;
+    return {
+      kind: "compose",
+      root,
+      input: root.querySelector("textarea")!,
+      error: root.querySelector(".molat-comment-error")!,
+      submit: root.querySelector("button")!,
+      controller,
+      selection,
+      anchor,
+      isBackward: isBackwardSelection(controller.doc, selection),
+      created: null,
+      isBusy: false,
+    };
+  }
+
+  #sectionFor(id: string): ThreadSection {
+    let section = this.#sections.get(id);
     if (!section) {
       const template = this.ownerDocument.createElement("template");
       template.innerHTML = threadMarkup;
       const root = template.content.firstElementChild as HTMLElement;
-      root.dataset["thread"] = thread.id;
+      root.dataset["thread"] = id;
       section = {
+        id,
         root,
         list: root.querySelector("ol")!,
+        status: root.querySelector(".molat-comment-status")!,
         input: root.querySelector("textarea")!,
         error: root.querySelector(".molat-comment-error")!,
         submit: root.querySelector("button[type=submit]")!,
         resolve: root.querySelector('button[data-action="resolve"]')!,
-        thread,
+        thread: null,
+        loadStatus: null,
+        isDetached: false,
         isBusy: false,
       };
-      this.#sections.set(thread.id, section);
+      this.#sections.set(id, section);
     }
-    section.thread = thread;
-    this.#renderThread(section);
     return section;
   }
 
@@ -487,8 +715,19 @@ export class MolatCommentPopover extends EditorElement {
     return id === undefined ? undefined : this.#sections.get(id);
   }
 
+  #renderStatus(section: ThreadSection): void {
+    const text = [section.loadStatus, section.isDetached ? messages.wordsRemoved : null].filter((part) => part !== null).join(" ");
+    // Only when it changed, so a screen reader hears it once.
+    if (section.status.textContent !== text) section.status.textContent = text;
+    section.status.hidden = text === "";
+  }
+
   #renderThread(section: ThreadSection): void {
     const { thread } = section;
+    if (!thread) return;
+    section.loadStatus = null;
+    this.#renderStatus(section);
+    section.resolve.hidden = false;
     const doc = this.ownerDocument;
     section.list.replaceChildren(
       ...thread.comments.map((comment) => {
@@ -508,65 +747,100 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   /** Sends the first comment of a new thread, then puts the thread's mark on the words. Nothing is cleared until both are done. */
-  async #create(): Promise<void> {
-    const controller = this.controller;
+  async #create(draft: Draft): Promise<void> {
+    const { controller, input } = draft;
     const store = this.#store;
     const documentId = this.#documentId;
-    const shown = this.#shown;
-    const draft = this.#draft;
-    if (shown?.kind !== "compose" || !controller || !store || documentId === null || !draft || this.#isCreating) return;
-    const { composeInput, composeError, composeSubmit } = this.#parts;
-    const body = composeInput.value.trim();
-    if (draft.created === null && body === "") {
-      this.#showError(composeError, messages.emptyComment);
+    if (!store || documentId === null || draft.isBusy) return;
+    const typed = input.value;
+    const body = typed.trim();
+    if (!draft.created && body === "") {
+      this.#showError(draft.error, messages.emptyComment);
       return;
     }
-    this.#showError(composeError, null);
-    this.#isCreating = true;
-    composeSubmit.disabled = true;
+    this.#showError(draft.error, null);
+    this.#setDraftBusy(draft, true);
     try {
       // Once the store has the thread, a retry only puts the mark on the words: no second thread.
-      if (draft.created === null) draft.created = await store.create(documentId, shown.anchor, body);
-      const created = draft.created;
-      documentThreads(store, documentId).change(created);
+      draft.created ??= { thread: await store.create(documentId, draft.anchor, body), typed };
+      const { thread } = draft.created;
+      documentThreads(store, documentId).change(thread);
+      await this.#compositionEnd(input);
       // The person may have dismissed the form or moved on while the store worked: then the mark goes on
       // quietly, and the caret and focus stay where they are now.
-      const isStillHere = this.#shown === shown;
+      const isStillHere = this.#shown === draft;
       // The words must still be the ones that were quoted; otherwise the thread stays unmarked (listed as detached in the panel).
-      const words = shown.selection;
-      const isSame = words !== null && quoteSelection(controller.doc, words)?.quote === shown.anchor.quote;
-      if (!words || !isSame || !this.#markWords(controller, words, created.id, !isStillHere)) {
-        if (isStillHere) this.#showError(composeError, messages.notAnchored);
-        else this.#draft = null;
+      const words = draft.selection;
+      const isThere = words !== null && quoteSelection(controller.doc, words)?.quote === draft.anchor.quote;
+      const isMarked = isThere && this.#markWords(controller, words, thread.id);
+      const isAddedTo = writtenSince(input.value, draft.created.typed).trim() !== "";
+      if (isThere && !isMarked && isStillHere && !isAddedTo) {
+        // The words are there, so Comment can try again.
+        this.#showError(draft.error, messages.notAnchored);
         return;
       }
-      this.#composing = null;
-      this.#draft = null;
+      this.#dropDraft(draft);
       if (!isStillHere) return;
-      composeInput.value = "";
-      this.#close();
-      focusText(controller);
+      this.#placeCaret(controller, afterWords(controller.doc, words ?? controller.selection));
+      if (isMarked && !isAddedTo && this.#isDone(draft, draft)) {
+        this.#close();
+        focusText(controller);
+      } else {
+        // The thread takes over from the form: with what was added, or to say that its words are gone.
+        const ids = this.#threadsAtCaret(controller);
+        void this.#showThreads(controller, ids.includes(thread.id) ? ids : [thread.id], true);
+        this.#focus(this.#sectionFor(thread.id).input);
+      }
     } catch (error) {
-      this.#showError(composeError, describeStoreError(error));
+      this.#showError(draft.error, describeStoreError(error));
     } finally {
-      this.#isCreating = false;
-      composeSubmit.disabled = false;
+      this.#setDraftBusy(draft, false);
     }
   }
 
-  /** Puts the thread's mark on the words the comment was written for. */
-  #markWords(controller: EditorController, selection: Selection, thread: string, keepCaret: boolean): boolean {
+  #setDraftBusy(draft: Draft, isBusy: boolean): void {
+    draft.isBusy = isBusy;
+    draft.submit.disabled = isBusy;
+  }
+
+  /** Lets go of a form for a new thread. What was added after the comment was sent becomes an unsent reply to it. */
+  #dropDraft(draft: Draft): void {
+    this.#drafts.delete(draft);
+    if (!draft.created) return;
+    const { thread, typed } = draft.created;
+    const added = writtenSince(draft.input.value, typed);
+    draft.input.value = "";
+    if (added.trim() === "") return;
+    const section = this.#sectionFor(thread.id);
+    section.thread ??= thread;
+    section.input.value += added;
+    this.#renderThread(section);
+  }
+
+  /** Puts the thread's mark on the words the comment was written for. The selection ends up where it was. */
+  #markWords(controller: EditorController, words: Selection, thread: string): boolean {
     const before = controller.selection;
-    const selected = controller.apply({ ops: [], actor: controller.actor, selectionBefore: before, selectionAfter: selection, addToHistory: false });
-    const isMarked = selected.ok && controller.run("addComment", { thread }).ok;
-    if (keepCaret) controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: before, addToHistory: false });
+    const isMarked = this.#placeCaret(controller, words, () => controller.run("addComment", { thread }).ok);
+    this.#placeCaret(controller, before);
     return isMarked;
+  }
+
+  /** Selects this without opening or closing anything over it, and then does `then`. */
+  #placeCaret(controller: EditorController, selection: Selection, then: () => boolean = () => true): boolean {
+    this.#isPlacingCaret = true;
+    try {
+      return controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: selection, addToHistory: false }).ok && then();
+    } finally {
+      this.#isPlacingCaret = false;
+    }
   }
 
   async #reply(section: ThreadSection): Promise<void> {
     const store = this.#store;
-    if (!store || section.isBusy) return;
-    const body = section.input.value.trim();
+    const documentId = this.#documentId;
+    if (!store || documentId === null || section.isBusy) return;
+    const typed = section.input.value;
+    const body = typed.trim();
     if (body === "") {
       this.#showError(section.error, messages.emptyReply);
       return;
@@ -574,13 +848,28 @@ export class MolatCommentPopover extends EditorElement {
     this.#showError(section.error, null);
     this.#setBusy(section, true);
     try {
-      const comment = await store.reply(section.thread.id, body);
+      if (!section.thread) {
+        // Sent before the thread was read, or after that failed: only a thread of this document takes a reply.
+        section.loadStatus = messages.loading;
+        this.#renderStatus(section);
+        const { thread, error } = await readThread(store, documentId, section.id);
+        if (!thread) {
+          section.loadStatus = error ?? messages.threadGone;
+          this.#renderStatus(section);
+          return;
+        }
+        section.thread ??= thread;
+      }
+      const comment = await store.reply(section.id, body);
       if (!section.thread.comments.some((existing) => existing.id === comment.id)) {
         section.thread = { ...section.thread, comments: [...section.thread.comments, comment] };
       }
-      section.input.value = "";
       this.#renderThread(section);
       this.#publish(section.thread);
+      this.#loadAgain();
+      await this.#compositionEnd(section.input);
+      // Words typed while it was sent stay.
+      section.input.value = writtenSince(section.input.value, typed);
     } catch (error) {
       // What was typed stays in the box.
       this.#showError(section.error, describeStoreError(error));
@@ -591,26 +880,38 @@ export class MolatCommentPopover extends EditorElement {
 
   async #toggleResolved(section: ThreadSection): Promise<void> {
     const store = this.#store;
-    if (!store || section.isBusy) return;
+    if (!store || section.isBusy || !section.thread) return;
+    const visit = this.#shown;
     const isResolved = !section.thread.isResolved;
     this.#showError(section.error, null);
     this.#setBusy(section, true);
     try {
-      await store.resolve(section.thread.id, isResolved);
+      await store.resolve(section.id, isResolved);
       section.thread = { ...section.thread, isResolved };
       this.#renderThread(section);
       this.#publish(section.thread);
       // Resolved: the thread is done with, so the popover closes and the person is back in the text.
-      if (isResolved && this.controller) {
-        if (this.#shown?.kind === "threads") this.#dismissedFor = this.#shown.caretKey;
+      const { controller } = this;
+      if (isResolved && controller && this.#isDone(visit, section)) {
+        const words = threadSelection(controller.doc, section.id);
+        if (words) this.#placeCaret(controller, afterWords(controller.doc, words));
+        // The caret is at the edge of the thread, which isn't a reason to open it again.
+        this.#dismissedFor = this.#threadsAtCaret(controller).join(" ");
         this.#close();
-        focusText(this.controller);
+        focusText(controller);
+      } else {
+        this.#loadAgain();
       }
     } catch (error) {
       this.#showError(section.error, describeStoreError(error));
     } finally {
       this.#setBusy(section, false);
     }
+  }
+
+  /** After a write: an answer still on its way may be from before it, so the threads are read again. */
+  #loadAgain(): void {
+    if (this.#loading && this.controller && this.#shown?.kind === "threads") void this.#showThreads(this.controller, this.#loading, false);
   }
 
   #publish(thread: CommentThread): void {
@@ -635,6 +936,35 @@ declare global {
   interface HTMLElementTagNameMap {
     "molat-comment-popover": MolatCommentPopover;
   }
+}
+
+/** Reads one thread. Another document's thread isn't this document's: no thread. Never rejects: a failure is in `error`, in words for the person. */
+async function readThread(store: CommentStore, documentId: string, id: string): Promise<{ thread: CommentThread | null; error: string | null }> {
+  try {
+    const thread = await store.get(id);
+    return { thread: thread?.documentId === documentId ? thread : null, error: null };
+  } catch (error) {
+    return { thread: null, error: describeStoreError(error) };
+  }
+}
+
+/** What was written in a box after `sent` was sent from it. */
+function writtenSince(value: string, sent: string): string {
+  return value.startsWith(sent) ? value.slice(sent.length) : value;
+}
+
+/** A caret at the end of selected words. */
+function afterWords(doc: Doc, words: Selection): Selection {
+  if (words.kind !== "text") return words;
+  const end = isBackwardSelection(doc, words) ? words.anchor : words.head;
+  return { kind: "text", anchor: end, head: end };
+}
+
+/** Whether two selections cover the same words, whichever way each was made. */
+function isSameWords(a: Selection, b: Selection): boolean {
+  if (a.kind !== "text" || b.kind !== "text") return false;
+  const isSame = (one: Point, other: Point) => one.blockId === other.blockId && one.offset === other.offset;
+  return (isSame(a.anchor, b.anchor) && isSame(a.head, b.head)) || (isSame(a.anchor, b.head) && isSame(a.head, b.anchor));
 }
 
 /** Whether a text selection's head comes before its anchor in the document. */

@@ -247,6 +247,26 @@ describe("keys deleted from a block's entry, as a server restore does (#627)", (
     expect(suggestionOf(a.doc, "x")).toBeUndefined();
     expectInStep(a, b);
   });
+
+  it("the block reads as stored once an update that has nothing to do with the document closes the gap (#719)", () => {
+    const { a, b } = pair([p("w", "before"), { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }], suggestion: joined("s1") }]);
+    const update = deleteKeys(a, "x", field.suggestion, field.type, field.attrs);
+    // Two updates of another client to a map the binding doesn't read.
+    const other = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    other.on("update", (each: Uint8Array) => updates.push(each));
+    other.getMap("elsewhere").set("a", 1);
+    other.getMap("elsewhere").set("b", 2);
+    Y.applyUpdate(a.ydoc, updates[1]!);
+    expect(isHoldingPeerUpdates(a)).toBe(true);
+    Y.applyUpdate(a.ydoc, update);
+    expect(suggestionOf(a.doc, "x")).toEqual(joined("s1"));
+    Y.applyUpdate(a.ydoc, updates[0]!);
+    expect(isHoldingPeerUpdates(a)).toBe(false);
+    for (const each of [...updates, update]) Y.applyUpdate(b.ydoc, each);
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    expectInStep(a, b);
+  });
 });
 
 describe("a suggestion that isn't valid, or is stored otherwise", () => {
@@ -273,7 +293,7 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
 
   it("a kind from a newer client is kept as it is in the document and in store, whatever this client does to the block (#543)", () => {
     const { net, a, b } = pair([p("x", "hi")]);
-    const newer = { kind: "move", suggestion: "s1", author: ann, parent: null, after: "y" };
+    const newer = { kind: "relocate", suggestion: "s1", author: ann, parent: null, after: "y" };
     b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.suggestion, newer));
     net.settle();
     expect(suggestionOf(a.doc, "x")).toEqual(newer);
@@ -518,12 +538,14 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
   if (blocks.length === 0) return undefined;
   const block = blocks[pick(blocks.length)]!;
   const id = ledger.freshId();
-  const kinds = block.content !== undefined ? ["insert", "split", "join", "remove", "set"] : ["insert", "remove"];
+  const kinds = block.content !== undefined ? ["insert", "split", "join", "remove", "set", "move", "moved"] : ["insert", "remove", "move"];
   const kind = kinds[pick(kinds.length)]!;
   const suggestion: BlockSuggestion =
     kind === "split" ? splitFrom(id, blocks[pick(blocks.length)]!.id)
     : kind === "join" ? joined(id)
     : kind === "remove" ? removed(id)
+    : kind === "move" ? { ...removed(id), kind: "move", from: blocks[pick(blocks.length)]!.id }
+    : kind === "moved" ? { ...removed(id), moved: blocks[pick(blocks.length)]!.id }
     : kind === "set" ? { kind: "set", suggestion: id, author: { kind: "agent", id: "helper", model: "m1" }, previous: { blockType: "paragraph" } }
     : inserted(id);
   return { type: "set_block", blockId: block.id, suggestion };
@@ -532,6 +554,7 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
 /**
  * Accepting or rejecting the suggestion of `block` (whose previous sibling is `before`), as plain ops:
  * - insert: accept clears it; reject removes the block (or clears it when it is the only block).
+ * - move: either way clears it; where it goes back to is the engine's work.
  * - remove: accept removes the block (or clears it, as above); reject clears it.
  * - split: accept clears it; reject joins the block into the text block before it (or clears it when there is none).
  * - join: accept joins the block into the text block before it (or clears it); reject clears it.
@@ -548,6 +571,8 @@ function resolution(doc: Doc, block: Block, before: Block | undefined, accepts: 
       return accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
     case "remove":
       return !accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
+    case "move":
+      return clear;
     case "split":
       return accepts ? clear : join;
     case "join":

@@ -2,18 +2,20 @@
 // Requests come from agents over MCP, REST or in-process, so every field is checked before use.
 import { blockHash, topLevelHash } from "./block-hash.ts";
 import { createBlockId } from "./block-id.ts";
-import { findBlock, findPlace } from "./doc-index.ts";
+import { findBlock, findPlace, viewOf } from "./doc-index.ts";
+import { holdsOnlyFormerPlaces, withoutFormerPlaces } from "./former-place.ts";
 import { contentLength, contentText, inlineAt } from "./inline.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, JsonValue } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { runOperation, startRun } from "./apply-operation.ts";
+import { checkOffsets, checkOffsetsIn, runOperation, startRun } from "./apply-operation.ts";
 import { quotedId } from "./quoted-id.ts";
 import { pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
 import { applyTransaction, checkExpectedBlocks } from "./state.ts";
 import type { EditorState } from "./state.ts";
+import { isInsidePair, wellFormed } from "./well-formed.ts";
 
 /** Caps on one agent request. Larger requests fail with `too_large` before any work is done. */
 export const agentLimits = {
@@ -36,20 +38,21 @@ export interface AgentBlock {
   readonly id: BlockId;
   readonly type: string;
   readonly parentId: BlockId | null;
+  /** Its place among its siblings. The empty blocks that keep the former place of a block suggested to move aren't read or counted. */
   readonly index: number;
   /** Pass this in `expectedBlocks` to edit the block, or to insert by index into it. */
   readonly hash: string;
   readonly attrs?: Attrs;
   readonly content?: readonly Inline[];
-  /** Text blocks: the plain text, with U+FFFC for each inline atom, so offsets match `content`. */
+  /** Text blocks: the plain text, with U+FFFC for each inline atom, so offsets match `content` (in UTF-16 units). */
   readonly text?: string;
   /** Container blocks: the ids of the children, in order. */
   readonly children?: readonly BlockId[];
   readonly extra?: { readonly [key: string]: JsonValue };
   /**
    * A pending suggested change to the block's structure (`kind`, `suggestion` id, `author`): an
-   * inserted block, a split off `from`, a join into the text block before, a removal, or a type
-   * change from `previous`. Accepting or rejecting it is what keeps, joins, splits, removes or
+   * inserted block, a split off `from`, a join into the text block before, a removal, a move to
+   * here, or a type change from `previous`. Accepting or rejecting it is what keeps, joins, splits, removes or
    * restores the block.
    */
   readonly suggestion?: BlockSuggestion;
@@ -83,7 +86,7 @@ export interface AgentSearch {
   readonly limit?: number;
 }
 
-/** A match: [from, to) in a text block, in the same offsets as `Point`. */
+/** A match: [from, to) in a text block, in the same offsets as `Point`: UTF-16 units. */
 export interface SearchHit {
   readonly blockId: BlockId;
   readonly from: number;
@@ -164,14 +167,6 @@ function quotedList(ids: readonly string[]): string {
   return ids.length > QUOTED_ID_COUNT ? `${shownIds} and ${ids.length - QUOTED_ID_COUNT} more` : shownIds;
 }
 
-function isHighSurrogate(unit: number): boolean {
-  return unit >= 0xd800 && unit <= 0xdbff;
-}
-
-function isLowSurrogate(unit: number): boolean {
-  return unit >= 0xdc00 && unit <= 0xdfff;
-}
-
 function isIntegerIn(value: unknown, min: number, max: number): value is number {
   return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 }
@@ -196,7 +191,7 @@ function viewOfBlock(block: Block, parentId: BlockId | null, index: number): Age
     hash: blockHash(block),
     ...(block.attrs !== undefined ? { attrs: block.attrs } : {}),
     ...(block.content !== undefined ? { content: block.content, text: contentText(block.content) } : {}),
-    ...(block.children !== undefined ? { children: block.children.map((child) => child.id) } : {}),
+    ...(block.children !== undefined ? { children: readable(block.children).map((child) => child.id) } : {}),
     ...(block.extra !== undefined ? { extra: block.extra } : {}),
     ...(suggestion !== undefined ? { suggestion: viewOfSuggestion(suggestion) } : {}),
   };
@@ -204,15 +199,68 @@ function viewOfBlock(block: Block, parentId: BlockId | null, index: number): Age
 
 /** The documented fields of a block suggestion, and only those, whatever else a stored one carries. */
 function viewOfSuggestion(suggestion: BlockSuggestion): BlockSuggestion {
-  const { kind, suggestion: id, author, from, previous } = suggestion;
-  return { kind, suggestion: id, author, ...(from !== undefined ? { from } : {}), ...(previous !== undefined ? { previous } : {}) };
+  const { kind, suggestion: id, author, from, moved, previous } = suggestion;
+  return { kind, suggestion: id, author, ...(from !== undefined ? { from } : {}), ...(moved !== undefined ? { moved } : {}), ...(previous !== undefined ? { previous } : {}) };
+}
+
+/** The blocks a read shows: all but those that only keep the former place of a block suggested to move. */
+function readable(blocks: readonly Block[]): readonly Block[] {
+  return blocks.some(holdsOnlyFormerPlaces) ? blocks.filter((block) => !holdsOnlyFormerPlaces(block)) : blocks;
+}
+
+/** A place as a read counts it (see `readable`). */
+function readIndex(siblings: readonly Block[], index: number): number {
+  let hidden = hiddenPlaces.get(siblings);
+  if (!hidden) {
+    hidden = siblings.flatMap((block, i) => (holdsOnlyFormerPlaces(block) ? [i] : []));
+    hiddenPlaces.set(siblings, hidden);
+  }
+  return index - hidden.filter((at) => at < index).length;
+}
+
+/** The indexes a read leaves out, per list of siblings: a read by id asks for the same list many times. */
+const hiddenPlaces = new WeakMap<readonly Block[], readonly number[]>();
+
+/**
+ * The ops with each index an agent gives, which counts the blocks it can read, as an index among all
+ * the stored ones. Each op is run on a scratch copy, so later ops count what earlier ones made. From
+ * the first op that can't apply, the ops stay as they are, and the plan reports it.
+ */
+function withStoredIndexes(state: EditorState, ops: readonly unknown[]): readonly unknown[] {
+  if (withoutFormerPlaces(state.doc) === state.doc) return ops;
+  const run = startRun(state.doc, state.schema);
+  const out = [...ops];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i];
+    if (!isPlainObject(op)) return out;
+    if ((op.type === "insert_block" || op.type === "move_block") && Number.isInteger(op.index)) {
+      const parent = typeof op.parentId === "string" ? findBlock(run.view.doc, op.parentId) : undefined;
+      const siblings = (op.parentId === null || op.parentId === undefined ? run.view.doc.blocks : (parent?.children ?? []));
+      out[i] = { ...op, index: storedIndex(op.type === "move_block" ? siblings.filter((block) => block.id !== op.blockId) : siblings, op.index as number) };
+    }
+    if (!runOperation(run, out[i] as Operation).ok) return out;
+  }
+  return out;
+}
+
+/** The index among all of `siblings` of the `index`-th one a read shows; past the last of those, the end. */
+function storedIndex(siblings: readonly Block[], index: number): number {
+  let left = index;
+  for (let i = 0; i < siblings.length; i++) {
+    if (holdsOnlyFormerPlaces(siblings[i]!)) continue;
+    if (left === 0) return i;
+    left--;
+  }
+  return siblings.length + left;
 }
 
 /** The view of a block by id, or undefined when the doc has no such block. */
 function agentBlockOf(doc: Doc, id: BlockId): AgentBlock | undefined {
   const block = findBlock(doc, id);
   const place = block && findPlace(doc, id);
-  return block && place ? viewOfBlock(block, place.parentId, place.index) : undefined;
+  if (!block || !place) return undefined;
+  const siblings = place.parentId === null ? doc.blocks : findBlock(doc, place.parentId)!.children!;
+  return viewOfBlock(block, place.parentId, readIndex(siblings, place.index));
 }
 
 /**
@@ -221,17 +269,17 @@ function agentBlockOf(doc: Doc, id: BlockId): AgentBlock | undefined {
  * yielded is the nesting depth, not the number of blocks before it.
  */
 function* blocksInOrder(doc: Doc, after?: BlockId): Generator<{ block: Block; parentId: BlockId | null; index: number }> {
-  const stack: { blocks: readonly Block[]; parentId: BlockId | null; next: number }[] = [{ blocks: doc.blocks, parentId: null, next: 0 }];
+  const stack: { blocks: readonly Block[]; parentId: BlockId | null; next: number; shown: number }[] = [{ blocks: doc.blocks, parentId: null, next: 0, shown: 0 }];
   if (after !== undefined) {
-    const ancestors: { blocks: readonly Block[]; parentId: BlockId | null; next: number }[] = [];
+    const ancestors: { blocks: readonly Block[]; parentId: BlockId | null; next: number; shown: number }[] = [];
     const afterBlock = findBlock(doc, after);
     for (let place = findPlace(doc, after); place; place = place.parentId === null ? undefined : findPlace(doc, place.parentId)) {
       const siblings = place.parentId === null ? doc.blocks : findBlock(doc, place.parentId)!.children!;
-      ancestors.push({ blocks: siblings, parentId: place.parentId, next: place.index + 1 });
+      ancestors.push({ blocks: siblings, parentId: place.parentId, next: place.index + 1, shown: readIndex(siblings, place.index + 1) });
     }
     stack.length = 0;
     for (let i = ancestors.length - 1; i >= 0; i--) stack.push(ancestors[i]!);
-    if (afterBlock?.children && afterBlock.children.length > 0) stack.push({ blocks: afterBlock.children, parentId: after, next: 0 });
+    if (afterBlock?.children && afterBlock.children.length > 0) stack.push({ blocks: afterBlock.children, parentId: after, next: 0, shown: 0 });
   }
   while (stack.length > 0) {
     const top = stack[stack.length - 1]!;
@@ -239,10 +287,10 @@ function* blocksInOrder(doc: Doc, after?: BlockId): Generator<{ block: Block; pa
       stack.pop();
       continue;
     }
-    const index = top.next++;
-    const block = top.blocks[index]!;
-    yield { block, parentId: top.parentId, index };
-    if (block.children && block.children.length > 0) stack.push({ blocks: block.children, parentId: block.id, next: 0 });
+    const block = top.blocks[top.next++]!;
+    if (holdsOnlyFormerPlaces(block)) continue;
+    yield { block, parentId: top.parentId, index: top.shown++ };
+    if (block.children && block.children.length > 0) stack.push({ blocks: block.children, parentId: block.id, next: 0, shown: 0 });
   }
 }
 
@@ -314,8 +362,8 @@ const SNIPPET_CONTEXT = 40;
 function snippetOf(text: string, from: number, to: number): string {
   let start = Math.max(0, from - SNIPPET_CONTEXT);
   let end = Math.min(text.length, to + SNIPPET_CONTEXT);
-  if (start > 0 && isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))) start--;
-  if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) end++;
+  if (isInsidePair(text, start)) start--;
+  if (isInsidePair(text, end)) end++;
   return text.slice(start, end);
 }
 
@@ -331,6 +379,8 @@ export function searchDoc(doc: Doc, request: AgentSearch | Readonly<Record<strin
   if (caseSensitive !== undefined && typeof caseSensitive !== "boolean") return invalidRequest("caseSensitive must be true or false.", "Pass a boolean, or leave it out.");
   if (limit !== undefined && !isIntegerIn(limit, 1, maxHits)) return invalidRequest(`limit must be an integer from 1 to ${maxHits}.`, `Pass a limit from 1 to ${maxHits}, or leave it out.`, { max: maxHits });
   const wanted = limit ?? 50;
+  // The document holds no half of a surrogate pair, so a match would be a part of a character.
+  if (wellFormed(query) !== query) return ok({ hits: [], truncated: false });
   const pattern = caseSensitive ? query : foldCase(query);
   const table = prefixTable(pattern);
   const hits: SearchHit[] = [];
@@ -409,7 +459,8 @@ function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<{ rea
     for (const key of addressedBy(op)) if (typeof key !== "string" || !created.has(key)) keys.push(key);
     createdBy(op, created);
     if (failure) continue;
-    const applied = runOperation(run, op as unknown as Operation);
+    const offsets = checkOffsets(run.view, op as unknown as Operation);
+    const applied = offsets.ok ? runOperation(run, op as unknown as Operation) : offsets;
     if (!applied.ok) {
       failure = { ok: false, error: { ...applied.error, details: { ...applied.error.details, opIndex: index } } };
       continue;
@@ -418,7 +469,9 @@ function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<{ rea
       for (const id of applied.value.removedIds) {
         if (created.has(id) || removed.has(id)) continue;
         removed.add(id);
-        keys.push(id);
+        // A read leaves these out, so the agent has no hash for them, and there is no content to lose.
+        const before = findBlock(state.doc, id);
+        if (!before || !holdsOnlyFormerPlaces(before)) keys.push(id);
       }
       if (removed.size > agentLimits.expectedBlocks) return tooLargeInside();
     }
@@ -491,7 +544,8 @@ function planInsert(doc: Doc, request: Record<string, unknown>): Result<Operatio
     if (at.parentId !== null && typeof at.parentId !== "string") return invalidRequest("parentId must be a block id or null.", "Pass null for the top level.");
     if (!Number.isInteger(at.index)) return invalidRequest("index must be an integer.", "Pass the index among the parent's children.");
     parentId = at.parentId;
-    index = at.index as number;
+    const siblings = parentId === null ? doc.blocks : (findBlock(doc, parentId)?.children ?? []);
+    index = storedIndex(siblings, at.index as number);
   } else {
     const anchor = forms[0] === "after" ? at.after : at.before;
     if (typeof anchor !== "string") return invalidRequest(`${forms[0]} must be a block id.`, "Pass the id of an existing block.");
@@ -526,6 +580,8 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operati
   if (!isIntegerIn(start, 0, length) || !isIntegerIn(end, start, length)) {
     return fail("offset_out_of_range", `The range [${shown(start)}, ${shown(end)}) is outside block ${quotedId(blockId)} (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
   }
+  const inside = checkOffsetsIn(viewOf(doc), block, [["from", start], ["to", end]]);
+  if (!inside.ok) return inside;
   let inlines: readonly Inline[];
   if (typeof text === "string") {
     // Formatting and comment anchors carry over; a suggestion on the old text never claims the new text.
@@ -556,7 +612,8 @@ export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Rec
   if (request.kind === "patch") {
     if (!Array.isArray(request.ops)) return invalidRequest("ops must be a list of operations.", "See the Operation type.");
     if (request.ops.length > agentLimits.patchOps) return tooLarge("ops", agentLimits.patchOps);
-    const needed = keysNeededBy(state, request.ops);
+    const patch = withStoredIndexes(state, request.ops);
+    const needed = keysNeededBy(state, patch);
     if (!needed.ok) return needed;
     const covered = requireHashes(needed.value.keys, expected.value);
     if (!covered.ok) return covered;
@@ -564,7 +621,7 @@ export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Rec
     if (!current.ok) return current;
     // A plan is held and applied later: every op must apply to this document, or a removal could go unpinned.
     if (needed.value.failure) return needed.value.failure as Result<Transaction>;
-    ops = request.ops as readonly Operation[];
+    ops = patch as readonly Operation[];
   } else if (request.kind === "insert" || request.kind === "replace") {
     // Coverage first, then hashes, so a stale anchor reports version_conflict rather than block_not_found.
     const addressed = request.kind === "insert" ? insertKey(request.at) : typeof request.blockId === "string" ? [request.blockId] : [];
@@ -634,7 +691,8 @@ export function runAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Reco
   for (const op of applied.value.transaction.ops) changedBy(op, ids);
   const blocks: AgentBlock[] = [];
   for (const id of ids) {
-    const view = agentBlockOf(doc, id);
+    const block = findBlock(doc, id);
+    const view = block && !holdsOnlyFormerPlaces(block) ? agentBlockOf(doc, id) : undefined;
     if (view) blocks.push(view);
   }
   return ok({ transaction: applied.value.transaction, state: applied.value.state, blocks, rootHash: topLevelHash(doc), dryRun });

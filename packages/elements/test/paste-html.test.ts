@@ -127,7 +127,7 @@ describe("pasting HTML into <molat-editor>", () => {
 });
 
 describe("pasting Molat HTML with names the schema doesn't know", () => {
-  it("pastes the known content: unknown blocks as text, unknown marks, atoms, attrs and extra removed", () => {
+  it("pastes the known content: unknown blocks and atoms as text, unknown marks, attrs and extra removed", () => {
     const written: Doc = {
       blocks: [
         { id: "a1", type: "aside", attrs: { tone: "info" }, extra: { rev: 2 }, content: [{ text: "note " }, { type: "spark", attrs: { label: "S" } }, { text: "glow", marks: [{ type: "glow", extra: { k: "v" } }, { type: "bold", extra: { since: 3 } }] }] },
@@ -138,7 +138,7 @@ describe("pasting Molat HTML with names the schema doesn't know", () => {
     paste(element, { "text/html": toHTML(written), "text/plain": "plain" });
     const blocks = controller.doc.blocks;
     expect(blocks.map((block) => block.type)).toEqual(["paragraph", "heading"]);
-    expect(textOf(blocks[0]!)).toBe("abnote glow");
+    expect(textOf(blocks[0]!)).toBe("abnote Sglow");
     expect(blocks[1]!.attrs).toEqual({ level: 2 });
     expect(JSON.stringify(controller.doc)).not.toMatch(/"type":"(aside|spark|glow)"|extra|pinned|tone/);
     expect(marksIn(blocks).map((mark) => mark.type)).toEqual(["bold"]);

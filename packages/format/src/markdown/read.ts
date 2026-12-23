@@ -14,7 +14,7 @@ import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
-import { canReadLine, maxCustomBlockLine, readBlockLine } from "./custom-block.ts";
+import { canReadLine, offeredLine, readBlockLine } from "./custom-block.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
@@ -61,12 +61,9 @@ function lineBlocksOf(blocks: readonly BlockDefinition[], schema: SchemaSpec | u
   return blocks.filter((definition) => canReadLine(definition) && own(schema?.blocks, definition.type)?.kind === "atom");
 }
 
-/**
- * Whether `text` (what the writer is about to write for a custom block) reads as one paragraph of exactly
- * `line`, with or without a trailing id comment. Used to check the writer.
- */
-export function readsAsParagraphLine(text: string, line: string): boolean {
-  const { root, tags } = parse(text);
+/** Whether `line` (what the writer is about to write for a custom block) reads as one paragraph of exactly that line. */
+export function readsAsParagraphLine(line: string): boolean {
+  const { root, tags } = parse(line);
   const children = root.children;
   const [only] = children;
   return children.length === 1 && only!.type === "paragraph" && new MarkdownReader(undefined, tags).paragraphLine(only!)?.line === line;
@@ -177,8 +174,9 @@ class MarkdownReader {
         if (close !== undefined && close < end) {
           // The schema says what a known type holds; for an unknown one, `text` in the opener does.
           const kind = own(this.schema?.blocks, open.type)?.kind;
-          // Inside a text block the lines are its content: they are never offered to custom blocks.
-          const isText = kind === "text" || (kind === undefined && open.isText);
+          // Inside a text block the lines are its content: they are never offered to custom blocks, also
+          // when this schema has the type as a container and the writer's had it as text.
+          const isText = kind === "text" || open.isText;
           if (isText) this.linesOff++;
           let children: Draft[];
           try {
@@ -247,15 +245,7 @@ class MarkdownReader {
    * anything longer than a custom block reads, or with inline tags, autolinks or review markup in it.
    */
   paragraphLine(node: FlowNode): { line: string; idPath?: string[] } | null {
-    if (node.type !== "paragraph" || node.sourceLine === null) return null;
-    const slice = node.sourceLine;
-    // Room for an id comment after the longest line.
-    if (slice.length > maxCustomBlockLine + 128) return null;
-    const open = slice.endsWith("-->") ? slice.lastIndexOf("<!--") : -1;
-    const idPath = open === -1 ? null : readIdComment(slice.slice(open));
-    const line = (idPath ? slice.slice(0, open) : slice).trim();
-    if (withoutInlineTags(line) !== line) return null;
-    return line === "" ? null : { line, ...(idPath ? { idPath } : {}) };
+    return node.type !== "paragraph" || node.sourceLine === null ? null : offeredLine(node.sourceLine);
   }
 
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */

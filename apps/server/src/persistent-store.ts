@@ -9,8 +9,10 @@ import {
 } from "@aws-sdk/client-s3";
 import type { Sql } from "postgres";
 import * as Y from "yjs";
-import type { DocumentStore, RestorePoint, StoredDocument } from "./document-store.ts";
+import type { DocumentStore, Snapshot, RestorePoint, StoredDocument } from "./document-store.ts";
+import { isSame } from "./held-updates.ts";
 import { logEvent } from "./log.ts";
+import { isReadableRow } from "./storable-update.ts";
 
 /** Object key of a document's snapshot. */
 export function snapshotKey(documentId: string, version: number): string {
@@ -29,6 +31,46 @@ export const defaultRestorePointPolicy: RestorePointPolicy = { intervalMs: 60 * 
 
 /** The production store: updates in Postgres (`document_updates`), snapshots in S3-compatible storage. */
 export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, restorePoints = defaultRestorePointPolicy): DocumentStore {
+  async function compactExcept(documentId: string, state: Uint8Array, basedOnVersion: number | null, keptRows: readonly Uint8Array[]): Promise<Snapshot> {
+    const { exists, version: previous, rows: stored } = await readPointerAndRows(documentId);
+    // A row another server wrote may be one the caller never read, and one that can't be read would spoil the snapshot.
+    const rows = stored.filter(({ payload }) => !keptRows.some((kept) => isSame(kept, payload)) && isReadableRow(payload));
+    if (!exists) throw new Error(`cannot compact unknown document ${documentId}`);
+    // Fold in what the caller may not hold: rows another writer appended, and a snapshot another writer made.
+    const parts = [state, ...rows.map((row) => row.payload)];
+    if (previous !== null && previous !== basedOnVersion) parts.push(await readSnapshot(documentId, previous));
+    const snapshot = parts.length === 1 ? state : Y.mergeUpdates(parts);
+    const [next] = await sql<{ version: string }[]>`select nextval('document_snapshot_versions')::text as version`;
+    const version = Number(next!.version);
+    const key = snapshotKey(documentId, version);
+    await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: snapshot }));
+    try {
+      await sql.begin(async (tx) => {
+        const updated = await tx`
+          update documents set snapshot_version = ${version}, updated_at = now()
+          where id = ${documentId} and snapshot_version is not distinct from ${previous}`;
+        if (updated.count !== 1) throw new Error(`snapshot of ${documentId} changed during compaction`);
+        // Exactly the rows merged above; rows committed since then stay for the next snapshot.
+        await tx`delete from document_updates where id = any(${rows.map((row) => row.id)}::bigint[])`;
+        await tx`
+          insert into document_restore_points (document_id, version)
+          select ${documentId}, ${version}
+          where not exists (
+            select 1 from document_restore_points
+            where document_id = ${documentId} and created_at > now() - make_interval(secs => ${restorePoints.intervalMs / 1000})
+          )`;
+      });
+    } catch (error) {
+      // The commit may have landed even though we saw an error (a connection lost after COMMIT), so delete
+      // the upload only when the pointer surely doesn't name it; if we can't tell, keep it.
+      if (!(await pointsTo(documentId, version).catch(() => true))) await deleteSnapshot(documentId, key);
+      throw error;
+    }
+    if (previous !== null && !(await isRestorePoint(documentId, previous))) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
+    await pruneRestorePoints(documentId, version).catch((error: unknown) => logEvent("warn", "restore_points.prune_failed", { documentId, error }));
+    return { version, state: snapshot };
+  }
+
   return {
     async load(documentId) {
       for (let attempt = 1; ; attempt++) {
@@ -54,43 +96,8 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
         insert into document_updates (document_id, payload) select id, ${asBuffer(update)} from document`;
     },
 
-    async compact(documentId, state, basedOnVersion) {
-      const { exists, version: previous, rows } = await readPointerAndRows(documentId);
-      if (!exists) throw new Error(`cannot compact unknown document ${documentId}`);
-      // Fold in what the caller may not hold: rows another writer appended, and a snapshot another writer made.
-      const parts = [state, ...rows.map((row) => row.payload)];
-      if (previous !== null && previous !== basedOnVersion) parts.push(await readSnapshot(documentId, previous));
-      const snapshot = parts.length === 1 ? state : Y.mergeUpdates(parts);
-      const [next] = await sql<{ version: string }[]>`select nextval('document_snapshot_versions')::text as version`;
-      const version = Number(next!.version);
-      const key = snapshotKey(documentId, version);
-      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: snapshot }));
-      try {
-        await sql.begin(async (tx) => {
-          const updated = await tx`
-            update documents set snapshot_version = ${version}, updated_at = now()
-            where id = ${documentId} and snapshot_version is not distinct from ${previous}`;
-          if (updated.count !== 1) throw new Error(`snapshot of ${documentId} changed during compaction`);
-          // Exactly the rows merged above; rows committed since then stay for the next snapshot.
-          await tx`delete from document_updates where id = any(${rows.map((row) => row.id)}::bigint[])`;
-          await tx`
-            insert into document_restore_points (document_id, version)
-            select ${documentId}, ${version}
-            where not exists (
-              select 1 from document_restore_points
-              where document_id = ${documentId} and created_at > now() - make_interval(secs => ${restorePoints.intervalMs / 1000})
-            )`;
-        });
-      } catch (error) {
-        // The commit may have landed even though we saw an error (a connection lost after COMMIT), so delete
-        // the upload only when the pointer surely doesn't name it; if we can't tell, keep it.
-        if (!(await pointsTo(documentId, version).catch(() => true))) await deleteSnapshot(documentId, key);
-        throw error;
-      }
-      if (previous !== null && !(await isRestorePoint(documentId, previous))) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
-      await pruneRestorePoints(documentId, version).catch((error: unknown) => logEvent("warn", "restore_points.prune_failed", { documentId, error }));
-      return { version, state: snapshot };
-    },
+    compact: (documentId, state, basedOnVersion) => compactExcept(documentId, state, basedOnVersion, []),
+    compactExcept,
 
     async listRestorePoints(documentId) {
       const rows = await sql<{ version: string; created_at: Date }[]>`

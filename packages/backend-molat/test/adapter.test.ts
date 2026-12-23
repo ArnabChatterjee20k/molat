@@ -373,9 +373,12 @@ describe("reconnecting", () => {
     const who = actor();
     const channel = createMolatBackend({ url: "ws://127.0.0.1:1", identity: { actor: who, token: async () => "token" }, WebSocket: Refusing }).updates!(documentId());
     channels.push(channel);
+    const reported = new Set<string>();
+    channel.onStatus((status) => status.error && reported.add(status.error.kind));
     await new Promise((resolve) => setTimeout(resolve, 3000));
     // Growing delays (at least 125, 250, 500, 1000 ms) allow at most 5 connections in 3 s; no backoff allows over 12.
     expect(opened).toBeLessThanOrEqual(5);
+    expect([...reported]).toEqual(["unavailable"]);
   });
 });
 

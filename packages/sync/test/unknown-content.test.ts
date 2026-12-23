@@ -448,14 +448,15 @@ const textBlock: fc.Arbitrary<Block> = fc
   .map((value) => defined(value) as Block);
 const atomBlock: fc.Arbitrary<Block> = fc
   .record({ id: fc.constant(""), type: atomType, attrs: attrFields, extra: fields }, { requiredKeys: ["id", "type"] })
-  .map((value) => defined(value) as Block);
+  // An image needs a source: without one the editor refuses it, and it shows with no type.
+  .map((value) => defined(value.type === "image" ? { ...value, attrs: { ...value.attrs, src: "a.png" } } : value) as Block);
 const leafBlock = fc.oneof(textBlock, atomBlock);
 /**
  * A quote is a container the schema knows: the editor refuses one with no children, and sync does not
  * show one (#618), so it gets an image. Containers of types the schema doesn't know may be empty.
  */
 function withChildIfKnown(block: Block): Block {
-  return block.type === "quote" && block.children!.length === 0 ? { ...block, children: [{ id: "", type: "image" }] } : block;
+  return block.type === "quote" && block.children!.length === 0 ? { ...block, children: [{ id: "", type: "image", attrs: { src: "a.png" } }] } : block;
 }
 const containerBlock: fc.Arbitrary<Block> = fc
   .record({ id: fc.constant(""), type: containerType, attrs: attrFields, extra: fields, children: fc.array(fc.oneof(leafBlock, fc.record({ id: fc.constant(""), type: containerType, extra: fields, children: fc.array(leafBlock, { maxLength: 2 }) }, { requiredKeys: ["id", "type", "children"] }).map((value) => withChildIfKnown(defined(value) as Block))), { maxLength: 3 }) }, { requiredKeys: ["id", "type", "children"] })

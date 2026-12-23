@@ -177,8 +177,8 @@ export function findCommentThreads(doc: Doc): AnchoredThread[] {
 /** Longest block type a "set" suggestion can name as the type before. */
 export const MAX_BLOCK_TYPE_LENGTH = 256;
 
-const blockSuggestionKinds = new Set(["insert", "split", "join", "remove", "set"]);
-const blockSuggestionFields = new Set(["kind", "suggestion", "author", "from", "previous"]);
+const blockSuggestionKinds = new Set(["insert", "split", "join", "remove", "move", "set"]);
+const blockSuggestionFields = new Set(["kind", "suggestion", "author", "from", "moved", "previous", "holdsKept"]);
 const previousFields = new Set(["blockType", "attrs"]);
 
 function isPreviousBlock(value: unknown): boolean {
@@ -188,18 +188,26 @@ function isPreviousBlock(value: unknown): boolean {
   return value.attrs === undefined || (isPlainObject(value.attrs) && findAttrsProblem(value.attrs) === null);
 }
 
+function isBlockIdField(value: unknown): boolean {
+  return typeof value === "string" && value.length > 0 && !value.startsWith("$");
+}
+
 /**
  * Whether a value is a block suggestion: a known kind, a valid suggestion id and author, `from`
- * (a block id) exactly for "split", `previous` exactly for "set", and no other fields.
+ * (a block id) exactly for "split" and "move", `moved` (a block id) at most for "remove", `holdsKept` (true) at most for "insert", `previous`
+ * for "set" and at most for "move", and no other fields.
  */
 export function isBlockSuggestion(value: unknown): value is BlockSuggestion {
   if (!isPlainObject(value)) return false;
   for (const key of Object.keys(value)) if (!blockSuggestionFields.has(key)) return false;
   if (typeof value.kind !== "string" || !blockSuggestionKinds.has(value.kind) || !isReviewId(value.suggestion) || !isAuthor(value.author)) return false;
+  if (value.holdsKept !== undefined && (value.kind !== "insert" || value.holdsKept !== true)) return false;
   const hasFrom = value.from !== undefined;
   const hasPrevious = value.previous !== undefined;
-  if (hasFrom !== (value.kind === "split") || hasPrevious !== (value.kind === "set")) return false;
-  if (hasFrom && (typeof value.from !== "string" || value.from.length === 0 || value.from.startsWith("$"))) return false;
+  if (hasFrom !== (value.kind === "split" || value.kind === "move")) return false;
+  if (value.kind === "set" ? !hasPrevious : hasPrevious && value.kind !== "move") return false;
+  if (hasFrom && !isBlockIdField(value.from)) return false;
+  if (value.moved !== undefined && (value.kind !== "remove" || !isBlockIdField(value.moved))) return false;
   return !hasPrevious || isPreviousBlock(value.previous);
 }
 

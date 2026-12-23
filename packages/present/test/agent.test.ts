@@ -312,3 +312,16 @@ describe("worst-case input", () => {
     expect(wide.ms).toBeLessThan(timeBudgetMs());
   });
 });
+
+it("replaces the body of a slide whose quote or list lost a block to a pending move (#543)", () => {
+  const author: Actor = { kind: "user", id: "u1" };
+  const spot: Block = { id: "s", type: "paragraph", content: [], suggestion: { kind: "remove", suggestion: "s1", author, moved: "m" } };
+  const moved: Block = { ...p("m"), suggestion: { kind: "move", suggestion: "s1", author, from: "s" } };
+  for (const container of [
+    { id: "c", type: "blockquote", children: [p("k"), spot] },
+    { id: "c", type: "bullet_list", children: [{ id: "ci", type: "list_item", children: [p("k"), spot] }] },
+  ] satisfies Block[]) {
+    const after = update(stateOf(h("a", 1), container, hr("r"), moved), 0, { body: [p("nb", "New body")] });
+    expect(value(readSlide(after.doc, { index: 0 })).body.map((block) => block.text), container.type).toEqual(["New body"]);
+  }
+});

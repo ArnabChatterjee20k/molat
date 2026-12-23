@@ -47,6 +47,20 @@ describe("blocks with a suggestion", () => {
     expect(["b", "c", "d", "e", "f"].map((id) => block(id).textContent)).toEqual(["two", "three", "four", "five", "six"]);
   });
 
+  it("a move shows where the block is now, and an empty block that keeps its former place as one that was moved, not removed (#543)", () => {
+    const { block } = mount({
+      blocks: [
+        { id: "spot", type: "paragraph", content: [], suggestion: { ...suggested("remove"), suggestion: "s-move", moved: "b" } },
+        para("a", "one"),
+        para("b", "two", suggested("move", { from: "spot", previous: { blockType: "heading", attrs: { level: 1 } } })),
+      ],
+    });
+    expect(marking(block("spot"))).toEqual(["moved", "s-move", "A block was here before a suggested move by Ada"]);
+    expect(marking(block("b"))).toEqual(["move", "s-move", "Suggested move to here, was Heading 1, by Ada"]);
+    expect(block("b").getAttribute("data-suggested-from")).toBe("was: Heading 1");
+    expect(block("spot").textContent).toBe("");
+  });
+
   it("follows the suggestion as it is made, rejected and undone, keeping the element", () => {
     const { editor, block } = mount({ blocks: [para("a", "one"), para("b", "two"), para("c", "three")] });
     const el = block("b");
