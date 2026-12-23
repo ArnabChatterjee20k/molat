@@ -11,9 +11,10 @@ const STRUCTURE = "h1, h2, h3, h4, h5, h6, pre, ul, ol, tr, .molat-table";
 /**
  * The content of a range inside `root`, in a <div> of `doc`. Marks around the whole range are kept, and
  * so is a heading, code block, list or table the range is inside of, and the list of an item the
- * range covers all of. A task's text comes without its list, as in the browser's own copy.
+ * range covers all of. A task's text comes without its list, as in the browser's own copy. So does that of any item when
+ * the selection began in `before`, a block outside its list.
  */
-export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLElement {
+export function contentOf(range: Range, root: HTMLElement, doc: Document, before?: Element): HTMLElement {
   let content: Node = doc.importNode(range.cloneContents(), true);
   const wrapIn = (element: Element) => {
     const wrapper = doc.importNode(element, false);
@@ -37,7 +38,7 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
   if (isInRoot && !block.matches("tr")) {
     const item = block.closest("li");
     const isTask = item?.parentElement?.matches("[data-task-list]");
-    const list = item && !isTask && root.contains(item) && coversAllOf(range, item) ? item.parentElement : null;
+    const list = item && !isTask && root.contains(item) && (!before || item.parentElement?.contains(before)) && coversAllOf(range, item) ? item.parentElement : null;
     for (let around: Element | null = isStructure ? block.parentElement : block; list && around; around = around === list ? null : around.parentElement) wrapIn(around);
   }
   const holder = doc.createElement("div");
@@ -48,14 +49,39 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
 /**
  * A selection's range without the first and last block when it holds nothing of them, as after a triple-click, which
  * selects up to the start of the next block: a copy would carry them as empty ones. Not for a cut, which removes the
- * break between the blocks and has to carry it. A range of nothing but that break stays as it is.
+ * break between the blocks and has to carry it. `breaks`: how many line
+ * breaks the range is, when it holds nothing but empty lines. `before`: the first block, when it was left out.
  */
-export function withoutTouchedBlocks(range: Range, root: HTMLElement): { range: Range; leftOut: readonly Element[] } {
+export function withoutTouchedBlocks(range: Range, root: HTMLElement): { range: Range; leftOut: readonly Element[]; before?: Element; breaks?: number } {
   const inner = range.cloneRange();
   const [first, last] = [touchedBlock(range, root, "start"), touchedBlock(range, root, "end")];
   if (first) inner.setStartAfter(first);
   if (last) inner.setEndBefore(last);
-  return inner.collapsed ? { range, leftOut: [] } : { range: inner, leftOut: [first, last].filter((block) => block !== null) };
+  const leftOut = [first, last].filter((block) => block !== null);
+  const lines = leftOut.length === 2 ? [...inner.cloneContents().children] : [];
+  if (leftOut.length === 2 && lines.every((line) => line.matches(`p[${BLOCK_ATTR}]`) && !holdsAnything(line))) return { range, leftOut, breaks: lines.length + 1 };
+  if (inner.collapsed) return { range, leftOut: [] };
+  if (!first) return { range: inner, leftOut };
+  // Into a quote or an item from outside it: the text there, not what is around it.
+  if (!first.matches("li")) {
+    for (let next = first.nextElementSibling; next; next = next.querySelector(`[${BLOCK_ATTR}]:not(col)`)) {
+      inner.setStartBefore(next);
+      if (!next.contains(inner.endContainer)) break;
+    }
+  }
+  return { range: inner, leftOut, before: first };
+}
+
+/** Line breaks between blocks, as content: a paste splits the line, whatever the blocks were. */
+export function breaksIn(doc: Document, breaks: number): HTMLElement {
+  const holder = doc.createElement("div");
+  for (let count = 0; count <= breaks; count++) holder.appendChild(doc.createElement("p")).setAttribute(BLOCK_ATTR, "");
+  return holder;
+}
+
+/** Whether copied content has text, or anything else a paste would bring. */
+function holdsAnything(content: Element | DocumentFragment): boolean {
+  return content.textContent !== "" || content.querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}], img, br:not([${FILLER_ATTR}])`) !== null;
 }
 
 /** The outermost block at one end of a range that the range reaches into without holding anything of it, or null. */
@@ -71,7 +97,7 @@ function touchedBlock(range: Range, root: HTMLElement, side: "start" | "end"): E
   held.selectNodeContents(block);
   if (side === "start") held.setStart(near, range.startOffset);
   else held.setEnd(near, range.endOffset);
-  if (held.toString() !== "" || held.cloneContents().querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}], img, br:not([${FILLER_ATTR}])`)) return null;
+  if (holdsAnything(held.cloneContents())) return null;
   // A list, quote or table is only touched too when the block is at that end of it.
   let around = blockOf(block.parentElement);
   for (; around && !around.contains(far); around = blockOf(around.parentElement)) {
@@ -79,8 +105,8 @@ function touchedBlock(range: Range, root: HTMLElement, side: "start" | "end"): E
     if (inside.at(side === "start" ? -1 : 0) !== block) break;
     block = around;
   }
-  // Without one of its cells a row is no longer whole, and an item needs its text before the list in it.
-  return around?.closest(".molat-table") || (side === "start" && around?.matches("li")) ? null : block;
+  // Without one of its cells a row is no longer whole.
+  return around?.closest(".molat-table") ? null : block;
 }
 
 /** Copied content as HTML. Part of a line whose spaces HTML would collapse says that they stay, as the browser's own copy does. */
