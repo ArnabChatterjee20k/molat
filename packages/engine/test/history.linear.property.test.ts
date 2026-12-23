@@ -58,7 +58,7 @@ function blocksOf(doc: Doc): Map<string, string> {
 /**
  * Why `result` is not the undo (or redo) of the step from `before` to `after` in `now`, or null:
  * the step's text must go, the text it removed come back, in its old order and, in the blocks the
- * step changed, in its old block; the later edits stay.
+ * step changed, in its old block; the later edits stay. Lines keep their order.
  */
 function wrongReplay(result: Doc, before: Doc, after: Doc, now: Doc, stepBlocks: ReadonlySet<string>): string | null {
   const [was, step, current, got] = [before, after, now, result].map((doc) => new Set(charsOf(doc)));
@@ -70,6 +70,9 @@ function wrongReplay(result: Doc, before: Doc, after: Doc, now: Doc, stepBlocks:
   if (kept(result) !== kept(before)) return `order ${kept(result)} instead of ${kept(before)}`;
   const [home, now2] = [blocksOf(before), blocksOf(result)];
   for (const [c, blockId] of home) if (stepBlocks.has(blockId) && now2.has(c) && now2.get(c) !== blockId) return `${c} in ${now2.get(c)} instead of ${blockId}`;
+  // Nobody moves lines past each other here, so those from before the step are in their old order, empty ones too.
+  const idsOf = (doc: Doc, other: Doc) => { const known = new Set([...textBlocks(other)].map(({ id }) => id)); return [...textBlocks(doc)].flatMap(({ id }) => (known.has(id) ? [id] : [])).join(" "); };
+  if (idsOf(result, before) !== idsOf(before, result)) return `lines ${idsOf(result, before)} instead of ${idsOf(before, result)}`;
   return null;
 }
 
@@ -190,6 +193,7 @@ describe("linear undo and redo (property)", () => {
           [814952453, 23],
           [1379245753, 25],
           [-2111769045, 20], // text put in one line of an inserted list, and as much taken out of another (#741)
+          [714053767, 15], // an empty line between two that a deletion joined, typed in since: mapping puts it below both (#741)
           [-754973703, 15], // a list that moved a line above an empty one, typed in since (#741)
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
           [1251397349, 14], // text put back where a later edit typed, after a merge's join point moved it (#647)
