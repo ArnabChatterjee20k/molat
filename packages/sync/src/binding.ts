@@ -2003,6 +2003,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of new Set([...placed, ...written])) if (shownParent.has(id) && entries.has(id)) queue(levelOf(id), id);
     for (let level = 0; level < levels.length; level++) {
       for (const id of levels[level] ?? []) {
+        // Of another kind now: it is taken out and put back in its own form (see `operationsFromYEvents`).
+        if (isKindChanged(id)) continue;
         const stored = typeAndAttrsOf(id);
         const before = shownTypeOf(id);
         const parent = shownParent.get(id) ?? null;

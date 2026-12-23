@@ -208,6 +208,16 @@ describe("editing around damaged blocks", () => {
     sync();
   });
 
+  it("shows an image again once a move takes it out from under itself", () => {
+    const { sides, isInStep, sync } = open([(entries) => void entries.get("i")!.set("kind", "text"), under("i", "i")], false);
+    const { editor } = sides[0]!;
+    const index = editor.doc.blocks.findIndex(({ id }) => id === "i");
+    expect(editor.apply({ ops: [{ type: "move_block", blockId: "i", parentId: null, index: 0, from: { parentId: null, index } }], actor })).toMatchObject({ ok: true });
+    isInStep();
+    expect(editor.doc.blocks[0]).toMatchObject({ id: "i", type: "image" });
+    sync();
+  });
+
   const ids = [...all, "$x"];
   const id = fc.constantFrom(...ids);
   const damage = fc.oneof(
