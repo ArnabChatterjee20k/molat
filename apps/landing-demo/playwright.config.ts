@@ -17,7 +17,8 @@ export default defineConfig<InputModeOption>({
   // These tests mostly wait for the scripted agent to write, so one worker per CPU is faster than the default half.
   workers: isCI ? "100%" : 1,
   reporter: isCI ? [["list"], ["github"]] : "list",
-  use: { baseURL: siteUrl, trace: "retain-on-failure" },
+  // Recording a trace of every test takes about a third of the run, so in CI only the retry of a failed test has one.
+  use: { baseURL: siteUrl, trace: isCI ? "on-first-retry" : "retain-on-failure", screenshot: "only-on-failure" },
   webServer: {
     // The deployed site, built by the script the Pages workflow runs. e2e/dist is not committed.
     command: `rm -rf e2e/dist && ../../deploy/pages/build-site.sh e2e/dist && npx vite preview --base /molat/ --outDir e2e/dist --port ${port} --strictPort`,

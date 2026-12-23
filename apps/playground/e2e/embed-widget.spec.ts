@@ -1,8 +1,7 @@
-import { fileURLToPath } from "node:url";
 import { expect, test } from "./fixtures.ts";
 
-// The embeds package, served by the playground's Vite server from the workspace.
-const embedsModule = `/@fs${fileURLToPath(new URL("../../../packages/embeds/src/index.ts", import.meta.url))}`;
+// The embeds package in the build the tests run on (see vite.config.ts).
+const embedsModule = "/_app/package-embeds.js";
 
 /** Mounts a `<molat-embed widgets>` showing `html` under a provider with no scripts of its own. `boxHeight` reads its box height. */
 async function mountWidget(page: import("@playwright/test").Page, id: string, html: string): Promise<void> {
@@ -17,6 +16,8 @@ async function mountWidget(page: import("@playwright/test").Page, id: string, ht
       element.providers = [scriptless];
       element.embed = { ...embeds.matchEmbed("https://x.com/someone/status/1", [scriptless]), html };
       document.body.append(element);
+      // The frame loads once it is near the visible part of the page.
+      element.scrollIntoView();
     },
     [embedsModule, id, html] as const,
   );
