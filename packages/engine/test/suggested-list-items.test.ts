@@ -221,6 +221,36 @@ describe("a list whose type is suggested to change", () => {
     }
   });
 
+  const toDo = (id: string, ...children: Block[]): Block => ({ id, type: "task_item", children });
+
+  it("a move out of a list of another type can be rejected once what was around its former place is gone: the item stays, as its list's", () => {
+    const doc: Doc = { blocks: [{ id: "t", type: "task_list", children: [toDo("t1", p("a", "a"), bullets("m", item("m1", p("b", "b"), bullets("k", item("k1", p("c", "c"))))))] }, p("z", "z")] };
+    const editor = editorOn(doc, true);
+    take(editor, [caret("b"), ["deleteBackward"], caret("c"), ["deleteBackward"]]);
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "m1" }], actor: editor.actor }));
+    const accepted = resolve(editor.doc, true, [findBlock(editor.doc, "m1")!.suggestion!.suggestion]);
+    const rejected = resolve(accepted, false);
+    expect(idsOf(rejected)).toEqual([]);
+    expect(rejected.blocks[0]!.children).toEqual([toDo("t1", p("a", "a")), toDo("k1", p("c", "c"))]);
+  });
+
+  it("a move out of a sub-list of another type can be rejected after someone made its former place an item of the outer list", () => {
+    for (const key of ["splitBlock", "outdent"]) {
+      const doc: Doc = { blocks: [bullets("l", item("i1", p("cherry", "cherry"), { id: "s", type: "task_list", children: [toDo("s1", p("lemon", "lemon")), toDo("s2", p("mango", "mango"))] }), item("i2", p("grape", "grape")))] };
+      const editor = editorOn(doc, true);
+      take(editor, [caret("lemon"), ["outdent"]]);
+      const [move] = idsOf(editor.doc);
+      const place = findBlockSuggestions(editor.doc).find((found) => found.moved === "s1")!.blockId;
+      const direct = editorOn(editor.doc, false, bo);
+      take(direct, [caret(findBlock(editor.doc, place)!.children![0]!.id), [key]]);
+      const rejected = resolve(direct.doc, false, [move!]);
+      expect(idsOf(rejected)).toEqual([]);
+      const found = JSON.stringify(rejected);
+      for (const word of ["cherry", "lemon", "mango", "grape"]) expect(found.split(`"text":"${word}"`)).toHaveLength(2);
+      expect(findBlock(rejected, "s1")!.type).toBe("list_item");
+    }
+  });
+
   it("bullets to numbers doesn't get in the way", () => {
     const editor = editorOn(shopping(), true);
     take(editor, [caret("bean"), ["toggleList", { type: "ordered_list" }], ["indent"]]);

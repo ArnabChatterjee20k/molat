@@ -944,7 +944,7 @@ function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
 
 /**
  * Puts a block suggested to move back in its former place, with `suggestion` (default: none) in place
- * of the move. A type changed with the move changes back too, unless `keepsType`. When the former place
+ * of the move. A type changed with the move changes back too, unless `keepsType` or the list it is in then can't hold it. When the former place
  * is gone or can't take the block (a concurrent edit), the block stays where it is.
  */
 export function putBack(d: Draft, block: BlockWithSuggestion, { suggestion = null, keepsType = false, spot = formerPlaceOf(d.run.view, block) }: { suggestion?: BlockSuggestion | null; keepsType?: boolean; spot?: Block | undefined } = {}): Result {
@@ -954,13 +954,14 @@ export function putBack(d: Draft, block: BlockWithSuggestion, { suggestion = nul
     const to = placeOf(view, spot.id)!;
     const own = placeOf(view, block.id)!;
     const index = own.parentId === to.parentId && own.index < to.index ? to.index - 1 : to.index;
-    if (mayHold(d, to.parentId, previous?.blockType ?? block.type) && addOperation(d, { type: "move_block", blockId: block.id, parentId: to.parentId, index }).ok) {
+    if ([previous?.blockType ?? block.type, block.type].some((type) => mayHold(d, to.parentId, type)) && addOperation(d, { type: "move_block", blockId: block.id, parentId: to.parentId, index }).ok) {
       const cleared = plain(d, isFormerPlace(blockOf(view, spot.id)!) ? { type: "remove_block", blockId: spot.id } : { type: "set_block", blockId: spot.id, suggestion: null });
       if (!cleared.ok) return cleared;
     }
   }
-  const back = plain(d, { type: "set_block", blockId: block.id, ...(previous ? { blockType: previous.blockType, attrs: previous.attrs ?? {} } : {}), suggestion });
-  return back.ok && previous ? fitItems(d, block.id) : back;
+  const changesBack = previous !== undefined && mayHold(d, placeOf(view, block.id)!.parentId, previous.blockType);
+  const back = plain(d, { type: "set_block", blockId: block.id, ...(changesBack ? { blockType: previous.blockType, attrs: previous.attrs ?? {} } : {}), suggestion });
+  return back.ok && changesBack ? fitItems(d, block.id) : back;
 }
 
 /** Gives the items of a list that got its former type back the type it holds: those that changed with it, and those added since. */
