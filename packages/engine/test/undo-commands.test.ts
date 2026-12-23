@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyTransaction, createState, discardHistoryStep, findBlockSuggestions, runCommand, textBlocks } from "../src/index.ts";
 import type { Actor, AppliedTransaction, Block, EditorState, Operation, Result } from "../src/index.ts";
 import { replay } from "../src/commands.ts";
@@ -254,9 +254,7 @@ it("takes in edits from elsewhere that put the same text back somewhere else, in
     }
   };
   run();
-  const began = performance.now();
-  run();
-  expect(performance.now() - began).toBeLessThan(5 * timeBudgetMs());
+  expect(timeFastest(run).ms).toBeLessThan(5 * timeBudgetMs());
 }, 60_000);
 
 it("undoes a deletion in time after someone put in a very large quote and took the end of the line out bit by bit", () => {
@@ -267,13 +265,11 @@ it("undoes a deletion in time after someone put in a very large quote and took t
   for (let i = 0; i < 2000; i++) ops.push({ type: "remove_inline", blockId: "a", offset: 5002 - i, length: 1 });
   state = must(applyTransaction(state, { ops, actor: actors[ben]!, addToHistory: false }, { origin: "remote" })).state;
   const run = () => {
-    const began = performance.now();
     const undone = replay(state, actors[ann]!, "undo", { time: 1e6 });
     if (!undone.ok) expect(undone.error.code).toBe("undo_conflict");
-    return performance.now() - began;
   };
   run();
-  expect(run()).toBeLessThan(4 * timeBudgetMs());
+  expect(timeFastest(run).ms).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
 
 it.each(["auto", "mapped"] as const)("undoes a paste in time after someone typed all over it and moved its text back and forth a thousand times (%s)", (path) => {
@@ -288,14 +284,12 @@ it.each(["auto", "mapped"] as const)("undoes a paste in time after someone typed
     change(ben, { type: "insert_inline", blockId: to!, offset: 0, inlines: [{ text: i % 2 ? "abababab" : "aabaabaa" }] }, { type: "remove_inline", blockId: from!, offset: 0, length: 8 });
   }
   const run = () => {
-    const began = performance.now();
     const undone = replay(state, actors[ann]!, "undo", { time: 1e6 }, path);
     // What was typed in it stays, and so does the block.
     expect(shown(must(undone).state.doc.blocks)).toContain("quote(");
-    return performance.now() - began;
   };
   run();
-  expect(run()).toBeLessThan(4 * timeBudgetMs());
+  expect(timeFastest(run).ms).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
 
 it.each(ways)("keeps what someone typed in a pasted list after they deleted as much from another item (%s, %s)", (path, sharing) => {

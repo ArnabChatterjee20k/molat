@@ -40,6 +40,11 @@ describe("timeFastest", () => {
     expect(ms).toBeLessThan(60);
   });
 
+  it("leaves out time the work spent off the CPU, as when other processes have it", () => {
+    const { ms } = timeFastest(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100));
+    expect(ms).toBeLessThan(50);
+  });
+
   it("takes the number of runs", () => {
     let calls = 0;
     timeFastest(() => calls++, 5);
