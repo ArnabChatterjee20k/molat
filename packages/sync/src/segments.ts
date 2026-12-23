@@ -97,7 +97,7 @@ function sizeOf(item: Item | Unit): number {
   return item.kind === "text" ? item.text.length : 1;
 }
 
-function withAttributes(attributes: Attributes, changes: Attributes | undefined): Attributes {
+export function withAttributes(attributes: Attributes, changes: Attributes | undefined): Attributes {
   if (changes === undefined) return attributes;
   const next: Record<string, unknown> = { ...attributes };
   for (const [key, value] of Object.entries(changes)) {
@@ -337,6 +337,7 @@ export class SegmentedText {
     const consumed = new Set<Segment>();
     // An empty first segment has no position of its own; inserts at index 0 go before it.
     let next = base > 0 ? base : this.at(0)!.boundary === null && this.at(0)!.size === 0 ? 1 : 0;
+    /** What is left of the segment being taken apart, last item first. */
     let queue: Item[] = [];
     let builder: { boundary: Boundary | null; items: Item[] } | null = null;
 
@@ -372,7 +373,7 @@ export class SegmentedText {
       const segment = this.at(next++);
       if (segment === undefined) throw new RangeError("sync: a text change goes past the end of the shared text");
       consumed.add(segment);
-      queue = itemsOf(segment);
+      queue = itemsOf(segment).reverse();
     };
 
     for (const op of ops) {
@@ -397,11 +398,11 @@ export class SegmentedText {
           take();
           continue;
         }
-        let item = queue.shift()!;
+        let item = queue.pop()!;
         if (sizeOf(item) > remaining) {
           const [head, ...rest] = splitItem(item, remaining);
           item = head!;
-          queue.unshift(...rest);
+          queue.push(...rest.reverse());
         }
         remaining -= sizeOf(item);
         if (isDelete) continue;
@@ -411,11 +412,11 @@ export class SegmentedText {
         emit(item);
       }
     }
-    for (const item of queue) emit(item);
+    for (const item of queue.reverse()) emit(item);
     queue = [];
     // The rest is unchanged, except that the first segment left joins an open builder when it has no boundary.
     if (next < this.count && this.at(next)!.boundary === null) take();
-    for (const item of queue) emit(item);
+    for (const item of queue.reverse()) emit(item);
     close();
     if (base === 0) {
       // The text's first segment has no boundary.

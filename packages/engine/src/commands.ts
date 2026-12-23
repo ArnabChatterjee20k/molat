@@ -1,8 +1,10 @@
 import type { AppliedOperation } from "./apply-operation.ts";
+import { characterAround } from "./edit-content.ts";
 import { blockOf, childIdsOf, compareBlocks, findBlock, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, peekBlock, peekSiblings, placeOf, previousTextBlock, shellOf, siblingsOf, textBlocks } from "./doc-index.ts";
 import { isFormerPlace } from "./former-place.ts";
 import type { BlockShell, DocView } from "./doc-index.ts";
-import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
+import { withoutCancelled } from "./cancelled.ts";
+import { dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, insertionsAddedTo, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, blockOps, spendWork, stated, subtreeIds, withReplayLimits } from "./rebase.ts";
@@ -1223,7 +1225,8 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   let point = requireCaret(d);
   const target = block(d, point.blockId);
   if (!target.content) return notApplicable("The caret is not in a text block.");
-  point = { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) };
+  // As `snapOffset`, but on every keystroke, so without joining the block's whole text.
+  if (characterAround(view(d), target, point.offset) !== undefined) point = { blockId: point.blockId, offset: point.offset + 1 };
   const marks = typingMarks(d, point);
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
@@ -2546,18 +2549,46 @@ function replayUnmapped(
 
 /**
  * Undo or redo. `path` "mapped" always maps the step's inverses through everything logged since,
- * skipping the direct path for untouched steps; tests use it to check both give the same result.
+ * skipping the direct path for untouched steps, and "shortened" always takes what cancels out from
+ * between others' edits; tests use them to check that all give the same result.
  */
-export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, path: "auto" | "mapped" = "auto"): Result<AppliedTransaction> {
+export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, path: "auto" | "mapped" | "shortened" = "auto"): Result<AppliedTransaction> {
   const history = state.history;
-  const stacks = historyOf(history, actor);
-  const step = (mode === "undo" ? stacks.undo : stacks.redo).at(-1);
+  const step = nextStep(history, actor, mode);
   if (!step) return fail(mode === "undo" ? "nothing_to_undo" : "nothing_to_redo", `There is nothing to ${mode} for this actor.`, `Check can("${mode}") first.`);
   const conflict = (cause: MolatError) =>
-    fail(`${mode}_conflict`, `The last ${mode} step no longer applies: later changes replaced what it would restore.`, `Drop the step with discardHistoryStep and ${mode} again.`, { cause });
+    fail(`${mode}_conflict`, `The last ${mode} step no longer applies: later changes replaced what it would restore.`, `${cause.code === "too_complex" ? "Set the step aside with setHistoryStepAside" : "Drop the step with discardHistoryStep"} and ${mode} again.`, { cause });
 
   const own = logRange(history, step.start, step.end);
-  const later = logRange(history, step.end);
+  const logged = logRange(history, step.end);
+  if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, logged, conflict);
+  // Steps undone and redone since are as if they never happened. Mapped around, each would cost more the more there are (#833).
+  const later = withoutCancelled(logged, false);
+  if (path === "mapped") return replayThrough(state, actor, mode, options, step, own, later, conflict, path);
+  if (path === "shortened") return replayThrough(state, actor, mode, options, step, own, withoutCancelled(later, true), conflict, "auto");
+  const isLong = later.reduce((count, link) => count + (link.mirror === undefined ? 0 : 1), 0) > MAPPED_RETURNS_LIMIT;
+  const replayed = isLong ? null : replayThrough(state, actor, mode, options, step, own, later, conflict, path);
+  if (replayed && (replayed.ok || causeOf(replayed.error) !== "too_complex")) return replayed;
+  const shortened = withoutCancelled(later, true);
+  return replayed && shortened.length === later.length ? replayed : replayThrough(state, actor, mode, options, step, own, shortened, conflict, path);
+}
+
+/** How many undone or redone changes since a step are mapped around before those that cancel out are taken from between others' edits. */
+const MAPPED_RETURNS_LIMIT = 200;
+
+/** Takes a step back around what is left of the changes since. */
+function replayThrough(
+  state: EditorState,
+  actor: Actor,
+  mode: "undo" | "redo",
+  options: ApplyOptions,
+  step: HistoryStep,
+  own: readonly ChainLink[],
+  later: readonly ChainLink[],
+  conflict: (cause: MolatError) => Result<never>,
+  path: "auto" | "mapped",
+): Result<AppliedTransaction> {
+  const history = state.history;
   if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
   // Some steps swap lines themselves, like outdenting an item with text after its list. Taking those back may put them back in the order they had.
   let swapped: Doc | null | undefined;
@@ -2579,7 +2610,7 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   let replayed: Result<AppliedTransaction> | null = null;
   for (let round = 0; round < 3; round++) {
     const known = found.staying.size;
-    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, found, false, conflict), loggedIn(history));
+    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later, found, false, conflict), loggedIn(history));
     if (found.staying.size === known) break;
   }
   if (!replayed || later.length === 0) return replayed ?? tooComplex(conflict);
@@ -2590,7 +2621,7 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const first = replayed;
   // When only empty lines changed places, that is still better than refusing.
   const orRefused = first.ok && keepsOrder(first.value, false) ? first : conflict({ code: "target_moved", message: "Taking the step back would swap lines that others moved since." });
-  replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, found, true, conflict), (id) => {
+  replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later.map(stated), found, true, conflict), (id) => {
     const link = loggedIn(history)(id);
     return link && stated(link);
   });
@@ -3230,10 +3261,9 @@ interface Found {
  * others put something in: they are left with what the step moved there, and the ones found on the
  * way are added. With `isPlain`, every block goes by its mapped place alone.
  */
-function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, found: Found, isPlain: boolean, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
+function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, later: readonly ChainLink[], found: Found, isPlain: boolean, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
   const { staying } = found;
   const history = state.history;
-  const later = isPlain ? logRange(history, step.end).map(stated) : logRange(history, step.end);
   const own = logRange(history, step.start, step.end);
   // The step's own later ops count too: they may have moved text in that can't go back now.
   const addedTo = isPlain ? new Set<number>() : insertionsAddedTo(own, later);
@@ -3375,9 +3405,17 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   return finished.ok || finished.error.code !== "schema_violation" ? finished : conflict(finished.error);
 }
 
-/** Drops the actor's top undo or redo step, e.g. after it failed with undo_conflict. */
+/** Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. */
 export function discardHistoryStep(state: EditorState, actor: Actor, stack: "undo" | "redo"): EditorState {
-  return { ...state, history: dropTop(state.history, actor, stack) };
+  return { ...state, history: dropNext(state.history, actor, stack) };
+}
+
+/**
+ * Lets the steps before the one the actor's undo or redo takes next go first, after it failed only
+ * because it was too much work. The step stays, and is tried again once the others are done and something changed.
+ */
+export function setHistoryStepAside(state: EditorState, actor: Actor, stack: "undo" | "redo"): EditorState {
+  return { ...state, history: setNextAside(state.history, actor, stack) };
 }
 
 /**
@@ -3448,8 +3486,7 @@ export function applyBefore(draft: Draft, before: RunOptions["before"], check?: 
 /** Whether a command would succeed now. Nothing is applied. */
 export function canRunCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, suggesting?: SuggestionMode): boolean {
   if (name === "undo" || name === "redo") {
-    const stacks = historyOf(state.history, actor);
-    return (name === "undo" ? stacks.undo : stacks.redo).length > 0;
+    return nextStep(state.history, actor, name) !== undefined;
   }
   return runCommand(state, name, args, actor, { dryRun: true, ...(suggesting ? { suggesting } : {}) }).ok;
 }

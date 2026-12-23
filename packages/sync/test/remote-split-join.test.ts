@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
-import { createEditor, findBlock, findBlockSuggestions, textBlocks, type Actor, type Block, type Doc, type Editor, type Point, type Selection, type Transaction } from "@molat/engine";
+import { createEditor, findBlock, findBlockSuggestions, textBlocks, type Actor, type Block, type Doc, type Editor, type Operation, type Point, type Selection, type Transaction } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { bindEditor, bindYDoc, createPresence, readDoc, type YDocBinding } from "../src/index.ts";
@@ -268,6 +268,32 @@ describe("someone else's join", () => {
       { type: "remove_inline", blockId: "a", offset: 1, length: 2, removed: [{ text: "ne" }] },
       { type: "remove_inline", blockId: "a", offset: 1, length: 2, removed: [{ text: "tw" }] },
     ]);
+  });
+
+  it("by deleting across two lines, written as one edit of the joined text, is told as a removal from each line, and undo knows what comes back", () => {
+    const { people, deliver } = together([paragraph("a", "one two")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("a", 3));
+    expect(ana.editor.command("splitBlock").ok).toBe(true);
+    deliver();
+    const { id } = ana.editor.doc.blocks[1]!;
+    // The two removals follow each other on one block, so they are stored together (#776).
+    const ops: Operation[] = [
+      { type: "merge_block", blockId: id, intoBlockId: "a" },
+      { type: "remove_inline", blockId: "a", offset: 1, length: 2 },
+      { type: "remove_inline", blockId: "a", offset: 1, length: 3 },
+    ];
+    expect(ben.editor.apply({ ops, actor: ben.editor.actor }).ok).toBe(true);
+    ana.heard.length = 0;
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["oo"]);
+    expect(ana.heard.flatMap((heard) => heard.ops)).toMatchObject(ops);
+    expect(ben.editor.command("undo").ok).toBe(true);
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["one", " two"]);
+    expect(ana.editor.command("undo").ok).toBe(true);
+    deliver();
+    for (const { editor } of people) expect(lines(editor.doc)).toEqual(["one two"]);
   });
 
   it("and Enter elsewhere in the joined text, in one update", () => {
