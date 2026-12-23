@@ -12,6 +12,7 @@ import type * as syncModule from "@molat/sync";
 import type * as syncBackend from "@molat/sync/backend";
 import type * as react from "react";
 import type { Awareness } from "y-protocols/awareness";
+import type * as Y from "yjs";
 
 declare global {
   // The document and the editor.
@@ -33,6 +34,9 @@ declare global {
   function fetchToken(): Promise<string>;
   function installationToken(): Promise<string>;
   function checkSession(token: string, documentId: string): Promise<serverModule.Authorization | null>;
+
+  // Realtime.
+  const ydoc: Y.Doc;
 
   // Backends.
   const backend: backendModule.Backend;

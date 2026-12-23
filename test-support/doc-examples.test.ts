@@ -123,13 +123,13 @@ describe("collaboration", () => {
     const filled = new Y.Doc();
     sync.bindYDoc(filled, { onRemoteTransaction: () => {} }).applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "w", type: "paragraph", content: [] } }]);
     const FilledDoc = function () { return filled; };
-    const { ydoc, editor, binding } = await runExample(exampleWith("site/docs/collaboration.html", "bindEditor"), { modules: { ...modules, yjs: { ...Y, Doc: FilledDoc } }, results: ["ydoc", "editor", "binding"] });
+    const { ydoc, editor, binding } = await runExample(exampleWith("site/docs/collaboration.html", "import { bindEditor, readDoc }"), { modules: { ...modules, yjs: { ...Y, Doc: FilledDoc } }, results: ["ydoc", "editor", "binding"] });
     expect(editor.apply({ actor: editor.actor, ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [{ text: "hi" }] } }] })).toMatchObject({ ok: true });
     expect(sync.readDoc(ydoc)).toEqual(editor.doc);
 
     const awareness = new Awareness(ydoc);
     const drawCursors = vi.fn();
-    const { presence } = await runExample(exampleWith("site/docs/collaboration.html", "createPresence"), { modules, given: { awareness, editor, binding, drawCursors }, results: ["presence"] });
+    const { presence } = await runExample(exampleWith("site/docs/collaboration.html", "drawCursors"), { modules, given: { awareness, editor, binding, drawCursors }, results: ["presence"] });
     editor.apply({ actor: editor.actor, ops: [], selectionAfter: { kind: "text", anchor: { blockId: "x", offset: 1 }, head: { blockId: "x", offset: 1 } } });
     expect(awareness.getLocalState()).toMatchObject({ molat: { actor: { kind: "user", id: "ana" }, selection: { kind: "text", anchor: { blockId: "x", offset: 1 } } } });
     presence.destroy();
