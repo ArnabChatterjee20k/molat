@@ -1,4 +1,5 @@
-// Who writes under each Yjs client id, from what verified peers publish in their presence.
+// Who writes under each Yjs client id, from what verified peers publish in their presence. An agent keeps its id from run
+// to run, so what it wrote while this editor was away has the model and run of its latest one.
 import type { PresencePeer } from "@molat/backend";
 import type { Actor } from "@molat/engine";
 

@@ -1,16 +1,18 @@
 // Realtime collaboration: an editor on a Y.Doc whose updates travel through any UpdateChannel.
 // The rules it follows are in docs/backend/update-channel.md.
-import { BackendError, isBackendError, type Backend, type ChannelStatus, type UpdatesSince } from "@molat/backend";
+import { BackendError, defaultTimeoutMs, isBackendError, type Backend, type ChannelStatus, type UpdatesSince } from "@molat/backend";
 import { createEditor, type Doc, type Editor } from "@molat/engine";
-import { withLocalCopy, type LocalCopyChannel, type SyncError, type SyncStatus } from "@molat/offline";
+import { withLocalCopy, type LocalCopyChannel, type SyncStatus } from "@molat/offline";
 import * as Y from "yjs";
 import { bindEditor } from "../bind-editor.ts";
 import { readDoc } from "../read-doc.ts";
 import { ChangeAuthors } from "./change-authors.ts";
-import { followPeers, type PeerCaret } from "./peers.ts";
+import { answerWithin, backendErrorOf, DocumentError, storageErrorOf } from "./document-error.ts";
+import { localDatabaseName } from "./local-database.ts";
+import { followPeers, type DocumentPeer, type Peers } from "./peers.ts";
 import { emptyDocument, hasContent, writeStarter } from "./starter.ts";
 
-export interface CollaborativeOptions {
+export interface RealtimeOptions {
   /** What a document nobody has written to yet starts with. Give its blocks fixed ids. Default: an empty paragraph. */
   readonly starter?: Doc;
   /** How often to ask for updates the live connection may have missed. Default 30 s. */
@@ -18,23 +20,29 @@ export interface CollaborativeOptions {
 }
 
 /** An open document. It has what `<molat-sync-status>` reads from its `provider`. */
-export interface CollaborativeDocument {
+export interface RealtimeDocument {
   readonly kind: "realtime";
   readonly editor: Editor;
-  /** The backend takes no edits from this user. It can change while the document is open: `connectBackend` follows it, and otherwise set `readOnly` on `<molat-editor>` from it. */
+  /**
+   * The backend takes no edits from this user, as far as it has said. Until it answers, that is what it said the last
+   * time this browser had the document open, and true if it never did. It can change while the document is open.
+   */
   readonly isReadOnly: boolean;
   readonly status: SyncStatus;
   readonly pendingChanges: number;
   readonly lastSyncedAt: number | null;
-  readonly error: SyncError | null;
+  readonly error: DocumentError | null;
   /** Everyone else here, with their caret in this editor's document. */
-  readonly peers: readonly PeerCaret[];
+  readonly peers: readonly DocumentPeer[];
   onChange(listener: () => void): () => void;
-  /** Resolves once the last edit is in this browser's copy; it is sent when the document is opened again. */
+  /**
+   * Resolves once the last edit is in this browser's copy; what isn't sent yet is sent when the document is opened again.
+   * Rejects with a `DocumentError` when this browser couldn't keep it.
+   */
   close(): Promise<void>;
 }
 
-const noWriteAccess: SyncError = { code: "read-only", message: "the backend takes no edits from this user" };
+const noWriteAccess = new DocumentError("read-only", "the backend takes no edits from this user");
 
 /** Marks what came from the backend or the local copy, so it isn't sent back. */
 const received = Symbol("received");
@@ -43,14 +51,13 @@ const received = Symbol("received");
  * Opens a document. Rejects with the channel's `BackendError` when it can't be reached and this browser has no copy
  * of it yet; with a copy, it opens offline and catches up later.
  */
-export async function openCollaborative(backend: Backend, documentId: string, options: CollaborativeOptions = {}): Promise<CollaborativeDocument> {
-  if (!backend.updates) throw new TypeError("openCollaborative needs backend.updates");
+export async function openRealtime(backend: Backend, documentId: string, options: RealtimeOptions = {}): Promise<RealtimeDocument> {
+  if (!backend.updates) throw new TypeError("openRealtime needs backend.updates");
   const { actor } = backend.identity;
-  // One local database per user, so nobody sends edits another user of this browser left behind.
   const updates = backend.updates(documentId);
   let channel: LocalCopyChannel;
   try {
-    channel = await withLocalCopy(updates, { documentId, databaseName: `molat-${actor.kind}-${actor.id}` });
+    channel = await withLocalCopy(updates, { documentId, databaseName: localDatabaseName(actor) });
   } catch (error) {
     updates.close();
     throw error;
@@ -64,11 +71,14 @@ export async function openCollaborative(backend: Backend, documentId: string, op
   let cursor: string | null = null;
   let isCaughtUp = false;
   let isClosed = false;
+  let closing: Promise<void> | undefined;
   let sending = 0;
   let lastSyncedAt: number | null = null;
-  /** Why the backend refused the last edit. The channel's status can lag behind: over SSE, access is stated on connecting. */
+  /** Why the backend refused the last edit, for any reason but access. */
   let refusal: BackendError | null = null;
-  const isReadOnly = (): boolean => channel.status.isReadOnly === true;
+  /** An edit that is neither at the backend nor in this browser. */
+  let lostEdit: DocumentError | null = null;
+  const isReadOnly = (): boolean => channel.copyStatus.canEdit !== true;
 
   const receive = (updates: readonly Uint8Array[]): void => applyEach(ydoc, updates);
 
@@ -81,7 +91,11 @@ export async function openCollaborative(backend: Backend, documentId: string, op
       .send(update)
       .then(
         () => void (refusal = null),
-        (error: unknown) => void (refusal = isBackendError(error) ? error : null),
+        (error: unknown) => {
+          refusal = isBackendError(error) && error.kind !== "forbidden" ? error : null;
+          const { storageError } = channel.copyStatus;
+          if (storageError && isBackendError(error) && error.cause === storageError) lostEdit = storageErrorOf(storageError);
+        },
       )
       .finally(() => {
         sending -= 1;
@@ -137,15 +151,13 @@ export async function openCollaborative(backend: Backend, documentId: string, op
     notify();
   }
 
-  function errorNow(): SyncError | null {
+  function errorNow(): DocumentError | null {
     const error = channel.status.error ?? refusal;
     const { storageError, isExportAdvised } = channel.copyStatus;
-    if (error?.kind === "unauthorized") return { code: "unauthorized", message: error.message };
-    if (error?.kind === "too-large" || isExportAdvised) return { code: "document-too-large", message: error?.message ?? "the local copy can't be sent" };
-    if (error === refusal && error?.kind === "forbidden") return noWriteAccess;
-    if (error && error.kind !== "offline" && error.kind !== "unavailable" && error.kind !== "rate-limited") return { code: "refused", message: error.message };
-    if (isReadOnly() && pendingChanges() > 0) return noWriteAccess;
-    return storageError ? { code: "storage-unavailable", message: storageError.message } : null;
+    if (error?.kind === "too-large" || isExportAdvised) return new DocumentError("document-too-large", error?.message ?? "the local copy can't be sent", { cause: error });
+    if (error && error.kind !== "offline" && error.kind !== "unavailable" && error.kind !== "rate-limited") return backendErrorOf(error, "no-access");
+    if (channel.copyStatus.canEdit === false && pendingChanges() > 0) return noWriteAccess;
+    return storageError ? storageErrorOf(storageError) : null;
   }
 
   function statusNow(): SyncStatus {
@@ -175,8 +187,16 @@ export async function openCollaborative(backend: Backend, documentId: string, op
   const editor = createEditor({ doc: readDoc(ydoc), actor });
   const authors = new ChangeAuthors();
   const binding = bindEditor(ydoc, editor, { canWrite: !isReadOnly(), actorOf: (clientId) => authors.actorOf(clientId) });
-  const presence = backend.presence?.(documentId);
-  const peers = presence && followPeers(presence, editor, binding, ydoc, authors, notify);
+  let peers: Peers | undefined;
+  try {
+    const presence = backend.presence?.(documentId);
+    peers = presence && followPeers(presence, editor, binding, ydoc, authors, notify);
+  } catch (error) {
+    binding.destroy();
+    ydoc.destroy();
+    await channel.close();
+    throw error;
+  }
 
   let lastState: ChannelStatus["state"] | undefined;
   function onStatus(): void {
@@ -188,7 +208,10 @@ export async function openCollaborative(backend: Backend, documentId: string, op
     notify();
   }
   channel.onStatus(onStatus);
-  channel.onCopyStatus(noteSynced);
+  channel.onCopyStatus(() => {
+    binding.setCanWrite(!isReadOnly());
+    noteSynced();
+  });
   onStatus();
   const timer = setInterval(keepCaughtUp, options.catchUpEveryMs ?? 30_000);
 
@@ -217,17 +240,25 @@ export async function openCollaborative(backend: Backend, documentId: string, op
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async close() {
-      if (isClosed) return;
-      isClosed = true;
-      clearInterval(timer);
-      listeners.clear();
-      peers?.close();
-      binding.destroy();
-      ydoc.destroy();
-      await channel.close();
-    },
+    close: () => (closing ??= close()),
   };
+
+  async function close(): Promise<void> {
+    isClosed = true;
+    clearInterval(timer);
+    listeners.clear();
+    peers?.close();
+    binding.destroy();
+    ydoc.destroy();
+    try {
+      await answerWithin(defaultTimeoutMs, channel.close());
+    } catch (error) {
+      throw new DocumentError("storage-unavailable", "this browser didn't keep the last edits in time", { cause: error });
+    }
+    // Lets the sends that `channel.close()` settled say what became of them.
+    if (sending > 0) await new Promise((resolve) => setTimeout(resolve));
+    if (lostEdit) throw lostEdit;
+  }
 }
 
 /** Resolves once the channel is online; rejects with its error if it can't connect. */

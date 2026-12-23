@@ -5,10 +5,10 @@ import { createMemoryBackend, type MemoryBackend } from "@molat/backend-conforma
 import type { Doc, Editor } from "@molat/engine";
 import { clearLocalCopy } from "@molat/offline";
 import { afterEach, expect, it, vi } from "vitest";
-import { openCollaborative, type CollaborativeDocument } from "../../src/backend/index.ts";
+import { openRealtime, type RealtimeDocument } from "../../src/backend/open-realtime.ts";
 
 const starter: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "Start" }] }] };
-const opened: CollaborativeDocument[] = [];
+const opened: RealtimeDocument[] = [];
 let documentCount = 0;
 let documentId = "";
 
@@ -16,8 +16,8 @@ afterEach(async () => {
   for (const document of opened.splice(0)) await document.close();
 });
 
-async function open(memory: MemoryBackend, userId: string, change: Partial<Backend> = {}): Promise<CollaborativeDocument> {
-  const document = await openCollaborative({ ...memory.backend({ actor: { kind: "user", id: userId } }), ...change }, documentId, { starter, catchUpEveryMs: 50 });
+async function open(memory: MemoryBackend, userId: string, change: Partial<Backend> = {}): Promise<RealtimeDocument> {
+  const document = await openRealtime({ ...memory.backend({ actor: { kind: "user", id: userId } }), ...change }, documentId, { starter, catchUpEveryMs: 50 });
   opened.push(document);
   return document;
 }
@@ -31,7 +31,7 @@ function type(editor: Editor, text: string): void {
   if (!result.ok) throw new Error(result.error.message);
 }
 
-const textOf = (document: CollaborativeDocument): string[] => document.editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+const textOf = (document: RealtimeDocument): string[] => document.editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
 
 it("shows the starter once when two people open a new document at the same moment", async () => {
   newDocument();
@@ -136,12 +136,12 @@ it("says that edits are refused before the channel states the lost access, and s
   isRefused = true;
   type(ada.editor, "waiting ");
   await vi.waitFor(() => expect(ada.error?.code).toBe("read-only"));
-  expect([ada.status, ada.isReadOnly, ada.pendingChanges]).toEqual(["error", false, 1]);
+  expect([ada.status, ada.isReadOnly, ada.pendingChanges]).toEqual(["error", true, 1]);
 
   isRefused = false;
   type(ada.editor, "later ");
   await vi.waitFor(() => expect(ada.status).toBe("synced"));
-  expect(ada.error).toBeNull();
+  expect([ada.error, ada.isReadOnly]).toEqual([null, false]);
   const grace = await open(memory, "grace");
   expect(textOf(grace)).toEqual(["later waiting Start"]);
 });
@@ -189,4 +189,45 @@ it.each([true, false])("an edit arrives with the actor of whoever made it only w
   type(grace.editor, "g ");
   await vi.waitFor(() => expect(textOf(ada)).toEqual(["g Start"]));
   expect(heard).toEqual([[isIdentityVerified ? { kind: "user", id: "grace" } : { kind: "system", id: "sync" }, true]]);
+});
+
+it("sends a refused edit again by itself, so the document can be edited once the access is back", async () => {
+  newDocument();
+  let isRefused = false;
+  const memory = createMemoryBackend();
+  const updates = (id: string): UpdateChannel => {
+    const channel = memory.backend({ actor: { kind: "user", id: "ada" } }).updates!(id);
+    const send = channel.send.bind(channel);
+    channel.send = (update) => (isRefused ? Promise.reject(new BackendError("forbidden", "403")) : send(update));
+    return channel;
+  };
+  const ada = await open(memory, "ada", { updates });
+  await vi.waitFor(() => expect(ada.status).toBe("synced"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    isRefused = true;
+    type(ada.editor, "mine ");
+    await vi.waitFor(() => expect(ada.isReadOnly).toBe(true));
+    isRefused = false;
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.waitFor(() => expect([ada.isReadOnly, ada.pendingChanges]).toEqual([false, 0]));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("closing rejects when this browser couldn't keep the last edit", async () => {
+  newDocument();
+  const memory = createMemoryBackend();
+  const ada = await openRealtime(memory.backend({ actor: { kind: "user", id: "ada" } }), documentId, { starter });
+  await vi.waitFor(() => expect(ada.status).toBe("synced"));
+  const add = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw new DOMException("no room", "QuotaExceededError");
+  });
+  try {
+    type(ada.editor, "lost ");
+    await expect(ada.close()).rejects.toMatchObject({ name: "DocumentError", code: "storage-full", isKeptInBrowser: false });
+  } finally {
+    add.mockRestore();
+  }
 });

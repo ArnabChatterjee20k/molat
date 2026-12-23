@@ -110,7 +110,7 @@ presence.onChange(() =&gt; drawCursors(presence.peers()));</pre>
 
 <section id="who" class="prose">
 <h2>Who made a change</h2>
-<p>With <code>actorOf</code>, a remote change arrives with the actor who made it. <code>connectBackend</code> and <code>openCollaborative</code> do this by themselves when the backend verifies its presence peers. With a Yjs awareness, presence knows the actors:</p>
+<p>With <code>actorOf</code>, a remote change arrives with the actor who made it. <code>connectBackend</code> does this by itself when the backend verifies its presence peers. With a Yjs awareness, presence knows the actors:</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">who.ts</span><button type="button" class="copy-button" data-copy-target="code-who" data-js-only hidden>Copy</button></div>
 <pre id="code-who">let presence;
@@ -123,6 +123,7 @@ editor.subscribe((change) =&gt; {
 </div>
 <ul>
 <li>The actor is who wrote the inserted content. If one update also holds someone else's deletion, such as after being offline, that is counted as theirs too.</li>
+<li>After being offline, all of one agent's edits have the <code>model</code> and <code>runId</code> of its latest run.</li>
 <li>A change that only deletes, one that holds several people's edits (such as after being offline), and one from somebody whose presence hasn't arrived keep the actor <code>system:sync</code>.</li>
 <li>An agent that edits over molat-server's MCP endpoint is present for about 30 seconds after each edit, with its model and run.</li>
 <li>Use it to show who did what, not as proof. An actor is only as good as the server's check of presence, and a modified client can write under another person's client id. molat-server refuses that for the ids its agents write under.</li>
