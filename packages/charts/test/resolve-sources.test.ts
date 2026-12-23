@@ -44,6 +44,12 @@ describe("resolveChartSources", () => {
     expect(resolveChartSources(doc)).toBe(doc);
   });
 
+  it("reads the tables of the whole document when given only a part of it", () => {
+    const slide: Doc = { blocks: [linked("a")] };
+    expect(csvOf(resolveChartSources(slide, { tablesFrom: { blocks: [sales, ...slide.blocks] } }).blocks[0]!)).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+    expect(resolveChartSources(slide, { tablesFrom: { blocks: [] } })).toBe(slide);
+  });
+
   it("walks a document of many charts nested as deep as documents may go within the time budget", () => {
     let inner: Block = linked("deep");
     for (let i = 0; i < MAX_NESTING - 2; i++) inner = { id: `q${i}`, type: "blockquote", children: [inner] };

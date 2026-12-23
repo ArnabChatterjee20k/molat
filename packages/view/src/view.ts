@@ -33,6 +33,8 @@ import {
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
+import type { AuthorNames } from "./author-names.ts";
+import { describeAgain, suggestionMarkRenderers } from "./review-marks.ts";
 import { installStyles } from "./style.ts";
 import { cellsBetween, cellToward, gridOf, textEnds, type Direction } from "./table.ts";
 import { diffText, type TextChange } from "./text-change.ts";
@@ -69,6 +71,8 @@ export interface ViewOptions {
    * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
+  /** Names the authors of suggestions in their descriptions; `EditorView.setAuthorNames` changes it later. Default: their ids. */
+  readonly authorNames?: AuthorNames;
   /**
    * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
    * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
@@ -108,6 +112,10 @@ export interface EditorView {
    * Text an input method is composing is committed first.
    */
   setReadOnly(isReadOnly: boolean): void;
+  /** Finds the names suggestions' authors are shown by; null when only their ids are. */
+  readonly authorNames: AuthorNames | null;
+  /** Changes `authorNames` and writes the names shown again. Call it with the same function when it knows more names. */
+  setAuthorNames(names: AuthorNames | null): void;
   destroy(): void;
 }
 
@@ -235,6 +243,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
   #isReadOnly = false;
+  #authorNames: AuthorNames | null;
   /** Whether the view made the element focusable (it had no tabindex of its own). */
   #hasOwnTabStop = false;
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
@@ -252,6 +261,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
   #selectedBlockEls: HTMLElement[] = [];
+  /** The text being dragged from here, kept in place through others' edits, and the value the drag carries as `DRAG_TYPE`. */
+  #dragged: { readonly selection: Selection; readonly key: string } | null = null;
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
@@ -274,13 +285,16 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
     this.#isReadOnly = options.readOnly ?? false;
+    this.#authorNames = options.authorNames ?? null;
+    const namesNow: AuthorNames = (author) => this.#authorNames?.(author);
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
         blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
-        marks: { ...defaultMarkRenderers, ...options.marks },
+        marks: { ...defaultMarkRenderers, ...suggestionMarkRenderers(namesNow), ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
+        authorNames: namesNow,
       },
       options.schema,
     );
@@ -302,6 +316,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
     this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
+    this.#listen(element, "dragend", () => (this.#dragged = null));
+    this.#listen(element, "drop", (e) => this.#onDrop(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
@@ -354,6 +370,15 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   get isReadOnly(): boolean {
     return this.#isReadOnly;
+  }
+
+  get authorNames(): AuthorNames | null {
+    return this.#authorNames;
+  }
+
+  setAuthorNames(names: AuthorNames | null): void {
+    this.#authorNames = names;
+    describeAgain(this.root);
   }
 
   setReadOnly(isReadOnly: boolean): void {
@@ -475,6 +500,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   #onChange(change: EditorChange): void {
+    for (const op of change.transaction.ops) {
+      const selection = this.#dragged && mapSelection(this.#dragged.selection, { op });
+      this.#dragged = this.#dragged && selection && { ...this.#dragged, selection };
+    }
     // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
     if (this.isComposing || this.#compositionBlock) {
       this.#transactionsDuringComposition.push(change.transaction);
@@ -496,7 +525,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
    */
   #keepUnreadSelection(change: EditorChange): void {
     // This person's own edits start from the selection they read, and say where it ends up.
-    const isOwn = change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
+    const isOwn = !change.isRemote && change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
     if (!change.docChanged || isOwn || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
     let moved = this.mapping.selectionFromDOM();
     for (const op of change.transaction.ops) moved = moved && mapSelection(moved, { op });
@@ -1086,7 +1115,42 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #onDragStart(event: DragEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
     const range = this.#selectedRange();
-    if (range && event.target instanceof Node && event.target.nodeType === Node.TEXT_NODE && range.intersectsNode(event.target)) this.#putOwnCopy(range, event.dataTransfer);
+    if (!range || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !range.intersectsNode(event.target)) return;
+    this.readDOMSelection();
+    this.#dragged = { selection: this.controller.selection, key: Math.random().toString(36) };
+    this.#putOwnCopy(range, event.dataTransfer);
+    event.dataTransfer.setData(DRAG_TYPE, this.#dragged.key);
+  }
+
+  /** Text dragged within the editor moves (or is copied, with the platform's key for it) in one step; what comes from elsewhere is pasted where it is dropped. */
+  #onDrop(event: DragEvent): void {
+    // A drag whose text was drawn again meanwhile ends without a dragend, so what is dropped says whether it is that text.
+    const dragged = this.#dragged?.key === event.dataTransfer?.getData(DRAG_TYPE) ? this.#dragged?.selection : undefined;
+    this.#dragged = null;
+    if (event.defaultPrevented || this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
+    const html = event.dataTransfer?.getData("text/html") ?? "";
+    const text = event.dataTransfer?.getData("text/plain") ?? "";
+    if (!dragged && !html && !text) return;
+    event.preventDefault();
+    this.#commitComposition();
+    const to = this.#pointAt(event.clientX, event.clientY);
+    if (!to) return;
+    this.root.focus({ preventScroll: true });
+    if (dragged?.kind === "text") this.run("moveContent", { anchor: dragged.anchor, head: dragged.head, to, isCopy: event.dataTransfer?.dropEffect === "copy" });
+    else {
+      this.setSelection({ kind: "text", anchor: to, head: to });
+      this.#paste(html, text);
+    }
+    this.syncDOMSelection();
+  }
+
+  /** The place in the text nearest a point of the viewport. */
+  #pointAt(x: number, y: number): Point | null {
+    const doc = this.root.ownerDocument as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    const position = doc.caretPositionFromPoint?.(x, y);
+    if (position) return this.root.contains(position.offsetNode) ? this.mapping.pointFromDOM(position.offsetNode, position.offset) : null;
+    const range = doc.caretRangeFromPoint?.(x, y);
+    return range && this.root.contains(range.startContainer) ? this.mapping.pointFromDOM(range.startContainer, range.startOffset) : null;
   }
 
   #selectedRange(): Range | null {
@@ -1483,6 +1547,9 @@ function union(rects: DOMRect[]): Rect {
   const bottom = Math.max(...rects.map((r) => r.bottom));
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
+
+/** Marks a drag as text of the editor it started in. */
+const DRAG_TYPE = "application/x-molat-drag";
 
 /** Elements that act on a click themselves. */
 const CONTROLS = "a[href], button, input, select, textarea, iframe, summary, [contenteditable=''], [contenteditable='true'], [tabindex]";

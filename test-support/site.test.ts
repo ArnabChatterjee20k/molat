@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filesUnder, readPage, readSitePage, type Page } from "./site-pages.ts";
+import { filesUnder, readPage, readSitePage, tableCells, type Page } from "./site-pages.ts";
 
 const siteDir = join(import.meta.dirname, "..", "site");
 const htmlFiles = filesUnder(siteDir).filter((path) => path.endsWith(".html"));
@@ -76,6 +76,14 @@ describe("site", () => {
         }
       });
 
+      // Narrow screens hide the header row and show each cell's label instead.
+      it("labels every table cell with its column's header", () => {
+        for (const { label, header } of tableCells(page)) {
+          expect(header, `a cell labelled ${label} in ${path} has a column header`).toBeDefined();
+          expect(label, `a cell in ${path}`).toBe(header);
+        }
+      });
+
       it("has relative links that resolve to a file and an anchor", () => {
         for (const tag of page.tags) {
           for (const name of ["href", "src"]) {
@@ -131,5 +139,18 @@ describe("readPage", () => {
 
   it("decodes character references in attribute values", () => {
     expect(readPage(`<a href="x.css?a=1&amp;b=2">`).tags[0]!.attrs.get("href")).toBe("x.css?a=1&b=2");
+  });
+});
+
+describe("tableCells", () => {
+  it("gives each cell the header of its column, counting a row's own header and skipping tables without a wrapper", () => {
+    const page = readPage(
+      `<div class="table-wrap"><table><thead><tr><th>Name</th><th><code>a &amp; b</code></th></tr></thead><tbody><tr><th scope="row">x</th><td data-label="a &amp; b">1</td><td>2</td></tr></tbody></table></div><div class="table-wrap"><table><tr><td data-label="Name">3</td></tr></table></div><p><table><tr><td>4</td></tr></table>`,
+    );
+    expect(tableCells(page)).toEqual([
+      { label: "a & b", header: "a & b" },
+      { label: undefined, header: undefined },
+      { label: "Name", header: undefined },
+    ]);
   });
 });
