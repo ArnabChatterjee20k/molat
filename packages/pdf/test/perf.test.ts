@@ -49,19 +49,19 @@ function noisyPng(width: number, height: number, colorType: 0 | 2 | 3 | 6, depth
     new DataView(out.buffer).setUint32(0, data.length);
     for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
     out.set(data, 8);
-    return [...out];
+    return out;
   };
   const ihdr = new Uint8Array(13);
   new DataView(ihdr.buffer).setUint32(0, width);
   new DataView(ihdr.buffer).setUint32(4, height);
   ihdr.set([depth, colorType, 0, 0, interlace], 8);
-  return Uint8Array.from([
-    ...[0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10],
-    ...chunk("IHDR", ihdr),
-    ...(colorType === 3 ? chunk("PLTE", new Uint8Array(768).map((_, i) => i * 7)) : []),
-    ...(transparency ? chunk("tRNS", colorType === 3 ? new Uint8Array(256).map((_, i) => (i % 2 ? 0 : 255)) : new Uint8Array(colorType === 2 ? 6 : 2)) : []),
-    ...chunk("IDAT", new Uint8Array(deflateSync(raw))),
-    ...chunk("IEND", new Uint8Array()),
+  return Buffer.concat([
+    Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10),
+    chunk("IHDR", ihdr),
+    ...(colorType === 3 ? [chunk("PLTE", new Uint8Array(768).map((_, i) => i * 7))] : []),
+    ...(transparency ? [chunk("tRNS", colorType === 3 ? new Uint8Array(256).map((_, i) => (i % 2 ? 0 : 255)) : new Uint8Array(colorType === 2 ? 6 : 2))] : []),
+    chunk("IDAT", new Uint8Array(deflateSync(raw))),
+    chunk("IEND", new Uint8Array()),
   ]);
 }
 
@@ -109,10 +109,10 @@ describe("performance", () => {
     const units = pngs.reduce((sum, png) => sum + readImageHeader(png)!.work, 0);
     const blocks = pngs.map((_, i) => image(`https://img.example/${i}.png`, null));
     const options = { loadImage: (src: string) => ({ bytes: pngs[Number(/(\d+)\.png$/.exec(src)![1])]!, mime: "image/png" }) };
-    // Each format alone too, as 4 distinct images (about 50 ms on CI: a single small image is too short to time reliably),
+    // Each format alone too, as 3 distinct images (about 40 ms on CI: a single small image is too short to time reliably),
     // so the weights in imageWork can be checked against the machine.
     const names = ["rgba8", "rgba16 adam7", "rgb8 trns", "pal8 trns", "rgb8 copied", "gray1 adam7", "pal1 trns adam7"];
-    const copies = 4;
+    const copies = 3;
     const sameBlocks = Array.from({ length: copies }, (_, i) => image(`https://img.example/same-${i}.png`, null));
     const runs: { units: number; run: () => Promise<unknown> }[] = [
       { units, run: () => exportPdf(doc(...blocks), options) },
@@ -122,19 +122,23 @@ describe("performance", () => {
       })),
     ];
     // The reference: a fixed amount of the work an export does most of (deflate, inflate, a pass over each byte),
-    // timed in the same rounds, so the check can tell a slow decoder from a slow runner.
-    const referenceBytes = noise(1 << 20);
-    runs.push({ units: referenceBytes.length, run: () => referenceWork(referenceBytes) });
+    // timed right before and right after each run, so the check can tell a slow decoder from a slow runner.
+    const referenceBytes = noise(1 << 19);
+    const timedMs = async (run: () => Promise<unknown>) => {
+      const start = performance.now();
+      await run();
+      return performance.now() - start;
+    };
     // One untimed pass over everything first, so no format is timed while the code it runs is still being compiled.
     // Then several rounds, each timing every run once in a shuffled order (seeded, so every run of the
     // test uses the same orders): a burst of load on a shared CI runner (another test file on the other worker) then
     // slows one sample of each format, not every sample of one, and no run always follows the same one.
     const fastest = runs.map(() => Infinity);
-    const reference = runs.length - 1;
-    // Per round, each run's ns a unit over that same round's reference ns a byte: both timed under the same load,
-    // moments apart, so a burst of load slows both and mostly cancels, where the fastest of each taken from different
-    // rounds would not.
-    const ratios: number[][] = runs.slice(0, reference).map(() => []);
+    let fastestReference = Infinity;
+    // Per round, each run's ns a unit over the mean ns a byte of the references on both sides of it: a burst of load
+    // slows a run and its neighbours alike and mostly cancels. One reference a round did not do that: it was up to a
+    // second away from the run, and a burst on it moved every ratio of the round (up to 5x between rounds on CI, #231).
+    const ratios: number[][] = runs.map(() => []);
     const order = runs.map((_, index) => index);
     let seed = 213;
     for (let round = 0; round <= (process.env.CI ? 5 : 1); round++) {
@@ -143,16 +147,17 @@ describe("performance", () => {
         const j = seed % (i + 1);
         [order[i], order[j]] = [order[j]!, order[i]!];
       }
-      const elapsed = runs.map(() => Infinity);
+      let before = await timedMs(() => referenceWork(referenceBytes));
       for (const index of order) {
-        const start = performance.now();
-        await runs[index]!.run();
-        elapsed[index] = performance.now() - start;
+        const elapsed = await timedMs(runs[index]!.run);
+        const after = await timedMs(() => referenceWork(referenceBytes));
+        if (round > 0) {
+          fastest[index] = Math.min(fastest[index]!, elapsed);
+          fastestReference = Math.min(fastestReference, before, after);
+          ratios[index]!.push(elapsed / runs[index]!.units / ((before + after) / 2 / referenceBytes.length));
+        }
+        before = after;
       }
-      if (round === 0) continue;
-      runs.forEach((_, index) => (fastest[index] = Math.min(fastest[index]!, elapsed[index]!)));
-      const referencePerByte = elapsed[reference]! / runs[reference]!.units;
-      for (let index = 0; index < reference; index++) ratios[index]!.push(elapsed[index]! / runs[index]!.units / referencePerByte);
     }
     const median = (values: number[]) => {
       const sorted = [...values].sort((a, b) => a - b);
@@ -160,7 +165,7 @@ describe("performance", () => {
       return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
     };
     const nsPerRun = runs.map((run, index) => (fastest[index]! * 1e6) / run.units);
-    const referenceNs = nsPerRun.pop()!;
+    const referenceNs = (fastestReference * 1e6) / referenceBytes.length;
     const [nsPerUnit = Infinity, ...formats] = nsPerRun;
     const perFormat = formats.map((ns, index) => `${names[index]} ${ns.toFixed(1)}`);
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
