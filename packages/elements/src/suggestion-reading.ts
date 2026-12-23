@@ -17,6 +17,7 @@ import {
   type Mark,
   type Operation,
   type Point,
+  type Schema,
   type Selection,
   type SuggestedBlock,
   type Suggestion,
@@ -183,7 +184,7 @@ function isKeptWhenAccepted(doc: Doc, block: Block): boolean {
 }
 
 /** What a suggestion does to blocks, in words: the first few, how many more there are, and how many of those accepting removes though they changed since they were marked. */
-export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { readonly lines: readonly BlockChangeLine[]; readonly more: number; readonly moreChanged: number } {
+export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion, schema: Schema): { readonly lines: readonly BlockChangeLine[]; readonly more: number; readonly moreChanged: number } {
   const lines = suggestion.blocks.slice(0, MAX_BLOCK_LINES).map((change): BlockChangeLine => {
     const block = findBlock(doc, change.blockId);
     const name = block ? blockTypeName(block.type, block.attrs) : "Block";
@@ -195,7 +196,7 @@ export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { reado
         // The moved block is gone: only its former place is left.
         if (change.moved !== undefined) return { kind: change.kind, label: "Moved block no longer here", text: "" };
         if (block && wasEmptyWhenMarked(block)) return { kind: change.kind, label: "Remove empty line", text: "", note: isKeptWhenAccepted(doc, block) ? "Has content now, so accepting keeps it" : "Changed since it was marked" };
-        return { kind: change.kind, label: `Remove block: ${name}`, text: block ? textPreview(block, 80) : "", ...(block && hasChangedSinceMarked(block) ? { note: "Changed since it was marked" } : {}) };
+        return { kind: change.kind, label: `Remove block: ${name}`, text: block ? textPreview(block, 80) : "", ...(block && hasChangedSinceMarked(block, schema) ? { note: "Changed since it was marked" } : {}) };
       case "move": {
         const was = block && change.previous ? `, was ${previousTypeName(block, change.previous)}` : "";
         return { kind: change.kind, label: `Move block: ${name}${was}`, text: block ? textPreview(block, 80) : "" };
@@ -213,7 +214,7 @@ export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion): { reado
   const rest = suggestion.blocks.slice(MAX_BLOCK_LINES);
   const moreChanged = rest.filter((change) => {
     const block = change.kind === "remove" ? findBlock(doc, change.blockId) : undefined;
-    return block !== undefined && hasChangedSinceMarked(block) && !isKeptWhenAccepted(doc, block);
+    return block !== undefined && hasChangedSinceMarked(block, schema) && !isKeptWhenAccepted(doc, block);
   }).length;
   return { lines, more: rest.length, moreChanged };
 }

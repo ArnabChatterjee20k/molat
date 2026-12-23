@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Suggestions on whole blocks in the panel, the card and the shortcuts, and how little a keystroke reads.
-import { findSuggestions, type Actor, type Block, type BlockSuggestion, type Doc } from "@molat/engine";
+import { createEditor, defineBlock, findSuggestions, type Actor, type Block, type BlockSuggestion, type Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
 import type { MolatEditor, MolatSuggestionCard } from "../src/index.ts";
@@ -135,6 +135,22 @@ describe("the panel", () => {
     controller.apply({ ops: [{ type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "Mine" }] }], actor: bo });
     await settle();
     expect([...root.querySelectorAll(".molat-suggestion-block-change")].at(-1)!.textContent).toBe("and 1 more block");
+  });
+
+  test("a custom block read without its default attrs hasn't changed (#857)", async () => {
+    const poll = defineBlock({ type: "poll", spec: { kind: "atom", attrs: { votes: { default: 1, validate: (value) => typeof value === "number" } } } });
+    const open = (blocks: readonly Block[]) => createEditor({ blocks: [poll], doc: { blocks: [...blocks, para("z", "Plain.")] }, selection: caret("z", 0) });
+    const ids = ["g0", "g1", "g2", "g3"];
+    const marking = open(ids.map((id) => ({ id, type: "poll", attrs: { votes: 1 } })));
+    marking.run("setSuggesting", { on: true });
+    expect(marking.apply({ ops: ids.map((blockId) => ({ type: "remove_block", blockId })), actor: marking.actor }).ok).toBe(true);
+    const controller = open(marking.doc.blocks.slice(0, 4).map(({ attrs: _, ...block }) => block));
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const said = () => [...root.querySelectorAll(".molat-suggestion-note, .molat-suggestion-block-change:last-child")].map((part) => part.textContent);
+    expect(said()).toEqual(["and 1 more block"]);
+    controller.apply({ ops: ["g0", "g3"].map((blockId) => ({ type: "set_block", blockId, attrs: { votes: 2 } })), actor: bo });
+    await settle();
+    expect(said()).toEqual(["Changed since it was marked", "and 1 more block, 1 changed since marked"]);
   });
 
   test("changes in the blocks it only counts are counted too", async () => {
