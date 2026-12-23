@@ -105,6 +105,7 @@
 { kind: &quot;system&quot;, id: &quot;sync&quot; }</pre>
 </div>
 <p>An actor is who made a change. The editor uses it for undo per actor, presence and provenance. Agents add the <code>model</code> and the <code>runId</code> that made the change.</p>
+<p>Documents keep an actor's id, not a name. To show names on suggestions and comments, give <code>&lt;molat-editor&gt;</code> a lookup: <code>editor.authorNames = (author) =&gt; users.get(author.id)?.name</code>. Set it again when more names have loaded.</p>
 </section>
 
 <section id="transaction" class="prose">

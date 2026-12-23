@@ -23,6 +23,14 @@ const searchFromEach = (input: string): number => {
   return missing;
 };
 
+const listFromEach =
+  (search: (items: readonly number[], missing: number) => unknown) =>
+  (input: string): number => {
+    const items = Array.from(input, (_, i) => i);
+    for (const item of items) search(items, -1 - item);
+    return items.length;
+  };
+
 test("one pass over the input grows 8x for 8x the input", () => {
   const growth = measureGrowth(() => readOnce(text(1_000)), () => readOnce(text(8_000)));
   expect(growth.ratio, growth.text).toBeGreaterThan(7);
@@ -32,13 +40,33 @@ test("one pass over the input grows 8x for 8x the input", () => {
 test.each([
   ["a loop", rescanFromEach],
   ["a built-in string search", searchFromEach],
+  ["Array.includes", listFromEach((items, missing) => items.includes(missing))],
+  ["Array.indexOf", listFromEach((items, missing) => items.indexOf(missing))],
+  ["Array.lastIndexOf", listFromEach((items, missing) => items.lastIndexOf(missing))],
 ])("rescanning with %s from every character is over the limit", (_name, rescan) => {
   const growth = measureGrowth(() => rescan(text(1_000)), () => rescan(text(8_000)));
   expect(growth.ratio, growth.text).toBeGreaterThan(LINEAR_LIMIT);
 });
 
-test("counting puts the built-in string searches back, also when the work throws", () => {
+test("the array searches find the same while they are counted, and count only the items they look at", () => {
+  const items = [3, Number.NaN, 5, 3, 7];
+  const searches = () => [
+    items.includes(5), items.includes(5, 3), items.includes(5, -3), items.includes(Number.NaN), items.includes(9),
+    items.indexOf(3), items.indexOf(3, 1), items.indexOf(3, -2), items.indexOf(Number.NaN),
+    items.lastIndexOf(3), items.lastIndexOf(3, 2), items.lastIndexOf(3, -3), items.lastIndexOf(3, -9), items.lastIndexOf(9),
+  ];
+  let found: unknown[] = [];
+  countSteps(() => (found = searches()));
+  expect(found).toEqual(searches());
+  const long = Array.from({ length: 100_000 }, (_, i) => i);
+  const first = countSteps(() => long.includes(1));
+  expect(countSteps(() => long.includes(90_000)) - first).toBeGreaterThan(80_000);
+  expect(countSteps(() => long.lastIndexOf(99_990))).toBeLessThan(1_000);
+});
+
+test("counting puts the built-in searches back, also when the work throws", () => {
   const { indexOf, lastIndexOf, includes } = String.prototype;
+  const list = { indexOf: Array.prototype.indexOf, lastIndexOf: Array.prototype.lastIndexOf, includes: Array.prototype.includes };
   expect(() =>
     countSteps(() => {
       throw new Error("stopped");
@@ -47,4 +75,9 @@ test("counting puts the built-in string searches back, also when the work throws
   expect(String.prototype.indexOf).toBe(indexOf);
   expect(String.prototype.lastIndexOf).toBe(lastIndexOf);
   expect(String.prototype.includes).toBe(includes);
+  for (const name of ["indexOf", "lastIndexOf", "includes"] as const) {
+    expect(Array.prototype[name]).toBe(list[name]);
+    // An assignment that made it enumerable would show up in every `for...in` over an array.
+    expect(Object.getOwnPropertyDescriptor(Array.prototype, name)?.enumerable).toBe(false);
+  }
 });

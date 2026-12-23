@@ -440,10 +440,6 @@ describe("deleting a range across blocks (#446)", () => {
 describe("edits suggestion mode does not turn into suggestions", () => {
   it("refuses structure edits it can't suggest yet with suggestion_unsupported and changes nothing", () => {
     const attempts: [string, string, Record<string, unknown>?][] = [
-      ["<ul><li><p>a</p></li><li><p>|b</p></li></ul>", "indent"],
-      ["<ul><li><p>a[</p></li><li><p>b</p></li><li><p>c]</p></li></ul>", "indent"],
-      ["<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li></ul></li></ul>", "outdent"],
-      ["<ul><li><p>a</p></li><li><p>b|</p></li><li><p>c</p></li></ul>", "outdent"],
       ["<p>a<b>b|</b></p>", "setBlockType", { type: "code_block" }],
     ];
     for (const [text, command, args] of attempts) {
@@ -455,17 +451,19 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     }
   });
 
-  it("refuses moving list items applied directly, and says what to do", () => {
-    const editor = suggesting("<ul><li><p>a</p></li><li><p>b</p></li></ul>");
-    const [first, second] = editor.doc.blocks[0]!.children!;
-    expect([first!.type, second!.type]).toEqual(["list_item", "list_item"]);
-    const result = editor.apply({ ops: [{ type: "move_block", blockId: second!.id, parentId: editor.doc.blocks[0]!.id, index: 0 }], actor: user });
+  it("refuses removing a table row applied directly, and says what to do", () => {
+    const cell = (id: string) => ({ id, type: "table_cell", children: [{ id: `${id}p`, type: "paragraph", content: [{ text: id }] }] });
+    const table = { id: "t", type: "table", children: [{ id: "r1", type: "table_row", children: [cell("a")] }, { id: "r2", type: "table_row", children: [cell("b")] }] };
+    const editor = createEditor({ doc: { blocks: [table] }, actor: user });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    const before = editor.doc;
+    const result = editor.apply({ ops: [{ type: "remove_block", blockId: "r2" }], actor: user });
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.code).toBe("suggestion_unsupported");
       expect(result.error.fix).toContain("setSuggesting");
     }
-    expect(outline(editor.doc)).toEqual(["a", "b"]);
+    expect(editor.doc).toBe(before);
   });
 
   it("suggests a paste of several blocks: text into the block, and inserted blocks", () => {
@@ -589,12 +587,12 @@ describe("edits suggestion mode does not turn into suggestions", () => {
   });
 
   it("can() says what would be refused", () => {
-    const editor = suggesting("<ul><li><p>a</p></li><li><p>|b</p></li></ul>");
+    const editor = suggesting("<p>a<b>b|</b></p>");
     expect(editor.can("insertText", { text: "x" })).toBe(true);
     expect(editor.can("toggleContainer", { type: "blockquote" })).toBe(true);
-    expect(editor.can("indent")).toBe(false);
+    expect(editor.can("setBlockType", { type: "code_block" })).toBe(false);
     expectOk(editor.run("setSuggesting", { on: false }));
-    expect(editor.can("indent")).toBe(true);
+    expect(editor.can("setBlockType", { type: "code_block" })).toBe(true);
   });
 
   it("never rewrites a remote transaction", () => {
