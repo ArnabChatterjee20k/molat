@@ -255,6 +255,38 @@ describe("presence", () => {
   });
 });
 
+describe("an agent's edit over MCP", () => {
+  it("shows the agent, with its model and run, under the Yjs client id it writes under", async () => {
+    const target = await server();
+    const id = documentId();
+    const { channel } = open(target, id);
+    const who = actor();
+    const presence = createMolatBackend({ url: target.url, identity: { actor: who, token: async () => target.token(who, "read") }, timeoutMs: 2000 }).presence!(id);
+    channels.push(presence);
+    let seen: readonly PresencePeer[] = [];
+    presence.subscribe((peers) => (seen = peers));
+    await presence.publish({ caret: null });
+    const doc = new Y.Doc();
+    channel.subscribe((updates) => updates.forEach((update) => Y.applyUpdate(doc, update)));
+    await channel.loadSince(null);
+
+    const bot: Actor = { kind: "agent", id: "writer-bot" };
+    const call = async (name: string, args: object) => {
+      const reply = await fetch(`${target.url.replace("ws:", "http:")}/mcp/${id}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${target.token(bot, "edit")}`, "molat-agent-model": "some-model", "molat-run-id": "run-7" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return ((await reply.json()) as { result: { isError?: boolean; structuredContent: { rootHash: string } } }).result;
+    };
+    const { rootHash } = (await call("read_document", {})).structuredContent;
+    const edit = await call("insert_blocks", { at: { parentId: null, index: 0 }, blocks: [{ type: "paragraph", content: [{ text: "hi" }] }], expectedBlocks: { $root: rootHash } });
+    expect(edit.isError, JSON.stringify(edit)).not.toBe(true);
+    await waitFor(() => doc.store.clients.size > 0 && seen.length > 0);
+    expect(seen).toMatchObject([{ actor: { ...bot, model: "some-model", runId: "run-7" }, isVerified: true, state: { clientId: [...doc.store.clients.keys()][0]! } }]);
+  });
+});
+
 describe("a malformed answer", () => {
   it("rejects loadSince with invalid, never a stray error, when the server's step 2 isn't an update", async () => {
     // A server that answers every step 1 with bytes that don't decode as a Yjs update.
