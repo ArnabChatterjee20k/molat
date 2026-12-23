@@ -156,14 +156,17 @@ test("a new title for a closed toggle keeps what it hides, whatever comes after 
     ["divider", [closed("x-t", line("title"), line("hidden")), { id: "x", type: "horizontal_rule" }, line("next")], [["New", "hidden"], "horizontal_rule", "next"]],
     ["table", [closed("x-t", line("title"), line("hidden")), table, line("next")], [["New", "hidden"], ["table_column", [["words"]]], "next"]],
     ["title that is a toggle", [closed("x-t", closed("x-in", line("title"), line("inner")), line("hidden")), line("next"), line("last")], [[["New", "inner"], "hidden"], "next", "last"]],
+    ["toggle with a divider for a title", [closed("x-t", line("title"), line("hidden")), closed("x-u", { id: "x-rule", type: "horizontal_rule" }, line("under")), line("next")], [["New", "hidden"], ["horizontal_rule", "under"], "next"]],
+    ["divider that ends the document", [closed("x-t", line("title"), line("hidden"), line("more")), { id: "x", type: "horizontal_rule" }], [["New", "hidden", "more"], "horizontal_rule"]],
+    ["picture that ends the document", [closed("x-t", line("title"), line("hidden"), line("more")), { id: "x", type: "image", attrs: { src: "/x.png", alt: "x" } }], [["New", "hidden", "more"], "image"]],
   ];
   for (const [name, blocks, expected] of cases) {
-    await page.evaluate((json) => {
+    await page.evaluate(({ json, isWhole }) => {
       const blocks: Block[] = JSON.parse(json);
       const editor = window.molatDemo.b;
-      const removed = editor.doc.blocks.flatMap(({ id }) => (id.startsWith("x") ? [{ type: "remove_block" as const, blockId: id }] : []));
+      const removed = editor.doc.blocks.flatMap(({ id }) => (isWhole || id.startsWith("x") ? [{ type: "remove_block" as const, blockId: id }] : []));
       editor.apply({ ops: [...removed, ...blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))], actor: editor.actor });
-    }, JSON.stringify(blocks));
+    }, { json: JSON.stringify(blocks), isWhole: name.includes("ends the document") });
     await page.locator("#pane-a [data-block-id=x-title]").click({ clickCount: 3 });
     await page.keyboard.type("New");
     await expect.poll(texts, name).toEqual(expected);

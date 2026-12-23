@@ -87,11 +87,22 @@ export class OpenToggles {
 
   /**
    * A selection as it looks on screen. From the title of a closed toggle to the start of the next line that shows (a
-   * triple click, Shift+Right at the title's end), only the title looks selected, so the hidden blocks aren't in it.
+   * triple click, Shift+Right at the title's end), only the title looks selected, so the hidden blocks aren't in it. Nor
+   * are they when it ends in one, as with no line of text after them: it ends with the last line that shows before them.
    */
   asShown(doc: Doc, selection: TextSelection): TextSelection {
     if (selection.anchor.blockId === selection.head.blockId) return selection;
     const { anchor, head } = selection;
+    const isHeadLast = isBefore(doc, anchor.blockId, head.blockId);
+    const [first, last] = isHeadLast ? [anchor, head] : [head, anchor];
+    const hiding = this.hiding(doc, last.blockId);
+    if (hiding && !this.hiding(doc, first.blockId)) {
+      const line = this.#lastLineBeforeHidden(doc, hiding);
+      if (!line) return selection;
+      const end = { blockId: line.id, offset: blockText(line).length };
+      if (line.id === first.blockId && first.offset >= end.offset) return { kind: "text", anchor: first, head: first };
+      return isHeadLast ? { kind: "text", anchor, head: end } : { kind: "text", anchor: end, head };
+    }
     const isBackward = anchor.offset === 0 && this.#showsNextAfter(doc, head.blockId) === anchor.blockId;
     if (!isBackward && (head.offset !== 0 || this.#showsNextAfter(doc, anchor.blockId) !== head.blockId)) return selection;
     const from = isBackward ? head : anchor;
@@ -114,6 +125,31 @@ export class OpenToggles {
       const toggle = this.hiding(doc, next.id);
       if (!toggle && next.content) return next.id;
       next = toggle || !next.children?.[0] ? blockAfter(doc, (toggle ?? next).id) : next.children[0];
+    }
+    return null;
+  }
+
+  /** The last line of text that shows before what a closed toggle hides: its title, or a line further up when that is a divider or picture. */
+  #lastLineBeforeHidden(doc: Doc, toggle: Block): Block | null {
+    const inTitle = this.#lastLineIn(toggle);
+    if (inTitle) return inTitle;
+    for (let place = findPlace(doc, toggle.id); place; place = place.parentId === null ? undefined : findPlace(doc, place.parentId)) {
+      const siblings = place.parentId === null ? doc.blocks : (findBlock(doc, place.parentId)?.children ?? []);
+      for (let i = place.index - 1; i >= 0; i--) {
+        const line = this.#lastLineIn(siblings[i]!);
+        if (line) return line;
+      }
+    }
+    return null;
+  }
+
+  /** The last line of text that shows in a block. */
+  #lastLineIn(block: Block): Block | null {
+    const stack = [block];
+    for (let next = stack.pop(); next; next = stack.pop()) {
+      if (next.content) return next;
+      const shown = next.type === TOGGLE && !this.#open.has(next.id) ? next.children?.slice(0, 1) : next.children;
+      for (const child of shown ?? []) stack.push(child);
     }
     return null;
   }
@@ -150,6 +186,17 @@ function blockAfter(doc: Doc, id: BlockId): Block | null {
     if (next) return next;
   }
   return null;
+}
+
+/** Whether a block comes before another in reading order. Neither holds the other. */
+function isBefore(doc: Doc, id: BlockId, other: BlockId): boolean {
+  const [path, otherPath] = [id, other].map((each) => {
+    const indexes: number[] = [];
+    for (let place = findPlace(doc, each); place; place = place.parentId === null ? undefined : findPlace(doc, place.parentId)) indexes.unshift(place.index);
+    return indexes;
+  }) as [number[], number[]];
+  const at = path.findIndex((index, i) => index !== otherPath[i]);
+  return at !== -1 && path[at]! < (otherPath[at] ?? -1);
 }
 
 /** The toggles a block is under the title of, innermost first. */
