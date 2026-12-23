@@ -4,7 +4,7 @@ import "@ui-sdk/web/toggle";
 import "@ui-sdk/web/toolbar";
 import "@ui-sdk/web/tooltip";
 import { isRangeSelection } from "./doc-reading.ts";
-import { isReadOnly } from "./read-only.ts";
+import { closeForReading, isReadOnly } from "./read-only.ts";
 import { define, EditorElement, findCommentPopover, findLinkPopover, uniqueId, setMarkup } from "./editor-element.ts";
 import {
   commentButtonHtml,
@@ -154,7 +154,8 @@ export class MolatBubbleMenu extends EditorElement {
     if (!shows) {
       if (popover.open) {
         markInstant(this.#content);
-        popover.api.close();
+        if (isReadOnly(controller)) closeForReading(controller, popover, this.#content);
+        else popover.api.close();
       }
       return;
     }

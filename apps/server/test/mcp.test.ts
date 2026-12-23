@@ -1067,3 +1067,27 @@ describe("MCP limits", () => {
     expect((await rpc(base, "d1", "ping", undefined, token("d1", "edit", "another-bot"))).status).toBe(200);
   });
 });
+
+describe("a document that holds a block the schema refuses (#767)", () => {
+  type Entries = Y.Map<Y.Map<unknown>>;
+  it.each<[string, (entries: Entries) => void]>([
+    ["a paragraph with no kind", (entries) => entries.get("b")!.delete("kind")],
+    ["a paragraph stored under another", (entries) => void entries.get("b")!.set("parent", "a")],
+    ["a block whose id the engine refuses", (entries) => void entries.set("$x", new Y.Map<unknown>(Object.entries({ type: "horizontal_rule", kind: "atom", parent: null, order: "a5" })))],
+  ])("can be read and edited: %s", async (_name, damage) => {
+    const { base } = await start();
+    const client = await editorWith(base, "d1", [paragraph("a", "one"), paragraph("b", "two")]);
+    damage(client.doc.getMap("blocks") as Entries);
+    // Updates go out in order, so the server has the damage once it has the block added after it.
+    const binding = bindYDoc(client.doc, { onRemoteTransaction: () => {} });
+    binding.applyOperations([{ type: "insert_block", parentId: null, index: 2, block: paragraph("c", "three") }]);
+    const deadline = Date.now() + 5000;
+    let read = await tool(base, "d1", "read_document", {});
+    while (read.value.blocks.length < 3 && Date.now() < deadline) read = await tool(base, "d1", "read_document", {});
+    expect(read.value.blocks.map(({ id }: { id: string }) => id)).toEqual(["a", "b", "c"]);
+    expect(read.text).toContain("two");
+    const edited = await tool(base, "d1", "insert_blocks", { at: { after: "b" }, blocks: [paragraph("n", "new")], expectedBlocks: { b: read.value.blocks[1].hash } });
+    expect(edited.isError, edited.text).toBe(false);
+    await waitFor(() => textOf(client).join() === "one,two,new,three");
+  });
+});

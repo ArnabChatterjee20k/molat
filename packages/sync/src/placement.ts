@@ -12,7 +12,15 @@ export interface StoredPosition {
 export type PositionLookup = (id: BlockId) => StoredPosition | undefined;
 
 /** Where a block sits in the Molat Doc (its parent, and its level: 1 at the top), or that it is not shown. */
-export type Placement = { readonly isShown: true; readonly parent: BlockId | null; readonly level: number } | { readonly isShown: false };
+export type Placement =
+  | {
+      readonly isShown: true;
+      readonly parent: BlockId | null;
+      readonly level: number;
+      /** The block it shows after: the one it is stored under, when that one can't hold blocks. */
+      readonly after?: BlockId;
+    }
+  | { readonly isShown: false };
 
 /**
  * Rules:
@@ -35,6 +43,8 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  *   row) is not shown either, and it shows again once a child is stored in it. Other blocks with
  *   no stored child (atoms, text blocks, containers of types the schema doesn't know) are not affected, and a cycle's smallest block (shown at the
  *   top level, so not its stored parent's child) does not count as a child of that parent.
+ * - A block stored under one that can't hold blocks (a text block, an image) is shown after that
+ *   block, at the same level (see `SortKey`). It doesn't count as its child.
  * - Otherwise a block is shown under its stored parent.
  */
 
@@ -43,6 +53,9 @@ export type ChildrenLookup = (id: BlockId) => Iterable<BlockId>;
 
 /** Whether a stored block needs a child to be shown (a container the schema knows). */
 export type ContainerLookup = (id: BlockId) => boolean;
+
+/** Whether a stored block can hold others. */
+export type HolderLookup = (id: BlockId) => boolean;
 
 /** Places many blocks against one unchanging stored state (see the rules above). */
 export interface Placer {
@@ -59,9 +72,10 @@ export interface Placer {
  * Works each block out once, from its parent's result, so placing n blocks takes O(n) steps
  * however long the chains and cycles are. The stored positions must not change while the placer
  * is in use; make a new one for each batch. Without `storedChildrenOf`, the rule about blocks left
- * without shown children is not applied; without `isContainer`, a block with no stored child is shown.
+ * without shown children is not applied; without `isContainer`, a block with no stored child is shown;
+ * without `canHoldBlocks`, every block can.
  */
-export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup, isContainer?: ContainerLookup): Placer {
+export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup, isContainer?: ContainerLookup, canHoldBlocks: HolderLookup = () => true): Placer {
   interface Resolved {
     readonly level: number;
     readonly isInCycle: boolean;
@@ -119,7 +133,7 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
   // is worked out once and looks at each of its children once.
   const emptied = new Map<BlockId, boolean>();
   const isLeftWithoutShownChildren = (id: BlockId): boolean => {
-    if (storedChildrenOf === undefined) return false;
+    if (storedChildrenOf === undefined || !canHoldBlocks(id)) return false;
     const known = emptied.get(id);
     if (known !== undefined) return known;
     let hasChild = false;
@@ -144,7 +158,15 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
       if (position === undefined) return { isShown: false };
       const { level, isInCycle } = resolve(id);
       if (level > MAX_BLOCK_DEPTH || isLeftWithoutShownChildren(id)) return { isShown: false };
-      return { isShown: true, parent: isInCycle && level === 1 ? null : position.parent, level };
+      if (position.parent === null || (isInCycle && level === 1)) return { isShown: true, parent: null, level };
+      if (canHoldBlocks(position.parent)) return { isShown: true, parent: position.parent, level };
+      // Up past every block that can't hold others. The chain is at most MAX_BLOCK_DEPTH long, and ends at the top of a cycle.
+      let holder: BlockId | null = position.parent;
+      while (holder !== null && !canHoldBlocks(holder)) {
+        const above = resolve(holder);
+        holder = above.isInCycle && above.level === 1 ? null : positionOf(holder)!.parent;
+      }
+      return { isShown: true, parent: holder, level, after: position.parent };
     },
     cycleOf: (id) => resolve(id).cycle,
   };
@@ -191,13 +213,73 @@ export function textSortKeys(blocks: Iterable<TextBlockPosition>, pin?: (id: Blo
 }
 
 /**
+ * The sort key of a block shown after the one it is stored under (`after`: that block's key), or of a
+ * block that others are shown after. All blocks after one point to the same key rather than copy it:
+ * keys can be long, and many blocks can follow one.
+ */
+export interface SharedKey {
+  readonly order: string;
+  readonly after: SharedKey | undefined;
+}
+
+/**
+ * What a block sorts by: its order key, or for a block shown after another, that block's key and then
+ * its own. So it comes past every sibling with the other's key and before the next one.
+ */
+export type SortKey = string | SharedKey;
+
+export function isSameKey(a: SortKey | undefined, b: SortKey): boolean {
+  return a === b || (a !== undefined && compareKeys(a, b) === 0);
+}
+
+const compareText = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1);
+
+/** The keys from the first block's to this one's. As long as blocks nest, so at most MAX_BLOCK_DEPTH. */
+function partsOf(key: SortKey): SharedKey[] {
+  const parts: SharedKey[] = [];
+  for (let part = typeof key === "string" ? { order: key, after: undefined } : key; ; part = part.after) {
+    parts.push(part);
+    if (part.after === undefined) return parts.reverse();
+  }
+}
+
+function compareKeys(a: SortKey, b: SortKey): number {
+  if (typeof a === "string" && typeof b === "string") return compareText(a, b);
+  const [left, right] = [partsOf(a), partsOf(b)];
+  const shared = Math.min(left.length, right.length);
+  for (let i = 0; i < shared; i++) {
+    if (left[i] === right[i]) continue;
+    // Others follow these two: many comparisons come back to them.
+    const isFollowed = i < left.length - 1 && i < right.length - 1;
+    const order = isFollowed ? compareFollowed(left[i]!, right[i]!) : compareText(left[i]!.order, right[i]!.order);
+    if (order !== 0) return order;
+  }
+  return left.length - right.length;
+}
+
+/** Results for pairs of long keys, so sorting the blocks after them reads each pair once. */
+const compared = new WeakMap<SharedKey, WeakMap<SharedKey, number>>();
+const longKey = 100;
+
+function compareFollowed(a: SharedKey, b: SharedKey): number {
+  if (a.order.length < longKey || b.order.length < longKey) return compareText(a.order, b.order);
+  const known = compared.get(a) ?? new WeakMap<SharedKey, number>();
+  const found = known.get(b);
+  if (found !== undefined) return found;
+  const order = compareText(a.order, b.order);
+  compared.set(a, known.set(b, order));
+  return order;
+}
+
+/**
  * Sibling order: by sort key (the order key, or for a split-off block the key `textSortKeys`
  * gives it). Equal keys (split-off blocks, and two replicas inserting at one place picking the
  * same key) are ordered by where the blocks' text sits in the shared texts, so split-off blocks
  * stay in reading order; blocks with no text there come after, by id.
  */
-export function comesBefore(a: { order: string; id: BlockId }, b: { order: string; id: BlockId }, rankOf: RankLookup): boolean {
-  if (a.order !== b.order) return a.order < b.order;
+export function comesBefore(a: { order: SortKey; id: BlockId }, b: { order: SortKey; id: BlockId }, rankOf: RankLookup): boolean {
+  const order = compareKeys(a.order, b.order);
+  if (order !== 0) return order < 0;
   if (a.id === b.id) return false;
   const left = rankOf(a.id);
   const right = rankOf(b.id);

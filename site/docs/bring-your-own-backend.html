@@ -120,14 +120,25 @@ const backend: Backend = {
 </section>
 
 <section id="in-the-editor" class="prose">
-<h2>In the editor today</h2>
-<p><code>&lt;molat-editor&gt;</code> takes a backend's asset store now: set <code>assets</code> and <code>documentId</code>, and the Image popover offers a file, and a pasted image is uploaded and inserted.</p>
+<h2>Connect it to the editor</h2>
+<p><code>connectBackend</code> opens a document from your backend, shows it in <code>&lt;molat-editor&gt;</code>, and sends or saves every edit.</p>
 <div class="code-panel">
-<div class="code-head"><span class="code-label">assets.ts</span><button type="button" class="copy-button" data-copy-target="code-23" data-js-only hidden>Copy</button></div>
-<pre id="code-23">editor.assets = backend.assets;
-editor.documentId = &quot;doc-1&quot;;</pre>
+<div class="code-head"><span class="code-label">editor.ts</span><button type="button" class="copy-button" data-copy-target="code-23" data-js-only hidden>Copy</button></div>
+<pre id="code-23">import &quot;@molat/elements&quot;;
+import { createMolatBackend } from &quot;@molat/backend-molat&quot;; <span class="c">// or a Backend of your own</span>
+import { connectBackend } from &quot;@molat/sync/backend&quot;;
+
+const backend = createMolatBackend({ url: &quot;wss://collab.example.com&quot;, identity: { actor: { kind: &quot;user&quot;, id: user.id }, token: fetchMolatToken } });
+const opened = await connectBackend(backend, &quot;my-document&quot;, document.querySelector(&quot;molat-editor&quot;)!);
+document.querySelector(&quot;molat-toolbar&quot;)!.controller = opened.editor;</pre>
 </div>
-<p>Giving the element a whole <code>backend</code> is still in progress (<a href="https://github.com/ArnabChatterjee20k/molat/issues/104">#104</a>). Until then, connect realtime yourself: bind the editor's controller to a Y.Doc with <code>@molat/sync</code>, and sync the Y.Doc with <code>@molat/offline</code> or a channel of your own.</p>
+<ul>
+<li>With <code>updates</code> the document is edited in realtime, and offline edits are kept and sent later. With only <code>documents</code> it is saved as people type, and nobody's version is overwritten. With neither, it stays in this browser.</li>
+<li>The editor is read-only for people your backend takes no edits from, also when that changes while the document is open.</li>
+<li>Pasted and chosen images are uploaded to the backend's <code>assets</code>.</li>
+<li><code>await opened.close()</code> keeps the last edit before you leave the document.</li>
+</ul>
+<p>Comments, suggestion details, link previews and AI are connected on their own. <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/connect.md">Connect a backend to the editor</a> covers sync status, conflicts, sign-out and React.</p>
 </section>
 
 <section id="conformance" class="prose">
@@ -163,7 +174,7 @@ describeDocumentStore(&quot;my backend&quot;, { open: (role) =&gt; backendFor(ro
 <a href="#backend">The Backend object</a>
 <a href="#choosing">Choosing what to implement</a>
 <a href="#adapters">Adapters you can start from</a>
-<a href="#in-the-editor">In the editor today</a>
+<a href="#in-the-editor">Connect it to the editor</a>
 <a href="#conformance">Check your adapter</a>
 </nav>
 </aside>

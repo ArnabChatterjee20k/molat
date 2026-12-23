@@ -1,5 +1,5 @@
-import { createBlockId, fail, findBlock, findPlace, INSERTION_MARK, normalizeContent, ok } from "@molat/engine";
-import type { Actor, Attrs, Block, BlockId, Doc, EditorController, Inline, Mark, MolatError, Operation, Result, SchemaSpec } from "@molat/engine";
+import { createBlockId, fail, findBlock, findPlace, ok } from "@molat/engine";
+import type { Actor, Block, BlockId, Doc, EditorController, MolatError, Operation, Result, SchemaSpec } from "@molat/engine";
 import { createMarkdownStreamReader, type MarkdownStreamOptions, type MarkdownStreamReader } from "./markdown/stream.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
@@ -24,9 +24,8 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
    * suggestion mode. Without it, the answer is a suggestion by `controller.actor` only while the
    * editor is in suggestion mode (checked at every insert, so toggling mid-stream works).
    *
-   * Whole new blocks can't be suggested yet (engine #352), so the blocks are inserted directly and
-   * their text carries one insertion suggestion for the whole answer: accepting it keeps the answer,
-   * rejecting it removes the text and leaves the empty blocks. `cancel()` removes the blocks themselves, and that removal is not an undo step, so undo cannot bring a cancelled suggestion back.
+   * The blocks are suggested new, all under one suggestion for the whole answer: accepting it keeps the answer,
+   * rejecting it removes the blocks. `cancel()` removes them too, and that removal is not an undo step, so undo cannot bring a cancelled suggestion back.
    */
   readonly asSuggestion?: { readonly author: Actor };
 }
@@ -77,7 +76,7 @@ export function startStreamSession(options: StreamSessionOptions): Result<Stream
     ...(options.maxPendingLength !== undefined ? { maxPendingLength: options.maxPendingLength } : {}),
     ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
   });
-  return ok(new Session(controller, reader, options.schema, anchor.value, options.asSuggestion?.author, options.actor));
+  return ok(new Session(controller, reader, anchor.value, options.asSuggestion?.author, options.actor));
 }
 
 class Session implements StreamSession {
@@ -86,7 +85,6 @@ class Session implements StreamSession {
   readonly blockIds: BlockId[] = [];
   readonly #controller: EditorController;
   readonly #reader: MarkdownStreamReader;
-  readonly #schema: SchemaSpec;
   readonly #listeners = new Set<() => void>();
   /** The top-level block the next inserted block goes after; null for the start of the document. */
   #after: BlockId | null;
@@ -98,16 +96,15 @@ class Session implements StreamSession {
   readonly #author: Actor | undefined;
   /** Who writes the answer directly, when not the editor's own actor. */
   readonly #writer: Actor | undefined;
-  /** The one suggestion id of every insertion this session made. */
+  /** The one suggestion id of every block this session suggests. */
   readonly #suggestion = "s" + createBlockId();
   /** Whether some insert was a suggestion, so the user's undo does not hold the whole answer. */
   #hasSuggested = false;
   /** The actor of inserts and removals made while suggesting: not the editor's own actor, whose edits suggestion mode would rewrite. */
   readonly #streamActor: Actor;
 
-  constructor(controller: EditorController, reader: MarkdownStreamReader, schema: SchemaSpec, after: BlockId | null, author: Actor | undefined, writer: Actor | undefined) {
+  constructor(controller: EditorController, reader: MarkdownStreamReader, after: BlockId | null, author: Actor | undefined, writer: Actor | undefined) {
     this.#controller = controller;
-    this.#schema = schema;
     this.#reader = reader;
     this.#after = after;
     this.#author = author;
@@ -210,7 +207,7 @@ class Session implements StreamSession {
         index = top + 1;
       }
       const isSuggesting = this.#isSuggesting();
-      const blocks = isSuggesting ? finished.map((block) => this.#suggested(block)) : finished;
+      const blocks = isSuggesting ? finished.map((block): Block => ({ ...block, suggestion: { kind: "insert", suggestion: this.#suggestion, author: authorOf(this.#suggestionAuthor()) } })) : finished;
       const ops: Operation[] = blocks.map((block, i) => ({ type: "insert_block", parentId: null, index: index + i, block }));
       // Joins the undo step only when the last insert left the document as it is now.
       const joins = !isSuggesting && this.blockIds.length > 0 && this.#docAfterInsert === doc;
@@ -225,17 +222,6 @@ class Session implements StreamSession {
     }
     this.#notify();
     return ok();
-  }
-
-  /** The block with its text marked as this session's suggested insertion, where the block's schema allows the mark. */
-  #suggested(block: Block): Block {
-    const mark: Mark = { type: INSERTION_MARK, attrs: { suggestion: this.#suggestion, author: authorAttrs(this.#suggestionAuthor()) } };
-    const allowed = Object.hasOwn(this.#schema.blocks, block.type) ? this.#schema.blocks[block.type]!.marks : undefined;
-    const content = block.content && (allowed === undefined || allowed.includes(INSERTION_MARK))
-      ? normalizeContent(block.content.map((inline): Inline => ("text" in inline ? { ...inline, marks: [...(inline.marks ?? []), mark] } : inline)))
-      : block.content;
-    const { children, ...rest } = block;
-    return { ...rest, ...(content ? { content } : {}), ...(children ? { children: children.map((child) => this.#suggested(child)) } : {}) };
   }
 
   /** Undoes the session's one step when it is still the newest change, else removes the blocks it inserted. Removed directly, even in suggestion mode. */
@@ -261,7 +247,8 @@ function topIndexOf(doc: Doc, id: BlockId): number | undefined {
   return place?.index;
 }
 
-function authorAttrs(actor: Actor): Attrs {
+/** The actor with the fields a suggestion's author may have, and no others. */
+function authorOf(actor: Actor): Actor {
   return { kind: actor.kind, id: actor.id, ...(actor.model !== undefined ? { model: actor.model } : {}), ...(actor.runId !== undefined ? { runId: actor.runId } : {}) };
 }
 
