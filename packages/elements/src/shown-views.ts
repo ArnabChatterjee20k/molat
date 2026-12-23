@@ -12,8 +12,23 @@ interface Showing {
   owner: EditorView | null;
 }
 
-const showings = new WeakMap<EditorController, Showing>();
-const stopListening = new WeakMap<EditorView, () => void>();
+/** Who to tell when a controller's answers change, and what they were told last. */
+interface AnswerWatch {
+  readonly listeners: Set<() => void>;
+  last: Answers;
+}
+
+/** One record for every copy of this package on the page. A change to what is in it needs a new key. */
+const shared: {
+  readonly showings: WeakMap<EditorController, Showing>;
+  readonly stopListening: WeakMap<EditorView, () => void>;
+  readonly answerWatches: WeakMap<EditorController, AnswerWatch>;
+} = ((globalThis as Record<symbol, unknown>)[Symbol.for("@molat/elements/shown-views/1")] ??= {
+  showings: new WeakMap(),
+  stopListening: new WeakMap(),
+  answerWatches: new WeakMap(),
+}) as never;
+const { showings, stopListening, answerWatches } = shared;
 
 /**
  * Records that `view` shows `controller`, until `stopShowing`. `owns`: the view's element made the
@@ -57,9 +72,6 @@ interface Answers {
   readonly isReadOnly: boolean;
   readonly authorNames: AuthorNames | null;
 }
-
-/** Who to tell when a controller's answers change, and what they were told last. */
-const answerWatches = new WeakMap<EditorController, { readonly listeners: Set<() => void>; last: Answers }>();
 
 const answersOf = (controller: EditorController): Answers => ({ isReadOnly: isReadOnly(controller), authorNames: authorNamesOf(controller) });
 

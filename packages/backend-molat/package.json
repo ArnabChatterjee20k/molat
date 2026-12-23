@@ -11,7 +11,9 @@
   "dependencies": {
     "@molat/backend": "*",
     "@molat/engine": "*",
-    "lib0": "^0.2.121",
+    "lib0": "^0.2.121"
+  },
+  "peerDependencies": {
     "yjs": "~13.6.9"
   },
   "devDependencies": {

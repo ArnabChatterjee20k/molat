@@ -133,6 +133,14 @@ export function ServerRenderedEditor({ doc, onDocChange }: { doc: Doc; onDocChan
 
 A server component can render `<molat-editor>` directly. Only the component that sets `doc` needs `"use client"`. Or render `value={JSON.stringify(doc)}` instead: it's an attribute, so the document is in the HTML and loads when the element upgrades. Listening for `molat-doc-change` after hydration still needs the ref callback.
 
+The toolbar, the menus and an editor with a `value` fill themselves in as soon as they are defined, which can be before React hydrates. React then finds content it didn't render, reports a hydration error and draws the page again. Two props tell it that the content isn't its own, so give them to every Molat element you render on the server, except an editor that gets its document from the ref callback:
+
+```tsx
+const drawsItself = { dangerouslySetInnerHTML: { __html: "" }, suppressHydrationWarning: true };
+
+<molat-toolbar {...drawsItself} />
+```
+
 **React 18** sets every prop as an attribute and doesn't listen for custom events, and it ignores a cleanup returned from a ref callback. Use a ref and an effect instead. This is untested here, since the repo tests React 19:
 
 ```tsx
