@@ -239,6 +239,7 @@ test.describe("typing for an edit of the picture before its field has loaded (#1
     await picture(page).click();
     await options(page).click();
     await page.getByRole("menuitem", { name: "Resize" }).click();
+    await expect(page.getByRole("textbox", { name: "Image width" })).toBeFocused();
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("Dusk");
     await page.keyboard.press("Backspace");
