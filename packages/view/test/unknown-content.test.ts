@@ -4,6 +4,7 @@ import type { Block, Doc, Editor, Selection } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { mountView, UNKNOWN_BLOCK_ATTR, type EditorView } from "../src/index.ts";
+import { BLOCKS_TYPE } from "../src/copied-blocks.ts";
 import { MAX_SHOWN_TEXT_LENGTH, MAX_SHOWN_TYPE_LENGTH } from "../src/render.ts";
 
 let view: EditorView | undefined;
@@ -132,6 +133,8 @@ describe("content the schema doesn't know", () => {
         { id: "p2", type: "paragraph", content: [{ text: "two" }] },
       ],
     });
+    /** The blocks a cut put on the clipboard. */
+    const copiedOnto = (event: ClipboardEvent): Block[] => (JSON.parse(event.clipboardData!.getData(BLOCKS_TYPE)) as { blocks: Block[] }).blocks;
     /** What Backspace over the same selection does. */
     const deleted = (doc: Doc, selection: Selection): Doc => {
       const reference = createEditor({ doc, selection });
@@ -139,7 +142,7 @@ describe("content the schema doesn't know", () => {
       return saved(reference);
     };
 
-    it("over a range around an unknown block gives the same document as Backspace, and one undo restores it", () => {
+    it("over a range around an unknown block takes the block along, as it was, and one undo restores it", () => {
       const { el, editor } = mount(cutDoc(), at("p2", 0));
       const selection = range(["p1", 1], ["p2", 1]);
       select(editor, selection);
@@ -148,20 +151,20 @@ describe("content the schema doesn't know", () => {
       expect(event.defaultPrevented).toBe(true);
       expect(event.clipboardData!.getData("text/plain")).toContain("ne");
       expect(event.clipboardData!.getData("text/plain")).toContain("Unsupported block: callout_v9");
-      expect(saved(editor)).toEqual(deleted(cutDoc(), selection));
-      expect(editor.doc.blocks.some((b) => b.id === "c")).toBe(true);
+      expect(copiedOnto(event)).toContainEqual(callout);
+      expect(saved(editor)).toEqual({ blocks: [{ id: "p1", type: "paragraph", content: [{ text: "owo" }] }] });
       editor.run("undo");
       expect(editor.doc).toEqual(before);
     });
 
-    it("over a range containing an unknown atom keeps the atom", () => {
+    it("over a range containing an unknown atom takes the atom along", () => {
       const { el, editor } = mount();
       const selection = range(["p1", 1], ["p1", 4]);
       select(editor, selection);
       const event = cut(el);
       expect(event.clipboardData!.getData("text/plain")).not.toBe("");
-      expect(saved(editor)).toEqual(deleted(newerDoc(), selection));
-      expect(editor.doc.blocks[0]!.content!.some((n) => "type" in n && n.type === "poll")).toBe(true);
+      expect(copiedOnto(event)[0]!.content).toContainEqual({ type: "poll", attrs: { q: "?" } });
+      expect(editor.doc.blocks[0]!.content).toEqual([{ text: "a", marks: [{ type: "glow", attrs: { size: 2 } }] }, { text: "d" }]);
     });
 
     it("removes a whole selected unknown block like Backspace does, and one undo restores it", () => {

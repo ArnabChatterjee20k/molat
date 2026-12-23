@@ -64,64 +64,52 @@ function coversAllOf(range: Range, item: Element): boolean {
   });
 }
 
-/** Whether a range is code that ends in a line break: read back, the browser's own copy loses that break. */
-export function isCodeEndingInLineBreak(range: Range): boolean {
-  const { commonAncestorContainer: common } = range;
-  return !!(common instanceof Element ? common : common.parentElement)?.closest("pre") && /\n$/.test(range.toString());
-}
-
-/** Whether a range covers an image that has a description. */
-export function coversDescribedImage(range: Range, root: HTMLElement): boolean {
-  return [...root.querySelectorAll("img[alt]:not([alt=''])")].some((image) => range.intersectsNode(image));
-}
-
-/** Whether a range is in, or covers, a table's header cell. Its text is drawn in a heavier weight, which the browser copies as if it were bold. */
-export function coversHeaderCell(range: Range, root: HTMLElement): boolean {
-  return [...root.querySelectorAll("th")].some((cell) => range.intersectsNode(cell));
-}
-
 /**
  * The plain text of copied blocks: the text of each innermost block on its own line, line breaks as
- * newlines, images as their description. Reads the DOM only (no layout), so it works on elements
- * outside the document.
+ * newlines, images as their description. A table row is one line with a tab between its cells, which
+ * spreadsheets paste as cells. Reads the DOM only (no layout), so it works on elements outside the document.
  */
 export function plainTextOf(holder: HTMLElement): string {
-  const lines: string[] = [];
-  for (const block of holder.querySelectorAll(`[${BLOCK_ATTR}]`)) {
-    if (block.querySelector(`[${BLOCK_ATTR}]`)) continue;
-    let line = "";
-    const walker = holder.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
-      else if ((node as Element).tagName === "IMG") line += (node as Element).getAttribute("alt") ?? "";
-      else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
-    }
-    lines.push(line);
+  const innermost = [...holder.querySelectorAll(`[${BLOCK_ATTR}]:not(col)`)].filter((block) => !block.querySelector(`[${BLOCK_ATTR}]`));
+  if (innermost.length === 0) return textOfLine(holder);
+  let text = "";
+  let row: Element | null = null;
+  let cell: Element | null = null;
+  innermost.forEach((block, i) => {
+    const cellBefore = cell;
+    const rowBefore = row;
+    row = block.closest("tr");
+    cell = block.closest("td, th");
+    if (i > 0) text += row === null || row !== rowBefore ? "\n" : cell === cellBefore ? " " : "\t";
+    const line = textOfLine(block);
+    text += row === null ? line : line.replace(/[\t\n]/g, " ");
+  });
+  return text;
+}
+
+function textOfLine(block: Element): string {
+  let line = "";
+  const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
+    else if ((node as Element).tagName === "IMG") line += (node as Element).getAttribute("alt") ?? "";
+    else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
   }
-  return lines.join("\n");
+  return line;
 }
 
-/** Whether any of a range inside `root` is shown as suggested or commented on. */
-export function isUnderReview(range: Range, root: HTMLElement): boolean {
-  for (const marked of root.querySelectorAll(`${REVIEW_MARKS}, [${SUGGESTED_CHANGE_ATTR}]`)) if (range.intersectsNode(marked)) return true;
-  return false;
-}
-
-/** Takes the marking of suggestions and comments off, keeping the text it was on. Returns whether empty blocks that only kept a moved block's former place went with it. */
-export function removeReviewMarking(content: HTMLElement): boolean {
+/** Takes the marking of suggestions and comments off, keeping the text it was on. */
+export function removeReviewMarking(content: HTMLElement): void {
   for (const mark of content.querySelectorAll(REVIEW_MARKS)) mark.replaceWith(...mark.childNodes);
   // An empty block that keeps the former place of a moved one is no content, nor is what holds nothing else.
-  let hasLeftOut = false;
   for (const spot of content.querySelectorAll(`[${SUGGESTED_CHANGE_ATTR}="moved"]`)) {
     if (spot.textContent !== "") continue;
     let gone: Element = spot;
     while (gone.parentElement && gone.parentElement !== content && gone.parentElement.childNodes.length === 1) gone = gone.parentElement;
     gone.remove();
-    hasLeftOut = true;
   }
   for (const block of content.querySelectorAll<HTMLElement>(`[${SUGGESTED_CHANGE_ATTR}]`)) unmarkSuggestedBlock(block);
   content.normalize();
-  return hasLeftOut;
 }
 
 /** Makes links and image addresses absolute, as the browser's own copy does, so they work where they are pasted. */

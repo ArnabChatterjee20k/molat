@@ -67,10 +67,10 @@ function dispatch(target: Node, type: "copy" | "cut" | "dragstart") {
 }
 
 describe("copying text under review", () => {
-  it("leaves text without suggestions or comments to the browser", () => {
+  it("writes text without suggestions or comments itself too", () => {
     const { el, select } = mount();
     select(block("plain"), 0, block("plain"), 7);
-    expect(dispatch(el, "copy")).toEqual({ html: undefined, text: undefined, isPrevented: false });
+    expect(dispatch(el, "copy")).toEqual({ html: "nothing", text: "nothing", isPrevented: true });
   });
 
   it("keeps the text and its own marks, without the suggestion and comment marks", () => {
@@ -161,7 +161,13 @@ describe("copying text under review", () => {
     select(block("lines"), 0, block("lines"), 2);
     expect(dispatch(el, "copy").html).toMatch(/^<pre [^>]*><code[^>]*>a\n<\/code><\/pre>$/);
     select(block("lines"), 0, block("lines"), 4);
-    expect(dispatch(el, "copy").isPrevented).toBe(false);
+    expect(dispatch(el, "copy").html).toMatch(/^<pre [^>]*><code[^>]*>a\n\nb<\/code><\/pre>$/);
+  });
+
+  it("puts a table row's cells on one line with tabs between them, as spreadsheets read them", () => {
+    const { el, select } = mount();
+    select(block("text-c1"), 0, block("p1"), 5);
+    expect(dispatch(el, "copy").text).toBe("in c1\tin c2\nnoted");
   });
 
   it("puts an image's description in the plain text of a copy and a cut", () => {

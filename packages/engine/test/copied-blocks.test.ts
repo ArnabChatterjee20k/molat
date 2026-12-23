@@ -1,0 +1,154 @@
+// Copying blocks from one editor and pasting them in another keeps everything on them, also what the schema doesn't know.
+import { describe, expect, it } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { copiedBlocks, createEditor, defaultSchema, findBlock, validateDoc } from "../src/index.ts";
+import type { Block, Editor, Inline, Selection } from "../src/index.ts";
+import { anchoredTable } from "./table-doc.ts";
+
+const p = (id: string, ...content: Inline[]): Block => ({ id, type: "paragraph", content });
+const line = (id: string): Block => p(id, { text: id });
+const range = (a: string, from: number, b: string, to: number): Selection => ({ kind: "text", anchor: { blockId: a, offset: from }, head: { blockId: b, offset: to } });
+const author = { kind: "user", id: "ben" } as const;
+const callout: Block = {
+  id: "c",
+  type: "callout_v9",
+  attrs: { tone: "warn" },
+  extra: { createdBy: "v9" },
+  children: [p("cp", { text: "inside\nit", marks: [{ type: "glow", attrs: { size: 2 } }] }), { id: "cq", type: "newer_card", content: [{ type: "poll", attrs: { q: "?" } }] }],
+};
+const known: Block = { id: "k", type: "heading", attrs: { level: 2, tint: "red" }, content: [{ text: "Head", marks: [{ type: "bold", extra: { by: "x" } }] }, { type: "poll", attrs: { q: 1 }, extra: { n: 1 } }], extra: { pinned: true } };
+
+const editorWith = (blocks: Block[], selection: Selection): Editor => createEditor({ doc: { blocks }, selection });
+const copied = (editor: Editor) => copiedBlocks(editor.doc, editor.selection, editor.schema);
+/** A block without its ids, which a paste makes anew. */
+const withoutIds = ({ id: _, children, ...block }: Block): unknown => ({ ...block, ...(children ? { children: children.map(withoutIds) } : {}) });
+
+function pasteInNew(blocks: readonly Block[], isSuggesting = false) {
+  const editor = editorWith([p("empty")], range("empty", 0, "empty", 0));
+  if (isSuggesting) editor.run("setSuggesting", { on: true });
+  return { editor, result: editor.run("insertContent", { blocks, isCopied: true }) };
+}
+
+describe("copied blocks", () => {
+  it("go in another document as they were, with unknown blocks, marks, atoms, attrs and extra fields", () => {
+    const { editor, result } = pasteInNew(copied(editorWith([known, callout, line("end")], range("k", 0, "end", 3)))!);
+    expect(result).toEqual({ ok: true });
+    expect(editor.doc.blocks.map(withoutIds)).toEqual([known, callout, line("end")].map(withoutIds));
+    expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+    editor.run("undo");
+    expect(editor.doc.blocks).toEqual([p("empty")]);
+  });
+
+  it("are refused as unknown content when they don't say they are copied, and while suggesting", () => {
+    const editor = editorWith([p("empty")], range("empty", 0, "empty", 0));
+    expect(editor.run("insertContent", { blocks: [callout] })).toMatchObject({ ok: false, error: { code: "schema_violation" } });
+    const suggesting = pasteInNew([callout], true);
+    expect(suggesting.result).toMatchObject({ ok: false, error: { code: "schema_violation" } });
+    expect(suggesting.editor.doc.blocks).toEqual([p("empty")]);
+  });
+
+  it("keep the caret out of an unknown block pasted last, so typing goes on after it", () => {
+    const editor = editorWith([line("before")], range("before", 6, "before", 6));
+    editor.run("insertContent", { blocks: [line("x"), callout], isCopied: true });
+    expect(editor.run("insertText", { text: "!" })).toEqual({ ok: true });
+    expect(editor.doc.blocks.map(({ type }) => type)).toEqual(["paragraph", "callout_v9", "paragraph"]);
+    expect(editor.doc.blocks[2]!.content).toEqual([{ text: "!" }]);
+  });
+
+  it("take an empty line's place when a whole block was copied, but part of its text is only text", () => {
+    const code: Block = { id: "x", type: "code_block", attrs: { language: "ts" }, content: [{ text: "if (a)\n  b();" }] };
+    const whole = pasteInNew(copied(editorWith([code], range("x", 0, "x", 13)))!).editor;
+    expect(whole.doc.blocks.map(withoutIds)).toEqual([withoutIds(code)]);
+    whole.run("insertText", { text: "!" });
+    expect(whole.doc.blocks[0]!.content).toEqual([{ text: "if (a)\n  b();!" }]);
+    expect(copied(editorWith([code], range("x", 0, "x", 2)))).toEqual([p("x", { text: "if" })]);
+    const inText = editorWith([line("ab")], range("ab", 1, "ab", 1));
+    inText.run("insertContent", { blocks: [{ id: "h", type: "heading", attrs: { level: 1 }, content: [{ text: "-" }] }], isCopied: true });
+    expect(inText.doc.blocks).toEqual([p("ab", { text: "a-b" })]);
+  });
+
+  it("have no comments and suggestions, nor the empty line that keeps a moved block's place", () => {
+    const comment = { type: "comment", attrs: { thread: "t1" } };
+    const removal = { kind: "remove", suggestion: "s1", author } as const;
+    const blocks: Block[] = [
+      { ...p("a", { text: "one", marks: [comment, { type: "bold" }] }), suggestion: removal },
+      { ...p("spot"), suggestion: { ...removal, moved: "b" } },
+      { ...callout, children: [p("in", { text: "x", marks: [comment] })] },
+      line("b"),
+    ];
+    const taken = copied(editorWith(blocks, range("a", 0, "b", 1)))!;
+    expect(taken.map(({ id }) => id)).toEqual(["a", "c", "b"]);
+    expect(JSON.stringify(taken)).not.toMatch(/comment|suggestion/);
+    expect(taken[0]).toEqual(p("a", { text: "one", marks: [{ type: "bold" }] }));
+  });
+
+  it("are null for a caret, part of a table, and text inside an unknown block", () => {
+    const table = anchoredTable([["a", "b"], ["c", "d"]], "t");
+    const editor = editorWith([line("x"), table, { ...callout, id: "box" }], range("x", 1, "x", 1));
+    const at = (selection: Selection) => copiedBlocks(editor.doc, selection, editor.schema);
+    expect(at(editor.selection)).toBeNull();
+    expect(at(range("x", 0, "pa", 1))).toBeNull();
+    expect(at(range("cp", 0, "cp", 2))).toBeNull();
+    expect(at({ kind: "blocks", blockIds: [table.children!.at(-1)!.children![0]!.id] })).toBeNull();
+    expect(at({ kind: "blocks", blockIds: ["t"] })).toEqual([table]);
+    expect(at(range("nowhere", 0, "x", 1))).toBeNull();
+  });
+});
+
+describe("a cut that has the unknown content on the clipboard", () => {
+  const blocks = [p("a", { text: "one" }, { type: "poll", attrs: { q: 1 } }), callout, { id: "q", type: "blockquote", children: [{ ...callout, id: "c2", children: [line("deep")] }] }, line("b")];
+
+  it("removes it with the text around it, and one undo brings it back", () => {
+    const editor = editorWith(blocks, range("a", 1, "b", 1));
+    const before = editor.doc;
+    expect(editor.run("deleteSelection", { removesUnknown: true })).toEqual({ ok: true });
+    expect(editor.doc.blocks).toEqual([p("a", { text: "o" })]);
+    editor.run("undo");
+    expect(editor.doc).toEqual(before);
+  });
+
+  it("leaves it in place while suggesting", () => {
+    const [plain, cut] = [undefined, { removesUnknown: true }].map((args) => {
+      const editor = editorWith(blocks, range("a", 1, "b", 1));
+      editor.run("setSuggesting", { on: true });
+      editor.run("deleteSelection", args);
+      return editor.doc.blocks.filter(({ id }) => id !== "b").map(({ type, children }) => ({ type, children: children?.length }));
+    });
+    expect(cut).toEqual(plain);
+    expect(cut!.map(({ type }) => type)).toContain("callout_v9");
+  });
+});
+
+it("copied blocks and what is cut add up to the document, wherever the selection is (property)", () => {
+  const doc: Block[] = [
+    line("one"),
+    callout,
+    { id: "l", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [line("two")] }, { id: "i2", type: "list_item", children: [line("three"), { ...callout, id: "c2", children: [line("four")] }] }] },
+    { id: "q", type: "blockquote", children: [{ ...known, id: "h" }] },
+    line("five"),
+  ];
+  const places = [["one", 3], ["two", 3], ["three", 5], ["h", 5], ["five", 4]] as const;
+  let seed = 7;
+  const next = (max: number) => (seed = (seed * 48271) % 2147483647) % max;
+  const textOf = (blocks: readonly Block[]): string => blocks.map((block) => (block.content ? block.content.map((inline) => ("text" in inline ? inline.text : "*")).join("") : textOf(block.children ?? []))).join("");
+  for (let run = 0; run < propertyRuns(); run++) {
+    const point = () => {
+      const [blockId, length] = places[next(places.length)]!;
+      return { blockId, offset: next(length + 1) };
+    };
+    const editor = editorWith(doc, { kind: "text", anchor: point(), head: point() });
+    const { selection } = editor;
+    const taken = copied(editor);
+    if (!taken) continue;
+    const before = editor.doc;
+    expect(editor.run("deleteSelection", { removesUnknown: true })).toEqual({ ok: true });
+    expect(textOf(taken).length + textOf(editor.doc.blocks).length, JSON.stringify(selection)).toBe(textOf(doc).length);
+    const elsewhere = pasteInNew(taken);
+    expect(elsewhere.result, JSON.stringify(selection)).toEqual({ ok: true });
+    expect(textOf(elsewhere.editor.doc.blocks)).toBe(textOf(taken));
+    expect(validateDoc(elsewhere.editor.doc, defaultSchema).ok).toBe(true);
+    editor.run("undo");
+    expect(editor.doc).toEqual(before);
+    expect(findBlock(editor.doc, "c")).toEqual(callout);
+  }
+});

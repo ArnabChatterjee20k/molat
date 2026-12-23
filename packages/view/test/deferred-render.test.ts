@@ -196,12 +196,12 @@ describe("first render of a large document", () => {
     expect(placeholders(el).length).toBeGreaterThan(0);
   });
 
-  it("leaves a copy that covers no placeholder to the browser", () => {
+  it("writes the same plain text for a copy that covers no placeholder: one line per block", () => {
     const { el } = mount(words(BLOCK_COUNT));
     document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p1"), 0, textNodeOf(el, "p3"), 1);
     const { data, event } = clipboardEvent(el, "copy");
-    expect(event.defaultPrevented).toBe(false);
-    expect(data).toEqual({});
+    expect(event.defaultPrevented).toBe(true);
+    expect(data["text/plain"]).toBe("w1\nw2\nw");
   });
 
   it("cuts a DOM selection across placeholders: the clipboard holds all of it and the document loses it", () => {

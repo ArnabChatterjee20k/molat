@@ -1,0 +1,108 @@
+// @vitest-environment happy-dom
+// Reading blocks from the clipboard, where any page can put anything.
+import { createEditor, defaultSchemaSpec, type Block } from "@molat/engine";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { BLOCKS_TYPE, readBlocks, writeBlocks } from "../src/copied-blocks.ts";
+import { mountView, type ViewOptions } from "../src/index.ts";
+
+afterEach(() => document.body.replaceChildren());
+
+const HERE = "https://docs.example/a/b";
+const p = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+const linked = (href: string): Block => ({ id: "l", type: "paragraph", content: [{ text: "x", marks: [{ type: "link", attrs: { href } }] }] });
+const image = (src: string): Block => ({ id: "i", type: "image", attrs: { src } });
+const read = (blocks: unknown, page = HERE) => readBlocks(JSON.stringify({ version: 1, page, blocks }), HERE, defaultSchemaSpec);
+
+describe("blocks read from the clipboard", () => {
+  it("are what was written", () => {
+    const blocks: Block[] = [p("a", "one"), { id: "u", type: "newer", extra: { a: 1 }, children: [linked("/x"), image("/y.png")] }];
+    expect(readBlocks(writeBlocks(blocks, HERE)!, HERE, defaultSchemaSpec)).toEqual(blocks);
+  });
+
+  it("have no links or images with an unsafe address, at any depth", () => {
+    for (const address of ["javascript:alert(1)", "java&#115;cript:alert(1)", " JAVASCRIPT:x", "vbscript:x"]) {
+      expect(read([p("a", "x"), { id: "q", type: "blockquote", children: [linked(address), image(address)] }]), address).toEqual([p("a", "x"), { id: "q", type: "blockquote", children: [{ id: "l", type: "paragraph", content: [{ text: "x", marks: [] }] }] }]);
+    }
+  });
+
+  it("from another site have whole addresses, so they still lead there", () => {
+    const page = "https://other.example/docs/one";
+    expect(read([linked("../two"), image("/a.png"), linked("https://x.example/")], page)).toEqual([linked("https://other.example/two"), image("https://other.example/a.png"), linked("https://x.example/")]);
+    expect(read([linked("two")], "javascript:alert(1)")).toEqual([linked("two")]);
+  });
+
+  it("are null when they can't be read as blocks", () => {
+    const deep = (levels: number): Block => (levels === 0 ? p("a", "x") : { id: `q${levels}`, type: "blockquote", children: [deep(levels - 1)] });
+    for (const blocks of [[], {}, null, [1], [null], [[]], [{ ...p("a", ""), content: [1] }], [deep(40)], Array(30_001).fill(p("a", "x"))]) expect(read(blocks)).toBeNull();
+    for (const text of ["", "{", "[]", "null", '{"version":2,"blocks":[{}]}']) expect(readBlocks(text, HERE, defaultSchemaSpec)).toBeNull();
+  });
+
+  it("are null when they hold a standard block, mark or atom this editor leaves out, but not for a type nobody knows", () => {
+    const { heading: _h, ...blocks } = defaultSchemaSpec.blocks;
+    const { bold: _b, ...marks } = defaultSchemaSpec.marks;
+    const { mention: _m, ...atoms } = defaultSchemaSpec.atoms;
+    const plain = { ...defaultSchemaSpec, blocks, marks, atoms };
+    const readPlain = (block: unknown) => readBlocks(JSON.stringify({ version: 1, page: HERE, blocks: [block] }), HERE, plain);
+    expect(readPlain({ id: "h", type: "heading", content: [] })).toBeNull();
+    expect(readPlain({ ...p("a", ""), content: [{ text: "x", marks: [{ type: "bold" }] }] })).toBeNull();
+    expect(readPlain({ ...p("a", ""), content: [{ type: "mention" }] })).toBeNull();
+    expect(readPlain({ id: "n", type: "constructor", content: [] })).not.toBeNull();
+  });
+});
+
+describe("pasting blocks from the clipboard", () => {
+  function pasteInto(data: Record<string, string>, blocks: Block[] = [p("empty", "")], options: ViewOptions = {}) {
+    const at = { blockId: blocks[0]!.id, offset: 0 };
+    const editor = createEditor({ doc: { blocks }, selection: { kind: "text", anchor: at, head: at } });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const view = mountView(el, editor, { input: "contenteditable", schema: defaultSchemaSpec, ...options });
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: (type: string) => data[type] ?? "" } });
+    el.dispatchEvent(event);
+    view.destroy();
+    return editor;
+  }
+  const onClipboard = (blocks: unknown) => ({ [BLOCKS_TYPE]: JSON.stringify({ version: 1, page: HERE, blocks }), "text/html": "<p>html</p>", "text/plain": "plain" });
+  const readPastedHtml = () => [p("h", "html")];
+  const textsOf = (editor: ReturnType<typeof pasteInto>) => editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+
+  it("comes before the HTML, which is pasted when the blocks are broken", () => {
+    expect(textsOf(pasteInto(onClipboard([p("a", "one"), p("b", "two")]), undefined, { readPastedHtml }))).toEqual(["one", "two"]);
+    const broken = [[{ id: "a", type: "paragraph", content: "x" }], [{ id: "a" }], [{ id: "a", type: "heading", attrs: { level: 99 }, content: [] }, p("b", "")], [{ id: "a", type: "newer", content: [], children: [] }], [{ id: "a", type: "newer", extra: 5 }]];
+    for (const blocks of broken) expect(textsOf(pasteInto(onClipboard(blocks), undefined, { readPastedHtml })), JSON.stringify(blocks)).toEqual(["html"]);
+  });
+
+  it("goes through an app's own paste command first", () => {
+    const run = vi.fn(() => ({ ok: true }) as const);
+    const at = { blockId: "empty", offset: 0 };
+    const editor = createEditor({ doc: { blocks: [p("empty", "")] }, selection: { kind: "text", anchor: at, head: at } });
+    const controller = new Proxy(editor, { get: (target, name) => (name === "can" ? () => true : name === "run" ? run : Reflect.get(target, name, target)) });
+    const el = document.createElement("div");
+    document.body.append(el);
+    const view = mountView(el, controller, { input: "contenteditable", schema: defaultSchemaSpec });
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    const data = onClipboard([p("a", "one"), p("b", "two")]);
+    Object.defineProperty(event, "clipboardData", { value: { getData: (type: string) => (data as Record<string, string>)[type] ?? "" } });
+    el.dispatchEvent(event);
+    expect(run.mock.calls).toEqual([["paste", { html: "<p>html</p>", text: "plain" }]]);
+    view.destroy();
+  });
+
+  it("takes linear time on the worst clipboards it reads or refuses", () => {
+    const block = '{"id":"a","type":"newer","children":[';
+    const clipboards = {
+      "open lists": "[".repeat(5_000_000),
+      "nested lists": `{"version":1,"blocks":[{"id":"a","type":"newer","attrs":{"a":${"[".repeat(400_000)}${"]".repeat(400_000)}}}]}`,
+      "nested blocks": `{"version":1,"blocks":[${block.repeat(40_000)}${"]}".repeat(40_000)}]}`,
+      "many empty blocks": `{"version":1,"blocks":[${Array(1_000_000).fill("{}").join(",")}]}`,
+      "many marks": `{"version":1,"blocks":[{"id":"a","type":"paragraph","content":[{"text":"x","marks":[${Array(100_000).fill('{"type":"link","attrs":{"href":"a:&#58;b"}}').join(",")}]}]}]}`,
+      "as many blocks as go in": JSON.stringify({ version: 1, page: "https://other.example/", blocks: Array.from({ length: 10_000 }, (_, i) => linked(`/${i}`)) }),
+    };
+    for (const [name, written] of Object.entries(clipboards)) {
+      const { ms } = timeFastest(() => pasteInto({ [BLOCKS_TYPE]: written, "text/plain": "t" }));
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+    }
+  });
+});
