@@ -49,6 +49,8 @@ export interface EditContextInput {
   /** The document changed during a composition: re-render the preview where the text will land. */
   refreshComposition(): void;
   onKeyDown(event: KeyboardEvent): void;
+  /** Commits the text being composed, if any, as the end of the composition would. */
+  finishComposition(): void;
   detach(): void;
 }
 
@@ -58,7 +60,6 @@ export function attachEditContext(host: InputHost): EditContextInput {
   const editContext = new win.EditContext();
   const root = host.root as HTMLElement & { editContext: EditContextApi | null };
   root.editContext = editContext;
-  if (!root.hasAttribute("tabindex")) root.tabIndex = 0;
 
   let textWindow: TextWindow = { blockIds: [], starts: [], text: "" };
   /** The block being composed in and its text when composition started. */
@@ -238,6 +239,9 @@ export function attachEditContext(host: InputHost): EditContextInput {
       if (composition) showComposition(composition.caret);
     },
     onKeyDown,
+    finishComposition: () => {
+      if (composition) onCompositionEnd();
+    },
     detach: () => {
       for (const [target, type, fn] of listeners) target.removeEventListener(type, fn);
       root.editContext = null;

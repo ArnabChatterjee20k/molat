@@ -7,6 +7,7 @@ import { COMMENTS_CHANGE_EVENT, findCommentPopover, findLinkPopover, LINK_POPOVE
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
+import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
 export interface Hint {
   readonly label: string;
@@ -140,7 +141,7 @@ export function connectControls(
       queueMicrotask(() => {
         // A pointer press gives the text focus back first, so the change is announced from there.
         if (source !== "keyboard") focusText(editor);
-        if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
+        if (toggle.dataset.mark) runEdit(editor, "toggleMark", { type: toggle.dataset.mark });
         else choose(editor, container!);
       });
     },
@@ -165,7 +166,7 @@ export function connectControls(
       // A click with detail 0 came from Enter or Space: keep focus in the toolbar. A pointer click gives
       // the text focus back first, so an undo or redo is announced from there.
       if ((event as MouseEvent).detail !== 0) focusText(editor);
-      if (action) editor.run(action);
+      if (action) runEdit(editor, action);
     },
     { signal },
   );
@@ -188,7 +189,7 @@ export function syncMarkToggles(root: Element, controller: EditorController, hos
   for (const toggle of root.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-mark]")) {
     const type = toggle.dataset.mark!;
     setIfChanged(toggle, "pressed", controller.isActive(type));
-    setIfChanged(toggle, "disabled", !controller.can("toggleMark", { type }));
+    setIfChanged(toggle, "disabled", !canEdit(controller, "toggleMark", { type }));
   }
   syncLinkControl(root, controller, host);
   syncCommentControl(root, controller, host);
@@ -210,7 +211,7 @@ export function syncCommentControl(root: Element, controller: EditorController, 
   const isAvailable = findCommentPopover(host, controller, false)?.isAvailable === true;
   for (const control of controls) setIfChanged(control, "hidden", !isAvailable);
   const button = root.querySelector<HTMLElement>('ui-toolbar-button[data-action="comment"]');
-  button?.toggleAttribute("disabled", !controller.can("addComment", { thread: "new-thread" }));
+  button?.toggleAttribute("disabled", !canEdit(controller, "addComment", { thread: "new-thread" }));
 }
 
 /**
@@ -218,7 +219,7 @@ export function syncCommentControl(root: Element, controller: EditorController, 
  * A link mark needs an href, so the check asks with a placeholder one.
  */
 export function canEditLink(controller: EditorController): boolean {
-  return controller.isActive("link") || controller.can("setMark", { type: "link", attrs: { href: "https://example.com" } });
+  return (controller.isActive("link") && !isReadOnly(controller)) || canEdit(controller, "setMark", { type: "link", attrs: { href: "https://example.com" } });
 }
 
 export function setIfChanged<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {

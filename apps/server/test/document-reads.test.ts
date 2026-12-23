@@ -1,5 +1,5 @@
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { defaultSchemaSpec, type Block, type Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "@molat/sync";
@@ -33,6 +33,22 @@ function readsCounted(maxKeptBytes = 1024 * 1024) {
 }
 
 describe("documents kept for agents", () => {
+  it("logs once which stored blocks can't be shown because of their id", async () => {
+    const room = await roomWith("d", [paragraph("a", "one")]);
+    room.doc.getMap("blocks").set("$x", new Y.Map(Object.entries({ type: "horizontal_rule", kind: "atom", parent: null, order: "a5" })));
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      const reads = readsCounted();
+      expect(reads.read(room).blocks.map((block) => block.id)).toEqual(["a"]);
+      write(room.doc, [insert(paragraph("b", "two"), 1)]);
+      reads.read(room);
+      const lines = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(lines).toMatchObject([{ level: "warn", event: "document.blocks_left_out", documentId: "d", count: 1, ids: ["$x"] }]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("reads an unchanged document once, and again after each change", async () => {
     const room = await roomWith("d", [paragraph("a", "one")]);
     const reads = readsCounted();

@@ -6,6 +6,7 @@ import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { blockElement, focusText, isInText, screenRectOf, textHasFocus } from "./shown-views.ts";
+import { closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -118,6 +119,7 @@ export class MolatLinkPopover extends EditorElement {
     input: HTMLInputElement;
     open: HTMLAnchorElement;
     edit: HTMLButtonElement;
+    remove: HTMLButtonElement;
     url: HTMLElement;
     error: HTMLElement;
   };
@@ -154,7 +156,7 @@ export class MolatLinkPopover extends EditorElement {
   /** Opens the popover for the selection's link, or for a new one. */
   edit(): void {
     const controller = this.controller;
-    if (!controller || !this.#parts) return;
+    if (!controller || !this.#parts || isReadOnly(controller)) return;
     const { popover, content, input } = this.#parts;
     const wasPreview = popover.open && this.#mode === "preview";
     this.#mode = "edit";
@@ -211,6 +213,7 @@ export class MolatLinkPopover extends EditorElement {
       input: this.querySelector("input")!,
       open: this.querySelector('a[data-action="open"]')!,
       edit: this.querySelector('button[data-action="edit"]')!,
+      remove: this.querySelector('button[data-action="remove"]')!,
       url: this.querySelector(".molat-link-url")!,
       error: this.querySelector(".molat-link-error")!,
     };
@@ -219,7 +222,7 @@ export class MolatLinkPopover extends EditorElement {
       this.#apply();
     });
     this.#parts.input.addEventListener("input", () => this.#showError(null));
-    this.querySelector('button[data-action="remove"]')!.addEventListener("click", () => this.#remove());
+    this.#parts.remove.addEventListener("click", () => this.#remove());
     this.#parts.edit.addEventListener("click", () => this.edit());
     // Pressing a control in the preview keeps focus, and so the selection, in the text.
     this.#parts.content.addEventListener("mousedown", (event) => {
@@ -261,13 +264,21 @@ export class MolatLinkPopover extends EditorElement {
   /** Shows the preview while the text has focus and the caret is in a link, and hides it when either stops being true. */
   #placePreview(controller: EditorController): void {
     const { popover, content } = this.#parts;
-    if (popover.open && this.#mode === "edit") return;
+    const readOnly = isReadOnly(controller);
+    if (popover.open && this.#mode === "edit") {
+      if (!readOnly) return;
+      closeForReading(controller, popover, content);
+    }
     const selection = controller.selection;
     const key = JSON.stringify(selection);
     if (this.#dismissedOver !== null && this.#dismissedOver !== key) this.#dismissedOver = null;
     const link = isRangeSelection(selection) ? null : currentLink(controller);
     const hasFocus = textHasFocus(controller) || content.contains(content.ownerDocument.activeElement);
-    const shows = link?.target != null && this.#dismissedOver === null && hasFocus && screenRectOf(controller, selection) !== null;
+    // Read-only, the preview only opens the link.
+    this.#parts.edit.hidden = readOnly;
+    this.#parts.remove.hidden = readOnly;
+    const canPreview = !readOnly || normalizeHref(link?.href ?? "");
+    const shows = link?.target != null && canPreview && this.#dismissedOver === null && hasFocus && screenRectOf(controller, selection) !== null;
     if (!shows) {
       if (popover.open) {
         markInstant(content);
@@ -330,8 +341,8 @@ export class MolatLinkPopover extends EditorElement {
     }
     const isDone = (
       href === null
-        ? controller.run("removeMark", { type: "link" })
-        : controller.run("setMark", { type: "link", attrs: { ...link.attrs, href } })
+        ? runEdit(controller, "removeMark", { type: "link" })
+        : runEdit(controller, "setMark", { type: "link", attrs: { ...link.attrs, href } })
     ).ok;
     if (target && !select(selection) && target.kind === "text") select({ kind: "text", anchor: target.head, head: target.head });
     if (!isDone) {

@@ -1,6 +1,7 @@
 // The documents agents read, kept from one call to the next: reading one out of its Yjs state takes time in its size.
 import type { Doc, SchemaSpec } from "@molat/engine";
 import { readDoc } from "@molat/sync";
+import { logEvent } from "./log.ts";
 import type { Room } from "./room.ts";
 
 export interface DocumentReads {
@@ -27,6 +28,8 @@ export function createDocumentReads({ schema, maxKeptBytes, onRead }: DocumentRe
   /** Read longest ago first. */
   const kept = new Map<Room, { doc: Doc; bytes: number; forget: () => void }>();
   let keptBytes = 0;
+  /** Rooms whose left-out blocks are in the log: once is enough. */
+  const reported = new WeakSet<Room>();
 
   function read(room: Room): Doc {
     const known = kept.get(room);
@@ -35,7 +38,12 @@ export function createDocumentReads({ schema, maxKeptBytes, onRead }: DocumentRe
       kept.set(room, known);
       return known.doc;
     }
-    const { value: doc, size } = freezeAndMeasure(readDoc(room.doc, schema));
+    const onLeftOut = (ids: readonly string[]): void => {
+      if (reported.has(room)) return;
+      reported.add(room);
+      logEvent("warn", "document.blocks_left_out", { documentId: room.documentId, count: ids.length, ids: ids.slice(0, 20).map((id) => id.slice(0, 100)) });
+    };
+    const { value: doc, size } = freezeAndMeasure(readDoc(room.doc, schema, { onLeftOut }));
     onRead?.();
     // A closed room's document has no more events to say when to forget it.
     if (room.doc.isDestroyed) return doc;

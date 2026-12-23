@@ -31,10 +31,12 @@ export function startShowing(controller: EditorController, view: EditorView, own
   stopListening.get(view)?.();
   const onFocus = () => {
     record.focused = view;
+    tellReadOnlyChange(controller);
   };
   view.dom.addEventListener("focusin", onFocus);
   stopListening.set(view, () => view.dom.removeEventListener("focusin", onFocus));
   if (view.dom.contains(view.dom.ownerDocument.activeElement)) record.focused = view;
+  tellReadOnlyChange(controller);
 }
 
 export function stopShowing(controller: EditorController, view: EditorView): void {
@@ -47,6 +49,33 @@ export function stopShowing(controller: EditorController, view: EditorView): voi
   if (showing.focused === view) showing.focused = null;
   if (showing.owner === view) showing.owner = null;
   if (showing.views.length === 0) showings.delete(controller);
+  tellReadOnlyChange(controller);
+}
+
+/** Who to tell when a controller's text becomes read-only or editable, and what they were told last. */
+const readOnlyWatches = new WeakMap<EditorController, { readonly listeners: Set<() => void>; isReadOnly: boolean }>();
+
+/** Whether the view answering for a controller is read-only. False when none shows it. */
+export function isReadOnly(controller: EditorController): boolean {
+  return viewOf(controller)?.isReadOnly ?? false;
+}
+
+/** Calls `listener` whenever `isReadOnly(controller)` has changed, until the returned function is called. */
+export function onReadOnlyChange(controller: EditorController, listener: () => void): () => void {
+  let watch = readOnlyWatches.get(controller);
+  if (!watch) readOnlyWatches.set(controller, (watch = { listeners: new Set(), isReadOnly: isReadOnly(controller) }));
+  const { listeners } = watch;
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** Tells the controls of a controller when its answer changed: another view answers for it, or its view was switched. */
+export function tellReadOnlyChange(controller: EditorController): void {
+  const watch = readOnlyWatches.get(controller);
+  const now = isReadOnly(controller);
+  if (!watch || watch.isReadOnly === now) return;
+  watch.isReadOnly = now;
+  for (const listener of [...watch.listeners]) listener();
 }
 
 /**

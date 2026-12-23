@@ -608,8 +608,8 @@ molat-toolbar .molat-bar {
   box-shadow: inset 0 0 0 1px var(--molat-danger);
 }
 
-.molat-link-popover-content:not([data-has-link]) [data-action="remove"],
-.molat-link-popover-content [data-action="open"][hidden] {
+.molat-link-popover-content .molat-button[hidden],
+.molat-link-popover-content:not([data-has-link]) [data-action="remove"] {
   display: none;
 }
 
@@ -617,6 +617,11 @@ molat-toolbar .molat-bar {
 .molat-link-popover-content[data-mode="preview"] :is(.molat-link-input, button[type="submit"]),
 .molat-link-popover-content:not([data-mode="preview"]) :is(.molat-link-url, [data-action="edit"]) {
   display: none;
+}
+
+/* A read-only editor's charts don't offer Edit chart. */
+.molat-editor-surface[aria-readonly="true"] {
+  --molat-chart-edit-display: none;
 }
 
 .molat-link-url {

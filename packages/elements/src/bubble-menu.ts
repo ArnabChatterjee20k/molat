@@ -4,6 +4,7 @@ import "@ui-sdk/web/toggle";
 import "@ui-sdk/web/toolbar";
 import "@ui-sdk/web/tooltip";
 import { isRangeSelection } from "./doc-reading.ts";
+import { isReadOnly } from "./read-only.ts";
 import { define, EditorElement, findCommentPopover, findLinkPopover, uniqueId, setMarkup } from "./editor-element.ts";
 import {
   commentButtonHtml,
@@ -145,6 +146,7 @@ export class MolatBubbleMenu extends EditorElement {
 
     const shows =
       isRangeSelection(selection) &&
+      !isReadOnly(controller) &&
       screenRectOf(controller, selection) !== null &&
       this.#dismissedOver === null &&
       !linkPopoverIsOpen(this) &&
