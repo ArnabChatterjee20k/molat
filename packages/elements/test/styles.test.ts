@@ -56,6 +56,13 @@ describe("styles.css", () => {
     expect(filled.body).toMatch(/margin:\s*8px 0 0/);
   });
 
+  test("the refused-edit message never animates, and takes no space in the page", () => {
+    const refused = rules().filter(({ selector }) => selector.includes("molat-refused-edit"));
+    expect(refused.length).toBeGreaterThan(0);
+    for (const { selector, body } of refused) expect(body, selector).not.toMatch(/\b(transition|animation)\s*:/);
+    expect(refused.find(({ selector }) => selector === ".molat-refused-edit")!.body).toMatch(/height:\s*0/);
+  });
+
   test("the Image popover's file option stays hidden while it is marked hidden", () => {
     expect(rules().some(({ selector, body }) => selector === ".molat-image-file[hidden]" && /display:\s*none/.test(body))).toBe(true);
   });

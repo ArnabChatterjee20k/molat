@@ -3,6 +3,7 @@ export {
   type EditorView,
   type InputMode,
   type PasteLoss,
+  type RefusedEdit,
   type ViewOptions,
 } from "./view.ts";
 export { renderReadOnly, type ReadOnlyBlocks, type ReadOnlyBlocksOptions } from "./read-only.ts";

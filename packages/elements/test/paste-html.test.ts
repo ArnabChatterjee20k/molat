@@ -376,8 +376,35 @@ describe("pasting a long document", () => {
       const before = controller.doc;
       paste(element, { "text/plain": text });
       expect(controller.doc).toBe(before);
-      expect(pasteNotice(element).textContent).toContain("can't be pasted here");
+      // One message, with the reason: a paste is refused as typing is.
+      expect(element.querySelector(".molat-refused-edit")!.textContent).toContain("suggested for removal, so nothing can be added");
+      expect(pasteNotice(element).textContent).toBe("");
     }
+  });
+
+  it("shows only the latest of the two messages, a refusal or what a paste lost", () => {
+    const { element, controller } = mount();
+    const refusal = () => element.querySelector(".molat-refused-edit")!.textContent;
+    const tooLong = { "text/plain": "\n".repeat(MAX_INSERT_BLOCKS) };
+    paste(element, tooLong);
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+    controller.run("setSuggesting", { on: true });
+    expect(controller.apply({ ops: [{ type: "remove_block", blockId: "p1" }], actor: controller.actor }).ok).toBe(true);
+    paste(element, { "text/plain": "x" });
+    expect(refusal()).toContain("suggested for removal");
+    expect(pasteNotice(element).textContent).toBe("");
+    paste(element, tooLong);
+    expect(refusal()).toBe("");
+    expect(pasteNotice(element).textContent).toContain("too large to paste at once");
+  });
+
+  it("falls back to the notice when a refused paste has no reason to give", () => {
+    const { element, controller } = mount();
+    const run = controller.run.bind(controller);
+    controller.run = (command, ...rest) => (command === "insertText" ? { ok: false, error: { code: "command_not_applicable", message: "No.", fix: "Move." } } : run(command, ...rest));
+    paste(element, { "text/plain": "x" });
+    expect(element.querySelector(".molat-refused-edit")!.textContent).toBe("");
+    expect(pasteNotice(element).textContent).toContain("can't be pasted here");
   });
 });
 

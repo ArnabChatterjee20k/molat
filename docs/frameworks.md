@@ -36,6 +36,7 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | `molat-change` | `EditorChange` | After every transaction: typing, commands, remote and agent edits. |
 | `molat-doc-change` | `{ doc }` | Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts with a change still pending, unless you load a new document (that drops the pending change). |
 | `molat-error` | `{ code, message }` | A `doc` or `value` the element can't load (`invalid_value`, `too_large`, or the engine's codes such as `schema_violation` and `too_deep`). It keeps showing what it showed. |
+| `molat-edit-refused` | `{ command, code, message }` | A key, typing, a paste or a drop did nothing, for a reason worth telling, such as `moved_text_place` or `too_large` (`RefusedEditCode` lists them). `message` is a plain sentence, which the element shows over the bottom of the text until the person's next edit or caret move. Call `preventDefault()` to show it yourself, or in another language. A held key fires it once. A key with nothing to do, such as Backspace at the start of the document, fires nothing; `viewOptions.onEditRefused` gets every refusal with the engine's own error. |
 
 The element renders its document by itself, so **typing never re-renders your component**. Listening to `molat-change` doesn't either, unless your handler sets state.
 

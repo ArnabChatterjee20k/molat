@@ -2228,6 +2228,31 @@ molat-editor {
   border: 0;
 }
 
+/* Why an edit was refused: over the bottom of the visible text, taking no space, so the text never moves.
+   It never animates (a key brings it up), and presses go through it to the text. */
+.molat-refused-edit {
+  position: sticky;
+  bottom: 12px;
+  z-index: 1;
+  height: 0;
+  pointer-events: none;
+}
+
+.molat-refused-edit-message {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  box-shadow: var(--molat-shadow);
+  color: var(--molat-text);
+  font: 13px/1.4 var(--molat-font);
+}
+
 /* What of a paste was left out: kept in sight in a long document until the next edit. No motion. */
 .molat-paste-notice {
   position: sticky;

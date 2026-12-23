@@ -1,5 +1,6 @@
 // Mod+Alt+S turns suggestion mode on or off; Mod+Alt+Enter accepts and Mod+Alt+Backspace rejects the suggestion at the caret.
 import type { EditorController } from "@molat/engine";
+import type { RefusedEdit } from "@molat/view";
 import { suggestionAtCaret } from "./suggestion-reading.ts";
 import { canEdit, runEdit } from "./read-only.ts";
 
@@ -24,8 +25,8 @@ function wantedAction(event: KeyboardEvent): "toggle" | "accept" | "reject" | nu
   return null;
 }
 
-/** Runs the suggestion shortcuts in `surface`. With the caret in no suggestion, accept and reject do nothing: the keys never reach the browser or the text. */
-export function listenForSuggestionShortcuts(surface: HTMLElement, controller: EditorController, view: { readDOMSelection(): void } | null = null): void {
+/** Runs the suggestion shortcuts in `surface`, telling `onRefused` when a suggestion can't be accepted or rejected. With the caret in no suggestion, accept and reject do nothing: the keys never reach the browser or the text. */
+export function listenForSuggestionShortcuts(surface: HTMLElement, controller: EditorController, view: { readDOMSelection(): void } | null = null, onRefused?: (refused: RefusedEdit) => void): void {
   surface.addEventListener("keydown", (event) => {
     // Only from the text itself: a field inside a custom block keeps its own keys.
     if (event.target !== surface || event.isComposing) return;
@@ -43,6 +44,8 @@ export function listenForSuggestionShortcuts(surface: HTMLElement, controller: E
     view?.readDOMSelection();
     const suggestion = suggestionAtCaret(controller.doc, controller.selection);
     if (!suggestion) return;
-    runEdit(controller, action === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: suggestion.id });
+    const command = action === "accept" ? "acceptSuggestion" : "rejectSuggestion";
+    const result = runEdit(controller, command, { suggestion: suggestion.id });
+    if (!result.ok) onRefused?.({ command, error: result.error });
   });
 }
