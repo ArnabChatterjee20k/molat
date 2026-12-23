@@ -15,6 +15,7 @@
 //   move_block     -> the move, a "move" block suggestion on the block, and an empty block suggested for
 //                     removal (`moved`) in its former place, where rejecting puts it back. Moved back there
 //                     by the end of a transaction, it has no suggestion any more
+//                     (a list item too, so indenting and outdenting are suggested moves)
 //   add_mark, remove_mark -> formatting stays a direct edit (bold is applied, not suggested, until
 //                     format suggestions come with #352); of the review marks themselves it is
 //                     refused, since only suggestion mode and the review commands write those
@@ -538,6 +539,7 @@ function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   if (keptTextNear(view, source.id, "before")?.id !== into.id) return suggestionUnsupported("joining blocks that are not next to each other");
   // Suggested to join that block already, by anyone, as with a block already suggested for removal.
   if (pending?.kind === "join") return ok();
+  mode.mayHoldJoins = true;
   // Accepting the join moves the text into the block before. Into a suggested new block itself that
   // is safe (see mergeText in commands.ts); inside a suggested new container it is not.
   const intoInserted = insertedAround(d, into.id);
@@ -824,7 +826,8 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   if (place.parentId === target && place.index === op.index) return ok();
   mode.hasMoves = true;
   // A suggested join is to the block before it, which must stay the same one.
-  const joined = joinAcrossEdge(view, block);
+  mode.mayHoldJoins ??= findBlockSuggestions(view.doc).some(({ kind }) => kind === "join");
+  const joined = joinAcrossEdge(d, block);
   if (joined) return pendingChange(joined);
   // A block whose former place is in this one could not be put back there from inside it.
   for (let current = target; current !== null; current = placeOf(view, current)!.parentId) {
@@ -846,7 +849,6 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
     return plain(d, { type: "set_block", blockId: block.id, suggestion: { ...blockSuggestionOf(mode, "insert"), ...(own.suggestion!.holdsKept ? { holdsKept: true } : {}) } });
   }
   if (isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
-  if ([...d.state.schema.listItems.values()].includes(block.type)) return suggestionUnsupported("moving a list item");
   const inserted = insertedAround(d, block.id);
   if (inserted) return pendingChange(inserted);
   const pending = pendingSuggestion(block);
@@ -887,12 +889,15 @@ function suggestMove(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
 function moveApart(d: Draft, op: Extract<Operation, { type: "move_block" }>, block: Block): Result {
   const moved = plain(d, op);
   if (!moved.ok) return moved;
-  const separated = joinAcrossEdge(d.run.view, block);
+  const separated = joinAcrossEdge(d, block);
   return separated ? pendingChange(separated) : ok();
 }
 
 /** The block suggested to join across an edge of `block`, if any: its first text to what is before it, or the text after it to its last. */
-function joinAcrossEdge(view: DocView, block: Block): Block | undefined {
+function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
+  // The text after a block may be far: past every place that the items of a long list left.
+  if (!d.suggest!.mayHoldJoins) return undefined;
+  const view = d.run.view;
   const first = keptTextIn(block, "first");
   if (!first) return undefined;
   if (first.suggestion?.kind === "join") return first;

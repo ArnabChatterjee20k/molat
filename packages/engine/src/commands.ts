@@ -501,8 +501,15 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
     }
     // A suggested join moves nothing yet: accepting it fits the content to the block it joins.
     const joinOffset = lengthOf(d, targetId);
+    const emptiedItem = itemStartingWith(d, sourceId);
+    const pending = block(d, sourceId).suggestion;
     step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
     removeEmptyAncestors(d, parentId);
+    if (!blockOf(view(d), sourceId) && emptiedItem !== null && blockOf(view(d), emptiedItem)) {
+      // The actor's own Enter is taken back for real: its text is in the block it was split off again, and what it moved goes there too.
+      const origin = pending?.kind === "split" ? pending.from : undefined;
+      placeSubListsOfEmptiedItem(d, emptiedItem, origin !== undefined && blockOf(view(d), origin) ? origin : targetId);
+    }
     return { blockId: targetId, offset: joinOffset };
   }
   const emptiedItem = itemStartingWith(d, sourceId);
@@ -512,11 +519,18 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   return { blockId: targetId, offset: joinOffset };
 }
 
+/** The index of the block before `index`, or -1; while suggesting or resolving, what is suggested for removal is gone already. */
+function indexBefore(d: Draft, siblings: readonly Block[], index: number): number {
+  let before = index - 1;
+  while ((d.suggest || d.isResolving) && before >= 0 && isGone(siblings[before]!)) before--;
+  return before;
+}
+
 /** The list item whose first block holds `id` at its start (each block on the way up is its parent's first child), or null. */
 function itemStartingWith(d: Draft, id: BlockId): BlockId | null {
   for (let current = id; ; ) {
     const place = placeOf(view(d), current)!;
-    if (place.parentId === null || place.index !== 0 || isTextRegion(block(d, place.parentId).type)) return null;
+    if (place.parentId === null || indexBefore(d, siblingsOf(view(d), place.parentId), place.index) >= 0 || isTextRegion(block(d, place.parentId).type)) return null;
     if (isItem(d, place.parentId)) return place.parentId;
     current = place.parentId;
   }
@@ -531,6 +545,7 @@ function itemStartingWith(d: Draft, id: BlockId): BlockId | null {
 function placeSubListsOfEmptiedItem(d: Draft, itemId: BlockId, targetId: BlockId): void {
   const subLists: BlockId[] = [];
   for (const child of block(d, itemId).children!) {
+    if ((d.suggest || d.isResolving) && isGone(child)) continue;
     if (!specOf(d, child.type)?.list) break;
     subLists.push(child.id);
   }
@@ -538,7 +553,8 @@ function placeSubListsOfEmptiedItem(d: Draft, itemId: BlockId, targetId: BlockId
   const place = placeOf(view(d), itemId)!;
   const listId = place.parentId!;
   // The first item of a list has the last item of the list just before it as the item before.
-  const previous = place.index > 0 ? block(d, listId).children![place.index - 1]! : lastItemOfListBefore(d, listId);
+  const before = indexBefore(d, block(d, listId).children!, place.index);
+  const previous = before >= 0 ? block(d, listId).children![before]! : lastItemOfListBefore(d, listId);
   if (previous && isWithin(view(d), targetId, previous.id)) {
     const holding = childUnder(d, targetId, previous.id);
     if (specOf(d, block(d, holding).type)?.list) {
@@ -560,10 +576,10 @@ function placeSubListsOfEmptiedItem(d: Draft, itemId: BlockId, targetId: BlockId
 /** The last item of the list right before `listId` among its siblings, if that block is a list. */
 function lastItemOfListBefore(d: Draft, listId: BlockId): Block | undefined {
   const place = placeOf(view(d), listId)!;
-  if (place.index === 0) return undefined;
-  const before = siblingsOf(view(d), place.parentId)[place.index - 1]!;
-  const items = specOf(d, before.type)?.list ? before.children ?? [] : [];
-  return items[items.length - 1];
+  const siblings = siblingsOf(view(d), place.parentId);
+  const before = siblings[indexBefore(d, siblings, place.index)];
+  if (!before?.children || !specOf(d, before.type)?.list) return undefined;
+  return before.children[indexBefore(d, before.children, before.children.length)];
 }
 
 /** Moves the items of `subLists` into `listId` from `index`, as that list's item type, and removes the emptied sub-lists. */
@@ -571,6 +587,8 @@ function moveSubListItems(d: Draft, subLists: readonly BlockId[], listId: BlockI
   const itemType = d.state.schema.listItems.get(block(d, listId).type);
   let at = index;
   for (const subList of subLists) {
+    // Its items leave it for good, and a change someone suggested to it would go with it.
+    if (d.isResolving) refuseToRemoveChanged(d, block(d, subList), new Set());
     for (const item of block(d, subList).children!) {
       step(d, { type: "move_block", blockId: item.id, parentId: listId, index: at++ });
       if (itemType && item.type !== itemType) step(d, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
@@ -1052,6 +1070,7 @@ function liftItem(d: Draft, itemId: BlockId): void {
  * again for every item).
  */
 function liftItems(d: Draft, itemIds: readonly BlockId[]): void {
+  if (d.suggest) for (const id of itemIds) if (blockOf(view(d), id) && followsJoinedText(d, id)) refuseAroundJoined();
   for (let i = 0; i < itemIds.length; ) {
     const first = placeOf(view(d), itemIds[i]!);
     if (!first) {
@@ -1059,26 +1078,33 @@ function liftItems(d: Draft, itemIds: readonly BlockId[]): void {
       continue;
     }
     const listId = first.parentId!;
-    let end = first.index;
-    for (i++; i < itemIds.length; i++) {
-      const place = placeOf(view(d), itemIds[i]!);
-      if (!place || place.parentId !== listId || place.index !== end + 1) break;
-      end++;
+    const items = itemsOf(d, listId);
+    const start = items.indexOf(itemIds[i]!);
+    // Suggested for removal: there is nothing left to lift.
+    if (start < 0) {
+      i++;
+      continue;
     }
-    if (isItem(d, parentOf(d, listId))) outdentItems(d, listId, first.index, end);
-    else moveItemsOutOfList(d, listId, first.index, end);
+    let end = start;
+    for (i++; i < itemIds.length && items[end + 1] === itemIds[i]; i++) end++;
+    if (isItem(d, parentOf(d, listId))) outdentItems(d, listId, items, start, end);
+    else moveItemsOutOfList(d, listId, items, start, end);
   }
 }
 
+/** The items of a list; while suggesting, those that are still there once the changes suggested are accepted. */
+function itemsOf(d: Draft, listId: BlockId): BlockId[] {
+  return keptChildren(d, block(d, listId)).map((item) => item.id);
+}
+
 /**
- * Moves the blocks of items `start`..`end` of a list out to the list's parent, where the items were.
+ * Moves the blocks of `items` `start`..`end` of a list out to the list's parent, where the items were.
  * A block that sits in the list without being an item (unknown text, say) moves out whole.
  * The items after them stay a list of the same kind, and a numbered one goes on counting.
  */
-function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: number): void {
+function moveItemsOutOfList(d: Draft, listId: BlockId, items: readonly BlockId[], start: number, end: number): void {
   const list = block(d, listId);
   const parentId = parentOf(d, listId);
-  const items = list.children!.map((item) => item.id);
   const tail = items.slice(end + 1);
   const listIndex = placeOf(view(d), listId)!.index;
   const extra = list.extra ? { extra: list.extra } : {};
@@ -1118,12 +1144,11 @@ function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: numbe
 }
 
 /**
- * Moves items `start`..`end` of a nested list one level up, after the item that holds the list.
+ * Moves `items` `start`..`end` of a nested list one level up, after the item that holds the list.
  * The items after them become the last one's sub-list.
  */
-function outdentItems(d: Draft, listId: BlockId, start: number, end: number): void {
+function outdentItems(d: Draft, listId: BlockId, items: readonly BlockId[], start: number, end: number): void {
   const list = block(d, listId);
-  const items = list.children!.map((item) => item.id);
   const moving = items.slice(start, end + 1);
   const tail = items.slice(end + 1);
   const last = moving[moving.length - 1]!;
@@ -1131,7 +1156,9 @@ function outdentItems(d: Draft, listId: BlockId, start: number, end: number): vo
   const parentItemId = parentOf(d, listId)!;
   const outerList = parentOf(d, parentItemId)!;
   const nestedAttrs = freshListAttrs(d, list);
-  if (tail.length > 0 && start > 0) {
+  // While suggesting, the list stays where it is: it keeps the places the items had.
+  const listFollows = tail.length > 0 && start === 0 && !d.suggest;
+  if (tail.length > 0 && !listFollows) {
     const nestedId = newBlockId(d);
     step(d, { type: "insert_block", parentId: last, index: block(d, last).children!.length, block: { id: nestedId, type: list.type, ...(nestedAttrs ? { attrs: nestedAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     tail.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
@@ -1142,7 +1169,7 @@ function outdentItems(d: Draft, listId: BlockId, start: number, end: number): vo
     step(d, { type: "move_block", blockId: id, parentId: outerList, index: at++ });
     if (itemType && block(d, id).type !== itemType) step(d, { type: "set_block", blockId: id, blockType: itemType, attrs: {} });
   }
-  if (tail.length > 0 && start === 0) {
+  if (listFollows) {
     // Only the items after are left in the list: it becomes the last moved item's sub-list.
     step(d, { type: "move_block", blockId: listId, parentId: last, index: block(d, last).children!.length });
     if (!attrsEqual(nestedAttrs, list.attrs)) step(d, { type: "set_block", blockId: listId, attrs: nestedAttrs ?? {} });
@@ -1518,10 +1545,28 @@ function refuseJoinedElsewhere(d: Draft, ids: readonly BlockId[]): void {
   if (!d.suggest) return;
   for (const id of ids) {
     const joining = block(d, id);
-    if (joining.suggestion?.kind !== "join") continue;
-    const host = joinHost(view(d), joining);
-    if (host && parentOf(d, host.id) !== parentOf(d, id)) refuseWhileSuggesting("a change around text that is suggested to join a block in another container");
+    const host = joining.suggestion?.kind === "join" ? joinHost(view(d), joining) : undefined;
+    if ((host && parentOf(d, host.id) !== parentOf(d, id)) || followsJoinedText(d, id)) refuseAroundJoined();
   }
+}
+
+function refuseAroundJoined(): never {
+  return refuseWhileSuggesting("a change around text that is suggested to join a block in another container");
+}
+
+/** Whether a block is in a sub-list that goes with its item's text, which is suggested to join a block outside that item. */
+function followsJoinedText(d: Draft, id: BlockId): boolean {
+  for (let current = id, parentId = parentOf(d, id); parentId !== null; current = parentId, parentId = parentOf(d, parentId)) {
+    if (specOf(d, shellOf(view(d), current)!.type)?.list !== true || !isItem(d, parentId)) continue;
+    if (startsJoinedOut(d, peekBlock(view(d), parentId)!, current)) return true;
+  }
+  return false;
+}
+
+/** Whether an item's own text, before `child` when given, is suggested to join a block outside the item. */
+function startsJoinedOut(d: Draft, item: Block, child?: BlockId): boolean {
+  const first = item.children?.find((inner) => !isGone(inner));
+  return first !== undefined && first.id !== child && isJoinedOut(d, first, item.id);
 }
 
 /** The blocks a structure command acts on: the selected blocks, or the text blocks a text selection touches. */
@@ -1674,6 +1719,7 @@ function selectedItems(d: Draft): BlockId[] | null {
   if (!first) return null;
   const ids = new Set<BlockId>([first.item.id]);
   for (const textId of selectedTextBlocks(d)) {
+    if (!isKept(d, textId)) continue;
     const owner = itemOf(d, textId);
     if (owner && owner.list.id === first.list.id) ids.add(owner.item.id);
   }
@@ -1683,10 +1729,11 @@ function selectedItems(d: Draft): BlockId[] | null {
 /** Nests an item under the item before it. False for the first item of a list. */
 function indentItem(d: Draft, itemId: BlockId): boolean {
   const list = peekBlock(view(d), parentOf(d, itemId)!)!;
-  const index = placeOf(view(d), itemId)!.index;
-  if (index === 0) return false;
-  const previous = list.children![index - 1]!;
-  const lastChild = previous.children?.[previous.children.length - 1];
+  const before = indexBefore(d, list.children!, placeOf(view(d), itemId)!.index);
+  if (before < 0) return false;
+  const previous = list.children![before]!;
+  if (d.suggest && startsJoinedOut(d, previous)) refuseAroundJoined();
+  const lastChild = keptChildren(d, previous).at(-1);
   if (lastChild && lastChild.type === list.type) {
     step(d, { type: "move_block", blockId: itemId, parentId: lastChild.id, index: lastChild.children!.length });
     return true;
@@ -1700,6 +1747,7 @@ function indentItem(d: Draft, itemId: BlockId): boolean {
 function indentCommand(d: Draft): void {
   const items = selectedItems(d);
   if (!items) return notApplicable("The caret is not in a list item.");
+  refuseJoinedElsewhere(d, selectedTextBlocks(d));
   // In list order, so each item joins the sub-list the one before it just went into. Leading first items stay.
   const moved = items.filter((id) => indentItem(d, id));
   if (moved.length === 0) return notApplicable("The first item of a list cannot be indented.");
@@ -1708,6 +1756,7 @@ function indentCommand(d: Draft): void {
 function outdentCommand(d: Draft): void {
   const items = selectedItems(d);
   if (!items) return notApplicable("The caret is not in a list item.");
+  refuseJoinedElsewhere(d, selectedTextBlocks(d));
   // In list order: an item's later siblings, selected or not, follow it out, and a numbered list goes on counting after each.
   liftItems(d, items);
 }
@@ -1756,10 +1805,10 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   const itemId = parentOf(d, target.id);
   if (isEmpty && !d.suggest && itemId !== null && isItem(d, itemId) && block(d, itemId).children!.length === 1) {
     // An empty list item becomes the atom: the item leaves its list (splitting it), so no item starts with an atom.
-    // Suggestion mode can't suggest the move, so there the atom stays in the item, as before.
+    // While suggesting, the atom stays in the item: removing the line there would put it back in its list.
     const itemPlace = placeOf(view(d), itemId)!;
     const listParent = parentOf(d, itemPlace.parentId!);
-    if (canHold(d, listParent, type) && canHold(d, listParent, target.type)) moveItemsOutOfList(d, itemPlace.parentId!, itemPlace.index, itemPlace.index);
+    if (canHold(d, listParent, type) && canHold(d, listParent, target.type)) moveItemsOutOfList(d, itemPlace.parentId!, itemsOf(d, itemPlace.parentId!), itemPlace.index, itemPlace.index);
   }
   const place = placeOf(view(d), target.id)!;
   const atomId = newBlockId(d);
@@ -1940,6 +1989,8 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
   };
   for (const suggestion of found) {
     const { blockId, kind } = suggestion;
+    // Gone with a former place or an emptied container, as a moved block went back.
+    if (!blockOf(view(d), blockId)) continue;
     const spot = kind === "remove" && suggestion.moved !== undefined ? blockOf(view(d), blockId) : undefined;
     if (spot && !isFormerPlace(spot)) {
       // Someone typed where the moved block was: their text stays.
@@ -1948,7 +1999,7 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
     }
     if (!accept && (kind === "move" || (kind === "remove" && suggestion.moved !== undefined))) {
       // What kept the place of a block that is gone, or was moved on, keeps nothing.
-      if (kind === "remove" && blockOf(view(d), blockId)) removals.push(suggestion);
+      if (kind === "remove") removals.push(suggestion);
       continue;
     }
     if (accept && (kind === "move" || kind === "split")) refuseInNewContainer(d, blockId, resolving);
@@ -2002,8 +2053,11 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
       step(d, { type: "set_block", blockId: current.id, suggestion: without(current.id) });
       continue;
     }
+    const emptiedItem = suggestion.kind === "join" ? itemStartingWith(d, current.id) : null;
+    if (suggestion.kind === "join") refuseToEmptyChanged(d, current.id, resolving);
     mergeText(d, current.id, into.id, splits, resolving);
     removeEmptyAncestors(d, parentId);
+    if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, into.id);
   }
   ensureDocNotEmpty(d);
 }
@@ -2162,6 +2216,29 @@ function refuseInNewContainer(d: Draft, id: BlockId, resolving: ReadonlySet<stri
     `Block "${id}" is inside a suggested new block ("${container.id}"): it would be removed if that suggestion were rejected.`,
     "Accept that suggestion first, or both at once with acceptSuggestions.",
     { blockId: id, suggestion: container.suggestion!.suggestion },
+  );
+}
+
+/**
+ * Refuses to accept a join on its own when it takes the last block out of a container with a pending change:
+ * the container would go, and that change with it. A new container's suggestion goes on with its text (see `mergeText`).
+ */
+function refuseToEmptyChanged(d: Draft, id: BlockId, resolving: ReadonlySet<string>): void {
+  for (let parentId = parentOf(d, id); parentId !== null; parentId = parentOf(d, parentId)) {
+    const container = peekBlock(view(d), parentId)!;
+    if (container.children!.length > 1) return;
+    if (container.suggestion?.kind !== "insert") refuseToRemoveChanged(d, container, resolving);
+  }
+}
+
+function refuseToRemoveChanged(d: Draft, container: Block, resolving: ReadonlySet<string>): void {
+  const { id, suggestion } = container;
+  if (!suggestion || resolving.has(suggestion.suggestion)) return;
+  abort(
+    "command_not_applicable",
+    `The text to join is in a block with a suggested change ("${id}"), which would go with that change once the text has joined the block before.`,
+    "Accept or reject that suggestion first, or accept both at once with acceptSuggestions.",
+    { blockId: id, suggestion: suggestion.suggestion },
   );
 }
 

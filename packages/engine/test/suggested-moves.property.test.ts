@@ -22,10 +22,15 @@ const quoteArb = (inner: fc.Arbitrary<Shape>): fc.Arbitrary<Shape> => fc.record(
 const listArb: fc.Arbitrary<Shape> = fc.record({
   list: fc.array(fc.array(fc.oneof({ weight: 4, arbitrary: textArb }, { weight: 1, arbitrary: quoteArb(textArb) }), { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 3 }),
 });
+/** Items of one line, some with a sub-list: the lists people write most. */
+const itemsArb = (item: fc.Arbitrary<readonly Shape[]>): fc.Arbitrary<Shape> => fc.record({ list: fc.array(item, { minLength: 1, maxLength: 3 }) });
+const lineArb = textArb.map((line): readonly Shape[] => [line]);
+const outlineArb = [1, 2].reduce((nested) => itemsArb(fc.oneof({ weight: 2, arbitrary: lineArb }, { weight: 1, arbitrary: fc.tuple(textArb, nested) })), itemsArb(lineArb));
 const shapeArb = fc.oneof(
   { weight: 3, arbitrary: leafArb },
   { weight: 2, arbitrary: quoteArb(fc.oneof({ weight: 3, arbitrary: textArb }, { weight: 1, arbitrary: quoteArb(textArb) })) },
   { weight: 2, arbitrary: listArb },
+  { weight: 3, arbitrary: outlineArb },
 );
 const docArb = fc.array(shapeArb, { minLength: 1, maxLength: 4 }).map((shapes): Doc => {
   let count = 0;
@@ -47,7 +52,7 @@ interface Edit {
   readonly at: number;
   readonly to: number;
   readonly offset: number;
-  readonly command: "toggleList" | "deleteBackward" | "splitBlock" | "insertText" | "toggleContainer" | "deleteSelection" | "setBlockType" | "move" | "removeBlock";
+  readonly command: "toggleList" | "deleteBackward" | "splitBlock" | "insertText" | "toggleContainer" | "deleteSelection" | "setBlockType" | "move" | "removeBlock" | "indent" | "outdent";
 }
 
 const editArb: fc.Arbitrary<Edit> = fc.record({
@@ -55,7 +60,7 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
   at: fc.nat(30),
   to: fc.nat(30),
   offset: fc.nat(3),
-  command: fc.constantFrom<Edit["command"]>("deleteBackward", "deleteBackward", "splitBlock", "insertText", "toggleList", "toggleContainer", "deleteSelection", "setBlockType", "move", "move", "removeBlock"),
+  command: fc.constantFrom<Edit["command"]>("deleteBackward", "deleteBackward", "splitBlock", "insertText", "toggleList", "toggleContainer", "deleteSelection", "setBlockType", "move", "move", "removeBlock", "indent", "indent", "outdent", "outdent"),
 });
 
 const idsOf = (doc: Doc): string[] => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
@@ -86,7 +91,7 @@ function resolveOneByOne(doc: Doc, picks: readonly number[], accepts: (step: num
     const id = open[(picks[step % Math.max(picks.length, 1)] ?? 0) % open.length]!;
     const result = editor.run(accepts(step) ? "acceptSuggestion" : "rejectSuggestion", { suggestion: id });
     if (!result.ok) {
-      expect(result.error).toMatchObject({ code: "command_not_applicable", message: expect.stringMatching(/inside a (suggested new block|block suggested for removal)/) });
+      expect(result.error).toMatchObject({ code: "command_not_applicable", message: expect.stringMatching(/inside a (suggested new block|block suggested for removal)|in a block with a suggested change/) });
       refused.add(id);
       continue;
     }
@@ -153,8 +158,11 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
   const anchor = point(first);
   // Enter in a line that another block is suggested to join puts the new block between the two (#702).
   if (edit.command === "splitBlock" && isSuggesting && joinedFrom(doc, texts[first]!.id).length > 1) return null;
-  const isRange = edit.command === "toggleContainer" || edit.command === "toggleList" || edit.command === "deleteSelection";
+  const isRange = edit.command === "toggleContainer" || edit.command === "toggleList" || edit.command === "deleteSelection" || edit.command === "indent" || edit.command === "outdent";
   const head = isRange ? point(Math.min(first + (edit.to % 3), texts.length - 1)) : anchor;
+  // A range that also takes a line which already joined this one, out of an item with a sub-list, leaves that item without a line (#659).
+  const joined = isSuggesting && isRange && head.blockId !== anchor.blockId ? joinedFrom(doc, texts[first]!.id).slice(1).map((block) => block.id) : [];
+  if (edit.command === "deleteSelection" && all(doc.blocks).some((block) => block.type === "list_item" && block.children!.length > 1 && joined.includes(block.children![0]!.id))) return null;
   const editor = createEditor({ doc, actor, now: () => 0, selection: { kind: "text", anchor, head } });
   if (isSuggesting) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
   const apply = (ops: Operation[]) => editor.apply({ ops, actor });
@@ -175,9 +183,11 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
         if ([...textBlocks({ blocks: [target] })].length === texts.length) return null;
         // A raw removal must leave its parent a child.
         if (parent ? parent.children!.length === 1 : accepted.blocks.length === 1) return null;
-        // Text suggested to join the last block of a container isn't removed with the container.
-        const last = [...textBlocks({ blocks: [target] })].at(-1);
-        if (target.children && last && joinedFrom(isSuggesting ? doc : accepted, last.id).length > 1) return null;
+        // Text suggested to join a block in a container, and the sub-list that goes with it, isn't removed with the container.
+        if (target.children && isSuggesting) {
+          const inside = new Set(all([all(doc.blocks).find((block) => block.id === target.id)!]).map((block) => block.id));
+          if ([...textBlocks({ blocks: [target] })].some((text) => joinedFrom(doc, text.id).some((part) => !inside.has(part.id)))) return null;
+        }
         // What reads as one block once accepted is removed block by block.
         const parts = isSuggesting && target.content ? joinedFrom(doc, target.id) : [target];
         return apply(parts.map((block) => ({ type: "remove_block", blockId: block.id })));
@@ -190,13 +200,12 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
         const inside = new Set(all([moving]).map((block) => block.id));
         const parents = [null, ...blocks.filter((block) => block.children && !inside.has(block.id)).map((block) => block.id)];
         const parentId = parents[edit.to % parents.length]!;
-        // A list in an item goes with its item's text when that joins another block, which is a list change still to come (#543).
-        const items = blocks.filter((block) => block.type === "list_item");
-        if (all([moving]).some((block) => block.type === "bullet_list") && items.some((item) => all([item]).some((block) => block.id === parentId))) return null;
         // Before the block that follows there once accepted, or at the end.
         const siblings = childrenOf(accepted, parentId).filter((block) => block.id !== moving.id);
         const before = siblings[(edit.offset * 7 + edit.to) % (siblings.length + 1)];
         const here = childrenOf(doc, parentId).filter((block) => block.id !== moving.id);
+        // Next to a sub-list that comes here only once its item's text has joined: there is no such place yet.
+        if (before && !here.some((block) => block.id === before.id)) return null;
         return apply([{ type: "move_block", blockId: moving.id, parentId, index: before ? here.findIndex((block) => block.id === before.id) : here.length }]);
       }
       case "toggleList":
