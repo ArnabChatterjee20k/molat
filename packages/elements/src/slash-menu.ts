@@ -36,6 +36,7 @@ type PopoverElement = HTMLElement & {
 const messages = {
   invalid: "That doesn't work here. Check what you entered and try again.",
   refused: "Couldn't insert that here.",
+  gone: "What this was going to replace has been removed.",
 };
 
 /**
@@ -376,8 +377,9 @@ export class MolatSlashMenu extends SurfaceElement {
     const isInserted = replaced ? replaceFile(controller, replaced, { ...rule.outdated, ...attrs }) : pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type, attrs }, removing(this.#queryStillThere(controller, asked))).ok;
     if (!isInserted) {
       forgetUpload(assets, attrs.src, documentId);
-      if (isShown) this.#showError(messages.refused);
-      else this.#reportBackgroundFailure(messages.refused);
+      const message = replaced && !findBlock(controller.doc, replaced) ? messages.gone : messages.refused;
+      if (isShown) this.#showError(message);
+      else this.#reportBackgroundFailure(message);
       return;
     }
     if (!isShown) return;
@@ -469,7 +471,7 @@ export class MolatSlashMenu extends SurfaceElement {
       const result = replaced ? runEdit(controller, "setBlockAttrs", { blockId: replaced, attrs: { ...rule?.outdated, src: value } }) : runEdit(controller, choice.command, args, removing(query));
       const imageId = insertedImage && (insertedImage.stop() ?? replaced);
       if (!result.ok) {
-        this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
+        this.#showError(replaced && !findBlock(controller.doc, replaced) ? messages.gone : result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
         return;
       }
       // The page doesn't wait for the size: it is set on the block once the picture has loaded.

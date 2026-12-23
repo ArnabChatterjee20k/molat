@@ -205,4 +205,16 @@ describe("the options of a media block", () => {
     at.editor.run("undo");
     expect(at.attrs()).toEqual({ src: "https://example.com/b.pdf", caption: "C" });
   });
+
+  test("a file whose replacement was still uploading when it was removed says so", async () => {
+    let finish = (_: { url: string }) => {};
+    const at = await selected("file_download", {}, { upload: () => new Promise((resolve) => (finish = resolve)) });
+    await at.choose("Replace");
+    document.querySelector("ui-file-input")!.dispatchEvent(new CustomEvent("valuechange", { detail: { value: [fileOf("c.zip", "")] } }));
+    await settle();
+    at.editor.apply({ ops: [{ type: "remove_block", blockId: "m" }], actor: { kind: "user", id: "ben" } });
+    finish({ url: "/assets/2" });
+    await vi.waitFor(() => expect(document.body.textContent).toContain("What this was going to replace has been removed."));
+    expect(at.editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+  });
 });
