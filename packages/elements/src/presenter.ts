@@ -357,3 +357,9 @@ export function formatElapsed(ms: number): string {
 }
 
 define("molat-presenter", MolatPresenter);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-presenter": MolatPresenter;
+  }
+}
