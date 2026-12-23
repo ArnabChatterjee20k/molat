@@ -299,8 +299,8 @@ describe("a split-off block whose original cannot give it a type", () => {
     expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
     b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
     net.deliver(1);
-    expect(blocksOf(b.ydoc).has("n")).toBe(false);
     net.settle();
+    expect(b.doc.blocks.some((block) => block.id === "n")).toBe(false);
     return { net, a, b };
   }
 

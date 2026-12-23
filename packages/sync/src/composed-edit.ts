@@ -18,7 +18,13 @@ interface Content {
 }
 
 /** A stretch of the text. Only content counts in offsets. */
-type Part = Content | { readonly kind: "end" } | Deleted;
+type Part = Content | EndMarker | Deleted;
+
+interface EndMarker {
+  readonly kind: "end";
+  /** The block whose text starts here (see joined-text.ts). */
+  readonly block?: string;
+}
 
 /** Stored text to delete, with the formatting it has. */
 interface Deleted {
@@ -77,12 +83,18 @@ export class ComposedEdit {
     if (length < 0 || !this.#canCut(offset + length) || !this.#canCut(offset)) return false;
     this.#cut(offset + length);
     this.#cut(offset);
-    const deleted: Deleted[] = [];
+    const deleted: (Deleted | EndMarker)[] = [];
     for (let left = length; left > 0; ) {
       const part = this.#after.pop()!;
       left -= sizeOf(part);
       if (isContent(part) && part.isNew) continue;
-      const last = deleted.at(-1);
+      if ("kind" in part && part.kind === "end" && part.block !== undefined) {
+        // It says whose text follows, and can outlive that text (see `removeText` in binding.ts).
+        deleted.push(part);
+        continue;
+      }
+      const previous = deleted.at(-1);
+      const last = previous?.kind === "deleted" ? previous : undefined;
       // An end marker's formatting is never read, so it goes with the text before it.
       const stored = "kind" in part && part.kind === "end" ? (last?.stored ?? noChanges) : part.stored;
       const size = "kind" in part && part.kind === "end" ? 1 : part.size;
