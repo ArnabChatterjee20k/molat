@@ -599,7 +599,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     }
     this.#keepUnreadSelection(change);
     this.render();
-    this.syncDOMSelection();
+    // An edit that removes the caret's block leaves the browser's caret between blocks. That reads as the right place,
+    // but beside an image Chromium soon moves it to the start of the document.
+    if (change.docChanged && this.root.ownerDocument.activeElement === this.root) this.mapping.setDOMSelection(this.controller.selection, true);
+    else this.syncDOMSelection();
     this.#editContext?.sync();
   }
 
