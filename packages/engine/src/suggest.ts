@@ -266,7 +266,7 @@ function holdKeptIn(d: Draft, around: BlockWithSuggestion, isKept?: (id: BlockId
 }
 
 /** Gives `blocks`, and what is in those of them that can't stand alone, the suggestion `insert` where they have none and aren't kept. */
-function markAsNew(d: Draft, blocks: readonly Block[], insert: BlockSuggestion, isKept?: (id: BlockId) => boolean): Result {
+export function markAsNew(d: Draft, blocks: readonly Block[], insert: BlockSuggestion, isKept?: (id: BlockId) => boolean): Result {
   // All found before the first change: the blocks are only here to look at.
   const ids: BlockId[] = [];
   const stack: Block[] = [...blocks];

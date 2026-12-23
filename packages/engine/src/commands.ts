@@ -23,7 +23,7 @@ import { caret, checkSelectionIn, mapPoint, orderedRange, pointsEqual, wholeDocS
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { contentBetween, someBlock } from "./content-between.ts";
 import { copiedTail, insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, markAsNew, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { KeptSince } from "./kept-since.ts";
 import type { TextRange } from "./kept-since.ts";
 import type { BlockWithSuggestion } from "./suggest.ts";
@@ -3184,27 +3184,36 @@ function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly 
   }
   if (again.size === 0) return ok([]);
   const before = startDraft(draft.state, draft.actor);
-  const since = new KeptSince(own, later, undone, suggestions, (id) => suggestions.has(insertedAround(before, id)?.suggestion!.suggestion ?? ""));
+  const since = new KeptSince(own, later, undone, suggestions, (id) => suggestions.has(insertedAround(before, id)?.suggestion!.suggestion ?? ""), (id) => placeOf(view(draft), id)?.parentId ?? null);
   const keptBlocks = new Set<BlockId>();
+  // New ones that were put into something that is kept, with the suggested block they are new with.
+  const newInKept = new Map<BlockId, BlockId>();
   const keptTexts = new Map<BlockId, TextRange[]>();
   for (const id of again) {
     const container = peekBlock(view(draft), id)!;
-    const stack: Block[] = [container];
-    for (let block = stack.pop(); block; block = stack.pop()) {
+    const stack = [{ block: container as Block, isInKept: false }];
+    for (let next = stack.pop(); next; next = stack.pop()) {
+      const { block } = next;
+      let { isInKept } = next;
       if (block !== container) {
         const kind = block.suggestion?.kind;
         // Whatever is suggested on its own in there is told apart already.
         if (kind === "insert" || kind === "move" || kind === "split") continue;
-        if (since.isBlockKept(block.id, id)) {
-          keptBlocks.add(block.id);
-          continue;
-        }
+        const isNew = since.isNewWith(block.id, id);
+        if (!isNew && !isInKept) keptBlocks.add(block.id);
+        else if (isNew && isInKept) newInKept.set(block.id, id);
+        isInKept = !isNew;
       }
-      if (block.content) keptTexts.set(block.id, since.keptText(block, id));
-      else if (!block.suggestion?.holdsKept) for (const child of block.children ?? []) stack.push(child);
+      if (!block.content) {
+        if (!block.suggestion?.holdsKept) for (const child of block.children ?? []) stack.push({ block: child, isInKept });
+      } else if (!isInKept) keptTexts.set(block.id, since.keptText(block, id));
     }
   }
   const count = draft.run.applied.length;
+  for (const [id, container] of newInKept) {
+    const marked = markAsNew(draft, [peekBlock(view(draft), id)!], peekBlock(view(draft), container)!.suggestion!, (blockId) => keptBlocks.has(blockId));
+    if (!marked.ok) return marked;
+  }
   for (const id of keptBlocks) {
     const held = holdKept(draft, placeOf(view(draft), id)!.parentId, (blockId) => keptBlocks.has(blockId));
     if (!held.ok) return held;
