@@ -1900,9 +1900,33 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
+  /** The blocks shown in a removed container's place, by each block between that place and the one they are shown in. Worked out once for a batch. */
+  let straysInside: Map<BlockId, BlockId[]> | undefined;
+  /** Before a local move: a removed container in the block goes along, and what is shown beside the block in its place stays (#991). */
+  const settleStraysInside = (id: BlockId): void => {
+    if (straysInside === undefined) {
+      straysInside = new Map();
+      for (const stray of strays()) {
+        if (!shownParent.has(stray) || !isStray(stray)) continue;
+        const holder = shownParent.get(stray)!;
+        let at = positions.get(stray)!.parent;
+        for (let level = 0; at !== null && at !== holder && level < MAX_BLOCK_DEPTH; level++) {
+          const beside = straysInside.get(at);
+          if (beside) beside.push(stray);
+          else straysInside.set(at, [stray]);
+          at = positionOf(at)?.parent ?? null;
+        }
+      }
+    }
+    for (const stray of straysInside.get(id) ?? []) if (shownParent.has(stray) && isStray(stray)) storeWhereShown(stray);
+  };
+
   const applyOne = (op: Operation): void => {
     entriesChange();
-    if (occupied.size > 0) for (const id of blockIdsNamedBy(op)) settleStray(id);
+    if (occupied.size > 0) {
+      for (const id of blockIdsNamedBy(op)) settleStray(id);
+      if (op.type === "move_block") settleStraysInside(op.blockId);
+    }
     switch (op.type) {
       case "insert_inline": {
         const { shared, segment } = textSegment(op.blockId);
@@ -2611,6 +2635,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     heldBack = undefined;
     fitting = new WeakMap();
     storedOtherwise.clear();
+    straysInside = undefined;
     const renamed = new Set<BlockId>();
     const changed = noChanges();
     let hasHeldUpdates = false;

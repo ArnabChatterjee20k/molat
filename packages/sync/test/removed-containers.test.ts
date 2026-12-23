@@ -149,6 +149,48 @@ function removedQuotes(count: number, strays: number): Y.Doc {
   return session.people[0]!.ydoc;
 }
 
+describe("moving a list item that someone else's removed list was in (#991)", () => {
+  const item = (id: string, ...nested: Block[]): Block => ({ id, type: "list_item", children: [paragraph(`${id}1`, id), ...nested] });
+  const task = (id: string): Block => ({ id, type: "task_item", attrs: { checked: false }, children: [paragraph(`${id}1`, id)] });
+  /** Each block with its type, lists and quotes with what is in them. */
+  const typed = ({ blocks }: Doc): unknown => blocks.map(({ id, type, children }) => (children ? { [`${id} ${type}`]: children.map((child) => `${child.id} ${child.type}`) } : `${id} ${type}`));
+
+  it.each([[0, 1], [1, 0]] as const)("leaves the item beside it in its list (person %i moves)", (mover, remover) => {
+    const pair = new Pair([
+      { id: "list", type: "bullet_list", children: [item("a", { id: "nested", type: "bullet_list", children: [item("n")] }), item("b")] },
+      { id: "tasks", type: "task_list", children: [task("c")] },
+    ]);
+    const [ann, ben] = [pair.sides[mover].editor, pair.sides[remover].editor];
+    // Ann puts b in the list below a, while Ben removes that list: b shows beside a.
+    ann.apply({ ops: [{ type: "move_block", blockId: "b", parentId: "nested", index: 1 }], actor: ann.actor });
+    ben.apply({ ops: [{ type: "remove_block", blockId: "nested" }], actor: ben.actor });
+    pair.settle();
+    expect(typed(ann.doc)).toEqual([{ "list bullet_list": ["a list_item", "b list_item"] }, { "tasks task_list": ["c task_item"] }]);
+    ann.apply({ ops: [{ type: "move_block", blockId: "a", parentId: "tasks", index: 0 }, { type: "set_block", blockId: "a", blockType: "task_item", attrs: { checked: false } }], actor: ann.actor });
+    const expected = [{ "list bullet_list": ["b list_item"] }, { "tasks task_list": ["a task_item", "c task_item"] }];
+    expect(typed(ann.doc)).toEqual(expected);
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(typed(ben.doc)).toEqual(expected);
+    expect(ann.run("undo")).toMatchObject({ ok: true });
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(typed(ben.doc)).toEqual([{ "list bullet_list": ["a list_item", "b list_item"] }, { "tasks task_list": ["c task_item"] }]);
+  });
+
+  it("leaves it where it is when the other item is moved within the list", () => {
+    const pair = new Pair([{ id: "list", type: "bullet_list", children: [item("a", { id: "nested", type: "bullet_list", children: [item("n")] }), item("b"), item("d")] }]);
+    const [ann, ben] = [pair.sides[0].editor, pair.sides[1].editor];
+    ann.apply({ ops: [{ type: "move_block", blockId: "b", parentId: "nested", index: 1 }], actor: ann.actor });
+    ben.apply({ ops: [{ type: "remove_block", blockId: "nested" }], actor: ben.actor });
+    pair.settle();
+    ann.apply({ ops: [{ type: "move_block", blockId: "a", parentId: "list", index: 2 }], actor: ann.actor });
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(typed(ben.doc)).toEqual([{ "list bullet_list": ["b list_item", "d list_item", "a list_item"] }]);
+  });
+});
+
 describe("many removed containers", () => {
   it("take about 120 bytes each", () => {
     const sizeOf = (blockOf: (i: number) => Block) => {

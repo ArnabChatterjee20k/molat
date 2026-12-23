@@ -409,7 +409,8 @@ is about 120 bytes for each removed container (#775).
 - It shows only when it has text, or a block such as an image or a line, in it or below it. An empty paragraph
   someone added, or the cells a new table column puts in a removed row, bring nothing back.
 - Opening and watching write nothing. The first local edit that names the block, or one inside it, stores it where it is shown,
-  so deleting its text later doesn't hide it.
+  so deleting its text later doesn't hide it. So does a local move of a block that the removed container is in:
+  otherwise what shows beside that block would go along with it, or out of its list (#991).
 - Undoing the removal writes the container anew, without the mark, and what others put in it is in it again. So is a
   block of its own that someone else removed at the same time and put back: the undo moves it in as it is by then.
 - Blocks that were in the container when it was removed are deleted. Text someone types into one of those at the same
