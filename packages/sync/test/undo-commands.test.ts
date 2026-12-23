@@ -130,6 +130,21 @@ describe("undo after someone else's command", () => {
     expect(session.shown).toBe("one two 89");
   });
 
+  it.each([
+    { what: "a quote", block: quote("q", paragraph("y", "BB")), left: "0123 4AA quote(BB567) 89" },
+    { what: "a list", block: list("l", "BB"), left: "0123 4AA list(item(BB567)) 89" },
+  ])("never takes the rest of a line along that someone joined to $what pasted into it (#826)", ({ block, left }) => {
+    const session = new Session(paragraph("a", "0123"), paragraph("b", "4567"), paragraph("c", "89"));
+    session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), block] }, [1, 1]);
+    session.run(ben, "deleteBackward", undefined, [3, 0]);
+    session.run(ben, "deleteBackward", undefined, [0, 0], [3, 0]);
+    session.undo(ben);
+    expect(session.shown).toBe(left);
+    // Nothing tells where in its old line the rest would go back.
+    expect(session.undo(ann)).toBe("refused");
+    expect(session.shown).toBe(left);
+  });
+
   describe("a paste of ordinary words", () => {
     const start = () => {
       const session = new Session(paragraph("a", "Plans for today"), paragraph("b", "Write the report"));

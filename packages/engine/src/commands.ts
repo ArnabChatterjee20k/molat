@@ -3047,6 +3047,13 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   // The texts the step moved that were taken out of where it put them.
   const takenOut = new Set<string>();
   const undone: ChainLink[] = [];
+  // Whether a text the step moved was in a block that was removed: others can have joined it to a line there (#826).
+  const wentAlong = (text: string) => text !== "" && own.some(({ applied: { op } }) => [...textsIn(op).values()].includes(text)) && undone.some(({ applied: { op } }) => {
+    if (op.type !== "remove_block" || !op.removed) return false;
+    const removed = [...leavesOf([op.removed.block])].map(({ content }) => contentText(content ?? []));
+    spendWork(1 + removed.length + (text.length >> 6));
+    return removed.some((line) => line.includes(text));
+  });
   const mirrors: (number | undefined)[] = [];
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
@@ -3079,7 +3086,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     // Nor does right below the first line do once someone moved that line.
     const goesByMapping = reverted.type === "merge_block" && (own.some((link) => link.id < k && link.applied.op.type === "remove_block") || movedSince().has(reverted.intoBlockId));
     // Text the step moved away can't be taken from there when the line it came from is gone.
-    if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && takenOut.has(contentText(reverted.removed))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
+    if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && (takenOut.has(contentText(reverted.removed)) || wentAlong(contentText(reverted.removed)))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
     const texts = textsIn(reverted);
     if (reverted.type === "insert_inline" && ops.length === 0 && !isPlain && lost.length < LOST_TEXT_LIMIT) for (const text of texts.values()) lost.push(text);
     let hasTakenText = false;
