@@ -35,9 +35,6 @@ declare global {
   function installationToken(): Promise<string>;
   function checkSession(token: string, documentId: string): Promise<serverModule.Authorization | null>;
 
-  // Realtime.
-  const ydoc: Y.Doc;
-
   // Backends.
   const backend: backendModule.Backend;
   const documents: GitDocumentStore;
@@ -63,6 +60,7 @@ declare global {
   const documentId: string;
 
   // Collaboration.
+  const ydoc: Y.Doc;
   const awareness: Awareness;
   const binding: syncModule.YDocBinding;
   const provider: OfflineProvider;
