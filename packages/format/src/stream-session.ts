@@ -1,11 +1,12 @@
 import { createBlockId, fail, findBlock, findPlace, ok } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, EditorController, MolatError, Operation, Result, SchemaSpec } from "@molat/engine";
 import { createMarkdownStreamReader, type MarkdownStreamOptions, type MarkdownStreamReader } from "./markdown/stream.ts";
+import { append } from "./append.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
 export type StreamPlace = { readonly after: BlockId } | "caret";
 
-export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPendingLength" | "maxBlocks"> {
+export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPendingLength" | "maxBlocks" | "blocks"> {
   /** The editor to insert into. Inserts and cancel are made as `controller.actor`, so the user's undo covers them. */
   readonly controller: EditorController;
   /** The schema the editor uses (`editor.schema.spec`). */
@@ -33,7 +34,7 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
 /**
  * `streaming`: text is still arriving. `finished`: everything arrived and was inserted. `cancelled`:
  * everything the stream inserted was taken out. `failed`: the stream or an insert failed; what was
- * inserted before stays until `cancel()` or undo takes it out.
+ * inserted before stays until `cancel()` takes it out, or undo does when it is the editor's own actor's and not a suggestion.
  */
 export type StreamState = "streaming" | "finished" | "cancelled" | "failed";
 
@@ -75,6 +76,7 @@ export function startStreamSession(options: StreamSessionOptions): Result<Stream
     isIdTaken: (id) => findBlock(controller.doc, id) !== undefined,
     ...(options.maxPendingLength !== undefined ? { maxPendingLength: options.maxPendingLength } : {}),
     ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
+    ...(options.blocks !== undefined ? { blocks: options.blocks } : {}),
   });
   return ok(new Session(controller, reader, anchor.value, options.asSuggestion?.author, options.actor));
 }
@@ -276,7 +278,7 @@ function topLevelBlockOf(doc: Doc, id: BlockId): Block | undefined {
     while (stack.length) {
       const block = stack.pop()!;
       if (block.id === id) return top;
-      if (block.children) stack.push(...block.children);
+      if (block.children) append(stack, block.children);
     }
   }
   return undefined;

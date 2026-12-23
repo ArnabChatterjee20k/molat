@@ -225,7 +225,7 @@ export function isUnknownBlockSuggestion(value: unknown): boolean {
 }
 
 /** A block's pending suggestion, or undefined when it has none of a kind this version knows. */
-export function pendingSuggestion(block: Block): BlockSuggestion | undefined {
+export function pendingSuggestion(block: Pick<Block, "suggestion">): BlockSuggestion | undefined {
   const suggestion = block.suggestion;
   return suggestion !== undefined && blockSuggestionKinds.has(suggestion.kind) ? suggestion : undefined;
 }
