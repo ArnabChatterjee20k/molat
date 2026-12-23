@@ -268,6 +268,8 @@ class Flow {
     }
     const list = this.blocks[open.index]!;
     append(list.children!.at(-1)!.children!, this.blocks.splice(open.index + 1));
+    // Blocks added from here on have not been looked at.
+    this.#ctx.lastListIn.set(this.blocks, { index: open.index, count: open.index + 1 });
     return list;
   }
 
