@@ -354,8 +354,9 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
   const targetLength = contentLength(target.content);
   // While suggesting, struck text reads as gone, and the line goes on in the blocks suggested to join it.
   const line = d.suggest ? joinedRun(view(d), target) : [target];
-  // With someone else's change to it pending, a line of struck text can't be changed or removed: it stays.
-  const wasEmpty = targetLength === 0 && line.length === 1 || (d.suggest !== undefined && line.every((part) => part.content!.every(isStruck) && !hasOthersChange(part, d.suggest!.actor)));
+  // What gives way to the paste when nothing is left in the line. With someone else's change to one of these pending, it can't: it stays.
+  const givingWay = line.slice(0, line.indexOf(target) + 1);
+  const wasEmpty = targetLength === 0 && line.length === 1 || (d.suggest !== undefined && line.every((part) => part.content!.every(isStruck)) && !givingWay.some((part) => hasOthersChange(part, d.suggest!.actor)));
   const isJoinedByText = d.suggest !== undefined && isJoinedByTextAfter(view(d), target);
   // Struck text that the first pasted block's type can't hold, such as bold in code, would keep the line from becoming one.
   const takesHeadType = !wasEmpty || !canHold(parentId, only.type) || line.every((part) => fitsIn(d, part.content!, schema.blocks.get(only.type)));
@@ -372,7 +373,9 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
     const lastPasted = pieces[pieces.length - 1]!;
     if (copied.length > 0 || isJoinedByText) {
       if (kindOf(lastPasted) === "text") tailStart = cloneBlock(d, used, lastPasted, slice.isMoved);
-      splitsTail = canSplitTail(d, target, tail, tailStart);
+      // Text suggested to join a line in another container can't be split off there: a list goes in with a copy of it, unless more text follows it.
+      const joinsElsewhere = isListMode && placeOf(view(d), host.id)?.parentId !== parentId && !isJoinedByText;
+      splitsTail = !joinsElsewhere && canSplitTail(d, target, tail, tailStart);
     }
     if (!splitsTail) tail = copied;
   }
@@ -489,11 +492,10 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
 
   // A block that held nothing and was not joined to the first pasted block gives way to the pasted ones.
   if (wasEmpty && !isHeadMerged) {
-    // While suggesting only the line goes, so what someone else writes in it meanwhile can stay; an item left empty goes with it.
-    const holder = isListMode && block(d, itemId!).children!.length === 1 && (!d.suggest || insertedAround(d, target.id)) ? itemId! : target.id;
+    // While suggesting only the line goes, so what someone else writes in it meanwhile can stay; an item left empty goes with it. A suggested new item goes at once.
+    const holder = isListMode && block(d, itemId!).children!.length === 1 && (!d.suggest || insertedAround(d, itemId!)) ? itemId! : target.id;
     // Empty lines suggested to join it join the pasted text instead.
-    const joined = line.slice(0, line.indexOf(target) + 1);
-    if (joined.length > 1) for (const part of joined.reverse()) removeEmptied(d, part.id);
+    if (givingWay.length > 1) for (const part of givingWay.reverse()) removeEmptied(d, part.id);
     else removeEmptied(d, holder);
   }
   setCaret(d, after);

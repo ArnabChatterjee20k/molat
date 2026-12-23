@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { createEditor, findBlockSuggestions, findSuggestions, isTextRun, normalizeDoc, validateDoc } from "../src/index.ts";
+import { createEditor, findBlockSuggestions, findSuggestions, isTextRun, normalizeDoc, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Attrs, Block, Doc, Editor, Inline, Mark, Operation } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 
@@ -386,7 +386,12 @@ describe("suggestion mode with block edits (property)", () => {
         const plain = createEditor({ doc: direct, selection: caretAt({ blockId: direct.blocks[index]!.id, offset: at }), actor: user, now: () => 0 });
         expect(plain.run("insertContent", { blocks: pasted }).ok).toBe(true);
         expect(resolveOneByOne(editor.doc, [], () => false)).toEqual(original);
-        expect(withoutIds(resolveOneByOne(editor.doc, [], () => true))).toEqual(withoutIds(plain.doc));
+        const accepted = resolveOneByOne(editor.doc, [], () => true);
+        // A line with nothing left in it that has someone else's change pending can't have a second one: it stays, as it is.
+        const isOthersEmptied = units.length === 0 && runs[index]!.slice(0, runs[index]!.findIndex(({ id }) => id === point.blockId) + 1).some(({ suggestion }) => suggestion && suggestion.author.id !== user.id);
+        const linesOf = (doc: Doc) => [...textBlocks(doc)].map((block) => JSON.stringify(block.content)).filter((line) => line !== "[]");
+        if (isOthersEmptied) expect(linesOf(accepted)).toEqual(linesOf(plain.doc));
+        else expect(withoutIds(accepted)).toEqual(withoutIds(plain.doc));
       }),
       { numRuns: propertyRuns() },
     );

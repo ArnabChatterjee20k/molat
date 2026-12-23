@@ -315,6 +315,55 @@ describe("a paste of several blocks where other changes are suggested", () => {
     });
   });
 
+  it("replaces an empty line that someone else suggested joining the next line to", () => {
+    const suggestion: BlockSuggestion = { kind: "join", suggestion: "theirs", author: agent };
+    const doc: Doc = { blocks: [{ id: "a", type: "paragraph", content: [] }, { id: "b", type: "paragraph", content: [], suggestion }] };
+    const editor = createEditor({ doc, actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 0 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertContent", { blocks: [list] }));
+    expect(render(resolveAll(editor.doc, true))).toBe("<ul><li><p>item</p></li></ul>");
+    expect(render(resolveAll(editor.doc, false))).toBe("<p></p><p></p>");
+  });
+
+  it("pastes over the text of someone else's suggested new line, which stays as an empty line", () => {
+    const suggestion: BlockSuggestion = { kind: "insert", suggestion: "theirs", author: agent };
+    const doc: Doc = { blocks: [{ id: "a", type: "paragraph", content: [{ text: "new" }], suggestion }, paragraph("end")] };
+    const editor = createEditor({ doc, actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 3 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertContent", { blocks: [list] }));
+    expect(render(resolveAll(editor.doc, true))).toBe("<p></p><ul><li><p>item</p></li></ul><p>end</p>");
+    expect(render(resolveAll(editor.doc, false))).toBe("<p>end</p>");
+  });
+
+  it.each<[string, Block[]]>([
+    ["a list", [list]],
+    ["a quote and a list", [{ id: "q", type: "blockquote", children: [paragraph("Q")] }, list]],
+    ["a rule and a list", [{ id: "r", type: "horizontal_rule" }, list]],
+    ["a list and a line", [list, paragraph("P")]],
+  ])("%s pasted into an item just made with Enter gives the direct paste, or the original", (_, blocks) => {
+    const text = "<ul><li><p>milk|</p></li><li><p>bread</p></li></ul>";
+    const paste = (editor: Editor) => {
+      expectOk(editor.run("splitBlock"));
+      expectOk(editor.run("insertContent", { blocks }));
+      return editor.doc;
+    };
+    const suggested = paste(editorOn(text, user));
+    const { doc, selection } = parse(text);
+    expect(render(resolveAll(suggested, true))).toBe(render(paste(createEditor({ doc, selection, actor: user, now: () => 0 }))));
+    expect(render(resolveAll(suggested, false))).toBe(render(doc));
+  });
+
+  it("takes a list in what is left of an item suggested to join the one before", () => {
+    const editor = editorOn("<ul><li><p>ab[cd</p></li><li><p>ef]gh</p></li></ul>", user);
+    expectOk(editor.run("deleteSelection"));
+    const left = [...textBlocks(editor.doc)].at(-1)!;
+    const at = { blockId: left.id, offset: contentText(left.content!).length - 1 };
+    expectOk(editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: at, head: at } }));
+    expectOk(editor.run("insertContent", { blocks: [list] }));
+    expect(render(resolveAll(editor.doc, true))).toBe("<ul><li><p>abg</p></li><li><p>item</p></li><li><p>h</p></li></ul>");
+    expect(render(resolveAll(editor.doc, false))).toBe("<ul><li><p>abcd</p></li><li><p>efgh</p></li></ul>");
+  });
+
   it("doesn't move text with a comment into text suggested to join code, where the comment would be lost (#713)", () => {
     const suggestion: BlockSuggestion = { kind: "join", suggestion: "s", author: user };
     const doc: Doc = { blocks: [{ id: "code", type: "code_block", content: [{ text: "x" }] }, { id: "b", type: "paragraph", content: [{ text: "ab" }], suggestion }, { id: "c", type: "paragraph", content: [{ text: "cde", marks: [{ type: "comment", attrs: { thread: "t1" } }] }] }] };
