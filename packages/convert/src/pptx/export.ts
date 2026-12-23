@@ -2,7 +2,7 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun } from "@molat/engine";
+import { isTextRun, withSuggestionsResolved } from "@molat/engine";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -29,6 +29,8 @@ import {
 } from "./parts.ts";
 
 export interface PptxExportOptions {
+  /** Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected, "accepted" as if all were accepted. */
+  readonly suggestions?: "original" | "accepted";
   /** Headings at this level (1 to 6, default 1) start slides, as in the presentation element. */
   readonly headingLevel?: number;
   /** Top-level blocks of this type are speaker notes, written to each slide's notes page. Default "notes". */
@@ -107,7 +109,7 @@ interface SlideContent {
 /** Writes a Molat document as a .pptx file, one slide per heading at `headingLevel` or horizontal rule. */
 export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
   const level = options.headingLevel;
-  const slides = toSlides(doc, {
+  const slides = toSlides(withSuggestionsResolved(doc, options.suggestions ?? "original"), {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });

@@ -226,6 +226,11 @@ describe("content the schema doesn't know", () => {
     expect(again.el.querySelectorAll(`[${UNKNOWN_BLOCK_ATTR}]`)).toHaveLength(3);
   });
 
+  it("has no empty type name on a block with none", () => {
+    const { el } = mount({ blocks: [{ id: "u", type: "", content: [{ text: "kept" }] }, { id: "p", type: "paragraph", content: [] }] }, at("p", 0));
+    expect(el.querySelector('[data-block-id="u"] .molat-unknown-type')!.textContent).toBe("Unsupported block");
+  });
+
   it("shows type names and text from the document as text only, cut to a few hundred characters", () => {
     const hostileType = `<img src=x onerror="alert(1)">${"t".repeat(5000)}`;
     const doc: Doc = {

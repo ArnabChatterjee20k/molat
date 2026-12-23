@@ -125,7 +125,7 @@ describe("block suggestions (Block.suggestion) never come in through a reader", 
 
   test("a document with block suggestions written and read back has none, even with keepReviewMarks", () => {
     for (const keepReviewMarks of [false, true]) {
-      expect(suggestionsIn(unwrap(fromHTML(toHTML(withSuggestion()), schema, { keepReviewMarks })))).toEqual([]);
+      expect(suggestionsIn(unwrap(fromHTML(toHTML(withSuggestion(), { suggestions: "markup" }), schema, { keepReviewMarks })))).toEqual([]);
       expect(suggestionsIn(unwrap(fromMarkdown(toMarkdown(withSuggestion(), { ids: true }), schema, { keepReviewMarks })))).toEqual([]);
     }
   });
@@ -212,7 +212,7 @@ describe("the drop matches mark names in any schema", () => {
 
 describe("toHTML writes review marks as ins, del and span data-comment", () => {
   test("the exact markup", () => {
-    expect(toHTML(reviewed())).toBe(
+    expect(toHTML(reviewed(), { suggestions: "markup" })).toBe(
       `<p data-block-id="p1">a <ins data-suggestion="s1" data-author='{"kind":"user","id":"ann"}'>new</ins>` +
         `<del data-suggestion="s1" data-author='{"kind":"agent","id":"claude","model":"m1","runId":"r1"}'>old</del>` +
         `<span data-comment="t1">c</span></p>`,
@@ -256,9 +256,9 @@ function randomReviewDoc(random: () => number): Doc {
 describe("round trips with keepReviewMarks", () => {
   test("JSON → HTML → JSON", () => {
     const d = reviewed();
-    expect(unwrap(fromHTML(toHTML(d), schema, { keepReviewMarks: true }))).toEqual(d);
+    expect(unwrap(fromHTML(toHTML(d, { suggestions: "markup" }), schema, { keepReviewMarks: true }))).toEqual(d);
     // Without the opt-in the same HTML reads as plain text.
-    expect(textOf(unwrap(fromHTML(toHTML(d), schema)))).toBe("a newoldc");
+    expect(textOf(unwrap(fromHTML(toHTML(d, { suggestions: "markup" }), schema)))).toBe("a newoldc");
   });
 
   test("JSON → Molat Markdown → JSON", () => {
@@ -272,7 +272,7 @@ describe("round trips with keepReviewMarks", () => {
     const random = seeded(356);
     for (let i = 0; i < propertyRuns(); i++) {
       const d = randomReviewDoc(random);
-      const html = toHTML(d);
+      const html = toHTML(d, { suggestions: "markup" });
       expect({ html, back: unwrap(fromHTML(html, schema, { keepReviewMarks: true })) }).toEqual({ html, back: d });
     }
   }, 120_000);

@@ -61,6 +61,10 @@ docker compose -f deploy/compose/docker-compose.yml up
 
 Every port binds to `127.0.0.1` by default. Set `MOLAT_AUTH_SECRET` before you expose the server.
 
+## Give it to your coding agent
+
+Paste [docs/agents.md](docs/agents.md) into your agent and it knows how to use Molat. Or point it at [llms.txt](https://arnabchatterjee20k.github.io/molat/llms.txt), which lists every docs page as Markdown, and [setup.md](https://arnabchatterjee20k.github.io/molat/setup.md), the setup steps with a check after each.
+
 ## Contributing
 
 Work is tracked in [GitHub Issues](https://github.com/ArnabChatterjee20k/molat/issues). Read [AGENTS.md](AGENTS.md) before opening a pull request: it covers the hard rules, the package layout and how to run tests. The same file is what coding agents read when they work on this repo.

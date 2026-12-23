@@ -1,8 +1,8 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
-import type { Actor, Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, MAX_BLOCK_DEPTH, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, type GridCell, type TableGrid } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, MAX_BLOCK_DEPTH, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
@@ -55,7 +55,13 @@ export interface DocxExportOptions {
    * thread is not here, or has no comments, is left out. `CommentStore.list()` from `@molat/backend` returns these.
    */
   readonly threads?: readonly DocxThread[];
-  /** When each suggestion was made, written as the date of its tracked changes. `SuggestionDetailsStore.list()` returns these. */
+  /**
+   * Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected,
+   * "accepted" as if all were accepted. "markup" writes suggested text as tracked changes, and blocks where they are
+   * now, whatever is suggested for them.
+   */
+  readonly suggestionsAs?: SuggestionsMode;
+  /** When each suggestion was made, written with `suggestionsAs: "markup"` as the date of its tracked changes. `SuggestionDetailsStore.list()` returns these. */
   readonly suggestions?: readonly DocxSuggestion[];
   /**
    * The name Word shows for an author of a comment or a suggestion. Default: the author's id. The actor behind each name
@@ -115,7 +121,8 @@ const topLevel: Placement = { quoteDepth: 0, listIndent: 0 };
 /** Writes a Molat document as a .docx file. */
 export async function exportDocx(input: Doc, options: DocxExportOptions = {}): Promise<Uint8Array> {
   // A chart that follows a table is written with the table's data as it is now.
-  const doc = resolveChartSources(withoutFormerPlaces(input));
+  const suggestionsAs = options.suggestionsAs ?? "original";
+  const doc = resolveChartSources(suggestionsAs === "markup" ? withoutFormerPlaces(input) : withSuggestionsResolved(input, suggestionsAs));
   const ctx: ExportContext = {
     relationships: [
       { id: "rId1", type: relTypes.styles, target: "styles.xml" },

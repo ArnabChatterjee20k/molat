@@ -1,5 +1,6 @@
 import type { EditorChange, EditorController } from "@molat/engine";
 import { trackInput } from "./input-modality.ts";
+import { onReadOnlyChange } from "./shown-views.ts";
 
 // On the server there is no HTMLElement; the classes still load and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -50,7 +51,7 @@ export abstract class EditorElement extends ElementBase {
   /** Writes the element's markup. Runs once, the first time it's connected. */
   protected abstract build(): void;
 
-  /** Reflects the controller's state. Runs on connect and after every change. */
+  /** Reflects the controller's state. Runs on connect, after every change, and when its text becomes read-only or editable. */
   protected abstract update(controller: EditorController, change?: EditorChange): void;
 
   /** Lets go of anything the element set up for its controller. */
@@ -59,7 +60,12 @@ export abstract class EditorElement extends ElementBase {
   #connectController(): void {
     const controller = this.#controller;
     if (!controller || this.#unsubscribe) return;
-    this.#unsubscribe = controller.subscribe((change) => this.update(controller, change));
+    const unsubscribe = controller.subscribe((change) => this.update(controller, change));
+    const stopWatching = onReadOnlyChange(controller, () => this.update(controller));
+    this.#unsubscribe = () => {
+      unsubscribe();
+      stopWatching();
+    };
     this.update(controller);
   }
 

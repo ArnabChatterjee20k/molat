@@ -1,6 +1,7 @@
 // Mod+Alt+S turns suggestion mode on or off; Mod+Alt+Enter accepts and Mod+Alt+Backspace rejects the suggestion at the caret.
 import type { EditorController } from "@molat/engine";
 import { suggestionAtCaret } from "./suggestion-reading.ts";
+import { canEdit, runEdit } from "./read-only.ts";
 
 /** The suggestion shortcuts, for tooltips: the keys `listenForSuggestionShortcuts` takes. */
 export const suggestionShortcuts = {
@@ -33,7 +34,7 @@ export function listenForSuggestionShortcuts(surface: HTMLElement, controller: E
     if (action === "toggle") {
       event.preventDefault();
       const next = !controller.isActive("suggesting");
-      if (controller.can("setSuggesting", { on: next })) controller.run("setSuggesting", { on: next });
+      if (canEdit(controller, "setSuggesting", { on: next })) runEdit(controller, "setSuggesting", { on: next });
       return;
     }
     event.preventDefault();
@@ -42,6 +43,6 @@ export function listenForSuggestionShortcuts(surface: HTMLElement, controller: E
     view?.readDOMSelection();
     const suggestion = suggestionAtCaret(controller.doc, controller.selection);
     if (!suggestion) return;
-    controller.run(action === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: suggestion.id });
+    runEdit(controller, action === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: suggestion.id });
   });
 }

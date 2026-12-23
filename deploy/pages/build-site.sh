@@ -12,6 +12,8 @@ npm run build -w @molat/playground
 
 mkdir -p "$out"
 cp -R site/. "$out"
+# The setup prompt, and a Markdown copy of every docs page.
+node deploy/pages/agent-files.ts "$out"
 # The landing page's live demo: site/assets/landing.js loads demo/live-demo.js.
 mkdir "$out/demo" "$out/writer" "$out/playground"
 cp -R apps/landing-demo/dist/. "$out/demo"
