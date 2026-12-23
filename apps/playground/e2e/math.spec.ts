@@ -86,7 +86,7 @@ test("an equation of its own goes in and out in one undo step, and typing goes o
   await expect.poll(() => written(page)).toEqual(["/equation"]);
   await page.keyboard.press("ControlOrMeta+Shift+z");
   await expect.poll(() => written(page)).toContain("[a\n+ b]");
-  await page.keyboard.press("ArrowDown");
+  // Done again, it leaves the caret where it was: on the line under the equation.
   await page.keyboard.type("after");
   await expect.poll(() => written(page)).toEqual(["[a\n+ b]", "after"]);
 });
