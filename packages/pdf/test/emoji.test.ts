@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { drawEmoji, emojiTimeoutMs, exportPdf, exportSlidesPdf, maxEmoji, type LoadEmoji } from "../src/index.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
-import { encodePng } from "./images.ts";
+import { encodePng, jpegBytes } from "./images.ts";
 import { bold, codeBlock, doc, h, link, p, text } from "./kit.ts";
 import { imageObjects, pageContents, rawObjects, readPdf } from "./read-pdf.ts";
 
@@ -122,12 +122,16 @@ describe("emoji in hostile documents", () => {
   });
 
   it("stops asking for pictures once they have as many pixels as an export takes", async () => {
-    const { bytes, mime } = picture(512, 512);
+    // Its header says 512 × 512; a JPEG isn't decoded.
+    const bytes = jpegBytes.slice();
+    const size = new DataView(bytes.buffer, bytes.findIndex((byte, i) => byte === 0xff && bytes[i + 1] === 0xc0) + 5);
+    size.setUint16(0, 512);
+    size.setUint16(2, 512);
     const asked: string[] = [];
-    const result = await exportPdf(doc(p(text(flags.slice(0, 200).join(" ")))), { loadEmoji: (emoji) => (asked.push(emoji), { bytes, mime }) });
-    // 76 pictures of 512 × 512 fit in 20 million pixels, and they are loaded eight at a time.
-    expect(imageObjects(result)).toHaveLength(76 * 2);
-    expect(asked).toHaveLength(80);
+    const result = await exportPdf(doc(p(text(flags.slice(0, 200).join(" ")))), { loadEmoji: (emoji) => (asked.push(emoji), { bytes, mime: "image/jpeg" }) });
+    // 76 pictures of 512 × 512 fit in 20 million pixels, and up to eight are loaded at the same time.
+    expect(imageObjects(result)).toHaveLength(76);
+    expect(asked.length).toBeLessThanOrEqual(76 + 8);
   });
 
   it.each([
@@ -146,6 +150,16 @@ describe("emoji in hostile documents", () => {
 
 describe("a loader that never answers", () => {
   afterEach(() => void vi.useRealTimers());
+
+  it("costs only its own emoji, not the ones after it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const shown = flags.slice(0, 40);
+    const { load, asked } = pictures();
+    const exported = exportPdf(doc(p(text(shown.join(" ")))), { loadEmoji: (emoji) => (emoji === shown[2] ? new Promise(() => {}) : load(emoji)) });
+    await vi.waitFor(() => expect(asked).toHaveLength(39));
+    await vi.advanceTimersByTimeAsync(emojiTimeoutMs);
+    expect((await readPdf(await exported)).text.replace(/\s/g, "")).toBe(shown.map((flag, i) => (i === 2 ? "??" : flag)).join(""));
+  });
 
   it("doesn't hold up the export for ever: what has loaded by then is drawn", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
