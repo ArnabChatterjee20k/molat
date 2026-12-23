@@ -481,3 +481,9 @@ function lazyImage(className: string, src: string): HTMLImageElement {
   image.src = src;
   return image;
 }
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-embed": MolatEmbed;
+  }
+}

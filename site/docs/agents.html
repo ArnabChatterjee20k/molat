@@ -117,10 +117,10 @@ if (!result.ok) console.error(result.error.code, result.error.fix);</pre>
 <div class="code-head"><span class="code-label">agent.ts</span><button type="button" class="copy-button" data-copy-target="code-2" data-js-only hidden>Copy</button></div>
 <pre id="code-2">import { blockHash, createEditor } from &quot;@molat/engine&quot;;
 
-const agent = { kind: &quot;agent&quot;, id: &quot;release-notes&quot;, model: &quot;claude-opus-5-5&quot;, runId: &quot;run-42&quot; };
+const agent = { kind: &quot;agent&quot;, id: &quot;release-notes&quot;, model: &quot;claude-opus-5-5&quot;, runId: &quot;run-42&quot; } as const;
 const editor = createEditor({ doc, actor: agent });
 
-const block = editor.doc.blocks.find((b) =&gt; b.id === &quot;p1&quot;);
+const block = editor.doc.blocks.find((b) =&gt; b.id === &quot;p1&quot;)!;
 const result = editor.apply({
   actor: agent,
   ops: [{ type: &quot;insert_inline&quot;, blockId: &quot;p1&quot;, offset: 0, inlines: [{ text: &quot;Update: &quot; }] }],

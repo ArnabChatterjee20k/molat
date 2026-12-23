@@ -75,7 +75,9 @@
 <p>Every applied operation goes into one log, shared by all actors. Each actor has its own undo and redo stacks, and a step is a range of that log. Undo inverts the step's operations and maps them past everything applied after it: other actors' edits, and the actor's own later steps. The work happens when someone undoes, never per keystroke.</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">undo.ts</span><button type="button" class="copy-button" data-copy-target="code-14" data-js-only hidden>Copy</button></div>
-<pre id="code-14">const editor = createEditor({ doc, actor: { kind: &quot;user&quot;, id: &quot;ana&quot; } });
+<pre id="code-14">import { createEditor } from &quot;@molat/engine&quot;;
+
+const editor = createEditor({ doc, actor: { kind: &quot;user&quot;, id: &quot;ana&quot; } });
 
 editor.command(&quot;insertText&quot;, { text: &quot;Hello&quot; });   <span class="c">// ana's edit</span>
 editor.apply(agentTransaction);                     <span class="c">// an agent's edit, actor kind &quot;agent&quot;</span>

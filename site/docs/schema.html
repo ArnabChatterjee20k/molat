@@ -78,7 +78,7 @@
   blocks: Record&lt;string, BlockSpec&gt;;   <span class="c">// block types</span>
   marks: Record&lt;string, MarkSpec&gt;;     <span class="c">// formatting on text</span>
   atoms: Record&lt;string, AtomSpec&gt;;     <span class="c">// non-text items inside a line</span>
-  topLevel: string[];                  <span class="c">// block types allowed at the top level</span>
+  topLevel: readonly string[];         <span class="c">// block types allowed at the top level</span>
   defaultBlock: string;                <span class="c">// for an empty document, and as the default text block</span>
 }</pre>
 </div>
