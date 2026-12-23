@@ -121,3 +121,42 @@ it("stops on a refusal, and tries again with the next edit", async () => {
   await vi.advanceTimersByTimeAsync(1100);
   expect(opened.status).toBe("saved");
 });
+
+it("saves everything typed before save() was called, also after a save that failed", async () => {
+  let isDown = true;
+  const { open, store } = setUp((inner) => ({ save: (id, doc, version) => (isDown ? Promise.reject(new BackendError("offline", "down")) : inner.save(id, doc, version)) }));
+  const opened = await open();
+  type(opened.editor, "one ");
+  await opened.save();
+  expect(opened.status).toBe("waiting");
+  type(opened.editor, "two ");
+  isDown = false;
+  await opened.save();
+  opened.close();
+  expect(textOf((await store.load("doc"))!.doc)).toContain("two one !");
+});
+
+it("replaces theirs, also when an edit's save comes due while it loads their version", async () => {
+  let loadMs = 0;
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const { open, others, store } = setUp((inner) => ({
+    load: async (id) => (await wait(loadMs), inner.load(id)),
+    save: async (id, doc, version) => (await wait(loadMs), inner.save(id, doc, version)),
+  }));
+  const opening = open();
+  await vi.advanceTimersByTimeAsync(1);
+  const opened = await opening;
+  await others.save("doc", docOf("theirs"), null);
+  type(opened.editor, "mine ");
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(opened.conflict?.draftId).toBeTruthy();
+
+  loadMs = 1500;
+  type(opened.editor, "more ");
+  const replacing = opened.replaceTheirs();
+  await vi.advanceTimersByTimeAsync(10_000);
+  await replacing;
+  expect(opened.status).toBe("saved");
+  expect(opened.conflict).toBeNull();
+  expect(textOf((await store.load("doc"))!.doc)).toContain("more mine !");
+});

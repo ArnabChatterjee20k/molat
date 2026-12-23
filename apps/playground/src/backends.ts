@@ -1,6 +1,7 @@
 // <molat-editor> on each example backend in examples/backends, connected as examples/backends/editor does it.
 // ?backend=local works by itself. The others need their server, which e2e/backends.spec.ts starts.
 import type { Backend, Identity } from "@molat/backend";
+import { createMolatBackend } from "@molat/backend-molat";
 import type { MolatEditor, MolatSyncStatus, MolatToolbar } from "@molat/elements";
 import "@molat/elements";
 import type { Doc, Editor } from "@molat/engine";
@@ -90,8 +91,13 @@ function open(): Promise<void> {
   if (kind === "appwrite") {
     const client = new Client().setEndpoint(query.get("endpoint")!).setProject(query.get("project")!);
     // A real app signs in with Account; the test signs in on the mock and hands the session over.
-    client.setSession(sessionStorage.getItem("appwrite-session")!);
+    client.setSession(sessionStorage.getItem("credential")!);
     return collaborate(createAppwriteBackend({ client }, identity));
+  }
+  if (kind === "molat") {
+    // A real app asks its own server for the token.
+    const token = async (): Promise<string> => sessionStorage.getItem("credential")!;
+    return collaborate(createMolatBackend({ url: query.get("endpoint")!, identity: { ...identity, token } }));
   }
   return openLocal(identity, documentId, { starter }).then((opened) => {
     window.closeDocument = () => opened.close();

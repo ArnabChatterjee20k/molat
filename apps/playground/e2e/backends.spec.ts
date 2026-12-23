@@ -3,6 +3,7 @@ import type { Browser, Page } from "@playwright/test";
 import { createRestServer } from "@molat/example-backend-rest/server";
 import { createSyncServer } from "@molat/example-backend-rest-sse/server";
 import { startProject } from "../../../examples/backends/appwrite/test/project.ts";
+import { startServer } from "../../../packages/backend-molat/test/molat-server.ts";
 import { serveSameOrigin, type SameOrigin } from "./backend-servers.ts";
 import { expect, test } from "./fixtures.ts";
 
@@ -20,9 +21,9 @@ async function type(page: Page, text: string, at: "End" | "Home" = "End"): Promi
 }
 
 /** A page of its own browser profile, as another person's. */
-async function openAs(browser: Browser, url: string, session?: string): Promise<Page> {
+async function openAs(browser: Browser, url: string, credential?: string): Promise<Page> {
   const context = await browser.newContext();
-  if (session !== undefined) await context.addInitScript((secret) => sessionStorage.setItem("appwrite-session", secret), session);
+  if (credential !== undefined) await context.addInitScript((secret) => sessionStorage.setItem("credential", secret), credential);
   const page = await context.newPage();
   await page.goto(url);
   return page;
@@ -49,10 +50,16 @@ async function editTogether(ada: Page, grace: Page): Promise<void> {
   await expect(ada.locator("#peers")).toHaveText("grace at start:10");
   await expect(grace.locator("#peers")).toHaveText("ada at start:25");
 
-  // Undo takes back only one's own typing.
-  await grace.keyboard.press("ControlOrMeta+z");
+  // Undo takes back only one's own typing. Ada's keys can land between Grace's and split hers into up to three steps.
+  let steps = 0;
+  for (let shown = await blocks(grace).innerText(); shown.includes("?"); shown = await blocks(grace).innerText()) {
+    await grace.keyboard.press("ControlOrMeta+z");
+    steps++;
+    await expect(blocks(grace)).not.toHaveText([shown]);
+  }
+  expect(steps).toBeLessThanOrEqual(3);
   await expect(blocks(ada)).toHaveText([/^(Grace: )?Start by Ada!!!$/]);
-  await grace.keyboard.press("ControlOrMeta+Shift+z");
+  for (; steps > 0; steps--) await grace.keyboard.press("ControlOrMeta+Shift+z");
   await expect(blocks(ada)).toHaveText(["Grace: ???Start by Ada!!!"]);
 }
 
@@ -134,6 +141,28 @@ test("Appwrite: two editors edit one document, and catch up after an outage", as
     for (const page of [ada, grace]) await page.context().close();
   } finally {
     await appwrite.close();
+  }
+});
+
+test("molat-server: two editors edit one document, and lose nothing when the server restarts without what it hadn't written", async ({ browser, baseURL, inputMode }) => {
+  const server = await startServer();
+  try {
+    const url = (user: string) => `${baseURL}/backends.html?${new URLSearchParams({ backend: "molat", user, input: inputMode, endpoint: server.url })}`;
+    const tokenOf = (id: string) => server.token({ kind: "user", id }, "edit");
+    const [ada, grace] = await Promise.all([openAs(browser, url("ada"), tokenOf("ada")), openAs(browser, url("grace"), tokenOf("grace"))]);
+    await editTogether(ada, grace);
+
+    await server.crash();
+    await type(ada, " later");
+    await expect(blocks(grace)).toHaveText(["Grace: ???Start by Ada!!! later"], { timeout: 15_000 });
+    await expect(status(ada)).toHaveText("synced", { timeout: 15_000 });
+
+    // Someone who opens the document afterwards gets all of it.
+    const alan = await openAs(browser, url("alan"), tokenOf("alan"));
+    await expect(blocks(alan)).toHaveText(["Grace: ???Start by Ada!!! later"]);
+    for (const page of [ada, grace, alan]) await page.context().close();
+  } finally {
+    await server.close();
   }
 });
 

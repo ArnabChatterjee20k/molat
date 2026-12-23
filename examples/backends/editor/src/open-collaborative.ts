@@ -31,6 +31,8 @@ export interface CollaborativeDocument {
   close(): Promise<void>;
 }
 
+const noWriteAccess: SyncError = { code: "read-only", message: "the backend takes no edits from this user" };
+
 /** Marks what came from the backend or the local copy, so it isn't sent back. */
 const received = Symbol("received");
 
@@ -61,6 +63,8 @@ export async function openCollaborative(backend: Backend, documentId: string, op
   let isClosed = false;
   let sending = 0;
   let lastSyncedAt: number | null = null;
+  /** Why the backend refused the last edit. The channel's status can lag behind: over SSE, access is stated on connecting. */
+  let refusal: BackendError | null = null;
   const isReadOnly = (): boolean => channel.status.isReadOnly === true;
 
   const receive = (updates: readonly Uint8Array[]): void => applyEach(ydoc, updates);
@@ -72,7 +76,10 @@ export async function openCollaborative(backend: Backend, documentId: string, op
     // send stays in the local copy, which sends it again; `status` and `error` say why it waits.
     void channel
       .send(update)
-      .catch(() => {})
+      .then(
+        () => void (refusal = null),
+        (error: unknown) => void (refusal = isBackendError(error) ? error : null),
+      )
       .finally(() => {
         sending -= 1;
         noteSynced();
@@ -122,17 +129,19 @@ export async function openCollaborative(backend: Backend, documentId: string, op
   }
 
   function noteSynced(): void {
+    if (pendingChanges() === 0) refusal = null;
     if (statusNow() === "synced") lastSyncedAt = Date.now();
     notify();
   }
 
   function errorNow(): SyncError | null {
-    const { error } = channel.status;
+    const error = channel.status.error ?? refusal;
     const { storageError, isExportAdvised } = channel.copyStatus;
     if (error?.kind === "unauthorized") return { code: "unauthorized", message: error.message };
     if (error?.kind === "too-large" || isExportAdvised) return { code: "document-too-large", message: error?.message ?? "the local copy can't be sent" };
+    if (error === refusal && error?.kind === "forbidden") return noWriteAccess;
     if (error && error.kind !== "offline" && error.kind !== "unavailable" && error.kind !== "rate-limited") return { code: "refused", message: error.message };
-    if (isReadOnly() && pendingChanges() > 0) return { code: "read-only", message: "the backend takes no edits from this user" };
+    if (isReadOnly() && pendingChanges() > 0) return noWriteAccess;
     return storageError ? { code: "storage-unavailable", message: storageError.message } : null;
   }
 

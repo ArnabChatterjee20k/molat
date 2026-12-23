@@ -30,11 +30,11 @@ export interface SavedDocument {
    */
   readonly conflict: { readonly draftId: string | null } | null;
   onChange(listener: () => void): () => void;
-  /** Saves now. Call it, and look at `status`, before leaving the page. */
+  /** Saves everything typed before the call. If a save fails, `status` is not `saved`: look at it before leaving. */
   save(): Promise<void>;
-  /** The user's explicit choice after a conflict: this version replaces the one saved meanwhile. */
+  /** The user's explicit choice after a conflict: this version replaces the one saved meanwhile. Rejects when it can't be reached. */
   replaceTheirs(): Promise<void>;
-  /** Stops saving. Call `save()` first. */
+  /** Stops saving. Call `save()` first, and check `status`. */
   close(): void;
 }
 
@@ -77,17 +77,27 @@ export async function openSaved(backend: Backend, documentId: string, options: S
     return recovery === "reconnect" || recovery === "back-off";
   }
 
-  async function save(): Promise<void> {
-    while (saving) await saving;
-    clearTimeout(timer);
-    saving = saveOnce().finally(() => {
+  /** One at a time: whatever changes where or what is saved waits for the save before it. */
+  async function inTurn(task: () => Promise<void>): Promise<void> {
+    while (saving) await saving.catch(() => {});
+    saving = task().finally(() => {
       saving = undefined;
       notify();
     });
     await saving;
   }
 
+  function save(): Promise<void> {
+    return inTurn(async () => {
+      const isTwoSaves = unanswered !== null;
+      await saveOnce();
+      // The unanswered version went first; the edits after it go now.
+      if (isTwoSaves && !error) await saveOnce();
+    });
+  }
+
   async function saveOnce(): Promise<void> {
+    clearTimeout(timer);
     if (isClosed || isHeld() || savedDoc === editor.doc) return;
     const doc = unanswered ?? editor.doc;
     try {
@@ -156,14 +166,16 @@ export async function openSaved(backend: Backend, documentId: string, options: S
       return () => void listeners.delete(listener);
     },
     save,
-    async replaceTheirs() {
-      while (saving) await saving;
-      const current = await store.load(documentId);
-      target = { documentId, version: current?.version ?? null };
-      conflict = null;
-      savedDoc = null;
-      unanswered = null;
-      await save();
+    replaceTheirs() {
+      // In turn, so an edit made meanwhile isn't saved to the draft halfway.
+      return inTurn(async () => {
+        const current = await store.load(documentId);
+        target = { documentId, version: current?.version ?? null };
+        conflict = null;
+        savedDoc = null;
+        unanswered = null;
+        await saveOnce();
+      });
     },
     close() {
       isClosed = true;

@@ -1,8 +1,9 @@
 // The rules between an editor and an UpdateChannel that a browser test can't reach: a restore, access, a first opening.
 import "fake-indexeddb/auto";
-import type { Backend, UpdateChannel } from "@molat/backend";
+import { BackendError, type Backend, type UpdateChannel } from "@molat/backend";
 import { createMemoryBackend, type MemoryBackend } from "@molat/backend-conformance";
 import type { Doc, Editor } from "@molat/engine";
+import { clearLocalCopy } from "@molat/offline";
 import { afterEach, expect, it, vi } from "vitest";
 import { openCollaborative, type CollaborativeDocument } from "../src/index.ts";
 
@@ -118,6 +119,57 @@ it("keeps edits made after losing write access, and sends them all once it is ba
   type(ada.editor, "later ");
   await vi.waitFor(() => expect(textOf(grace)).toEqual(["later waiting Start"]));
   expect(ada.error).toBeNull();
+});
+
+it("says that edits are refused before the channel states the lost access, and stops saying it once they are sent", async () => {
+  newDocument();
+  let isRefused = false;
+  const memory = createMemoryBackend();
+  const updates = (id: string): UpdateChannel => {
+    const channel = memory.backend({ actor: { kind: "user", id: "ada" } }).updates!(id);
+    const send = channel.send.bind(channel);
+    channel.send = (update) => (isRefused ? Promise.reject(new BackendError("forbidden", "the backend answered 403")) : send(update));
+    return channel;
+  };
+  const ada = await open(memory, "ada", { updates });
+  await vi.waitFor(() => expect(ada.status).toBe("synced"));
+  isRefused = true;
+  type(ada.editor, "waiting ");
+  await vi.waitFor(() => expect(ada.error?.code).toBe("read-only"));
+  expect([ada.status, ada.isReadOnly, ada.pendingChanges]).toEqual(["error", false, 1]);
+
+  isRefused = false;
+  type(ada.editor, "later ");
+  await vi.waitFor(() => expect(ada.status).toBe("synced"));
+  expect(ada.error).toBeNull();
+  const grace = await open(memory, "grace");
+  expect(textOf(grace)).toEqual(["later waiting Start"]);
+});
+
+it("refuses to delete the copy on sign-out while it holds edits the backend doesn't have", async () => {
+  newDocument();
+  const memory = createMemoryBackend();
+  let isDown = false;
+  const updates = (id: string): UpdateChannel => {
+    const channel = memory.backend({ actor: { kind: "user", id: "ada" } }).updates!(id);
+    const send = channel.send.bind(channel);
+    channel.send = (update) => (isDown ? Promise.reject(new BackendError("offline", "down")) : send(update));
+    return channel;
+  };
+  const ada = await open(memory, "ada", { updates });
+  await vi.waitFor(() => expect(ada.status).toBe("synced"));
+  const signOut = () => clearLocalCopy({ documentId }, { databaseName: "molat-user-ada" });
+  isDown = true;
+  type(ada.editor, "unsent ");
+  await ada.close();
+  await expect(signOut()).rejects.toMatchObject({ code: "pending-changes", documentIds: [documentId] });
+
+  isDown = false;
+  const again = await open(memory, "ada", { updates });
+  expect(textOf(again)).toEqual(["unsent Start"]);
+  await vi.waitFor(() => expect(again.pendingChanges).toBe(0));
+  await again.close();
+  await signOut();
 });
 
 it("rejects with the backend's own error for someone without access", async () => {
