@@ -75,6 +75,11 @@ export function coversDescribedImage(range: Range, root: HTMLElement): boolean {
   return [...root.querySelectorAll("img[alt]:not([alt=''])")].some((image) => range.intersectsNode(image));
 }
 
+/** Whether a range is in, or covers, a table's header cell. Its text is drawn in a heavier weight, which the browser copies as if it were bold. */
+export function coversHeaderCell(range: Range, root: HTMLElement): boolean {
+  return [...root.querySelectorAll("th")].some((cell) => range.intersectsNode(cell));
+}
+
 /**
  * The plain text of copied blocks: the text of each innermost block on its own line, line breaks as
  * newlines, images as their description. Reads the DOM only (no layout), so it works on elements

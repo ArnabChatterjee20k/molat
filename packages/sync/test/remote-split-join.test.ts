@@ -270,6 +270,32 @@ describe("someone else's join", () => {
     ]);
   });
 
+  it("by deleting across two lines, written as one edit of the joined text, is told as a removal from each line, and undo knows what comes back", () => {
+    const { people, deliver } = together([paragraph("a", "one two")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("a", 3));
+    expect(ana.editor.command("splitBlock").ok).toBe(true);
+    deliver();
+    const { id } = ana.editor.doc.blocks[1]!;
+    // The two removals follow each other on one block, so they are stored together (#776).
+    const ops: Operation[] = [
+      { type: "merge_block", blockId: id, intoBlockId: "a" },
+      { type: "remove_inline", blockId: "a", offset: 1, length: 2 },
+      { type: "remove_inline", blockId: "a", offset: 1, length: 3 },
+    ];
+    expect(ben.editor.apply({ ops, actor: ben.editor.actor }).ok).toBe(true);
+    ana.heard.length = 0;
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["oo"]);
+    expect(ana.heard.flatMap((heard) => heard.ops)).toMatchObject(ops);
+    expect(ben.editor.command("undo").ok).toBe(true);
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["one", " two"]);
+    expect(ana.editor.command("undo").ok).toBe(true);
+    deliver();
+    for (const { editor } of people) expect(lines(editor.doc)).toEqual(["one two"]);
+  });
+
   it("and Enter elsewhere in the joined text, in one update", () => {
     const { people, deliver } = together([...twoLines, paragraph("r", "three")], "ana", "ben");
     const [ana, ben] = people as [Person, Person];

@@ -1,0 +1,30 @@
+Quarterly plan
+We shipped the editor, the sync server, three old highlighted things. See the roadmap.
+First line
+second line of the same paragraph
+Lists
+    • Fruit
+        ◦ Apple
+        ◦ Pear
+    • Bread
+Between the lists
+    1. Draft
+        1. Write
+        2. Check
+    2. Send
+A quoted paragraph.
+const a = 1;
+  return a;
+A table
+Name
+Role
+Notes
+Ann
+Editor
+
+Total
+2
+Bo
+Writer
+Part-time
+After the table.

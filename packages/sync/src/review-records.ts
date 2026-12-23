@@ -511,9 +511,10 @@ export interface ReviewWrite {
 /**
  * The records that set `writes` on a text, by the ids of the content at those ranges now: one per
  * review mark key and value, with runs split to stay under the per-record cap. `writes` must be in
- * index order and not overlap.
+ * index order and not overlap. `start` is an item at or before the first of them with its index,
+ * when one is known: the walk begins there.
  */
-export function recordsFor(text: Y.Text, writes: readonly ReviewWrite[]): ReviewRecord[] {
+export function recordsFor(text: Y.Text, writes: readonly ReviewWrite[], start: { readonly item: Y.Item | null; readonly index: number } = { item: text._start, index: 0 }): ReviewRecord[] {
   if (writes.length === 0) return [];
   const groups = new Map<string, { key: string; value: unknown; runs: number[] }>();
   const add = (marks: Readonly<Record<string, unknown>>, client: number, clock: number, length: number): void => {
@@ -528,8 +529,8 @@ export function recordsFor(text: Y.Text, writes: readonly ReviewWrite[]): Review
     }
   };
   let w = 0;
-  let index = 0;
-  for (let item = text._start; item !== null && w < writes.length; item = item.right) {
+  let { index } = start;
+  for (let { item } = start; item !== null && w < writes.length; item = item.right) {
     if (item.deleted) continue;
     const content = item.content;
     if (!isShownContent(content)) continue;

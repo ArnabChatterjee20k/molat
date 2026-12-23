@@ -1,6 +1,6 @@
 import { isBackendError, type BackendError, type BackendErrorKind } from "@molat/backend";
 import type { Actor, Block, Doc } from "@molat/engine";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { timeBudgetMs, timeFastestAsync, timeFastestComputing } from "../../../test-support/time-budget.ts";
 import { createGitHubStore, type GitHubLimits, type GitHubStoreOptions } from "../src/index.ts";
 import { blobId, createFakeGitHub, jsonResponse, type FakeGitHub, type FakeRequest } from "./github-fake.ts";
@@ -260,6 +260,84 @@ describe("saves", () => {
   });
 });
 
+describe("read-only repositories", () => {
+  const reader = { permissions: { pull: true, push: false, admin: false } };
+  const loadWith = async (access: FakeGitHub["access"], token?: string) => {
+    const fake = createFakeGitHub(token === undefined ? {} : { token });
+    fake.access = access;
+    fake.commitFile("vault/note.md", vaultNote);
+    return (await setup({ fake }).store.load("note"))!.isReadOnly;
+  };
+
+  test("a document is read-only when the token's user can't push, or the repository is archived", async () => {
+    expect(await loadWith(reader)).toBe(true);
+    expect(await loadWith({ permissions: { pull: true, push: true }, archived: true })).toBe(true);
+    expect(await loadWith({ permissions: { pull: true, push: true } })).toBeUndefined();
+  });
+
+  test("an answer that doesn't settle it leaves the document editable", async () => {
+    expect(await loadWith({})).toBeUndefined();
+    expect(await loadWith({ permissions: { pull: false, push: false } })).toBeUndefined();
+    // GitHub's list is about a user, and an app isn't one.
+    expect(await loadWith(reader, "ghs_app_installation_token")).toBeUndefined();
+  });
+
+  test("a document still loads when the repository's own endpoint fails", async () => {
+    const { fake, store } = setup();
+    fake.commitFile("vault/note.md", vaultNote);
+    fake.override = (request) => (request.url.pathname.endsWith("/vault") ? jsonResponse(500, {}) : undefined);
+    expect((await store.load("note"))!.isReadOnly).toBeUndefined();
+  });
+
+  test("an answer that is slow or fails holds up only the first load, and a late one still counts", async () => {
+    const { fake, store } = setup();
+    fake.commitFile("vault/note.md", vaultNote);
+    let answer!: (response: Response) => void;
+    let asked = 0;
+    fake.override = (request) => {
+      if (!request.url.pathname.endsWith("/vault")) return undefined;
+      asked++;
+      return new Promise<Response>((resolve) => (answer = resolve));
+    };
+    // Well under the 30 seconds a request may take.
+    const start = performance.now();
+    expect((await store.load("note"))!.isReadOnly).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(10_000);
+    expect((await store.load("note"))!.isReadOnly).toBeUndefined();
+    expect(asked).toBe(1);
+
+    answer(jsonResponse(200, reader));
+    await vi.waitFor(async () => expect((await store.load("note"))!.isReadOnly).toBe(true));
+    expect(asked).toBe(1);
+
+    const failing = setup();
+    failing.fake.commitFile("vault/note.md", vaultNote);
+    failing.fake.override = (request) => (request.url.pathname.endsWith("/vault") ? (asked++, jsonResponse(500, {})) : undefined);
+    await failing.store.load("note");
+    await failing.store.load("note");
+    expect(asked).toBe(2);
+  });
+
+  test("GitHub is asked once a minute, and a refused save counts as an answer", async () => {
+    let time = 1_000_000;
+    const { fake, store } = setup({ store: { now: () => time } });
+    fake.commitFile("vault/note.md", vaultNote);
+    const asked = (): number => fake.requests.filter((request) => request.url.pathname.endsWith("/vault")).length;
+    const loaded = await store.load("note");
+    await store.load("note");
+    expect(asked()).toBe(1);
+
+    fake.override = (request) => (request.method === "PUT" ? jsonResponse(403, { message: "Resource not accessible by personal access token" }) : undefined);
+    expect((await rejection(store.save("note", replaceText(loaded!.doc, 1, "x"), loaded!.version))).kind).toBe("forbidden");
+    expect((await store.load("note"))!.isReadOnly).toBe(true);
+    expect(asked()).toBe(1);
+
+    time += 60_000;
+    expect((await store.load("note"))!.isReadOnly).toBeUndefined();
+    expect(asked()).toBe(2);
+  });
+});
+
 describe("history", () => {
   test("lists the commits that touched a document, newest first, with the actor from the trailers", async () => {
     const agent: Actor = { kind: "agent", id: "scribe", model: "m", runId: "r1" };
@@ -505,7 +583,8 @@ describe("redirects", () => {
     fake.override = () => new Response(null, { status: 301, headers: { location: "https://evil.example/steal" } });
     const error = await rejection(store.load("a"));
     expect(error.kind).toBe("unavailable");
-    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests.filter(isContentsRead)).toHaveLength(1);
+    expect(fake.requests.every((request) => request.url.origin === "https://api.github.com")).toBe(true);
   });
 
   test("a redirect to the same origin is followed, a few times at most; a write is repeated only for 307 and 308", async () => {
@@ -541,7 +620,8 @@ describe("hostile answers", () => {
     const chunk = new Uint8Array(64 * 1024).fill(0x20);
     let pulled = 0;
     let isCancelled = false;
-    fake.override = () => {
+    fake.override = (request) => {
+      if (!isContentsRead(request)) return undefined;
       pulled = 0;
       isCancelled = false;
       return new Response(

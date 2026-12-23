@@ -20,7 +20,13 @@ export interface StreamHandlers {
   onDown(error: BackendError, willRetry: boolean): void;
 }
 
-/** Follows the stream at `path` until the returned function is called. */
+/** A peer id that can go in an address as it is. */
+const plainPeerId = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * Follows the stream at `path`, which has a query, until the returned function is called. When it reconnects it names
+ * the stream it lost (`replaces`): the server may not have noticed the drop, and would still count that one.
+ */
 export function followEventStream(
   connection: Connection,
   path: string,
@@ -29,11 +35,12 @@ export function followEventStream(
   silenceLimitMs = defaultSilenceLimitMs,
 ): () => void {
   const stop = new AbortController();
+  let lostPeerId = "";
   void (async () => {
     for (let attempt = 0; !stop.signal.aborted; attempt++) {
       let error: BackendError;
       try {
-        const response = await request(connection, "GET", path, { accept: "text/event-stream", signal: stop.signal, isStream: true });
+        const response = await request(connection, "GET", lostPeerId === "" ? path : `${path}&replaces=${lostPeerId}`, { accept: "text/event-stream", signal: stop.signal, isStream: true });
         await readEvents(
           response,
           (name, data) => {
@@ -41,6 +48,7 @@ export function followEventStream(
             const hello = helloFrom(data);
             if (!hello) throw new BackendError("invalid", "the stream's hello is malformed");
             attempt = 0;
+            lostPeerId = plainPeerId.test(hello.peerId) ? hello.peerId : "";
             handlers.onHello(hello);
           },
           maxEventBytes,

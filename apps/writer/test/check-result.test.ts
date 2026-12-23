@@ -112,7 +112,7 @@ describe("applying check edits as suggestions", () => {
     expect(suggestion!.deletions).toEqual([{ blockId: "p1", from: 0, to: 11 }]);
     expect(suggestion!.insertions).toEqual([{ blockId: "p1", from: 11, to: 13 }]);
     expect(contentText(editor.doc.blocks[0]!.content!)).toBe("In order toTo win, we utilize tools.");
-    expect(saved.get(suggestion!.id)).toEqual({ reason: "Shorter: Shorter.", alternatives: ["So we can"] });
+    expect(saved.get(suggestion!.id)).toEqual({ reason: "Shorter: Shorter.", alternatives: ["So we can"], kind: "shorter" });
     expect(finalText(editor)).toBe("To win, we utilize tools.");
   });
 
