@@ -340,16 +340,21 @@ export class MolatBlockMenu extends EditorElement {
     const at = this.#current;
     const edit = at?.options.edits?.find((edit) => edit.value === value);
     if (at && edit?.start) return edit.start(this, at.block);
-    const early = at && edit?.field && !this.#tools.has(at.options) ? this.#openEarlyField(at.block, value, edit.field) : null;
+    const opened = at && edit?.field && !this.#tools.has(at.options) ? this.#openEarlyField(at.block, value, edit.field) : null;
     const tools = at && (await this.#toolsOf(at.options));
     if (at?.block.id !== this.#current?.block.id) return;
-    if (!early) {
+    if (!opened) {
       this.relayout();
       tools?.start(value);
       return;
     }
+    const early = opened.field;
     if (!tools) {
+      // Left meanwhile, perhaps for another edit's field.
+      if (this.#earlyField !== early) return;
       early.dataset.isAlone = "true";
+      // Tab was the last key, pressed while its field could still come.
+      if (early.dataset.isTabbed) return opened.leave(true);
       // What is typed can still be saved with Enter. With nothing to type there is nothing to wait for.
       if (early.readOnly && this.#dropEarlyField() && this.controller) focusText(this.controller);
       return;
@@ -371,8 +376,11 @@ export class MolatBlockMenu extends EditorElement {
     handOver();
   }
 
-  /** Opens an unseen field in place of the edit's own, with the same text, and moves the focus there. */
-  #openEarlyField({ id, attrs }: Block, attr: string, { label, text, savesWhenLeft }: EditField): HTMLTextAreaElement {
+  /**
+   * Opens an unseen field in place of the edit's own, with the same text, and moves the focus there. `leave` takes it
+   * away, with or without saving, and moves the focus to the text.
+   */
+  #openEarlyField({ id, attrs }: Block, attr: string, { label, text, savesWhenLeft }: EditField): { field: HTMLTextAreaElement; leave(saves: boolean): void } {
     this.#dropEarlyField();
     const field = this.ownerDocument.createElement("textarea");
     const before = text?.(attrs) ?? "";
@@ -385,11 +393,17 @@ export class MolatBlockMenu extends EditorElement {
     const line = this.controller && attr === "caption" && blockElement(this.controller, id)?.querySelector("figcaption");
     const { left, top, width, height } = (line || this.#anchorBox).getBoundingClientRect();
     Object.assign(field.style, { position: "fixed", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, margin: "0", border: "0", padding: "0", opacity: "0", pointerEvents: "none" });
+    // Typing again after Tab, the person is still in the field.
+    for (const type of ["input", "compositionstart"]) field.addEventListener(type, () => delete field.dataset.isTabbed);
     const end = (saves: boolean) => {
       if (this.#earlyField !== field) return;
       this.#dropEarlyField();
       const typed = field.value.replace(/\s+/g, " ").trim();
       if (saves && typed !== before && this.controller) runEdit(this.controller, "setBlockAttrs", { blockId: id, attrs: { [attr]: typed || null } });
+    };
+    const leave = (saves: boolean) => {
+      end(saves);
+      if (this.controller) focusText(this.controller);
     };
     field.addEventListener("compositionstart", () => (field.dataset.isComposing = "true"));
     field.addEventListener("compositionend", () => delete field.dataset.isComposing);
@@ -400,17 +414,20 @@ export class MolatBlockMenu extends EditorElement {
     field.addEventListener("keydown", (event) => {
       if (event.isComposing) return;
       // Tab would leave a popover's field before there is anything in it to go to. If it never comes, Tab leaves and saves.
-      if (event.key === "Tab" && !savesWhenLeft) return field.dataset.isAlone ? end(true) : event.preventDefault();
+      if (event.key === "Tab" && !savesWhenLeft) {
+        if (field.dataset.isAlone) return end(true);
+        field.dataset.isTabbed = "true";
+        return event.preventDefault();
+      }
       if (event.key !== "Enter" && event.key !== "Escape") return;
       event.preventDefault();
       if (this.#earlyField !== field) return;
-      end(event.key === "Enter" || !!savesWhenLeft);
-      if (this.controller) focusText(this.controller);
+      leave(event.key === "Enter" || !!savesWhenLeft);
     });
     this.append(field);
     this.#earlyField = field;
     field.focus({ preventScroll: true });
-    return field;
+    return { field, leave };
   }
 
   /** Takes the field away without saving. Returns whether there was one. */
