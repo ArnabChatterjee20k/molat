@@ -53,6 +53,13 @@ interface OpenElement {
   children: XmlNode[];
 }
 
+/** The text of an XML file: UTF-8, or UTF-16 with a byte order mark. */
+export function decodeXmlBytes(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
 /** Parses an XML document and returns its root element. */
 export function parseXml(source: string): XmlElement {
   let pos = 0;
