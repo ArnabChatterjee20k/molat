@@ -9,6 +9,7 @@ import { block, code, doc, h, image, li, p, t, ul, unwrap } from "./docs.ts";
 const spec = defaultSchema.spec;
 const column = (...children: Block[]): Block => block("layout_column", children);
 const columns = (...children: Block[]): Block => block("column_layout", children);
+const equation = (tex: string): Block => ({ ...image({ tex }), type: "math_block" });
 /** The document as nested text: `columns(column("a") column("b"))`. */
 const outline = (blocks: readonly Block[]): string =>
   blocks.map((b) => (b.children ? `${b.type}(${outline(b.children)})` : b.content ? JSON.stringify(b.content.map((i) => ("text" in i ? i.text : i.type)).join("")) : b.type)).join(" ");
@@ -31,7 +32,7 @@ describe("columns", () => {
       [column(p()), column(p())],
       [column(p(t("a")))],
       [column(p(t("a"))), column(h(2, t("b")), code("<!-- /block:layout_column -->\n", "html")), column(ul(li(p(t("c"))))), column(image({ src: "https://a.b/c.png" })), column(p(t("<!-- block:column_layout -->")))],
-      [column(p(t("a "), { type: "math", attrs: { tex: "x^2" } }), block("math_block", undefined, { tex: "\\frac{a}{b}\n+ c" })), column(block("math_block", undefined, { tex: "a\n\nb" }))],
+      [column(p(t("a "), { type: "math", attrs: { tex: "x^2" } }), equation("\\frac{a}{b}\n+ c")), column(equation("a\n\nb"))],
       [column(block("callout", [p(t("a"))], { tone: "tip" }), p(t("b"))), column(block("blockquote", [p(t("d"))]))],
     ].map((children) => doc(p(t("before")), columns(...children), columns(column(p(t("next"))), column(p())), p(t("after"))));
     for (const one of written) {
