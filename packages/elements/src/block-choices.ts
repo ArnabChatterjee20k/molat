@@ -102,6 +102,16 @@ export const calloutChoice: BlockChoice = {
   current: { name: "callout" },
 };
 
+/** Makes the selected blocks a toggle, the first of them its title. Also in another toggle, where it starts one inside it. */
+export const toggleChoice: BlockChoice = {
+  value: "toggle",
+  label: "Toggle",
+  keywords: ["collapse", "expand", "details", "accordion", "fold", "hide", "faq"],
+  glyph: "▸",
+  command: "toggleContainer",
+  args: { type: "toggle", nests: true },
+};
+
 /** Puts the selected blocks in the first of this many columns. In columns already, gives them this many. */
 const columnsChoice = (count: number): BlockChoice => ({
   value: `columns-${count}`,
@@ -127,6 +137,7 @@ export const slashChoices: readonly BlockChoice[] = [
   ...headingChoices,
   quoteChoice,
   calloutChoice,
+  toggleChoice,
   codeBlockChoice,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),

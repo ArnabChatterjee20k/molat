@@ -178,3 +178,12 @@ test("an app's own block with the name of a media block keeps its text and block
     expect(fromHTML(toHTML(doc), schema)).toEqual({ ok: true, value: doc });
   }
 });
+
+test.each(types)("a %s in a toggle, under its title or as it, reads back as it was written", (type) => {
+  const title: Block = { id: "t", type: "paragraph", content: [{ text: "More" }] };
+  for (const children of [[title, media(type, { name: "a.b", caption: "C" }), after], [media(type, { name: "a.b" }), after]]) {
+    const doc = { blocks: [{ id: "g", type: "toggle", children }] };
+    expect(readHTML(toHTML(doc))).toEqual(doc);
+    expect(readMarkdown(toMarkdown(doc, { ids: true }))).toEqual(doc);
+  }
+});

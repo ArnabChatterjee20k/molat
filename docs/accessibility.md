@@ -76,7 +76,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Shift+8 | Bulleted list (again: back to a paragraph) |
 | Mod+Shift+7 | Numbered list |
 | Mod+Shift+9 | To-do list |
-| Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. Outside a to-do list: Enter |
+| Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. In a toggle: opens or closes it. Anywhere else: Enter |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
 | Mod+F | Opens the [find bar](#find-bar) (when the page has one for this editor), with the selected text to find |
 | Mod+Alt+F | Opens the find bar with the replace field |

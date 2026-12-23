@@ -1,6 +1,6 @@
 import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
-import { isMediaType, isSafeMediaSrc, mediaName, mediaSize, mediaTypes } from "@molat/engine";
+import { isMediaType, isSafeMediaSrc, mediaName, mediaSize, mediaTypes, TOGGLE } from "@molat/engine";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, MediaType, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
 import { finishDrafts, lacksAttr, maxDepth, ReadFailure, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
@@ -208,6 +208,7 @@ class HtmlReader {
     else if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (name === "figure") return this.figure(element, marks);
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
+    else if (name === "details" && own(this.schema?.blocks, TOGGLE)?.kind === "container") drafts = this.toggle(element, marks);
     else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
     else if (name === "blockquote") drafts = [{ type: "blockquote", children: this.blocks(element.children, marks) }];
     else if (name === "ul" || name === "ol") drafts = [this.list(element, marks)];
@@ -309,6 +310,27 @@ class HtmlReader {
     }
     if (kind === "atom") return { type, ...attrs };
     return { type, ...attrs, children: this.blocks(element.children, marks) };
+  }
+
+  /** `<details>`: its `<summary>` is the title, wherever it stands; without one, its first block is. None when it is empty. */
+  private toggle(element: Element, marks: readonly Mark[]): Draft[] {
+    const summary = element.children.find((child): child is Element => isTag(child) && child.name === "summary");
+    const body = this.blocks(summary ? element.children.filter((child) => child !== summary) : element.children, marks);
+    const title = summary ? this.summary(summary, marks) : [];
+    const children = title.length === 0 ? body : [...title, ...body];
+    return children.length > 0 || element.attribs["data-block-id"] !== undefined ? [withIdentity({ type: TOGGLE, children }, element)] : [];
+  }
+
+  /** A toggle's title: the blocks in it, such as a heading, or its text, kept when it is empty. */
+  private summary(element: Element, outerMarks: readonly Mark[]): Draft[] {
+    const marks = this.marksOf(element, outerMarks);
+    if (this.holdsBlocks.has(element)) {
+      const blocks = this.blocks(element.children, marks);
+      if (blocks.length > 0) return blocks;
+    }
+    const titled = this.textBlocks("paragraph", undefined, this.content(element.children, marks).pieces, true);
+    withIdentity(titled[0]!, element);
+    return titled;
   }
 
   private textElement(element: Element, marks: readonly Mark[]): Draft[] {

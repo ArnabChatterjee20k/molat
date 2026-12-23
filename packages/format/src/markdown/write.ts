@@ -1,9 +1,11 @@
 import { resolveChartSources } from "@molat/charts";
-import { calloutTone, findBlockSuggestions, isCalloutTone, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, defaultSchema, findBlockSuggestions, isCalloutTone, isTextRun, partsOfToggle, TOGGLE, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { isPortableId, writeColumnsComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
-import { dataAttrs, dataExtra, escapeHtmlAttr, isMediaBlock, markHtml, mediaHtml, runExtraHtml } from "../tags.ts";
+import { dataAttrs, dataExtra, escapeHtmlAttr, isMediaBlock, markHtml, mediaHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
+import { readHtmlDrafts } from "../html/read.ts";
+import { writeInlineHtml } from "../html/write.ts";
 import { blockTypeToken, idsToken, suggestionTokens } from "./block-comment.ts";
 import { calloutMarker, readCalloutMarker } from "./callout-marker.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
@@ -66,6 +68,7 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   heading: ["level"],
   blockquote: noAttrs,
   callout: ["tone"],
+  toggle: noAttrs,
   bullet_list: noAttrs,
   ordered_list: ["start"],
   task_list: noAttrs,
@@ -160,7 +163,8 @@ class MarkdownWriter {
       const isCheckbox = line !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(line);
       if (line !== null && !isCheckbox && (isPlainLine(line) || readsAsParagraphLine(line))) return [line];
     }
-    if (!isNative(block, parentType)) return this.fallback(block, path);
+    // A suggestion on a toggle's title needs the comment that only the fallback syntax has room for.
+    if (!isNative(block, parentType) || (block.type === TOGGLE && this.namedIds && block.children![0]!.suggestion)) return this.fallback(block, path);
     const id = this.idComment(path);
     switch (block.type) {
       case "paragraph": {
@@ -205,6 +209,8 @@ class MarkdownWriter {
         return this.quote(block, path);
       case "callout":
         return this.callout(block, path);
+      case "toggle":
+        return this.toggle(block, path);
       case "bullet_list":
       case "ordered_list":
       case "task_list":
@@ -230,6 +236,18 @@ class MarkdownWriter {
     // Right after the marker a line of plain words is a paragraph; anything else could join the marker's line into something else.
     const isPlainText = callout.children![0]!.type === "paragraph" && /^[\p{L}\p{N}]/u.test(lines[0]!);
     return [...(names ? [names] : []), ...quoted([calloutMarker(calloutTone(callout.attrs)), ...(isPlainText ? [] : [""]), ...lines])];
+  }
+
+  /**
+   * `<details>` with its title as `<summary>`, then the blocks under it as Markdown, each part ended by the blank line that
+   * ends an HTML block. The toggle's names go on a line before it, and the title's id on its own tag.
+   */
+  private toggle(toggle: Block, path: readonly Block[]): string[] {
+    const { title, body } = partsOfToggle(toggle);
+    const names = this.idComment(path);
+    const titleId = this.withIds || this.namedIds?.has(title!.id) ? title!.id : null;
+    const inside = this.blocks(body, toggle.type, []);
+    return [...(names ? [names] : []), "<details>", summaryOf(title!, titleId)!, "", ...inside, ...(inside.length ? [""] : []), "</details>"];
   }
 
   private list(list: Block, path: readonly Block[], alternate: boolean): string[] {
@@ -389,6 +407,8 @@ function isNative(block: Block, parentType: string | null): boolean {
       return hasChildren(block);
     case "callout":
       return hasChildren(block) && (attrs.tone === undefined || isCalloutTone(attrs.tone));
+    case "toggle":
+      return hasChildren(block) && summaryOf(block.children![0]!) !== null;
     case "bullet_list":
     case "ordered_list":
     case "task_list":
@@ -407,6 +427,20 @@ function isNative(block: Block, parentType: string | null): boolean {
     default:
       return false;
   }
+}
+
+/** A toggle's title as the one-line `<summary>` that reads back as it, or null when it isn't text that can be one: the fallback syntax keeps that. */
+function summaryOf(title: Block, id: BlockId | null = null): string | null {
+  if ((title.type !== "paragraph" && title.type !== "heading") || !isNative(title, TOGGLE)) return null;
+  // Review marks are written in Molat Markdown's own syntax, which HTML can't hold.
+  if (title.content!.some((inline) => inline.marks?.some((mark) => reviewMarkHtml(mark) !== null))) return null;
+  const html = writeInlineHtml(title.content!);
+  if (html.includes("\n")) return null;
+  const level = title.type === "heading" ? headingLevelOf(title.attrs) : null;
+  const name = id === null ? "" : ` data-block-id="${escapeHtmlAttr(id)}"`;
+  const summary = level === null ? `<summary${name}>${html}</summary>` : `<summary><h${level}${name}>${html}</h${level}></summary>`;
+  const read = readHtmlDrafts(`<details>${summary}</details>`, defaultSchema.spec)[0]?.children?.[0];
+  return read?.type === title.type && stableJson(normalizeInlines(read.content ?? [])) === stableJson(normalizeInlines(title.content!)) ? summary : null;
 }
 
 function hasChildren(block: Block): boolean {

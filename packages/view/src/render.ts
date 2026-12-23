@@ -4,6 +4,7 @@ import { renderCallout } from "./callout.ts";
 import { renderContents } from "./contents.ts";
 import { renderImage } from "./image.ts";
 import { renderColumn, renderColumns } from "./columns.ts";
+import { renderToggle } from "./toggle.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { renderFile, renderPlayer } from "./media.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
@@ -120,6 +121,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   table_of_contents: renderContents,
   column_layout: renderColumns,
   layout_column: renderColumn,
+  toggle: renderToggle,
   bullet_list: (_b, d) => ({ dom: element(d, "ul") }),
   ordered_list: (b, d) => {
     const ol = element(d, "ol");

@@ -15,7 +15,7 @@ const optionalString: AttrSpec = { default: null, validate: isStringOrNull };
 
 const mediaAttrs: Record<string, AttrSpec> = { src: requiredString, name: optionalString, caption: optionalString };
 
-const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "video_player", "audio_player", "file_download", "table", "callout", "table_of_contents"];
+const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "video_player", "audio_player", "file_download", "table", "callout", "toggle", "table_of_contents"];
 const isPositiveInteger = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
 const flag: AttrSpec = { default: false, validate: (value) => typeof value === "boolean" };
 // A cell names the table_column it starts in; its place in the row follows that column (see tableGrid).
@@ -38,6 +38,8 @@ export const defaultSchemaSpec: SchemaSpec = {
     blockquote: { kind: "container", children: flowBlocks },
     // A tone this version doesn't know (from a newer one) is kept, and shows as a note: see calloutTone.
     callout: { kind: "container", children: flowBlocks, attrs: { tone: { default: "note", validate: isWord } } },
+    // Its first child is the title: see toggle.ts.
+    toggle: { kind: "container", children: flowBlocks },
     // Two to four columns side by side: see columns.ts. Only at the top level, so never one in another.
     column_layout: { kind: "container", children: ["layout_column"] },
     layout_column: { kind: "container", children: flowBlocks },

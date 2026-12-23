@@ -3,7 +3,7 @@
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, mediaAsText, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, mediaAsText, partsOfToggle, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
 import { withCaptionParagraphs } from "../captions.ts";
 import { checkExportSize } from "../export-size.ts";
 import { withNestingCapped } from "../nesting.ts";
@@ -301,6 +301,14 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
         const inset = deeper(left, quoteStep);
         line([{ text: calloutTones[calloutTone(block.attrs)] }], { left: inset, isBold: true });
         pushAll(block.children ?? [], { left: inset, level, isQuote });
+        break;
+      }
+      case "toggle": {
+        // Everything shows: the title in bold, and what is under it set in.
+        const { title, body } = partsOfToggle(block);
+        pushAll(body, { left: deeper(left, quoteStep), level, isQuote });
+        if (title?.type === "paragraph") line(title.content ?? [], { isBold: true });
+        else if (title) pushAll([title], { left, level, isQuote });
         break;
       }
       case "bullet_list":

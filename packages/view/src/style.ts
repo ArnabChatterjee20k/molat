@@ -20,6 +20,21 @@ const CSS = `
 .molat-view [data-callout-tone] > div > :first-child { margin-block-start: 0; }
 .molat-view [data-callout-tone] > div > :last-child { margin-block-end: 0; }
 .molat-view .molat-file svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.molat-view [data-type="toggle"] { --molat-toggle-title-size: 1; position: relative; margin-block: 0.75em; padding-inline-start: 1.5em; }
+.molat-view [data-type="toggle"]:has(> div > h1:first-child) { --molat-toggle-title-size: 2; }
+.molat-view [data-type="toggle"]:has(> div > h2:first-child) { --molat-toggle-title-size: 1.5; }
+.molat-view [data-type="toggle"]:has(> div > h3:first-child) { --molat-toggle-title-size: 1.17; }
+.molat-view [data-type="toggle"] > div > :first-child { margin-block-start: 0; }
+.molat-view [data-type="toggle"] > div > :last-child, .molat-view [data-toggle-open="false"] > div > :first-child { margin-block-end: 0; }
+.molat-view [data-toggle-open="false"] > div > :not(:first-child) { display: none; }
+.molat-view .molat-toggle-button { position: absolute; inset-inline-start: -0.125em; top: 0; box-sizing: border-box; width: 1.5em; height: calc(1lh * var(--molat-toggle-title-size)); margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; line-height: inherit; cursor: pointer; opacity: 0.7; user-select: none; }
+.molat-view [data-toggle-open="false"]:has(> div > :not(:first-child)[data-suggested-change], > div > :not(:first-child) :is([data-suggested-change], ins, del)) > .molat-toggle-button::after { content: ""; position: absolute; inset-block-start: 0.1em; inset-inline-end: 0.1em; width: 0.375em; height: 0.375em; border-radius: 50%; background-color: var(--molat-insertion-color, var(--molat-view-insertion-color)); forced-color-adjust: none; }
+.molat-view .molat-toggle-button:focus-visible { opacity: 1; outline: 2px solid Highlight; }
+@media (hover: hover) { .molat-view .molat-toggle-button:hover { opacity: 1; background-color: color-mix(in srgb, currentColor 10%, transparent); } }
+.molat-view .molat-toggle-button::before, .molat-view [data-type="toggle"]:not([data-toggle-open])::before { content: ""; position: absolute; width: 0.5em; height: 0.6em; background-color: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); forced-color-adjust: none; }
+.molat-view .molat-toggle-button::before { inset: 0; margin: auto; }
+.molat-view [data-type="toggle"]:not([data-toggle-open])::before { inset-inline-start: 0.375em; top: calc((1lh * var(--molat-toggle-title-size) - 0.6em) / 2); }
+.molat-view [data-toggle-open="true"] > .molat-toggle-button::before, .molat-view [data-type="toggle"]:not([data-toggle-open])::before { transform: rotate(90deg); }
 .molat-view pre[data-type="code_block"] { white-space: pre-wrap; padding: 1em; border-radius: 8px; background-color: color-mix(in srgb, currentColor 5%, transparent); }
 ::highlight(molat-code-comment) { color: var(--molat-code-comment, light-dark(#5c6370, #a9b0bd)); }
 ::highlight(molat-code-keyword) { color: var(--molat-code-keyword, light-dark(#8a2bb0, #d6a5ff)); }
