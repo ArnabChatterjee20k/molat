@@ -1,6 +1,6 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
-import { tableGrid, type GridCell, type TableGrid } from "@molat/engine";
+import { calloutTone, calloutTones, tableGrid, type GridCell, type TableGrid } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
 import { colors, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
@@ -36,7 +36,7 @@ export interface Fragment {
   /** Set on a heading's first line: becomes an outline entry. */
   readonly heading?: { readonly level: number; readonly title: string };
   /** Quote bars beside this fragment; a bar that `joinsAbove` also fills the space above it. */
-  readonly quoteBars: readonly { readonly x: number; readonly quote: number; readonly joinsAbove: boolean }[];
+  readonly quoteBars: readonly { readonly x: number; readonly quote: number; readonly color: Rgb; readonly joinsAbove: boolean }[];
   /** Baseline of the first line, for placing a list marker beside it. */
   readonly baseline?: number;
   /** Set on the body rows of a table that has header rows: a page that starts with this fragment repeats them first. */
@@ -104,8 +104,9 @@ export const maxVisibleNesting = 8;
 
 interface QuoteBar {
   readonly x: number;
-  /** Which blockquote the bar belongs to, so it joins the bar above only within the same quote. */
+  /** Which blockquote or callout the bar belongs to, so it joins the bar above only within the same one. */
   readonly quote: number;
+  readonly color: Rgb;
 }
 
 interface Flow {
@@ -220,16 +221,22 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
       return;
     case "blockquote": {
       const node = child(parent, "BlockQuote");
-      const indent = indentWithin(place, spacing.quoteIndent * size, size);
-      const inner: Place = {
-        ...place,
-        x: place.x + indent,
-        width: place.width - indent,
-        nesting: place.nesting + 1,
-        quoteBars: indent > 0 ? [...place.quoteBars, { x: place.x + 1.5, quote: ++flow.quoteCount }] : place.quoteBars,
-        color: colors.muted,
-      };
+      const inner: Place = { ...besideBar(place, flow, size, colors.quoteBar), color: colors.muted };
       flow.gap = Math.max(flow.gap, spacing.quoteBefore * size);
+      const children = block.children ?? [];
+      if (children.length === 0) layoutBlock({ id: `${block.id}/empty`, type: "paragraph" }, inner, flow, node);
+      for (const childBlock of children) layoutBlock(childBlock, inner, flow, node);
+      flow.gap = Math.max(flow.gap, spacing.quoteAfter * size);
+      return;
+    }
+    case "callout": {
+      const node = child(parent, "Div");
+      const tone = calloutTone(block.attrs);
+      const inner = besideBar(place, flow, size, colors.callout[tone]);
+      flow.gap = Math.max(flow.gap, spacing.quoteBefore * size);
+      const label: TextBlockStyle = { ...bodyStyle(inner, size), bold: true, color: colors.callout[tone] };
+      pushLines(flow, inner, lines([{ text: calloutTones[tone] }], label, inner, flow), child(node, "P"), { before: 0, after: spacing.quoteBefore * size });
+      flow.keepNext = true;
       const children = block.children ?? [];
       if (children.length === 0) layoutBlock({ id: `${block.id}/empty`, type: "paragraph" }, inner, flow, node);
       for (const childBlock of children) layoutBlock(childBlock, inner, flow, node);
@@ -250,6 +257,18 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
       else if (block.children) for (const childBlock of block.children) layoutBlock(childBlock, place, flow, parent);
       return;
   }
+}
+
+/** The place beside a new bar at the left of `place`: a quote's or a callout's. */
+function besideBar(place: Place, flow: Flow, size: number, color: Rgb): Place {
+  const indent = indentWithin(place, spacing.quoteIndent * size, size);
+  return {
+    ...place,
+    x: place.x + indent,
+    width: place.width - indent,
+    nesting: place.nesting + 1,
+    quoteBars: indent > 0 ? [...place.quoteBars, { x: place.x + 1.5, quote: ++flow.quoteCount, color }] : place.quoteBars,
+  };
 }
 
 /** How far nested content moves right: a full step for the first `maxVisibleNesting` levels while the column stays at least 8 ems wide, then nothing. */
@@ -680,7 +699,7 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
               x2: bar.x,
               y2: dy + item.fragment.height,
               width: 2.5,
-              color: colors.quoteBar,
+              color: bar.color,
               isArtifact: true,
             };
             layers.push({ node: null, paints: [barPaint] });

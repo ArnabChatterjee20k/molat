@@ -28,6 +28,7 @@ declare module "vue" {
     "molat-comment-popover": ElementComponent<"molat-comment-popover">;
     "molat-comment-panel": ElementComponent<"molat-comment-panel">;
     "molat-slash-menu": ElementComponent<"molat-slash-menu">;
+    "molat-block-menu": ElementComponent<"molat-block-menu">;
     "molat-table-menu": ElementComponent<"molat-table-menu">;
     "molat-presentation": ElementComponent<"molat-presentation">;
   }

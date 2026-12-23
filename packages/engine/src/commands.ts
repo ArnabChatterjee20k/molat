@@ -43,7 +43,11 @@ export interface CommandArgs {
   removeMark: { readonly type: string; readonly attrs?: Attrs };
   setBlockType: { readonly type: string; readonly attrs?: Attrs };
   toggleList: { readonly type: string };
-  toggleContainer: { readonly type: string };
+  /**
+   * Puts the selected blocks in a container of `type` with `attrs`, or takes them out of the one they are in. When they are
+   * in one with other `attrs`, sets those instead. With `containerId`, acts on that container: sets its attrs, or takes everything out of it.
+   */
+  toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId };
   /** Ticks or unticks the to-do items of the selection, or `blockId`. Ticks all of them unless all are ticked. */
   toggleChecked: { readonly blockId?: BlockId } | undefined;
   indent: undefined;
@@ -1629,6 +1633,12 @@ function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[], repl
   }
 }
 
+/** Whether a block has these attrs, its defaults counted. */
+function hasAttrs(d: Draft, target: Block, attrs: Attrs): boolean {
+  const spec = specOf(d, target.type);
+  return Object.entries(attrs).every(([key, value]) => attrsEqual({ v: ownValue(target.attrs, key) ?? ownValue(spec?.attrs, key)?.default ?? null }, { v: value }));
+}
+
 function canHold(d: Draft, containerId: BlockId | null, type: string): boolean {
   if (containerId === null) return d.state.schema.topLevel.has(type);
   return specOf(d, shellOf(view(d), containerId)!.type)?.children?.includes(type) ?? false;
@@ -1645,12 +1655,29 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   if (typeof type !== "string" || !types.includes(type)) {
     return badArgs("toggleContainer", `${JSON.stringify(type)} is not a container type it can wrap blocks in.`, `Use one of: ${types.join(", ")}. Lists use toggleList.`);
   }
-  const ids = selectedBlocks(d).filter((id) => isKept(d, id));
+  const attrs = args.attrs;
+  if (attrs !== undefined && (typeof attrs !== "object" || attrs === null || Array.isArray(attrs))) {
+    return badArgs("toggleContainer", "attrs must be an object.", 'Pass { type, attrs: { ... } }, or leave attrs out.');
+  }
+  const containerId = args.containerId;
+  if (containerId !== undefined && (typeof containerId !== "string" || blockOf(view(d), containerId)?.type !== type || !isKept(d, containerId))) {
+    return badArgs("toggleContainer", `containerId must be the id of a ${type}.`, "Pass the id of a container of that type in the document, or leave it out.");
+  }
+  const ids = containerId !== undefined ? [containerId] : selectedBlocks(d).filter((id) => isKept(d, id));
   if (ids.length === 0) return notApplicable("No block is selected.");
-  refuseJoinedElsewhere(d, ids);
+  refuseJoinedElsewhere(d, containerId === undefined ? ids : keptChildren(d, block(d, containerId)).map((child) => child.id));
   const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
   const replaced = new Map<BlockId, BlockId[]>();
   const owners = ids.map((id) => nearestOfType(d, id, type));
+  if (attrs !== undefined && owners.every((owner) => owner !== null)) {
+    const changing = [...new Set(owners as BlockId[])].filter((id) => !hasAttrs(d, block(d, id), attrs as Attrs));
+    if (changing.length > 0) {
+      for (const id of changing) step(d, { type: "set_block", blockId: id, attrs: { ...block(d, id).attrs, ...(attrs as Attrs) } });
+      return;
+    }
+    // Asked for by id, the container is to have these attrs, and does.
+    if (containerId !== undefined) return;
+  }
   if (owners.every((owner) => owner !== null)) {
     // A container inside another one being lifted moves out with it, so each block leaves one level:
     // group the blocks by the outermost lifted container they are in, and lift each group once.
@@ -1686,7 +1713,7 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
     const { start, end } = childRange(d, container, ids);
     const wrapped = siblingsOf(view(d), container).slice(start, end + 1).filter((child) => !(d.suggest && isGone(child)));
     const wrapperId = newBlockId(d);
-    step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, children: [] } });
+    step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, ...(attrs === undefined ? {} : { attrs: attrs as Attrs }), children: [] } });
     let index = 0;
     for (const child of wrapped) {
       // Only a plain container of the same type merges in; one with attrs or unknown fields stays nested.
@@ -3353,9 +3380,7 @@ export function isActive(state: EditorState, name: string, attrs?: Attrs): boole
     while (current !== null) {
       const b = block(d, current);
       if (b.type === name) {
-        const spec = specOf(d, b.type);
-        const matches = Object.entries(attrs ?? {}).every(([key, value]) => attrsEqual({ v: ownValue(b.attrs, key) ?? ownValue(spec?.attrs, key)?.default ?? null }, { v: value }));
-        if (matches) return true;
+        if (hasAttrs(d, b, attrs ?? {})) return true;
       }
       current = parentOf(d, current);
     }

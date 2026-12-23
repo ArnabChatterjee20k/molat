@@ -53,6 +53,7 @@ const welcome: Doc = {
         { id: "tip-undo", type: "list_item", children: [{ id: "tip-undo-text", type: "paragraph", content: [{ text: "Undo only takes back your own edits." }] }] },
       ],
     },
+    { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
   ],
 };
@@ -85,7 +86,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
   element.assets = assets;
   element.documentId = documentId;
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-chart-panel")) {
     control.controller = editor;
   }
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).

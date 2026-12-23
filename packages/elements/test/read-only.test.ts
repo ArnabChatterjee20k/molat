@@ -25,7 +25,7 @@ const doc: Doc = {
   ],
 };
 
-const controls = ["toolbar", "bubble-menu", "link-popover", "table-menu", "suggestion-card", "suggestions-panel"];
+const controls = ["toolbar", "bubble-menu", "link-popover", "table-menu", "block-menu", "suggestion-card", "suggestions-panel"];
 
 async function page(attributes = ""): Promise<{ editor: Editor; element: MolatEditor; root: HTMLElement; select(selection: Selection): Promise<void> }> {
   const editor = createEditor({ doc, blocks: [chartBlock], actor: user });

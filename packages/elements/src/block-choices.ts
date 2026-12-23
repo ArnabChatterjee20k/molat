@@ -82,6 +82,17 @@ export const quoteChoice: BlockChoice = {
   current: { name: "blockquote" },
 };
 
+/** Puts the selected blocks in a callout, or takes them out of the one they're in. Its menu sets the tone. */
+export const calloutChoice: BlockChoice = {
+  value: "callout",
+  label: "Callout",
+  keywords: ["note", "tip", "important", "warning", "caution", "info", "alert", "admonition"],
+  glyph: "!",
+  command: "toggleContainer",
+  args: { type: "callout" },
+  current: { name: "callout" },
+};
+
 export const listChoices: readonly BlockChoice[] = [
   list("bullet_list", "Bulleted list", "•", ["bullet", "unordered", "ul"]),
   list("ordered_list", "Numbered list", "1.", ["ordered", "numbered", "ol"]),
@@ -96,6 +107,7 @@ export const slashChoices: readonly BlockChoice[] = [
   paragraphChoice,
   ...headingChoices,
   quoteChoice,
+  calloutChoice,
   codeBlockChoice,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),

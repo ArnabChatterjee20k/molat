@@ -2,7 +2,7 @@
 import type { BlockSpec, SchemaSpec } from "@molat/engine";
 
 const flow = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout", "embed"];
-const itemChildren = ["paragraph", "heading", "bullet_list", "ordered_list", "task_list", "code_block", "blockquote", "horizontal_rule", "image"];
+const itemChildren = ["paragraph", "heading", "bullet_list", "ordered_list", "task_list", "code_block", "blockquote", "horizontal_rule", "image", "callout"];
 const cell: BlockSpec = { kind: "container", children: ["paragraph"], attrs: { column: { default: null }, colspan: { default: 1 }, rowspan: { default: 1 } } };
 
 export const schema: SchemaSpec = {
@@ -24,7 +24,7 @@ export const schema: SchemaSpec = {
     table_row: { kind: "container", children: ["table_header", "table_cell"], attrs: { header: { default: false } } },
     table_header: cell,
     table_cell: cell,
-    callout: { kind: "container", children: ["paragraph", "bullet_list"], attrs: { tone: { default: "info" } } },
+    callout: { kind: "container", children: flow, attrs: { tone: { default: "note" } } },
     embed: { kind: "atom", attrs: { url: {} } },
   },
   marks: {
