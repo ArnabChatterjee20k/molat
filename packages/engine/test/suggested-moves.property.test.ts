@@ -160,9 +160,12 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
   if (edit.command === "splitBlock" && isSuggesting && joinedFrom(doc, texts[first]!.id).length > 1) return null;
   const isRange = edit.command === "toggleContainer" || edit.command === "toggleList" || edit.command === "deleteSelection" || edit.command === "indent" || edit.command === "outdent";
   const head = isRange ? point(Math.min(first + (edit.to % 3), texts.length - 1)) : anchor;
-  // A range that also takes a line which already joined this one, out of an item with a sub-list, leaves that item without a line (#659).
-  const joined = isSuggesting && isRange && head.blockId !== anchor.blockId ? joinedFrom(doc, texts[first]!.id).slice(1).map((block) => block.id) : [];
-  if (edit.command === "deleteSelection" && all(doc.blocks).some((block) => block.type === "list_item" && block.children!.length > 1 && joined.includes(block.children![0]!.id))) return null;
+  // Taking away a line together with one that joined it, out of an item with a sub-list, leaves that item without a line (#659).
+  const leavesItemWithoutLine = (id: string): boolean => {
+    const joined = isSuggesting ? joinedFrom(doc, id).slice(1).map((block) => block.id) : [];
+    return joined.length > 0 && all(doc.blocks).some((block) => block.type === "list_item" && block.children!.length > 1 && joined.includes(block.children![0]!.id));
+  };
+  if (edit.command === "deleteSelection" && head.blockId !== anchor.blockId && leavesItemWithoutLine(texts[first]!.id)) return null;
   const editor = createEditor({ doc, actor, now: () => 0, selection: { kind: "text", anchor, head } });
   if (isSuggesting) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
   const apply = (ops: Operation[]) => editor.apply({ ops, actor });
@@ -188,6 +191,7 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
           const inside = new Set(all([all(doc.blocks).find((block) => block.id === target.id)!]).map((block) => block.id));
           if ([...textBlocks({ blocks: [target] })].some((text) => joinedFrom(doc, text.id).some((part) => !inside.has(part.id)))) return null;
         }
+        if (target.content && leavesItemWithoutLine(target.id)) return null;
         // What reads as one block once accepted is removed block by block.
         const parts = isSuggesting && target.content ? joinedFrom(doc, target.id) : [target];
         return apply(parts.map((block) => ({ type: "remove_block", blockId: block.id })));

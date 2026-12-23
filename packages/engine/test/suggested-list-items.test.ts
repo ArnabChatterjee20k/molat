@@ -58,7 +58,7 @@ function resolve(doc: Doc, accept: boolean, suggestions = idsOf(doc)): Doc {
 
 const withoutIds = (doc: Doc): unknown => JSON.parse(JSON.stringify(doc.blocks, (key, value: unknown) => (key === "id" ? undefined : value)));
 
-const caret = (at: string, offset = 0): Step => [{ at, offset }];
+const caret = (at: string, offset = 0): readonly [{ at: string; offset: number }] => [{ at, offset }];
 
 describe("a suggested change to a list item", () => {
   const cases: [string, Doc, Step[]][] = [
@@ -159,6 +159,22 @@ describe("a suggested change to a list item", () => {
     for (const [at, command] of [["papaya", "indent"], ["bean", "outdent"]] as const) {
       take(editor, [caret(at)]);
       expect(editor.run(command), command).toMatchObject({ ok: false, error: { code: "suggestion_unsupported", message: expect.stringContaining("suggested to join a block in another container") } });
+      expect(editor.doc).toEqual(before);
+    }
+  });
+});
+
+describe("two joins around one sub-list", () => {
+  // Accepting them would nest the last sub-item differently depending on the order.
+  const outline = (): Doc => ({ blocks: [bullets("l", item("i1", p("apple", "apple"), bullets("n", item("n1", p("banana", "banana"), bullets("m", item("m1", p("bean", "bean")))), item("n2", p("pea", "pea"), bullets("k", item("k1", p("pear", "pear"))))))), p("end", "the end")] });
+
+  it("the second is refused with a reason, in either order", () => {
+    for (const [first, second] of [[["apple", 5], ["bean", 4]], [["bean", 4], ["apple", 5]]] as const) {
+      const editor = editorOn(outline(), true);
+      take(editor, [caret(first[0], first[1]), ["deleteForward"]]);
+      const before = editor.doc;
+      take(editor, [caret(second[0], second[1])]);
+      expect(editor.run("deleteForward")).toMatchObject({ ok: false, error: { code: "suggestion_unsupported", message: expect.stringContaining("suggested to join") } });
       expect(editor.doc).toEqual(before);
     }
   });

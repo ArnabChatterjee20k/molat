@@ -503,6 +503,7 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
     const joinOffset = lengthOf(d, targetId);
     const emptiedItem = itemStartingWith(d, sourceId);
     const pending = block(d, sourceId).suggestion;
+    if (emptiedItem !== null && pending?.kind !== "split" && !joinsAlready) refuseJoinAroundJoined(d, emptiedItem, targetId);
     step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
     removeEmptyAncestors(d, parentId);
     if (!blockOf(view(d), sourceId) && emptiedItem !== null && blockOf(view(d), emptiedItem)) {
@@ -517,6 +518,17 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   removeEmptyAncestors(d, parentId);
   if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, targetId);
   return { blockId: targetId, offset: joinOffset };
+}
+
+/**
+ * Refuses to suggest joining the line of an item with sub-items when another pending join moves the text it joins, or
+ * joins text to one of its sub-items: how deep the sub-items end up would depend on which is accepted first.
+ */
+function refuseJoinAroundJoined(d: Draft, itemId: BlockId, targetId: BlockId): void {
+  if (!keptChildren(d, block(d, itemId)).some((child) => specOf(d, child.type)?.list)) return;
+  const after = keptTextNear(view(d), itemId, "after");
+  const host = after?.suggestion?.kind === "join" ? joinHost(view(d), after) : undefined;
+  if (followsJoinedText(d, targetId) || (host && isWithin(view(d), host.id, itemId))) refuseAroundJoined();
 }
 
 /** The index of the block before `index`, or -1. A former place is none; while suggesting or resolving, what is suggested for removal is gone already. */
