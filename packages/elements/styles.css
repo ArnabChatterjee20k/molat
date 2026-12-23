@@ -983,7 +983,7 @@ molat-find-bar {
   color: var(--molat-text-muted);
 }
 
-.molat-chart-file {
+.molat-chart-file:not([hidden]) {
   display: flex;
   align-items: center;
   justify-content: space-between;
