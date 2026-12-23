@@ -19,6 +19,9 @@ declare global {
   const editor: engine.Editor;
   const agentTransaction: engine.TransactionInput;
   const editedText: string;
+  const editedByModel: string;
+  const element: embedsModule.MolatEmbed;
+  function log(actor: engine.Actor, transaction: engine.Transaction): void;
   function useDoc(doc: engine.Doc): void;
   const pollBlock: engine.BlockDefinition;
   const bytes: Uint8Array;
@@ -66,7 +69,8 @@ declare global {
   const keyA: CryptoKey;
   const keyB: CryptoKey;
 
-  // What the app shows.
+  // What the app does.
+  function save(doc: engine.Doc): void;
   function drawCursors(peers: readonly unknown[]): void;
   function showPeople(peers: readonly unknown[]): void;
   function showStatus(status: string): void;

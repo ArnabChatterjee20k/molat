@@ -10,25 +10,28 @@ export interface Example {
   readonly file: string;
   /** Where in the file: the line the code starts on, or the id of its element on a site page. */
   readonly at: string;
-  readonly language: "ts" | "tsx" | "js";
+  readonly language: "ts" | "tsx" | "js" | "jsx";
   readonly code: string;
 }
 
-const codeLanguages: ReadonlySet<string> = new Set(["ts", "tsx", "js"]);
+const codeLanguages: ReadonlyMap<string, Example["language"]> = new Map([["ts", "ts"], ["typescript", "ts"], ["tsx", "tsx"], ["js", "js"], ["javascript", "js"], ["jsx", "jsx"]]);
 
-/** What a block on a site page that isn't JavaScript or TypeScript starts with: a command, a request, JSON or Markdown. */
-const otherText = /^(?:git |npm |npx |docker |curl |POST |[A-Z_]+=|#|\{|a \{\+\+|\/\/ A text range|Read )/;
+/** What a block on a site page that isn't JavaScript or TypeScript starts with: a command, a request or Markdown. */
+const otherText = /^(?:git |npm |npx |docker |curl |POST |[A-Z_]+=|#|a \{\+\+)/;
 
 /** The fenced blocks of a Markdown file, with their language. */
 export function readMarkdownExamples(file: string, markdown: string): Example[] {
   const examples: Example[] = [];
   const lines = markdown.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    const language = /^```(\w*)/.exec(lines[i]!)?.[1];
-    if (language === undefined) continue;
+    const fence = /^(\s*)```(\w*)/.exec(lines[i]!);
+    if (!fence) continue;
     const start = ++i;
-    while (i < lines.length && !lines[i]!.startsWith("```")) i++;
-    if (codeLanguages.has(language)) examples.push({ file, at: String(start + 1), language: language as Example["language"], code: lines.slice(start, i).join("\n") });
+    while (i < lines.length && !lines[i]!.trimStart().startsWith("```")) i++;
+    const language = codeLanguages.get(fence[2]!);
+    // A fence in a list is indented, and so is its code.
+    const code = lines.slice(start, i).map((line) => (line.startsWith(fence[1]!) ? line.slice(fence[1]!.length) : line));
+    if (language) examples.push({ file, at: String(start + 1), language, code: code.join("\n") });
   }
   return examples;
 }
@@ -38,26 +41,48 @@ function markdownFiles(): string[] {
   return ["README.md", "site/setup.md", ...filesUnder(join(repoRoot, "docs")).map((path) => `docs/${path}`), ...readmes].filter((path) => path.endsWith(".md") && existsSync(join(repoRoot, path)));
 }
 
-function readSiteExamples(): Example[] {
-  const docs = join(repoRoot, "site", "docs");
-  return filesUnder(docs)
-    .filter((path) => path.endsWith(".html"))
-    .flatMap((path) => {
-      const page = readSitePage(docs, path);
-      return page.tags
-        .filter((tag) => tag.name === "pre")
-        .flatMap((tag): Example[] => {
-          const file = `site/docs/${path}`;
-          const id = tag.attrs.get("id");
-          const code = id === undefined ? undefined : textOf(page, id)?.trim();
-          if (id === undefined || code === undefined) throw new Error(`${file}: a <pre> has no id, so its example can't be checked`);
-          return code === "" || otherText.test(code) ? [] : [{ file, at: id, language: "ts", code }];
-        });
-    });
+/** The code in the `<script>` of an HTML example, on the lines it has there. */
+function scriptOf(html: string): string {
+  let isScript = false;
+  return html
+    .split("\n")
+    .map((line) => {
+      if (/^\s*<\/?script\b/.test(line)) isScript = !line.includes("</script");
+      else if (isScript) return line;
+      return "";
+    })
+    .join("\n");
+}
+
+/** The blocks of the site's pages: the examples, and where the ones are that hold something else. */
+function readSiteBlocks(): { examples: Example[]; others: string[] } {
+  const site = join(repoRoot, "site");
+  const examples: Example[] = [];
+  const others: string[] = [];
+  for (const path of filesUnder(site).filter((name) => name.endsWith(".html"))) {
+    const page = readSitePage(site, path);
+    for (const tag of page.tags) {
+      // An empty one is filled in by the build or by a script.
+      if (tag.name !== "pre" || page.html.startsWith("</pre>", tag.end)) continue;
+      const file = `site/${path}`;
+      const id = tag.attrs.get("id");
+      const code = id === undefined ? undefined : textOf(page, id)?.trim();
+      if (id === undefined || code === undefined) throw new Error(`${file}: a <pre> has no id, so its example can't be checked`);
+      if (otherText.test(code)) others.push(`${file}#${id}`);
+      else if (code.startsWith("<")) examples.push({ file, at: id, language: "js", code: scriptOf(code) });
+      else examples.push({ file, at: id, language: /return <|=> <|^\s*</m.test(code) ? "tsx" : "ts", code });
+    }
+  }
+  return { examples, others };
 }
 
 export function readExamples(): Example[] {
-  return [...readSiteExamples(), ...markdownFiles().flatMap((file) => readMarkdownExamples(file, readFileSync(join(repoRoot, file), "utf8")))];
+  return [...readSiteBlocks().examples, ...markdownFiles().flatMap((file) => readMarkdownExamples(file, readFileSync(join(repoRoot, file), "utf8")))];
+}
+
+/** The blocks of the site's pages that aren't checked, as `file#id`. */
+export function siteBlocksNotChecked(): string[] {
+  return readSiteBlocks().others;
 }
 
 /** The example in `file` that contains `text`. Throws unless there is exactly one, so a test notices when the docs change. */
