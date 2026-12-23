@@ -42,6 +42,21 @@ test("opens over everything selected with Mod+A, and its Bold and Link act on al
   await expect.poll(async () => (await marks(page)).map((each) => each?.toSorted())).toEqual([["bold", "link"], ["bold", "link"], undefined]);
 });
 
+test("Alt+F10 goes into it after Mod+A, and Escape goes back to the text with everything still selected", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [text("one", "One"), text("two", "Two"), divider]);
+  await page.locator('#pane-a [data-block-id="one"]').click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(toolbar(page)).toBeVisible();
+  await page.keyboard.press("Alt+F10");
+  await expect(toolbar(page).getByRole("button", { name: "Bold" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => marks(page)).toEqual([["bold"], ["bold"], undefined]);
+  await page.keyboard.press("Escape");
+  await expect(toolbar(page)).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+  expect(await page.evaluate(() => window.molatDemo.a.selection)).toEqual({ kind: "blocks", blockIds: ["one", "two", "rule"] });
+});
+
 test("stays closed for an image alone, for blocks without text, and for table cells", async ({ page, inputMode }) => {
   await openWith(page, inputMode, [text("one", "One"), image, divider]);
   const select = (blockIds: string[]) =>
