@@ -1,4 +1,5 @@
 import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import { TOGGLE } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
 import { readColumnsComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
@@ -10,6 +11,7 @@ import { parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
+import { endsInOpenSummary, pairDetails } from "./details.ts";
 import { markOfElement, readJsonObject, readTag } from "../tags.ts";
 import { readBlockCloser, readBlockOpener, readNameComment, type BlockNames } from "./block-comment.ts";
 import { isSafeHref, isSafeSrc } from "../url.ts";
@@ -112,12 +114,14 @@ class MarkdownReader {
   private nesting = 0;
 
   /** Blocks from sibling nodes. */
-  flow(nodes: readonly FlowNode[]): Draft[] {
-    return this.siblings(nodes, 0, nodes.length, matchFallbackCloses(nodes));
+  flow(siblings: readonly FlowNode[]): Draft[] {
+    if (own(this.schema?.blocks, TOGGLE)?.kind !== "container") return this.siblings(siblings, 0, siblings.length, matchFallbackCloses(siblings));
+    const { nodes, closes } = pairDetails(siblings);
+    return this.siblings(nodes, 0, nodes.length, new Map([...matchFallbackCloses(nodes), ...closes]));
   }
 
   /**
-   * Blocks from `nodes[start..end)`. `closes` pairs fallback openers with their closes across the
+   * Blocks from `nodes[start..end)`. `closes` pairs fallback openers and `<details>` with their closes across the
    * whole sibling list once, so reading the inside of a fallback block never rescans it.
    */
   private siblings(nodes: readonly FlowNode[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
@@ -208,7 +212,20 @@ class MarkdownReader {
         continue;
       }
       if (/^<!--/.test(html)) continue;
-      push(readHtmlDrafts(html, this.schema, this.budget));
+      const read = readHtmlDrafts(html, this.schema, this.budget);
+      const close = closes.get(i);
+      if (close === undefined || close >= end) {
+        push(read);
+        continue;
+      }
+      // A `<details>` closed further on: what is between is Markdown, after what its own HTML block holds.
+      const toggle: Draft = read[0]?.type === TOGGLE ? read[0] : { type: TOGGLE, children: [] };
+      const inner = this.siblings(nodes, i + 1, close, closes);
+      // The title written as Markdown comes in place of the empty one, before any text the HTML had outside it.
+      if (endsInOpenSummary(html) && toggle.children![0]?.content?.length === 0 && inner.length > 0) toggle.children![0] = inner.shift()!;
+      for (const child of inner) toggle.children!.push(child);
+      i = close;
+      if (toggle.children!.length > 0) push([toggle]);
     }
     return drafts;
   }
