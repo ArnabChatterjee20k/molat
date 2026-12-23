@@ -7,42 +7,31 @@ export interface InputModeOption {
 
 export const test = base.extend<InputModeOption>({
   inputMode: ["auto", { option: true }],
+  // The page's fonts come from Google: the tests don't wait for another site.
+  page: async ({ page }, use) => {
+    await page.route(/fonts\.(googleapis|gstatic)\.com/, (route) => route.abort());
+    await use(page);
+  },
 });
 export { expect };
 
-/** One live piece of the page, by its `data-live` name. */
-export type PieceName = "opening" | "people" | "suggestions" | "report" | "ledger" | "agent";
-export const pieceOf = (page: Page, name: PieceName): Locator => page.locator(`[data-live=${name}]`);
+export const surfaceOf = (page: Page): Locator => page.locator("[data-demo] .molat-editor-surface");
 
-/** A block in a piece's editor. The slides hold the report's blocks too, so this looks only in editors. */
-export const blockIn = (piece: Locator, id: string): Locator => piece.locator(`molat-editor [data-block-id="${id}"]`);
-
-/** Scrolls to a piece and waits until its editor is there. Blocks off screen are drawn when they come into view, so that has happened too. */
-export async function openPiece(page: Page, name: PieceName): Promise<Locator> {
-  const piece = pieceOf(page, name);
-  // The other pieces load on the way down and may change height, so the page is scrolled again once this one is there.
-  for (let pass = 0; pass < 2; pass++) {
-    await piece.evaluate((element) => element.scrollIntoView({ block: "start" }));
-    await expect(piece).toHaveAttribute("data-ready", "");
-  }
-  await expect(piece.locator(".molat-editor-surface").first()).toBeVisible();
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  return piece;
-}
-
-/** Opens the landing page and waits until the real editor holds the first screen. */
-export async function openPage(page: Page, inputMode: InputModeOption["inputMode"]): Promise<Locator> {
+/** Opens the landing page and waits until the real editor is in the demo box. */
+export async function openDemo(page: Page, inputMode: InputModeOption["inputMode"]): Promise<void> {
   await page.goto(`?input=${inputMode}`);
-  return openPiece(page, "opening");
+  await page.waitForFunction(() => !!window.molatLandingDemo);
+  await expect(surfaceOf(page)).toBeVisible();
+  // Blocks off screen are drawn when they come into view: scroll there and let that happen before a test clicks.
+  await page.locator("[data-demo]").scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
 export async function waitUntilAgentIsDone(page: Page): Promise<void> {
-  await expect(pieceOf(page, "opening")).toHaveAttribute("data-agent", "done", { timeout: 25_000 });
+  await expect(page.locator("[data-agent-status]")).toHaveText("done", { timeout: 25_000 });
 }
 
-/** Types at the end of a block that is one line long. */
-export async function typeAtEnd(page: Page, block: Locator, text: string): Promise<void> {
-  await block.click();
-  await page.keyboard.press("End");
-  await page.keyboard.type(text);
+/** The visitor's and the agent's documents, as each has it. */
+export function copies(page: Page): Promise<{ visitor: string; agent: string }> {
+  return page.evaluate(() => ({ visitor: JSON.stringify(window.molatLandingDemo.visitor.doc), agent: JSON.stringify(window.molatLandingDemo.agent.doc) }));
 }

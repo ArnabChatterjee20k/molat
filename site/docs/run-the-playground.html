@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Run the playground</title>
 <meta name="description" content="The Molat playground's pages, Molat Writer, and how to connect them to molat-server and run the browser tests.">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -89,6 +91,7 @@
 <li>Undo with <kbd>Ctrl/⌘ Z</kbd>: each pane undoes only its own edits.</li>
 <li><strong>Go offline</strong> cuts Ana's connection: neither pane gets the other's edits, the sync status badge (<code>&lt;molat-sync-status&gt;</code>) says so, and the number of Ana's changes waiting shows beside it. She can still read comment threads, reply and resolve; those wait too, but a new thread needs the connection. Go back online, and the two copies merge and her replies are sent. <a href="offline-sync.html">Offline sync</a> covers the provider that does this with a server.</li>
 <li><strong>Stream sample answer</strong> streams a made-up answer into Ana's pane, block by block, after the caret's block. Cancel or Escape removes it, and so does one undo.</li>
+<li><strong>Download EPUB</strong> saves the document as an e-book. See <a href="packages.html#files">Import and export files</a>.</li>
 <li>The chart panel edits chart blocks, and the table menu merges and splits cells.</li>
 </ul>
 </section>

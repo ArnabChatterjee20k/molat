@@ -1,271 +1,154 @@
-import { readFileSync } from "node:fs";
-import { blockIn, expect, openPage, openPiece, pieceOf, test, typeAtEnd, waitUntilAgentIsDone } from "./fixtures.ts";
+import { expect, copies, openDemo, surfaceOf, test, waitUntilAgentIsDone } from "./fixtures.ts";
 
-const added = "Undo takes back your own edits, never anyone else’s.";
+const agentTasks = ["Two people can edit the same paragraph", "Agents edit blocks by id, with their own undo"];
 
-test("a visitor types in the page's own headline while the agent suggests, and decides on each suggestion", async ({ page, inputMode }) => {
-  const opening = await openPage(page, inputMode);
-  const title = blockIn(opening, "title");
-  await expect(page.locator("h1")).toHaveCount(1);
-  await title.click({ position: { x: 5, y: 20 } });
-  await page.keyboard.press("Home");
-  await page.keyboard.type("Hi. ");
-  await expect(title).toHaveText("Hi. People and agents edit the same document.");
+test("a visitor types, formats and undoes while the agent writes, and undo leaves the agent's text", async ({ page, inputMode }) => {
+  await openDemo(page, inputMode);
+  const surface = surfaceOf(page);
+  const heading = surface.locator('[data-block-id="h2"]');
+  await heading.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and more");
+  await expect(heading).toHaveText("Step 1: the core and more");
+  await page.keyboard.press("Control+Shift+ArrowLeft");
+  await page.keyboard.press("Control+b");
+  await expect(heading.locator("strong")).toHaveText("more");
 
   await waitUntilAgentIsDone(page);
-  const notes = opening.locator(".note");
-  await expect(notes).toHaveCount(2);
-  await expect(blockIn(opening, "how").locator("ins")).toContainText(added);
-  await notes.first().getByRole("button", { name: "Accept" }).click();
-  await expect(title).toHaveText("Hi. People and agents edit the same document.");
-  await expect(title.locator("ins")).toHaveCount(0);
-  // Undo brings the suggestion and its note back; rejected, the headline is still a sentence.
-  await opening.getByRole("button", { name: "Undo my last edit" }).click();
-  await expect(title.locator("ins")).toHaveText(" and agents");
-  await expect(notes).toHaveCount(2);
-  await notes.first().getByRole("button", { name: "Reject" }).click();
-  await expect(title).toHaveText("Hi. People edit the same document.");
-  await expect(opening.locator(".letting-go, .letting-go-line")).toHaveCount(0);
-  await notes.first().getByRole("button", { name: "Reject" }).click();
-  await expect(blockIn(opening, "how")).not.toContainText(added);
-  await expect(notes).toHaveCount(0);
-  await expect(opening.locator("[data-opening-status]")).toHaveText("Rejected. Nothing left to review. Undo brings it back.");
-  const both = await page.evaluate(() => [JSON.stringify(window.molatLandingDemo.visitor.doc), JSON.stringify(window.molatLandingDemo.agent.doc)]);
-  expect(both[0]).toBe(both[1]);
-});
+  await expect(surface.locator('[data-block-id="p1"]')).toHaveText("We ship the editor in three steps. Each step has an owner and a date.");
+  for (const task of agentTasks) await expect(surface.locator("li", { hasText: task }).locator(".agent-badge")).toBeVisible();
+  const both = await copies(page);
+  expect(both.visitor).toBe(both.agent);
+  expect(both.visitor).toContain('"more"');
 
-test("the agent checks what the visitor wrote, and undo takes back only the visitor's part", async ({ page, inputMode }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  const opening = await openPage(page, inputMode);
-  await waitUntilAgentIsDone(page);
-  const what = blockIn(opening, "what");
-  await what.click({ position: { x: 2, y: 8 } });
-  await page.keyboard.press("Home");
-  await page.keyboard.type("Teh start. ");
-  await opening.getByRole("button", { name: "Ask the agent to check my text" }).click();
-  await expect(opening.locator("[data-opening-status]")).toHaveText("1 suggestion from the agent.");
-  await expect(what.locator("ins")).toHaveText("The");
-  await expect(opening.locator(".note", { hasText: "Spelling." })).toBeVisible();
-  const undo = opening.getByRole("button", { name: "Undo my last edit" });
+  const undo = page.getByRole("button", { name: "Undo my last edit" });
   for (let press = 0; press < 12 && (await undo.getAttribute("aria-disabled")) === "false"; press++) {
     await undo.click();
     await page.evaluate(() => new Promise(requestAnimationFrame));
   }
-  await expect(what).not.toContainText("start.");
-  await expect(blockIn(opening, "how")).toContainText(added);
-  await opening.getByRole("button", { name: "Start over" }).click();
-  await expect(what).toHaveText(/^Molat is a rich-text editor/);
-  await expect(opening.locator(".note")).toHaveCount(2);
+  await expect(undo).toHaveAttribute("aria-disabled", "true");
+  await expect(heading).toHaveText("Step 1: the core");
+  for (const task of agentTasks) await expect(surface).toContainText(task);
+  await expect(surface.locator('[data-block-id="p1"]')).toContainText("Each step has an owner and a date.");
 });
 
-test("suggestions can be reviewed with the keyboard alone, and the focus moves on to what is next", async ({ page, inputMode }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  const opening = await openPage(page, inputMode);
-  await waitUntilAgentIsDone(page);
-  await opening.locator(".note").first().getByRole("button", { name: "Accept" }).focus();
-  await page.keyboard.press("Enter");
-  await expect(opening.locator(".note")).toHaveCount(1);
-  await expect(opening.locator(".note").getByRole("button", { name: "Accept" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(opening.getByRole("button", { name: "Ask the agent to check my text" })).toBeFocused();
-  await expect(blockIn(opening, "how").locator("ins")).toHaveCount(0);
-});
-
-test("two people edit at once, and edits made with the line cut are all there after", async ({ page, inputMode }) => {
-  await openPage(page, inputMode);
-  const people = await openPiece(page, "people");
-  const you = people.locator("[data-desk=you]");
-  const ben = people.locator("[data-desk=ben]");
-  await typeAtEnd(page, blockIn(you, "dinner"), " night");
-  await expect(blockIn(ben, "dinner")).toHaveText("Release dinner, Friday night");
-  await expect(ben.locator(".named-caret")).toBeVisible();
-
-  await people.getByRole("button", { name: "Cut the line" }).click();
-  await expect(ben.locator(".named-caret")).toBeHidden();
-  await typeAtEnd(page, blockIn(you, "job-1-text"), " today");
-  await people.getByRole("button", { name: "Let Ben answer" }).click();
-  await expect(blockIn(ben, "cake")).toContainText("I can, on the way over.");
-  await typeAtEnd(page, blockIn(ben, "job-1-text"), " (big one)");
-  await expect(blockIn(you, "job-1-text")).toHaveText("Book the room today");
-  await expect(blockIn(you, "cake")).toHaveText("Still open: who picks up the cake?");
-  await expect(you.locator("[data-desk-status]")).toHaveText("6 edits waiting");
-
-  await people.getByRole("button", { name: "Join them again" }).click();
-  await expect(you.locator("[data-desk-status]")).toHaveText("in step");
-  for (const text of ["today", "(big one)"]) for (const desk of [you, ben]) await expect(blockIn(desk, "job-1-text")).toContainText(text);
-  await expect(blockIn(you, "cake")).toContainText("I can, on the way over.");
-  await you.getByRole("button", { name: "Undo yours" }).click();
-  await expect(blockIn(ben, "job-1-text")).not.toContainText("today");
-  await expect(blockIn(ben, "job-1-text")).toContainText("(big one)");
-});
-
-test("whole-block edits wait as suggestions, and rejecting them all gives the text back", async ({ page, inputMode }) => {
-  await openPage(page, inputMode);
-  const suggestions = await openPiece(page, "suggestions");
-  const panel = suggestions.locator("molat-suggestions-panel");
-  await expect(panel).toContainText("Suggestions (1)");
-  await suggestions.getByRole("button", { name: "Make a quote" }).click();
-  await expect(suggestions.locator("molat-editor blockquote")).toContainText("Write the announcement.");
-  await blockIn(suggestions, "task-1-text").click();
-  await suggestions.getByRole("button", { name: "Move up" }).click();
-  await suggestions.getByRole("button", { name: "Take out" }).click();
-  await expect(panel).not.toContainText("Suggestions (1)");
-  await panel.getByRole("button", { name: "Reject all", exact: true }).click();
-  await expect(panel).toContainText("No suggestions.");
-  await expect(suggestions.locator("molat-editor blockquote")).toHaveCount(0);
-  await expect(suggestions.locator("molat-editor .molat-editor-surface > *").last()).toHaveText("Ana owns the text, Ben owns the demo.");
-
-  await suggestions.getByRole("switch", { name: "Suggest changes" }).click();
-  await typeAtEnd(page, blockIn(suggestions, "publish"), " it");
-  await expect(blockIn(suggestions, "publish")).toHaveText("Before we publish it");
-  await expect(panel).toContainText("No suggestions.");
-});
-
-test("a changed number reaches the chart, the file, the slides and the downloads, and read-only stops edits", async ({ page, inputMode }) => {
-  await openPage(page, inputMode);
-  const report = await openPiece(page, "report");
-  await expect(report.locator("[data-file-changes]")).toHaveText("nothing to commit");
-  const number = blockIn(report, "r1mt");
-  await number.scrollIntoViewIfNeeded();
-  await number.click();
-  await page.keyboard.press("End");
-  await page.keyboard.type("5");
-  await expect(report.locator("[data-file-changes]")).toHaveText("+2 −2");
-  await expect(report.locator("[data-file] ins").first()).toContainText("1.65");
-  await expect(report.locator("[data-file] ins").last()).toContainText("1.65");
-  await expect(report.locator("molat-editor molat-chart")).toBeVisible();
-
-  await report.getByRole("button", { name: "Present" }).click();
-  const slides = page.locator("molat-presentation");
-  await expect(page.locator(".molat-slide")).toContainText("1.65");
-  await expect(page.locator(".molat-slide-counter")).toHaveText("1 / 2");
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".molat-slide")).toBeHidden();
-  expect(await slides.count()).toBe(1);
-
-  for (const [name, file, start] of [["PDF", "latency.pdf", "%PDF"], ["PowerPoint", "latency.pptx", "PK"]] as const) {
-    const download = page.waitForEvent("download");
-    await report.getByRole("button", { name, exact: true }).click();
-    const saved = await download;
-    expect(saved.suggestedFilename()).toBe(file);
-    expect(readFileSync(await saved.path(), "latin1").slice(0, start.length)).toBe(start);
+test("the caret stays where the visitor puts it while the agent types", async ({ page, inputMode }) => {
+  await openDemo(page, inputMode);
+  const heading = surfaceOf(page).locator('[data-block-id="h2"]');
+  await heading.click();
+  await expect(page.locator("[data-agent-status]")).toHaveText("typing");
+  // Each round moves the caret and types at once, so some of the agent's edits land just after a move.
+  for (let round = 0; round < 15; round++) {
+    await page.keyboard.press("Home");
+    await page.keyboard.type("<");
+    await page.keyboard.press("End");
+    await page.keyboard.type(">");
   }
-
-  await report.getByRole("switch", { name: "Read-only" }).click();
-  await number.click();
-  await page.keyboard.type("9");
-  await expect(number).toHaveText("1.65");
-  await report.getByRole("button", { name: "Put the measured numbers back" }).click();
-  await expect(number).toHaveText("1.6");
+  await expect(heading).toHaveText(`${"<".repeat(15)}Step 1: the core${">".repeat(15)}`);
 });
 
-test("the ledger lists what the visitor and the agent did anywhere on the page, as it happens", async ({ page, inputMode }) => {
+test("the tabs show the document as Markdown and its transactions with their authors", async ({ page, inputMode }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  const opening = await openPage(page, inputMode);
+  await openDemo(page, inputMode);
   await waitUntilAgentIsDone(page);
-  await opening.locator(".note").first().getByRole("button", { name: "Accept" }).click();
-  const ledger = await openPiece(page, "ledger");
-  const lines = ledger.locator(".ledger-line");
-  await expect(lines).toHaveCount(2);
-  await expect(lines.first()).toContainText("remove_mark insertion title");
-  await expect(lines.first().locator(".ledger-author")).toHaveText("you");
-  await expect(lines.last().locator(".ledger-author")).toHaveText("agent");
-  await typeAtEnd(page, blockIn(ledger, "line"), " Yes");
-  await expect(lines.first()).toContainText("insert_inline line @37 +4 · 4 transactions");
-  await expect(ledger.locator("[data-ledger-count]")).toHaveText("6 transactions on this page so far");
-});
-
-test("an accepted addition lets go of its green for a pointer, and not for the keyboard", async ({ page, inputMode }) => {
-  const opening = await openPage(page, inputMode);
-  await page.evaluate(() => {
-    const place = document.querySelector("[data-opening-document]")!;
-    new MutationObserver((records) => {
-      for (const { addedNodes } of records) for (const node of addedNodes) if ((node as Element).className === "letting-go-line") document.body.dataset.played = "";
-    }).observe(place, { childList: true });
-  });
-  const undo = opening.getByRole("button", { name: "Undo my last edit" });
-  const accept = opening.locator(".note").first().getByRole("button", { name: "Accept" });
-  await accept.focus();
+  await page.getByPlaceholder("Add a task as ana").fill("Book the venue");
   await page.keyboard.press("Enter");
-  await expect(blockIn(opening, "title").locator("ins")).toHaveCount(0);
-  await expect(page.locator("body")).not.toHaveAttribute("data-played");
-  await undo.click();
-  await accept.click();
-  await expect(page.locator("body")).toHaveAttribute("data-played", "");
-  await expect(opening.locator(".letting-go, .letting-go-line")).toHaveCount(0);
+  await expect(surfaceOf(page).locator("li", { hasText: "Book the venue" })).toBeVisible();
+  await surfaceOf(page).locator('[data-block-id="t1"]').getByRole("checkbox").click();
+
+  await page.locator("[data-demo]").getByRole("button", { name: "Markdown" }).click();
+  const markdown = page.locator("[data-markdown]");
+  await expect(markdown).toContainText("# Q3 launch plan <!-- b:h1 -->");
+  await expect(markdown).toContainText("- [ ] Typing, undo and paste work in Chrome <!-- b:l1/t1/p2 -->");
+  await expect(markdown).toContainText("- [ ] Book the venue");
+
+  await page.getByRole("button", { name: "Transactions" }).click();
+  const log = page.locator("[data-log]");
+  await expect(log.locator(".log-entry", { hasText: "agent" }).first()).toContainText("insert_block t2");
+  await expect(log.locator(".log-entry").last()).toHaveText("anaset_block t1 checked: false");
 });
 
-test("on a phone the headline and the agent's suggestion on it are on the first screen together", async ({ page, inputMode }) => {
-  await page.setViewportSize({ width: 390, height: 664 });
-  const opening = await openPage(page, inputMode);
+test("offline edits wait on each side, then both copies merge", async ({ page, inputMode }) => {
+  await openDemo(page, inputMode);
+  await expect(page.locator("[data-agent-status]")).toHaveText("typing");
+  await page.getByRole("button", { name: "Go offline" }).click();
+  await expect(page.locator(".agent-caret")).toBeHidden();
+  await surfaceOf(page).locator('[data-block-id="h1"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" v2");
+  await expect(page.locator("[data-sync-label]")).toHaveText("Offline · 3 edits waiting");
+  // The agent works on in its own copy; none of either side's edits have crossed.
+  await expect.poll(async () => (await copies(page)).agent, { timeout: 20_000 }).toContain(agentTasks[1]);
+  const apart = await copies(page);
+  expect(apart.agent).not.toContain("v2");
+  expect(apart.visitor).not.toContain(agentTasks[1]);
+
+  await page.getByRole("button", { name: "Go back online" }).click();
+  await expect(page.locator("[data-sync-label]")).toHaveText("Synced");
+  await expect(surfaceOf(page)).toContainText(agentTasks[1]!);
+  const merged = await copies(page);
+  expect(merged.visitor).toBe(merged.agent);
+  expect(merged.agent).toContain("Q3 launch plan v2");
+});
+
+test("replay starts over with a document that can be edited", async ({ page, inputMode }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openDemo(page, inputMode);
   await waitUntilAgentIsDone(page);
-  await expect(opening.locator("h1")).toBeInViewport({ ratio: 1 });
-  await expect(opening.locator(".note").first()).toBeInViewport({ ratio: 1 });
+  const title = surfaceOf(page).locator('[data-block-id="h1"]');
+  await title.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  await expect(title).toHaveText("Q3 launch plan!");
+  await page.getByRole("button", { name: "Replay" }).click();
+  await expect(title).toHaveText("Q3 launch plan");
+  await title.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("?");
+  await expect(title).toHaveText("Q3 launch plan?");
 });
 
-test("the agent's edit goes in, is refused after the visitor changes the block, and goes in once it has read again", async ({ page, inputMode }) => {
-  await openPage(page, inputMode);
-  const agent = await openPiece(page, "agent");
-  const paragraph = blockIn(agent, "p1");
-  const answer = agent.locator("[data-answer]");
-  await agent.getByRole("button", { name: "Run it" }).click();
-  await expect(paragraph).toHaveText("Update: The release is planned for Friday.");
-  await typeAtEnd(page, paragraph, "!");
-  await agent.getByRole("button", { name: "Run it" }).click();
-  await expect(answer).toContainText("version_conflict");
-  await expect(answer).toContainText("fix: ");
-  await expect(paragraph).not.toContainText("Update: Update:");
-  await agent.getByRole("button", { name: "Read p1 again" }).click();
-  await agent.getByRole("button", { name: "Run it" }).click();
-  await expect(paragraph).toContainText("Update: Update:");
-});
-
-test("loading and the agent's typing move neither the focus nor the page", async ({ page, inputMode }) => {
+test("loading and the agent's writing move neither the focus nor the page, and the box keeps its size", async ({ page, inputMode }) => {
   await page.route("**/demo/live-demo.js", async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     await route.continue();
   });
   await page.goto(`?input=${inputMode}`, { waitUntil: "load" });
-  await page.evaluate(() => document.fonts.ready);
-  const heading = page.locator("h1");
-  const below = page.locator(".next-steps");
-  const before = [await heading.boundingBox(), await below.boundingBox()];
-  await waitUntilAgentIsDone(page);
-  expect([await heading.boundingBox(), await below.boundingBox()]).toEqual(before);
-  expect(await page.evaluate(() => [document.activeElement === document.body, window.scrollY])).toEqual([true, 0]);
+  const box = page.locator("[data-demo]");
+  const before = await box.boundingBox();
+  await page.waitForFunction(() => !!window.molatLandingDemo);
+  await expect(surfaceOf(page)).toBeVisible();
+  const after = await box.boundingBox();
+  expect(Math.abs(after!.height - before!.height)).toBeLessThan(2);
+  await page.evaluate(() => window.scrollTo(0, 500));
+  await expect(page.locator("[data-agent-status]")).toHaveText("typing");
+  await expect(surfaceOf(page)).toContainText(agentTasks[0]!, { timeout: 10_000 });
+  expect(await page.evaluate(() => [document.activeElement === document.body, window.scrollY])).toEqual([true, 500]);
 });
 
-for (const width of [390, 768]) {
-  test(`every piece works at ${width} px without scrolling sideways`, async ({ page, inputMode }) => {
-    await page.setViewportSize({ width, height: 844 });
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    const opening = await openPage(page, inputMode);
-    await waitUntilAgentIsDone(page);
-    await blockIn(opening, "title").click();
-    await page.keyboard.press("Home");
-    await page.keyboard.type("So ");
-    await expect(blockIn(opening, "title")).toContainText("So ");
-    for (const name of ["people", "suggestions", "report", "ledger", "agent"] as const) {
-      const piece = await openPiece(page, name);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(width);
-      for (const button of await piece.locator("button:visible").all()) {
-        const box = (await button.boundingBox())!;
-        expect(box.x + box.width, `${name}: ${await button.textContent()}`).toBeLessThanOrEqual(width);
-      }
-    }
-  });
-}
+test("the demo works at phone width without scrolling sideways", async ({ page, inputMode }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openDemo(page, inputMode);
+  await waitUntilAgentIsDone(page);
+  const paragraph = surfaceOf(page).locator('[data-block-id="h2"]');
+  await paragraph.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" on a phone");
+  await expect(paragraph).toHaveText("Step 1: the core on a phone");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  const box = (await page.locator("[data-demo]").boundingBox())!;
+  for (const name of ["Add", "Undo my last edit", "Go offline", "Replay"]) {
+    const button = (await page.locator("[data-demo]").getByRole("button", { name, exact: true }).boundingBox())!;
+    expect(button.x + button.width, name).toBeLessThanOrEqual(box.x + box.width);
+  }
+});
 
-test("without the live pieces' script the page keeps its text and shows no dead controls", async ({ page }) => {
+test("without the demo's script the page keeps the document and shows no dead controls", async ({ page }) => {
   await page.route("**/demo/live-demo.js", (route) => route.abort());
   await page.goto("");
-  const opening = pieceOf(page, "opening");
-  await expect(opening).toContainText("could not load");
-  await expect(opening.locator("h1")).toHaveText("People and agents edit the same document.");
-  for (const name of ["opening", "people", "suggestions", "report", "ledger", "agent"] as const) {
-    const piece = pieceOf(page, name);
-    await piece.scrollIntoViewIfNeeded();
-    await expect(piece).toHaveAttribute("data-failed", "");
-    await expect(piece.locator("[data-live-control]:visible")).toHaveCount(0);
-  }
+  await expect(page.locator("[data-demo-note]")).toContainText("could not load");
+  await expect(page.locator("[data-panel=doc]")).toContainText("We ship the editor in three steps.");
+  await expect(page.locator("[data-demo] button:visible")).toHaveCount(0);
+  await expect(page.locator("[data-demo] .status-chip:visible")).toHaveCount(0);
 });

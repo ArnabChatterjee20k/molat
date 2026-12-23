@@ -24,17 +24,6 @@ describe("TransactionLog", () => {
     expect(logOf([ana, insert(3, "a")], [ana, insert(9, "b")], [ana, insert(10, "c", "p2")], [ana, remove(4)])).toHaveLength(4);
   });
 
-  it("counts every transaction, folded or not, and says when a line is added", () => {
-    const log = new TransactionLog();
-    let calls = 0;
-    log.onChange(() => calls++);
-    for (const op of [insert(0, "a"), insert(1, "b"), insert(9, "c")]) log.add({ actor: ana, transaction: { ops: [op], actor: ana } });
-    log.note("line cut");
-    expect(log.count).toBe(3);
-    expect(log.lines.map(({ number }) => number)).toEqual([2, 3, null]);
-    expect(calls).toBe(4);
-  });
-
   it("lists the operations of a transaction, cutting a long list, and ignores one without any", () => {
     expect(logOf([ana, insert(0, "ab"), { type: "set_block", blockId: "t1", attrs: { checked: true } }])).toEqual(["ana: insert_inline p1 @0 +2 · set_block t1 checked: true"]);
     expect(logOf([ana, remove(1), remove(1), remove(1), remove(1), remove(1)])[0]).toMatch(/ · 2 more$/);

@@ -641,7 +641,7 @@ export class MolatChartPanel extends EditorElement {
       for (const key of ["title", "caption", "alt", "source", "axes", "labels"]) delete plain[key];
       try {
         // The preview is the same renderer as the chart, so its text is escaped there.
-        setMarkup(preview, renderChart(table, plain, { width: 200, height: 120, id: `${this.#csvId}-${type}` }).svg);
+        setMarkup(preview, renderChart(table, plain, { theme: "page", width: 200, height: 120, id: `${this.#csvId}-${type}` }).svg);
       } catch (error) {
         if (!(error instanceof ChartError)) throw error;
         preview.replaceChildren();
