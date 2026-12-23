@@ -99,7 +99,7 @@ const deck = document.querySelector(&quot;molat-presentation&quot;);
 deck.controller = editor;   <span class="c">// any EditorController, such as createEditor's</span>
 deck.open();</pre>
 </div>
-<p><code>&lt;molat-presentation&gt;</code> shows the document as slides, full screen. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, <kbd>O</kbd> for the overview, Escape to leave. Attributes: <code>heading-level</code>, <code>notes-type</code>, <code>theme</code>, <code>deep-link</code> (the URL names the slide) and <code>presenter-channel</code>.</p>
+<p><code>&lt;molat-presentation&gt;</code> shows the document as slides, full screen. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, <kbd>O</kbd> for the overview, Escape to leave. Attributes: <code>heading-level</code>, <code>notes-type</code>, <code>theme</code>, <code>deep-link</code> (the URL names the slide) and <code>presenter-channel</code>. Charts are drawn on slides as they are; give your own blocks as the <code>customBlocks</code> property, the same array the editor takes.</p>
 <p>With <code>presenter-channel="name"</code>, a <code>&lt;molat-presenter channel="name"&gt;</code> in another window of the same origin shows the current and next slide, the notes and a timer, and drives the deck.</p>
 </section>
 
