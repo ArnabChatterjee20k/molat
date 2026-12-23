@@ -1,6 +1,6 @@
 const STYLE_ID = "molat-view-styles";
 
-/** Base styles the view needs to behave: whitespace, off-screen rendering, selection and composition marks, read-only placeholders, tables. */
+/** Base styles the view needs to behave: whitespace, off-screen rendering, selection and composition marks, read-only placeholders, quotes, tables. */
 const CSS = `
 .molat-view { white-space: pre-wrap; overflow-wrap: break-word; outline: none; }
 .molat-view > .molat-top { content-visibility: auto; contain-intrinsic-size: auto 1.5em; }
@@ -24,6 +24,7 @@ const CSS = `
 .molat-view .molat-unknown-text { display: block; }
 .molat-view .molat-unknown-atom { padding: 0 0.25em; font-size: 0.85em; }
 .molat-view .molat-table { overflow-x: auto; }
+:where(.molat-view) blockquote { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 3px solid color-mix(in srgb, currentColor 25%, transparent); }
 .molat-view .molat-table > table { border-collapse: collapse; }
 .molat-view .molat-table :is(td, th) { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); padding: 0.25em 0.5em; min-width: 2em; vertical-align: top; }
 .molat-view .molat-table th { font-weight: 600; text-align: start; background-color: color-mix(in srgb, currentColor 7%, transparent); }

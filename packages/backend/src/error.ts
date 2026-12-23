@@ -41,7 +41,7 @@ export const backendErrorKinds: readonly BackendErrorKind[] = [
  * - `reconnect`: try again with jittered, growing backoff (offline, unavailable).
  * - `back-off`: try again after at least `retryAfterMs`, then with growing backoff (rate-limited).
  * - `refresh-token`: call `Identity.token()` and retry once; a second `unauthorized` stops.
- * - `read-only`: stop sending changes and show the document as read-only (forbidden).
+ * - `read-only`: show the document as read-only and keep what wasn't sent, trying it again now and then (forbidden).
  * - `merge`: load the current version and merge with the host's hook; without one, keep the local version as a draft
  *   and let the user choose, never overwriting silently (conflict).
  * - `stop`: stop and tell the user; retrying won't help (too-large, not-found). A too-large update is never re-sent.

@@ -253,6 +253,8 @@ For the names it knows:
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
   works, or replaced by its own children;
 - an empty container gets an empty default block when it allows one, and is dropped otherwise;
+- input that holds no block at all (nothing, only comments, an empty table) reads as one empty default block, as the
+  engine refuses a document without blocks. A streaming read gives no block for it, as it reads a part of a document;
 - the marks on a run are ordered as the schema lists mark types, then marks of unknown types.
 
 JSON needs no reader: `validateDoc(doc, schema)` checks a document from an agent or a store and
