@@ -1265,7 +1265,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * Applies a delta to a shared text and to its segments, which then match again. Review marks
    * in its attributes are written as records on the content's ids, the rest as formatting.
    */
-  const edit = ({ key, text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
+  const edit = ({ key, text, segments }: SharedText, delta: readonly DeltaOp[]): void => {
     // One that moves past or deletes nothing would still cut an emoji in the segments, and not in the Y.Text.
     const ops = delta.filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0));
     const { formatting, writes } = splitReviewMarks(ops);
@@ -1302,11 +1302,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     if (mayMoveFormatEnds(text, changes, Y.getState(ydoc.store, ydoc.clientID) - clockBefore)) ydoc.transact((transaction) => ownFormatEnds(transaction, text, changes, clockBefore));
     writeReviewMarks(text, writes, clockBefore, firstInsertAt(formatting));
-    const change = segments.apply(ops);
+    const { from, to } = segments.edit(ops);
     let runs = editedRuns.get(key);
     if (runs === undefined) editedRuns.set(key, (runs = []));
-    runs.push({ first: segments.at(change.from), next: segments.at(change.to) });
-    return change;
+    runs.push({ first: segments.at(from), next: segments.at(to) });
   };
 
   /** A token no other boundary has: this client's id and its next Yjs clock. */
