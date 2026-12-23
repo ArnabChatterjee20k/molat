@@ -5,15 +5,19 @@ import {
   agentLimits,
   blockHash,
   contentLength,
+  contentText,
   createBlockId,
+  DELETION_MARK,
   fail,
   findBlock,
+  INSERTION_MARK,
   MAX_NESTING,
   nestingProblem,
   ok,
   readDoc,
   topLevelHash,
   withoutFormerPlaces,
+  withSuggestionsResolved,
   type AgentBlock,
   type Block,
   type BlockId,
@@ -38,6 +42,11 @@ export interface SlideOutlineEntry {
   /** Every top-level block of the slide, in document order, including notes and rules. */
   readonly blockIds: readonly BlockId[];
   readonly hasNotes: boolean;
+  /**
+   * True when suggestions are pending on the slide's text or blocks. Slides show the document without them, as the audience
+   * sees it; `readDoc` shows what is suggested. Absent otherwise.
+   */
+  readonly hasSuggestions?: true;
   /** True when `blockIds` and `bodyBlockIds` were cut at `maxSlideIds`; read the slide's blocks with `readDoc` pages. Absent otherwise. */
   readonly idsTruncated?: true;
 }
@@ -81,7 +90,7 @@ function readOptions(request: Readonly<Record<string, unknown>>): Result<Require
 }
 
 /** The slide as the outline lists it, with at most `maxSlideIds` ids in `blockIds` (and so in `bodyBlockIds`). */
-function entryOf(slide: Slide, notesType: string): SlideOutlineEntry {
+function entryOf(slide: Slide, notesType: string, suggested: ReadonlySet<number>): SlideOutlineEntry {
   const isCut = slide.blockIds.length > maxSlideIds;
   const blockIds = isCut ? slide.blockIds.slice(0, maxSlideIds) : slide.blockIds;
   const listed = isCut ? new Set(blockIds) : null;
@@ -98,8 +107,37 @@ function entryOf(slide: Slide, notesType: string): SlideOutlineEntry {
     bodyBlockIds,
     blockIds,
     hasNotes: slide.notes.some((block) => block.type === notesType),
+    ...(suggested.has(slide.index) ? { hasSuggestions: true as const } : {}),
     ...(isCut ? { idsTruncated: true as const } : {}),
   };
+}
+
+/** Whether a block or anything in it has a pending suggestion, on its text or on itself. */
+function isSuggestedIn(root: Block): boolean {
+  const stack: Block[] = [root];
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (block.suggestion !== undefined || block.content?.some((inline) => inline.marks?.some(({ type }) => type === INSERTION_MARK || type === DELETION_MARK))) return true;
+    for (const child of block.children ?? []) stack.push(child);
+  }
+  return false;
+}
+
+/**
+ * The slides (by index) with a pending suggestion among their blocks as the document has them now. A block that
+ * is only suggested counts for the slide before it. `original` is the document without them. Linear in the document.
+ */
+function slidesWithSuggestions(doc: Doc, original: Doc, slides: readonly Slide[]): ReadonlySet<number> {
+  const suggested = new Set<number>();
+  if (original === doc) return suggested;
+  const slideOf = new Map<BlockId, number>();
+  for (const slide of slides) for (const id of slide.blockIds) slideOf.set(id, slide.index);
+  let index = 0;
+  for (const block of doc.blocks) {
+    index = slideOf.get(block.id) ?? index;
+    if (isSuggestedIn(block)) suggested.add(index);
+  }
+  return suggested;
 }
 
 function isRequest(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -121,13 +159,15 @@ export function slidesOutline(doc: Doc, request: Readonly<Record<string, unknown
   if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > outlinePageSize) {
     return fail("invalid_request", `limit must be an integer from 1 to ${outlinePageSize}.`, `Pass a limit from 1 to ${outlinePageSize}, or leave it out.`);
   }
-  const slides = toSlides(doc, options.value);
+  const original = withSuggestionsResolved(doc, "original");
+  const slides = toSlides(original, options.value);
+  const suggested = slidesWithSuggestions(doc, original, slides);
   const page: SlideOutlineEntry[] = [];
   let idsLeft = maxSlideIds;
   for (let at = from; at < Math.min(from + limit, slides.length); at++) {
     const slide = slides[at]!;
     if (page.length > 0 && slide.blockIds.length > idsLeft) break;
-    const entry = entryOf(slide, options.value.notesType);
+    const entry = entryOf(slide, options.value.notesType, suggested);
     idsLeft -= entry.blockIds.length;
     page.push(entry);
   }
@@ -135,18 +175,18 @@ export function slidesOutline(doc: Doc, request: Readonly<Record<string, unknown
   return ok({ slides: page, total: slides.length, ...(next !== undefined ? { next } : {}), rootHash: topLevelHash(doc) });
 }
 
-function slideAt(doc: Doc, request: Readonly<Record<string, unknown>>): Result<{ slide: Slide; slides: readonly Slide[]; options: Required<SlideOptions> }> {
+function slideAt(doc: Doc, request: Readonly<Record<string, unknown>>): Result<{ slide: Slide; slides: readonly Slide[]; original: Doc; options: Required<SlideOptions> }> {
   const options = readOptions(request);
   if (!options.ok) return options;
   const { index } = request;
   if (typeof index !== "number" || !Number.isInteger(index) || index < 0) return fail("invalid_request", "index must be a slide index of 0 or more.", "Take an index from slides_outline.");
-  const slides = toSlides(doc, options.value);
+  const original = withSuggestionsResolved(doc, "original");
+  const slides = toSlides(original, options.value);
   const slide = slides[index];
   if (!slide) return fail("slide_not_found", `The deck has ${slides.length} slides; there is no slide ${index}.`, "Take an index from slides_outline.", { index, total: slides.length });
-  return ok({ slide, slides, options: options.value });
+  return ok({ slide, slides, original, options: options.value });
 }
 
-/** Hashes of the blocks and of everything nested in them, in document order, up to `max` of them. */
 /** Hashes of the stored blocks with these ids, and of all they hold: a slide's copies leave out what isn't shown on it. */
 function hashesOf(doc: Doc, blocks: readonly Block[], into: Record<string, string>, max: number): void {
   const stack: Block[] = blocks.map((block) => findBlock(doc, block.id) ?? block).reverse();
@@ -171,22 +211,29 @@ function countsMoreThan(blocks: readonly Block[], max: number): boolean {
   return false;
 }
 
-/** Reads one slide by index, with the hashes an update needs. */
+/** Reads one slide by index as the audience sees it, without pending suggestions, with the hashes an update needs. */
 export function readSlide(doc: Doc, request: Readonly<Record<string, unknown>>): Result<SlideRead> {
   if (!isRequest(request)) return fail("invalid_request", "A slide read request must be a JSON object.", "Pass an object with index.");
   const found = slideAt(doc, request);
   if (!found.ok) return found;
-  const { slide, options } = found.value;
+  const { slide, slides, original, options } = found.value;
   const shown = [...(slide.title ? [slide.title] : []), ...slide.body, ...slide.notes];
-  const read = readDoc(doc, { blockIds: shown.slice(0, agentLimits.readBlocks).map((block) => block.id) });
+  const blockIds = shown.slice(0, agentLimits.readBlocks).map((block) => block.id);
+  const read = readDoc(original, { blockIds });
   if (!read.ok) return read;
   const views = new Map(read.value.blocks.map((view) => [view.id, view]));
+  if (original !== doc) {
+    // What the slide shows, with the hash and the place edits need: those of the block as the document has it now.
+    const now = readDoc(doc, { blockIds });
+    if (!now.ok) return now;
+    for (const { id, parentId, index, hash } of now.value.blocks) views.set(id, { ...views.get(id)!, parentId, index, hash });
+  }
   const viewsOf = (blocks: readonly Block[]) => blocks.flatMap((block) => views.get(block.id) ?? []);
   const expectedBlocks: Record<string, string> = { $root: topLevelHash(doc) };
   // The title comes first, so a title update always has its hash; `$root` takes one of the entries an edit may give.
   hashesOf(doc, [...(slide.title ? [slide.title] : []), ...slide.body], expectedBlocks, agentLimits.expectedBlocks - 1);
   return ok({
-    slide: entryOf(slide, options.notesType),
+    slide: entryOf(slide, options.notesType, slidesWithSuggestions(doc, original, slides)),
     title: slide.title ? (views.get(slide.title.id) ?? null) : null,
     body: viewsOf(slide.body),
     notes: viewsOf(slide.notes),
@@ -227,12 +274,13 @@ function blockOf(input: unknown, doc: Doc, taken: Set<string>, budget: { left: n
  * its body blocks (all of them are replaced; notes and rules stay), or both. The result is a `patch`
  * request for `runAgentEdit`: pass `expectedBlocks` from `readSlide`. Body blocks that would split
  * the deck (a heading at the split level, a rule, notes) are refused, so the slide stays one slide.
+ * So is replacing a title or body with suggestions pending on it: they would be lost, and the read didn't show them.
  */
 export function planSlideUpdate(doc: Doc, request: Readonly<Record<string, unknown>>): Result<Readonly<Record<string, unknown>>> {
   if (!isRequest(request)) return fail("invalid_request", "A slide update request must be a JSON object.", "Pass an object with index and title or body.");
   const found = slideAt(doc, request);
   if (!found.ok) return found;
-  const { slide, options } = found.value;
+  const { slide, slides, original, options } = found.value;
   const { title, body, expectedBlocks, dryRun } = request;
   if (title === undefined && body === undefined) return fail("invalid_request", "Give the new title, the new body, or both.", "Pass title (text) and/or body (a list of blocks).");
   if (title !== undefined && (typeof title !== "string" || title.length > maxSlideTitleLength)) {
@@ -268,6 +316,14 @@ export function planSlideUpdate(doc: Doc, request: Readonly<Record<string, unkno
       }
       newBody.push(made.value);
     }
+  }
+
+  // A title someone suggested to break in two is only part of what the slide shows, and has no suggestion on it itself.
+  const titleNow = slide.title ? findBlock(doc, slide.title.id) : undefined;
+  const isTitleSuggested = titleNow !== undefined && (isSuggestedIn(titleNow) || contentText(titleNow.content ?? []) !== contentText(slide.title!.content ?? []));
+  const isBodyMoved = slide.body[0] !== undefined && !doc.blocks.some((block) => block.id === slide.body[0]!.id);
+  if ((title !== undefined && (slide.title ? isTitleSuggested : isBodyMoved)) || (body !== undefined && slidesWithSuggestions(doc, original, slides).has(slide.index))) {
+    return fail("suggestions_pending", `Slide ${slide.index} has pending suggestions, which this update would remove.`, "Have them accepted or rejected first, or read the blocks with readDoc and edit them one by one.", { index: slide.index });
   }
 
   // Indexes count what a read shows, as every index an agent sends does.
