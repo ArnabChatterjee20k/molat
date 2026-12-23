@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import { createEditor, defaultSchemaSpec, findBlock, type Block, type BlockId, type Doc, type Editor, type Operation } from "@molat/engine";
+import { contentText, createEditor, defaultSchemaSpec, findBlock, type Block, type BlockId, type Doc, type Editor, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf } from "../src/layout.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
@@ -372,8 +372,8 @@ describe("no history loses text nobody removed", () => {
 });
 
 describe("someone removes blocks and undoes it while someone else removes blocks", () => {
-  const removals = (...what: string[]) => fc.array(fc.record({ what: fc.constantFrom(...what), pick: fc.nat(1000), to: fc.nat(1000) }), { minLength: 1, maxLength: 3 });
-  const remove = (person: Person, { what, pick, to }: { what: string; pick: number; to: number }): void => {
+  const removals = (...what: string[]) => fc.array(fc.record({ what: fc.constantFrom(...what), pick: fc.nat(1000), to: fc.nat(1000), start: fc.nat(3), end: fc.nat(3) }), { minLength: 1, maxLength: 3 });
+  const remove = (person: Person, { what, pick, to, start, end }: { what: string; pick: number; to: number; start: number; end: number }): void => {
     const { editor } = person;
     const placed = placedBlocks(editor.doc);
     if (what === "block") {
@@ -383,9 +383,14 @@ describe("someone removes blocks and undoes it while someone else removes blocks
     }
     const texts = placed.filter(({ block }) => block.type === "paragraph").map(({ block }) => block.id);
     const [from, until] = [pick % texts.length, to % texts.length].sort((a, b) => a - b) as [number, number];
-    const selection = { kind: "text" as const, anchor: { blockId: texts[from]!, offset: 0 }, head: { blockId: texts[until]!, offset: findBlock(editor.doc, texts[until]!)!.content!.length } };
+    const at = (id: string, place: number): number => Math.min(place, contentText(findBlock(editor.doc, id)!.content!).length);
+    const selection = { kind: "text" as const, anchor: { blockId: texts[from]!, offset: at(texts[from]!, start) }, head: { blockId: texts[until]!, offset: at(texts[until]!, end) } };
     editor.run("deleteSelection", undefined, { before: { ops: [], selectionAfter: selection } });
   };
+  /** Each line with three characters, so a selection can start or end inside it. */
+  const lines = (blocks: readonly Block[]): Block[] =>
+    blocks.map((block) => (block.content ? p(block.id, [0, 0x100, 0x200].map((more) => String.fromCharCode(contentText(block.content!).charCodeAt(0) + more)).join("")) : { ...block, ...(block.children ? { children: lines(block.children) } : {}) }));
+  const textOf = (doc: Doc): string => placedBlocks(doc).map(({ block }) => contentText(block.content ?? [])).join("");
   const undoAll = ({ editor }: Person): void => {
     // One that no longer applies is dropped.
     while (editor.can("undo")) editor.run("undo");
@@ -394,8 +399,9 @@ describe("someone removes blocks and undoes it while someone else removes blocks
   it("all of it is there again once they undo too", () => {
     fc.assert(
       fc.property(removals("block", "selection"), removals("block"), (first, second) => {
-        const people = open(2, mixedDocument()) as [Person, Person];
+        const people = open(2, lines(mixedDocument())) as [Person, Person];
         const [ann, ben] = people;
+        const start = textOf(ann.editor.doc);
         for (const one of first) remove(ann, one);
         undoAll(ann);
         for (const one of second) remove(ben, one);
@@ -403,7 +409,7 @@ describe("someone removes blocks and undoes it while someone else removes blocks
         undoAll(ben);
         settle(people);
         expectNothingLost({ people, missing: new Map() });
-        expect([...charactersIn(ann.editor.doc).keys()].sort()).toEqual([..."abcdefghijkl"]);
+        expect([...textOf(ann.editor.doc)].sort()).toEqual([...start].sort());
       }),
       { numRuns: propertyRuns() },
     );

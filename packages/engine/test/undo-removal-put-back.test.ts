@@ -54,6 +54,48 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     expect(outline(take(state).doc.blocks)).toBe("a q(x:xtra y) z");
   });
 
+  it.each([
+    ["the start of it", "three", "three four five"],
+    ["the end of it", " five", "three four five"],
+    ["the middle of it", "e four f", "three four five"],
+    ["the start of it and something new after", "three!", "three! four five"],
+    ["something new and the start of it", "Xthree", "Xthree four five"],
+    ["nothing", "", "three four five"],
+    ["other text", "new", "newthree four five"],
+  ])("puts text back that it came back without: %s", (_, there, whole) => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y", "three four five"))), ann, remove("q"));
+    const before = edit(state, bob, insert(1, paragraph("y", there)));
+    state = take(before);
+    expect(outline(state.doc.blocks)).toBe(`a q(x y:${whole}) z`);
+    state = take(state, "redo");
+    expect(state.doc).toEqual(before.doc);
+    expect(outline(take(state).doc.blocks)).toBe(`a q(x y:${whole}) z`);
+  });
+
+  it("puts text back around what others changed in it since", () => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y", "three four"))), ann, remove("q"));
+    state = edit(state, bob, insert(1, paragraph("y", "three")));
+    state = edit(state, bob, { type: "remove_inline", blockId: "y", offset: 0, length: 2 }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "THR" }] });
+    expect(outline(take(state).doc.blocks)).toBe("a q(x y:THRthree four) z");
+  });
+
+  it("keeps marks, and never cuts an emoji", () => {
+    const bold = { type: "bold" };
+    const line: Block = { id: "y", type: "paragraph", content: [{ text: "a\u{1F600}" }, { text: "b\u{1F601}c", marks: [bold] }] };
+    let state = edit(open(quote("q", paragraph("x"), line)), ann, remove("q"));
+    state = edit(state, bob, insert(1, paragraph("y", "a\u{1F601}")));
+    const { content } = take(state).doc.blocks[1]!.children![1]!;
+    expect(content).toEqual([{ text: "a\u{1F600}" }, { text: "b", marks: [bold] }, { text: "\u{1F601}" }, { text: "c", marks: [bold] }]);
+  });
+
+  it("finds typing from before in it", () => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y", "three four"))), ann, { type: "insert_inline", blockId: "y", offset: 8, inlines: [{ text: "TYPED" }] });
+    state = edit(state, ann, remove("q"));
+    state = take(edit(state, bob, insert(1, paragraph("y", "three"))));
+    expect(outline(state.doc.blocks)).toBe("a q(x y:three foTYPEDur) z");
+    expect(outline(take(state).doc.blocks)).toBe("a q(x y:three four) z");
+  });
+
   it("leaves it where someone moved it since", () => {
     let state = edit(open(quote("q", paragraph("x"), paragraph("y"))), ann, remove("q"));
     state = edit(state, bob, insert(1, paragraph("x")));

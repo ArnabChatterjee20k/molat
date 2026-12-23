@@ -3702,7 +3702,8 @@ function intoReturnedParent(doc: DocView, reverted: Operation, later: readonly C
 
 /**
  * The ops that put a removed block back when others have put some of what it held in the document
- * again: those blocks go back in as they are now, unless someone moved them after that. The block itself
+ * again: those blocks go back in as they are now, unless someone moved them after that. Text that they had
+ * when they were removed and came back without goes back in them. The block itself
  * can be there too, without all it held. Null when none of them is there, or all are: the op then applies as it is, or fails.
  */
 function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { type: "insert_block" }>, later: readonly ChainLink[]): readonly Operation[] | null {
@@ -3725,6 +3726,22 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
   };
   look(op.block);
   const ops: Operation[] = [];
+  /** Goes last: a container isn't there for the sake of text alone. */
+  const texts: Operation[] = [];
+  const putTextBack = ({ id, type, content }: Block): void => {
+    const current = peekBlock(doc, id);
+    if (!content || !current?.content) return;
+    // Another type can refuse the marks and atoms it had.
+    const inlines = (from: number, to: number): readonly Inline[] => {
+      const piece = sliceContent(content, from, to);
+      return type === current.type ? piece : [{ text: contentText(piece.filter(isTextRun)) }];
+    };
+    // From the last to the first, so that none shifts the next.
+    for (const { at, from, to } of missingPieces(contentText(content), contentText(current.content)).reverse()) {
+      const back = inlines(from, to);
+      if (contentLength(back) > 0) texts.push({ type: "insert_inline", blockId: id, offset: at, inlines: back });
+    }
+  };
   /** Whether the block is in its place then. */
   const putBack = (block: Block, parent: Block | null, parentId: BlockId | null, index: number): boolean => {
     const place = placeOf(doc, block.id);
@@ -3745,6 +3762,7 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
         if (isOther) ops.push({ type: "set_block", blockId: block.id, blockType: block.type, attrs: block.attrs ?? {} });
       }
     }
+    if (place) putTextBack(block);
     if (!place) ops.push({ type: "insert_block", parentId, index, block: block.children ? { ...block, children: added } : block });
     const before = ops.length;
     const children = (place ? peekSiblings(doc, block.id) : added).map(({ id }) => id);
@@ -3768,7 +3786,52 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
   };
   const place = placeOf(doc, op.block.id);
   putBack(op.block, null, place ? place.parentId : op.parentId, place ? place.index : op.index);
-  return ops.length > 0 ? ops : null;
+  return ops.length + texts.length > 0 ? [...ops, ...texts] : null;
+}
+
+/** How many pairs of characters are compared to find what two texts share. */
+const COMPARED_LIMIT = 1_000_000;
+/** Shorter runs of text can be the same by chance. */
+const SHARED_LENGTH = 3;
+
+/** The pieces of `held` that `there` is without, in order, with where in `there` each goes. When too much differs to tell, all of `held` counts. */
+function missingPieces(held: string, there: string): { readonly at: number; readonly from: number; readonly to: number }[] {
+  const pieces: { at: number; from: number; to: number }[] = [];
+  let left = COMPARED_LIMIT;
+  const compare = (from: number, to: number, start: number, end: number): void => {
+    while (from < to && start < end && held[from] === there[start]) (from++, start++);
+    if (splitsPair(held, from) || splitsPair(there, start)) (from--, start--);
+    while (from < to && start < end && held[to - 1] === there[end - 1]) (to--, end--);
+    if (splitsPair(held, to) || splitsPair(there, end)) (to++, end++);
+    if (from === to) return;
+    const shared = start === end ? null : longestShared(from, to, start, end);
+    if (!shared) return void pieces.push({ at: end, from, to });
+    compare(from, shared.from, start, shared.start);
+    compare(shared.from + shared.length, to, shared.start + shared.length, end);
+  };
+  const longestShared = (from: number, to: number, start: number, end: number) => {
+    const size = (to - from) * (end - start);
+    if (size > left) return null;
+    left -= size;
+    spendWork(size >> 6);
+    let best = { from, start, length: 0 };
+    let previous = new Uint32Array(end - start + 1);
+    for (let i = from; i < to; i++) {
+      const row = new Uint32Array(end - start + 1);
+      for (let j = start; j < end; j++) {
+        if (held[i] !== there[j]) continue;
+        const length = (row[j - start + 1] = previous[j - start]! + 1);
+        if (length > best.length) best = { from: i + 1 - length, start: j + 1 - length, length };
+      }
+      previous = row;
+    }
+    // Whole characters only.
+    if (splitsPair(held, best.from)) best = { from: best.from + 1, start: best.start + 1, length: best.length - 1 };
+    if (splitsPair(held, best.from + best.length)) best.length--;
+    return best.length >= Math.min(SHARED_LENGTH, to - from, end - start) && best.length > 0 ? best : null;
+  };
+  compare(0, held.length, 0, there.length);
+  return pieces;
 }
 
 /** The blocks that are still there, and every block they are in. */

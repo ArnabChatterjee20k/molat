@@ -191,9 +191,12 @@ describe("someone removes part of a container and undoes it while someone else r
   ];
 
   describe.each(containers)("%s", (_, container, line, [first, last]) => {
+    const select = (from: number, to: number) => ({ before: { ops: [], selectionAfter: { kind: "text" as const, anchor: { blockId: first, offset: from }, head: { blockId: last, offset: to } } } });
     it.each<[string, (editor: Editor) => void]>([
       ["one line", (editor) => void editor.apply({ ops: [{ type: "remove_block", blockId: line }], actor: editor.actor })],
-      ["a selection over both lines", (editor) => void editor.run("deleteSelection", undefined, { before: { ops: [], selectionAfter: { kind: "text", anchor: { blockId: first, offset: 0 }, head: { blockId: last, offset: 10 } } } })],
+      ["a selection over both lines", (editor) => void editor.run("deleteSelection", undefined, select(0, 10))],
+      ["a selection from inside one line to inside the next", (editor) => void editor.run("deleteSelection", undefined, select(3, 5))],
+      ["the same selection, by typing over it", (editor) => void editor.run("insertText", { text: "typed" }, select(3, 5))],
     ])("all of it is back once both have undone: %s", (_, remove) => {
       const pair = new Pair([paragraph("a", "A"), container, paragraph("z", "Z")]);
       const [ann, ben] = [pair.sides[0].editor, pair.sides[1].editor];

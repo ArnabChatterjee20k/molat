@@ -39,6 +39,8 @@ interface TextPos {
   isPlace?: true;
   /** Set on a place past the start of text that looks to be back since: it may belong further on in it. */
   isGuess?: true;
+  /** The removal whose undo last brought its block back. */
+  backFrom?: number;
   /** Set on a caret or an end of a selection. */
   readonly isCaret?: true;
   /** The link that an operation takes back, on the edges of its ranges. */
@@ -607,11 +609,16 @@ function mapText(pos: TextPos, link: ChainLink, isAfterText = false): void {
     for (const anchor of pos.removedAfter.values()) mapText(anchor, link);
   }
   if (pos.gone) {
-    if (op.type === "insert_block" && takeRecovery(pos.recoveries, link, "block")) pos.gone = false;
+    if (op.type === "insert_block" && takeRecovery(pos.recoveries, link, "block")) {
+      pos.gone = false;
+      if (link.mirror !== undefined) pos.backFrom = link.mirror;
+    }
     return;
   }
   switch (op.type) {
     case "insert_inline": {
+      // Put back by the undo that brought the block back: the position counts it already.
+      if (link.mirror !== undefined && pos.backFrom === link.mirror && pos.blockId === op.blockId) return;
       const length = contentLength(op.inlines);
       // An undone removal puts its text back at the anchor, before anything inserted there since.
       // A position it collapsed returns into that text, even if later edits carried it elsewhere.
