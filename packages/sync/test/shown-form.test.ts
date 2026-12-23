@@ -416,14 +416,14 @@ describe("blocks the schema doesn't allow, from any peer", () => {
     ydoc.transact(() => {
       stored(ydoc, "i").set("attrs", { alt: "no source" });
       stored(ydoc, "k").set("type", "table_row");
-      // A paragraph that comes with no kind.
+      // A paragraph that comes with no kind: what its type is.
       const bare = new Y.Map<unknown>();
       for (const [key, value] of stored(ydoc, "p").entries()) if (key !== "kind" && key !== "text" && key !== "boundary") bare.set(key, value);
       blocksOf(ydoc).set("n", bare);
       stored(ydoc, "h").set("attrs", { level: "big" });
     });
     const blocks = sync(both);
-    expect(blocks.filter(({ id }) => id !== "p").map(({ id, type }) => [id, type])).toEqual([["n", ""], ["i", ""], ["k", ""], ["h", "heading"]]);
+    expect(blocks.filter(({ id }) => id !== "p").map(({ id, type }) => [id, type])).toEqual([["n", "paragraph"], ["i", ""], ["k", ""], ["h", "heading"]]);
     expect(findBlock({ blocks }, "i")!.attrs).toEqual({ alt: "no source" });
     expect(findBlock({ blocks }, "k")!.children).toMatchObject([{ content: [{ text: "in" }] }]);
     // Whole again once it is valid.

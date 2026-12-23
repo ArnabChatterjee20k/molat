@@ -12,7 +12,15 @@ export interface StoredPosition {
 export type PositionLookup = (id: BlockId) => StoredPosition | undefined;
 
 /** Where a block sits in the Molat Doc (its parent, and its level: 1 at the top), or that it is not shown. */
-export type Placement = { readonly isShown: true; readonly parent: BlockId | null; readonly level: number } | { readonly isShown: false };
+export type Placement =
+  | {
+      readonly isShown: true;
+      readonly parent: BlockId | null;
+      readonly level: number;
+      /** The block it shows after: the one it is stored under, when that one can't hold blocks. */
+      readonly after?: BlockId;
+    }
+  | { readonly isShown: false };
 
 /**
  * Rules:
@@ -35,6 +43,8 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  *   row) is not shown either, and it shows again once a child is stored in it. Other blocks with
  *   no stored child (atoms, text blocks, containers of types the schema doesn't know) are not affected, and a cycle's smallest block (shown at the
  *   top level, so not its stored parent's child) does not count as a child of that parent.
+ * - A block stored under one that can't hold blocks (a text block, an image) is shown after that
+ *   block, at the same level (see `sortKeyAfter`). It doesn't count as its child.
  * - Otherwise a block is shown under its stored parent.
  */
 
@@ -43,6 +53,9 @@ export type ChildrenLookup = (id: BlockId) => Iterable<BlockId>;
 
 /** Whether a stored block needs a child to be shown (a container the schema knows). */
 export type ContainerLookup = (id: BlockId) => boolean;
+
+/** Whether a stored block can hold others. */
+export type HolderLookup = (id: BlockId) => boolean;
 
 /** Places many blocks against one unchanging stored state (see the rules above). */
 export interface Placer {
@@ -59,9 +72,10 @@ export interface Placer {
  * Works each block out once, from its parent's result, so placing n blocks takes O(n) steps
  * however long the chains and cycles are. The stored positions must not change while the placer
  * is in use; make a new one for each batch. Without `storedChildrenOf`, the rule about blocks left
- * without shown children is not applied; without `isContainer`, a block with no stored child is shown.
+ * without shown children is not applied; without `isContainer`, a block with no stored child is shown;
+ * without `canHoldBlocks`, every block can.
  */
-export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup, isContainer?: ContainerLookup): Placer {
+export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup, isContainer?: ContainerLookup, canHoldBlocks: HolderLookup = () => true): Placer {
   interface Resolved {
     readonly level: number;
     readonly isInCycle: boolean;
@@ -119,7 +133,7 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
   // is worked out once and looks at each of its children once.
   const emptied = new Map<BlockId, boolean>();
   const isLeftWithoutShownChildren = (id: BlockId): boolean => {
-    if (storedChildrenOf === undefined) return false;
+    if (storedChildrenOf === undefined || !canHoldBlocks(id)) return false;
     const known = emptied.get(id);
     if (known !== undefined) return known;
     let hasChild = false;
@@ -144,7 +158,15 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
       if (position === undefined) return { isShown: false };
       const { level, isInCycle } = resolve(id);
       if (level > MAX_BLOCK_DEPTH || isLeftWithoutShownChildren(id)) return { isShown: false };
-      return { isShown: true, parent: isInCycle && level === 1 ? null : position.parent, level };
+      if (position.parent === null || (isInCycle && level === 1)) return { isShown: true, parent: null, level };
+      if (canHoldBlocks(position.parent)) return { isShown: true, parent: position.parent, level };
+      // Up past every block that can't hold others. The chain is at most MAX_BLOCK_DEPTH long, and ends at the top of a cycle.
+      let holder: BlockId | null = position.parent;
+      while (holder !== null && !canHoldBlocks(holder)) {
+        const above = resolve(holder);
+        holder = above.isInCycle && above.level === 1 ? null : positionOf(holder)!.parent;
+      }
+      return { isShown: true, parent: holder, level, after: position.parent };
     },
     cycleOf: (id) => resolve(id).cycle,
   };
@@ -189,6 +211,12 @@ export function textSortKeys(blocks: Iterable<TextBlockPosition>, pin?: (id: Blo
   }
   return keys;
 }
+
+/**
+ * The sort key of a block shown after the one it is stored under: past every key that starts the same,
+ * so before the next sibling with a key of its own. Not an order key: an edit next to it stores a real one.
+ */
+export const sortKeyAfter = (keyOfOther: string, order: string): string => `${keyOfOther}\u0000${order}`;
 
 /**
  * Sibling order: by sort key (the order key, or for a split-off block the key `textSortKeys`

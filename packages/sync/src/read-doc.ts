@@ -1,11 +1,19 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, field, markEncodingFor, needsChild, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
-import { comesBefore, createPlacer, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
+import { blocksOf, field, isBlockId, isContainerType, isKindInDoubt, kindByContent, leftOutBlocks, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, readType, segmentInlines, textsOf, type BlockKind } from "./layout.ts";
+import { comesBefore, createPlacer, sortKeyAfter, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { placeholderOf } from "./placeholder.ts";
 import { shownContent, shownFormsOf } from "./shown-form.ts";
 import { SegmentedText, type Segment } from "./segments.ts";
 import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
+
+export interface ReadDocOptions {
+  /**
+   * Called when blocks were left out because the engine refuses their id (empty, or starting with "$"),
+   * with those ids and the ids of all blocks stored under them. They stay stored. Molat never writes such ids.
+   */
+  readonly onLeftOut?: (ids: readonly BlockId[]) => void;
+}
 
 /**
  * The Molat Doc a Y.Doc holds. Reads everything; use it to load, not on every update.
@@ -17,7 +25,7 @@ import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
  * when two marks that exclude each other were added concurrently, and which containers left with
  * no stored child are hidden (with none, the engine's default schema decides all three; see LAYOUT.md).
  */
-export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
+export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDocOptions = {}): Doc {
   const entries = blocksOf(ydoc);
   const encoding = markEncodingFor(schema);
   const texts = new Map<string, SegmentedText>();
@@ -28,14 +36,22 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   }
   const positions = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();
+  const refused: BlockId[] = [];
+  /** Blocks whose stored kind is missing or not their type's. */
+  const inDoubt = new Set<BlockId>();
   for (const [id, entry] of entries) {
     // A peer can put anything in the map; only Y.Maps are blocks.
     if (!(entry instanceof Y.Map)) continue;
     // Every block is stored with its parent (null at the top). A missing one is a value still on its
     // way (an update that arrived early deleted the old one): the block is not placed until it lands.
     if (!entry.has(field.parent)) continue;
+    if (!isBlockId(id)) {
+      refused.push(id);
+      continue;
+    }
     positions.set(id, { parent: readParent(entry), order: readOrder(entry) });
-    const place = readKind(entry) === "text" ? readTextPlace(entry) : undefined;
+    if (isKindInDoubt(entry, schema)) inDoubt.add(id);
+    const place = readKind(entry) === "text" || inDoubt.has(id) ? readTextPlace(entry) : undefined;
     const segment = place === undefined ? undefined : texts.get(place.text)?.segmentOf(place.token);
     if (place !== undefined && segment?.boundary?.block === id) segments.set(id, { text: place.text, segment });
   }
@@ -50,10 +66,16 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     if (siblings === undefined) storedChildren.set(position.parent, [id]);
     else siblings.push(id);
   }
+  if (refused.length > 0) onLeftOut?.(leftOutBlocks(refused, (id) => storedChildren.get(id) ?? []));
+  const kindOf = (id: BlockId): BlockKind => {
+    const entry = entries.get(id)!;
+    return inDoubt.has(id) ? kindByContent(entry, schema, segments.has(id), storedChildren.has(id)) : readKind(entry);
+  };
   const placer = createPlacer(
     (other) => positions.get(other),
     (parent) => storedChildren.get(parent) ?? [],
-    (id) => needsChild(entries.get(id), schema),
+    (id) => kindOf(id) === "container" && isContainerType(readType(entries.get(id)!), schema),
+    (id) => kindOf(id) === "container",
   );
   const sortKeys = new Map<BlockId, string>();
   for (const [key, text] of texts) {
@@ -61,18 +83,24 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     for (const segment of text.all()) {
       const id = segment.boundary?.block;
       const placement = id === undefined ? undefined : placer.placementOf(id);
-      if (id === undefined || placement?.isShown !== true || segments.get(id)?.segment !== segment || segments.get(id)?.text !== key) continue;
+      if (id === undefined || placement?.isShown !== true || placement.after !== undefined || segments.get(id)?.segment !== segment || segments.get(id)?.text !== key) continue;
       shown.push({ id, parent: placement.parent, order: positions.get(id)!.order, sortsByText: readSortsByText(entries.get(id)!) });
     }
     for (const [id, sortKey] of textSortKeys(shown)) sortKeys.set(id, sortKey);
   }
 
+  const sortKeyOf = (id: BlockId): string => {
+    const placement = placer.placementOf(id);
+    const after = placement.isShown ? placement.after : undefined;
+    const { order } = positions.get(id)!;
+    return after === undefined ? (sortKeys.get(id) ?? order) : sortKeyAfter(sortKeyOf(after), order);
+  };
   const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
-  for (const [id, position] of positions) {
+  for (const id of positions.keys()) {
     const placement = placer.placementOf(id);
     if (!placement.isShown) continue;
     const siblings = childrenOf.get(placement.parent) ?? [];
-    siblings.push({ id, order: sortKeys.get(id) ?? position.order });
+    siblings.push({ id, order: sortKeyOf(id) });
     childrenOf.set(placement.parent, siblings);
   }
 
@@ -82,8 +110,8 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     siblings.sort((a, b) => (comesBefore(a, b, rankOf) ? -1 : comesBefore(b, a, rankOf) ? 1 : 0));
     return siblings.map(({ id }) => {
       const entry = entries.get(id)!;
-      const { type: storedType, attrs: storedAttrs, content, ...rest } = readShallowBlock(id, entry, segmentInlines(segments.get(id)?.segment, encoding));
-      const { type, attrs } = forms.typeUnder(parentType, { type: storedType, attrs: storedAttrs }, readKind(entry));
+      const { type: storedType, attrs: storedAttrs, content, ...rest } = readShallowBlock(id, entry, kindOf(id), segmentInlines(segments.get(id)?.segment, encoding));
+      const { type, attrs } = forms.typeUnder(parentType, { type: storedType, attrs: storedAttrs }, kindOf(id));
       const limits = content === undefined ? undefined : forms.limitsOf(type);
       const block: Block = {
         ...rest,
