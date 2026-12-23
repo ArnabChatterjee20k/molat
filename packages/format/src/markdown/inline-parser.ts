@@ -13,6 +13,8 @@ import type { ImageNode, LinkNode, PhrasingNode, TextNode } from "./syntax.ts";
 
 export interface InlineOptions {
   readonly definitions: ReadonlyMap<string, Definition>;
+  /** A reference link's label as the input wrote it, when the text was rewritten before it was given here. */
+  readonly labelAsWritten?: ((label: string) => string) | undefined;
   /** Reads `*`, `_` and `~` as plain text. */
   readonly isEmphasisOff?: boolean;
   /** Turns bare `www.`, `http://`, `https://`, `ftp://` and email addresses into links (GFM). */
@@ -62,11 +64,19 @@ interface Delimiter {
   next: Delimiter | null;
 }
 
+/**
+ * An opening `[` or `![`. It is written into the text around it like any other character, and gets
+ * a place of its own among the pieces only when it forms a link or an image, so a bracket that
+ * nothing closes costs this entry and no more.
+ */
 interface Bracket {
-  piece: Piece;
   isImage: boolean;
   /** Where the bracket's text starts. */
   textStart: number;
+  /** The last piece when the bracket was read: the piece after it holds the bracket. */
+  previousPiece: Piece | null;
+  /** Where the bracket is in the value of the piece that holds it. */
+  valueStart: number;
   /** The top of the delimiter stack when the bracket was read. */
   previousDelimiter: Delimiter | null;
 }
@@ -303,7 +313,7 @@ class InlineParser {
   }
 
   /** Inserts `node` after `after` (or first, when null). */
-  private insertAfter(after: Piece | null, node: PhrasingNode): Piece {
+  private insertAfter(after: Piece | null, node: Piece["node"]): Piece {
     const next = after ? after.next : this.head;
     const piece: Piece = { node, prev: after, next };
     if (after) after.next = piece;
@@ -545,12 +555,10 @@ class InlineParser {
   // --- Links and images ---
 
   private openBracket(at: number, end: number, isImage: boolean): void {
-    if (at > this.lastCloseBracket) {
-      this.appendLiteral(at, end);
-      return;
-    }
-    const piece = this.appendText(this.text.slice(at, end), at, end);
-    this.brackets.push({ piece, isImage, textStart: end, previousDelimiter: this.delimiters });
+    this.appendLiteral(at, end);
+    if (at > this.lastCloseBracket) return;
+    const valueStart = this.buffer.length + at - this.literalRunStart;
+    this.brackets.push({ isImage, textStart: end, previousPiece: this.tail, valueStart, previousDelimiter: this.delimiters });
   }
 
   private closeBracket(at: number): number {
@@ -560,21 +568,22 @@ class InlineParser {
       return at + 1;
     }
     if (!opener.isImage && this.brackets.length - 1 < this.inactiveBelow) {
-      this.dropBracket(opener);
+      this.dropBracket();
       this.appendLiteral(at, at + 1);
       return at + 1;
     }
     const target = this.inlineTarget(at + 1) ?? this.referenceTarget(opener, at);
     if (!target) {
-      this.dropBracket(opener);
+      this.dropBracket();
       this.appendLiteral(at, at + 1);
       return at + 1;
     }
     this.flush();
+    const first = this.splitAt(opener);
     this.processEmphasis(opener.previousDelimiter);
-    const children = this.collect(opener.piece.next, null);
-    const before = opener.piece.prev;
-    // Drop the opener and everything after it; the link or image takes their place.
+    const children = this.collect(first, null);
+    // Drop everything after the opener; the link or image takes its place.
+    const before = first.prev;
     if (before) before.next = null;
     else this.head = null;
     this.tail = before;
@@ -588,26 +597,23 @@ class InlineParser {
     return target.end;
   }
 
-  /**
-   * Pops `opener`, which formed no link: its text is plain text. When nothing but buffered text
-   * came after it, the text goes back into the buffer, so a long run of brackets that close
-   * nothing keeps no piece per bracket.
-   */
-  private dropBracket(opener: Bracket): void {
+  /** Pops the last bracket, which formed no link: it stays in the text as written. */
+  private dropBracket(): void {
     this.brackets.pop();
     this.inactiveBelow = Math.min(this.inactiveBelow, this.brackets.length);
-    const piece = opener.piece;
-    const node = piece.node as PendingText;
-    if (piece !== this.tail || (this.bufferStart !== -1 && this.bufferStart !== node.rawEnd)) return;
-    this.remove(piece);
-    if (this.bufferStart === -1) {
-      this.bufferEnd = node.rawEnd;
-      this.literalRunStart = node.rawStart;
-    } else if (this.buffer === "" && this.literalRunStart === this.bufferStart) {
-      // The bracket is written as is, so the literal run starts at it.
-      this.literalRunStart = node.rawStart;
-    } else this.buffer = node.value + this.buffer;
-    this.bufferStart = node.rawStart;
+  }
+
+  /** Takes `opener` out of the text piece that holds it, and returns the piece of the text after it. */
+  private splitAt(opener: Bracket): Piece {
+    const { previousPiece, valueStart, textStart } = opener;
+    const holder = (previousPiece ? previousPiece.next : this.head)!;
+    const node = holder.node as PendingText;
+    const length = opener.isImage ? 2 : 1;
+    const first = this.insertAfter(holder, { type: "pendingText", value: node.value.slice(valueStart + length), rawStart: textStart, rawEnd: node.rawEnd });
+    node.value = node.value.slice(0, valueStart);
+    node.rawEnd = textStart - length;
+    if (valueStart === 0) this.remove(holder);
+    return first;
   }
 
   /** An inline link's destination and title, `(…)` right after the `]` at `at - 1`. */
@@ -664,13 +670,13 @@ class InlineParser {
         if (close > at + 2) label = text.slice(at + 2, close);
         else label = this.bracketText(opener.textStart, at);
         if (label === null) return null;
-        const definition = definitions.get(normalizeLabel(label));
+        const definition = definitions.get(normalizeLabel(this.options.labelAsWritten?.(label) ?? label));
         return definition ? { url: definition.url, title: definition.title, end } : null;
       }
     }
     label = this.bracketText(opener.textStart, at);
     if (label === null) return null;
-    const definition = definitions.get(normalizeLabel(label));
+    const definition = definitions.get(normalizeLabel(this.options.labelAsWritten?.(label) ?? label));
     return definition ? { url: definition.url, title: definition.title, end: at + 1 } : null;
   }
 
@@ -938,22 +944,38 @@ function withAutolinkLiterals(nodes: PhrasingNode[]): PhrasingNode[] {
   return out;
 }
 
-/** Where a domain that starts at `at` ends, when it is valid (a period, no `_` in its last two segments), or -1. */
-function domainEnd(text: string, at: number): number {
-  let i = at;
-  const segments: { start: number; hasUnderscore: boolean }[] = [{ start: i, hasUnderscore: false }];
+/** A run of characters a domain may hold, up to the first one that ends it. */
+interface DomainRun {
+  start: number;
+  end: number;
+  /** Where its last period, the period before that and its last `_` are; -1 for none. */
+  lastPeriod: number;
+  periodBeforeLast: number;
+  lastUnderscore: number;
+}
+
+/** Reads the domain characters from `start`. */
+function readDomainRun(text: string, start: number): DomainRun {
+  const run: DomainRun = { start, end: start, lastPeriod: -1, periodBeforeLast: -1, lastUnderscore: -1 };
+  let i = start;
   for (; i < text.length; i++) {
     const code = text.charCodeAt(i);
     if (code === 46) {
       if (!isAlphanumericOrDomainChar(text.charCodeAt(i + 1))) break;
-      segments.push({ start: i + 1, hasUnderscore: false });
-    } else if (code === 95) segments[segments.length - 1]!.hasUnderscore = true;
+      run.periodBeforeLast = run.lastPeriod;
+      run.lastPeriod = i;
+    } else if (code === 95) run.lastUnderscore = i;
     else if (!isAlphanumeric(code) && code !== 45 && code < 128) break;
     else if (code >= 128 && !/\p{L}|\p{N}/u.test(String.fromCodePoint(code))) break;
   }
-  if (i === at || segments.length < 2) return -1;
-  if (segments.slice(-2).some((segment) => segment.hasUnderscore)) return -1;
-  return i;
+  run.end = i;
+  return run;
+}
+
+/** Where the domain that starts at `at`, inside `run`, ends, when it is valid (a period, no `_` in its last two segments), or -1. */
+function domainEnd(run: DomainRun, at: number): number {
+  if (run.lastPeriod < at) return -1;
+  return run.lastUnderscore >= Math.max(at, run.periodBeforeLast + 1) ? -1 : run.end;
 }
 
 const isAlphanumericOrDomainChar = (code: number): boolean => isAlphanumeric(code) || code === 45 || code === 95 || code >= 128;
@@ -961,7 +983,14 @@ const isAlphanumericOrDomainChar = (code: number): boolean => isAlphanumeric(cod
 /** Where a URL's path ends, after the trailing punctuation and unbalanced `)` rules. */
 function pathEnd(text: string, from: number): number {
   let end = from;
-  while (end < text.length && !isWhitespaceCode(text.charCodeAt(end)) && text.charCodeAt(end) !== 60) end++;
+  // How many more `)` than `(` the path holds, kept up to date as its end is trimmed.
+  let unopened = 0;
+  for (; end < text.length; end++) {
+    const code = text.charCodeAt(end);
+    if (isWhitespaceCode(code) || code === 60) break;
+    if (code === 40) unopened--;
+    else if (code === 41) unopened++;
+  }
   for (;;) {
     const code = text.charCodeAt(end - 1);
     if (end > from && "?!.,:*_~".includes(text[end - 1]!)) {
@@ -976,17 +1005,10 @@ function pathEnd(text: string, from: number): number {
         continue;
       }
     }
-    if (end > from && code === 41) {
-      let open = 0;
-      let close = 0;
-      for (let k = from; k < end; k++) {
-        if (text.charCodeAt(k) === 40) open++;
-        else if (text.charCodeAt(k) === 41) close++;
-      }
-      if (close > open) {
-        end--;
-        continue;
-      }
+    if (end > from && code === 41 && unopened > 0) {
+      unopened--;
+      end--;
+      continue;
     }
     return end;
   }
@@ -1002,12 +1024,19 @@ function autolinkLiterals(node: TextNode, previous: number): PhrasingNode[] {
     out.push({ type: "link", url, title: null, children: [{ type: "text", value: label, raw: label }] });
     from = end;
   };
+  // Starts in the same run of domain characters share one read of it: `_` can come before a domain
+  // and be part of one, so a run may hold many starts.
+  let run: DomainRun | undefined;
+  const domainEndFrom = (start: number): number => {
+    if (!run || start < run.start || start >= run.end) run = readDomainRun(text, start);
+    return domainEnd(run, start);
+  };
   for (let i = 0; i < text.length; i++) {
     const before = i === 0 ? previous : text.charCodeAt(i - 1);
     const isBoundary = before === -1 || isWhitespaceCode(before) || before === 42 || before === 95 || before === 126 || before === 40;
     const lower = text.slice(i, i + 8).toLowerCase();
     if (isBoundary && lower.startsWith("www.")) {
-      const domain = domainEnd(text, i);
+      const domain = domainEndFrom(i);
       if (domain !== -1) {
         const end = pathEnd(text, domain);
         push(i, end, `http://${text.slice(i, end)}`);
@@ -1018,7 +1047,7 @@ function autolinkLiterals(node: TextNode, previous: number): PhrasingNode[] {
     if (isBoundary) {
       const scheme = /^(?:https?|ftp):\/\//i.exec(text.slice(i, i + 8))?.[0];
       if (scheme) {
-        const domain = domainEnd(text, i + scheme.length);
+        const domain = domainEndFrom(i + scheme.length);
         if (domain !== -1) {
           const end = pathEnd(text, domain);
           push(i, end, text.slice(i, end));

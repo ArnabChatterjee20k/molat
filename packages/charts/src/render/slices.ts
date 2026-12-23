@@ -2,7 +2,7 @@
 // Slices are separated by a 2px gap in the surface colour and labelled with their share when the
 // label fits inside.
 
-import { type GroupedData, groupRows, OTHER, OTHER_SLOT } from "../prepare.ts";
+import { type GroupedData, groupRows, OTHER_SLOT } from "../prepare.ts";
 import type { ChartSpec } from "../spec.ts";
 import { el, isolate, num, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Table } from "../table.ts";
@@ -16,6 +16,7 @@ const LABEL_SIZE = 11;
 interface Slice {
   label: string;
   value: number;
+  isFoldedRest: boolean;
   share: number;
   color: string;
 }
@@ -28,7 +29,7 @@ export function slicePlan(table: Table, spec: ChartSpec, context: ChartContext, 
   );
   const values = data.series[0]?.values ?? [];
   let dropped = data.nonPositiveFolded;
-  const kept: { label: string; value: number }[] = [];
+  const kept: Pick<Slice, "label" | "value" | "isFoldedRest">[] = [];
   data.categories.forEach((category, c) => {
     const value = values[c];
     if (value == null) return;
@@ -36,14 +37,14 @@ export function slicePlan(table: Table, spec: ChartSpec, context: ChartContext, 
       dropped++;
       return;
     }
-    kept.push({ label: context.formatX(category.value, data.xKind), value });
+    kept.push({ label: context.formatX(category.value, data.xKind), value, isFoldedRest: category.isFoldedRest === true });
   });
   const total = kept.reduce((sum, slice) => sum + slice.value, 0);
   let slot = 0;
   const slices: Slice[] = kept.map((slice) => ({
     ...slice,
     share: total === 0 ? 0 : slice.value / total,
-    color: context.colorOf(slice.label === OTHER ? { name: OTHER, slot: OTHER_SLOT } : { name: slice.label, slot: slot++ }, kept.length),
+    color: context.colorOf({ name: slice.label, slot: slice.isFoldedRest ? OTHER_SLOT : slot++ }, kept.length),
   }));
   const percent = (share: number) => `${num(share * 100 >= 10 ? Math.round(share * 100) : Math.round(share * 1000) / 10)}%`;
   const legend: LegendItem[] = slices.map((slice) => ({ name: slice.label, color: slice.color, shape: "square" }));
