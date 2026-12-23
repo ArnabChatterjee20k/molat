@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { MAX_INSERT_BLOCKS, type Block, type Doc, type Selection } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mountView, type EditorView, type ViewOptions } from "../src/index.ts";
+import { mountView, type EditorView, type PasteLoss, type ViewOptions } from "../src/index.ts";
 import { createTestEditor, docText, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;

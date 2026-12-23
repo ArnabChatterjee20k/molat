@@ -220,7 +220,7 @@ test("code stays code in bold text and in a bold cell", () => {
   const contents = (html: string): unknown[] => {
     const found: unknown[] = [];
     const visit = (blocks: readonly Block[]): void => blocks.forEach((block) => (block.content ? found.push(block.content) : visit(block.children ?? [])));
-    visit(unwrap(fromHTML(html, schema)).blocks);
+    visit(unwrap(fromHTML(html, defaultSchemaSpec)).blocks);
     return found;
   };
   expect(contents('<table><tr><td style="font-weight:bold">z <code>c</code> d</td></tr></table>')).toEqual([runs]);
