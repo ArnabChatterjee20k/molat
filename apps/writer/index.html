@@ -33,6 +33,15 @@
       .main { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
       .brief { display: flex; gap: 8px; align-items: flex-start; }
       .brief textarea { flex: 1; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--pane-border); border-radius: 8px; background: var(--pane-bg); color: var(--page-text); resize: vertical; min-height: 56px; }
+      .brief textarea[hidden], .open-document[hidden], .brief[hidden] { display: none; }
+      .start-from { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; border: 0; font-size: 14px; }
+      .start-from legend { float: left; padding: 0; color: var(--page-muted); }
+      .start-from label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+      .start-from input { margin: 0; accent-color: var(--accent); }
+      /* The highlighted item shows where the focus is. */
+      ui-menu-content { outline: none; }
+      .open-document { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+      .open-document span { flex: 1 1 260px; font-size: 13px; color: var(--page-muted); }
       .kept { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--page-muted); }
       .kept button { font-size: 13px; }
       .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -106,9 +115,25 @@
     </section>
     <div class="layout">
       <div class="main">
-        <div class="brief">
-          <textarea id="brief" aria-label="Brief" rows="2">A launch post for the offline-sync feature, 600 words, for developers</textarea>
+        <fieldset class="start-from">
+          <legend>Start from</legend>
+          <label><input type="radio" name="start-from" value="brief" checked /> A brief</label>
+          <label><input type="radio" name="start-from" value="outline" /> An outline</label>
+          <label><input type="radio" name="start-from" value="document" /> A document you have</label>
+        </fieldset>
+        <div class="brief" data-start="brief outline">
+          <textarea id="brief" data-start="brief" aria-label="Brief" rows="2">A launch post for the offline-sync feature, 600 words, for developers</textarea>
+          <textarea id="outline" data-start="outline" aria-label="Outline" rows="6" maxlength="20000" hidden>- Why work gets lost offline
+- How offline sync works
+  - Edits are saved on the device first
+  - Changes are merged by block
+- How to turn it on</textarea>
           <button type="button" class="molat-button primary" id="draft" data-agent>Draft</button>
+        </div>
+        <div class="open-document" data-start="document" hidden>
+          <button type="button" class="molat-button primary" id="open-document">Choose a file…</button>
+          <input type="file" id="document-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+          <span>Markdown or plain text. It takes the place of the document below, and stays on this device until you use the agent. You can also paste into the document.</span>
         </div>
         <div class="kept">
           <span id="kept-state" aria-live="polite"></span>
@@ -126,10 +151,26 @@
           <button type="button" class="molat-button" id="cmd-shorten" data-agent>Shorten</button>
           <button type="button" class="molat-button" id="cmd-expand" data-agent>Expand</button>
           <button type="button" class="molat-button" id="cmd-continue" data-agent>Continue</button>
+          <ui-menu id="tone-menu">
+            <ui-menu-trigger><button type="button" class="molat-button" data-agent>Change tone…</button></ui-menu-trigger>
+            <ui-menu-content class="molat-menu" aria-label="Change tone" side="bottom" align="start" side-offset="4" collision-padding="8" final-focus="none">
+              <ui-menu-item value="friendly">Friendly</ui-menu-item>
+              <ui-menu-item value="formal">Formal</ui-menu-item>
+              <ui-menu-item value="confident">Confident</ui-menu-item>
+              <ui-menu-item value="direct">Direct</ui-menu-item>
+            </ui-menu-content>
+          </ui-menu>
+          <ui-menu id="convert-menu">
+            <ui-menu-trigger><button type="button" class="molat-button" data-agent>Turn into…</button></ui-menu-trigger>
+            <ui-menu-content class="molat-menu" aria-label="Turn into" side="bottom" align="start" side-offset="4" collision-padding="8" final-focus="none">
+              <ui-menu-item value="list">List</ui-menu-item>
+              <ui-menu-item value="table">Table</ui-menu-item>
+            </ui-menu-content>
+          </ui-menu>
           <button type="button" class="molat-button" id="skills-button" popovertarget="skills-popover">Skills</button>
           <div id="skills-popover" class="skills-popover" popover aria-label="Writing skills">
             <h2>Writing skills</h2>
-            <p class="note">A skill is a style guide in Markdown. It only shapes the wording: it cannot run anything or change where text goes.</p>
+            <p class="note">A skill is a style guide in Markdown. It only shapes the wording: it cannot run anything or change where text goes. Installed skills are kept in this browser with your document.</p>
             <ul id="skills-installed"></ul>
             <h3>Built in</h3>
             <ul id="skills-builtin"></ul>

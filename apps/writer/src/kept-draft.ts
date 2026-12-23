@@ -1,8 +1,10 @@
-// The document, kept in this browser by @molat/offline: a reload shows it again, and other tabs with Writer open follow along.
+// The document and its writing skills, kept in this browser by @molat/offline: a reload shows them again, and other tabs with Writer open follow along.
 import type { Doc, Editor } from "@molat/engine";
 import { clearLocalCopy, OfflineProvider, type SyncErrorCode } from "@molat/offline";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import * as Y from "yjs";
+import type { ShelvedSkill } from "./skill-shelf.ts";
+import { parseSkill, skillLimits } from "./skill.ts";
 import { checkKinds, kindLabels, type CheckKind } from "./check-result.ts";
 
 /** What a suggestion carries beside the document. */
@@ -21,6 +23,11 @@ export interface KeptDraft {
   /** Keeps every later change `editor` makes. Its doc must still be `doc`. */
   follow(editor: Editor): void;
   keepNote(suggestion: string, note: SuggestionNote): void;
+  /** The skills installed for the document, and which are on. */
+  skills(): readonly ShelvedSkill[];
+  keepSkills(shelved: readonly ShelvedSkill[]): void;
+  /** Calls `listener` after another tab changes the skills. */
+  onSkillsFromOtherTab(listener: () => void): void;
   /** Calls `listener` now, and whenever what the page should say about keeping the draft may have changed. */
   onStateChange(listener: (state: string) => void): void;
   /** Notes that a suggestion is being written, so a page that opens after this one closed midway can take it out. Call the result when the writing is over. */
@@ -68,6 +75,9 @@ export async function openKeptDraft(documentId: string, initial: Doc): Promise<K
     const note = readNote(value);
     if (note) notes.set(suggestion, note);
   }
+  // The text of each skill by id, and one list with their order and which are on, so turning one on doesn't write every text again.
+  const skillTexts = ydoc.getMap<unknown>("writer-skill-texts");
+  const skillList = ydoc.getMap<unknown>("writer-skill-list");
   const writing = ydoc.getMap<unknown>("writer-unfinished-suggestions");
   const cutOff = [...writing.keys()];
   const lockOf = (suggestion: string): string => `${documentId}/writing/${suggestion}`;
@@ -78,6 +88,20 @@ export async function openKeptDraft(documentId: string, initial: Doc): Promise<K
     notes,
     follow: (editor) => void bindEditor(ydoc, editor, { canWrite: true }),
     keepNote: (suggestion, note) => void stored.set(suggestion, note),
+    skills: () => readKeptSkills(skillList.get("skills"), (id) => skillTexts.get(id)),
+    keepSkills(shelved) {
+      ydoc.transact(() => {
+        const ids = new Set(shelved.map(({ skill }) => skill.id));
+        for (const id of [...skillTexts.keys()]) if (!ids.has(id)) skillTexts.delete(id);
+        for (const { skill } of shelved) if (skillTexts.get(skill.id) !== skill.text) skillTexts.set(skill.id, skill.text);
+        skillList.set("skills", shelved.map(({ skill, isOn }) => ({ id: skill.id, isOn })));
+      });
+    },
+    onSkillsFromOtherTab(listener) {
+      skillList.observe((event) => {
+        if (!event.transaction.local) listener();
+      });
+    },
     startWriting(suggestion) {
       writing.set(suggestion, true);
       let release = (): void => {};
@@ -135,6 +159,23 @@ export function keptState(error: NotKept | undefined): string {
   if (error === "local-copy-unreadable") return "Not kept: an earlier document here can't be read. Start over removes it, and keeps this one.";
   if (error === "no-answer") return "Not kept: this browser's storage didn't answer. An earlier document may still be there: copy what you need from this page, then reload.";
   return "Not kept: this browser can't store it. The text is lost when you reload or close the page.";
+}
+
+/**
+ * The kept skills, read as the untrusted text they were when installed: no more entries than can be installed, and each
+ * text goes through the skill reader and its caps again. Whatever doesn't read is left out.
+ */
+export function readKeptSkills(list: unknown, textOf: (id: string) => unknown): ShelvedSkill[] {
+  if (!Array.isArray(list)) return [];
+  const shelved: ShelvedSkill[] = [];
+  for (const entry of list.slice(0, skillLimits.maxInstalled) as unknown[]) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { id, isOn } = entry as Record<string, unknown>;
+    const text = typeof id === "string" ? textOf(id) : undefined;
+    const parsed = typeof text === "string" ? parseSkill(text) : undefined;
+    if (parsed?.ok) shelved.push({ skill: parsed.value, isOn: isOn === true });
+  }
+  return shelved;
 }
 
 /** A stored note, or null when it isn't one (an older or newer version of the page may have written it). */

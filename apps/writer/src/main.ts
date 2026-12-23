@@ -3,9 +3,12 @@ import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, textBlocks } from "@molat/engine";
-import type { Actor, Block, BlockId, Doc, Editor } from "@molat/engine";
+import type { Actor, Block, BlockId, Doc, Editor, Result } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
 import type { InputMode } from "@molat/view";
+import { mountActionMenu } from "./action-menu.ts";
+import { blocksToConvert, maxConversionChars, readConvertedBlock, suggestConversion, type ConvertedType } from "./block-conversion.ts";
+import { maxDocumentFileBytes, readOpenedDocument } from "./opened-document.ts";
 import { createMemoryBackend } from "@molat/backend/memory";
 import { applyCheckEdits, checkLimits, kindLabels, parseCheckResult } from "./check-result.ts";
 import { startSuggestedReplacement, takeOutReplacement } from "./replace-stream.ts";
@@ -17,7 +20,7 @@ import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
 import { createStubModel } from "./stub-model.ts";
-import { collectAnswer, createProviderModel, providerChoices, type ProviderChoice, type WriterCommand, type WriterModel, type WriterTask } from "./writer-model.ts";
+import { collectAnswer, createProviderModel, providerChoices, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
 
 declare global {
   interface Window {
@@ -30,7 +33,7 @@ declare global {
       isBusy(): boolean;
       /** Replaces the model for later runs (a test's model); null goes back to the normal choice. */
       useModel(model: WriterModel | null): void;
-      /** The skills installed in this tab and which are on. */
+      /** The skills installed for the document and which are on. */
       skills: ReturnType<typeof createSkillShelf>;
     };
   }
@@ -73,6 +76,7 @@ panel.addEventListener("click", () => {
 const streamStatus = byId<MolatStreamStatus>("stream-status");
 streamStatus.controller = editor;
 const briefField = byId<HTMLTextAreaElement>("brief");
+const outlineField = byId<HTMLTextAreaElement>("outline");
 const statusLine = byId("status");
 const cancelButton = byId<HTMLButtonElement>("cancel");
 
@@ -162,6 +166,16 @@ let active: ActiveRun | null = null;
 const agentButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-agent]")];
 
 const skills = createSkillShelf();
+skills.restore(kept.skills());
+let isFollowingOtherTab = false;
+skills.subscribe(() => {
+  if (!isFollowingOtherTab) kept.keepSkills(skills.installed().map((skill) => ({ skill, isOn: skills.isActive(skill.id) })));
+});
+kept.onSkillsFromOtherTab(() => {
+  isFollowingOtherTab = true;
+  skills.restore(kept.skills());
+  isFollowingOtherTab = false;
+});
 mountSkillPicker(skills, { learn: (sample, signal) => learnSkill(chooseModel(), sample, signal) });
 /** " Skills on: A, B." while skills are on, else nothing. */
 const skillNote = (on: readonly Skill[]): string => (on.length === 0 ? "" : ` Skills on: ${on.map((skill) => skill.name).join(", ")}.`);
@@ -218,7 +232,7 @@ function agentActor(model: WriterModel): Actor {
   return { kind: "agent", id: "molat-writer", model: model.name, runId: `run-${createBlockId()}` };
 }
 
-// ---- Draft from a brief, and continue or expand: whole blocks streamed into the document.
+// ---- Draft from a brief or an outline, and continue or expand: whole blocks streamed into the document.
 
 async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "learn" }>, at: StreamPlace, mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
   const actor = agentActor(model);
@@ -255,12 +269,23 @@ async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "le
   }
 }
 
-function draftFromBrief(): void {
+type Start = "brief" | "outline" | "document";
+const startChoices = [...document.querySelectorAll<HTMLInputElement>('input[name="start-from"]')];
+const chosenStart = (): Start => (startChoices.find((choice) => choice.checked)?.value ?? "brief") as Start;
+function showStart(): void {
+  for (const part of document.querySelectorAll<HTMLElement>("[data-start]")) part.hidden = !part.dataset.start!.split(" ").includes(chosenStart());
+}
+for (const choice of startChoices) choice.addEventListener("change", showStart);
+// The browser may bring back an earlier choice after a reload.
+showStart();
+
+function draft(): void {
   if (active) return;
-  const brief = briefField.value.trim();
-  if (brief === "") return say("Write a brief first.");
+  const isOutline = chosenStart() === "outline";
+  const text = (isOutline ? outlineField : briefField).value.trim();
+  if (text === "") return say(isOutline ? "Write an outline first." : "Write a brief first.");
   const first = editor.doc.blocks[0];
-  void streamBlocks("Drafting…", { kind: "draft", brief }, first ? { after: first.id } : "caret", "direct");
+  void streamBlocks("Drafting…", isOutline ? { kind: "outline", outline: text } : { kind: "draft", brief: text }, first ? { after: first.id } : "caret", "direct");
 }
 
 // ---- Commands on the selection or the block with the caret.
@@ -291,12 +316,33 @@ function commandTarget(): CommandTarget | null {
   return text.trim() === "" ? null : { blockId: block.id, from, to, text };
 }
 
+function targetOrSay(): CommandTarget | null {
+  const target = commandTarget();
+  if (!target) say("Put the caret in a paragraph with text, or select some words.");
+  return target;
+}
+
 async function runCommand(command: WriterCommand): Promise<void> {
   if (active) return;
-  const target = commandTarget();
-  if (!target) return say("Put the caret in a paragraph with text, or select some words.");
-  if (command === "continue") return streamBlocks("Continuing…", { kind: "command", command, text: target.text }, { after: target.blockId }, "direct");
-  if (command === "expand") return streamBlocks("Expanding…", { kind: "command", command, text: target.text }, { after: target.blockId }, "suggested");
+  const target = targetOrSay();
+  if (!target) return;
+  const task = { kind: "command", command, text: target.text } as const;
+  if (command === "continue") return streamBlocks("Continuing…", task, { after: target.blockId }, "direct");
+  if (command === "expand") return streamBlocks("Expanding…", task, { after: target.blockId }, "suggested");
+  return command === "rewrite" ? replaceWords(target, task, "Rewriting…", "Rewrite") : replaceWords(target, task, "Shortening…", "Shorter");
+}
+
+async function changeTone(tone: Tone): Promise<void> {
+  if (active) return;
+  const target = targetOrSay();
+  if (target) return replaceWords(target, { kind: "tone", tone, text: target.text }, "Changing the tone…", `A more ${tone} tone`);
+}
+
+/** The note on a suggestion the person asked for. */
+const askedFor = (what: string, on: readonly Skill[]): SuggestionNote => ({ reason: `${what}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) });
+
+/** Suggests what the model answers in place of the target's words, as it arrives. */
+async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { kind: "command" | "tone" }>, label: string, what: string): Promise<void> {
   const model = chooseModel();
   const actor = agentActor(model);
   const on = skills.active();
@@ -305,10 +351,10 @@ async function runCommand(command: WriterCommand): Promise<void> {
   const replacement = started.value;
   const isWritten = kept.startWriting(replacement.suggestion);
   const abort = new AbortController();
-  begin(`${command === "rewrite" ? "Rewriting…" : "Shortening…"}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false });
+  begin(`${label}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false });
   let message = "";
   try {
-    for await (const piece of model.run({ kind: "command", command, text: target.text, skills: on }, abort.signal)) {
+    for await (const piece of model.run({ ...task, skills: on }, abort.signal)) {
       if (abort.signal.aborted) break;
       const pushed = replacement.push(piece);
       if (!pushed.ok) {
@@ -321,7 +367,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
     else if (message === "") {
       const finished = replacement.finish();
       if (finished.ok) {
-        await saveNote(replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) }).catch(() => undefined);
+        await saveNote(replacement.suggestion, askedFor(what, on)).catch(() => undefined);
         message = "Suggested. Accept or reject it on the card.";
       } else message = finished.error.message;
     }
@@ -330,6 +376,32 @@ async function runCommand(command: WriterCommand): Promise<void> {
     message = messageForFailure(error, abort.signal.aborted);
   } finally {
     isWritten();
+    end(message);
+  }
+}
+
+/** Suggests a list or a table in place of the blocks the selection is in, once the whole answer is there: half a table reads as nothing. */
+async function turnInto(to: ConvertedType): Promise<void> {
+  if (active) return;
+  const target = blocksToConvert(editor.doc, editor.selection, to);
+  if (!target.ok) return say(target.error.message);
+  const model = chooseModel();
+  const on = skills.active();
+  const abort = new AbortController();
+  begin(`Turning it into a ${to}…${skillNote(on)}`, { cancel: () => abort.abort(), usesStatus: false });
+  let message = "";
+  try {
+    const answer = await collectAnswer(model.run({ kind: "convert", to, markdown: target.value.markdown, skills: on }, abort.signal), maxConversionChars);
+    if (abort.signal.aborted) message = "Cancelled.";
+    else {
+      const block = readConvertedBlock(answer, to, editor.schema.spec);
+      const suggested = block.ok ? suggestConversion(editor, target.value, block.value, agentActor(model)) : block;
+      if (suggested.ok) await saveNote(suggested.value, askedFor(to === "list" ? "A list" : "A table", on)).catch(() => undefined);
+      message = suggested.ok ? "Suggested. Accept or reject it in the panel." : suggested.error.message;
+    }
+  } catch (error) {
+    message = messageForFailure(error, abort.signal.aborted);
+  } finally {
     end(message);
   }
 }
@@ -403,40 +475,73 @@ kept.onCutOff((suggestion) => {
   takeOutReplacement(editor, suggestion, you);
   say("The page closed while the agent was rewriting. Your words are as they were.");
 });
-// No question first: it is one undo step, so nothing is lost by a wrong press.
-byId("start-over").addEventListener("click", () => {
+/** Puts `blocks` in place of the whole document as one edit of the person, with the caret at the end of the block `caretIn`. */
+function replaceDocument(blocks: readonly Block[], caretIn: Block): Result<unknown> {
   active?.cancel();
-  const title = createBlockId();
-  const notes = createBlockId();
-  const starter = starterDoc(title, notes).blocks;
-  const caret = { blockId: notes, offset: contentText(starter[1]!.content!).length };
-  const result = editor.apply({
+  const caret = { blockId: caretIn.id, offset: contentText(caretIn.content!).length };
+  return editor.apply({
     ops: [
       ...editor.doc.blocks.map((block) => ({ type: "remove_block" as const, blockId: block.id })),
-      ...starter.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })),
+      ...blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })),
     ],
     actor: you,
     selectionAfter: { kind: "text", anchor: caret, head: caret },
   });
+}
+// No question first: it is one undo step, so nothing is lost by a wrong press.
+byId("start-over").addEventListener("click", () => {
+  const starter = starterDoc(createBlockId(), createBlockId()).blocks;
+  const result = replaceDocument(starter, starter[1]!);
   element.view?.focus();
   say(result.ok ? "Started over. Undo brings your text back." : result.error.message);
   if (result.ok && kept.isUnreadable) void kept.forgetUnreadable().catch(() => undefined);
 });
-byId("draft").addEventListener("click", draftFromBrief);
+const documentFile = byId<HTMLInputElement>("document-file");
+byId("open-document").addEventListener("click", () => documentFile.click());
+documentFile.addEventListener("change", () => {
+  const file = documentFile.files?.[0];
+  documentFile.value = "";
+  if (file) void openDocument(file);
+});
+async function openDocument(file: File): Promise<void> {
+  if (file.size > maxDocumentFileBytes) return say("The file is too large. Open a part of it.");
+  let text: string;
+  try {
+    text = await file.text();
+  } catch {
+    return say("The file could not be read.");
+  }
+  const read = readOpenedDocument(text, editor.schema.spec);
+  if (!read.ok) return say(read.error.message);
+  const first = [...textBlocks({ blocks: read.value })][0];
+  if (!first) return say("The file has no text.");
+  const result = replaceDocument(read.value, first);
+  if (result.ok) element.view?.focus();
+  say(result.ok ? `Opened ${truncateUnits(file.name, 80)}. Undo brings your earlier text back.` : result.error.message);
+}
+byId("draft").addEventListener("click", draft);
 // The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
 byId("try-it").addEventListener("click", () => {
   if (active) return;
   const first = editor.doc.blocks[0];
   void streamBlocks("Drafting with the demo model…", { kind: "draft", brief: tryItBrief }, first ? { after: first.id } : "caret", "direct", chooseModel(true));
 });
-briefField.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !active) {
-    event.preventDefault();
-    draftFromBrief();
-  }
-});
+for (const field of [briefField, outlineField]) {
+  field.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !active) {
+      event.preventDefault();
+      draft();
+    }
+  });
+}
 byId("check").addEventListener("click", () => void runCheck());
 for (const command of ["rewrite", "shorten", "expand", "continue"] as const) byId(`cmd-${command}`).addEventListener("click", () => void runCommand(command));
+const focusText = (): void => element.view?.focus();
+mountActionMenu(byId("tone-menu"), (value) => {
+  const tone = tones.find((known) => known === value);
+  if (tone) void changeTone(tone);
+}, focusText);
+mountActionMenu(byId("convert-menu"), (value) => void turnInto(value === "table" ? "table" : "list"), focusText);
 
 window.molatWriter = {
   controller: editor,
