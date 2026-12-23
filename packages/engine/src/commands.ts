@@ -3833,6 +3833,8 @@ function isTextBack(doc: DocView, { blockId, offset, inlines }: Extract<Operatio
  * text goes from there. Null when that has text the line is without.
  */
 function leaveToReturned(doc: DocView, { blockId, offset, newBlockId }: Extract<Operation, { type: "split_block" }>): readonly Operation[] | null {
+  // Mapped to the returned line itself: all the text there is its own.
+  if (blockId === newBlockId) return null;
   const content = peekBlock(doc, blockId)?.content ?? [];
   const length = contentLength(content) - offset;
   if (length <= 0) return [];
@@ -4011,9 +4013,13 @@ const COMPARED_LIMIT = 1_000_000;
 /** Shorter runs of text can be the same by chance. */
 const SHARED_LENGTH = 3;
 
-/** The pieces of `held` that `there` is without, in order, with where in `there` each goes. When it takes too long to tell, all that may differ counts. */
-function missingPieces(held: string, there: string, budget: Pick<Found, "comparesLeft">): { readonly at: number; readonly from: number; readonly to: number }[] {
-  const pieces: { at: number; from: number; to: number }[] = [];
+/**
+ * The pieces of `held` that `there` is without, in order, with where in `there` each goes: right `after` what
+ * came before it, or `at` where what comes next is, which differ when `there` has other text in between. When
+ * it takes too long to tell, all that may differ counts.
+ */
+function missingPieces(held: string, there: string, budget: Pick<Found, "comparesLeft">): { readonly after: number; readonly at: number; readonly from: number; readonly to: number }[] {
+  const pieces: { after: number; at: number; from: number; to: number }[] = [];
   const compare = (from: number, to: number, start: number, end: number): void => {
     while (from < to && start < end && held[from] === there[start]) (from++, start++);
     if (splitsPair(held, from) || splitsPair(there, start)) (from--, start--);
@@ -4021,7 +4027,7 @@ function missingPieces(held: string, there: string, budget: Pick<Found, "compare
     if (splitsPair(held, to) || splitsPair(there, end)) (to++, end++);
     if (from === to) return;
     const shared = start === end ? null : longestShared(from, to, start, end);
-    if (!shared) return void pieces.push({ at: end, from, to });
+    if (!shared) return void pieces.push({ after: start, at: end, from, to });
     compare(from, shared.from, start, shared.start);
     compare(shared.from + shared.length, to, shared.start + shared.length, end);
   };
@@ -4417,11 +4423,16 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
         if (ops) returned.add(op.newBlockId);
         return ops ?? [op];
       }
-      if (op.type === "insert_inline" && reverted.type === "remove_inline" && returned.has(reverted.blockId)) {
-        // Mapping still has the text go to the line that this one was joined to.
-        const line = peekBlock(view(draft), reverted.blockId)?.content ?? [];
-        if (contentText(line).includes(contentText(op.inlines))) return [];
-        op = { ...op, blockId: reverted.blockId, offset: Math.min(reverted.offset, contentLength(line)) };
+      if (op.type === "insert_inline" && reverted.type === "remove_inline" && returned.size > 0 && (returned.has(reverted.blockId) || op.blockId !== reverted.blockId) && peekBlock(view(draft), reverted.blockId)) {
+        // The line can have some of the text, and mapping can still have it go to the line that this one was joined to.
+        const line = contentText(peekBlock(view(draft), reverted.blockId)?.content ?? []);
+        const { inlines } = op;
+        const { offset } = op.blockId === reverted.blockId ? op : reverted;
+        const text = contentText(inlines);
+        if (line.includes(text)) return [];
+        // From the last to the first, so that none shifts the next.
+        const pieces = missingPieces(text, line, found).reverse();
+        return pieces.map(({ after, from, to }): Operation => ({ type: "insert_inline", blockId: reverted.blockId, offset: to - from === text.length ? Math.min(offset, line.length) : after, inlines: sliceContent(inlines, from, to) }));
       }
       if (isPartlyBack && op.type === "insert_inline" && reverted.type === "remove_inline" && isTextBack(view(draft), op, later)) return [];
       if (isPlain) return [op];

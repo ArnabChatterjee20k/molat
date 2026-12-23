@@ -374,3 +374,39 @@ describe("someone removes a line that someone else joins into the one before it"
     expect(ben.doc).toEqual(start);
   });
 });
+
+describe("two people delete overlapping text at the same time, and both undo", () => {
+  const milk = "Milk and honey";
+  const bread = "Bread and butter";
+  const eggs = "Eggs and flour";
+  const list = (...texts: string[]): Block => ({ id: "l", type: "bullet_list", children: texts.map((text, i) => ({ id: `i${i}`, type: "list_item", children: [paragraph(`p${i}`, text)] })) });
+  const three = list(milk, bread, eggs);
+  type Place = readonly [string, number];
+  const type = (blockId: string, offset: number, text = "!") => (editor: Editor) => void editor.apply({ ops: [{ type: "insert_inline", blockId, offset, inlines: [{ text }] }], actor: editor.actor });
+  const run = (command: "deleteSelection" | "joinBackward", from: Place, to: Place) => (editor: Editor) =>
+    void editor.run(command, undefined, { before: { ops: [], selectionAfter: { kind: "text", anchor: { blockId: from[0], offset: from[1] }, head: { blockId: to[0], offset: to[1] } } } });
+  const remove = (from: Place, to: Place) => run("deleteSelection", from, to);
+  const join = (id: string) => run("joinBackward", [id, 0], [id, 0]);
+  type Gesture = (editor: Editor) => void;
+
+  it.each<[string, Block[], Gesture[], Gesture[], string[]]>([
+    ["the same text, after typing before it", [three], [remove(["p0", 0], ["p1", 3])], [type("p0", 0), remove(["p0", 1], ["p1", 3])], [milk, bread, eggs]],
+    ["one joins the lines that the other's selection ends between", [paragraph("a", "alpha"), quote("q", paragraph("b", "Milk"), paragraph("c", bread))], [remove(["a", 2], ["c", 0])], [type("b", 4), join("c")], ["alpha", "Milk", bread]],
+    ["one from inside the line that the other deletes whole", [three], [remove(["p0", 14], ["p2", 8])], [remove(["p1", 5], ["p2", 4])], [milk, bread, eggs]],
+    ["one to inside the line that the other deletes whole", [three], [remove(["p0", 14], ["p1", 5])], [remove(["p0", 14], ["p1", 16])], [milk, bread, eggs]],
+    ["the same, after typing at the end of the line", [three], [remove(["p0", 14], ["p1", 5])], [type("p1", 16), remove(["p0", 14], ["p1", 16])], [milk, bread, eggs]],
+  ])("each line has its text once: %s", (_, blocks, first, second, expected) => {
+    const pair = new Pair(blocks);
+    const editors = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+    first.forEach((gesture) => gesture(editors[0]));
+    second.forEach((gesture) => gesture(editors[1]));
+    pair.settle();
+    for (const editor of editors) {
+      while (editor.can("undo")) editor.run("undo");
+      pair.settle();
+      pair.expectEditorsMatch();
+    }
+    const texts = (block: Block): string[] => block.children?.flatMap(texts) ?? [textOf(block)];
+    expect(editors[0].doc.blocks.flatMap(texts)).toEqual(expected);
+  });
+});
