@@ -8,7 +8,7 @@ import { readEventStream, type EventStreamMessage } from "./event-stream.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
 import { signRequest } from "./sigv4.ts";
-import { errorText, guardAbort, maxErrorBodyBytes, parseJson, readCapped, redact } from "./sse.ts";
+import { errorField, errorText, guardAbort, parseJson, readErrorBody, redact } from "./sse.ts";
 
 export const bedrockDefaultModel = "anthropic.claude-opus-5-5-v1:0";
 /** Sent as the budget's output limit when the request sets none. */
@@ -106,7 +106,7 @@ export function createBedrockProvider(options: BedrockOptions): ModelProvider {
         credentials,
         now: now(),
       });
-      const stream = await post({ url, headers, body, signal: request.signal, fetch: options.fetch, scrub });
+      const stream = await post({ url, headers, body, signal: request.signal, fetch: options.fetch, secrets });
       yield* guardAbort(translate(readEventStream(stream, name), scrub), request.signal, name, secrets);
     },
   };
@@ -118,8 +118,9 @@ async function post(options: {
   body: string;
   signal: AbortSignal | undefined;
   fetch: typeof fetch | undefined;
-  scrub: (text: string) => string;
+  secrets: ReadonlyArray<string | undefined>;
 }): Promise<ReadableStream<Uint8Array>> {
+  const scrub = (text: string): string => redact(text, options.secrets);
   const doFetch = options.fetch ?? globalThis.fetch;
   options.signal?.throwIfAborted();
   let response: Response;
@@ -130,16 +131,16 @@ async function post(options: {
     throw new ModelProviderError({
       code: "stream_interrupted",
       provider: name,
-      message: options.scrub(`request failed: ${error instanceof Error ? error.message : String(error)}`),
+      message: errorText(`request failed: ${error instanceof Error ? error.message : String(error)}`, scrub),
     });
   }
   if (!response.ok) {
-    const text = await readCapped(response, maxErrorBodyBytes);
+    const text = await readErrorBody(response, options.secrets);
     throw new ModelProviderError({
       code: codeForStatus(response.status),
       provider: name,
       status: response.status,
-      message: `HTTP ${response.status}: ${errorText(errorMessage(text), options.scrub)}`,
+      message: `HTTP ${response.status}: ${errorText(errorMessage(text), scrub)}`,
     });
   }
   if (!response.body) throw new ModelProviderError({ code: "stream_interrupted", provider: name, message: "empty response body" });
@@ -248,7 +249,7 @@ async function* translate(messages: AsyncIterable<EventStreamMessage>, scrub: (t
 
     if (messageType === "exception" || messageType === "error") {
       const kind = message.headers.get(":exception-type") ?? message.headers.get(":error-code") ?? "error";
-      const detail = typeof payload.message === "string" ? errorText(payload.message, scrub) : "unknown error";
+      const detail = errorText(errorField(payload.message, "unknown error"), scrub);
       throw new ModelProviderError({
         code: exceptionCodes.get(kind) ?? "stream_error",
         provider: name,
