@@ -406,6 +406,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
+    // Chrome can send these to the page instead when the selected block has no text, such as a video.
+    const { body } = element.ownerDocument;
+    this.#listen(element.ownerDocument, "cut", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCut(e as ClipboardEvent));
+    this.#listen(element.ownerDocument, "copy", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCopy(e as ClipboardEvent));
     this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
     this.#listen(element, "dragend", () => (this.#dragged = null));
     this.#listen(element, "drop", (e) => this.#onDrop(e as DragEvent));
@@ -1447,6 +1451,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
+  }
+
+  #hasBlocksInFocus(): boolean {
+    return this.root.ownerDocument.activeElement === this.root && this.controller.selection.kind === "blocks";
   }
 
   /** Backspace or Delete on selected blocks. With contenteditable, Chrome sends no input for a key where no text is beside them. */

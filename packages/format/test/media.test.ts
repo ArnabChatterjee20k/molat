@@ -156,3 +156,25 @@ test("a download link keeps its words and its link in Markdown too", () => {
   const { blocks } = readMarkdown(`<a href="/r.pdf" download="r.pdf">Download the report</a>\n`);
   expect(blocks).toMatchObject([{ type: "paragraph", content: [{ text: "Download the report", marks: [{ type: "link", attrs: { href: "/r.pdf" } }] }] }]);
 });
+
+test("a bare download link keeps formatting, code and a picture that Markdown puts in it", () => {
+  const link = { type: "link", attrs: { href: "/cv.pdf" } };
+  const read = (line: string) => readMarkdown(`${line}\n`).blocks;
+  expect(read('<a href="/cv.pdf" download>**Download my CV**</a>')).toMatchObject([{ type: "paragraph", content: [{ text: "Download my CV", marks: expect.arrayContaining([link, { type: "bold" }]) }] }]);
+  expect(read('<a href="/cv.pdf" download>`cv.pdf`</a>')).toMatchObject([{ type: "paragraph", content: [{ text: "cv.pdf", marks: expect.arrayContaining([link, { type: "code" }]) }] }]);
+  expect(JSON.stringify(read('<a href="/cv.pdf" download>![cat](cat.png)</a>'))).toContain('"src":"cat.png"');
+  expect(read('- <a href="/cv.pdf" download>*CV*</a>')).toMatchObject([{ children: [{ children: [{ type: "paragraph", content: [{ text: "CV" }] }] }] }]);
+  expect(read('<a href="/cv.pdf" download>my\\_cv.pdf</a>')).toMatchObject([{ type: "paragraph", content: [{ text: "my_cv.pdf" }] }]);
+  expect(read('<a href="/cv.pdf" download>my cv.pdf</a>')).toMatchObject([{ type: "file_download", attrs: { src: "/cv.pdf", name: "my cv.pdf" } }]);
+  // With the name in `download`, the words are only a copy of it.
+  expect(read('<a href="/cv.pdf" download="*my* `cv`.pdf">*my* `cv`.pdf</a>')).toMatchObject([{ type: "file_download", attrs: { name: "*my* `cv`.pdf" } }]);
+});
+
+test("an app's own block with the name of a media block keeps its text and blocks in HTML", () => {
+  for (const own of [{ kind: "text" }, { kind: "container", children: ["paragraph"] }] as const) {
+    const schema: SchemaSpec = { ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, video_player: { ...own, attrs: { src: { default: null } } } } };
+    const inside = own.kind === "text" ? { content: [{ text: "my words" }] } : { children: [{ id: "p", type: "paragraph", content: [{ text: "my words" }] }] };
+    const doc: Doc = { blocks: [{ id: "v", type: "video_player", attrs: { src: "/a.mp4" }, ...inside }] };
+    expect(fromHTML(toHTML(doc), schema)).toEqual({ ok: true, value: doc });
+  }
+});

@@ -204,7 +204,7 @@ class HtmlReader {
     const isCell = (name === "td" || name === "th") && (type === undefined || type === "table_cell" || type === "table_header");
     let drafts: Draft[];
     if (isCell) drafts = [this.cell(element, marks)];
-    else if (type !== undefined && isPictured(type) && name !== "img") return this.picturedElement(type, element, marks);
+    else if (type !== undefined && isPictured(type) && this.isAtomHere(type) && name !== "img") return this.picturedElement(type, element, marks);
     else if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (name === "figure") return this.figure(element, marks);
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
@@ -241,6 +241,11 @@ class HtmlReader {
   private readsMedia(type: MediaType, element: Element): boolean {
     const spec = own(this.schema?.blocks, type);
     return spec ? spec.kind === "atom" : (this.isNamed || element.attribs["data-block-id"] !== undefined) && !this.readsUnknownByTag;
+  }
+
+  /** Whether a block has no text or children as far as the schema says: an app can have its own block of a built-in name. */
+  private isAtomHere(type: string): boolean {
+    return (own(this.schema?.blocks, type)?.kind ?? "atom") === "atom";
   }
 
   /** Whether the element names a known block without children, other than an image or media, and lacks an attr that block requires. */

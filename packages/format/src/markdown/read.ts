@@ -8,7 +8,7 @@ import type { ReviewToken } from "./review-markup.ts";
 import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
-import type { FlowNode, ListNode, ParagraphNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
+import type { FlowNode, ListNode, ParagraphNode, PhrasingNode, RootNode, TableNode, TextNode } from "./syntax.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readJsonObject, readTag } from "../tags.ts";
@@ -267,7 +267,17 @@ class MarkdownReader {
       return null;
     }
     const [draft] = drafts;
-    return draft && drafts.length === 1 && isMediaType(draft.type) ? [nameDraft(draft, names)] : null;
+    if (!draft || drafts.length !== 1 || !isMediaType(draft.type) || (draft.type === "file_download" && !this.isNamedAsShown(node, draft))) return null;
+    return [nameDraft(draft, names)];
+  }
+
+  /** Whether the name of a file is in its tag, or is its words as Markdown shows them: with formatting, code or a picture they are more than a name. */
+  private isNamedAsShown(node: ParagraphNode, { attrs }: Draft): boolean {
+    if (attrs?.name === undefined) return true;
+    const [tag] = node.children;
+    if (tag?.type === "html" && readHtmlDrafts(tag.value, this.schema, this.budget, false, undefined, true)[0]?.attrs?.name !== undefined) return true;
+    const words = node.children.filter(({ type }) => type !== "html");
+    return words.every(({ type }) => type === "text") && words.map((word) => (word as TextNode).value).join("").replace(/\s+/g, " ").trim() === attrs.name;
   }
 
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */

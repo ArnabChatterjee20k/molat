@@ -296,3 +296,20 @@ for (const key of ["Backspace", "Delete"]) {
     }
   });
 }
+
+test("a selected block is copied and cut also when Chrome tells the page instead of the text", async ({ page }) => {
+  const send = (type: "copy" | "cut", isFocused = true) =>
+    page.evaluate(([type, isFocused]) => {
+      if (!isFocused) (document.activeElement as HTMLElement).blur();
+      const event = new ClipboardEvent(type, { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      return [event.defaultPrevented, event.clipboardData!.getData("text/html").includes("<video"), window.molatDemo.a.doc.blocks.some((block) => block.id === "clip")];
+    }, [type, isFocused] as const);
+  await select(page, "clip");
+  expect(await send("copy")).toEqual([true, true, true]);
+  expect(await send("copy", false)).toEqual([false, false, true]);
+  await select(page, "clip");
+  expect(await send("cut")).toEqual([true, true, false]);
+  await caretAtEnd(page);
+  expect(await send("copy")).toEqual([false, false, false]);
+});
