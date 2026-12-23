@@ -1,6 +1,6 @@
-import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
+import { defaultSchemaSpec, type Block, type BlockId, type Doc, type SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, field, isBlockId, isContainerType, isJoined, isKindInDoubt, kindByContent, leftOutBlocks, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readStoredText, readTextPlace, readType, segmentInlines, textsOf, type BlockKind, type TextPlace } from "./layout.ts";
+import { blocksOf, field, isBlockId, isContainerType, hasOwnContent, isChildAllowed, isJoined, isKindInDoubt, isRemovedContainer, kindByContent, leftOutBlocks, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readStoredText, readTextPlace, readType, segmentInlines, textsOf, type BlockKind, type TextPlace } from "./layout.ts";
 import { claimantOf, homesOf, type LooseText, type StoredText } from "./joined-text.ts";
 import { comesBefore, createPlacer, textSortKeys, type SharedKey, type SortKey, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { placeholderOf } from "./placeholder.ts";
@@ -36,6 +36,8 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     if (text instanceof Y.Text) texts.set(key, SegmentedText.from(readContent(text, reviewIndex)));
   }
   const positions = new Map<BlockId, StoredPosition>();
+  /** Where the removed containers were. */
+  const removedPlaces = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();
   const refused: BlockId[] = [];
   /** Blocks whose stored kind is missing or not their type's. */
@@ -62,6 +64,10 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     if (!entry.has(field.parent)) continue;
     const home = homes.get(id);
     if (home === undefined && isJoined(entry)) continue;
+    if (isRemovedContainer(entry)) {
+      if (isBlockId(id)) removedPlaces.set(id, { parent: readParent(entry), order: readOrder(entry) });
+      continue;
+    }
     if (!isBlockId(id)) {
       refused.push(id);
       continue;
@@ -88,11 +94,19 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     const entry = entries.get(id)!;
     return inDoubt.has(id) ? kindByContent(entry, schema, segments.has(id), storedChildren.has(id)) : readKind(entry);
   };
+  const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id) ?? removedPlaces.get(id);
+  const typeOf = (id: BlockId): string => readType(entries.get(id)!);
   const placer = createPlacer(
-    (other) => positions.get(other),
+    positionOf,
     (parent) => storedChildren.get(parent) ?? [],
     (id) => kindOf(id) === "container" && isContainerType(readType(entries.get(id)!), schema),
     (id) => kindOf(id) === "container",
+    {
+      has: (id) => removedPlaces.has(id),
+      strays: () => [...removedPlaces.keys()].flatMap((id) => storedChildren.get(id) ?? []),
+      hasContent: (id) => hasOwnContent(kindOf(id), typeOf(id), segments.get(id)?.segment.length ?? 0, schema),
+      takes: (holder, id) => isChildAllowed(schema ?? defaultSchemaSpec, typeOf(holder), typeOf(id)),
+    },
   );
   const sortKeys = new Map<BlockId, string>();
   for (const [key, text] of texts) {
@@ -106,18 +120,15 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut }: ReadDoc
     for (const [id, sortKey] of textSortKeys(shown)) sortKeys.set(id, sortKey);
   }
 
-  const followed = (id: BlockId): BlockId | undefined => {
-    const placement = placer.placementOf(id);
-    return placement.isShown ? placement.after : undefined;
-  };
-  const ownKeyOf = (id: BlockId): string => sortKeys.get(id) ?? positions.get(id)!.order;
+  const followed = (id: BlockId): BlockId | undefined => placer.placementOf(id).after;
+  const ownKeyOf = (id: BlockId): string => sortKeys.get(id) ?? positionOf(id)!.order;
   /** Kept, so all blocks shown after one share its key. */
   const sharedKeys = new Map<BlockId, SharedKey>();
   const sharedKeyOf = (id: BlockId): SharedKey => {
     const known = sharedKeys.get(id);
     if (known !== undefined) return known;
     const other = followed(id);
-    const key: SharedKey = other === undefined ? { order: ownKeyOf(id), after: undefined } : { order: positions.get(id)!.order, after: sharedKeyOf(other) };
+    const key: SharedKey = other === undefined ? { order: ownKeyOf(id), after: undefined } : { order: positionOf(id)!.order, after: sharedKeyOf(other) };
     sharedKeys.set(id, key);
     return key;
   };
