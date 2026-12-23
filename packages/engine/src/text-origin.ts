@@ -19,6 +19,26 @@ interface Run {
   readonly at: number;
   /** The line it was in before that was joined to the one it is in. */
   readonly joinedFrom?: BlockId;
+  /** The part this is of what the step struck and copied: which `copies` entry, where in it, and which of the two. */
+  readonly copied?: { readonly of: number; readonly at: number; readonly isCopy: boolean };
+  /** The last there is of text the step copied. */
+  readonly isLastCopy?: boolean;
+}
+
+/** Text that a step struck in one place and put a copy of in another. Each place is in the line right after that op of the step: the copy's in what the op put in, the other's in what it struck. */
+export interface StepCopy {
+  readonly copy: { readonly op: number; readonly blockId: BlockId; readonly offset: number };
+  readonly struck: { readonly op: number; readonly blockId: BlockId; readonly offset: number };
+  readonly length: number;
+}
+
+/** Where in a line a part of a `StepCopy` is, or of the text it is a copy of. */
+interface Copied {
+  readonly of: number;
+  readonly isCopy: boolean;
+  readonly blockId: BlockId;
+  readonly from: number;
+  readonly length: number;
 }
 
 /** Text that an op took out, for when it is put back. It has no runs until the op is reached. */
@@ -46,12 +66,29 @@ export class TextOrigin {
   private readonly removedLines = new Map<BlockId, TakenText>();
   private followed = 0;
 
-  /** Where text came from once `own`, the ops of the step, and those `later` were applied. */
-  constructor(own: readonly ChainLink[], later: readonly ChainLink[]) {
+  /** Where text came from once `own`, the ops of the step, and those `later` were applied. `copies` is what the step copied of text it struck. */
+  constructor(own: readonly ChainLink[], later: readonly ChainLink[], copies: readonly StepCopy[] = []) {
+    const copiedBy = new Map<number, Copied[]>();
+    copies.forEach(({ copy, struck, length }, of) => {
+      for (const [{ op, blockId, offset }, isCopy] of [[copy, true], [struck, false]] as const) {
+        const by = copiedBy.get(op);
+        if (by) by.push({ of, isCopy, blockId, from: offset, length });
+        else copiedBy.set(op, [{ of, isCopy, blockId, from: offset, length }]);
+      }
+    });
+    // Striking text in pieces moves none of it, so all the pieces can be told at once.
+    let told: Copied[] = [];
     for (const { id, applied: { op } } of own) {
+      if (op.type !== "add_mark" && op.type !== "set_block") {
+        this.tellCopied(told);
+        told = [];
+      }
       this.take(op, this.takenBy(op, id));
       this.put(op, (_, text) => [{ length: text.length, origin: "step", at: 0 }]);
+      const start = op.type === "insert_inline" ? op.offset : op.type === "add_mark" ? op.from : 0;
+      for (const copied of copiedBy.get(id) ?? []) told.push({ ...copied, from: copied.from + start });
     }
+    this.tellCopied(told);
     for (let start = 0, end = 0; start < later.length; start = end) {
       for (end = start + 1; end < later.length && later[end]!.change !== undefined && later[end]!.change === later[start]!.change; ) end++;
       this.addChange(later.slice(start, end));
@@ -68,6 +105,134 @@ export class TextOrigin {
   add(op: Operation): void {
     this.take(op, this.takenBy(op, null));
     this.put(op, (_, text) => [{ length: text.length, origin: "before", at: 0 }]);
+  }
+
+  /** Notes which text in the lines is what the step copied, or a copy of it. Reads each line once. */
+  private tellCopied(copied: readonly Copied[]): void {
+    const byLine = new Map<BlockId, Copied[]>();
+    for (const part of copied) {
+      const parts = byLine.get(part.blockId);
+      if (parts) parts.push(part);
+      else byLine.set(part.blockId, [part]);
+    }
+    for (const [id, parts] of byLine) {
+      parts.sort((a, b) => a.from - b.from);
+      const runs = this.lineOf(id);
+      const line: Run[] = [];
+      let start = 0;
+      let next = 0;
+      for (const run of runs) {
+        spendWork(1);
+        const end = start + run.length;
+        let from = start;
+        while (from < end) {
+          while (next < parts.length && parts[next]!.from + parts[next]!.length <= from) next++;
+          const part = parts[next];
+          const isIn = part !== undefined && part.from <= from;
+          const to = Math.min(end, part === undefined ? end : isIn ? part.from + part.length : part.from);
+          line.push({ ...run, length: to - from, at: run.at + from - start, ...(isIn ? { copied: { of: part.of, at: from - part.from, isCopy: part.isCopy } } : {}) });
+          from = to;
+        }
+        start = end;
+      }
+      this.lines.set(id, line);
+    }
+  }
+
+  /** Takes the copies whose struck text is gone by now for text that was there before the step. False when there are none. */
+  leaveLastCopies(): boolean {
+    const there = new Map<number, [from: number, to: number][]>();
+    const withCopies: BlockId[] = [];
+    for (const [id, runs] of this.lines) {
+      let hasCopy = false;
+      for (const run of runs) {
+        for (const { copied, length } of this.copiedIn(run, 0)) {
+          if (!copied) continue;
+          if (copied.isCopy) hasCopy = true;
+          else {
+            const ranges = there.get(copied.of);
+            if (ranges) ranges.push([copied.at, copied.at + length]);
+            else there.set(copied.of, [[copied.at, copied.at + length]]);
+          }
+        }
+      }
+      if (hasCopy) withCopies.push(id);
+    }
+    for (const ranges of there.values()) ranges.sort((a, b) => a[0] - b[0]);
+    let hasLast = false;
+    for (const id of withCopies) {
+      const line: Run[] = [];
+      for (const run of this.lines.get(id)!) {
+        let at = run.at;
+        const keep = (length: number, isLastCopy: boolean) => {
+          if (length === 0) return;
+          line.push(isLastCopy ? { length, origin: "before", at: 0, isLastCopy } : { ...run, length, at, ...(run.copied ? { copied: { ...run.copied, at: run.copied.at + at - run.at } } : {}) });
+          hasLast ||= isLastCopy;
+          at += length;
+        };
+        for (const { copied, length } of this.copiedIn(run, 0)) {
+          if (!copied?.isCopy) {
+            keep(length, false);
+            continue;
+          }
+          let from = copied.at;
+          const to = from + length;
+          const ranges = there.get(copied.of) ?? [];
+          for (let i = firstPast(ranges, from); i < ranges.length && ranges[i]![0] < to; i++) {
+            spendWork(1);
+            const [start, end] = ranges[i]!;
+            keep(Math.max(0, start - from), true);
+            keep(Math.min(end, to) - Math.max(start, from), false);
+            from = Math.min(end, to);
+          }
+          keep(to - from, true);
+        }
+      }
+      this.lines.set(id, line);
+    }
+    return hasLast;
+  }
+
+  /** A removal without the last copies in its range, as removals from the end backwards. */
+  withoutLastCopies(op: Extract<Operation, { type: "remove_inline" }>): Operation[] {
+    const pieces: Operation[] = [];
+    let offset = op.offset;
+    let from = offset;
+    const add = () => {
+      if (offset > from) pieces.push({ type: "remove_inline", blockId: op.blockId, offset: from, length: offset - from });
+    };
+    let hasLast = false;
+    for (const run of cutOut(this.lineOf(op.blockId).slice(), op.offset, op.length)) {
+      if (run.isLastCopy) {
+        add();
+        hasLast = true;
+        from = offset + run.length;
+      }
+      offset += run.length;
+    }
+    add();
+    return hasLast ? pieces.reverse() : [op];
+  }
+
+  /** A run in the parts that are, or aren't, text the step copied, also when it was taken out and put back. */
+  private copiedIn(run: Run, depth: number): Pick<Run, "length" | "copied">[] {
+    spendWork(1);
+    if (run.copied || typeof run.origin === "string" || depth === RETURN_DEPTH_LIMIT) return [{ length: run.length, ...(run.copied ? { copied: run.copied } : {}) }];
+    const parts: Pick<Run, "length" | "copied">[] = [];
+    let start = 0;
+    let left = run.length;
+    for (const part of run.origin.runs) {
+      const from = Math.max(start, run.at);
+      const to = Math.min(start + part.length, run.at + run.length);
+      if (from < to) {
+        const skipped = from - start;
+        parts.push(...this.copiedIn({ ...part, length: to - from, at: part.at + skipped, ...(part.copied ? { copied: { ...part.copied, at: part.copied.at + skipped } } : {}) }, depth + 1));
+        left -= to - from;
+      }
+      start += part.length;
+    }
+    if (left > 0) parts.push({ length: left });
+    return parts;
   }
 
   /** Whether all the text of a line is the step's, once `removals` in it are done. */
@@ -222,6 +387,18 @@ export class TextOrigin {
   }
 }
 
+/** The first of these ranges, in order and apart from each other, that ends after `offset`. */
+function firstPast(ranges: readonly (readonly [from: number, to: number])[], offset: number): number {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (ranges[middle]![1] <= offset) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** The index of the run that starts at a text offset, after cutting the run around it in two. */
 function cutAt(runs: Run[], offset: number): number {
   let index = 0;
@@ -230,7 +407,7 @@ function cutAt(runs: Run[], offset: number): number {
   spendWork(1 + ((index + runs.length) >> 4));
   const run = runs[index];
   if (left === 0 || !run) return index;
-  runs.splice(index, 1, { ...run, length: left }, { ...run, length: run.length - left, at: run.at + left });
+  runs.splice(index, 1, { ...run, length: left }, { ...run, length: run.length - left, at: run.at + left, ...(run.copied ? { copied: { ...run.copied, at: run.copied.at + left } } : {}) });
   return index + 1;
 }
 
