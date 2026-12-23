@@ -127,6 +127,7 @@ import {
 import { KeptSince } from "./kept-since.ts";
 import type { TextRange as KeptRange } from "./kept-since.ts";
 import type { BlockWithSuggestion } from "./suggest.ts";
+import { TOGGLE } from "./toggle.ts";
 import { hasChangedSinceMarked, removalHash, wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
@@ -165,8 +166,9 @@ export interface CommandArgs {
   /**
    * Puts the selected blocks in a container of `type` with `attrs`, or takes them out of the one they are in. When they are
    * in one with other `attrs`, sets those instead. With `containerId`, acts on that container: sets its attrs, or takes everything out of it.
+   * With `nests`, always puts them in a new one, also inside another of the type.
    */
-  toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId };
+  toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId; readonly nests?: boolean };
   /**
    * Lays the selected blocks out as the first of `count` columns, or gives the columns around the selection, or `columnsId`,
    * that many. Fewer keeps all text: empty columns go first, then the last ones join the one before. With 1, the layout goes.
@@ -1710,6 +1712,14 @@ function isJoinedOut(d: Draft, child: Block, containerId: BlockId | null): boole
   return true;
 }
 
+/** Puts everything in a toggle where the toggle is. */
+function dissolveToggle(d: Draft, toggleId: BlockId): void {
+  const children = keptChildren(d, block(d, toggleId)).map((child) => child.id);
+  if (children.length === 0) return notApplicable("Everything in the toggle is suggested to leave it already.");
+  refuseJoinedElsewhere(d, children);
+  liftOutOf(d, toggleId, [toggleId], new Map());
+}
+
 function joinBackwardCommand(d: Draft): void {
   const point = requireCaret(d);
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
@@ -1754,6 +1764,10 @@ function joinBackwardCommand(d: Draft): void {
     setCaret(d, joinText(d, id, target.id));
     return;
   }
+  if (place.parentId !== null && block(d, place.parentId).type === TOGGLE) {
+    // At the start of a toggle's title: everything comes out of the toggle, so nothing under it becomes a title.
+    return dissolveToggle(d, place.parentId);
+  }
   if (place.parentId !== null) {
     // First block of a container that is not a list item (e.g. a blockquote): move it out, before the container.
     const containerPlace = placeOf(view(d), place.parentId)!;
@@ -1789,7 +1803,27 @@ function joinForwardCommand(d: Draft): void {
     return stopAtRegion(d, point.blockId, text ? { blockId: text.id, offset: 0 } : null);
   }
   if (!specOf(d, source.type)) return selectBlock(d, source.id);
+  const toggle = toggleTitled(d, source.id, next.id);
+  if (toggle !== null) {
+    // Joining only the title would make the line under it the title. An empty line before the toggle goes instead;
+    // after any other text the toggle comes apart, as with Backspace at its start.
+    const isEmptyLineBefore = lengthOf(d, point.blockId) === 0 && placeOf(view(d), point.blockId)!.parentId === placeOf(view(d), next.id)!.parentId;
+    if (!isEmptyLineBefore) return dissolveToggle(d, toggle);
+    step(d, { type: "remove_block", blockId: point.blockId });
+    setCaret(d, { blockId: source.id, offset: 0 });
+    return;
+  }
   setCaret(d, joinText(d, source.id, point.blockId));
+}
+
+/** The outermost toggle, `within` or in it, whose title starts with text block `id`; null when there is none. */
+function toggleTitled(d: Draft, id: BlockId, within: BlockId): BlockId | null {
+  let outermost: BlockId | null = null;
+  for (let current: BlockId | null = id; current !== null; current = placeOf(view(d), current)!.parentId) {
+    if (block(d, current).type === TOGGLE) outermost = current;
+    if (current === within) break;
+  }
+  return outermost;
 }
 
 /** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
@@ -1863,6 +1897,14 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   if (offset === 0 && !isEmptyLine) {
     // Enter at the start keeps the block (and its id) and opens an empty one above it.
     const id = newBlockId(d);
+    // Above a toggle's title is above the toggle.
+    const isTitle = place.parentId !== null && block(d, place.parentId).type === TOGGLE && keptChildren(d, block(d, place.parentId))[0]?.id === target.id;
+    const above = isTitle ? placeOf(view(d), place.parentId!)! : place;
+    if (isTitle && canHold(d, above.parentId, d.state.schema.defaultBlock)) {
+      step(d, { type: "insert_block", parentId: above.parentId, index: above.index, block: { id, type: d.state.schema.defaultBlock, content: [] } });
+      setCaret(d, { blockId: target.id, offset: 0 });
+      return;
+    }
     step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: { id, type: target.type, ...(target.attrs ? { attrs: target.attrs } : {}), content: [] } });
     setCaret(d, { blockId: target.id, offset: 0 });
     return;
@@ -2269,7 +2311,8 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
   const replaced = new Map<BlockId, BlockId[]>();
   const owners = ids.map((id) => nearestOfType(d, id, type));
-  if (attrs !== undefined && owners.every((owner) => owner !== null)) {
+  const nests = args.nests === true && containerId === undefined;
+  if (!nests && attrs !== undefined && owners.every((owner) => owner !== null)) {
     const changing = [...new Set(owners as BlockId[])].filter((id) => !hasAttrs(d, block(d, id), attrs as Attrs));
     if (changing.length > 0) {
       for (const id of changing) step(d, { type: "set_block", blockId: id, attrs: { ...block(d, id).attrs, ...(attrs as Attrs) } });
@@ -2278,7 +2321,7 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
     // Asked for by id, the container is to have these attrs, and does.
     if (containerId !== undefined) return;
   }
-  if (owners.every((owner) => owner !== null)) {
+  if (!nests && owners.every((owner) => owner !== null)) {
     // A container inside another one being lifted moves out with it, so each block leaves one level:
     // group the blocks by the outermost lifted container they are in, and lift each group once.
     const lifting = new Set(owners as BlockId[]);
@@ -2316,8 +2359,8 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
     step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, ...(attrs === undefined ? {} : { attrs: attrs as Attrs }), children: [] } });
     let index = 0;
     for (const child of wrapped) {
-      // Only a plain container of the same type merges in; one with attrs or unknown fields stays nested.
-      const merges = child.type === type && attrsEqual(child.attrs, undefined) && child.extra === undefined;
+      // Only a plain container of the same type merges in; one with attrs or unknown fields stays nested, and so does a toggle, for its title.
+      const merges = !nests && type !== TOGGLE && child.type === type && attrsEqual(child.attrs, undefined) && child.extra === undefined;
       if (!merges) {
         step(d, { type: "move_block", blockId: child.id, parentId: wrapperId, index: index++ });
         continue;

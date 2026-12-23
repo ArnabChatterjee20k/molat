@@ -42,6 +42,13 @@ return a;
 > [!WARNING]
 > Heads up
 
+<details>
+<summary>More <strong>here</strong></summary>
+
+- hidden
+
+</details>
+
 <!-- block:embed {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
 
 <!-- block:column_layout -->
