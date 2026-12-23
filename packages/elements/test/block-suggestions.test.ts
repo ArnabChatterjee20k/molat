@@ -118,6 +118,25 @@ describe("the panel", () => {
     expect(lines("molat-suggestions-panel")).toEqual(["Remove block: Quote Old", "Remove block: Text"]);
   });
 
+  test("an empty line written in since is not said to stay when a block around it is suggested for removal too", async () => {
+    const quoted: Block = { id: "q", type: "blockquote", children: [para("e", ""), para("q1", "Old")] };
+    const controller = createTestEditor({ doc: markedForRemoval([quoted, para("z", "Plain.")], ["e", "q"]), selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "Mine" }] }], actor: bo });
+    await settle();
+    const lines = [...root.querySelectorAll(".molat-suggestion-block-change")].map((line) => line.textContent);
+    expect(lines).toContain("Remove empty line Changed since it was marked");
+    expect(lines.join()).not.toContain("keeps it");
+  });
+
+  test("an empty line that accepting keeps is not counted as changed", async () => {
+    const controller = createTestEditor({ doc: markedForRemoval([para("a", "a"), para("b", "b"), para("c", "c"), para("e", ""), para("z", "Plain.")], ["a", "b", "c", "e"]), selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "Mine" }] }], actor: bo });
+    await settle();
+    expect([...root.querySelectorAll(".molat-suggestion-block-change")].at(-1)!.textContent).toBe("and 1 more block");
+  });
+
   test("a custom block read without its default attrs hasn't changed (#857)", async () => {
     const poll = defineBlock({ type: "poll", spec: { kind: "atom", attrs: { votes: { default: 1, validate: (value) => typeof value === "number" } } } });
     const open = (blocks: readonly Block[]) => createEditor({ blocks: [poll], doc: { blocks: [...blocks, para("z", "Plain.")] }, selection: caret("z", 0) });
