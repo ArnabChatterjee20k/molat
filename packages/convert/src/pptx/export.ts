@@ -5,7 +5,7 @@ import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
 import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved } from "@molat/engine";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
-import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
+import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import {
   bodyBox,
@@ -46,8 +46,6 @@ export interface PptxExportOptions {
 
 /** Formats PowerPoint shows without a fallback picture. */
 const pictureExtensions = new Set(["png", "jpeg", "gif", "bmp", "tiff", "emf", "wmf"]);
-/** How many images `loadImage` fetches at once. */
-const imageLoadConcurrency = 4;
 /** PowerPoint has nine paragraph levels (0 to 8). */
 const maxLevel = 8;
 const emuPerPixel = 9525;
@@ -303,19 +301,6 @@ async function loadImages(images: readonly Block[], ctx: PackageContext, loadIma
       ctx.images.set(src, { kind: "linked", target: src });
     }
   });
-}
-
-async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await map(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
 }
 
 interface Box {

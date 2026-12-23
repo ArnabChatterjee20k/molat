@@ -2,8 +2,9 @@ import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec 
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readColumnsComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
-import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
+import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, withSetAsideText, type SetAside } from "./dense.ts";
 import type { ReviewToken } from "./review-markup.ts";
+import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
@@ -25,10 +26,16 @@ export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOpti
   return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options));
 }
 
+/** Reads one piece of a longer Markdown text, as `fromMarkdown` does, with no blocks when it holds none. */
+export function readMarkdownPart(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
+  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options, true));
+}
+
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
 function parse(text: string, schema: SchemaSpec | undefined): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
   const { prepareInline, tags } = reviewSetAside(text);
-  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, hasCallouts: own(schema?.blocks, "callout")?.kind === "container" }), tags };
+  const hasCallouts = own(schema?.blocks, "callout")?.kind === "container";
+  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), hasCallouts }), tags };
 }
 
 export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
@@ -94,14 +101,7 @@ class MarkdownReader {
   private withTags(text: string): string;
   private withTags(text: string | null | undefined): string | null | undefined;
   private withTags(text: string | null | undefined): string | null | undefined {
-    if (!text || this.tags.size === 0 || !text.includes(tagMark)) return text;
-    let out = "";
-    let from = 0;
-    for (const { start, end, tag } of setAsideTagsIn(text, this.tags)) {
-      out += text.slice(from, start) + tag.source;
-      from = end;
-    }
-    return out + text.slice(from);
+    return text ? withSetAsideText(text, this.tags) : text;
   }
 
   /** How many block lists (containers and fallback blocks) the reader is inside right now. */
@@ -330,8 +330,8 @@ class MarkdownReader {
       if (node.type !== "text") return node;
       const source = node.raw;
       let value = node.value;
-      if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - (/[ \t]*$/.exec(source)?.[0].length ?? 0));
-      if (isSeparated(nodes[i - 1], withTags)) value = value.slice(/^[ \t]*/.exec(source)?.[0].length ?? 0);
+      if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - trailingBlanks(source));
+      if (isSeparated(nodes[i - 1], withTags)) value = value.slice(leadingBlanks(source));
       return value === node.value ? node : { ...node, value };
     });
   }
@@ -467,7 +467,7 @@ class MarkdownReader {
       switch (node.type) {
         case "text": {
           // A soft line break reads as a space.
-          const text = node.value.replace(/[ \t]*\n[ \t]*/g, " ");
+          const text = joinLines(node.value);
           if (this.tags.size === 0 || !text.includes(tagMark)) return pushText(text, marks);
           // Text with set-aside review markup reads as the text and markup it stands for, in order.
           let from = 0;

@@ -7,6 +7,9 @@ import { blockText } from "../src/doc-reading.ts";
 import { cleanup, mount, settle } from "./dom.ts";
 import { caret, createTestEditor, paragraph } from "./editor.ts";
 
+const nameBeforeHostMessage = "Remove the part before the @. It can hide which site this address goes to.";
+const tooLongMessage = "This address is too long. Enter a shorter one.";
+
 afterEach(cleanup);
 
 type TriggerMenu = HTMLElement & { open: boolean; api: { choose(value: string): boolean; getQuery(): string } };
@@ -53,6 +56,7 @@ describe("<molat-slash-menu>", () => {
       "heading-2",
       "heading-3",
       "blockquote",
+      "callout",
       "code_block",
       "bullet_list",
       "ordered_list",
@@ -339,7 +343,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
       element.blocks = [poll, quiet];
       return element;
     });
-    expect(new Set(session.values()).size).toBe(13);
+    expect(new Set(session.values()).size).toBe(14);
     await expectKeyboardWorks(session);
   });
 
@@ -648,6 +652,13 @@ describe("<molat-slash-menu> asking for a URL", () => {
     expect(received).toEqual(["youtu.be/abc"]);
   });
 
+  test("an address with a name before its host says what to take out and runs no command", async () => {
+    const { error, received, submit } = await mountLenientBookmark();
+    await submit("//example.com@other.example/a");
+    expect(received).toEqual([]);
+    expect(error.textContent).toBe(nameBeforeHostMessage);
+  });
+
   test("a protocol-relative address gets https:", async () => {
     const { editor, received, submit } = await mountLenientBookmark();
     await submit("//example.com/a");
@@ -735,6 +746,9 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
   test.each([
     ["images/cat.png", "images/cat.png"],
     ["cat.png", "cat.png"],
+    ["cat@2x.png", "cat@2x.png"],
+    ["images/cat@2x@3.png", "images/cat@2x@3.png"],
+    ["example.com/@ada/cat.png?by=ada@example.com", "https://example.com/@ada/cat.png?by=ada@example.com"],
     ["/media/cat.png", "/media/cat.png"],
     ["localhost:3000/cat.png", "https://localhost:3000/cat.png"],
     ["//example.com/x.png", "https://example.com/x.png"],
@@ -760,6 +774,42 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
     expect(element.isAsking).toBe(true);
     expect(error.hidden).toBe(false);
     expect(error.textContent).toBe("Enter an image link, like example.com/cat.png.");
+  });
+
+  test.each([
+    ["//example.com@other.example/x.png", nameBeforeHostMessage],
+    ["/\\ada@example.com/x.png", nameBeforeHostMessage],
+    ["\\\\ada@example.com/x.png", nameBeforeHostMessage],
+    ["https://ada@example.com/x.png", nameBeforeHostMessage],
+    ["https://ada:secret@example.com/x.png", nameBeforeHostMessage],
+    ["https://ada&commat;example.com/x.png", nameBeforeHostMessage],
+  ])("Image refuses %j and says why", async (src, message) => {
+    const { editor, element, menu, error, type, submit } = await mountWithEngine("");
+    await type("/img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    const before = editor.doc;
+    await submit(src);
+    expect(editor.doc).toBe(before);
+    expect(element.isAsking).toBe(true);
+    expect(error.textContent).toBe(message);
+  });
+
+  test.each([
+    ["web", "https://example.com/", ".png"],
+    ["data:", "data:image/png;base64,", ""],
+  ])("Image takes a %s address up to the length a link can have, and says when one is longer", async (_kind, start, end) => {
+    const { editor, menu, error, type, submit } = await mountWithEngine("");
+    await type("/img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    const before = editor.doc;
+    const longest = start + "A".repeat(16_384 - start.length - end.length) + end;
+    await submit(`${start}A${longest.slice(start.length)}`);
+    expect(editor.doc).toBe(before);
+    expect(error.textContent).toBe(tooLongMessage);
+    await submit(longest);
+    expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src: longest });
   });
 
   test("a custom block's input named src gets no https://: only the built-in Image's source is an address", async () => {

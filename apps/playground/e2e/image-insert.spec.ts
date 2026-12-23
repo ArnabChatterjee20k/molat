@@ -107,6 +107,8 @@ test("an image file chosen in the Image popover is uploaded and inserted with it
   await page.goto(`/?input=${mode}#token=e2e-token`);
   await page.waitForFunction(() => !!window.molatDemo);
 
+  // Listening from here on: Playwright needs a moment to catch file choosers, and one opened before that is cancelled.
+  const chooser = page.waitForEvent("filechooser");
   // A new line between the intro and the list below it.
   await caretAtEndOf(page, "intro");
   await page.keyboard.press("Enter");
@@ -118,8 +120,8 @@ test("an image file chosen in the Image popover is uploaded and inserted with it
   // The popover offers a file next to the link; the picker's file is uploaded with the playground's token.
   const choose = page.getByRole("button", { name: "Upload an image" });
   await expect(choose).toBeVisible();
-  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), choose.click()]);
-  await chooser.setFiles({ name: "wide.png", mimeType: "image/png", buffer: png(320, 160) });
+  await choose.click();
+  await (await chooser).setFiles({ name: "wide.png", mimeType: "image/png", buffer: png(320, 160) });
 
   const image = page.locator("#pane-a figure:not([data-block-id=photo]) img");
   await expect(image).toHaveAttribute("src", /\/assets\/playground-welcome\/1\.png$/);

@@ -4,7 +4,7 @@ import { agentActor, openingDocument, visitorActor } from "./opening-document.ts
 import { enableControls, keepCaretOnPress, NamedCaret, oncePerFrame, PageEditor, partOf, reducedMotion, setAvailable, whileWatched } from "./page-editor.ts";
 import { recordInLedger } from "./page-ledger.ts";
 import { ReviewingAgent } from "./reviewing-agent.ts";
-import { settleInsertions } from "./settle-insertions.ts";
+import { settleInsertions, stopSettling } from "./settle-insertions.ts";
 import { TwoCopies } from "./two-copies.ts";
 
 declare global {
@@ -36,12 +36,23 @@ export function mountOpening(piece: HTMLElement): void {
   const notes = new Map<string, HTMLElement>();
   /** Whether the next note comes from the agent's own typing: only then does it fade in. */
   let isAgentTurn = false;
+  /** How many notes there were when the status line was written: it no longer holds once that changes. */
+  let notesWhenSaid = 0;
+  const say = (text: string): void => {
+    status.textContent = text;
+    notesWhenSaid = notes.size;
+  };
 
   const start = (): void => {
     copies = new TwoCopies(openingDocument, visitorActor, agentActor);
     agent = new ReviewingAgent(copies.second.editor);
     copies.onChange(scheduleDraw);
     recordInLedger(copies.first.editor);
+    copies.first.editor.subscribe(({ docChanged, actor }) => {
+      if (!docChanged || actor.id !== visitorActor.id) return;
+      stopSettling(place);
+      say("");
+    });
     window.molatLandingDemo = { visitor: copies.first.editor, agent: copies.second.editor };
   };
 
@@ -70,7 +81,7 @@ export function mountOpening(piece: HTMLElement): void {
     pointAt(null);
     draw();
     const left = notes.size;
-    status.textContent = `${command === "acceptSuggestion" ? "Accepted" : "Rejected"}. ${left === 0 ? "Nothing left to review." : `${left} to go.`} Undo brings it back.`;
+    say(`${command === "acceptSuggestion" ? "Accepted" : "Rejected"}. ${left === 0 ? "Nothing left to review." : `${left} to go.`} Undo brings it back.`);
     // The button that had the focus is gone: the next note takes it, or the one before.
     if (isKeyboard) (notes.get(ids[ids.indexOf(id) + 1] ?? "") ?? [...notes.values()].at(-1))?.querySelector("button")?.focus({ preventScroll: true });
     if (isKeyboard && left === 0) checkButton.focus({ preventScroll: true });
@@ -89,7 +100,7 @@ export function mountOpening(piece: HTMLElement): void {
     for (const [label, command] of [["Accept", "acceptSuggestion"], ["Reject", "rejectSuggestion"]] as const) {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = label === "Accept" ? "button button-small" : "button button-small button-ghost";
+      button.className = label === "Accept" ? "button button-small button-accept" : "button button-small button-ghost";
       button.textContent = label;
       // A click made with the keyboard has no press count.
       button.addEventListener("click", (event) => resolve(id, command, event.detail === 0));
@@ -148,17 +159,19 @@ export function mountOpening(piece: HTMLElement): void {
     const { status: work } = agent;
     partOf(piece, "[data-agent-status]").textContent = work === "typing" ? "agent is typing" : work === "reading" ? "agent is reading along" : "agent is done for now";
     piece.dataset.agent = work;
+    if (notes.size !== notesWhenSaid) say("");
     setAvailable(undoButton, copies.first.editor.can("undo"));
   };
   const scheduleDraw = oncePerFrame(draw);
 
   checkButton.addEventListener("click", () => {
+    stopSettling(place);
     const found = agent.check();
-    status.textContent = found === 0 ? "Nothing to fix. Type “teh” or “in order to” somewhere and ask again." : `${found} ${found === 1 ? "suggestion" : "suggestions"} from the agent.`;
     draw();
+    say(found === 0 ? "Nothing to fix. Type “teh” or “in order to” somewhere and ask again." : `${found} ${found === 1 ? "suggestion" : "suggestions"} from the agent.`);
   });
   undoButton.addEventListener("click", () => {
-    if (!copies.first.editor.command("undo").ok) status.textContent = "Nothing of yours to undo.";
+    if (!copies.first.editor.command("undo").ok) say("Nothing of yours to undo.");
   });
   resetButton.addEventListener("click", () => {
     copies.destroy();
@@ -166,7 +179,7 @@ export function mountOpening(piece: HTMLElement): void {
     notes.clear();
     start();
     shown.show(copies.first.editor);
-    status.textContent = "";
+    say("");
     draw();
   });
   keepCaretOnPress(checkButton, undoButton, resetButton);

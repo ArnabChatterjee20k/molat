@@ -78,3 +78,19 @@ export function highlightColor(color: unknown): Rgb {
   }
   return hex(namedHighlights.yellow!);
 }
+
+/** The same paint moved down by `dy`. */
+export function shifted(paint: Paint, dy: number): Paint {
+  switch (paint.kind) {
+    case "text":
+      return { ...paint, baseline: paint.baseline + dy };
+    case "line":
+      return { ...paint, y1: paint.y1 + dy, y2: paint.y2 + dy };
+    case "path":
+      return { ...paint, points: paint.points.map(([x, y]) => [x, y + dy] as const) };
+    case "shape":
+      return { ...paint, steps: paint.steps.map((step): ShapeStep => (step[0] === "h" ? step : step[0] === "c" ? ["c", step[1], step[2] + dy, step[3], step[4] + dy, step[5], step[6] + dy] : [step[0], step[1], step[2] + dy])) };
+    default:
+      return { ...paint, y: paint.y + dy };
+  }
+}

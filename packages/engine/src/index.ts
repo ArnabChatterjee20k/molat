@@ -57,7 +57,7 @@ export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NE
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
 // Agent operations.
-export { agentLimits, planAgentEdit, readDoc, runAgentEdit, searchDoc } from "./agent.ts";
+export { agentBlockOf, agentLimits, planAgentEdit, readDoc, runAgentEdit, searchDoc } from "./agent.ts";
 export type { AgentBlock, AgentEdit, AgentEditResult, AgentRead, AgentReadResult, AgentSearch, AgentSearchResult, BlockInput, InsertPlace, SearchHit } from "./agent.ts";
 
 // Tables.
