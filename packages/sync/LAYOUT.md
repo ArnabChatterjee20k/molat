@@ -268,6 +268,12 @@ accepted (#540). `null` means none; so does no key on a block that never had one
   Clearing writes `null`, so an edit never deletes the key; a server restore can, and then nothing
   is held back (see below). A new entry (a re-inserted id) is always read as it is. `readDoc`
   reads the key as it is.
+- **Text that two changes at once leave in a suggested new block** (#786). A join, and an Enter or a paste that is
+  suggested at the same moment, can put text that was there before into a block suggested as new. Nothing stored says so,
+  and rejecting would remove the text with the block. Whoever hears of the other's change sees the text move. With
+  `canWrite`, `bindEditor` then has the editor keep it (`keepMovedText`), as a direct join does: the block's `insert`
+  suggestion is cleared, and the rest of its text gets insertion marks. Replicas that do so at once write the same. The
+  format doesn't change, so a document in which this happened before stays as it is.
 
 ## Extra fields and content the schema does not know
 
@@ -343,7 +349,7 @@ stored state into the same tree on every replica:
 
 | Stored state | Shown as | Why |
 |---|---|---|
-| Parent chain reaches a block that no longer exists | Not shown | The document was stored before removed containers were kept (#775), or a broken or hostile peer deleted the entry. |
+| Parent chain reaches a block that no longer exists | Not shown | The document was stored before removed containers were kept (#775), or a broken or hostile peer deleted the entry. Or someone undid the removal, which stores the container anew, and that still waits for an earlier update: an open editor keeps showing the block meanwhile. |
 | Stored under a removed container | Where the container was, if there is text or other content in the block or below it; otherwise not shown | Whoever removed the container can't have seen the block in it, so it was not theirs to remove. See "Removed containers". |
 | Block first seen without its `parent` key | Not shown until the key lands | An update that arrives before one it depends on can delete the old value while the new one waits. A block is always stored with a parent (`null` at the top), so a missing key is a value on its way, not the top level (where, for example, a table cell would be refused). A block already placed keeps its last position meanwhile. |
 | Parent pointers form a cycle (A moved into B while B moved into A) | The cycle's smallest id is shown at the top level; the rest hang below it | No block is lost, and every replica breaks the cycle at the same block. The next local edit writes `parent: null` for that block so storage matches what is shown. |
