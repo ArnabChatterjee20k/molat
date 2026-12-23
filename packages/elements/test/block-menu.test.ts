@@ -112,6 +112,13 @@ test("the slash menu's Callout puts the caret's block in a callout, and one undo
   expect(types(editor.doc.blocks)).toEqual(["paragraph"]);
 });
 
+test("the slash menu's Callout has the tone it was found by", () => {
+  const { argsFor } = slashChoices.find((entry) => entry.value === "callout")!;
+  const toneOf = (typed: string) => (argsFor!(typed)?.attrs as { tone: string } | undefined)?.tone;
+  expect(["warning", "Warn", "tip", "caut", "important"].map(toneOf)).toEqual(["warning", "warning", "tip", "caution", "important"]);
+  expect(["", "c", "ca", "call", "callout", "alert", "warnings"].map(toneOf)).toEqual(Array(7).fill(undefined));
+});
+
 test("a callout read back from what is drawn is the same callout, with no extra blocks", () => {
   for (const tone of ["caution", "danger"]) {
     const drawn = document.createElement("div");
