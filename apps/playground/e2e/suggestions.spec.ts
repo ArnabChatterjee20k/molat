@@ -24,7 +24,9 @@ test("toggle, type, then accept from the card", async ({ page }) => {
   // The caret is at the end of what was typed: its card is open, and pressing Accept keeps the words.
   const card = page.locator(".molat-suggestion-card-content");
   await expect(card).toBeVisible();
-  await expect(card).toContainText("you");
+  // The name the page gives for the id "you".
+  await expect(card).toContainText("Suggested by You");
+  await expect(surface.locator("ins", { hasText: "a new idea" })).toHaveAttribute("aria-description", "Suggested insertion by You");
   await card.getByRole("button", { name: "Accept suggestion" }).click();
 
   await expect(surface.locator("ins", { hasText: "a new idea" })).toHaveCount(0);

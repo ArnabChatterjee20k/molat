@@ -5,16 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Molat docs: Presentation mode</title>
 <meta name="description" content="Molat's presentation mode: a document becomes slides at its headings, with a presenter view, PDF and PPTX export, and agent tools for decks.">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="../assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body>
 <a class="skip-link" href="#content">Skip to content</a>
 <header class="topbar">
 <nav class="nav" aria-label="Main">
-<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="currentColor" stroke-width="2"></rect><path d="M8 2v22" stroke="currentColor" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
 <div class="docs-search" data-js-only hidden>
 <label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
 <ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
@@ -97,7 +99,7 @@ const deck = document.querySelector(&quot;molat-presentation&quot;);
 deck.controller = editor;   <span class="c">// any EditorController, such as createEditor's</span>
 deck.open();</pre>
 </div>
-<p><code>&lt;molat-presentation&gt;</code> shows the document as slides, full screen. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, <kbd>O</kbd> for the overview, Escape to leave. Attributes: <code>heading-level</code>, <code>notes-type</code>, <code>theme</code>, <code>deep-link</code> (the URL names the slide) and <code>presenter-channel</code>.</p>
+<p><code>&lt;molat-presentation&gt;</code> shows the document as slides, full screen. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, <kbd>O</kbd> for the overview, Escape to leave. Attributes: <code>heading-level</code>, <code>notes-type</code>, <code>theme</code>, <code>deep-link</code> (the URL names the slide) and <code>presenter-channel</code>. Charts are drawn on slides as they are; give your own blocks as the <code>customBlocks</code> property, the same array the editor takes.</p>
 <p>With <code>presenter-channel="name"</code>, a <code>&lt;molat-presenter channel="name"&gt;</code> in another window of the same origin shows the current and next slide, the notes and a timer, and drives the deck.</p>
 </section>
 
