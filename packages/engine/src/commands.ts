@@ -3696,35 +3696,6 @@ function matchItemTypes(draft: Draft, undone: readonly Operation[]): Result<Appl
   return ok(applied);
 }
 
-/**
- * Gives the items of a list whose type a replay changed the type that list takes, and an item whose
- * type it changed the one its list takes: others can have added or moved items since (#755).
- */
-function matchItemTypes(draft: Draft, undone: readonly Operation[]): Result<AppliedOperation[]> {
-  const { listItems } = draft.state.schema;
-  const itemTypes = new Set(listItems.values());
-  const lists = new Set<BlockId>();
-  for (const op of undone) {
-    if (op.type !== "set_block" || op.blockType === undefined) continue;
-    if (listItems.has(op.blockType)) lists.add(op.blockId);
-    const parentId = itemTypes.has(op.blockType) ? placeOf(view(draft), op.blockId)?.parentId : undefined;
-    if (parentId) lists.add(parentId);
-  }
-  const applied: AppliedOperation[] = [];
-  for (const id of lists) {
-    const list = peekBlock(view(draft), id);
-    const itemType = list && listItems.get(list.type);
-    if (!itemType) continue;
-    for (const item of list.children ?? []) {
-      if (item.type === itemType || !itemTypes.has(item.type)) continue;
-      const result = addOperation(draft, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
-      if (!result.ok) return result;
-      applied.push(result.value);
-    }
-  }
-  return ok(applied);
-}
-
 /** How many texts of a step that weren't found are looked for in the document. */
 const LOST_TEXT_LIMIT = 8;
 
