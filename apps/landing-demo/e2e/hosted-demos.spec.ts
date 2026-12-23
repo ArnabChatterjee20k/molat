@@ -66,6 +66,24 @@ test("the playground's other pages open from the hosted copy, and embeds says it
   await expect(page.locator("molat-embed")).toHaveCount(4);
 });
 
+test("every download button of the playground saves its file from the hosted copy (#994)", async ({ page }) => {
+  const missing = missingFiles(page);
+  for (const [path, button, file, start] of [
+    ["playground/", "Download EPUB", "document.epub", "PK"],
+    ["playground/present.html", "Download PDF", "deck.pdf", "%PDF"],
+    ["playground/present.html", "Download PPTX", "deck.pptx", "PK"],
+  ] as const) {
+    await page.goto(path);
+    const download = page.waitForEvent("download", { timeout: 10_000 });
+    await page.getByRole("button", { name: button, exact: true }).click();
+    // The page's errors say more than a download that never came.
+    const saved = await download.catch(() => null);
+    expect(missing, button).toEqual([]);
+    expect(saved?.suggestedFilename()).toBe(file);
+    expect(readFileSync(await saved!.path(), "latin1").slice(0, start.length)).toBe(start);
+  }
+});
+
 test("the copy button copies the setup prompt, and the files agents read are served next to the pages", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const prompt = readFileSync(join(import.meta.dirname, "../../../docs/agents.md"), "utf8");
