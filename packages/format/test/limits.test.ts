@@ -160,7 +160,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   });
 
   test("past 1000 delimiters, a paragraph's * _ ~ read as text; code, URLs and HTML in it are kept", () => {
-    const markdown = `${"*a* ".repeat(600)}\`*_~\` [l](http://x/a_b) <span data-mark="note">c_d</span> snake_case\n\n*kept*\n`;
+    const markdown = `${"*a* ".repeat(600)}\`*_~\` [l](http://x/a_b) <span data-mark="note" data-attrs="{&quot;id&quot;:1}">c_d</span> snake_case\n\n*kept*\n`;
     const blocks = unwrap(fromMarkdown(markdown, schema, { createId: countingIds() })).blocks;
     expect(blocks[0]!.content).toEqual([
       t(`${"*a* ".repeat(600)}`),
@@ -168,7 +168,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
       t(" "),
       t("l", { type: "link", attrs: { href: "http://x/a_b" } }),
       t(" "),
-      t("c_d", "note"),
+      t("c_d", { type: "note", attrs: { id: 1 } }),
       t(" snake_case"),
     ]);
     expect(blocks[1]!.content).toEqual([t("kept", "italic")]);
@@ -190,14 +190,14 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   test("openers that can't close or form a link read as text; closed HTML, links, references, code and tasks are kept", () => {
     const loose = "a <!-- b <? c <!D e <![CDATA[ f <g h [i] [j][k] l] [m ";
     const brackets = "[i] [j][k] l] [m ".repeat(8);
-    const kept = '<!-- c --> <span data-mark="note">x_y</span> [l](http://a_b) [r] `[code] <!--` <http://x>';
+    const kept = '<!-- c --> <span data-mark="note" data-attrs="{&quot;id&quot;:1}">x_y</span> [l](http://a_b) [r] `[code] <!--` <http://x>';
     const markdown = `- [ ] task\n\n${loose.repeat(8)}\n\n${brackets}${kept}\n\n[r]: /u\n`;
     const blocks = unwrap(fromMarkdown(markdown, schema, { createId: countingIds() })).blocks;
     expect(blocks[0]).toMatchObject({ type: "task_list" });
     expect(blocks[1]!.content).toEqual([t(loose.repeat(8).trimEnd())]);
     expect(blocks[2]!.content).toEqual([
       t(`${brackets} `),
-      t("x_y", "note"),
+      t("x_y", { type: "note", attrs: { id: 1 } }),
       t(" "),
       t("l", { type: "link", attrs: { href: "http://a_b" } }),
       t(" "),
