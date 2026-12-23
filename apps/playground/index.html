@@ -5,10 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Molat playground</title>
     <style>
-      :root { color-scheme: light dark; --page-text: #1c1c1e; --page-muted: #6b6b72; --page-bg: #fafafa; --pane-bg: #ffffff; --pane-border: rgb(0 0 0 / 0.1); }
-      @media (prefers-color-scheme: dark) {
-        :root { --page-text: #ececf0; --page-muted: #9a9aa3; --page-bg: #151518; --pane-bg: #1f1f23; --pane-border: rgb(255 255 255 / 0.12); }
-      }
+      :root { color-scheme: light dark; --page-text: light-dark(#1c1c1e, #ececf0); --page-muted: light-dark(#6b6b72, #9a9aa3); --page-bg: light-dark(#fafafa, #151518); --pane-bg: light-dark(#ffffff, #1f1f23); --pane-border: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.12)); }
       * { box-sizing: border-box; }
       body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 24px 16px; color: var(--page-text); background: var(--page-bg); }
       header, .intro, .panes { max-width: 1200px; margin: 0 auto; }

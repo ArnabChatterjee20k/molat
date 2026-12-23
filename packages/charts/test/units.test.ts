@@ -9,7 +9,7 @@ import { compactNumber, formatDate, formatNumber, plainNumber } from "../src/for
 import { linearTicks, logTicks, timeTicks } from "../src/scale.ts";
 import { histogramBins } from "../src/render/bars.ts";
 import { escapeText, fitText, num } from "../src/svg.ts";
-import { DARK_THEME, inkOn, LIGHT_THEME } from "../src/theme.ts";
+import { DARK_THEME, inkOn, LIGHT_THEME, PAGE_THEME } from "../src/theme.ts";
 
 describe("ticks", () => {
   it("picks 1, 2 or 5 times a power of ten and covers the data", () => {
@@ -314,5 +314,21 @@ describe("runtime", () => {
       for (const [, specifier] of source.matchAll(/from\s+"([^"]+)"/g)) expect(specifier, `${file} imports ${specifier}`).toMatch(/^(\.{1,2}\/|@molat\/engine$)/);
       expect(source, file).not.toMatch(/\b(Buffer|process|require|document|window|globalThis|Intl)\b/);
     }
+  });
+});
+
+describe("the page theme", () => {
+  it("pairs each light colour with the dark one, for light-dark() to choose from", () => {
+    expect(PAGE_THEME.surface).toBe(`light-dark(${LIGHT_THEME.surface}, ${DARK_THEME.surface})`);
+    expect(PAGE_THEME.series[3]).toBe(`light-dark(${LIGHT_THEME.series[3]}, ${DARK_THEME.series[3]})`);
+    for (const list of ["series", "sequential", "ordinal"] as const) expect(PAGE_THEME[list]).toHaveLength(LIGHT_THEME[list].length);
+  });
+
+  it("labels each fill with the ink that suits it in each scheme", () => {
+    PAGE_THEME.sequential.forEach((fill, i) => {
+      const [light, dark] = [inkOn(LIGHT_THEME.sequential[i]!), inkOn(DARK_THEME.sequential[i]!)];
+      expect(inkOn(fill)).toBe(light === dark ? light : `light-dark(${light}, ${dark})`);
+    });
+    expect(inkOn("#ffffff")).toBe("#0b0b0b");
   });
 });
