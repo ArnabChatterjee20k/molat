@@ -5,7 +5,7 @@ import { createMemoryBackend, type MemoryBackend } from "@molat/backend-conforma
 import type { Doc, Editor } from "@molat/engine";
 import { clearLocalCopy } from "@molat/offline";
 import { afterEach, expect, it, vi } from "vitest";
-import { openCollaborative, type CollaborativeDocument } from "../src/index.ts";
+import { openCollaborative, type CollaborativeDocument } from "../../src/backend/index.ts";
 
 const starter: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "Start" }] }] };
 const opened: CollaborativeDocument[] = [];

@@ -1,7 +1,11 @@
 // The content a new shared document starts with.
 import type { Doc } from "@molat/engine";
-import { bindYDoc, readDoc } from "@molat/sync";
 import * as Y from "yjs";
+import { bindYDoc } from "../binding.ts";
+import { readDoc } from "../read-doc.ts";
+
+/** A caret needs a paragraph to be in. The id is fixed, so two people who open a new document at once get it once. */
+export const emptyDocument: Doc = { blocks: [{ id: "start", type: "paragraph", content: [] }] };
 
 /** Whether anything was ever written to this document. */
 export function hasContent(ydoc: Y.Doc): boolean {
