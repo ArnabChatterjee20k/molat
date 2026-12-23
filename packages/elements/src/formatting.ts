@@ -3,7 +3,7 @@
 import type { EditorController } from "@molat/engine";
 import { ariaKeyshortcuts, formatShortcut } from "@ui-sdk/web";
 import { choose, containerChoices } from "./block-choices.ts";
-import { COMMENTS_CHANGE_EVENT, findCommentPopover, findLinkPopover } from "./editor-element.ts";
+import { COMMENTS_CHANGE_EVENT, findCommentPopover, findLinkPopover, LINK_POPOVER_CHANGE_EVENT } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
@@ -57,12 +57,13 @@ export function markTogglesHtml(tooltipId: string): string {
     .join("");
 }
 
+/** The Link button, hidden while there is no `<molat-link-popover>` for it to open (`syncLinkControl`). */
 export function linkButtonHtml(tooltipId: string): string {
   return withTooltip(
     tooltipId,
     "link",
     `<ui-toolbar-button data-action="link"><button type="button" class="molat-button" aria-label="${linkHint.label}"${keyshortcutsAttribute(linkHint)}>${icons.link}</button></ui-toolbar-button>`,
-  );
+  ).replace("<ui-tooltip-trigger", "<ui-tooltip-trigger data-link-control hidden");
 }
 
 /**
@@ -175,6 +176,10 @@ export function connectControls(
     const editor = controller();
     if (editor) syncCommentControl(root, editor, host);
   }, { signal });
+  page.addEventListener(LINK_POPOVER_CHANGE_EVENT, () => {
+    const editor = controller();
+    if (editor) syncLinkControl(root, editor, host);
+  }, { signal });
 
   return () => events.abort();
 }
@@ -185,12 +190,17 @@ export function syncMarkToggles(root: Element, controller: EditorController, hos
     setIfChanged(toggle, "pressed", controller.isActive(type));
     setIfChanged(toggle, "disabled", !controller.can("toggleMark", { type }));
   }
-  const link = root.querySelector<HTMLElement>('ui-toolbar-button[data-action="link"]');
-  if (link) {
-    link.toggleAttribute("data-active", controller.isActive("link"));
-    link.toggleAttribute("disabled", !canEditLink(controller));
-  }
+  syncLinkControl(root, controller, host);
   syncCommentControl(root, controller, host);
+}
+
+/** Shows the Link button while there is a link popover for it to open, and enables it where a link can go. */
+function syncLinkControl(root: Element, controller: EditorController, host: Element): void {
+  const isAvailable = findLinkPopover(host) !== null;
+  for (const control of root.querySelectorAll<HTMLElement>("[data-link-control]")) setIfChanged(control, "hidden", !isAvailable);
+  const link = root.querySelector<HTMLElement>('ui-toolbar-button[data-action="link"]');
+  link?.toggleAttribute("data-active", controller.isActive("link"));
+  link?.toggleAttribute("disabled", !canEditLink(controller));
 }
 
 /** Shows the Comment button while the page has a comment popover with a store, and enables it over text that can be commented on. */
