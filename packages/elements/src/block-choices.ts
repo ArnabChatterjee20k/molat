@@ -107,7 +107,7 @@ export const toggleChoice: BlockChoice = {
 const columnsChoice = (count: number): BlockChoice => ({
   value: `columns-${count}`,
   label: `${count} columns`,
-  keywords: ["columns", "layout", "side by side", "split"],
+  keywords: [`${count}columns`, "columns", "layout", "side by side", "split"],
   glyph: "▥",
   command: "setColumns",
   args: { count },
