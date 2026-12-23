@@ -18,5 +18,5 @@ export { exportSlidesPdf, slidePageSize, type SlidesPdfOptions } from "./slides.
 export type { ImageSkipReason } from "./layout/blocks.ts";
 export { maxCharts } from "./layout/chart.ts";
 export type { PdfFonts } from "./fonts/faces.ts";
-export { PdfFontError } from "./fonts/truetype.ts";
+export { PdfFontError } from "./fonts/opentype.ts";
 export { imageWork, imageWorkPerImage, maxJpegPixels, maxPixels, maxPngChunks, maxPngExpansion, type ImageBytes } from "./image.ts";
