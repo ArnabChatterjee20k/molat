@@ -15,6 +15,8 @@ export interface DocumentThreads {
   refresh(): Promise<void>;
   /** Puts in a thread just read or written: replaces the listed one with its id, or adds it. */
   change(thread: CommentThread): void;
+  /** Takes out a thread that was just deleted. */
+  remove(threadId: string): void;
   /** Calls `listener` whenever `threads` or `loadError` changes. Returns an unsubscribe function. */
   subscribe(listener: () => void): () => void;
 }
@@ -36,7 +38,13 @@ function createDocumentThreads(store: CommentStore, documentId: string): Documen
   let latestRead = 0;
   let firstRead: Promise<void> | null = null;
   let stopWatching: (() => void) | null = null;
+  /** What was written since the last read began, null for a deleted thread: that read's answer may be from before it. */
+  const written = new Map<string, CommentThread | null>();
   const listeners = new Set<() => void>();
+  const write = (list: readonly CommentThread[], id: string, thread: CommentThread | null): readonly CommentThread[] => {
+    if (!thread) return list.filter((listed) => listed.id !== id);
+    return list.some((listed) => listed.id === id) ? list.map((listed) => (listed.id === id ? thread : listed)) : [...list, thread];
+  };
   const emit = () => {
     for (const listener of [...listeners]) listener();
   };
@@ -52,10 +60,12 @@ function createDocumentThreads(store: CommentStore, documentId: string): Documen
     },
     async refresh() {
       const read = ++latestRead;
+      written.clear();
       try {
         const list = await store.list(documentId);
         if (read !== latestRead) return;
         threads = list;
+        for (const [id, thread] of written) threads = write(threads, id, thread);
         loadError = null;
       } catch (error) {
         if (read !== latestRead) return;
@@ -64,8 +74,13 @@ function createDocumentThreads(store: CommentStore, documentId: string): Documen
       emit();
     },
     change(thread) {
-      const index = threads.findIndex((listed) => listed.id === thread.id);
-      threads = index < 0 ? [...threads, thread] : threads.map((listed, at) => (at === index ? thread : listed));
+      written.set(thread.id, thread);
+      threads = write(threads, thread.id, thread);
+      emit();
+    },
+    remove(threadId) {
+      written.set(threadId, null);
+      threads = write(threads, threadId, null);
       emit();
     },
     subscribe(listener) {

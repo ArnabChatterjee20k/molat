@@ -717,6 +717,29 @@ const commentFlaws = {
       }
     },
   })),
+  "thread-delete-ignored": commentsFlaw(() => () => ({ delete: async () => {} })),
+  // Brought back as a new thread would be, without what was said or that it was resolved.
+  "thread-restored-reopened": commentsFlaw(() => (store) => ({
+    async delete(threadId, isDeleted) {
+      await store.delete!(threadId, isDeleted);
+      if (!isDeleted) await store.resolve(threadId, false);
+    },
+  })),
+  "thread-delete-twice-is-error": commentsFlaw(() => (store) => ({
+    async delete(threadId, isDeleted) {
+      if (isDeleted && (await store.get(threadId)) === null) throw new BackendError("not-found", "no such thread");
+      await store.delete!(threadId, isDeleted);
+    },
+  })),
+  "thread-reader-delete-ignored": commentsFlaw(() => (store) => ({
+    async delete(threadId, isDeleted) {
+      try {
+        await store.delete!(threadId, isDeleted);
+      } catch (error) {
+        if (!isKind(error, "forbidden")) throw error;
+      }
+    },
+  })),
   "thread-reader-may-write": readersMayWrite,
 } satisfies Record<string, FlawedBackend>;
 

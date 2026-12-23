@@ -119,3 +119,38 @@ test.describe("tables", () => {
     expect(await modelSelection(page)).toMatchObject({ kind: "text", head: { blockId: "pb", offset: 13 } });
   });
 });
+
+test.describe("the empty slot left where a new row and a new column met", () => {
+  test.beforeEach(async ({ page, inputMode }) => {
+    await openTable(page, inputMode);
+    // The last row without its cells for the second and third column.
+    await page.evaluate(() => {
+      const editor = window.molat.controller;
+      editor.apply({ ops: ["e", "f"].map((blockId) => ({ type: "remove_block" as const, blockId })), actor: { kind: "user", id: "peer" }, addToHistory: false });
+    });
+  });
+  const lastRow = (page: Page) => page.locator("#editor tbody > tr").last().locator("td");
+
+  test("a click makes the cell under the pointer, and typing goes in it", async ({ page }) => {
+    const slot = page.locator("#editor [data-molat-gap]");
+    const box = (await slot.boundingBox())!;
+    // Both empty slots are drawn as one; the header above shows where the third column is.
+    const third = (await page.locator('#editor [data-block-id="h3"]').boundingBox())!;
+    await page.mouse.click(third.x + third.width / 2, box.y + box.height / 2);
+    await page.keyboard.type("third");
+    await expect(lastRow(page)).toHaveText(["Dates", "", "third"]);
+    await expect(slot).toHaveCount(1);
+    await slot.click();
+    await page.keyboard.type("second");
+    await expect(lastRow(page)).toHaveText(["Dates", "second", "third"]);
+  });
+
+  test("Tab goes to it, and typing goes in it", async ({ page }) => {
+    await select(page, ["pd", 0]);
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("second");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("third");
+    await expect(lastRow(page)).toHaveText(["Dates", "second", "third"]);
+  });
+});

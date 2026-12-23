@@ -94,6 +94,7 @@ const commands = [
   "splitCell",
   "toggleHeaderRow",
   "toggleHeaderColumn",
+  "insertCell",
 ] as const;
 
 /** Runs one table command on a cell picked by `pick` from the replica's table, as it is on that replica. */
@@ -114,6 +115,13 @@ function edit(replica: Replica, command: (typeof commands)[number], pick: number
   if (command === "mergeCells") {
     const other = cells[(pick >>> 4) % cells.length]!;
     commit(replica, runCommand(replica.state, "mergeCells", { cellIds: [cellId, other.block.id] }, replica.actor));
+    return;
+  }
+  if (command === "insertCell") {
+    const gaps = grid.value.problems.filter((problem) => problem.kind === "gap");
+    if (gaps.length === 0) return;
+    const { row, column } = gaps[pick % gaps.length]!;
+    commit(replica, runCommand(replica.state, "insertCell", { tableId: table.id, row, column }, replica.actor));
     return;
   }
   commit(replica, runCommand(replica.state, command, { cellId }, replica.actor));
@@ -292,6 +300,42 @@ describe("repair racing a merge keeps every cell's text (#619)", () => {
       // x00 sits in a new column, one row high as b's repair wrote it; the slots its merge covered are gaps.
       expect(shapeOf(replica.state.doc), replica.name).toEqual(["_ x02 x00", "_ x12 _", "x21 x22 r2.x00.column"]);
     }
+  });
+});
+
+describe("the empty slot where a new row and a new column meet (#90)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows what both people type in it at once", () => {
+    seedIds(3);
+    const net = new Network(startingDoc());
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    expect(commit(a, runCommand(a.state, "insertRowAfter", { cellId: "x22" }, a.actor))).toBe(true);
+    expect(commit(b, runCommand(b.state, "insertColumnAfter", { cellId: "x22" }, b.actor))).toBe(true);
+    net.settle();
+    for (const { state } of [a, b]) {
+      const grid = tableGrid(findBlock(state.doc, "t")!);
+      expect(grid.ok && grid.value.problems).toEqual([{ kind: "gap", row: 3, column: 3 }]);
+    }
+
+    for (const replica of [a, b]) {
+      expect(commit(replica, runCommand(replica.state, "insertCell", { tableId: "t", row: 3, column: 3 }, replica.actor))).toBe(true);
+      expect(commit(replica, runCommand(replica.state, "insertText", { text: `from ${replica.name}` }, replica.actor))).toBe(true);
+    }
+    net.settle();
+    for (let round = 0; [a, b].map(repair).some(Boolean); round++) {
+      net.settle();
+      if (round >= 5) throw new Error("repair keeps changing the doc");
+    }
+    expect(a.state.doc).toEqual(b.state.doc);
+    const grid = tableGrid(findBlock(a.state.doc, "t")!);
+    if (!grid.ok) throw new Error(grid.error.message);
+    expect(grid.value.problems).toEqual([]);
+    // One is in the slot, the other beside it in a new column (repairTables).
+    const texts = [3, 4].map((column) => grid.value.cellAt(3, column)!.block.children![0]!.content);
+    expect(texts).toEqual(expect.arrayContaining([[{ text: "from a" }], [{ text: "from b" }]]));
   });
 });
 
