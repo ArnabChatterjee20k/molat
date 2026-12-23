@@ -494,6 +494,11 @@ export class BlockTree {
     return this.#rendered.get(id);
   }
 
+  /** Whether a block is shown only as a placeholder with its type, because nothing here knows how to draw it. */
+  isShownAsUnknown(block: Block): boolean {
+    return isUnknownBlock(block, this.#renderers, this.#schema);
+  }
+
   /** Whether some top-level blocks are not drawn yet. */
   get hasDeferred(): boolean {
     return this.#deferred.size > 0;

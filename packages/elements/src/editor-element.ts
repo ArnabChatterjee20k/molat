@@ -107,13 +107,16 @@ export const COMMENTS_CHANGE_EVENT = "molat-comments-change";
 /** Fired on a page or shadow root when a `<molat-link-popover>` joins or leaves it, so Link buttons can show or hide. */
 export const LINK_POPOVER_CHANGE_EVENT = "molat-link-popover-change";
 
+/** Fired on a page or shadow root when a `<molat-find-bar>` gains or loses its editor, so Find buttons can show or hide. */
+export const FIND_BAR_CHANGE_EVENT = "molat-find-bar-change";
+
 type LinkPopover = Element & { edit(): void; controller?: unknown };
 
 /** The comment popover as the editor's chrome sees it: whether comments are set up, how to start one, and how to open a thread to answer in, with the reply that wasn't sent if there is one. */
 type CommentPopover = Element & { isAvailable: boolean; start(): boolean; openThread(thread: string): boolean; controller?: unknown };
 
 /**
- * The popover of `tag` for an element: the one it names with the attribute `attribute="id"`, else the page's
+ * The popover (or bar) of `tag` for an element: the one it names with the attribute `attribute="id"`, else the page's
  * popover with `controller` (by default the element's own), else, with `fallBackToFirst`, the first on its page.
  * `isPopover` tells a defined element from a tag that isn't defined yet.
  */
@@ -155,4 +158,11 @@ export function findCommentPopover(
   fallBackToFirst = true,
 ): CommentPopover | null {
   return findPopover<CommentPopover>(element, controller, fallBackToFirst, "molat-comment-popover", "comment-popover", (candidate) => "start" in candidate);
+}
+
+type FindBar = Element & { open(options?: { replace?: boolean }): void; step(direction: 1 | -1): void; readonly isOpen: boolean; controller?: unknown };
+
+/** The find bar for an element's editor: the one it names with `find-bar="id"`, else the page's bar with `controller`. */
+export function findFindBar(element: Element, controller: unknown): FindBar | null {
+  return findPopover<FindBar>(element, controller, false, "molat-find-bar", "find-bar", (candidate) => "step" in candidate);
 }

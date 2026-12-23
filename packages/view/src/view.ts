@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
-import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -30,6 +30,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { FoundText, scrollToRange, type FindInBlock } from "./found-text.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -115,6 +116,19 @@ export interface EditorView {
   readDOMSelection(): void;
   /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
+  /**
+   * Where `query` occurs in the text shown here, in document order, also in blocks of a large document that aren't
+   * drawn yet (the browser's own find misses those). Content this editor can't display is left out. See `findText` in @molat/engine.
+   */
+  findText(query: string, options?: { readonly matchCase?: boolean; readonly wholeWord?: boolean }): readonly TextRange[];
+  /**
+   * Marks found text, and `current`, one of `matches`, in a stronger colour, in place of what was marked before; `[]`
+   * marks nothing. Blocks drawn later get their marks then. In a block that changes, `findInBlock` finds them again;
+   * without it, the block loses its marks until this is called again. A block with thousands of matches shows the first 1,000 and `current`.
+   */
+  showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: (block: Block) => readonly TextRange[]): void;
+  /** Scrolls text into sight, drawing its block first if it isn't yet. Text under `cover`, such as a bar over the document, isn't in sight. */
+  scrollToText(range: TextRange, cover?: Element): void;
   /**
    * The DOM range a selection covers, without drawing anything: an end in a block of a large document that isn't drawn
    * yet is put where its placeholder is. Null when nothing drawn is in it, and for a caret in a block that isn't drawn.
@@ -286,6 +300,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #dragged: { readonly selection: Selection; readonly key: string } | null = null;
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
+  readonly #foundText: FoundText;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
   #clipboardDocument: Document | undefined;
 
@@ -321,6 +336,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       options.schema,
     );
     this.mapping = new SelectionMapping(element, this.tree);
+    this.#foundText = new FoundText(element.ownerDocument, this.tree);
 
     element.classList.add("molat-view");
     element.setAttribute("role", "textbox");
@@ -378,6 +394,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   destroy(): void {
     clearTimeout(this.#commitTimer);
+    this.showFoundText([]);
     clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
     for (const fn of this.#cleanup.splice(0)) fn();
@@ -453,6 +470,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void {
     if (this.tree.hasDeferred) this.#materializeSelection();
     this.tree.update(this.controller.doc.blocks, force, preview);
+    this.#foundText.refresh(this.tree.lastRendered, preview?.blockId);
     this.#markSelectedBlocks();
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
   }
@@ -727,6 +745,24 @@ class View implements EditorView, InputHost, TaskBoxHost {
       }
     }
     return toRect(rect);
+  }
+
+  findText(query: string, options: { readonly matchCase?: boolean; readonly wholeWord?: boolean } = {}): readonly TextRange[] {
+    return findText(this.controller.doc, query, { ...options, leavesOut: (block) => this.tree.isShownAsUnknown(block) });
+  }
+
+  showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: FindInBlock): void {
+    this.#foundText.show(matches, current, (id) => findBlock(this.controller.doc, id)?.content, findInBlock);
+  }
+
+  scrollToText({ blockId, from, to }: TextRange, cover?: Element): void {
+    const start = this.domFromPoint({ blockId, offset: from });
+    const end = this.domFromPoint({ blockId, offset: to });
+    if (!start || !end) return;
+    const range = this.root.ownerDocument.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    scrollToRange(range, cover);
   }
 
   drawnRangeOf(selection: Selection): Range | null {

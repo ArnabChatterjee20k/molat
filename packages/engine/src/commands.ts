@@ -73,7 +73,7 @@ import {
   reviewSpans,
   withoutSuggestionMarks,
 } from "./review.ts";
-import type { ReviewSpan, SuggestedBlock } from "./review.ts";
+import type { ReviewSpan, SuggestedBlock, TextRange } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import {
@@ -134,6 +134,11 @@ import { TextOrigin } from "./text-origin.ts";
 /** Arguments of every built-in command. */
 export interface CommandArgs {
   insertText: { readonly text: string };
+  /**
+   * Puts `text` (one line, or empty to delete) in place of each range, in one undo step. The new text takes the
+   * formatting of the first character it replaces, and a range that holds `text` already stays as it is. The ranges are text only and don't overlap, such as those `findText` finds.
+   */
+  replaceText: { readonly ranges: readonly TextRange[]; readonly text: string };
   deleteBackward: undefined;
   deleteForward: undefined;
   deleteSelection: undefined;
@@ -1357,6 +1362,51 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
     insertLine(lines[lines.length - 1]!);
   }
   setCaret(d, point);
+}
+
+/** How much work one replaceText may do, about a second: ranges times the runs of the block they are in. */
+const REPLACE_WORK_LIMIT = 20_000_000;
+/** How many characters cost as much to go over as one run does. */
+const CHARACTERS_PER_RUN = 50;
+
+function replaceTextCommand(d: Draft, args: Record<string, unknown>): void {
+  const { ranges, text } = args;
+  if (typeof text !== "string" || /[\r\n]/.test(text)) return badArgs("replaceText", "text must be a string without line breaks.", 'Pass { text: "..." }, or an empty string to delete the ranges.');
+  if (!Array.isArray(ranges) || ranges.length === 0) return badArgs("replaceText", "ranges must be a non-empty list.", "Pass { ranges: [{ blockId, from, to }, ...] }, as findText returns them.");
+  const byBlock = new Map<BlockId, TextRange[]>();
+  for (const range of ranges as unknown[]) {
+    const { blockId, from, to } = (typeof range === "object" && range !== null ? range : {}) as Partial<TextRange>;
+    if (typeof blockId !== "string" || !Number.isInteger(from) || !Number.isInteger(to) || from! < 0 || to! <= from!) return badArgs("replaceText", "each range is { blockId, from, to } with to after from.", "Pass ranges as findText returns them.");
+    const inBlock = byBlock.get(blockId);
+    if (inBlock) inBlock.push(range as TextRange);
+    else byBlock.set(blockId, [range as TextRange]);
+  }
+  let work = 0;
+  for (const [blockId, inBlock] of byBlock) {
+    const content = block(d, blockId).content ?? [];
+    // While suggesting, each replacement leaves two more runs in the block than there were.
+    const runs = content.length + (d.suggest ? 2 * inBlock.length : 0);
+    work += inBlock.length * (runs + contentLength(content) / CHARACTERS_PER_RUN);
+  }
+  if (work > REPLACE_WORK_LIMIT) return abort("too_complex", `This would replace ${ranges.length} ranges in long blocks, more than one command does at once.`, "Replace fewer ranges at a time.");
+  for (const [blockId, inBlock] of byBlock) {
+    const target = block(d, blockId);
+    if (!target.content || specOf(d, target.type)?.kind !== "text") return notApplicable("Only text in a text block can be replaced.");
+    const covered = contentText(target.content);
+    // From the last to the first, so the offsets of those still to replace stay right.
+    inBlock.sort((a, b) => b.from - a.from);
+    for (const [i, { from, to }] of inBlock.entries()) {
+      if (to > (inBlock[i - 1]?.from ?? covered.length)) return badArgs("replaceText", "the ranges overlap or go past the end of a block.", "Find the text again in the current document.");
+      if (splitsPair(covered, from) || splitsPair(covered, to) || covered.slice(from, to).includes("\uFFFC")) return badArgs("replaceText", "a range covers something that is not text, or part of a character.", "Pass ranges as findText returns them.");
+      if (covered.slice(from, to) === text) continue;
+      const marks = withoutSuggestionMarks(inlineAt(target.content, from)?.marks ?? []);
+      step(d, { type: "remove_inline", blockId, offset: from, length: to - from });
+      if (text.length === 0) continue;
+      // A suggested deletion leaves the text in place: its replacement goes after it.
+      const offset = d.suggest ? to - d.suggest.removedCount : from;
+      step(d, { type: "insert_inline", blockId, offset, inlines: [marks.length > 0 ? { text, marks } : { text }] });
+    }
+  }
 }
 
 const textRun = (text: string, marks: readonly Mark[]): Inline => (marks.length > 0 ? { text, marks } : { text });
@@ -2713,6 +2763,7 @@ type CommandBody = (d: Draft, args: Record<string, unknown>) => void;
 
 const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, CommandBody> = {
   insertText: insertTextCommand,
+  replaceText: replaceTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
   deleteSelection: (d: Draft) => deleteSelectionCommand(d),

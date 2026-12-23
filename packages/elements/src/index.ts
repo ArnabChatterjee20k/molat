@@ -14,6 +14,7 @@ export { MolatCommentPopover } from "./comment-popover.ts";
 export type { AuthorNames } from "@molat/view";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
+export { MolatFindBar } from "./find-bar.ts";
 export {
   HISTORY_RESTORE_EVENT,
   MAX_LISTED_VERSIONS,

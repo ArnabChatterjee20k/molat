@@ -15,6 +15,7 @@ we check both. Tracking issue: #93.
 | `<molat-toolbar>` | `toolbar`, named "Formatting" (or the element's `aria-label`) | One tab stop with roving focus. Mark and list toggles report `aria-pressed`; unavailable buttons report `aria-disabled` and stay reachable. Icons are `aria-hidden`; every icon-only button has an `aria-label`. | ui-sdk `ui-toolbar`, `ui-toggle` |
 | Block type select | `combobox` named "Block type", controlling a `listbox` | Selected option, `aria-expanded`. | ui-sdk `ui-select` |
 | `<molat-bubble-menu>` | `dialog` named "Text formatting", holding a `toolbar` of the same name | Opens without taking focus, so focus stays in the text. | ui-sdk `ui-popover`, `ui-toolbar` |
+| `<molat-find-bar>` | `search` named "Find in the document"; the fields are named "Find" and "Replace with" | The count ("2 of 5", "No results") and what a replacement did are polite statuses. | ui-sdk `ui-input`, `ui-button`, `ui-toggle` |
 | `<molat-link-popover>` | `dialog` named "Link"; the field is named "Link address" | A refused address sets `aria-invalid` and `aria-describedby` on the field (announcement: #207). | ui-sdk `ui-popover` |
 | `<molat-slash-menu>` | `listbox` named "Blocks" of `option`s | The text box keeps its `textbox` role, gets `aria-haspopup="listbox"` and, while open, `aria-controls` the list; after an arrow key `aria-activedescendant` names the highlighted option. Counts are read from a polite status. | ui-sdk `ui-trigger-menu` |
 | Slash menu value prompt | `dialog` named after the entry (such as "Image"); the field is named after what it asks for | Errors use `role="alert"` and `aria-describedby`. | `<molat-slash-menu>`, ui-sdk `ui-popover` |
@@ -74,6 +75,9 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Shift+9 | To-do list |
 | Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. Outside a to-do list: Enter |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
+| Mod+F | Opens the [find bar](#find-bar) (when the page has one for this editor), with the selected text to find |
+| Mod+Alt+F | Opens the find bar with the replace field |
+| Mod+G or F3, with Shift for the one before | Opens the find bar with what it last looked for, at the match after the caret |
 | Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
@@ -140,6 +144,19 @@ Only what people do in the editor is refused. Changes made through the controlle
 collaborators and agents, and any command the app itself runs (`controller.run`, `controller.apply`). An app that
 adds its own buttons decides for them what read-only means. It is a mode of the editor, not access control: a
 server must still check who may write.
+
+### Find bar
+
+The keys work in the bar; those that step through the matches also work in the text while the bar is open.
+
+| Keys | Does |
+| --- | --- |
+| Enter, Shift+Enter in the Find field | The next match, or the one before it (around at the document's ends) |
+| Mod+G or F3, with Shift for the one before | The same, from anywhere in the bar or the text |
+| Enter in the Replace field | Replaces the match and goes to the next one |
+| Mod+F | Back to the Find field |
+| Mod+Alt+F | To the Replace field, showing it |
+| Escape | Closes the bar; the focus goes to the text, with the match selected |
 
 ### Slash menu
 
@@ -213,7 +230,7 @@ with evidence (a test, a PR) or an issue.
 | A.3.2 | Enough time | ⬜ | No time limits known |
 | A.3.3 | No flashing | ✅ | Only `transform` and `opacity` transitions; none on keyboard-opened UI |
 | A.3.4 | Navigation by structure (headings, blocks) | ⬜ | |
-| A.3.5 | Text search in the editing view | ⬜ | |
+| A.3.5 | Text search in the editing view | ✅ | `<molat-find-bar>`: in document order, with match case and whole word |
 | A.3.6 | Preferences are kept (e.g. reduced motion) | 🟨 | `prefers-reduced-motion` honoured |
 | A.3.7 | Previews are accessible (presentation mode) | 🟨 | Slide status announcements |
 | A.4.1 | Mistakes can be undone and are hard to make | 🟨 | Undo and redo; refused input explained |
