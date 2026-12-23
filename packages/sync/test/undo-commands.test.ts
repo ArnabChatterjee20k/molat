@@ -133,16 +133,15 @@ describe("undo after someone else's command", () => {
   it.each([
     { what: "a quote", block: quote("q", paragraph("y", "BB")), left: "0123 4AA quote(BB567) 89" },
     { what: "a list", block: list("l", "BB"), left: "0123 4AA list(item(BB567)) 89" },
-  ])("never takes the rest of a line along that someone joined to $what pasted into it (#826)", ({ block, left }) => {
+  ])("puts the rest of a line back that someone joined to $what pasted into it (#826)", ({ block, left }) => {
     const session = new Session(paragraph("a", "0123"), paragraph("b", "4567"), paragraph("c", "89"));
     session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), block] }, [1, 1]);
     session.run(ben, "deleteBackward", undefined, [3, 0]);
     session.run(ben, "deleteBackward", undefined, [0, 0], [3, 0]);
     session.undo(ben);
     expect(session.shown).toBe(left);
-    // Nothing tells where in its old line the rest would go back.
-    expect(session.undo(ann)).toBe("refused");
-    expect(session.shown).toBe(left);
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("0123 4567 89");
   });
 
   describe("a paste of ordinary words", () => {
@@ -367,14 +366,11 @@ it("removes all of a paste after someone changed its later lines and took that b
       const session = new Session(...blocks());
       const start = session.shown;
       const line = paste.line % session.lineLengths.length;
-      // At the end of a line: the rest of a line that a paste moves down can stay there (#816).
-      if (!runStep(session, ann, { ...paste, command: "insertContent", line, offset: session.lineLengths[line]! }, annsWords)) return;
+      if (!runStep(session, ann, { ...paste, command: "insertContent", line }, annsWords)) return;
       const pasted = session.shown;
       const below = session.lineLengths.length - line - 1;
       if (below === 0) return;
       const changed = line + 1 + (change.line % below);
-      // Backspace at the start of a line only joins it to the one above: then that line can stay too (#816).
-      if (change.command === "deleteBackward" && change.offset % (session.lineLengths[changed]! + 1) === 0) return;
       if (!runStep(session, ben, { ...change, line: changed }, bensWords)) return;
       session.undo(ben);
       // What someone's own undo doesn't bring back isn't about this one.
