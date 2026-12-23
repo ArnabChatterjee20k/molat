@@ -112,7 +112,7 @@ export const FIND_BAR_CHANGE_EVENT = "molat-find-bar-change";
 
 type LinkPopover = Element & { edit(): void; controller?: unknown };
 
-/** The comment popover as the editor's chrome sees it: whether comments are set up, how to start one, and how to get back to a reply that wasn't sent. */
+/** The comment popover as the editor's chrome sees it: whether comments are set up, how to start one, and how to open a thread to answer in, with the reply that wasn't sent if there is one. */
 type CommentPopover = Element & { isAvailable: boolean; start(): boolean; openThread(thread: string): boolean; controller?: unknown };
 
 /**

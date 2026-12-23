@@ -218,12 +218,27 @@ describe("first render of a large document", () => {
     expect(placeholders(el).length).toBeGreaterThan(0);
   });
 
-  it("leaves a copy that covers no placeholder to the browser", () => {
+  it("leaves a copy inside one block to the browser", () => {
     const { el } = mount(words(BLOCK_COUNT));
-    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p1"), 0, textNodeOf(el, "p3"), 1);
+    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p2"), 0, textNodeOf(el, "p2"), 1);
     const { data, event } = clipboardEvent(el, "copy");
     expect(event.defaultPrevented).toBe(false);
     expect(data).toEqual({});
+  });
+
+  it("copies the whole of several blocks when the browser's text leaves some out, as it does with those off screen (#1017)", () => {
+    const { el } = mount(words(100));
+    expect(placeholders(el)).toHaveLength(0);
+    document.getSelection()!.setBaseAndExtent(el, 0, el, el.childNodes.length);
+    const skipping = vi.spyOn(document.getSelection()!, "toString").mockReturnValue("w1\n\nw2");
+    try {
+      const { data, event } = clipboardEvent(el, "copy");
+      expect(event.defaultPrevented).toBe(true);
+      expect(data["text/plain"]!.split("\n")).toEqual(allWords(100));
+      expect(data["text/html"]!.match(/<p[ >]/g)).toHaveLength(100);
+    } finally {
+      skipping.mockRestore();
+    }
   });
 
   it("cuts a DOM selection across placeholders: the clipboard holds all of it and the document loses it", () => {

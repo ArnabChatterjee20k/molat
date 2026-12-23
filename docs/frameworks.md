@@ -241,3 +241,21 @@ This example isn't tested in this repo: Angular isn't one of its dependencies.
 ```
 
 A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. The toolbar and bubble menu show their Link button only while the page has a `<molat-link-popover>`. Put a `<molat-find-bar>` with the same `controller` right before the `<molat-editor>` to give it find and replace on Mod+F and a Find button in its toolbar; without one the key opens the browser's own find, which misses the parts of a long document that aren't drawn yet. Set `--molat-find-bar-top` to keep it clear of a header that stays at the top of the page. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward. When two `<molat-editor>` elements show the same controller, the one the user last focused places the menus and gets focus back after a toolbar or menu press. Before either has had focus, the element that made the controller (its own editor) answers, and otherwise the newest one does. Both elements show the same document and selection, so the menus act on the same content whichever element answers.
+
+## Without the element
+
+A page that mounts the view on its own with `mountView` from `@molat/view` pastes plain text only, line by line, unless it says how to read more. `@molat/elements/paste-html` has the two readers `<molat-editor>` uses, and importing it defines no elements:
+
+```ts
+import { createEditor } from "@molat/engine";
+import { readPastedHtml, readPastedText } from "@molat/elements/paste-html";
+import { mountView } from "@molat/view";
+
+const editor = createEditor({ doc });
+mountView(document.getElementById("editor")!, editor, {
+  readPastedHtml: (html) => readPastedHtml(html), // headings, lists, tables, links, …
+  readPastedText: (text) => readPastedText(text), // tab-separated text becomes a table
+});
+```
+
+Unsafe links and images are dropped. Both take a schema as their second argument, for a document with blocks of its own: `pasteSchema(customBlocks)` makes one from the default schema.
