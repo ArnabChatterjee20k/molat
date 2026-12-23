@@ -8,7 +8,7 @@ import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } 
 import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { applyCheckEdits, checkKinds, checkLimits, kindLabels, parseCheckResult, type CheckKind } from "./check-result.ts";
-import { startSuggestedReplacement } from "./replace-stream.ts";
+import { startSuggestedReplacement, takeOutReplacement } from "./replace-stream.ts";
 import { openKeptDraft, type SuggestionNote } from "./kept-draft.ts";
 import { truncateUnits } from "./plain-text.ts";
 import { learnSkill } from "./brand-voice.ts";
@@ -296,6 +296,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
   const started = startSuggestedReplacement(editor, target, actor);
   if (!started.ok) return say(started.error.message);
   const replacement = started.value;
+  const isWritten = kept.startWriting(replacement.suggestion);
   const abort = new AbortController();
   begin(`${command === "rewrite" ? "Rewriting…" : "Shortening…"}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false });
   let message = "";
@@ -321,6 +322,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
     replacement.cancel();
     message = messageForFailure(error, abort.signal.aborted);
   } finally {
+    isWritten();
     end(message);
   }
 }
@@ -438,6 +440,11 @@ kept.onStateChange((state) => {
   const line = byId("kept-state");
   if (line.textContent !== state) line.textContent = state;
 });
+// Half a rewrite looks like a finished one, and accepting it would lose the rest of the words.
+kept.onCutOff((suggestion) => {
+  takeOutReplacement(editor, suggestion, you);
+  say("The page closed while the agent was rewriting. Your words are as they were.");
+});
 // No question first: it is one undo step, so nothing is lost by a wrong press.
 byId("start-over").addEventListener("click", () => {
   active?.cancel();
@@ -455,6 +462,7 @@ byId("start-over").addEventListener("click", () => {
   });
   element.view?.focus();
   say(result.ok ? "Started over. Undo brings your text back." : result.error.message);
+  if (result.ok && kept.isUnreadable) void kept.forgetUnreadable().catch(() => undefined);
 });
 byId("draft").addEventListener("click", draftFromBrief);
 // The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
