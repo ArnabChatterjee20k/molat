@@ -3,6 +3,7 @@
 import type * as backendModule from "@molat/backend";
 import type * as conformanceModule from "@molat/backend-conformance";
 import type { GitDocumentStore, GitSaved, createGitDocumentStore as realCreateGitDocumentStore } from "@molat/backend-git";
+import type { createGitHubStore as realCreateGitHubStore } from "@molat/backend-git/github";
 import type * as elementsModule from "@molat/elements";
 import type * as embedsModule from "@molat/embeds";
 import type * as engine from "@molat/engine";
@@ -53,6 +54,8 @@ declare global {
   function backendFor(role: string, actor?: engine.Actor): backendModule.Backend;
   const subject: Parameters<typeof conformanceModule.describeUpdateChannel>[1];
   const createGitDocumentStore: typeof realCreateGitDocumentStore;
+  const createGitHubStore: typeof realCreateGitHubStore;
+  const token: string;
   const createCollabServer: typeof serverModule.createCollabServer;
   const options: serverModule.CollabServerOptions;
   const describeUpdateChannel: typeof conformanceModule.describeUpdateChannel;
