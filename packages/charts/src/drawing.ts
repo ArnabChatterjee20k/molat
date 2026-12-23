@@ -16,6 +16,8 @@ export interface DrawnShape {
   /** Line ends and corners are round. */
   readonly isRound: boolean;
   readonly isEvenOdd: boolean;
+  /** Set for a circle, whose steps start at its right: a writer with arcs can write one instead. */
+  readonly radius?: number;
 }
 
 /** One line of text. */
@@ -83,7 +85,7 @@ export function chartDrawing(svg: string): ChartDrawing {
         shapes.push(drawnShape(roundedRectangle(number("x"), number("y"), number("width"), number("height"), number("rx")), attrs));
         break;
       case "circle":
-        shapes.push(drawnShape(ellipse(number("cx"), number("cy"), number("r"), number("r")), attrs));
+        shapes.push({ ...drawnShape(ellipse(number("cx"), number("cy"), number("r"), number("r")), attrs), radius: number("r") });
         break;
       case "line":
         shapes.push(drawnShape([["m", number("x1"), number("y1")], ["l", number("x2"), number("y2")]], new Map(attrs).set("fill", "none")));

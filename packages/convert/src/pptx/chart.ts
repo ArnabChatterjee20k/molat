@@ -82,7 +82,12 @@ function shapesXml(shapes: readonly DrawnShape[], scale: number, space: Box, id:
     stroke === null
       ? el("a:ln", undefined, el("a:noFill"))
       : el("a:ln", { w: Math.max(1, Math.round(strokeWidth * scale)), cap: isRound ? "rnd" : "flat" }, colorXml(stroke) + (isRound ? el("a:round") : el("a:miter", { lim: 800000 })));
-  const paths = shapes.map(({ steps }) => `<a:path w="${width}" h="${height}">${steps.map(stepXml).join("")}</a:path>`).join("");
+  // A scatter can have thousands of dots, and an arc takes a quarter of the text of four curves.
+  const circleXml = (start: DrawingStep, radius: number): string => {
+    const r = Math.max(1, Math.round(radius * scale));
+    return `${stepXml(start)}<a:arcTo wR="${r}" hR="${r}" stAng="0" swAng="10800000"/><a:arcTo wR="${r}" hR="${r}" stAng="10800000" swAng="10800000"/><a:close/>`;
+  };
+  const paths = shapes.map(({ steps, radius }) => `<a:path w="${width}" h="${height}">${radius === undefined ? steps.map(stepXml).join("") : circleXml(steps[0]!, radius)}</a:path>`).join("");
   return el(
     "p:sp",
     undefined,

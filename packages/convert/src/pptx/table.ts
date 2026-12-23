@@ -6,7 +6,7 @@ import type { Box } from "./layout.ts";
 /** The text of a cell, as the slide's text writer wants it. */
 export interface CellText<L> {
   readonly lines: readonly L[];
-  /** Characters of each line, for estimating its height. */
+  /** Characters of each line, for estimating its height; a line break inside a paragraph starts another. */
   readonly lengths: readonly number[];
 }
 
@@ -49,17 +49,25 @@ function columnWidths(grid: TableGrid, width: number): number[] {
 
 function rowHeights<L>({ grid, texts }: SlideTable<L>, widths: readonly number[], size: number): number[] {
   const line = size * emuPerSizeUnit * lineHeight;
-  const heights = grid.rows.map(() => line + marginY * 2);
+  const heights = grid.rows.map(() => Math.round(line + marginY * 2));
+  const spanning: [GridCell, number][] = [];
   for (const [cell, text] of texts) {
-    // A cell over several rows shares their height; PowerPoint makes the last one taller if it must.
-    if (cell.rowspan > 1) continue;
     let room = -marginX * 2;
     for (let column = cell.column; column < cell.column + cell.colspan; column++) room += widths[column]!;
     const perLine = Math.max(1, room / (size * emuPerSizeUnit * characterWidth));
     const lines = text.lengths.reduce((sum, length) => sum + Math.max(1, Math.ceil(length / perLine)), 0);
-    heights[cell.row] = Math.max(heights[cell.row]!, lines * line + marginY * 2);
+    const height = Math.round(lines * line + marginY * 2);
+    if (cell.rowspan > 1) spanning.push([cell, height]);
+    else heights[cell.row] = Math.max(heights[cell.row]!, height);
   }
-  return heights.map(Math.round);
+  // A cell over several rows shares their height; the last one is made taller when that isn't enough.
+  for (const [cell, height] of spanning) {
+    const last = cell.row + cell.rowspan - 1;
+    let shared = 0;
+    for (let row = cell.row; row <= last; row++) shared += heights[row]!;
+    if (shared < height) heights[last] = heights[last]! + height - shared;
+  }
+  return heights;
 }
 
 /** About how high the table is, `width` wide with text of `size` hundredths of a point. */

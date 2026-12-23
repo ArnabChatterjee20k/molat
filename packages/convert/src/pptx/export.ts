@@ -327,7 +327,18 @@ function spendOnChart(block: Block, budget: DrawingBudget): boolean {
 function cellText(cell: Block, pictures: SlideFigure[]): CellText<TextLine> {
   const { lines, figures } = flatten(cell.children ?? [], bodySize, null);
   pictures.push(...figures);
-  return { lines, lengths: lines.map((line) => lengthOf(line.content)) };
+  return { lines, lengths: lines.flatMap((line) => rowLengths(line.content)) };
+}
+
+/** The characters of each row of the content, when only its own line breaks start a row. */
+function rowLengths(content: readonly Inline[]): number[] {
+  const lengths = [0];
+  for (const inline of content) {
+    const parts = isTextRun(inline) ? inline.text.split("\n").map((part) => part.length) : inline.type === "hard_break" ? [0, 0] : [1];
+    lengths[lengths.length - 1]! += parts[0]!;
+    for (const part of parts.slice(1)) lengths.push(part);
+  }
+  return lengths;
 }
 
 function lengthOf(content: readonly Inline[]): number {

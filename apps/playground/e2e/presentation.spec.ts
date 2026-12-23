@@ -215,6 +215,8 @@ test("an image that loads after the slide is shown is fitted again", async ({ pa
   const slideBox = (await slide(page).boundingBox())!;
   const image = (await page.getByAltText("A tall picture").boundingBox())!;
   expect(image.y + image.height).toBeLessThanOrEqual(slideBox.y + slideBox.height + 1);
+  // Its box can be wider than the picture on a crowded slide; the picture isn't stretched to fill it.
+  await expect(page.getByAltText("A tall picture")).toHaveCSS("object-fit", "contain");
 });
 
 test("Download PDF saves one page for each slide, and more for one too long to read on a page", async ({ page }) => {
