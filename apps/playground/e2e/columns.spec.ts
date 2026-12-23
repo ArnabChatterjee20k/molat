@@ -6,12 +6,13 @@ import { expect, test } from "./fixtures.ts";
 
 type Outline = string | Outline[];
 
-/** The blocks from `start` on: text, or for columns what each holds. */
+/** The blocks written below `start`, above the toggle: text, or for columns what each holds. */
 const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
   page.evaluate((pane) => {
     const outline = (block: Block): Outline => (block.children ? block.children.map(outline) : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
     const blocks = window.molatDemo[pane].doc.blocks;
-    return blocks.slice(blocks.findIndex((block) => block.id === "start") + 1).map(outline);
+    const at = (id: string) => blocks.findIndex((block) => block.id === id);
+    return blocks.slice(at("start") + 1, at("more")).map(outline);
   }, pane);
 
 const putCaret = (page: Page, blockId: string, offset: number, headId = blockId, headOffset = offset) =>
@@ -39,7 +40,7 @@ test("written with the keyboard: slash menu, both columns, and out below them", 
   await page.keyboard.type("Left");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.type("Right");
-  await expect.poll(() => written(page)).toEqual([[["Left"], ["Right"]], ""]);
+  await expect.poll(() => written(page)).toEqual([[["Left"], ["Right"]]]);
 
   // Nothing joins across the edge between them.
   await page.keyboard.press("Home");
@@ -47,7 +48,7 @@ test("written with the keyboard: slash menu, both columns, and out below them", 
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Delete");
   await page.keyboard.type("!");
-  await expect.poll(() => written(page)).toEqual([[["Left!"], ["Right"]], ""]);
+  await expect.poll(() => written(page)).toEqual([[["Left!"], ["Right"]]]);
 
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("End");
@@ -107,10 +108,10 @@ test("side by side in a wide editor and stacked in a narrow one; Up and Down go 
   await putCaret(page, left, 0);
   await page.keyboard.press("End");
   for (let i = 0; i < 6 && (await caretBlock(page)) === left; i++) await page.keyboard.press("ArrowDown");
-  expect(await caretBlock(page)).toBe("note-text");
+  expect(await caretBlock(page)).toBe("last");
   await putCaret(page, right, 0);
   await page.keyboard.press("ArrowUp");
-  expect(await caretBlock(page)).toBe("tip-undo-text");
+  expect(await caretBlock(page)).toBe("end");
 
   await page.setViewportSize({ width: 390, height: 844 });
   const [narrowLeft, narrowRight] = await boxes();
@@ -121,6 +122,17 @@ test("side by side in a wide editor and stacked in a narrow one; Up and Down go 
   expect(await caretBlock(page)).toBe(right);
   await page.keyboard.press("ArrowUp");
   expect(await caretBlock(page)).toBe(left);
+});
+
+test("Up from the columns stops at the title of a closed toggle right above them", async ({ page }) => {
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    editor.apply({ ops: [{ type: "remove_block", blockId: "end" }], actor: editor.actor });
+  });
+  await putCaret(page, right, 0);
+  await page.keyboard.press("ArrowUp");
+  expect(await caretBlock(page)).toBe("more-title");
+  await expect(page.locator("#pane-a [data-block-id=more-text]")).toBeHidden();
 });
 
 test("a selection across columns copies both and is deleted without breaking them", async ({ page }) => {
@@ -139,13 +151,14 @@ test("a selection across columns copies both and is deleted without breaking the
 
   // With text around them the columns come along.
   for (let i = 0; i < 2; i++) await undo(page);
-  await putCaret(page, "tip-undo-text", 5, "note-text", 4);
+  await putCaret(page, "more-title", 10, "last", 0);
   await page.keyboard.press("ControlOrMeta+c");
   await putCaret(page, "start", 20);
   await page.keyboard.press("Enter");
   await page.keyboard.press("ControlOrMeta+v");
   const whole = [["Two columns keep things side by side."], ["Type /columns to make some. In a narrow window they stack."]];
-  await expect.poll(() => written(page)).toEqual([[["only takes back your own edits."]], whole, ["This"]]);
+  const toggle = ["toggle. Press the arrow to see what is under it.", "Each person opens and closes it for themselves. Type /toggle to make one."];
+  await expect.poll(() => written(page)).toEqual([toggle, "", whole, ""]);
 });
 
 test("one takes the columns away while the other types in one: both keep the text", async ({ page }) => {

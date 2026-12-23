@@ -996,9 +996,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
     if (!tableId) return false;
     const around = this.mapping.textBlockNeighbours(tableId);
     const id = isForward ? around.after : around.before;
-    const outside = id ? this.tree.get(id) : undefined;
+    // What a closed toggle hides is passed over, to its title.
+    const title = id ? this.#openToggles.hiding(this.controller.doc, id)?.children?.[0] : undefined;
+    const outside = (title && textEnds(title)?.last) ?? (id ? this.tree.get(id)?.block : undefined);
     if (!outside) return false;
-    const point = { blockId: outside.block.id, offset: isForward ? 0 : blockText(outside.block).length };
+    const point = { blockId: outside.id, offset: isForward ? 0 : blockText(outside).length };
     this.setSelection({ kind: "text", anchor: point, head: point });
     return true;
   }

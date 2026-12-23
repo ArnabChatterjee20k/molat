@@ -54,14 +54,6 @@ const welcome: Doc = {
         { id: "tip-undo", type: "list_item", children: [{ id: "tip-undo-text", type: "paragraph", content: [{ text: "Undo only takes back your own edits." }] }] },
       ],
     },
-    {
-      id: "sides",
-      type: "columns",
-      children: [
-        { id: "side-left", type: "column", children: [{ id: "side-left-text", type: "paragraph", content: [{ text: "Two columns keep things side by side." }] }] },
-        { id: "side-right", type: "column", children: [{ id: "side-right-text", type: "paragraph", content: [{ text: "Type /columns to make some. In a narrow window they stack." }] }] },
-      ],
-    },
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
     {
@@ -73,6 +65,15 @@ const welcome: Doc = {
       ],
     },
     { id: "end", type: "paragraph", content: [] },
+    {
+      id: "sides",
+      type: "columns",
+      children: [
+        { id: "side-left", type: "column", children: [{ id: "side-left-text", type: "paragraph", content: [{ text: "Two columns keep things side by side." }] }] },
+        { id: "side-right", type: "column", children: [{ id: "side-right-text", type: "paragraph", content: [{ text: "Type /columns to make some. In a narrow window they stack." }] }] },
+      ],
+    },
+    { id: "last", type: "paragraph", content: [] },
   ],
 };
 
