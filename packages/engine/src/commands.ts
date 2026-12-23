@@ -4421,7 +4421,8 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const ownLines = new Set<BlockId>();
   const putIn = new Set<BlockId>();
   const holdsOwnLine = new Set<BlockId | null>();
-  // The lines that the step itself moved past others in their block, as redoing an Enter can: they go back past them.
+  // The lines that the step itself can have moved past others, as redoing an Enter or undoing a join can:
+  // they go back past them. An Enter in a list moves its line into the item it adds, right below.
   const passedOn = new Set<BlockId>();
   for (const { applied: { op } } of own) {
     if (op.type === "split_block") {
@@ -4431,7 +4432,8 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (op.type !== "move_block") continue;
     if (staying.has(op.blockId)) stayingIn.add(op.parentId);
     if (ownLines.has(op.blockId)) holdsOwnLine.add(op.parentId);
-    if (op.from?.parentId === op.parentId && op.from.index !== op.index) passedOn.add(op.blockId);
+    const isShifted = op.from?.parentId === op.parentId && op.from.index !== op.index;
+    if (isShifted || (ownLines.has(op.blockId) && (op.parentId === null || !putIn.has(op.parentId)))) passedOn.add(op.blockId);
   }
   // Read only when a line is joined or a block stays: most steps do neither.
   let known: Set<BlockId> | null = null;
