@@ -77,6 +77,12 @@ class Session {
     return result.ok;
   }
 
+  /** Moves a block to another place at the top level, as dragging it does. */
+  move(who: number, blockId: string, index: number): void {
+    const state = this.states[this.indexOf(who)]!;
+    this.share(who, must(applyTransaction(state, { ops: [{ type: "move_block", blockId, parentId: null, index }], actor: actors[who]! }, { time: (this.time += 5000) })));
+  }
+
   hasUndo(who: number): boolean {
     return historyOf(this.states[this.indexOf(who)]!.history, actors[who]!).undo.length > 0;
   }
@@ -189,6 +195,16 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe("012 list(item(AA) item(BB)) 7");
     expect(session.undo(ben)).toBe("done");
     expect(session.shown).toBe("0127");
+  });
+
+  it("joins a line again after someone undid moving it, which parted the two halves (#771)", () => {
+    const session = start(paragraph("a", "01"), paragraph("b", "234"));
+    session.move(ann, "b", 0);
+    session.run(ben, "splitBlock", undefined, [0, 1]);
+    expect(session.shown).toBe("2 34 01");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.undo(ben)).toBe("done");
+    expect(session.shown).toBe("01 234");
   });
 
   it("doesn't join lines that someone brought next to each other with a pasted one", () => {

@@ -3758,11 +3758,12 @@ function blocksAddedIn(links: readonly ChainLink[], start: number): Set<BlockId>
 }
 
 /**
- * The blocks that changes moved to another place with what they held, and that weren't moved back by
- * undo. Moves into a block that the same change put in don't count, nor do those of a line that was
- * empty then. `doc` is the document after the changes: what a line held is worked out from there, last change first.
+ * The blocks that changes since `start` in the log moved to another place with what they held. A move
+ * and its undo cancel out, but undoing a move from before `start` does move the block. Moves into a
+ * block that the same change put in don't count, nor do those of a line that was empty then. `doc` is
+ * the document after the changes: what a line held is worked out from there, last change first.
  */
-function blocksPlacedIn(links: readonly ChainLink[], doc: DocView): Set<BlockId> {
+function blocksPlacedIn(links: readonly ChainLink[], start: number, doc: DocView): Set<BlockId> {
   const lengths = new Map<BlockId, number>();
   const lengthOf = (id: BlockId): number | undefined => {
     const known = lengths.get(id);
@@ -3793,7 +3794,7 @@ function blocksPlacedIn(links: readonly ChainLink[], doc: DocView): Set<BlockId>
       lengths.set(op.intoBlockId, at);
     } else if (op.type === "remove_block" && op.removed) {
       for (const leaf of leavesOf([op.removed.block])) if (leaf.content) lengths.set(leaf.id, contentLength(leaf.content));
-    } else if (op.type === "move_block" && mirror === undefined && !movedBack.has(id) && !isMoveToSamePlace(op) && lengthOf(op.blockId) !== 0) {
+    } else if (op.type === "move_block" && (mirror === undefined || mirror < start) && !movedBack.has(id) && !isMoveToSamePlace(op) && lengthOf(op.blockId) !== 0) {
       if (op.parentId === null || !parentsPutIn.get(change ?? -1)?.has(op.parentId)) placed.add(op.blockId);
     }
   }
@@ -4346,7 +4347,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   })));
   // Whether someone moved the line, or a list item or quote it is in, somewhere else. Splitting a list moves its items to a new one: that isn't it.
   let placedBlocks: Set<BlockId> | null = null;
-  const placed = () => (placedBlocks ??= blocksPlacedIn(later, viewOf(state.doc)));
+  const placed = () => (placedBlocks ??= blocksPlacedIn(later, step.end, viewOf(state.doc)));
   const isMovedSince = (id: BlockId) => {
     for (let at: BlockId | null = id; at !== null; at = parentOf(draft, at)) if (placed().has(at)) return true;
     return false;
