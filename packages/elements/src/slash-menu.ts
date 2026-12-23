@@ -211,7 +211,7 @@ export class MolatSlashMenu extends SurfaceElement {
       if (choice.opens) queueMicrotask(() => caretMenuFor(controller, choice.opens!)?.openInPlaceOf(query));
       else if (choice.value === "table") this.#tablePicker().openAt(removing(query));
       else if (choice.input) this.#ask(choice, query);
-      else choose(controller, choice, removing(query));
+      else choose(controller, choice, removing(query), query?.text.replace(/^\//, ""));
     });
   }
 

@@ -210,6 +210,32 @@ describe("quotes, code and rules", () => {
     expect(new Set(bars)).toEqual(new Set([55.5, 69.8]));
   });
 
+  it("writes a callout as its tone in words above its blocks, beside a bar in the tone's color", async () => {
+    const callout = (tone: string, ...children: Block[]): Block => ({ id: `callout-${tone}`, type: "callout", attrs: { tone }, children });
+    const bytes = await exportPdf(doc(callout("warning", p(text("Mind the gap")), ul(li(p(text("twice"))))), callout("unheard_of"), p(text("after"))));
+    expect(await lines(bytes)).toEqual(["Warning", "Mind the gap", "twice", "Note", "after"]);
+    expect(shownText(bytes).find((run) => run.text === "Warning")!.font).toContain("Bold");
+    const pdf = await readPdf(bytes);
+    expect(pdf.structRoles[0]!.slice(0, 4)).toEqual(["Document", "Div", "P", "P"]);
+    const barColors = [...pageContents(bytes)[0]!.matchAll(/([\d.]+ [\d.]+ [\d.]+) RG 2\.5 w/g)].map((match) => match[1]);
+    expect(new Set(barColors)).toEqual(new Set(["0.541 0.341 0", "0.043 0.384 0.769"]));
+  });
+
+  it("draws the bar of a callout in a table cell in the tone's color", async () => {
+    const callout: Block = { id: "c", type: "callout", attrs: { tone: "warning" }, children: [p(text("Mind the gap"))] };
+    const table: Block = { id: "t", type: "table", children: [{ id: "k", type: "table_column" }, { id: "r", type: "table_row", children: [{ id: "x", type: "table_cell", attrs: { column: "k" }, children: [callout] }] }] };
+    const barColors = [...pageContents(await exportPdf(doc(table)))[0]!.matchAll(/([\d.]+ [\d.]+ [\d.]+) RG 2\.5 w/g)].map((match) => match[1]);
+    expect(new Set(barColors)).toEqual(new Set(["0.541 0.341 0"]));
+  });
+
+  it("keeps a callout's label on the page of its first line", async () => {
+    for (let count = 30; count < 45; count++) {
+      const pages = (await readPdf(await exportPdf(doc(...Array.from({ length: count }, () => p(text("x"))), { id: "c", type: "callout", children: [p(text("inside"))] })))).pageTexts;
+      const labelPage = pages.findIndex((page) => page.split("\n").includes("Note"));
+      expect(pages[labelPage]!.split("\n"), String(count)).toContain("inside");
+    }
+  });
+
   it("sets code in monospace on a background, keeps every space, and breaks long lines at any character", async () => {
     const long = "x".repeat(150);
     const bytes = await exportPdf(doc(codeBlock(`  indented\n${long}\n\ttab`)));
@@ -228,7 +254,7 @@ describe("quotes, code and rules", () => {
   });
 
   it("keeps the text of unknown block types", async () => {
-    const custom: Block = { id: "c", type: "callout", children: [p(text("inside"))] };
+    const custom: Block = { id: "c", type: "panel", children: [p(text("inside"))] };
     const textual: Block = { id: "t", type: "note", content: [{ text: "note text" }] };
     expect(await lines(await exportPdf(doc(custom, textual)))).toEqual(["inside", "note text"]);
   });

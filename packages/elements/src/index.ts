@@ -55,6 +55,7 @@ export type { SuggestionDetailsLookup, SuggestionDetailsView } from "./suggestio
 export { MolatStreamStatus } from "./stream-status.ts";
 export { startStreamSession, type StreamSession } from "@molat/format";
 export { MolatToolbar } from "./toolbar.ts";
+export { MolatBlockMenu } from "./block-menu.ts";
 export {
   MIN_COLUMN_WIDTH,
   MolatTableMenu,

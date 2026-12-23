@@ -69,6 +69,9 @@ export {
 export type { AnchoredThread, SuggestedBlock, Suggestion, TextRange } from "./review.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
+// Callouts.
+export { calloutTone, calloutTones, isCalloutTone } from "./callout.ts";
+export type { CalloutTone } from "./callout.ts";
 // Custom blocks.
 export {
   ATTRS_CHANGE_EVENT,

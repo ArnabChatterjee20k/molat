@@ -24,6 +24,7 @@ declare module "react" {
       "molat-slash-menu": ElementProps<"molat-slash-menu">;
       "molat-emoji-menu": ElementProps<"molat-emoji-menu">;
       "molat-mention-menu": ElementProps<"molat-mention-menu">;
+      "molat-block-menu": ElementProps<"molat-block-menu">;
       "molat-table-menu": ElementProps<"molat-table-menu">;
       "molat-presentation": ElementProps<"molat-presentation">;
     }

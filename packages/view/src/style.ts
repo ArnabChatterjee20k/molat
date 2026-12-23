@@ -10,6 +10,15 @@ const CSS = `
 .molat-view .molat-composition { text-decoration: underline; }
 .molat-view ul[data-task-list] { list-style: none; }
 .molat-view li > [data-task-box] { float: inline-start; box-sizing: border-box; width: 1em; height: 1em; margin-block: calc((1lh - 1em) / 2) 0; margin-inline: -1.5em 0.5em; font-size: inherit; line-height: inherit; }
+.molat-view [data-callout-tone] { --molat-callout-color: light-dark(#0b62c4, #7db4ff); position: relative; margin-block: 0.75em; padding-block: 0.75em; padding-inline: 2.75em 40px; border-radius: 8px; background-color: color-mix(in srgb, var(--molat-callout-color) 9%, transparent); }
+.molat-view [data-callout-tone="tip"] { --molat-callout-color: light-dark(#176f31, #6bdd79); }
+.molat-view [data-callout-tone="important"] { --molat-callout-color: light-dark(#7a3fc9, #c4a1ff); }
+.molat-view [data-callout-tone="warning"] { --molat-callout-color: light-dark(#8a5700, #f0b84a); }
+.molat-view [data-callout-tone="caution"] { --molat-callout-color: light-dark(#b42318, #ffa89a); }
+.molat-view .molat-callout-icon { position: absolute; inset-inline-start: 0.875em; top: 0.75em; display: flex; align-items: center; height: 1lh; color: var(--molat-callout-color); user-select: none; cursor: default; }
+.molat-view .molat-callout-icon svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.molat-view [data-callout-tone] > div > :first-child { margin-block-start: 0; }
+.molat-view [data-callout-tone] > div > :last-child { margin-block-end: 0; }
 .molat-view [data-molat-unknown] { color: var(--molat-text-muted, inherit); border: 1px dashed currentColor; border-radius: 4px; cursor: default; }
 .molat-view div[data-molat-unknown] { margin: 0.25em 0; padding: 0.25em 0.5em; }
 .molat-view .molat-unknown-type { font-size: 0.85em; }

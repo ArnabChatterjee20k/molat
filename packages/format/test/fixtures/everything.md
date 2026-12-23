@@ -42,9 +42,8 @@ return a;
 | Ann <!-- b:x15/x12/x11 --> | Editor <!-- b:x14/x13 --> |
 | Bob <!-- b:x1a/x17/x16 --> | <p></p> <!-- b:x19/x18 --> |
 
-<!-- block:callout b:x1f {"tone":"warning"} -->
-Heads up <!-- b:x1e -->
-
-<!-- /block:callout -->
+<!-- b:x1f -->
+> [!WARNING]
+> Heads up <!-- b:x1e -->
 
 <!-- block:embed b:x1g {"url":"https://example.com/v?a=1&b=--\u003e"} /-->

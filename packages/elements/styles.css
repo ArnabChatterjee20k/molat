@@ -42,6 +42,7 @@
 }
 
 molat-toolbar,
+molat-block-menu,
 molat-bubble-menu,
 molat-link-popover,
 molat-comment-popover,
@@ -1351,6 +1352,7 @@ molat-sync-status {
 
 .molat-menu [data-slot="select-item"],
 .molat-menu [data-slot="menu-item"],
+.molat-menu [data-slot="menu-radio-item"],
 .molat-slash-menu-content [data-slot="trigger-menu-item"] {
   display: flex;
   align-items: center;
@@ -1363,16 +1365,19 @@ molat-sync-status {
 
 .molat-menu [data-slot="select-item"][data-highlighted],
 .molat-menu [data-slot="menu-item"][data-highlighted],
+.molat-menu [data-slot="menu-radio-item"][data-highlighted],
 .molat-slash-menu-content [data-slot="trigger-menu-item"][data-highlighted] {
   background: var(--molat-hover);
 }
 
 .molat-menu [data-slot="select-item"][data-disabled],
 .molat-menu [data-slot="menu-item"][data-disabled],
+.molat-menu [data-slot="menu-radio-item"][data-disabled],
 .molat-slash-menu-content [data-slot="trigger-menu-item"][data-disabled] {
   opacity: 0.4;
 }
 
+.molat-menu [data-slot="menu-item-indicator"],
 .molat-menu [data-slot="select-item-indicator"] {
   margin-inline-start: auto;
   color: var(--molat-accent);
@@ -1993,6 +1998,30 @@ molat-editor figure img {
   color: var(--molat-text-muted);
   font: 500 12px/1 var(--molat-font);
   text-align: center;
+}
+
+/* The block menu's button sits in the block's top corner. */
+.molat-block-menu-anchor {
+  position: fixed;
+  z-index: 10;
+}
+
+.molat-block-menu-button {
+  color: var(--molat-text-muted);
+}
+
+.molat-block-menu-content [data-slot="menu-group-label"] {
+  display: block;
+  padding: 6px 8px 4px;
+  color: var(--molat-text-muted);
+  font: 500 12px/1.2 var(--molat-font);
+}
+
+.molat-block-menu-content [data-slot="menu-separator"] {
+  display: block;
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--molat-border);
 }
 
 /* The table menu's button sits above the table, on top of the page's scrolling. */

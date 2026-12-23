@@ -14,7 +14,7 @@ export function seeded(seed: number): () => number {
   };
 }
 
-const pieces = ["a", "b", "word", " ", "  ", "*", "**", "_", "__", "`", "``", "\\", "[", "]", "(", ")", "<", ">", "<b>", "&", "&amp;", "#", "# ", "-", "- ", "+", "1.", "2)", "!", "~", "|", "\t", ":", "/", '"', "'", "=", "é", "😀", "<!--", "-->", "{#x}", "http://x.y", "www.a.b"];
+const pieces = ["a", "b", "word", " ", "  ", "*", "**", "_", "__", "`", "``", "\\", "[", "]", "(", ")", "<", ">", "<b>", "&", "&amp;", "#", "# ", "-", "- ", "+", "1.", "2)", "!", "~", "|", "\t", ":", "/", '"', "'", "=", "é", "😀", "<!--", "-->", "{#x}", "http://x.y", "www.a.b", "[!NOTE]"];
 const markChoices: Mark[] = [
   { type: "bold" },
   { type: "italic" },
@@ -70,7 +70,11 @@ export function randomDoc(random: () => number): Doc {
       if (depth < 2 && roll < 0.12) {
         return { id: id(), type: "blockquote", children: blocks(depth + 1, 1 + Math.floor(random() * 2)) };
       }
-      if (depth < 2 && roll < 0.3) {
+      if (depth < 2 && roll < 0.2) {
+        const tone = pick([undefined, "tip", "important", "warning", "caution", "from_later"]);
+        return { id: id(), type: "callout", ...(tone ? { attrs: { tone } } : {}), children: blocks(depth + 1, 1 + Math.floor(random() * 2)) };
+      }
+      if (depth < 2 && roll < 0.35) {
         const type = pick(["bullet_list", "ordered_list", "task_list"]);
         const itemType = type === "task_list" ? "task_item" : "list_item";
         const items = Array.from({ length: 1 + Math.floor(random() * 3) }, (): Block => {
@@ -79,7 +83,7 @@ export function randomDoc(random: () => number): Doc {
         });
         return { id: id(), type, ...(type === "ordered_list" && random() < 0.3 ? { attrs: { start: 7 } } : {}), children: items };
       }
-      if (roll < 0.35) return { id: id(), type: "horizontal_rule" };
+      if (roll < 0.4) return { id: id(), type: "horizontal_rule" };
       return textBlock();
     });
 

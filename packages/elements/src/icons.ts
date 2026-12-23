@@ -17,6 +17,7 @@ export const icons = {
   redo: icon('<path d="M10.75 3.75 13.5 6.5l-2.75 2.75M13.5 6.5H6.75a3.75 3.75 0 0 0 0 7.5H8.5"/>'),
   suggest: icon('<path d="M2.75 13.25 3.4 10.2l7-7a1.2 1.2 0 0 1 1.7 0l.7.7a1.2 1.2 0 0 1 0 1.7l-7 7zM9.5 4.1l2.4 2.4"/>'),
   table: icon('<rect x="2.25" y="3" width="11.5" height="10" rx="1.5"/><path d="M2.25 6.5h11.5M2.25 9.75h11.5M6.25 3v10M9.75 3v10"/>'),
+  more: icon('<circle cx="3.5" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r=".9" fill="currentColor" stroke="none"/>'),
   chevronDown: icon('<path d="m4.5 6.25 3.5 3.5 3.5-3.5"/>'),
   chevronUp: icon('<path d="m4.5 9.75 3.5-3.5 3.5 3.5"/>'),
   close: icon('<path d="m4 4 8 8M12 4l-8 8"/>'),
