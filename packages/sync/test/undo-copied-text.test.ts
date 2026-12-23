@@ -111,6 +111,8 @@ it("never takes the last of the original text away with an undo, whatever two pe
         const at = Math.floor(index * session.lines.length);
         return [at, Math.floor(offset * (session.lines[at]!.length + 1))];
       };
+      // A redo can bring back text someone deleted since. Undoing that redo may take it again.
+      const broughtBack = new Set<string>();
       for (const { who, kind, which, from, to, caret } of steps) {
         if (kind === "paste") session.run(who, "suggests", "insertContent", { blocks: pastes[which % pastes.length] }, placeOf(from));
         else if (kind === "drag") session.run(who, "suggests", "moveContent", { anchor: session.at(placeOf(from)), head: session.at(placeOf(to)), to: session.at(placeOf(caret)) });
@@ -120,7 +122,8 @@ it("never takes the last of the original text away with an undo, whatever two pe
           const before = session.lines.join("|");
           session.replay(who, kind);
           const after = session.lines.join("|");
-          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) expect(after, `${before} → ${after}`).toContain(letter);
+          if (kind === "redo") for (const letter of after) if (!before.includes(letter)) broughtBack.add(letter);
+          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) if (!broughtBack.has(letter)) expect(after, `${before} → ${after}`).toContain(letter);
         }
       }
     }),

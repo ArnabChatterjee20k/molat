@@ -283,7 +283,9 @@ export class TextOrigin {
   private arriving(blockId: BlockId, text: string, mirror: number | undefined, moved: readonly TakenText[], returned: ReadonlySet<BlockId>): Run[] {
     if (text === "") return [];
     spendWork(1 + (text.length >> 6));
-    const back = mirror === undefined ? undefined : this.taken.get(mirror)?.get(blockId);
+    // What is put back says what it was. It can go to the line that its own was joined to since.
+    const taken = mirror === undefined ? undefined : this.taken.get(mirror);
+    const back = taken?.get(blockId) ?? (taken?.size === 1 ? [...taken.values()][0] : undefined);
     if (back?.text === text) return [{ length: text.length, origin: back, at: 0 }];
     // Sync tells of a paste, a join and their undo by putting text in one line and taking it out of
     // another, with what was typed there before or after it.

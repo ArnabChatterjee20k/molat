@@ -3570,7 +3570,7 @@ export function replayAroundLater(
   const mirrors: (number | undefined)[] = [];
   const undone: ChainLink[] = [];
   // Leaving some of the text the step copied is left to mapping.
-  const copies = copiesIn(own, loggedIn(state.history));
+  const copies = copiesIn(own);
   if (copies.length > 0 && withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => new TextOrigin(own, later, copies).leaveLastCopies()) !== false) return null;
   const mirrored = new Set<number>();
   for (const link of later) if (link.mirror !== undefined) mirrored.add(link.mirror);
@@ -3780,44 +3780,31 @@ function joinInOrder(doc: DocView, lines: LineOrder, op: Extract<Operation, { ty
   return lines.isNext(origin, op.blockId) ? [{ ...op, intoBlockId: origin }] : [];
 }
 
-/** What the step copied of text it struck, by where both are among the step's ops, also when these are a redo of those that did. */
-function copiesIn(own: readonly ChainLink[], logged: (id: number) => ChainLink | undefined): readonly StepCopy[] {
-  const copies: StepCopy[] = [];
-  let strikes: Map<number, { readonly id: number; readonly at: number; readonly length: number }[]> | null = null;
-  for (const link of own) {
-    const { type } = link.applied.op;
-    if (type !== "insert_inline" && type !== "insert_block") continue;
-    const start = startOf(link, logged);
-    if (!start.applied.copies || start.applied.op.type !== type || insertedLength(start.applied.op) !== insertedLength(link.applied.op)) continue;
-    if (!strikes) {
-      strikes = new Map();
-      for (const strike of own) {
-        const { op } = strike.applied;
-        if (op.type !== "add_mark" && op.type !== "set_block") continue;
-        // Others can have put text in the middle since: then redoing it strikes it in pieces.
-        const { id } = startOf(strike, logged);
-        const pieces = strikes.get(id) ?? [];
-        const last = pieces.at(-1);
-        pieces.push({ id: strike.id, at: last ? last.at + last.length : 0, length: op.type === "add_mark" ? op.to - op.from : Infinity });
-        strikes.set(id, pieces);
-      }
-    }
-    for (const { blockId, at, length, opsBack, from } of start.applied.copies) {
-      for (const piece of strikes.get(start.id - opsBack) ?? []) {
-        const first = Math.max(from.offset, piece.at);
-        const last = Math.min(from.offset + length, piece.at + piece.length);
-        if (first < last) copies.push({ copy: { op: link.id, blockId, offset: at + first - from.offset }, struck: { op: piece.id, blockId: from.blockId, offset: first - piece.at }, length: last - first });
-      }
-    }
-  }
-  return copies;
+/** What the step copied of text it struck. */
+function copiesIn(own: readonly ChainLink[]): readonly StepCopy[] {
+  const first = own[0]?.id ?? 0;
+  return own.flatMap(({ id, applied: { op, copies } }) => {
+    if (!copies || (op.type !== "insert_inline" && op.type !== "insert_block")) return [];
+    // A strike before the step isn't its own.
+    return copies.filter(({ opsBack, isTakenOut }) => !isTakenOut && id - opsBack >= first).map(({ blockId, at, length, opsBack, from }): StepCopy => ({ copy: { op: id, blockId, offset: at }, struck: { op: id - opsBack, ...from }, length }));
+  });
 }
 
-/** How much text an insertion puts in. */
-function insertedLength(op: Operation): number {
-  let length = 0;
-  for (const text of textsIn(op).values()) length += text.length;
-  return length;
+/** The texts that the step put what it took out in, by the op that took it. */
+function movedBy(own: readonly ChainLink[]): ReadonlyMap<number, readonly string[]> {
+  const moved = new Map<number, string[]>();
+  for (const { id, applied: { op, copies } } of own) {
+    if (!copies?.some(({ isTakenOut }) => isTakenOut)) continue;
+    const texts = textsIn(op);
+    for (const { blockId, opsBack, isTakenOut } of copies) {
+      const text = texts.get(blockId);
+      if (!isTakenOut || text === undefined) continue;
+      const others = moved.get(id - opsBack);
+      if (!others) moved.set(id - opsBack, [text]);
+      else if (others.at(-1) !== text) others.push(text);
+    }
+  }
+  return moved;
 }
 
 /** The change that a link takes back or makes again, however often it was undone and redone: the link itself when it is neither. */
@@ -4510,7 +4497,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   // the step's inverses), then the inverses already applied here. Those mirror the step's later
   // ops, so positions the later ops collapsed come back exactly.
   const pending: Rebase[] = [];
-  const copies = copiesIn(own, loggedIn(history));
+  const copies = copiesIn(own);
   // For blocks the step inserted that others added to: the text they came with, so that only it goes.
   const ownText = new Map<number, Rebase>();
   for (let k = step.end - 1; k >= step.start; k--) {
@@ -4591,6 +4578,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const lost: string[] = [];
   // The texts the step moved that were taken out of where it put them.
   const takenOut = new Set<string>();
+  const moved = movedBy(own);
   const undone: ChainLink[] = [];
   // Whether a text the step moved was in a block that was removed: others can have joined it to a line there (#826).
   const wentAlong = (text: string) => text !== "" && own.some(({ applied: { op } }) => [...textsIn(op).values()].includes(text)) && undone.some(({ applied: { op } }) => {
@@ -4671,7 +4659,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     // Nor does right below the first line do once someone moved that line.
     const goesByMapping = reverted.type === "merge_block" && (own.some((link) => link.id < k && link.applied.op.type === "remove_block") || movedSince().has(reverted.intoBlockId));
     // Text the step moved away can't be taken from there when the line it came from is gone.
-    if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && (takenOut.has(contentText(reverted.removed)) || wentAlong(contentText(reverted.removed)))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
+    if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && (takenOut.has(contentText(reverted.removed)) || moved.get(k)?.some((text) => takenOut.has(text)) || wentAlong(contentText(reverted.removed)))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
     const texts = textsIn(reverted);
     if (reverted.type === "insert_inline" && ops.length === 0 && !isPlain && lost.length < LOST_TEXT_LIMIT) for (const text of texts.values()) lost.push(text);
     let hasTakenText = false;

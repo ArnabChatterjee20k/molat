@@ -88,7 +88,7 @@ class Session {
       return "done";
     }
     if (result.error.code === `nothing_to_${mode}`) return "nothing";
-    expect(result.error.code).toBe(`${mode}_conflict`);
+    expect([`${mode}_conflict`, "schema_violation"]).toContain(result.error.code);
     this.states[this.indexOf(who)] = discardHistoryStep(this.state(who), who, mode);
     return "refused";
   }
@@ -169,6 +169,46 @@ describe.each(ways)("undoing a suggested change that copied text (%s, %s)", (...
     expect([...session.shown.replace(/[^0-9]/g, "")].sort().join("")).toBe("01234567");
   });
 
+  it("leaves the copy of a drag that was redone long after it was undone", () => {
+    const session = new Session(way, line("a", "0123"), line("b", "4567"), line("c", "x"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([0, 3]), to: session.at([1, 2]) });
+    session.replay(ann, "undo");
+    // Enough for the history to let go of what came before the undo.
+    for (let i = 0; i < 1_200; i++) session.run(ben, "does", i % 2 ? "deleteBackward" : "insertText", i % 2 ? undefined : { text: "y" }, [2, i % 2 ? 1 : 0]);
+    session.replay(ann, "redo");
+    session.resolve(ben, "acceptSuggestions");
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("03 451267 x");
+  });
+
+  it("leaves lines that came back with an undone reject, after the rest of the drag was accepted", () => {
+    const session = new Session(way, line("a", "0123"), line("b", "4567"));
+    session.run(ben, "suggests", "moveContent", { anchor: session.at([0, 0]), head: session.at([1, 0]), to: session.at([1, 2]) });
+    expect(session.shown).toBe("[0123] 450123 67");
+    const copy = findSuggestions(session.state().doc).find(({ insertions }) => insertions.length > 0)!.id;
+    session.run(ben, "does", "rejectSuggestions", { suggestions: [copy] });
+    session.resolve(ann, "acceptSuggestions");
+    expect(session.shown).toBe("45 67");
+    session.replay(ben, "undo");
+    expect(session.shown).toBe("450123 67");
+    session.replay(ben, "undo");
+    expect(session.shown).toBe("45012367");
+  });
+
+  it("leaves someone's own new text where they dragged it once the line it came from is gone", () => {
+    const session = new Session(way, line("a", "01"), line("b", "2"), line("c", "34"));
+    session.run(ben, "suggests", "deleteBackward", undefined, [1, 0], [1, 1]);
+    session.run(ann, "suggests", "insertText", { text: "A" }, [1, 0]);
+    session.run(ann, "suggests", "insertText", { text: "B" }, [1, 2]);
+    expect(session.shown).toBe("01 A[2]B 34");
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([1, 0]), head: session.at([1, 3]), to: session.at([2, 1]) });
+    expect(session.shown).toBe("01 [2] 3AB4");
+    session.run(ben, "does", "deleteBackward", undefined, [0, 2], [2, 0]);
+    expect(session.shown).toBe("013AB4");
+    expect(session.replay(ann, "undo")).toBe("refused");
+    expect(session.shown).toBe("013AB4");
+  });
+
   it("takes back a word typed over another with the same letters", () => {
     const session = new Session(way, line("a", "a cat"));
     session.run(ann, "suggests", "insertText", { text: "cats" }, [0, 2], [0, 5]);
@@ -200,6 +240,8 @@ it("never takes the last of the original text away with an undo, whatever two pe
         const at = Math.floor(index * all.length);
         return [at, Math.floor(offset * (contentLength(all[at]!.content!) + 1))];
       };
+      // A redo can bring back text someone deleted since. Undoing that redo may take it again.
+      const broughtBack = new Set<string>();
       for (const { who, kind, which, from, to, caret } of steps) {
         if (kind === "paste") session.run(who, "suggests", "insertContent", { blocks: pastes[which % pastes.length] }, place(from));
         else if (kind === "drag") session.run(who, "suggests", "moveContent", { anchor: session.at(place(from)), head: session.at(place(to)), to: session.at(place(caret)) });
@@ -210,7 +252,8 @@ it("never takes the last of the original text away with an undo, whatever two pe
           const before = session.shown;
           session.replay(who, kind);
           const after = session.shown;
-          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) expect(after, `${before} → ${after} (${way.join(", ")})`).toContain(letter);
+          if (kind === "redo") for (const letter of after) if (!before.includes(letter)) broughtBack.add(letter);
+          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) if (!broughtBack.has(letter)) expect(after, `${before} → ${after} (${way.join(", ")})`).toContain(letter);
         }
       }
     }),

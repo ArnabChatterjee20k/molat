@@ -1,5 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { invertOperation } from "./apply-operation.ts";
+import { copiesAgain } from "./copied-text.ts";
 import { Rebase } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText } from "./inline.ts";
@@ -98,13 +99,19 @@ function append(history: History, applied: readonly AppliedOperation[], mirrors:
   let log = history.log;
   // Another state built on the same log already appended past this one: branch off a copy.
   if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
+  const entryBefore = (i: number) => (mirrors?.[i] === undefined ? undefined : log.entries[mirrors[i]! - log.base]?.applied);
+  const copies = mirrors ? copiesAgain(applied, history.length, entryBefore, mirrors) : null;
   applied.forEach((op, i) => {
     const known = mirrors?.[i];
     const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
+    log.entries.push({ id: history.length + i, applied: withCopies(op, copies?.get(history.length + i)), change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
   });
   return log;
+}
+
+function withCopies(applied: AppliedOperation, copies: AppliedOperation["copies"]): AppliedOperation {
+  return copies ? { ...applied, copies } : applied;
 }
 
 function logOf(entries: ChainLink[], base: number): OperationLog {
