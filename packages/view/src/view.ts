@@ -819,9 +819,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
     const first = blocks?.[0];
     if (!blocks || !first) return "only lines";
-    // Plain text takes the look of the block it goes into, so an empty heading stays one.
+    // Plain text takes the look of the block it goes into, the first one selected, so an empty heading stays one.
     const { selection } = this.controller;
-    const target = selection?.kind === "text" ? this.tree.get(selection.head.blockId)?.block : undefined;
+    const ends = selection?.kind === "text" ? [this.tree.get(selection.anchor.blockId), this.tree.get(selection.head.blockId)] : [];
+    const isMadeUpwards = !!ends[0] && !!ends[1] && !!(ends[0].dom.compareDocumentPosition(ends[1].dom) & Node.DOCUMENT_POSITION_PRECEDING);
+    const target = ends[isMadeUpwards ? 1 : 0]?.block;
     const isPlainLine = first.type === (this.#schema?.defaultBlock ?? "paragraph") && first.attrs === undefined;
     if (isPlainLine && target?.content?.length === 0) blocks = [{ ...first, type: target.type }, ...blocks.slice(1)];
     const pasted = this.controller.run("insertContent", { blocks });
