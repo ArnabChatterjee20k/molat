@@ -5,6 +5,7 @@ import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { BlockParser, type Block as ParsedBlock } from "./block-parser.ts";
 import { own } from "../own.ts";
 import { readMarkdownPart } from "./read.ts";
+import { append } from "../append.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
 export const DEFAULT_MAX_PENDING_LENGTH = 128 * 1024;
@@ -237,7 +238,7 @@ function countBlocks(blocks: readonly Block[]): number {
   while (stack.length) {
     const block = stack.pop()!;
     count++;
-    if (block.children) stack.push(...block.children);
+    if (block.children) append(stack, block.children);
   }
   return count;
 }

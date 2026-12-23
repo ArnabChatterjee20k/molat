@@ -10,7 +10,7 @@ import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWith
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
 import { escapeText } from "../xml.ts";
-import { bookImageMime } from "./image.ts";
+import { bookImage } from "./image.ts";
 import {
   containerXml,
   element,
@@ -271,8 +271,8 @@ async function loadImages(blocks: readonly Block[], loadImage: (src: string) => 
   const images = new Map<string, ImageBytes>();
   sources.forEach((src, index) => {
     const image = loaded[index];
-    const mime = image ? bookImageMime(image) : null;
-    if (image && mime) images.set(src, { bytes: image.bytes, mime });
+    const kept = image && bookImage(image);
+    if (kept) images.set(src, kept);
   });
   return images;
 }
@@ -296,7 +296,8 @@ function imageXml(block: Block, id: string | undefined, ctx: ExportContext): str
   const label = visibleText(altText);
   const href = typeof src === "string" && /^https?:/i.test(src) ? hrefXml(src, ctx) : undefined;
   if (href) return element("p", { id }, element("a", { href }, escapeText(label || "Image")));
-  if (label) return element("p", { id }, escapeText(label));
+  // An image that can't be shown or linked still leaves its name, so the reader knows one was here.
+  if (label || src) return element("p", { id }, escapeText(label || "Image"));
   if (id) ctx.writtenIds.delete(id);
   return "";
 }

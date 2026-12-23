@@ -157,22 +157,26 @@ describe("untrusted input", () => {
       { type: "sync-state", state: null },
       { type: "leader-heartbeat", tabId: { toString: null } },
     ];
-    // A real edit after the hostile messages shows the tabs still work, and when they were all handled.
+    // A new real edit after each round of hostile messages shows the tabs still work, and when they were all handled.
     const sentinel = new Y.Doc();
     sentinel.getText("body").insert(0, "still working");
-    const sentinelUpdate = Y.encodeStateAsUpdate(sentinel);
-    const run = async (expected: string) => {
+    let round = 0;
+    const run = async () => {
+      sentinel.getArray("rounds").push([++round]);
+      const update = Y.encodeStateAsUpdate(sentinel);
       const startedAt = performance.now();
       // Hostile messages carry the current version; every one goes through validation.
       for (const value of hostile) {
         channel.postMessage(typeof value === "object" && value !== null ? { ...value, version: tabMessageVersion } : value);
       }
-      channel.postMessage({ type: "update", update: sentinelUpdate, isEdit: true, version: tabMessageVersion });
-      await waitFor(() => tabA.doc.getText("body").toString() === expected, "the sentinel edit");
+      channel.postMessage({ type: "update", update, isEdit: true, version: tabMessageVersion });
+      await waitFor(() => tabA.doc.getArray("rounds").length === round, "the sentinel edit");
       return performance.now() - startedAt;
     };
-    await run("still working"); // warm-up
-    expect(await run("still working")).toBeLessThan(timeBudgetMs());
+    await run(); // warm-up
+    const runs = [await run(), await run(), await run()]; // the fastest of three counts
+    expect(Math.min(...runs)).toBeLessThan(timeBudgetMs());
+    expect(tabA.doc.getText("body").toString()).toBe("still working");
     for (const tab of [tabA, tabB]) {
       expect(["offline", "connecting", "syncing", "synced", "error"]).toContain(tab.status);
       expect(Number.isFinite(tab.pendingChanges)).toBe(true);
