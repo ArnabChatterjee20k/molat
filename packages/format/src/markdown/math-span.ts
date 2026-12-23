@@ -11,16 +11,16 @@ export interface Stretch {
  * Finds `$…$` in `text`. The answer for a `$` is where its TeX ends (after the closing `$`), or -1 when it is only a
  * dollar sign. The opening `$` has something other than space right after it, the closing one something other than
  * space right before it and no digit after it, and only the next `$` can close. Neither may be part of `$$`, and the
- * TeX holds no backtick. Links and tags are read first: a `$` in one of `addresses` (in order, asked for when there may
- * be a formula) is a dollar sign, and no TeX runs into one. Ask from the start of the text to its end.
+ * TeX holds no backtick. Links, tags and review marks are read first: a `$` in one of `taken` (in order, asked for when
+ * there may be a formula) is a dollar sign, and no TeX runs into one. Ask from the start of the text to its end.
  */
-export function mathSpansIn(text: string, addresses: () => readonly Stretch[]): (at: number) => number {
+export function mathSpansIn(text: string, findTaken: () => readonly Stretch[]): (at: number) => number {
   let taken: readonly Stretch[] | undefined;
   let next = 0;
   return (at) => {
     const end = mathSpanEnd(text, at);
     if (end === -1) return -1;
-    taken ??= addresses();
+    taken ??= findTaken();
     while (next < taken.length && taken[next]!.end <= at) next++;
     return next < taken.length && taken[next]!.start < end ? -1 : end;
   };
@@ -35,8 +35,8 @@ function mathSpanEnd(text: string, at: number): number {
   return close + 1;
 }
 
-/** What could join text far after it, such as the block's id comment, into a comment, a tag or a link. */
-const opensMarkup = /<(?:[!?]|[A-Za-z][^<>]*=\s*["'])|\]\(/;
+/** What could join text far after it, such as the block's id comment, into a comment, a tag, a link or a review mark. */
+const opensMarkup = /<(?:[!?]|[A-Za-z][^<>]*=\s*["'])|\]\(|\{(?:\+\+|--|==|>>)|(?:\+\+|--|==|<<)\}/;
 
 /** `tex` as `$…$` with `next` (the character after it) taken into account, or null when that would not read back in any text. */
 export function writeMathSpan(tex: string, next: string | undefined): string | null {
@@ -51,13 +51,17 @@ export function writeMathSpan(tex: string, next: string | undefined): string | n
 export function mathBlockOpening(line: string, at: number, isInParagraph: boolean): "whole" | "open" | null {
   if (!line.startsWith("$$", at)) return null;
   const rest = line.slice(at + 2).trimEnd();
+  if (isOtherMarkup(rest)) return null;
   const next = rest.indexOf("$$");
   if (next === -1) return !isInParagraph || rest === "" ? "open" : null;
   return next === rest.length - 2 && rest.slice(0, -2).trim() !== "" ? "whole" : null;
 }
 
-/** Whether a code fence starts at `line[at]`: TeX has no such line, so no `$$` is closed past one. */
-export const startsCode = (line: string, at: number): boolean => line.startsWith("```", at) || line.startsWith("~~~", at);
+/** What a line of TeX never has: a block's id at its end, as in a file saved with ids, or the end of a suggestion or comment. */
+const isOtherMarkup = (line: string): boolean => /<!-- (?:b:|block:|suggestion)[^>]*-->$/.test(line) || line.includes("<<}");
+
+/** Whether no TeX has a line like `line` from `at`, so no `$$` is closed past it: a code fence starts there, or it has other markup. */
+export const endsMathSearch = (line: string, at: number): boolean => line.startsWith("```", at) || line.startsWith("~~~", at) || isOtherMarkup(line.trimEnd());
 
 const mayOpenBlock = /^(?:[ \t>*+-]|\d{1,9}[.)])*\$\$/;
 
@@ -76,5 +80,5 @@ export function settlesMath(line: string): boolean {
 export function writeMathBlock(tex: string): string[] | null {
   if (tex === "" || tex !== tex.trim() || /[\r\0]/.test(tex)) return null;
   const lines = tex.split("\n");
-  return lines.some((line) => /^[ \t]*(?:$|```|~~~)/.test(line) || line.trimEnd().endsWith("$$")) ? null : ["$$", ...lines, "$$"];
+  return lines.some((line) => line.trim() === "" || endsMathSearch(line, line.search(/[^ \t]/)) || line.trimEnd().endsWith("$$")) ? null : ["$$", ...lines, "$$"];
 }

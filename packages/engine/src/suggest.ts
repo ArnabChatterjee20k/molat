@@ -28,6 +28,7 @@
 // previous edit of this actor ended, when nothing else changed the document since (any other
 // transaction that changes it, a peer's included, ends the run), and text typed between two pieces
 // of one of the actor's own pending insertions. Anything else starts a new suggestion.
+import { step } from "./command-draft.ts";
 import { createBlockId } from "./block-id.ts";
 import { blockOf, isWithin, peekBlock, peekSiblings, placeOf, shellOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
@@ -38,7 +39,7 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
 import type { BlockPlace, Operation, Result } from "./operation.ts";
 import type { TextRange } from "./kept-since.ts";
-import { matchesRemovalHash, removalHash } from "./removal-changes.ts";
+import { EMPTY_LINE_HASH, matchesRemovalHash, removalHash } from "./removal-changes.ts";
 import { fail, ok } from "./result.ts";
 import {
   DELETION_MARK,
@@ -131,7 +132,7 @@ function ownInsertionIds(inline: Inline | undefined, actor: Actor): string[] {
   return ids;
 }
 
-function isDeleted(inline: Inline): boolean {
+export function isStruck(inline: Inline): boolean {
   return (inline.marks ?? []).some((mark) => mark.type === DELETION_MARK);
 }
 
@@ -411,12 +412,41 @@ function blockSuggestionOf(mode: SuggestionMode, kind: BlockSuggestion["kind"], 
   return { kind, suggestion: mode.blockSuggestion, author: authorOf(mode.actor) as unknown as Actor, ...details };
 }
 
+/** What `block` holds, for a suggestion to remove it. A line whose text was all struck first held nothing. */
+function contentHashOf(d: Draft, block: Block): string {
+  return d.suggest!.emptied?.has(block.id) && block.content?.every(isStruck) ? EMPTY_LINE_HASH : removalHash(block, d.state.schema);
+}
+
+/** The one suggestion, of `actor`, that strikes all of a line's text. */
+function soleOwnDeletion(block: Block, actor: Actor): string | undefined {
+  const ids = new Set<unknown>();
+  for (const inline of block.content ?? []) {
+    for (const mark of inline.marks ?? []) {
+      if (mark.type !== DELETION_MARK) continue;
+      const author = mark.attrs?.author;
+      if (!isPlainObject(author) || author.kind !== actor.kind || author.id !== actor.id) return undefined;
+      ids.add(mark.attrs?.suggestion);
+    }
+  }
+  const [id] = ids;
+  return ids.size === 1 && typeof id === "string" ? id : undefined;
+}
+
+/** Removes a line that reads as empty: while suggesting, the text in it may be struck. What someone writes in it later is not part of that. */
+export function removeEmptied(d: Draft, blockId: BlockId): void {
+  if (d.suggest) (d.suggest.emptied ??= new Set()).add(blockId);
+  step(d, { type: "remove_block", blockId });
+}
+
 /** The suggestion to remove `block`, which gets the type it had before its own pending change, if any. */
 function removalOf(d: Draft, block: Block): BlockSuggestion {
   const mode = d.suggest!;
   (mode.removed ??= new Set()).add(block.id);
   const previous = pendingSuggestion(block)?.previous;
-  return blockSuggestionOf(mode, "remove", { contentHash: removalHash(previous ? { ...block, type: previous.blockType, attrs: previous.attrs ?? {} } : block, d.state.schema) });
+  const removal = blockSuggestionOf(mode, "remove", { contentHash: contentHashOf(d, previous ? { ...block, type: previous.blockType, attrs: previous.attrs ?? {} } : block) });
+  // Goes with its text, whichever suggestion is resolved first.
+  const struck = mode.emptied?.has(block.id) ? soleOwnDeletion(block, mode.actor) : undefined;
+  return struck === undefined ? removal : { ...removal, suggestion: struck };
 }
 
 /** Whether a block holds a suggestion of a kind this version doesn't know, which a new one would replace for good. */
@@ -437,6 +467,27 @@ export function joinHost(view: DocView, block: Block): Block | undefined {
   let current: Block | undefined = block;
   while (current && current.suggestion?.kind === "join") current = keptTextNear(view, current.id, "before");
   return current;
+}
+
+/** Whether the line goes on after `block`, in text that is suggested to join it. */
+export function isJoinedByTextAfter(view: DocView, block: Block): boolean {
+  for (let next = keptTextNear(view, block.id, "after"); next?.suggestion?.kind === "join"; next = keptTextNear(view, next.id, "after")) {
+    if (!next.content!.every(isStruck)) return true;
+  }
+  return false;
+}
+
+/** The text blocks that make one line with `block` once every join is accepted, in order. */
+export function joinedRun(view: DocView, block: Block): Block[] {
+  const run: Block[] = [block];
+  for (let first = block; first.suggestion?.kind === "join"; ) {
+    const before = keptTextNear(view, first.id, "before");
+    if (!before) break;
+    run.push((first = before));
+  }
+  run.reverse();
+  for (let next = keptTextNear(view, block.id, "after"); next?.suggestion?.kind === "join"; next = keptTextNear(view, next.id, "after")) run.push(next);
+  return run;
 }
 
 function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "split_block" }>): Result {
@@ -695,7 +746,7 @@ function removeSplit(d: Draft, mode: SuggestionMode, split: Block, origin: Block
   const struck = strikeAll(d, mode, split, mode.blockSuggestion);
   if (!struck.ok) return struck;
   // An inline atom the schema doesn't know is never struck, so it can't be suggested for removal this way.
-  if (!blockOf(d.run.view, split.id)!.content!.every(isDeleted)) return pendingChange(split);
+  if (!blockOf(d.run.view, split.id)!.content!.every(isStruck)) return pendingChange(split);
   return joinForReal(d, { type: "merge_block", blockId: split.id, intoBlockId: origin.id });
 }
 
@@ -936,10 +987,20 @@ function moveApart(d: Draft, op: Extract<Operation, { type: "move_block" }>, blo
   return separated ? pendingChange(separated) : ok();
 }
 
+/** Moves the text after the caret, and what follows it in its item, into the new, empty item right after it (or after what was pasted there). */
+export function moveLineEnd(d: Draft, ids: readonly BlockId[], itemId: BlockId): void {
+  if (d.suggest) d.suggest.isMovingLineEnd = true;
+  try {
+    ids.forEach((id, index) => step(d, { type: "move_block", blockId: id, parentId: itemId, index }));
+  } finally {
+    if (d.suggest) delete d.suggest.isMovingLineEnd;
+  }
+}
+
 /** The block suggested to join across an edge of `block`, if any: its first text to what is before it, or the text after it to its last. */
 function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
   // The text after a block may be far: past every place that the items of a long list left.
-  if (!d.suggest!.mayHoldJoins) return undefined;
+  if (!d.suggest!.mayHoldJoins || d.suggest!.isMovingLineEnd) return undefined;
   const view = d.run.view;
   const first = keptTextIn(block, "first");
   if (!first) return undefined;
@@ -947,6 +1008,12 @@ function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
   const after = keptTextNear(view, block.id, "after");
   const host = after?.suggestion?.kind === "join" ? joinHost(view, after) : undefined;
   return host && isWithin(view, host.id, block.id) ? after : undefined;
+}
+
+/** Whether someone else has a change to this block itself pending, other than to remove it. */
+export function hasOthersChange(block: Block, actor: Actor): boolean {
+  const pending = pendingSuggestion(block);
+  return pending !== undefined && pending.kind !== "remove" && !isOwnSuggestion(pending, actor);
 }
 
 /**
@@ -1013,7 +1080,7 @@ function settle(d: Draft): Result {
     const block = blockOf(d.run.view, id);
     const suggestion = block?.suggestion;
     if (!block || suggestion?.kind !== "remove" || suggestion.contentHash === undefined) continue;
-    const contentHash = removalHash(block, d.state.schema);
+    const contentHash = contentHashOf(d, block);
     if (contentHash === suggestion.contentHash) continue;
     const updated = plain(d, { type: "set_block", blockId: id, suggestion: { ...suggestion, contentHash } });
     if (!updated.ok) return updated;
@@ -1137,7 +1204,7 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
     if (start >= to) break;
     const own = ownInsertionIds(inline, actor);
     // An inline atom the schema doesn't know is never struck or removed.
-    const kind: PieceKind = !isTextRun(inline) && !isKnownAtom(inline.type) ? "skip" : isNew || own.length > 0 ? "remove" : isDeleted(inline) ? "skip" : "mark";
+    const kind: PieceKind = !isTextRun(inline) && !isKnownAtom(inline.type) ? "skip" : isNew || own.length > 0 ? "remove" : isStruck(inline) ? "skip" : "mark";
     const piece: Piece = { from: Math.max(from, start), to: Math.min(to, pos), kind, ...(kind === "remove" && own.length > 0 ? { insertion: own[0]! } : {}) };
     const last = pieces[pieces.length - 1];
     if (last && last.kind === kind && last.to === piece.from) {
@@ -1149,7 +1216,7 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
 }
 
 /** Most separate stretches (own insertions, struck text, plain text) one removal handles in a block: each is its own edit. */
-const MAX_REMOVAL_PIECES = 5000;
+export const MAX_REMOVAL_PIECES = 5000;
 
 /**
  * Most edits times runs that one removal, accept or reject may cost in a block. An edit costs a little for
@@ -1212,7 +1279,7 @@ export function skipDeletedText(content: readonly Inline[], offset: number, dire
     for (const inline of content) {
       if (pos >= offset) break;
       const end = pos + inlineLength(inline);
-      if (isDeleted(inline)) {
+      if (isStruck(inline)) {
         if (stretch < 0) stretch = pos;
       } else stretch = -1;
       if (end >= offset) return stretch < 0 ? offset : stretch;
@@ -1225,7 +1292,7 @@ export function skipDeletedText(content: readonly Inline[], offset: number, dire
     const end = pos + inlineLength(inline);
     pos = end;
     if (end <= offset) continue;
-    if (!isDeleted(inline)) return stretchEnd < 0 ? offset : stretchEnd;
+    if (!isStruck(inline)) return stretchEnd < 0 ? offset : stretchEnd;
     stretchEnd = end;
   }
   return stretchEnd < 0 ? offset : stretchEnd;

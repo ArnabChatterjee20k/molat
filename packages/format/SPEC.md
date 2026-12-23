@@ -111,25 +111,27 @@ prices stay text:
 - `\$` doesn't open or close one, and inside one it is part of the TeX;
 - neither `$` is part of `$$`, and the TeX holds no backtick (these two are ours). The TeX is not read as
   Markdown: `$a_1 * b_2$` holds no emphasis;
-- links, images, `<https://…>`, bare web and email addresses and HTML tags are read first (ours too). A `$` in an
-  address, title, tag or image description is part of it, and no TeX runs into one, so
+- links, images, `<https://…>`, bare web and email addresses, HTML tags and complete review marks (§9) are
+  read first (ours too). A `$` in an address, title, tag or image description is part of it, and no TeX runs into
+  one or across a review mark. An equation may stand inside a suggestion or comment:
   `Costs $5, see [docs](https://a.b/items?$filter=x)` is text and a link.
 
 `$5 and $10` is text: the second `$` has a space before it and a digit after it. The TeX ends within its
 paragraph; a line break in it is written as a space. The writer puts `\` before a `$` in text only where
 that text would read as an equation. TeX that this can't hold (empty, white space at either end, a line
-break, a `$` without `\`, a backtick, what reads as a link or tag), or an equation with a digit or `$` after it,
+break, a `$` without `\`, a backtick, what reads as a link, tag or review mark), or an equation with a digit or `$` after it,
 is written as `<span data-atom="math">` (see §4).
 
 Text with two dollar signs that fit this rule reads as an equation wherever it comes from: `$FOO$BAR` in a shell
 line or `$AAPL/$MSFT` outside code. Write `\$` there.
 
 An equation on its own is written with `$$` alone on the line before and after its TeX. It is also read from
-one line, `$$x^2$$`. It ends at the first line that ends with `$$`. Without one before the next blank line, before a line that starts a code fence, or
-before the list item or quote it is in ends, `$$` opens nothing: it is text, and a list, heading, table or code
-block after it reads as usual. Its TeX is kept as written. The id comment goes on the line before. TeX with a blank line, a
-line that starts a code fence, or `$$` in it uses the fallback syntax. Both are read only when the schema has the `math` atom and the
-`math_block` block:
+one line, `$$x^2$$`. It ends at the first line that ends with `$$`. Without one before the next blank line,
+before a line that starts a code fence, ends with a block's id comment or holds a review mark's `<<}`, or
+before the list item or quote it is in ends, `$$` opens nothing: it is text, and a list, heading, table or
+code block after it reads as usual. Its TeX is kept as written. The id comment goes on the line before. TeX
+with a blank line, a line that starts a code fence or ends with an id comment, or `$$` or `<<}` in it uses the
+fallback syntax. Both are read only when the schema has the `math` atom and the `math_block` block:
 
 ```md
 Prices from $5 to $10, and $a^2 + b^2 = c^2$.
@@ -384,9 +386,11 @@ with `white-space: pre-wrap` are kept, as browsers copy part of a line. With the
 `readsUnknownByTag`, used for pastes, types the schema doesn't know are read by tag too.
 
 Equations are written as MathML inside their element, with the TeX in an `annotation`: `<span data-atom="math">`
-in text and `<div data-type="math_block" data-rendition>` on their own. TeX Molat can't draw is `<code>` there.
+in text and `<div data-type="math_block" data-rendition>` on their own. TeX Molat can't draw is `<code>` there, and so
+are the equations after the first 10 million characters of MathML in one document.
 A `<math>` element from elsewhere is read as an equation when it names its TeX in such an annotation (KaTeX,
-Wikipedia and Pandoc write one), and as its characters when it doesn't.
+Wikipedia and Pandoc write one), and as its characters when it doesn't or when the annotation
+holds tags.
 
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,

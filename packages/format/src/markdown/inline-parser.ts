@@ -22,6 +22,8 @@ export interface InlineOptions {
   readonly hasAutolinkLiterals?: boolean;
   /** Reads `$…$` as TeX. */
   readonly hasMath?: boolean;
+  /** Where something stands in for set-aside markup, in order. No TeX runs across one. */
+  readonly setAsideIn?: ((text: string) => readonly Stretch[]) | undefined;
   /**
    * With emphasis on, the read stops with `TooManyDelimiters` as soon as the text holds more `*`,
    * `_` and `~` than this, so a caller that then reads it with emphasis off pays for both reads
@@ -204,7 +206,7 @@ class InlineParser {
     this.text = text;
     this.options = options;
     this.lastCloseBracket = text.lastIndexOf("]");
-    this.mathEnd = options.hasMath ? mathSpansIn(text, () => addressesIn(text, options)) : () => -1;
+    this.mathEnd = options.hasMath ? mathSpansIn(text, () => [...addressesIn(text, options), ...(options.setAsideIn?.(text) ?? [])].sort((a, b) => a.start - b.start)) : () => -1;
   }
 
   addresses(): Stretch[] {

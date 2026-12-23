@@ -4,6 +4,7 @@ import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, SuggestionsMo
 import { writtenSuggestion } from "../block-suggestion.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
+import { DrawnMath } from "@molat/engine/math";
 import { mathHtml } from "./written-math.ts";
 import { checkedRendition } from "./rendition.ts";
 import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, jsonAttribute, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
@@ -30,7 +31,8 @@ export function toHTML(doc: Doc, options: HtmlWriteOptions = {}): string {
   const settled = suggestions === "markup" ? doc : withSuggestionsResolved(doc, suggestions);
   const { blocks } = resolveChartSources(settled);
   const contents = new ContentsLists(blocks);
-  return withSafeUrls(blocks).map((block) => writeBlock(block, undefined, undefined, { customBlocks, writesSuggestions: suggestions === "markup", contents })).join("");
+  const context: WriteContext = { customBlocks, writesSuggestions: suggestions === "markup", contents, drawnMath: new DrawnMath() };
+  return withSafeUrls(blocks).map((block) => writeBlock(block, undefined, undefined, context)).join("");
 }
 
 /** The lists of the document's tables of contents. */
@@ -107,6 +109,7 @@ interface WriteContext {
   /** Whether pending suggestions on blocks are written. */
   readonly writesSuggestions: boolean;
   readonly contents: ContentsLists;
+  readonly drawnMath: DrawnMath;
 }
 
 function suggestionAttribute(block: Block, { writesSuggestions }: WriteContext): string {
@@ -252,12 +255,12 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
   }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
   const isMath = block.type === "math_block" && !block.content && !block.children && typeof block.attrs?.tex === "string";
-  const rendition = isMath ? mathHtml(block.attrs!.tex as string, true) : renditionOf(context.customBlocks.get(block.type), block);
+  const rendition = isMath ? mathHtml(block.attrs!.tex as string, true, context.drawnMath) : renditionOf(context.customBlocks.get(block.type), block);
   const anchor = context.contents.has(block.id) ? ` id="${escapeHtmlAttr(block.id)}"` : "";
   const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${anchor}${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>`;
   if (tag === "img" || tag === "hr" || tag === "col") return open;
   let inner = rendition ?? "";
-  if (block.content) inner = writeInlineHtml(block.content);
+  if (block.content) inner = writeInlineHtml(block.content, context.drawnMath);
   else if (block.type === "table" && block.children) inner = writeTableChildren(block.children, context);
   else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type, block.type === "table_row" ? table : undefined, context)).join("");
   if (block.type === "task_item") inner = `<input type="checkbox" disabled${block.attrs?.checked === true ? " checked" : ""}>${inner}`;
@@ -297,7 +300,7 @@ function writeTableChildren(children: readonly Block[], context: WriteContext): 
 }
 
 /** Inline content as HTML: marks as nested tags, opening the longest-running marks first. */
-export function writeInlineHtml(inlines: readonly Inline[]): string {
+export function writeInlineHtml(inlines: readonly Inline[], drawnMath = new DrawnMath()): string {
   const content = normalizeInlines(inlines);
   let out = "";
   const stack: { key: string; close: string }[] = [];
@@ -326,7 +329,7 @@ export function writeInlineHtml(inlines: readonly Inline[]): string {
       const text = escapeHtmlText(inline.text);
       out += hasAttrs(inline.extra) ? `${runExtraHtml(inline.extra).open}${text}${runExtraHtml(inline.extra).close}` : text;
     } else if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) out += "<br>";
-    else out += atomHtml(inline.type, inline.attrs, inline.extra, inline.type === "math" && typeof inline.attrs?.tex === "string" ? mathHtml(inline.attrs.tex, false) : undefined);
+    else out += atomHtml(inline.type, inline.attrs, inline.extra, inline.type === "math" && typeof inline.attrs?.tex === "string" ? mathHtml(inline.attrs.tex, false, drawnMath) : undefined);
   });
   while (stack.length) out += stack.pop()!.close;
   return out;

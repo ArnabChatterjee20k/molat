@@ -8,7 +8,7 @@ import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
-import { texOfMath } from "./math.ts";
+import { hasText, texOfMath } from "./math.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { append } from "../append.ts";
 
@@ -388,7 +388,7 @@ class HtmlReader {
       this.isInMath = true;
       node.children.forEach((child) => this.inline(child, marks, pieces));
       this.isInMath = false;
-    } else if (hasClass(node, "katex-html") && node.prev && isTag(node.prev) && hasClass(node.prev, "katex-mathml")) {
+    } else if (hasClass(node, "katex-html") && node.prev && isTag(node.prev) && hasClass(node.prev, "katex-mathml") && hasText(node.prev)) {
       // KaTeX draws a formula a second time, for the eye only.
     } else {
       const inner = this.marksOf(node, marks);

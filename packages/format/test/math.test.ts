@@ -159,6 +159,40 @@ describe("$…$ in Markdown", () => {
     }
   });
 
+  test("suggestions and comments are read before formulas, which may stand inside one", () => {
+    const marked = { keepReviewMarks: true };
+    for (const markdown of [
+      "Add {--$HOME--}{>>s:s1 a:user:ann<<}{++$PREFIX++}{>>s:s1 a:user:ann<<}/bin to the path.",
+      "{==$AAPL==}{>>t:t1<<}/$MSFT went up.",
+      "Between ${==5==}{>>t:t1<<} and US$, roughly",
+      "$$5 or {++6++}{>>s:s1 a:user:ann<<} $$",
+      "$$\n{==a==}{>>t:t1<<}\nb $$",
+      "| a |\n| --- |\n| {==$A==}{>>t:t1<<}/$B |",
+    ]) {
+      const saved = `${markdown}\n`;
+      expect(read(saved, spec), markdown).toHaveLength(1);
+      expect(withoutIds(unwrap(fromMarkdown(saved, spec, marked)).blocks), markdown).toEqual(withoutIds(unwrap(fromMarkdown(saved, withoutMath, marked)).blocks));
+      expect(withoutIds(streamed(saved, 1)), markdown).toEqual(withoutIds(read(saved)));
+    }
+    const inside = unwrap(fromMarkdown("so {++$x^2$++}{>>s:s1 a:user:ann<<} and {==a $y$ b==}{>>t:t1<<}, $z$.\n", spec, marked)).blocks[0]!.content!;
+    expect(inside.filter((inline) => !("text" in inline)).map((inline) => [("attrs" in inline && inline.attrs?.tex) || "", inline.marks?.map(({ type }) => type) ?? []])).toEqual([["x^2", ["insertion"]], ["y", ["comment"]], ["z", []]]);
+  });
+
+  test.each(["{++a", "a++}", "{==a==}", "a{>>b", "a{++b++}{>>s:s1 a:user:ann<<}c", "x--}", "{--"])("TeX that looks like a review mark comes back beside a suggestion: %j", (tex) => {
+    const insertion = { type: "insertion", attrs: { suggestion: "s1", author: { kind: "user", id: "ann" } } };
+    for (const content of [[math(tex)], [t("a "), math(tex), t(" b")], [{ ...math(tex), marks: [insertion] }], [t("p", insertion), math(tex), t("q", insertion)], [math(tex), t("q", insertion), math(tex)]] as Inline[][]) {
+      const written = doc({ id: "p", type: "paragraph", content });
+      expect(unwrap(fromMarkdown(toMarkdown(written, { ids: true, suggestions: "markup" }), spec, { keepReviewMarks: true }))).toEqual(written);
+    }
+  });
+
+  test("a saved block's id never ends up in a formula", () => {
+    const saved = "- $$ cost <!-- b:l/i/p -->\n  - - ```sh <!-- b:l2/i2/c -->\n      echo $$\n      ```\n";
+    expect(withoutIds(read(saved))).toEqual(withoutIds(read(saved, withoutMath)));
+    const tex = "a <!-- b:x -->\nb";
+    expect(unwrap(fromMarkdown(toMarkdown(doc(mathBlock(tex)), { ids: true }), spec))).toEqual(doc(mathBlock(tex)));
+  });
+
   test("a dollar sign in a link's address leaves suggestions alone", () => {
     const suggested = (markdown: string) => JSON.stringify(unwrap(fromMarkdown(markdown, spec, { keepReviewMarks: true })).blocks[0]!.content);
     for (const markdown of [
@@ -255,7 +289,7 @@ describe("$$ in Markdown", () => {
     expect(toMarkdown(doc(mathBlock("a \\\\\nb")))).toBe("$$\na \\\\\nb\n$$\n");
     expect(toMarkdown(doc(mathBlock("x")), { ids: true })).toBe("<!-- b:m -->\n$$\nx\n$$\n");
     expect(toMarkdown(doc(ul(li(p(t("a")), mathBlock("x")))))).toBe("- a\n\n  $$\n  x\n  $$\n");
-    for (const tex of ["", "a\n\nb", "a$$", " x", "a\r", "a\n```\nb", "a\n  ~~~"]) expect(toMarkdown(doc(mathBlock(tex)))).toContain("<!-- block:math_block");
+    for (const tex of ["", "a\n\nb", "a{++b++}{>>s:s<<}", "a$$", " x", "a\r", "a\n```\nb", "a\n  ~~~"]) expect(toMarkdown(doc(mathBlock(tex)))).toContain("<!-- block:math_block");
   });
 
   test("streams as blocks", () => {
@@ -292,6 +326,9 @@ describe("math in HTML", () => {
     expect(outline(unwrap(fromHTML(katex, spec)).blocks)).toBe("So ⟨x^2⟩.");
     // Drawn without MathML, its characters are all there is.
     expect(outline(unwrap(fromHTML('<p><span class="katex"><span class="katex-html">x2</span></span></p>', spec)).blocks)).toBe("x2");
+    expect(outline(unwrap(fromHTML('<p><span class="katex"><span class="katex-mathml"><math></math></span><span class="katex-html">x2</span></span></p>', spec)).blocks)).toBe("x2");
+    // Its tags would be lost from the TeX, so what is drawn is kept instead.
+    expect(outline(unwrap(fromHTML('<p><math><semantics><mi>drawn</mi><annotation encoding="application/x-tex">a <b>c</b> d</annotation></semantics></math></p>', spec)).blocks)).toContain("drawn");
     const display = '<p>a <math display="block"><semantics><mi>y</mi><annotation encoding="application/x-tex">{\\displaystyle y}</annotation></semantics></math> b</p>';
     expect(outline(unwrap(fromHTML(display, spec)).blocks)).toBe("a / [y] / b");
     expect(outline(unwrap(fromHTML("<p><math><mi>x</mi><mo>+</mo><mi>y</mi></math></p>", spec)).blocks)).toBe("x+y");
@@ -328,4 +365,14 @@ describe("hostile input", () => {
     run();
     expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });
+});
+
+test("a document's formulas have a limit on what they add when drawn, then show their TeX", () => {
+  const tex = "()".repeat(4_000);
+  const many = doc(...Array.from({ length: 200 }, (_, i): Block => (i % 2 ? mathBlock(tex, `m${i}`) : { id: `p${i}`, type: "paragraph", content: [math(tex)] })));
+  const html = toHTML(many);
+  expect(html.length).toBeLessThan(200 * tex.length * 2 + 11_000_000);
+  expect(html).toContain("<math");
+  expect(html).toContain("<code>()");
+  expect(unwrap(fromHTML(html, spec, { maxLength: html.length }))).toEqual(many);
 });

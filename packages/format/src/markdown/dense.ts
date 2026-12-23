@@ -11,9 +11,6 @@
 //   HTML and escapes, and each opener and closer is replaced by a stand-in before the inlines are
 //   read, so the Markdown reader never reads the suffix text.
 import { maxDepth, tooDeep } from "../draft.ts";
-import type { Definition } from "./block-parser.ts";
-import { addressesIn } from "./inline-parser.ts";
-import { mathSpansIn } from "./math-span.ts";
 import { isAsciiPunctuation } from "./character-references.ts";
 import { createReviewScanner, type ReviewToken } from "./review-markup.ts";
 
@@ -86,9 +83,8 @@ function backtickRuns(text: string): (at: number, length: number) => number {
   };
 }
 
-/** The review spans in one paragraph, heading or table cell's text, found outside code, HTML, escapes and (with `hasMath`) TeX. Linear. */
-function reviewPairsIn(text: string, hasMath: boolean, definitions: ReadonlyMap<string, Definition>) {
-  const mathSpanEnd = mathSpansIn(text, () => addressesIn(text, { definitions }));
+/** The review spans in one paragraph, heading or table cell's text, found outside code, HTML and escapes. A formula holds none, so `$` is a character like any other. Linear. */
+function reviewPairsIn(text: string) {
   const review = createReviewScanner(text);
   const end = text.length;
   const lastGt = text.lastIndexOf(">");
@@ -106,12 +102,6 @@ function reviewPairsIn(text: string, hasMath: boolean, definitions: ReadonlyMap<
       while (to < end && text[to] === "`") to++;
       const close = closingRun(i, to - i);
       i = close === -1 ? to - 1 : close + (to - i) - 1;
-      continue;
-    }
-    if (char === "$" && hasMath) {
-      const mathEnd = mathSpanEnd(i);
-      if (mathEnd !== -1) i = mathEnd - 1;
-      else while (text[i + 1] === "$") i++;
       continue;
     }
     if (char === "{" || char === "+" || char === "-" || char === "=") {
@@ -203,7 +193,7 @@ export function withSetAsideText(text: string, tags: ReadonlyMap<string, SetAsid
  * ends, so emphasis around it reads the same. A stand-in that ends up in a link destination, title
  * or alt text is put back as the text it replaced. Documents without `{>>` need nothing.
  */
-export function reviewSetAside(document: string, hasMath = false): { prepareInline?: (text: string, definitions?: ReadonlyMap<string, Definition>) => string; tags: ReadonlyMap<string, SetAside> } {
+export function reviewSetAside(document: string): { prepareInline?: (text: string) => string; tags: ReadonlyMap<string, SetAside> } {
   const tags = new Map<string, SetAside>();
   if (!document.includes("{>>")) return { tags };
   // Code points are looked for only when a stand-in is needed.
@@ -213,10 +203,10 @@ export function reviewSetAside(document: string, hasMath = false): { prepareInli
     return code === undefined ? undefined : tagMark + String.fromCodePoint(code) + tagMark;
   };
   let pairCount = 0;
-  const prepareInline = (text: string, definitions: ReadonlyMap<string, Definition> = new Map()): string => {
+  const prepareInline = (text: string): string => {
     if (!text.includes("{>>")) return text;
     const edits: { at: number; end: number; insert: string }[] = [];
-    for (const pair of reviewPairsIn(text, hasMath, definitions)) {
+    for (const pair of reviewPairsIn(text)) {
       const open = standIn();
       const close = standIn();
       if (open === undefined || close === undefined) break;

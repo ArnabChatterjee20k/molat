@@ -105,6 +105,7 @@ import {
   holdsOnlyRemoved,
   insertedAround,
   isGone,
+  isJoinedByTextAfter,
   isOwnSuggestion,
   joinHost,
   joinsFormerPlace,
@@ -113,6 +114,7 @@ import {
   liftOut,
   MAX_BLOCK_WORK,
   markAsNew,
+  moveLineEnd,
   notNewIn,
   otherInsertionIn,
   putBack,
@@ -124,7 +126,7 @@ import {
 import { KeptSince } from "./kept-since.ts";
 import type { TextRange as KeptRange } from "./kept-since.ts";
 import type { BlockWithSuggestion } from "./suggest.ts";
-import { wasEmptyWhenMarked } from "./removal-changes.ts";
+import { hasChangedSinceMarked, removalHash, wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -872,6 +874,26 @@ function markAsDeleted(d: Draft, blockId: BlockId, removal: BlockSuggestion): vo
 }
 
 /**
+ * Suggests removing what is in a container suggested for removal instead of the container itself, down to the
+ * text block `lineId`, so that other text can join that line. What has a suggestion of its own keeps that one.
+ * False for a table, whose rows and cells can't be suggested for removal: nothing changes then.
+ */
+function removeEachIn(d: Draft, containerId: BlockId, lineId: BlockId): boolean {
+  const path = [lineId];
+  for (let id = lineId; id !== containerId; ) path.push((id = parentOf(d, id)!));
+  if (path.some((id) => isTableStructureType(shellOf(view(d), id)!.type))) return false;
+  const container = block(d, containerId);
+  const { contentHash, ...removal } = container.suggestion!;
+  // Whether something changed since is only known of the container as a whole.
+  const isUnchanged = contentHash !== undefined && !hasChangedSinceMarked(container, d.state.schema);
+  // One that only kept a former place has text again, so all of it stays.
+  const going = removal.moved !== undefined ? [] : path.slice(1).flatMap((id) => block(d, id).children!).filter(({ id, suggestion }) => suggestion === undefined && (id === lineId || !path.includes(id)));
+  step(d, { type: "set_block", blockId: containerId, suggestion: null });
+  for (const each of going) step(d, { type: "set_block", blockId: each.id, suggestion: { ...removal, ...(isUnchanged ? { contentHash: removalHash(each, d.state.schema) } : {}) } });
+  return true;
+}
+
+/**
  * Merges text block `sourceId` into `targetId` for real (a direct join, an accepted join, a rejected
  * split), keeping pending block suggestions true to what they cover, since rejecting an inserted
  * block removes everything in it:
@@ -891,9 +913,11 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
   const pending = (found: BlockShell | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
   const sourceInserted = pending(insertedAround(d, sourceId));
   const sourceRemoved = pending(removedAround(view(d), sourceId));
-  const targetRemoved = pending(removedAround(view(d), targetId));
+  let targetRemoved = pending(removedAround(view(d), targetId));
   const targetInserted = pending(insertedAround(d, targetId));
   const movesText = lengthOf(d, sourceId) > 0;
+  // A rejected Enter goes back to the line it was made in, also when a container around that line is suggested for removal since.
+  while (d.isResolving && movesText && targetRemoved && targetRemoved.id !== targetId && targetRemoved.id !== sourceRemoved?.id && removeEachIn(d, targetRemoved.id, targetId)) targetRemoved = pending(removedAround(view(d), targetId));
   if (targetInserted && targetInserted.suggestion!.suggestion !== sourceInserted?.suggestion!.suggestion && movesText) {
     if (targetInserted.id !== targetId) {
       return abort(
@@ -906,6 +930,9 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
     const insert = targetInserted.suggestion!;
     const source = block(d, sourceId);
     markAsInserted(d, targetId, insert);
+    // The line may be in another suggested new block, which must not take it along when it is rejected.
+    const held = holdKept(d, parentOf(d, targetId));
+    if (!held.ok) throw new Abort(held.error);
     const isSameType = source.type === targetInserted.type && attrsEqual(source.attrs, targetInserted.attrs);
     const previous = { blockType: source.type, ...(source.attrs !== undefined && Object.keys(source.attrs).length > 0 ? { attrs: source.attrs } : {}) };
     step(d, { type: "set_block", blockId: targetId, suggestion: isSameType ? null : { kind: "set", suggestion: insert.suggestion, author: insert.author, previous } });
@@ -921,11 +948,11 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
         { blockId: targetId, suggestion: targetRemoved.suggestion!.suggestion },
       );
     }
-    // Text in a block's former place was typed there since: it stays.
-    if (targetRemoved.suggestion!.moved === undefined) markAsDeleted(d, targetId, targetRemoved.suggestion!);
+    // Text in a block's former place, or on a line that was empty, was typed there since: it stays.
+    if (targetRemoved.suggestion!.moved === undefined && !wasEmptyWhenMarked(block(d, targetId))) markAsDeleted(d, targetId, targetRemoved.suggestion!);
     step(d, { type: "set_block", blockId: targetId, suggestion: null });
   }
-  if (sourceRemoved && sourceRemoved.id !== targetRemoved?.id && sourceRemoved.suggestion!.moved === undefined) markAsDeleted(d, sourceId, sourceRemoved.suggestion!);
+  if (sourceRemoved && sourceRemoved.id !== targetRemoved?.id && sourceRemoved.suggestion!.moved === undefined && !wasEmptyWhenMarked(block(d, sourceId))) markAsDeleted(d, sourceId, sourceRemoved.suggestion!);
   conformContent(d, sourceId, block(d, targetId).type);
   const joinOffset = lengthOf(d, targetId);
   step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
@@ -1442,6 +1469,11 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
   if (lines.length > MAX_INSERT_BLOCKS) return tooLarge(`text has more than ${MAX_INSERT_BLOCKS} lines.`);
+  if (lines.length > 1 && joinsCode(d, target)) {
+    const inlines = lines.flatMap((line, i): Inline[] => [...(i > 0 ? [{ type: "hard_break" }] : []), ...(line.length > 0 ? [textRun(line, marks)] : [])]);
+    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines });
+    return setCaret(d, { blockId: point.blockId, offset: point.offset + contentLength(inlines) });
+  }
   const insertLine = (line: string): void => {
     if (line.length === 0) return;
     step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [textRun(line, marks)] });
@@ -1461,6 +1493,14 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
     insertLine(lines[lines.length - 1]!);
   }
   setCaret(d, point);
+}
+
+/** Whether a text block is suggested to join a code block, where a new line is a line break: accepting the join makes it one. */
+function joinsCode(d: Draft, target: Block): boolean {
+  const spec = specOf(d, target.type);
+  if (target.suggestion?.kind !== "join" || !d.suggest || !spec || spec.code || !d.state.schema.atoms.has("hard_break") || (spec.atoms && !spec.atoms.includes("hard_break"))) return false;
+  const host = joinHost(view(d), target);
+  return host !== undefined && specOf(d, host.type)?.code === true;
 }
 
 /** How much work one replaceText may do, about a second: ranges times the runs of the block they are in. */
@@ -1775,9 +1815,14 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     setCaret(d, { blockId: target.id, offset: offset + 1 });
     return;
   }
+  if (joinsCode(d, target)) {
+    step(d, { type: "insert_inline", blockId: target.id, offset, inlines: [{ type: "hard_break" }] });
+    setCaret(d, { blockId: target.id, offset: offset + 1 });
+    return;
+  }
   const place = placeOf(view(d), target.id)!;
   // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
-  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length : offset === text.length;
+  const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length && !isJoinedByTextAfter(view(d), target) : offset === text.length;
   const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
   const newType = isAtEnd ? spec?.next ?? target.type : target.type;
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
@@ -1799,7 +1844,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
     if (movesTick) setTicked(d, item, false);
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
-    moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
+    moveLineEnd(d, moving, newItemId);
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
   }
@@ -2690,6 +2735,10 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
     step(d, { type: "remove_block", blockId });
     removeEmptyAncestors(d, parentId, true);
   }
+  const isStillNew = (id: BlockId): boolean => {
+    const suggestion = peekBlock(view(d), id)?.suggestion;
+    return suggestion?.kind === "insert" && resolving.has(suggestion.suggestion);
+  };
   const settleMoving = (suggestion: SuggestedBlock): void => {
     const current = blockOf(view(d), suggestion.blockId);
     // Gone with a block resolved before it.
@@ -2728,7 +2777,12 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
     removeEmptyAncestors(d, parentId, true);
     if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, into.id);
   };
-  for (let i = moving.length - 1; i >= 0; i--) attempt(moving[i]!.blockId, () => settleMoving(moving[i]!));
+  // From the end back. What is new in a container that goes waits for that, and is looked at again when it came out with what stays.
+  for (let left = moving.reverse(), count = Infinity; left.length < count; ) {
+    count = left.length;
+    for (const suggestion of left) attempt(suggestion.blockId, () => settleMoving(suggestion));
+    left = left.filter(({ blockId, kind }) => kind === "insert" && isStillNew(blockId));
+  }
   ensureDocNotEmpty(d);
 }
 
@@ -4004,9 +4058,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const wraps = wrapsOf(own);
   let movedLines: Set<BlockId> | null = null;
   const movedSince = () => (movedLines ??= new Set(later.flatMap(({ applied: { op } }, i) => {
-    // A join taken back parts the lines and then moves the second home: that isn't moving it.
+    // A join taken back parts the lines and then moves the second home: that isn't moving it. Nor is
+    // joining them again, which is logged with a move to where the line already is (#1154).
     const before = later[i - 1]?.applied.op;
-    return op.type === "move_block" && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
+    return op.type === "move_block" && !isMoveToSamePlace(op) && !(before?.type === "split_block" && before.newBlockId === op.blockId) ? [op.blockId] : [];
   })));
   const isSuggested = own.some(({ applied: { op } }) => op.type === "add_mark" && op.mark.type === "deletion");
   // The texts the step put in that weren't found.

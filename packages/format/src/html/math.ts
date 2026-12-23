@@ -9,12 +9,25 @@ export function texOfMath(math: Element): string | null {
     const node = pending.pop()!;
     if (!isTag(node)) continue;
     if (node.name === "annotation" && /^(?:application|text)\/x-(?:la)?tex$/i.test(node.attribs.encoding ?? "")) {
+      // Unescaped, a `<` in the TeX became a tag, and part of the TeX is gone.
+      if (node.children.some(isTag)) return null;
       const tex = node.children.map((child) => (child.type === "text" ? child.data : "")).join("").trim();
       return tex === "" ? null : withoutStyleWrapper(tex);
     }
     for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]!);
   }
   return null;
+}
+
+/** Whether an element has any text in it. */
+export function hasText(element: Element): boolean {
+  const pending = [...element.children];
+  while (pending.length > 0) {
+    const node = pending.pop()!;
+    if (node.type === "text" && node.data.trim() !== "") return true;
+    if (isTag(node)) for (const child of node.children) pending.push(child);
+  }
+  return false;
 }
 
 /** Wikipedia writes `{\displaystyle …}` around every formula. */

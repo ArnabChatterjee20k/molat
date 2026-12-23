@@ -37,9 +37,9 @@ function parse(text: string, schema: SchemaSpec | undefined): { root: RootNode; 
   // The writer's own check has no schema: it reads all the writer can write.
   const hasInlineMath = !schema || own(schema.atoms, "math") !== undefined;
   const hasMathBlocks = !schema || own(schema.blocks, "math_block")?.kind === "atom";
-  const { prepareInline, tags } = reviewSetAside(text, hasInlineMath);
+  const { prepareInline, tags } = reviewSetAside(text);
   const hasCallouts = own(schema?.blocks, "callout")?.kind === "container";
-  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), hasCallouts, hasInlineMath, hasMathBlocks }), tags };
+  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), setAsideIn: (inline) => [...setAsideTagsIn(inline, tags)], hasCallouts, hasInlineMath, hasMathBlocks }), tags };
 }
 
 export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {

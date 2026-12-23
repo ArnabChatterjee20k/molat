@@ -9,7 +9,7 @@
 import type { CalloutTone } from "@molat/engine";
 import { maxDepth, tooDeep } from "../draft.ts";
 import { isAsciiPunctuation, unescapeString } from "./character-references.ts";
-import { mathBlockOpening, startsCode } from "./math-span.ts";
+import { mathBlockOpening, endsMathSearch } from "./math-span.ts";
 import type { ColumnAlignment } from "./syntax.ts";
 
 type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "heading" | "thematicBreak" | "fencedCode" | "indentedCode" | "html" | "table" | "math";
@@ -678,7 +678,7 @@ export class BlockParser {
     let isClosed = false;
     let at = upcoming.next;
     for (; at < upcoming.lines.length && !isClosed; at++) {
-      if (!this.goesOn(upcoming.lines[at]!, around) || startsCode(this.line, this.nextNonspace)) break;
+      if (!this.goesOn(upcoming.lines[at]!, around) || endsMathSearch(this.line, this.nextNonspace)) break;
       isClosed = this.line.trimEnd().endsWith("$$");
     }
     if (!isClosed) upcoming.unclosedBefore = at + 1;

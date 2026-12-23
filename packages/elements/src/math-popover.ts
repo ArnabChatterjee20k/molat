@@ -242,7 +242,7 @@ export class MolatMathPopover extends EditorElement {
       return runEdit(controller, "insertAtom", { type, attrs: { tex: written } }, task.options()).ok ? null : messages.refused;
     }
     const { blockId, offset } = task.edits;
-    if (written === task.edits.tex.trim()) return null;
+    if (written !== "" && written === task.edits.tex.trim()) return null;
     if (offset === null) {
       if (findBlock(controller.doc, blockId)?.type !== MATH_BLOCK) return messages.gone;
       if (written !== "") return runEdit(controller, "setBlockAttrs", { blockId, attrs: { tex: written } }).ok ? null : messages.refused;

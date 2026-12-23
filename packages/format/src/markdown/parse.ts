@@ -4,6 +4,7 @@
 // link reference definitions are all known.
 import { parseBlocks, type Block, type Definition } from "./block-parser.ts";
 import { parseInlines, TooManyDelimiters } from "./inline-parser.ts";
+import type { Stretch } from "./math-span.ts";
 import { readCalloutMarker } from "./callout-marker.ts";
 import type { FlowNode, HeadingNode, ListItemNode, ParagraphNode, PhrasingNode, RootNode, TableRowNode } from "./syntax.ts";
 
@@ -16,7 +17,7 @@ export interface MarkdownParseOptions {
    */
   readonly maxDelimiters?: number;
   /** Rewrites the text of each paragraph, heading and table cell before its inlines are read. */
-  readonly prepareInline?: (text: string, definitions: ReadonlyMap<string, Definition>) => string;
+  readonly prepareInline?: (text: string) => string;
   /** Reads a quote that opens with a line like `[!NOTE]` as a callout. Off by default. */
   readonly hasCallouts?: boolean;
   /** Reads `$…$` in text as TeX. Off by default. */
@@ -25,6 +26,8 @@ export interface MarkdownParseOptions {
   readonly hasMathBlocks?: boolean;
   /** Undoes what `prepareInline` did to a piece of text, so a reference link's label still finds its definition. */
   readonly restoreInline?: (text: string) => string;
+  /** Where `prepareInline` put something in a piece of text, in order. No formula runs across one. */
+  readonly setAsideIn?: (text: string) => readonly Stretch[];
 }
 
 /** Reads `markdown`. Throws `too_deep` (a ReadFailure) when blocks nest more than maxDepth levels. */
@@ -78,34 +81,34 @@ class TreeBuilder {
 
   /** `text` as its inlines are read. Asked once per text, as it can use up what stands in for set-aside markup. */
   private prepared(text: string): string {
-    return this.options.prepareInline?.(text, this.definitions) ?? text;
+    return this.options.prepareInline?.(text) ?? text;
   }
 
   /** The inlines of the prepared text of a paragraph or heading. */
   private inline(prepared: string): PhrasingNode[] {
-    const { restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, maxDelimiters = Infinity } = this.options;
+    const { restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, setAsideIn, maxDelimiters = Infinity } = this.options;
     try {
-      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, maxDelimiters }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, maxDelimiters }).nodes;
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, isEmphasisOff: true }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, isEmphasisOff: true }).nodes;
     }
   }
 
   /** The inlines of the prepared texts of a table row's cells: the delimiter cap counts the whole row. */
   private inlines(prepared: readonly string[]): PhrasingNode[][] {
-    const { restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, maxDelimiters = Infinity } = this.options;
+    const { restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, setAsideIn, maxDelimiters = Infinity } = this.options;
     const definitions = this.definitions;
     let count = 0;
     try {
       return prepared.map((text) => {
-        const result = parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, maxDelimiters: maxDelimiters - count });
+        const result = parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, maxDelimiters: maxDelimiters - count });
         count += result.delimiterCount;
         return result.nodes;
       });
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return prepared.map((text) => parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, isEmphasisOff: true }).nodes);
+      return prepared.map((text) => parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, setAsideIn, isEmphasisOff: true }).nodes);
     }
   }
 

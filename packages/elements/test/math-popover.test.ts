@@ -129,6 +129,16 @@ describe("<molat-math-popover>", () => {
     expect(editor.doc).toEqual(doc);
   });
 
+  test("Remove takes out an equation without TeX, which a file can hold", async () => {
+    const { editor, popover, select, parts } = await page();
+    editor.apply({ actor: editor.actor, ops: [{ type: "set_block", blockId: "m", attrs: { tex: "" } }] });
+    await select({ kind: "blocks", blockIds: ["m"] });
+    popover.edit();
+    parts.remove.click();
+    await settle();
+    expect(editor.doc.blocks.some(({ type }) => type === "math_block")).toBe(false);
+  });
+
   test("says so when someone else removed the equation, and keeps what was typed", async () => {
     const { editor, popover, select, parts } = await page();
     await select({ kind: "blocks", blockIds: ["m"] });
