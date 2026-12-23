@@ -5,10 +5,13 @@
 // is gone, because someone accepted or deleted it, the copy is all that is left of those words, and undoing the change
 // may not take it (#1120). The letters alone don't tell a copy: a word typed over another can share them.
 import type { AppliedOperation, CopiedText } from "./apply-operation.ts";
-import { contentLength, contentText } from "./inline.ts";
+import { contentText } from "./inline.ts";
 import type { Block, BlockId } from "./model.ts";
-import type { Operation } from "./operation.ts";
+import { REPLAY_WORK_LIMIT, withReplayLimits } from "./rebase.ts";
+import type { ChainLink } from "./rebase.ts";
 import type { Draft } from "./state.ts";
+import { TextOrigin } from "./text-origin.ts";
+import type { StepCopy } from "./text-origin.ts";
 
 /** A stretch of text that a suggested change takes from its place. */
 export interface LeavingText {
@@ -74,68 +77,31 @@ export function noteCopies(d: Draft, leaving: readonly LeavingText[], start: num
 
 const ATOM = "\uFFFC";
 
+/** What the ops of a step say they copied. */
+export function stepCopies(own: readonly ChainLink[], first: number = own[0]?.id ?? 0): StepCopy[] {
+  return own.flatMap(({ id, applied: { copies = [] } }) =>
+    // A strike before the step isn't its own.
+    copies.filter(({ opsBack }) => id - opsBack >= first).map(({ blockId, at, length, opsBack, from, isInLine, isTakenOut }): StepCopy => ({ copy: { op: id, blockId, offset: at }, struck: { op: id - opsBack, ...from }, length, ...(isInLine ? { isInLine } : {}), ...(isTakenOut ? { isTakenOut } : {}) })),
+  );
+}
+
 /**
- * What the ops of an undo or redo, logged from `start` on, say about copies: the same as the ones they take back or make
- * again, about each other. Then it is known however far back those are, also once the log no longer has them.
+ * What the ops of an undo or redo say about copies, by their index: the same as those of the step (`own`) they take back
+ * or make again, about each other, for the text that is left of it after `later`. Then it is known however far back the
+ * step is, also once the log no longer has it.
  */
-export function copiesAgain(applied: readonly AppliedOperation[], start: number, takesBack: (index: number) => AppliedOperation | undefined, mirrors: readonly (number | undefined)[]): ReadonlyMap<number, readonly CopiedText[]> {
+export function copiesAgain(own: readonly ChainLink[], later: readonly ChainLink[], applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[]): ReadonlyMap<number, readonly CopiedText[]> {
+  const known = stepCopies(own);
+  if (known.length === 0 || applied.length === 0) return new Map();
   const again = new Map<number, CopiedText[]>();
-  let strikes: Map<number, { readonly index: number; readonly at: number; readonly length: number }[]> | null = null;
-  for (const [i, { op }] of applied.entries()) {
-    const before = takesBack(i);
-    const mirror = mirrors[i];
-    if (!before?.copies || mirror === undefined || changedLength(op) !== changedLength(before.op)) continue;
-    strikes ??= strikesAgain(applied, mirrors);
-    const copies: CopiedText[] = [];
-    for (const { opsBack, from, at, length, blockId, isTakenOut } of before.copies) {
-      for (const strike of strikes.get(mirror - opsBack) ?? []) {
-        const first = Math.max(from.offset, strike.at);
-        const last = Math.min(from.offset + length, strike.at + strike.length);
-        if (first < last) copies.push({ blockId, at: at + first - from.offset, length: last - first, opsBack: i - strike.index, from: { blockId: from.blockId, offset: first - strike.at }, ...(isTakenOut ? { isTakenOut } : {}) });
-      }
-    }
-    if (copies.length > 0) again.set(start + i, copies);
+  const found = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => new TextOrigin(own, later, known).copiesAgain(applied.map(({ op }) => op), mirrors)) ?? [];
+  for (const { copy, struck, length, isInLine, isTakenOut } of found) {
+    const copied: CopiedText = { blockId: copy.blockId, at: copy.offset, length, opsBack: copy.op - struck.op, from: { blockId: struck.blockId, offset: struck.offset }, ...(isInLine ? { isInLine } : {}), ...(isTakenOut ? { isTakenOut } : {}) };
+    const others = again.get(copy.op);
+    if (others) others.push(copied);
+    else again.set(copy.op, [copied]);
   }
   return again;
-}
-
-/** Where an undo or redo strikes text or takes it out again, or takes that back, by the op that did before. Others can have put text in the middle since: then it takes several. */
-function strikesAgain(applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[]): Map<number, { readonly index: number; readonly at: number; readonly length: number }[]> {
-  const found = new Map<number, { readonly index: number; readonly from: number; readonly length: number }[]>();
-  for (const [index, { op }] of applied.entries()) {
-    const mirror = mirrors[index];
-    if (mirror === undefined) continue;
-    let strike: { readonly index: number; readonly from: number; readonly length: number };
-    if (op.type === "add_mark" || op.type === "remove_mark") strike = { index, from: op.from, length: op.to - op.from };
-    else if (op.type === "insert_inline" || op.type === "remove_inline") strike = { index, from: op.offset, length: changedLength(op) };
-    else if (op.type === "set_block") strike = { index, from: 0, length: Infinity };
-    else continue;
-    const others = found.get(mirror);
-    if (others) others.push(strike);
-    else found.set(mirror, [strike]);
-  }
-  const strikes = new Map<number, { index: number; at: number; length: number }[]>();
-  for (const [mirror, parts] of found) {
-    let at = 0;
-    strikes.set(mirror, parts.sort((a, b) => a.from - b.from).map(({ index, length }) => {
-      at += length;
-      return { index, at: at - length, length };
-    }));
-  }
-  return strikes;
-}
-
-/** How much text an op puts in or takes out. */
-function changedLength(op: Operation): number {
-  if (op.type === "insert_inline") return contentLength(op.inlines);
-  if (op.type === "remove_inline") return op.length;
-  let length = 0;
-  const stack: Block[] = op.type === "insert_block" ? [op.block] : op.type === "remove_block" && op.removed ? [op.removed.block] : [];
-  for (let next = stack.pop(); next; next = stack.pop()) {
-    length += contentLength(next.content ?? []);
-    for (const child of next.children ?? []) stack.push(child);
-  }
-  return length;
 }
 
 /** How many characters two texts have in common from these places on. */

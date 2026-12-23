@@ -95,17 +95,15 @@ export function logRange(history: History, from: number, to: number = history.le
   return history.log.entries.slice(from - history.log.base, to - history.log.base);
 }
 
-function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, isFromElsewhere: boolean): OperationLog {
+function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, isFromElsewhere: boolean, copies?: ReadonlyMap<number, AppliedOperation["copies"]>): OperationLog {
   let log = history.log;
   // Another state built on the same log already appended past this one: branch off a copy.
   if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
-  const entryBefore = (i: number) => (mirrors?.[i] === undefined ? undefined : log.entries[mirrors[i]! - log.base]?.applied);
-  const copies = mirrors ? copiesAgain(applied, history.length, entryBefore, mirrors) : null;
   applied.forEach((op, i) => {
     const known = mirrors?.[i];
     const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: withCopies(op, copies?.get(history.length + i)), change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
+    log.entries.push({ id: history.length + i, applied: withCopies(op, copies?.get(i)), change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
   });
   return log;
 }
@@ -261,7 +259,9 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
   const start = history.length;
   const length = start + applied.length;
-  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip") : history.log;
+  const replayed = mode === "undo" || mode === "redo" ? nextStep(history, actor, mode) : undefined;
+  const copies = replayed && mirrors ? copiesAgain(logRange(history, replayed.start, replayed.end), logRange(history, replayed.end), applied, mirrors) : undefined;
+  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip", copies) : history.log;
   if (mode === "skip") return { ...history, ...trim(log, history.actors, length), length };
 
   const key = actorKey(actor);

@@ -39,6 +39,7 @@ import {
   stated,
   subtreeIds,
   withReplayLimits,
+  REPLAY_WORK_LIMIT,
 } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import {
@@ -141,7 +142,7 @@ import type {
   EditorState,
   SuggestionMode,
 } from "./state.ts";
-import { leavingText, noteCopies } from "./copied-text.ts";
+import { leavingText, noteCopies, stepCopies } from "./copied-text.ts";
 import type { LeavingText } from "./copied-text.ts";
 import { TextOrigin } from "./text-origin.ts";
 import type { StepCopy } from "./text-origin.ts";
@@ -3225,13 +3226,6 @@ export function redo(state: EditorState, actor: Actor, options: ApplyOptions = {
 }
 
 /**
- * Most position updates one undo or redo may spend restoring a step that later changes touched
- * (about a tenth of a second). Past it, the step is reported as a conflict instead of freezing
- * the editor.
- */
-export const REPLAY_WORK_LIMIT = 4_000_000;
-
-/**
  * Undo or redo when nothing logged after the step touches its blocks (the usual case: undo right
  * after an edit, redo right after undo, others editing elsewhere). The inverses apply as they are,
  * last op first, in time linear in the step.
@@ -3780,14 +3774,9 @@ function joinInOrder(doc: DocView, lines: LineOrder, op: Extract<Operation, { ty
   return lines.isNext(origin, op.blockId) ? [{ ...op, intoBlockId: origin }] : [];
 }
 
-/** What the step copied of text it struck. */
+/** What the step put in that is a copy of text it struck. */
 function copiesIn(own: readonly ChainLink[]): readonly StepCopy[] {
-  const first = own[0]?.id ?? 0;
-  return own.flatMap(({ id, applied: { op, copies } }) => {
-    if (!copies || (op.type !== "insert_inline" && op.type !== "insert_block")) return [];
-    // A strike before the step isn't its own.
-    return copies.filter(({ opsBack, isTakenOut }) => !isTakenOut && id - opsBack >= first).map(({ blockId, at, length, opsBack, from }): StepCopy => ({ copy: { op: id, blockId, offset: at }, struck: { op: id - opsBack, ...from }, length }));
-  });
+  return stepCopies(own.filter(({ applied: { op } }) => op.type === "insert_inline" || op.type === "insert_block"), own[0]?.id).filter(({ isTakenOut }) => !isTakenOut);
 }
 
 /** The texts that the step put what it took out in, by the op that took it. */

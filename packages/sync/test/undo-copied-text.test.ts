@@ -100,12 +100,21 @@ it("leaves dragged text where it went once someone else accepted the drag", () =
 const fraction = fc.nat(99).map((n) => n / 100);
 const place = fc.tuple(fraction, fraction);
 const stepArb = fc.record({ who: fc.constantFrom(ann, ben), kind: fc.constantFrom("paste", "drag", "delete", "delete", "accept", "accept", "reject", "undo", "undo", "undo", "redo"), which: fc.nat(99), from: place, to: place, caret: place });
+type Step = typeof stepArb extends fc.Arbitrary<infer T> ? T : never;
+/** Anything in any order, or a suggestion that is taken back and made again, accepted by the other person and undone, with a few other steps between. */
+const stepsArb = fc.oneof(
+  fc.array(stepArb, { minLength: 3, maxLength: 8 }),
+  fc.tuple(stepArb, fc.constantFrom("paste" as const, "drag" as const), fc.array(fc.tuple(stepArb, fc.constantFrom("paste" as const, "delete" as const)).map(([step, kind]): Step => ({ ...step, kind })), { maxLength: 1 }), fc.array(stepArb, { maxLength: 1 })).map(([step, suggested, before, after]): Step[] => {
+    const other = step.who === ann ? ben : ann;
+    return [{ ...step, kind: suggested }, ...before, { ...step, kind: "undo" }, { ...step, kind: "redo" }, ...after, { ...step, who: other, kind: "accept" }, { ...step, kind: "undo" }];
+  }),
+);
 const pastes: readonly (readonly Block[])[] = [listAndCode, [line("x", "A"), code("c", "B")], [code("c", "B")], [line("x", "A"), line("y", "B")]];
 
 it("never takes the last of the original text away with an undo, whatever two people suggest, accept, reject and take back", () => {
   fc.assert(
-    fc.property(fc.boolean(), fc.boolean(), fc.array(stepArb, { minLength: 3, maxLength: 8 }), (inList, isBold, steps) => {
-      const lines = [line("a", "0123", isBold), line("b", "4567")];
+    fc.property(fc.boolean(), fc.boolean(), stepsArb, (inList, isBold, steps) => {
+      const lines = [line("a", "0123", isBold), line("b", "4567"), line("c", "89")];
       const session = new Session(...(inList ? [list("list", ...lines)] : lines));
       const placeOf = ([index, offset]: readonly [number, number]): Place => {
         const at = Math.floor(index * session.lines.length);
