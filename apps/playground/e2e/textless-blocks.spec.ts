@@ -56,10 +56,10 @@ for (const kind of kinds) {
 
   test.describe(`after a pasted ${kind}`, () => {
     async function pasteAtEnd(page: Page, inputMode: string): Promise<void> {
-      await openWith(page, inputMode, [paragraph("first", "First"), textless[kind], paragraph("last", "")]);
+      await openWith(page, inputMode, [paragraph("above", "First"), textless[kind], paragraph("below", "")]);
       await block(page, "x").click();
       await page.keyboard.press("ControlOrMeta+c");
-      await block(page, "last").click();
+      await block(page, "below").click();
       await page.keyboard.press("ControlOrMeta+v");
       await expect.poll(() => outline(page)).toEqual(["First", mark, mark, ""]);
       await settle(page);
@@ -92,10 +92,10 @@ for (const kind of kinds) {
     });
 
     test("typing goes between it and the rest of the text it was pasted into", async ({ page, inputMode }) => {
-      await openWith(page, inputMode, [paragraph("first", "First"), textless[kind], paragraph("last", "ab")]);
+      await openWith(page, inputMode, [paragraph("above", "First"), textless[kind], paragraph("below", "ab")]);
       await block(page, "x").click();
       await page.keyboard.press("ControlOrMeta+c");
-      await block(page, "last").click();
+      await block(page, "below").click();
       await page.keyboard.press("Home");
       await page.keyboard.press("ArrowRight");
       await page.keyboard.press("ControlOrMeta+v");
@@ -172,15 +172,15 @@ for (const kind of ["image", "divider"] as const) {
     const atStart = hasText ? typedIn("One", "QOne") : [mark, "Q"];
     const atEnd = hasText ? typedIn("Three", "ThreeQ") : [mark, "Q"];
 
-    async function selectAll(page: Page, inputMode: string): Promise<void> {
-      await openWith(page, inputMode, blocks);
-      await block(page, hasText ? "b" : "x").click();
+    async function selectAll(page: Page): Promise<void> {
       await page.keyboard.press("ControlOrMeta+a");
       await expect.poll(() => page.evaluate(() => { const { selection, doc } = window.molatDemo.a; return selection.kind === "blocks" && selection.blockIds.length === doc.blocks.length; })).toBe(true);
       await settle(page);
     }
 
     test(`a click after Mod+A decides where typing goes, with a ${kind} ${where}`, async ({ page, inputMode }) => {
+      await openWith(page, inputMode, blocks);
+      await block(page, hasText ? "b" : "x").click();
       const surface = page.locator("#pane-a .molat-view");
       /** Clicks at the height of a block: on what is in it, or right of it. */
       const clickLine = async (id: string, side: "on" | "right of"): Promise<void> => {
@@ -204,16 +204,20 @@ for (const kind of ["image", "divider"] as const) {
       const replaced = where === "last" ? [...whole.slice(0, -1), "Q"] : ["Q", ...whole.slice(1)];
       clicks.push([`on the ${kind}`, () => clickLine(id, "on"), replaced], [`beside the ${kind}`, () => clickLine(id, "right of"), replaced]);
       for (const [name, click, typed] of clicks) {
-        await selectAll(page, inputMode);
+        await selectAll(page);
         await click();
         await settle(page);
         await page.keyboard.type("Q");
         expect(await outline(page), name).toEqual(typed);
+        await page.keyboard.press("ControlOrMeta+z");
+        expect(await outline(page), name).toEqual(whole);
       }
     });
 
     test(`arrows, Home, End and page keys leave everything selected with Mod+A, with a ${kind} ${where}`, async ({ page, inputMode }) => {
-      await selectAll(page, inputMode);
+      await openWith(page, inputMode, blocks);
+      await block(page, hasText ? "b" : "x").click();
+      await selectAll(page);
       for (const [key, typed] of [["ArrowLeft", atStart], ["ArrowRight", atEnd], ["ArrowDown", atEnd], ["End", atEnd], ["PageUp", atStart], ["PageDown", atEnd], ["ArrowUp", null], ["Home", null]] as const) {
         await page.keyboard.press("ControlOrMeta+a");
         await page.keyboard.press(key);
