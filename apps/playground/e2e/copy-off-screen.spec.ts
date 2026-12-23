@@ -22,7 +22,7 @@ function selectAll(page: Page, kind: "blocks" | "text"): Promise<number> {
     const last = ids.at(-1)!;
     view.focus();
     const selection: Selection = kind === "blocks" ? { kind, blockIds: ids } : { kind, anchor: { blockId: ids[0]!, offset: 0 }, head: { blockId: last, offset: window.bench.textLength(last) } };
-    editor.apply({ ops: [], selection });
+    editor.apply({ ops: [], selectionAfter: selection, addToHistory: false });
     return document.querySelectorAll("#editor [data-molat-deferred]").length;
   }, kind);
 }
