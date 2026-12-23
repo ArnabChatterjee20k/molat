@@ -106,6 +106,46 @@ describe("<molat-editor> and refused edits", () => {
     expect(shown()).toBe("");
   });
 
+  describe("on a to-do that someone else suggested a change to, while suggesting", () => {
+    const other: Actor = { kind: "user", id: "someone-else" };
+    const item = (id: string, change: Partial<Block> = {}): Block => ({ id, type: "task_item", children: [p(`${id}-text`, id)], ...change });
+    const list: Doc = { blocks: [{ id: "list", type: "task_list", children: [item("first"), item("second", { attrs: { checked: true }, suggestion: { kind: "set", suggestion: "s1", author: other, previous: { blockType: "task_item" } } })] }] };
+
+    function suggesting() {
+      const mounted = mount(list, at("second-text", 0));
+      expect(mounted.controller.run("setSuggesting", { on: true }).ok).toBe(true);
+      const press = (key: string, more: KeyboardEventInit = {}) => {
+        const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more });
+        mounted.surface.dispatchEvent(event);
+        return event;
+      };
+      return { ...mounted, press };
+    }
+
+    it.each<[string, KeyboardEventInit, string]>([
+      ["Tab", {}, "indent"],
+      ["Enter", { ctrlKey: true }, "toggleChecked"],
+    ])("says why %s %o did nothing, and the browser does nothing else", (key, more, command) => {
+      const { controller, events, press, shown } = suggesting();
+      const before = controller.doc;
+      expect(press(key, more).defaultPrevented).toBe(true);
+      expect(controller.doc).toEqual(before);
+      expect(events).toMatchObject([{ command, code: "pending_suggestion" }]);
+      expect(shown()).toBe(events[0]!.message);
+    });
+
+    it("says why a click on the box did nothing, until the next edit", () => {
+      const { element, controller, events, send, shown } = suggesting();
+      const before = controller.doc;
+      element.querySelector<HTMLInputElement>('[data-block-id="second"] > input')!.click();
+      expect(controller.doc).toEqual(before);
+      expect(events).toMatchObject([{ command: "toggleChecked", code: "pending_suggestion" }]);
+      expect(shown()).toBe(events[0]!.message);
+      send("insertText", "x");
+      expect(shown()).toBe("");
+    });
+  });
+
   it("copes with a listener that takes the editor down", () => {
     const { element, send } = mount(movedAway, at("line", 0));
     element.addEventListener("molat-edit-refused", () => (element.controller = createEditor({ doc: { blocks: [p("other", "other")] } })));

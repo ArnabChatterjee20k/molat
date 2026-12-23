@@ -165,6 +165,41 @@ test("an image pasted into the text is uploaded and inserted at the caret with i
   await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
 });
 
+test("an image pasted from a control in a custom block's shadow root, or while an input method composes, is not uploaded", async ({ page, inputMode: mode }) => {
+  const server = await standInAssetServer(page);
+  server.release();
+  await page.goto(`/?input=${mode}#token=e2e-token`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  await caretAtEndOf(page, "start");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/chart");
+  await expect(page.getByRole("option", { name: "Chart" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  const chart = page.locator("#pane-a molat-chart");
+  await expect(chart.locator("svg").first()).toBeVisible();
+  for (const tag of ["input", "button"]) {
+    await chart.evaluate((element, tag) => {
+      const control = document.createElement(tag);
+      element.shadowRoot!.append(control);
+      control.focus();
+    }, tag);
+    await pasteImage(page, png(90, 120));
+  }
+
+  await caretAtEndOf(page, "start");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+  await pasteImage(page, png(90, 120));
+  await cdp.send("Input.insertText", { text: "に" });
+  expect(server.uploads).toEqual([]);
+
+  // The same paste in the text is.
+  await caretAtEndOf(page, "start");
+  await pasteImage(page, png(90, 120));
+  await expect.poll(() => imageAttrs(page)).toHaveLength(1);
+  expect(server.uploads).toHaveLength(1);
+});
+
 test("without somewhere to upload to, the Image popover takes a link only", async ({ page, inputMode: mode }) => {
   await page.goto(`/?input=${mode}`);
   await page.waitForFunction(() => !!window.molatDemo);

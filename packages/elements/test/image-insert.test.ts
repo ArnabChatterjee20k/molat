@@ -222,10 +222,12 @@ describe("image popover on a <molat-editor>", () => {
     const stamp = defineBlock({ type: "stamp", spec: { kind: "atom" }, element: "image-test-stamp" });
     customElements.get("image-test-stamp") ?? customElements.define("image-test-stamp", class extends HTMLElement {});
 
-    async function pasteFrom(make: () => HTMLElement) {
+    const box = defineBlock({ type: "stamp", spec: { kind: "container", children: ["paragraph"] }, element: "image-test-stamp" });
+
+    async function pasteFrom(make: () => HTMLElement, block = stamp) {
       decodesAs(8, 8);
       const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
-      const { element, editor, menu } = await mountEditor({ assets: { upload }, blocks: [stamp] });
+      const { element, editor, menu } = await mountEditor({ assets: { upload }, blocks: [block], ...(block === box ? { doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }, { id: "c1", type: "stamp", children: [{ id: "p2", type: "paragraph", content: [] }] }] } } : {}) });
       const host = element.querySelector<HTMLElement>('[data-block-id="c1"]')!;
       const inner = make();
       (host.shadowRoot ?? host.attachShadow({ mode: "open" })).append(inner);
@@ -240,6 +242,20 @@ describe("image popover on a <molat-editor>", () => {
 
     test("an image pasted into an input in its shadow root is left to that input", () => pasteFrom(() => document.createElement("input")));
     test("an image pasted from a focused button in it is left alone", () => pasteFrom(() => document.createElement("button")));
+    test("an image pasted from a button around a custom block's own text is left alone", () => pasteFrom(() => document.createElement("button"), box));
+  });
+
+  test("an image pasted while an input method composes is left alone", async () => {
+    decodesAs(8, 8);
+    const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
+    const { element, menu } = await mountEditor({ assets: { upload } });
+    const surface = element.querySelector<HTMLElement>(".molat-editor-surface")!;
+    surface.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    pasteOf(surface, { files: [png()] });
+    await settle();
+    await settle();
+    expect(upload).not.toHaveBeenCalled();
+    expect(menu.isAsking).toBe(false);
   });
 
   test("a paste of text with a picture beside it pastes the text and never uploads", async () => {
