@@ -39,7 +39,7 @@ import {
 export interface PptxExportOptions {
   /** Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected, "accepted" as if all were accepted. */
   readonly suggestions?: "original" | "accepted";
-  /** Headings at this level (1 to 6, default 1) start slides, as in the presentation element. */
+  /** Headings at this level (1 to 6) or above start slides. Default: the highest level the document has more than once, as in the presentation element. */
   readonly headingLevel?: number;
   /** Top-level blocks of this type are speaker notes, written to each slide's notes page. Default "notes". */
   readonly notesType?: string;
@@ -153,7 +153,7 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
   const written = withContentsWritten(resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original")));
   const chartFiles = await loadChartFiles(written.blocks, options.loadChartFile);
   const slides = toSlides(written, {
-    headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
+    ...(typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? { headingLevel: level } : {}),
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
   const budget: DrawingBudget = { chartFiles, charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };

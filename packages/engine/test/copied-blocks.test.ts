@@ -82,16 +82,48 @@ describe("copied blocks", () => {
     expect(taken[0]).toEqual(p("a", { text: "one", marks: [{ type: "bold" }] }));
   });
 
-  it("are null for a caret, part of a table, and text inside an unknown block", () => {
+  it("are null for a caret, text that starts or ends in a table, and text inside an unknown block", () => {
     const table = anchoredTable([["a", "b"], ["c", "d"]], "t");
     const editor = editorWith([line("x"), table, { ...callout, id: "box" }], range("x", 1, "x", 1));
     const at = (selection: Selection) => copiedBlocks(editor.doc, selection, editor.schema);
     expect(at(editor.selection)).toBeNull();
     expect(at(range("x", 0, "pa", 1))).toBeNull();
     expect(at(range("cp", 0, "cp", 2))).toBeNull();
-    expect(at({ kind: "blocks", blockIds: [table.children!.at(-1)!.children![0]!.id] })).toBeNull();
+    expect(at({ kind: "blocks", blockIds: ["a", "d"] })).toBeNull();
     expect(at({ kind: "blocks", blockIds: ["t"] })).toEqual([table]);
     expect(at(range("nowhere", 0, "x", 1))).toBeNull();
+  });
+});
+
+describe("copied cells", () => {
+  /** The labels of the cells in each row, with what they span. */
+  const rowsOf = (table: Block) =>
+    table.children!.filter((child) => child.type === "table_row").map((row) => row.children!.map(({ id, attrs }) => `${id}${attrs?.colspan ? `/c${attrs.colspan}` : ""}${attrs?.rowspan ? `/r${attrs.rowspan}` : ""}`));
+
+  it.each([
+    ["one cell", ["c"], [["c"]], 1],
+    ["a row", ["c", "d", "e"], [["c", "d", "e"]], 3],
+    ["a column", ["a", "c", "f"], [["a"], ["c"], ["f"]], 1],
+    ["cells with a merged one", ["b", "d", "e"], [["b/c2"], ["d", "e"]], 2],
+    ["cells with one over two rows", ["f", "g", "i"], [["f", "g/r2"], ["i"]], 2],
+  ])("are a table of %s, with their columns only, which another document takes", (_, ids, rows, columns) => {
+    const table = anchoredTable([["a", "b/c2"], ["c", "d", "e"], ["f", "g/r2", "h"], ["i", "j"]], "t");
+    const [copy, ...others] = copied(editorWith([table], { kind: "blocks", blockIds: ids }))!;
+    expect(others).toEqual([]);
+    expect(rowsOf(copy!)).toEqual(rows);
+    expect(copy!.children!.filter((child) => child.type === "table_column")).toHaveLength(columns);
+    const { editor, result } = pasteInNew([copy!]);
+    expect(result).toEqual({ ok: true });
+    expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+    const pasted = editor.doc.blocks.find((block) => block.type === "table")!;
+    expect(rowsOf(pasted).map((row) => row.length)).toEqual(rows.map((row) => row.length));
+    expect(JSON.stringify(pasted).match(/"text":"."/g)).toEqual(ids.map((id) => `"text":"${id}"`));
+  });
+
+  it("keep what the schema doesn't know in them", () => {
+    const table: Block = { id: "t", type: "table", children: [{ id: "k", type: "table_column" }, { id: "r", type: "table_row", children: [{ id: "cell", type: "table_cell", attrs: { column: "k" }, children: [callout, line("own")] }] }] };
+    const blocks = copied(createEditor({ doc: { blocks: [table] }, selection: { kind: "blocks", blockIds: ["cell"] } }))!;
+    expect(blocks[0]!.children![1]!.children![0]!.children!.map(withoutIds)).toEqual([callout, line("own")].map(withoutIds));
   });
 });
 

@@ -1,4 +1,5 @@
 // The fixed parts of an EPUB 3 package: container, package document, navigation document and style sheet.
+import { calloutColors } from "../callouts.ts";
 import { el, escapeText } from "../xml.ts";
 
 /** Where the package document sits; every other path below is next to it. */
@@ -98,14 +99,17 @@ export function navXml(book: BookDetails, entries: readonly NavEntry[]): string 
 }
 
 /** Kept short: readers bring their own fonts, sizes and colors, and people change them. */
-export const styleSheet = `p, h1, h2, h3, h4, h5, h6, caption { white-space: pre-wrap; }
+export const styleSheet = `p, h1, h2, h3, h4, h5, h6, caption, figcaption { white-space: pre-wrap; }
 blockquote { margin: 1em 0; padding-left: 1em; border-left: 3px solid #bfbfbf; }
+.callout { margin: 1em 0; padding-left: 1em; border-left: 3px solid; }
+${Object.entries(calloutColors).map(([tone, color]) => `.callout.${tone} { border-left-color: #${color.toLowerCase()}; }`).join("\n")}
 pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 0.5em; border: 1px solid #bfbfbf; }
 code { font-family: monospace; }
 li > p { margin: 0.25em 0; }
 ul.tasks { list-style: none; padding-left: 1em; }
 img { max-width: 100%; height: auto; }
 figure { margin: 1em 0; }
+figcaption { margin-top: 0.25em; font-size: 0.9em; }
 table { border-collapse: collapse; margin: 1em 0; }
 th, td { border: 1px solid #bfbfbf; padding: 0.25em 0.5em; vertical-align: top; }
 th { text-align: left; }

@@ -165,9 +165,9 @@ block always stays in its text. Moving a block never touches its text.
   they see at that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
   A client that only watches can still write, rarely: after a remote change, Yjs's own cleanup deletes
   markers it finds redundant, and that deletion is sent to everyone.
-- **Only strings, embeds and shared types are content.** A peer can store other kinds of item in a
-  shared text. Nothing shows them, but Yjs counts them in its indexes, so typing in such a text can
-  land in the wrong place (#808).
+- **Only strings, embedded objects and shared types are content.** A peer can store other kinds of item in
+  a shared text, or an embed that holds a string or number. Nothing shows them, and edits leave them where
+  they are. Yjs counts them in its indexes, so the binding counts them in when it writes to such a text.
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
   types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
   text at once, and both are stored. The text then shows only one, the same on every replica: the
@@ -422,6 +422,9 @@ is about 120 bytes for each removed container (#775).
   otherwise what shows beside that block would go along with it, or out of its list (#991).
 - Undoing the removal writes the container anew, without the mark, and what others put in it is in it again. So is a
   block of its own that someone else removed at the same time and put back: the undo moves it in as it is by then.
+- An undo that puts a container back removes what is still stored in it but shown to nobody, such as an item two people
+  emptied together. The containers among that stay in the same way: someone else can be moving a block into one.
+  Blocks with text or other content stay too, and show there or in the nearest place that takes them: nobody removed them.
 - Blocks that were in the container when it was removed are deleted. Text someone types into one of those at the same
   time stays hidden: the removal wins.
 

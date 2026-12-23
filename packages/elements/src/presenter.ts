@@ -1,12 +1,11 @@
-import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Block, BlockDefinition, Doc, EditorChange, EditorController } from "@molat/engine";
-import { slideTitleText, toSlides, type Slide } from "@molat/present";
+import { slideTitleText, type Slide } from "@molat/present";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts";
 import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
 import { isKeyOfControl } from "./slide-controls.ts";
-import { clampIndex, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
+import { clampIndex, fitSlide, indexOfSlide, slidesFor, slideStep } from "./slide-frame.ts";
 import { linkedSlide } from "./slide-link.ts";
 
 /** How long the presenter window trusts its own move over what the deck last said. */
@@ -99,7 +98,7 @@ export class MolatPresenter extends EditorElement {
 
   /** Shows the slide at `index` (from 0), or the slide with that id, here and on the audience screen. */
   goTo(target: number | string): void {
-    const index = typeof target === "number" ? (Number.isFinite(target) ? Math.trunc(target) : -1) : this.#slides.findIndex((slide) => slide.id === target);
+    const index = typeof target === "number" ? (Number.isFinite(target) ? Math.trunc(target) : -1) : indexOfSlide(this.#slides, target);
     if (index < 0 && typeof target === "string") return;
     const next = clampIndex(index, this.#slides.length);
     const slide = this.#slides[next];
@@ -241,7 +240,7 @@ export class MolatPresenter extends EditorElement {
     if (change && !change.docChanged) return;
     const previous = this.#slides[this.#index];
     this.#readDoc();
-    const kept = previous ? this.#slides.findIndex((slide) => slide.id === previous.id) : -1;
+    const kept = previous ? indexOfSlide(this.#slides, previous.id) : -1;
     this.#index = clampIndex(kept >= 0 ? kept : this.#index, this.#slides.length);
     this.#render();
   }
@@ -254,7 +253,7 @@ export class MolatPresenter extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(withContentsWritten(withSuggestionsResolved(doc, "original")), { headingLevel: headingLevel(this), notesType: notesType(this) });
+    this.#slides = slidesFor(this, doc);
   }
 
   #connectChannel(): void {
@@ -277,7 +276,7 @@ export class MolatPresenter extends EditorElement {
     // The deck's answer to our own move, if it declined it, settles that move at once.
     if (pending && pending.id !== message.id && message.declined !== pending.id && Date.now() < pending.until) return;
     this.#pending = null;
-    const index = this.#slides.findIndex((slide) => slide.id === message.id);
+    const index = indexOfSlide(this.#slides, message.id);
     const next = index >= 0 ? index : clampIndex(message.index, this.#slides.length);
     if (next === this.#index || !this.#slides[next]) return;
     this.#index = next;
