@@ -4,12 +4,52 @@ import type { DeltaOp } from "./segments.ts";
 import type { ItemPart, UnheardChanges } from "./unheard-changes.ts";
 
 /**
- * Whether a shared text shows this content: strings, embeds and shared types, as in Yjs's own
- * `toDelta`. A peer can store other kinds in a text (`ContentAny`, `ContentJSON`, `ContentBinary`,
- * `ContentDoc`). Yjs counts those in its indexes, but nothing shows them.
+ * Whether a shared text shows this content: strings, embedded objects and shared types. A peer can store
+ * other kinds in a text (`ContentAny`, `ContentJSON`, `ContentBinary`, `ContentDoc`, or an embed that holds
+ * a string or number). Yjs counts those in its indexes, but nothing shows them.
  */
 export const isShownContent = (content: Y.Item["content"]): content is Y.ContentString | Y.ContentEmbed | Y.ContentType =>
-  content instanceof Y.ContentString || content instanceof Y.ContentEmbed || content instanceof Y.ContentType;
+  content instanceof Y.ContentString || (content instanceof Y.ContentEmbed && typeof content.embed === "object") || content instanceof Y.ContentType;
+
+/** The shared texts found to hold content that nothing shows. Hardly any does, and only in those do places differ from Yjs's. */
+const withHidden = new WeakSet<Y.Text>();
+
+/** Notes an item read in a shared text that isn't shown, for `inYjsIndexes`. */
+export function noteHidden(text: Y.Text, item: Y.Item): void {
+  if (item.countable && !item.deleted) withHidden.add(text);
+}
+
+/** A delta whose places leave out the content nothing shows, in Yjs's own indexes, which count it. That content stays where it is. */
+export function inYjsIndexes(text: Y.Text, delta: readonly DeltaOp[]): readonly DeltaOp[] {
+  if (!withHidden.has(text)) return delta;
+  const out: DeltaOp[] = [];
+  let item = text._start;
+  /** How much of `item` the delta is past. */
+  let past = 0;
+  for (const op of delta) {
+    if ("insert" in op) {
+      out.push(op);
+      continue;
+    }
+    const over = (length: number): DeltaOp => ("delete" in op ? { delete: length } : { ...op, retain: length });
+    let left = "delete" in op ? op.delete : op.retain;
+    while (left > 0 && item !== null) {
+      const length: number = item.countable && !item.deleted ? item.length : 0;
+      if (length > 0 && !isShownContent(item.content)) out.push({ retain: length });
+      else if (length > 0) {
+        const taken = Math.min(left, length - past);
+        out.push(over(taken));
+        left -= taken;
+        past += taken;
+        if (past < length) break;
+      }
+      item = item.right;
+      past = 0;
+    }
+    if (left > 0) out.push(over(left));
+  }
+  return out;
+}
 
 /**
  * What a transaction changed in a shared text, like Yjs's `event.delta`, but only read. Yjs's own also
@@ -68,7 +108,7 @@ function deltaFrom(text: Y.Text, partsOf: (item: Y.Item) => readonly ItemPart[])
         else push({ insert: content.getContent()[0] as object }, after);
       } else if (wasThere && item.deleted) push({ delete: to - from }, changed);
       else if (wasThere) push({ retain: to - from }, changed);
-    }
+    } else noteHidden(text, item);
   };
   for (let item = text._start; item !== null; item = item.right) for (const part of partsOf(item)) take(item, part);
   while (delta.length > 0) {

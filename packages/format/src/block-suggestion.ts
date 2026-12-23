@@ -31,13 +31,21 @@ function isAcceptable(value: unknown): value is BlockSuggestion {
  * The drafts without suggestions on blocks: each block stays as it is, and the empty blocks that only keep a moved
  * block's former place go, with the containers left holding nothing else. Drafts nest at most `maxDepth` levels.
  */
-export function withoutBlockSuggestions(drafts: readonly Draft[]): Draft[] {
+export function withoutBlockSuggestions(drafts: readonly Draft[]): readonly Draft[] {
+  return haveSuggestion(drafts) ? droppingSuggestions(drafts) : drafts;
+}
+
+function haveSuggestion(drafts: readonly Draft[]): boolean {
+  return drafts.some((draft) => draft.suggestion !== undefined || (draft.children !== undefined && haveSuggestion(draft.children)));
+}
+
+function droppingSuggestions(drafts: readonly Draft[]): Draft[] {
   return drafts.flatMap((draft): Draft[] => {
     // A draft has the fields of a block that tell a former place.
     if (draft.suggestion && isFormerPlace(draft as unknown as Block)) return [];
     const { suggestion: _dropped, ...rest } = draft;
     if (!draft.children?.length) return [rest];
-    const children = withoutBlockSuggestions(draft.children);
+    const children = droppingSuggestions(draft.children);
     return children.length === 0 ? [] : [{ ...rest, children }];
   });
 }

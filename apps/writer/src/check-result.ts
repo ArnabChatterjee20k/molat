@@ -138,7 +138,7 @@ export function parseCheckResult(answer: string, activeSkills: readonly string[]
 }
 
 /** Why an edit was not applied. */
-export type SkipReason = "block_not_found" | "not_a_text_block" | "not_checked" | "block_changed" | "find_not_found" | "find_not_unique" | "overlaps_suggestion" | "rejected";
+export type SkipReason = "block_not_found" | "not_a_text_block" | "not_checked" | "block_changed" | "find_not_found" | "find_not_unique" | "overlaps_suggestion" | "not_asked" | "rejected";
 
 export interface AppliedEdit {
   readonly suggestion: string;
@@ -162,6 +162,8 @@ export interface ApplyCheckOptions {
   readonly actor: Actor;
   /** The hash (`blockHash`) of each block the model was shown, taken when the check started. Edits to any other block, or to a block that changed since, are skipped. */
   readonly shown: ReadonlyMap<BlockId, string>;
+  /** Whether the check may change the words [from, to) of a block. Without it, any. */
+  readonly mayChange?: (blockId: BlockId, from: number, to: number) => boolean;
   /** Keeps what a suggestion carries beside the document (its reason, alternatives, skill and kind). */
   readonly saveDetails: (suggestion: string, details: { reason: string; alternatives: readonly string[]; skill?: string; kind: CheckKind }) => Promise<unknown>;
 }
@@ -217,6 +219,10 @@ export async function applyCheckEdits(controller: EditorController, edits: reado
       continue;
     }
     const to = from + edit.find.length;
+    if (options.mayChange && !options.mayChange(edit.blockId, from, to)) {
+      skip("not_asked");
+      continue;
+    }
     const covered = sliceContent(block.content, from, to);
     if (hasSuggestionMark(covered)) {
       skip("overlaps_suggestion");

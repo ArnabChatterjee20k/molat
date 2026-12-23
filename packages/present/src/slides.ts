@@ -25,8 +25,9 @@ export interface Slide {
 
 export interface SlideOptions {
   /**
-   * Headings at this level or above start a new slide (1: only H1, 2: H1 and H2). Default 1.
-   * Headings below it stay in the body.
+   * Headings at this level or above start a new slide (1: only H1, 2: H1 and H2). Headings below it stay in the
+   * body. Default: the highest level that more than one top-level heading has, so a document with one title and
+   * several H2 sections gives a title slide and a slide for each section; 1 when no level has more than one.
    */
   readonly headingLevel?: number;
   /** Whether a horizontal rule starts a new slide. Default true. */
@@ -37,15 +38,16 @@ export interface SlideOptions {
 
 /**
  * Splits a document into slides, as it is without its pending suggestions: nobody has accepted them yet, so the
- * audience doesn't see them. For a deck with all of them made, pass `withSuggestionsResolved(doc, "accepted")`. A heading at `headingLevel` or above, or a horizontal rule, starts
- * a slide; the heading becomes its title. Blocks before the first split form a slide without a title.
+ * audience doesn't see them. For a deck with all of them made, pass `withSuggestionsResolved(doc, "accepted")`. A heading at `headingLevel`
+ * or above (by default the highest level the document has more than once), or a horizontal rule, starts a slide; the heading becomes its title. Blocks before the first split form a slide without a title.
  * Only top-level blocks split. The audience never gets a blank slide: rules with nothing after them
  * join the slide before, and notes with nothing to show join the next slide (the previous one at the
  * end). A document with nothing on screen at all gives one slide that holds every block.
  * Linear in the document, so it suits very large documents.
  */
 export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
-  const headingLevel = options.headingLevel ?? 1;
+  const { blocks } = withSuggestionsResolved(doc, "original");
+  const headingLevel = options.headingLevel ?? splitLevelOf(blocks);
   if (!Number.isInteger(headingLevel) || headingLevel < 1 || headingLevel > 6) {
     throw new RangeError(`headingLevel must be an integer from 1 to 6, got ${String(headingLevel)}`);
   }
@@ -55,7 +57,7 @@ export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
   // First pass: split as written. A part can hold only rules and notes, which shows nothing.
   const parts: OpenSlide[] = [];
   let current = openSlide();
-  for (const block of withSuggestionsResolved(doc, "original").blocks) {
+  for (const block of blocks) {
     if (isSplitHeading(block, headingLevel)) {
       // A rule followed straight by a heading starts one slide, not an empty one and then another.
       if (current.title || current.body.length > 0 || current.notes.length > 0) {
@@ -135,11 +137,21 @@ function openSlide(): OpenSlide {
   return { title: null, body: [], notes: [], blockIds: [] };
 }
 
-/** Whether a heading starts a slide at this level. A missing or invalid level reads as 1. */
+/** The level that starts slides when none is given: the highest that more than one of these top-level headings has, else 1. */
+export function splitLevelOf(blocks: readonly Block[]): number {
+  const counts = [0, 0, 0, 0, 0, 0];
+  for (const block of blocks) if (block.type === "heading") counts[levelOf(block) - 1]!++;
+  const repeated = counts.findIndex((count) => count > 1);
+  return repeated === -1 ? 1 : repeated + 1;
+}
+
+/** Whether a heading starts a slide at this level. */
 export function isSplitHeading(block: Block, headingLevel: number): boolean {
-  if (block.type !== "heading") return false;
+  return block.type === "heading" && levelOf(block) <= headingLevel;
+}
+
+/** A heading's level. A missing or invalid one reads as 1, the schema's default. */
+function levelOf(block: Block): number {
   const level = block.attrs?.level;
-  // The schema's default level is 1; a missing or invalid level reads as that.
-  const effective = typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1;
-  return effective <= headingLevel;
+  return typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1;
 }

@@ -94,6 +94,20 @@ describe("text joined into a block that is gone", () => {
   });
 });
 
+it("a line that shows text from a join keeps it when someone else joins the start of that text, and that line is removed (#1223)", () => {
+  const session = new Session(2, four);
+  session.join(0, "c");
+  session.remove(1, "b");
+  session.deliver(1);
+  expect(shown(session.blocks(1))).toEqual(["a:one", "c:three", "d:four"]);
+  // Its text is still under the boundary of b, which the other person takes away.
+  session.edit(1, { type: "move_block", blockId: "c", parentId: null, index: 2, from: { parentId: null, index: 1 } });
+  session.join(0, "b");
+  session.remove(1, "a");
+  session.sync();
+  expect(shown(session.blocks(0))).toEqual(["d:four", "c:three"]);
+});
+
 // Known gaps while someone types in the block being joined (#1067).
 it("a block that shows again keeps its place when someone presses Enter at its start", () => {
   const session = new Session(2, four);
@@ -261,6 +275,18 @@ describe("no history of joins, splits, moves, removals and new blocks loses text
       { person: 1, kind: "remove", at: 5, to: 0 },
       { person: 2, kind: "remove", at: 9, to: 0 },
       { person: 1, kind: "join", at: 20, to: 0 },
+    ]],
+    ["the line a joined block's text went to is split and removed (#1223)", 2, [
+      { person: 0, kind: "join", at: 2, to: 0 },
+      { person: 1, kind: "join", at: 7, to: 0 },
+      { person: 1, kind: "split", at: 2, to: 6 },
+      { person: 1, kind: "remove", at: 13, to: 0 },
+      { person: 1, kind: "deliver", at: 0, to: 0 },
+      { person: 1, kind: "move", at: 4, to: 1 },
+      { person: 1, kind: "split", at: 0, to: 0 },
+      { person: 0, kind: "join", at: 1, to: 0 },
+      { person: 0, kind: "join", at: 0, to: 0 },
+      { person: 1, kind: "remove", at: 13, to: 0 },
     ]],
   ])("loses nothing when %s", (_, people, history) => {
     expect(lostWords(people, history, [0])).toEqual([]);

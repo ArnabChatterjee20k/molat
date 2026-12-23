@@ -7,6 +7,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { applyOperation, commandNames, createEditor, createState, defaultSchema, defineBlock, fail, findBlock, findBlockSuggestions, findPlace, invertOperations, ok, runCommand } from "../src/index.ts";
 import type { Actor, Block, BlockCommandContext, BlockId, Doc, Editor, EditorState, Operation, Selection } from "../src/index.ts";
 import { runOperation, startRun } from "../src/apply-operation.ts";
+import { dropUnusedBytes } from "../src/block-id.ts";
 import { blockOf, nextBlock, nextTextBlock, peekBlock, peekSiblings, previousBlock, previousTextBlock, shellOf, siblingsOf } from "../src/doc-index.ts";
 import type { DocView } from "../src/doc-index.ts";
 import { contentLength } from "../src/inline.ts";
@@ -164,10 +165,14 @@ function editorKeeping(doc: Doc, keeper: Keeper, choose: Chooser): Editor {
 function outcomeOf(state: EditorState, name: string, args: Record<string, unknown> | undefined, isSuggesting: boolean, isCopying: boolean): unknown {
   let count = 0;
   const ids = vi.spyOn(globalThis.crypto, "getRandomValues").mockImplementation((bytes) => {
-    count++;
-    for (let i = 0; i < 4; i++) (bytes as Uint8Array)[i] = Math.floor(count / 36 ** i) % 36;
+    // Each id takes 8 bytes.
+    for (let at = 0; at < bytes!.byteLength; at += 8) {
+      count++;
+      for (let i = 0; i < 8; i++) (bytes as Uint8Array)[at + i] = Math.floor(count / 36 ** i) % 36;
+    }
     return bytes;
   });
+  dropUnusedBytes();
   const { has } = Set.prototype;
   const copying = isCopying
     ? vi.spyOn(Set.prototype, "has").mockImplementation(function (this: Set<unknown>, item: unknown) {
@@ -182,6 +187,7 @@ function outcomeOf(state: EditorState, name: string, args: Record<string, unknow
   } finally {
     copying?.mockRestore();
     ids.mockRestore();
+    dropUnusedBytes();
   }
 }
 

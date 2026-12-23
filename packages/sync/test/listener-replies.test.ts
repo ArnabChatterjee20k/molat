@@ -124,6 +124,27 @@ describe("a listener answers someone else's change with more than one edit", () 
     expectSame();
   });
 
+  it("both write in the right place after an app's answers put something in the text that isn't shown", () => {
+    const { peer, editors, shared, deliver, expectSame } = open([p("a", "one")], () => {});
+    let isAnswered = false;
+    shared.on("afterTransaction", () => {
+      if (isAnswered) return;
+      isAnswered = true;
+      const text = [...shared.getMap("texts").values()][0] as Y.Text;
+      // After the block's boundary. A number as an embed counts in Yjs's places, but nothing shows it.
+      shared.transact(() => text.insertEmbed(1, 5 as never));
+      shared.transact(() => text.insert(1, "P"));
+    });
+    make(peer, { command: "insertText", args: { text: "x" }, line: 0, offset: 0 });
+    deliver();
+    expect(texts(editors[0])).toEqual(["Pxone"]);
+    make(editors[1], { command: "insertText", args: { text: "Q" }, line: 0, offset: 3 });
+    make(editors[0], { command: "deleteBackward", line: 0, offset: 2 });
+    deliver();
+    expect(texts(editors[1])).toEqual(["PoQne"]);
+    expectSame();
+  });
+
   const edits = fc.constantFrom<[string, Record<string, unknown>?]>(
     ["insertText", { text: "ab" }],
     ["insertText", { text: "c" }],

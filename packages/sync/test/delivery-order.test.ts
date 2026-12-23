@@ -995,6 +995,16 @@ describe("several peers' updates delivered in any order (property)", () => {
       [edit(0, "nest", 1), edit(1, "remove", 1), deliver(0, 0), edit(2, "remove", 1), edit(2, "undo")],
       ["L0 bullet_list: a list_item 'a'", "L1 task_list: b task_item 'b' [n0l bullet_list: n0 list_item 'n0'], c task_item 'c'", "L2 ordered_list: e list_item 'e'"],
     ],
+    [
+      "an item beside the one whose list, removed by someone else, it was put in stays in its list when that one is moved to a list of another kind (#991)",
+      [edit(2, "nest"), deliver(0, 0), edit(0, "move", 2, 1), edit(2, "undo"), deliver(0, 0), edit(0, "move", 0, 1)],
+      ["L0 bullet_list: b list_item 'b'", "L1 task_list: a task_item 'a', c task_item 'c'", "L2 ordered_list: e list_item 'e'"],
+    ],
+    [
+      "an item added to a list someone else removed stays when the item that list was in is moved to a list of another kind (#991)",
+      [edit(1, "nest", 2), deliver(2, 0), edit(2, "retype", 1, 2), deliver(0, 0), deliver(0, 0), edit(0, "insert", 0, 2), edit(1, "undo"), edit(0, "nest"), deliver(0, 0), edit(0, "move", 3)],
+      ["L0 bullet_list: c list_item 'c', a list_item 'a' [n7l bullet_list: n7 list_item 'n7']", "L1 task_list: b task_item 'b', n5 task_item 'n5'", "L2 ordered_list: e list_item 'e'"],
+    ],
   ])("%s", (_name, steps, lists) => {
     expect(listsOf(play(steps).doc.blocks)).toEqual(lists);
   });

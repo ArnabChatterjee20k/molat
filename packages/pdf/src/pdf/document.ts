@@ -126,7 +126,7 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
     contents.push(ops.join("\n"));
   });
 
-  const fontIds = await writeFonts(file, input.faces);
+  const fontIds = await writeFonts(file, input.faces, (image) => writeImage(file, image));
   const imageIds = await writeImages(file, input.images, input.onImageUnreadable);
 
   let resources = "<<";
@@ -281,33 +281,37 @@ async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnr
       image = unreadableImage;
       onUnreadable?.(index);
     }
-    const id = file.allocate();
-    const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${image.kind === "jpeg" ? 8 : image.bitsPerComponent}`;
-    if (image.kind === "png-data") {
-      // The PNG's zlib data as it is; the predictor tells the reader to undo PNG row filters.
-      const space = image.palette ? indexedSpace(image.palette) : image.colors === 1 ? "/DeviceGray" : "/DeviceRGB";
-      const parms = `<</Predictor 15 /Colors ${image.colors} /BitsPerComponent ${image.bitsPerComponent} /Columns ${image.width}>>`;
-      file.setStream(id, `${size} /ColorSpace ${space} /Filter /FlateDecode /DecodeParms ${parms}`, image.data);
-    } else if (image.kind === "jpeg") {
-      const space = image.components === 1 ? "/DeviceGray" : image.components === 3 ? "/DeviceRGB" : "/DeviceCMYK";
-      const decode = image.isInverted ? " /Decode [1 0 1 0 1 0 1 0]" : "";
-      file.setStream(id, `${size} /ColorSpace ${space}${decode} /Filter /DCTDecode`, image.bytes);
-    } else {
-      // Samples and alpha are deflated at the same time, on separate threads where the platform has them.
-      const soft = image.alpha ? softMask(image.alpha, image.width, image.height) : null;
-      const [samples, alpha] = await Promise.all([deflate(image.samples), soft ? deflate(soft.bytes) : null]);
-      let mask = "";
-      if (soft && alpha) {
-        const maskId = file.allocate();
-        file.setStream(maskId, ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${soft.bits} /ColorSpace /DeviceGray /Filter /FlateDecode`, alpha);
-        mask = ` /SMask ${ref(maskId)}`;
-      }
-      const space = image.palette ? indexedSpace(image.palette) : image.components === 1 ? "/DeviceGray" : "/DeviceRGB";
-      file.setStream(id, `${size} /ColorSpace ${space}${mask} /Filter /FlateDecode`, samples);
-    }
-    ids.push(id);
+    ids.push(await writeImage(file, image));
   }
   return ids;
+}
+
+async function writeImage(file: PdfFile, image: PdfImage): Promise<number> {
+  const id = file.allocate();
+  const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${image.kind === "jpeg" ? 8 : image.bitsPerComponent}`;
+  if (image.kind === "png-data") {
+    // The PNG's zlib data as it is; the predictor tells the reader to undo PNG row filters.
+    const space = image.palette ? indexedSpace(image.palette) : image.colors === 1 ? "/DeviceGray" : "/DeviceRGB";
+    const parms = `<</Predictor 15 /Colors ${image.colors} /BitsPerComponent ${image.bitsPerComponent} /Columns ${image.width}>>`;
+    file.setStream(id, `${size} /ColorSpace ${space} /Filter /FlateDecode /DecodeParms ${parms}`, image.data);
+  } else if (image.kind === "jpeg") {
+    const space = image.components === 1 ? "/DeviceGray" : image.components === 3 ? "/DeviceRGB" : "/DeviceCMYK";
+    const decode = image.isInverted ? " /Decode [1 0 1 0 1 0 1 0]" : "";
+    file.setStream(id, `${size} /ColorSpace ${space}${decode} /Filter /DCTDecode`, image.bytes);
+  } else {
+    // Samples and alpha are deflated at the same time, on separate threads where the platform has them.
+    const soft = image.alpha ? softMask(image.alpha, image.width, image.height) : null;
+    const [samples, alpha] = await Promise.all([deflate(image.samples), soft ? deflate(soft.bytes) : null]);
+    let mask = "";
+    if (soft && alpha) {
+      const maskId = file.allocate();
+      file.setStream(maskId, ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${soft.bits} /ColorSpace /DeviceGray /Filter /FlateDecode`, alpha);
+      mask = ` /SMask ${ref(maskId)}`;
+    }
+    const space = image.palette ? indexedSpace(image.palette) : image.components === 1 ? "/DeviceGray" : "/DeviceRGB";
+    file.setStream(id, `${size} /ColorSpace ${space}${mask} /Filter /FlateDecode`, samples);
+  }
+  return id;
 }
 
 /** Nests an entry under the last entry of a lower level, the way headings nest. */
