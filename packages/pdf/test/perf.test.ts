@@ -85,13 +85,11 @@ async function referenceWork(bytes: Uint8Array): Promise<number> {
 
 /**
  * The reference's ns a byte on the slowest CI runner on record, derived rather than measured: the slowest format read
- * 15.6 ns a unit there (#213, no reference was timed on that run), and read at most 0.28 references a unit on CI
- * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The report scales the slowest format to it. The report itself
- * uses the per-round median, which reads lower than the fastest-of-rounds ratio, so 56 is a little loose: fitted the same
- * way (15.6 ÷ 0.22, about 71) the worst CI median so far (0.223) gives about 9.5 s at maxImageWork on that runner, about
- * 5% under 10 s. Nothing asserts this (#326); it is the figure the log line reports.
+ * 15.6 ns a unit there (#213, no reference was timed on that run), and takes about 0.22 references a unit by the method
+ * below (#231), so 15.6 ÷ 0.22 = 71. The report scales the slowest format to it. Nothing asserts this (#326); it is the
+ * figure the log line reports.
  */
-const slowRunnerReferenceNs = 56;
+const slowRunnerReferenceNs = 71;
 
 describe("performance", () => {
   it("reports how long maxImageWork units of the slowest format, or of a mix, would take (10 s is the target; not asserted)", async () => {
@@ -135,9 +133,10 @@ describe("performance", () => {
     // slows some samples of each format, not every sample of one, and no run always follows the same one.
     const fastest = runs.map(() => Infinity);
     let fastestReference = Infinity;
-    // Per round, the processor time a run took for a unit over what the reference took for a byte, each added up over a
-    // few samples of the two in turn (the mixed document runs long enough for one). Real time also counts waiting for a
-    // busy processor, which moved the ratio up to 5x between rounds on CI (#231).
+    // Per round, the least processor time a run took for a unit over the least the reference took for a byte, from samples
+    // of the two in turn (one of the mixed document, which takes longest). Real time also counts waiting for a busy
+    // processor, which moved the ratio up to 5x between rounds on CI (#231). The least, because Node's own threads
+    // (memory being cleared up) add a lot to some samples, more so in Node 24.
     const samplesOf = (index: number) => (process.env.CI && index > 0 ? 3 : 1);
     const ratios: number[][] = runs.map(() => []);
     const order = runs.map((_, index) => index);
@@ -149,16 +148,16 @@ describe("performance", () => {
         [order[i], order[j]] = [order[j]!, order[i]!];
       }
       for (const index of order) {
-        let cpuMs = 0;
-        let referenceCpuMs = 0;
+        let cpuMs = Infinity;
+        let referenceCpuMs = Infinity;
         // Untimed: clearing up the memory of the run before would count here.
         await referenceWork(referenceBytes);
         for (let sample = 0; sample < samplesOf(index); sample++) {
           const reference = await timed(() => referenceWork(referenceBytes));
           const run = await timed(runs[index]!.run);
           if (round === 0) continue;
-          referenceCpuMs += reference.cpuMs;
-          cpuMs += run.cpuMs;
+          referenceCpuMs = Math.min(referenceCpuMs, reference.cpuMs);
+          cpuMs = Math.min(cpuMs, run.cpuMs);
           fastestReference = Math.min(fastestReference, reference.ms);
           fastest[index] = Math.min(fastest[index]!, run.ms);
         }
@@ -180,9 +179,11 @@ describe("performance", () => {
     // reference's speed on the slowest runner on record: the runner's own speed drops out, and the figure is
     // seconds of real time on that runner. A regression in flate.ts would slow the reference and the formats
     // together and partly cancel here; flate.ts is a thin wrapper over the platform's zlib, so that risk is low.
-    const medianRatios = ratios.map(median);
+    // One sample a round is too few to judge the mixed document by, so it counts only where the formats aren't timed.
+    const judged = ratios.length > 1 ? ratios.slice(1) : ratios;
+    const medianRatios = judged.map(median);
     const slowestRatio = Math.max(...medianRatios);
-    const perRound = ratios[medianRatios.indexOf(slowestRatio)]!.map((ratio) => ratio.toFixed(3)).join(" ");
+    const perRound = judged[medianRatios.indexOf(slowestRatio)]!.map((ratio) => ratio.toFixed(3)).join(" ");
     const slowestOnSlowRunner = slowestRatio * slowRunnerReferenceNs;
     console.log(`reference: ${referenceNs.toFixed(2)} ns a byte (fastest round); slowest format, median of per-round ratios: ${slowestRatio.toFixed(3)} references a unit (rounds: ${perRound}); ${slowestOnSlowRunner.toFixed(1)} ns a unit on the slow runner, so maxImageWork would take ${((maxImageWork * slowestOnSlowRunner) / 1e9).toFixed(1)} s there`);
     // Report-only (#326): runner noise moved this estimate by 3x between clean CI runs (8.4 s to 16.4 s), so no bound
