@@ -30,6 +30,7 @@ export {
   type SortSpec,
   type Stacking,
 } from "./spec.ts";
+export { type ChartDrawing, chartDrawing, type DrawingStep, type DrawnShape, type DrawnText } from "./drawing.ts";
 export { chartSizeIn, type RenderedChart, renderChart, type RenderOptions } from "./render.ts";
 export type { ChartHover, HoverColumn, HoverLine, HoverMark } from "./render/frame.ts";
 export { type ChartSuggestion, suggestChart } from "./suggest.ts";

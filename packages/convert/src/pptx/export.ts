@@ -1,5 +1,6 @@
 // Molat Doc → .pptx (PresentationML, ECMA-376 transitional). Slides come from toSlides: one per
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
+import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
 import { isTextRun, withSuggestionsResolved } from "@molat/engine";
@@ -7,6 +8,10 @@ import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
+import { chartTitle, maxCharts } from "../docx/chart.ts";
+import { chartXml, renderedChart } from "./chart.ts";
+import { gap, halves, placeFigures, type Box } from "./layout.ts";
+import { characterWidth, slideTable, tableHeight, tableXml, type CellText, type SlideTable } from "./table.ts";
 import {
   bodyBox,
   contentTypesXml,
@@ -60,7 +65,14 @@ const bodySize = 2400;
 const codeSize = 2000;
 const notesSize = 1200;
 const headingSizes = [3600, 3200, 2800, 2400, 2400, 2400];
-const gap = 228600;
+/** EMU in a hundredth of a point. */
+const emuPerSizeUnit = 127;
+/** Space above each paragraph, in hundredths of a point. */
+const spaceBefore = 600;
+/** What one deck draws of charts and tables; past it a chart is written as its title and a table as lines of text. */
+const maxChartShapes = 5_000;
+const maxChartCsvLength = 1_000_000;
+const maxTableSlots = 5_000;
 
 type ImagePart = { readonly kind: "embedded"; readonly target: string } | { readonly kind: "linked"; readonly target: string };
 
@@ -101,29 +113,42 @@ interface TextLine {
   readonly isQuote: boolean;
 }
 
+/** A picture, a chart or a table on a slide, in document order. */
+type SlideFigure = { readonly kind: "image" | "chart"; readonly block: Block } | { readonly kind: "table"; readonly table: SlideTable<TextLine> };
+
 interface SlideContent {
   readonly lines: TextLine[];
-  readonly images: Block[];
+  readonly figures: SlideFigure[];
+}
+
+/** What is left of the deck's limits on charts and tables. */
+interface DrawingBudget {
+  charts: number;
+  chartShapes: number;
+  chartCsvLength: number;
+  tableSlots: number;
 }
 
 /** Writes a Molat document as a .pptx file, one slide per heading at `headingLevel` or horizontal rule. */
 export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
   const level = options.headingLevel;
-  const slides = toSlides(withSuggestionsResolved(doc, options.suggestions ?? "original"), {
+  // A chart that follows a table is drawn with the table's data as it is now.
+  const slides = toSlides(resolveChartSources(withSuggestionsResolved(doc, options.suggestions ?? "original")), {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
-  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize), notes: flatten(slide.notes, notesSize) }));
+  const budget: DrawingBudget = { charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
+  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(slide.notes, notesSize, null) }));
   const ctx: PackageContext = { images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
-    contents.flatMap((content) => content.body.images),
+    contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),
     ctx,
     options.loadImage ?? fromDataUrl,
   );
 
   const parts: Record<string, string> = {};
   // A deck with nothing in it still opens, as one empty slide.
-  const deck = contents.length > 0 ? contents : [{ slide: null, body: { lines: [], images: [] }, notes: { lines: [], images: [] } }];
+  const deck = contents.length > 0 ? contents : [{ slide: null, body: { lines: [], figures: [] }, notes: { lines: [], figures: [] } }];
   const notesSlides: number[] = [];
   const presentationRels = new PartRelationships();
   presentationRels.add(relTypes.slideMaster, "slideMasters/slideMaster1.xml");
@@ -193,12 +218,13 @@ interface Frame {
 }
 
 /**
- * Flattens blocks into paragraphs and pictures. It walks with its own stack, so deep nesting can't
- * overflow the call stack; indents stop growing past PowerPoint's nine levels.
+ * Flattens blocks into paragraphs and figures. It walks with its own stack, so deep nesting can't
+ * overflow the call stack; indents stop growing past PowerPoint's nine levels. Without a budget (speaker notes,
+ * a table's cells) charts and tables are written as text.
  */
-function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
+function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudget | null): SlideContent {
   const lines: TextLine[] = [];
-  const images: Block[] = [];
+  const figures: SlideFigure[] = [];
   const stack: Frame[] = [];
   const pushAll = (children: readonly Block[], frame: Omit<Frame, "block" | "bullet">) => {
     for (let i = children.length - 1; i >= 0; i--) stack.push({ ...frame, block: children[i]!, bullet: null });
@@ -222,8 +248,24 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
         line(block.content ?? [], { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
       case "image":
-        images.push(block);
+        figures.push({ kind: "image", block });
         break;
+      case "chart":
+        if (budget && spendOnChart(block, budget)) figures.push({ kind: "chart", block });
+        else line([{ text: chartTitle(block) }]);
+        break;
+      case "table": {
+        const pictures: SlideFigure[] = [];
+        const table = budget && slideTable<TextLine>(block, budget.tableSlots, (cell) => cellText(cell, pictures));
+        if (!table) {
+          pushAll(block.children ?? [], { left, level, isQuote });
+          break;
+        }
+        budget.tableSlots -= table.grid.columnCount * table.grid.rows.length;
+        if (table.grid.caption?.content?.length) line(table.grid.caption.content, { isBold: true });
+        figures.push({ kind: "table", table }, ...pictures);
+        break;
+      }
       case "horizontal_rule":
         break;
       case "blockquote":
@@ -261,7 +303,44 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
         else if (block.children) pushAll(block.children, { left, level, isQuote });
     }
   }
-  return { lines, images };
+  return { lines, figures };
+}
+
+/** Whether the chart can be drawn within what is left of the budget, which it then takes. */
+function spendOnChart(block: Block, budget: DrawingBudget): boolean {
+  const length = typeof block.attrs?.csv === "string" ? block.attrs.csv.length : 0;
+  if (budget.charts <= 0 || budget.chartShapes <= 0 || length > budget.chartCsvLength) return false;
+  budget.charts--;
+  budget.chartCsvLength -= length;
+  const chart = renderedChart(block);
+  if (!chart) return false;
+  const shapes = chart.svg.match(/<(?:rect|circle|line|path|text)\b/g)?.length ?? 0;
+  const fits = shapes <= budget.chartShapes;
+  // A chart that doesn't fit ends the budget, so the ones after it cost nothing.
+  budget.chartShapes = fits ? budget.chartShapes - shapes : 0;
+  return fits;
+}
+
+/** A cell's paragraphs. Pictures in it go on the slide, since a PowerPoint cell holds only text. */
+function cellText(cell: Block, pictures: SlideFigure[]): CellText<TextLine> {
+  const { lines, figures } = flatten(cell.children ?? [], bodySize, null);
+  pictures.push(...figures);
+  return { lines, lengths: lines.map((line) => lengthOf(line.content)) };
+}
+
+function lengthOf(content: readonly Inline[]): number {
+  return content.reduce((sum, inline) => sum + (isTextRun(inline) ? inline.text.length : 1), 0);
+}
+
+/** About how high the lines are in a box `width` wide, with the box's own margins. */
+function textHeight(lines: readonly TextLine[], width: number): number {
+  let height = 2 * 45720;
+  for (const line of lines) {
+    const perLine = Math.max(1, (width - line.left - 2 * 91440) / (line.size * emuPerSizeUnit * characterWidth));
+    const breaks = line.content.reduce((sum, inline) => sum + (isTextRun(inline) ? inline.text.split("\n").length - 1 : inline.type === "hard_break" ? 1 : 0), 0);
+    height += (Math.max(1, Math.ceil(lengthOf(line.content) / perLine)) + breaks) * line.size * emuPerSizeUnit * 1.2 + spaceBefore * emuPerSizeUnit;
+  }
+  return Math.round(height);
 }
 
 async function loadImages(images: readonly Block[], ctx: PackageContext, loadImage: (src: string) => ImageBytes | null | Promise<ImageBytes | null>): Promise<void> {
@@ -309,34 +388,41 @@ async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item
   return results;
 }
 
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly cx: number;
-  readonly cy: number;
-}
-
 function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelationships, ctx: PackageContext): string {
   let shapeId = 1;
   let shapes = "";
   const hasTitle = slide?.title != null;
   if (slide?.title) shapes += titleShapeXml(++shapeId, slide.title.content ?? [], rels);
-  const pictures = content.images.filter((block) => typeof block.attrs?.src === "string" && ctx.images.has(block.attrs.src));
-  const hasText = content.lines.length > 0;
+  const figures = content.figures.filter((figure) => figure.kind !== "image" || (typeof figure.block.attrs?.src === "string" && ctx.images.has(figure.block.attrs.src)));
+  // The empty line an editor keeps after a chart or a table is no text to make room for.
+  const hasText = figures.some((figure) => figure.kind !== "image") ? content.lines.some((line) => line.content.length > 0 || line.bullet) : content.lines.length > 0;
   const area: Box = hasTitle ? bodyBox : { x: bodyBox.x, y: titleBox.y, cx: bodyBox.cx, cy: bodyBox.y + bodyBox.cy - titleBox.y };
-  let textArea = area;
-  let pictureArea = area;
-  if (hasText && pictures.length > 0) {
-    const half = Math.floor((area.cx - gap) / 2);
-    textArea = { ...area, cx: half };
-    pictureArea = { ...area, x: area.x + half + gap, cx: half };
+  if (figures.every((figure) => figure.kind === "image")) {
+    const [textArea, pictureArea] = hasText && figures.length > 0 ? halves(area) : [area, area];
+    if (hasText || figures.length === 0) shapes += textShapeXml(++shapeId, "Content", textArea, content.lines, rels);
+    figures.forEach((figure, i) => {
+      const slotHeight = Math.floor((pictureArea.cy - gap * (figures.length - 1)) / figures.length);
+      const slot: Box = { x: pictureArea.x, y: pictureArea.y + i * (slotHeight + gap), cx: pictureArea.cx, cy: slotHeight };
+      if (figure.kind === "image") shapes += pictureXml(++shapeId, figure.block, slot, rels, ctx);
+    });
+  } else {
+    const placed = placeFigures(
+      area,
+      hasText ? textHeight(content.lines, area.cx) : 0,
+      figures.map((figure) => ({ ...figure, tableHeight: figure.kind === "table" ? (width: number, size: number) => tableHeight(figure.table, width, size) : null })),
+    );
+    if (hasText) shapes += textShapeXml(++shapeId, "Content", placed.text, content.lines, rels);
+    for (const { figure, box, size } of placed.figures) {
+      if (figure.kind === "table") {
+        shapes += tableXml(figure.table, box, size, ++shapeId, (lines, isHeader) => lines.map((line) => paragraphXml(cellLine(line, size, isHeader), rels, 0)).join(""));
+      } else if (figure.kind === "chart") {
+        const chart = renderedChart(figure.block, box);
+        if (chart) shapes += chartXml(chart, box, () => ++shapeId);
+      } else {
+        shapes += pictureXml(++shapeId, figure.block, box, rels, ctx);
+      }
+    }
   }
-  if (hasText || pictures.length === 0) shapes += textShapeXml(++shapeId, "Content", textArea, content.lines, rels);
-  pictures.forEach((block, i) => {
-    const slotHeight = Math.floor((pictureArea.cy - gap * (pictures.length - 1)) / pictures.length);
-    const slot: Box = { x: pictureArea.x, y: pictureArea.y + i * (slotHeight + gap), cx: pictureArea.cx, cy: slotHeight };
-    shapes += pictureXml(++shapeId, block, slot, rels, ctx);
-  });
   return (
     xmlDeclaration +
     el(
@@ -345,6 +431,12 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
       el("p:cSld", undefined, el("p:spTree", undefined, shapeTreeStart() + shapes)) + el("p:clrMapOvr", undefined, el("a:masterClrMapping")),
     )
   );
+}
+
+/** A cell's line at the size its table is set in. */
+function cellLine(line: TextLine, size: number, isHeader: boolean): TextLine {
+  const scale = size / bodySize;
+  return { ...line, size: Math.round(line.size * scale), left: Math.round(line.left * scale), isBold: line.isBold || isHeader };
 }
 
 function titleShapeXml(id: number, content: readonly Inline[], rels: PartRelationships): string {
@@ -361,14 +453,23 @@ function titleShapeXml(id: number, content: readonly Inline[], rels: PartRelatio
   );
 }
 
+/** The font of a text box; without it some programs pick their own. */
+const textBoxStyle = el(
+  "a:lstStyle",
+  undefined,
+  Array.from({ length: 9 }, (_, level) => el(`a:lvl${level + 1}pPr`, undefined, el("a:defRPr", undefined, el("a:latin", { typeface: "+mn-lt" })))).join(""),
+);
+
 function textShapeXml(id: number, name: string, box: Box, lines: readonly TextLine[], rels: PartRelationships): string {
-  const paragraphs = lines.length > 0 ? lines.map((line) => paragraphXml(line, rels)).join("") : el("a:p", undefined, el("a:endParaRPr", { lang: "en-US", sz: bodySize }));
+  // Some programs carry on in the font of the code before a line, so a line after code names its own.
+  const firstCode = lines.findIndex((line) => line.isCode || line.content.some((inline) => inline.marks?.some((mark) => mark.type === "code")));
+  const paragraphs = lines.length > 0 ? lines.map((line, index) => paragraphXml(line, rels, spaceBefore, firstCode >= 0 && index > firstCode)).join("") : el("a:p", undefined, el("a:endParaRPr", { lang: "en-US", sz: bodySize }));
   return el(
     "p:sp",
     undefined,
     el("p:nvSpPr", undefined, el("p:cNvPr", { id, name: `${name} ${id - 1}` }) + el("p:cNvSpPr", { txBox: 1 }) + el("p:nvPr")) +
       el("p:spPr", undefined, transformXml(box) + el("a:prstGeom", { prst: "rect" }, el("a:avLst")) + el("a:noFill")) +
-      el("p:txBody", undefined, el("a:bodyPr", { wrap: "square", rtlCol: 0, anchor: "t" }, el("a:normAutofit")) + el("a:lstStyle") + paragraphs),
+      el("p:txBody", undefined, el("a:bodyPr", { wrap: "square", rtlCol: 0, anchor: "t" }, el("a:normAutofit")) + textBoxStyle + paragraphs),
   );
 }
 
@@ -410,18 +511,18 @@ function transformXml(box: Box): string {
   return el("a:xfrm", undefined, el("a:off", { x: box.x, y: box.y }) + el("a:ext", { cx: box.cx, cy: box.cy }));
 }
 
-function paragraphXml(line: TextLine, rels: PartRelationships): string {
+function paragraphXml(line: TextLine, rels: PartRelationships, before = spaceBefore, isAfterCode = false): string {
   let bullet: string;
   if (line.bullet?.kind === "number") bullet = el("a:buFont", { typeface: "+mj-lt" }) + el("a:buAutoNum", { type: "arabicPeriod", startAt: line.bullet.startAt });
   else if (line.bullet?.kind === "char") bullet = (line.bullet.font ? el("a:buFont", { typeface: line.bullet.font }) : "") + el("a:buChar", { char: line.bullet.char });
   else bullet = el("a:buNone");
-  const hanging = line.bullet ? listStep : 0;
+  const hanging = line.bullet ? Math.min(listStep, line.left) : 0;
   const props = el(
     "a:pPr",
     { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined },
-    el("a:spcBef", undefined, el("a:spcPts", { val: 600 })) + bullet,
+    el("a:spcBef", undefined, el("a:spcPts", { val: before })) + bullet,
   );
-  const base: RunBase = { size: line.size, isBold: line.isBold, isItalic: line.isQuote, isCode: line.isCode };
+  const base: RunBase = { size: line.size, isBold: line.isBold, isItalic: line.isQuote, isCode: line.isCode, isAfterCode };
   return el("a:p", undefined, props + runsXml(line.content, base, rels) + el("a:endParaRPr", { lang: "en-US", sz: line.size }));
 }
 
@@ -430,6 +531,8 @@ interface RunBase {
   readonly isBold?: boolean;
   readonly isItalic?: boolean;
   readonly isCode?: boolean;
+  /** Code comes before it in its text box. */
+  readonly isAfterCode?: boolean;
 }
 
 /** The run's link target, when documents may link to it; a refused link, or one within the page, is written as plain text. */
@@ -511,6 +614,7 @@ function runPropsXml(marks: readonly Mark[], base: RunBase, rels: PartRelationsh
   const highlight = marks.find((mark) => mark.type === "highlight");
   if (highlight) children += el("a:highlight", undefined, el("a:srgbClr", { val: highlightColor(highlight.attrs?.color) }));
   if (isCode) children += el("a:latin", { typeface: "Consolas" }) + el("a:cs", { typeface: "Consolas" });
+  else if (base.isAfterCode) children += el("a:latin", { typeface: "+mn-lt" });
   const href = linkHref(marks);
   if (href !== undefined) children += el("a:hlinkClick", { "r:id": rels.add(relTypes.hyperlink, href, true) });
   return el("a:rPr", attrs, children);
