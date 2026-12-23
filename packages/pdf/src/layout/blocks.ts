@@ -1,6 +1,6 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
-import { calloutTone, calloutTones, partsOfToggle, tableGrid, type GridCell, type TableGrid } from "@molat/engine";
+import { calloutTone, calloutTones, MAX_COLUMNS, partsOfToggle, tableGrid, type GridCell, type TableGrid } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
 import { colors, shifted, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
@@ -34,8 +34,8 @@ export interface Fragment {
   readonly links: readonly { x: number; y: number; width: number; height: number; target: LinkTarget }[];
   /** Ids of the blocks that start at this fragment, so links to `#id` can land here. */
   readonly anchors: readonly string[];
-  /** Set on a heading's first line: becomes an outline entry. */
-  readonly heading?: { readonly level: number; readonly title: string };
+  /** Headings that start here, at `y` from the fragment's top: they become outline entries. */
+  readonly headings?: readonly { readonly level: number; readonly title: string; readonly y: number }[];
   /** Quote bars beside this fragment; a bar that `joinsAbove` also fills the space above it. */
   readonly quoteBars: readonly { readonly x: number; readonly quote: number; readonly color: Rgb; readonly joinsAbove: boolean }[];
   /** Baseline of the first line, for placing a list marker beside it. */
@@ -164,6 +164,9 @@ const spacing = {
   minColumn: 2.5,
   /** Space after a paragraph inside a cell. */
   cellParagraphAfter: 0.35,
+  columnGap: 1.8,
+  /** Narrowest the columns of a layout stand side by side. */
+  minLayoutColumn: 8,
 } as const;
 
 /** Heading sizes as multiples of the body size, h1 to h6. */
@@ -270,6 +273,9 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
     case "task_list":
       layoutList(block, place, flow, parent);
       return;
+    case "columns":
+      layoutColumns(block, place, flow, parent);
+      return;
     case "table":
       layoutTable(block, place, flow, parent);
       return;
@@ -323,7 +329,7 @@ interface FragmentInput {
   readonly layers: Layer[];
   readonly links?: Fragment["links"];
   readonly keepWithPrevious?: boolean;
-  readonly heading?: Fragment["heading"];
+  readonly headings?: Fragment["headings"];
   readonly baseline?: number;
   readonly repeatedHeader?: RepeatedHeader;
   readonly tallRows?: TallRows;
@@ -343,7 +349,7 @@ function pushFragment(flow: Flow, place: Place, input: FragmentInput): void {
     links: input.links ?? [],
     anchors: input.isContinuation ? [] : flow.anchors,
     quoteBars: place.quoteBars.map((bar) => ({ ...bar, joinsAbove: previous?.quoteBars.some((other) => other.quote === bar.quote) ?? false })),
-    ...(input.heading ? { heading: input.heading } : {}),
+    ...(input.headings?.length ? { headings: input.headings } : {}),
     ...(input.baseline !== undefined ? { baseline: input.baseline } : {}),
     ...(input.repeatedHeader ? { repeatedHeader: input.repeatedHeader } : {}),
     ...(input.tallRows ? { tallRows: input.tallRows } : {}),
@@ -359,7 +365,7 @@ function pushFragment(flow: Flow, place: Place, input: FragmentInput): void {
 interface TextBlockShape {
   readonly before: number;
   readonly after: number;
-  readonly heading?: Fragment["heading"];
+  readonly heading?: { readonly level: number; readonly title: string };
 }
 
 /** One fragment per line. A paragraph of n lines keeps at least two on each side of a page break (orphans and widows). */
@@ -372,7 +378,7 @@ function pushLines(flow: Flow, place: Place, textLines: readonly TextLine[], nod
       layers: [{ node, paints: line.paints }],
       links: line.links,
       keepWithPrevious: index > 0 && (index < 2 || count - index < 2 || shape.heading !== undefined),
-      ...(index === 0 && shape.heading ? { heading: shape.heading } : {}),
+      ...(index === 0 && shape.heading ? { headings: [{ ...shape.heading, y: 0 }] } : {}),
       baseline: line.baseline,
       isContinuation: index > 0,
     });
@@ -549,6 +555,50 @@ function tableColumnWidths(grid: TableGrid, width: number, size: number): number
   return widths;
 }
 
+/** Lays blocks out in a column of their own, no fragment taller than `room`: what a table cell or a column of a layout holds. */
+function stackWithin(blocks: readonly Block[], place: Place, room: number, flow: Flow, parent: StructNode, anchors: string[] = []): CellContent["items"] {
+  const inner: Flow = { ...flow, input: { ...flow.input, x: place.x, width: place.width, height: room }, fragments: [], gap: 0, keepNext: false, anchors };
+  for (const block of blocks) layoutBlock(block, place, inner, parent);
+  flow.quoteCount = inner.quoteCount;
+  flow.chartCount = inner.chartCount;
+  flow.chartSvgLength = inner.chartSvgLength;
+  flow.repeatedPaints = inner.repeatedPaints;
+  let top = 0;
+  return inner.fragments.flatMap((fragment) => (fragment.tallRows ? tallRowFragments(fragment, room, room, true)! : [fragment])).map((fragment, index) => {
+    const space = index === 0 ? 0 : fragment.spaceBefore;
+    top += space;
+    const item = { fragment, top, space };
+    top += fragment.height;
+    return item;
+  });
+}
+
+/** Columns side by side, as one table row without borders, so they go on over pages the way a row does. One after the other when they would be too narrow. */
+function layoutColumns(layout: Block, place: Place, flow: Flow, parent: StructNode): void {
+  const size = flow.input.fontSize;
+  const node = child(parent, "Div");
+  const columns = layout.children ?? [];
+  const gap = spacing.columnGap * size;
+  const width = (place.width - gap * (columns.length - 1)) / Math.max(columns.length, 1);
+  if (columns.length < 2 || columns.length > MAX_COLUMNS || width < size * spacing.minLayoutColumn) {
+    for (const column of columns) layoutBlock(column, place, flow, node);
+    return;
+  }
+  const row = columns.map((column, index): CellContent => {
+    const x = place.x + index * (width + gap);
+    const items = stackWithin(column.children ?? [], { ...place, x, width, quoteBars: [] }, flow.input.height, flow, child(node, "Div"), [column.id]);
+    return { cell: { block: column, row: 0, column: index, rowspan: 1, colspan: 1 }, isHeader: false, x, width, items };
+  });
+  const group: RowGroup = { rows: [row], start: 0, emptyRowHeight: size * 1.45, padding: 0, isBorderless: true };
+  const [whole] = rowGroupPieces(group, { first: Infinity, later: Infinity, isPageStart: true, hasEmptyCells: false })!;
+  if (whole!.height > flow.input.height + 0.001) pushFragment(flow, place, { height: whole!.height, before: 0, layers: [], tallRows: { group, hasEmptyCells: false } });
+  else {
+    flow.anchors.push(...whole!.anchors);
+    pushFragment(flow, place, { height: whole!.height, before: 0, layers: whole!.layers, links: whole!.links, headings: whole!.headings });
+  }
+  flow.gap = place.paragraphAfter;
+}
+
 function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode): void {
   const result = tableGrid(table);
   if (!result.ok) {
@@ -606,20 +656,7 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       nesting: place.nesting + 1,
       isBold: isHeader,
     };
-    const inner: Flow = { input: { ...flow.input, x, width, height: cellRoom }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength, repeatedPaints: flow.repeatedPaints };
-    for (const block of cell.block.children ?? []) layoutBlock(block, cellPlace, inner, cellNode);
-    flow.quoteCount = inner.quoteCount;
-    flow.chartCount = inner.chartCount;
-    flow.chartSvgLength = inner.chartSvgLength;
-    flow.repeatedPaints = inner.repeatedPaints;
-    let top = 0;
-    const items = inner.fragments.flatMap((fragment) => (fragment.tallRows ? tallRowFragments(fragment, cellRoom, cellRoom, true)! : [fragment])).map((fragment, index) => {
-      const space = index === 0 ? 0 : fragment.spaceBefore;
-      top += space;
-      const item = { fragment, top, space };
-      top += fragment.height;
-      return item;
-    });
+    const items = stackWithin(cell.block.children ?? [], cellPlace, cellRoom, flow, cellNode);
     cellsByRow[cell.row]!.push({ cell, isHeader, x: columnX[cell.column]!, width: cellWidth, items });
   }
 
@@ -692,7 +729,7 @@ export function tallRowFragments(fragment: Fragment, first: number, later: numbe
 
 /** A header row as it is drawn again on a later page: decoration only, so the structure tree holds it once. */
 function repeatedCopy(fragment: Fragment): Fragment {
-  const { heading: _heading, repeatedHeader: _repeated, ...rest } = fragment;
+  const { headings: _headings, repeatedHeader: _repeated, ...rest } = fragment;
   return {
     ...rest,
     spaceBefore: 0,
