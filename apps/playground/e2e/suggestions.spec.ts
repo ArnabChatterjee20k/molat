@@ -348,10 +348,15 @@ test("a task, part of a task list, of code and of a line pastes the same after a
 
 /** Double-clicks the first word of a block, as a person selects it. */
 async function selectFirstWord(page: Page, block: Locator): Promise<void> {
-  await block.evaluate((element) => element.scrollIntoView({ block: "center" }));
-  const box = (await block.boundingBox())!;
-  await page.mouse.dblclick(box.x + 10, box.y + box.height / 2);
-  await expect.poll(() => page.evaluate(() => getSelection()?.isCollapsed)).toBe(false);
+  const id = await block.getAttribute("data-block-id");
+  const selected = () => page.evaluate(() => window.molatSuggestions.controller.selection);
+  // Blocks scrolled into view for the first time can still change height, which moves the word away from where it was measured.
+  await expect(async () => {
+    await block.evaluate((element) => element.scrollIntoView({ block: "center" }));
+    const box = (await block.boundingBox())!;
+    await page.mouse.dblclick(box.x + 10, box.y + box.height / 2);
+    await expect.poll(selected, { timeout: 1000 }).toMatchObject({ kind: "text", anchor: { blockId: id, offset: 0 }, head: { blockId: id, offset: 3 } });
+  }).toPass();
 }
 
 test("Ctrl+K and the Link button open the link popover, and the typed address goes in it, not in the text", async ({ page }) => {
