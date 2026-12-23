@@ -152,6 +152,37 @@ test("a suggested break shows a paragraph mark that the caret skips, and its car
   await expect(surface.locator('[data-block-id="first-half"]')).toHaveText("One thought ends here.Then aAnother starts here.");
 });
 
+test("Tab and Shift+Tab in a list are suggested one at a time: the item's former place is labelled, and rejecting gives the list back", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const item = (id: string, text: string) => ({ id, type: "list_item", children: [{ id: `${id}-text`, type: "paragraph", content: [{ text }] }] });
+  const list: Block = { id: "fruit", type: "bullet_list", children: [item("apple", "Apple"), item("banana", "Banana"), item("papaya", "Papaya")] };
+  await page.evaluate((json) => {
+    const editor = window.molatSuggestions.controller;
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: JSON.parse(json) as Block }], actor: editor.actor });
+  }, JSON.stringify(list));
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await surface.locator('[data-block-id="banana-text"]').click();
+  await page.keyboard.press("Tab");
+
+  const moved = surface.locator('[data-block-id="banana"]');
+  await expect(moved).toHaveAttribute("data-suggested-change", "move");
+  await expect(surface.locator('[data-block-id="apple"] [data-block-id="banana"]')).toHaveCount(1);
+  const spot = surface.locator('[data-block-id="fruit"] > li[data-suggested-change="moved"]');
+  await expect(spot).toHaveCount(1);
+  expect(await spot.evaluate((element) => getComputedStyle(element, "::after").content)).toBe('"Moved from here"');
+  await expect(page.locator("molat-suggestions-panel")).toContainText("Move block: List item");
+
+  // Shift+Tab puts it back, and nothing is suggested any more.
+  await page.keyboard.press("Shift+Tab");
+  await expect(spot).toHaveCount(0);
+  await expect(moved).not.toHaveAttribute("data-suggested-change");
+
+  await page.keyboard.press("Tab");
+  const card = page.locator(".molat-suggestion-card-content");
+  await card.getByRole("button", { name: "Reject suggestion" }).click();
+  expect(await page.evaluate(() => window.molatSuggestions.controller.doc.blocks[0])).toEqual(list);
+});
+
 test("a suggested move shows \"Moved from here\" in the former place, one entry in the panel, and rejecting it from the card puts the block back", async ({ page }) => {
   const surface = page.locator(".molat-editor-surface");
   const order = () => surface.evaluate((root) => [...root.children].map((element) => element.getAttribute("data-block-id")));
