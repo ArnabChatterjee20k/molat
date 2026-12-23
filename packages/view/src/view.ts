@@ -132,7 +132,26 @@ export interface EditorView {
 
 /** Renders `controller.doc` into `element` and turns input in it into controller commands. */
 export function mountView(element: HTMLElement, controller: EditorController, options: ViewOptions = {}): EditorView {
-  return new View(element, controller, options);
+  const view = new View(element, controller, options);
+  mountedViews.set(element, view);
+  return view;
+}
+
+const mountedViews = new WeakMap<EventTarget, View>();
+
+/**
+ * Whether the view that is `surface`, or is inside it, takes a paste in it as an edit of its own text. Not while an
+ * input method composes or the view is read-only, nor from a control inside a custom block, which takes the paste itself.
+ * For UI around the view that handles some pastes before it does.
+ */
+export function takesPaste(surface: Element, event: Event): boolean {
+  let view: View | undefined;
+  // The outermost view, when a custom block has an editor of its own in it: that one is a control to this one.
+  for (const target of event.composedPath()) {
+    view = mountedViews.get(target) ?? view;
+    if (target === surface) return view?.takesPaste(event) ?? false;
+  }
+  return false;
 }
 
 /**
@@ -370,6 +389,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   destroy(): void {
+    if (mountedViews.get(this.root) === this) mountedViews.delete(this.root);
     clearTimeout(this.#commitTimer);
     clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
@@ -1141,8 +1161,12 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return true;
   }
 
+  takesPaste(event: Event): boolean {
+    return !this.#isReadOnly && !this.isComposing && !this.#isFromCustomElement(event);
+  }
+
   #onPaste(event: ClipboardEvent): void {
-    if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
+    if (!this.takesPaste(event)) return;
     event.preventDefault();
     this.#commitComposition();
     this.readDOMSelection();

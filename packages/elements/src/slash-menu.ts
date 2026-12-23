@@ -1,4 +1,5 @@
 import { createBlockId, findPlace, type Attrs, type BlockDefinition, type BlockId, type Block, type EditorController, type RunOptions } from "@molat/engine";
+import { takesPaste } from "@molat/view";
 import "@ui-sdk/web/file-input";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
@@ -74,7 +75,6 @@ export class MolatSlashMenu extends EditorElement {
   /** Counts uploads started: a chosen file's answer is dropped when the popover closed or another upload started. A pasted image is kept either way. */
   #uploadCount = 0;
   #pasteTarget: HTMLElement | null = null;
-  #isComposing = false;
   #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement; file: HTMLElement; status: HTMLElement };
 
   /**
@@ -411,8 +411,7 @@ export class MolatSlashMenu extends EditorElement {
     const data = (event as ClipboardEvent).clipboardData;
     const controller = this.controller;
     const surface = this.#pasteTarget;
-    if (!this.assets || !controller || !data || !surface || this.#isComposing || isViewComposing(surface)) return;
-    if (isPasteForOtherElement(event, surface)) return;
+    if (!this.assets || !controller || !data || !surface || !takesPaste(surface, event)) return;
     const file = [...(data.files ?? [])].find((candidate) => candidate.type.startsWith("image/"));
     // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.
     if (!file || data.getData("text/plain")) return;
@@ -424,14 +423,6 @@ export class MolatSlashMenu extends EditorElement {
     const selection = controller.selection;
     const anchorId = selection.kind === "text" ? selection.head.blockId : (selection.blockIds[selection.blockIds.length - 1] ?? null);
     void this.#insertFile(file, null, followBlock(controller, anchorId));
-  };
-
-  readonly #onCompositionStart = (): void => {
-    this.#isComposing = true;
-  };
-
-  readonly #onCompositionEnd = (): void => {
-    this.#isComposing = false;
   };
 
   /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
@@ -499,10 +490,7 @@ export class MolatSlashMenu extends EditorElement {
   #unwatchPaste(): void {
     const surface = this.#pasteTarget;
     surface?.removeEventListener("paste", this.#onPaste, true);
-    surface?.removeEventListener("compositionstart", this.#onCompositionStart, true);
-    surface?.removeEventListener("compositionend", this.#onCompositionEnd, true);
     this.#pasteTarget = null;
-    this.#isComposing = false;
   }
 
   #connectEditor(controller: EditorController): void {
@@ -512,8 +500,6 @@ export class MolatSlashMenu extends EditorElement {
     if (this.#pasteTarget !== surface) {
       this.#unwatchPaste();
       surface.addEventListener("paste", this.#onPaste, true);
-      surface.addEventListener("compositionstart", this.#onCompositionStart, true);
-      surface.addEventListener("compositionend", this.#onCompositionEnd, true);
       this.#pasteTarget = surface;
     }
     if (!isReadOnly(controller)) menu.editor = editorTextAdapter(controller, surface);
@@ -543,30 +529,6 @@ function imageSource(typed: string): string {
   // and the image check refuses it with the image message.
   if (isNetworkPath(typed)) return withHttps(typed.slice(2)) ?? typed;
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
-}
-
-/** Whether the editor's view is composing: it knows in EditContext mode too, where there are no composition events. */
-function isViewComposing(surface: HTMLElement): boolean {
-  const editor = surface.closest("molat-editor") as (HTMLElement & { view?: { isComposing?: boolean } | null }) | null;
-  return editor?.view?.isComposing === true;
-}
-
-/**
- * Whether a paste came from something inside the surface that takes it itself: a form field, or the
- * element of a custom atom block (a field in its shadow root counts, so this reads the whole event path).
- * The same rule as the view's, which leaves these pastes alone.
- */
-function isPasteForOtherElement(event: Event, surface: HTMLElement): boolean {
-  // The menu may be pointed at the <molat-editor> rather than its text box: the text box (contenteditable when the
-  // view doesn't use EditContext) is the editor's own text, not another element.
-  const textBox = (surface.closest("molat-editor") as (HTMLElement & { view?: { dom?: Element } | null }) | null)?.view?.dom ?? null;
-  for (const target of event.composedPath()) {
-    if (target === surface || target === textBox) return false;
-    if (!(target instanceof Element)) continue;
-    if (target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
-    if (target.hasAttribute("data-block-id") && target.localName.includes("-") && target.getAttribute("contenteditable") === "false") return true;
-  }
-  return false;
 }
 
 /** The text at `range` in the caret's block, when the caret is in one text block. */
