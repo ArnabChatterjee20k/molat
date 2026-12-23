@@ -20,7 +20,7 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
   const box = menu.ownerDocument.createElement("div");
   box.className = "molat-image-tools";
   setMarkup(box, `
-    <div class="molat-image-frame">
+    <div class="molat-image-frame" hidden>
       <span class="molat-image-handle" data-side="left"></span>
       <span class="molat-image-handle" data-side="right" role="slider" tabindex="0" aria-label="Image width"></span>
     </div>
