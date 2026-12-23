@@ -3,7 +3,7 @@ import "@ui-sdk/web/popover";
 import { isRangeSelection } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { markInstant } from "./input-modality.ts";
-import { focusText, isInText, screenRectOf } from "./shown-views.ts";
+import { authorNamesOf, focusText, isInText, screenRectOf } from "./shown-views.ts";
 import { BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR } from "@molat/view";
 import { appendBlockChanges } from "./suggestion-changes.ts";
 import {
@@ -321,7 +321,7 @@ export class MolatSuggestionCard extends EditorElement {
     const details = this.#found.get(suggestion.id) ?? null;
 
     const author = make("p", "molat-suggestion-author");
-    author.append("Suggested by ", make("strong", "", authorLabel(suggestion.author)));
+    author.append("Suggested by ", make("strong", "", authorLabel(suggestion.author, authorNamesOf(controller))));
     if (details?.skill) author.append(` · ${shortened(details.skill, 60)}`);
 
     const change = make("p", "molat-suggestion-change");

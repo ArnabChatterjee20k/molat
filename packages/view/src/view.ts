@@ -33,6 +33,8 @@ import {
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
+import type { AuthorNames } from "./author-names.ts";
+import { describeAgain, suggestionMarkRenderers } from "./review-marks.ts";
 import { installStyles } from "./style.ts";
 import { cellsBetween, cellToward, gridOf, textEnds, type Direction } from "./table.ts";
 import { diffText, type TextChange } from "./text-change.ts";
@@ -69,6 +71,8 @@ export interface ViewOptions {
    * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
+  /** Names the authors of suggestions in their descriptions; `EditorView.setAuthorNames` changes it later. Default: their ids. */
+  readonly authorNames?: AuthorNames;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
 }
@@ -102,6 +106,10 @@ export interface EditorView {
    * Text an input method is composing is committed first.
    */
   setReadOnly(isReadOnly: boolean): void;
+  /** Finds the names suggestions' authors are shown by; null when only their ids are. */
+  readonly authorNames: AuthorNames | null;
+  /** Changes `authorNames` and writes the names shown again. Call it with the same function when it knows more names. */
+  setAuthorNames(names: AuthorNames | null): void;
   destroy(): void;
 }
 
@@ -223,6 +231,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
   #isReadOnly = false;
+  #authorNames: AuthorNames | null;
   /** Whether the view made the element focusable (it had no tabindex of its own). */
   #hasOwnTabStop = false;
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
@@ -261,13 +270,16 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
     this.#isReadOnly = options.readOnly ?? false;
+    this.#authorNames = options.authorNames ?? null;
+    const namesNow: AuthorNames = (author) => this.#authorNames?.(author);
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
         blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
-        marks: { ...defaultMarkRenderers, ...options.marks },
+        marks: { ...defaultMarkRenderers, ...suggestionMarkRenderers(namesNow), ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
+        authorNames: namesNow,
       },
       options.schema,
     );
@@ -341,6 +353,15 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   get isReadOnly(): boolean {
     return this.#isReadOnly;
+  }
+
+  get authorNames(): AuthorNames | null {
+    return this.#authorNames;
+  }
+
+  setAuthorNames(names: AuthorNames | null): void {
+    this.#authorNames = names;
+    describeAgain(this.root);
   }
 
   setReadOnly(isReadOnly: boolean): void {

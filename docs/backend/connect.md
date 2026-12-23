@@ -32,6 +32,7 @@ With each of them:
 - **Read-only.** `<molat-editor>` is read-only while the backend takes no edits from this user, also when that changes while the document is open. Afterwards `readOnly` is what your page had set. `opened.isReadOnly` says it too.
 - **Images** are uploaded to `backend.assets`, if it has one.
 - **Other parts of the page** (the toolbar, the menus, the panels) take `opened.editor` as their `controller`. Comments, suggestion details, link previews and AI are not connected by this call.
+- **Names.** Suggestions and comments carry their author's id. Set `element.authorNames = (author) => users.get(author.id)?.name` to show names, and set it again when more names have loaded.
 - **A new document** starts as an empty paragraph. Pass `{ starter }` for other content, and give its blocks fixed ids: two people who open a new document at the same moment then get it once, not twice.
 - **It rejects** with the backend's [`BackendError`](errors.md) when the document can't be opened, and leaves the element as it was. Offer to try again, or to sign in. In realtime, a document this browser has a copy of opens offline.
 - **Closing.** `await opened.close()` before you leave the document inside your app. It keeps or saves the last edit and empties the element.

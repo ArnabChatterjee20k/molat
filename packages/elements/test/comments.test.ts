@@ -620,6 +620,22 @@ describe("the panel", () => {
     expect(items(panel, "open")[0]!.querySelector(".molat-comment-meta .molat-comment-author")!.textContent).toBe("claude (agent)");
   });
 
+  test("the panel and the popover show the names the editor is given, and keep a reply being typed", async () => {
+    const store = storeFor();
+    const { controller } = await threadOnBrave(store);
+    const { root, popover, panel } = await mountComments(controller, store, "<molat-editor></molat-editor>");
+    const editor = root.querySelector<MolatEditor>("molat-editor")!;
+    editor.controller = controller;
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    replyInput().value = "Half a reply";
+    const names = () => [panel, content()].map((place) => place.querySelector(".molat-comment-author")!.textContent);
+    expect(names()).toEqual(["ana", "ana"]);
+    editor.authorNames = (author) => (author.id === "ana" ? "Ana María" : null);
+    expect(names()).toEqual(["Ana María", "Ana María"]);
+    expect(replyInput().value).toBe("Half a reply");
+  });
+
   test("choosing a thread selects its words in the text", async () => {
     const store = storeFor();
     const { thread, controller } = await threadOnBrave(store);
