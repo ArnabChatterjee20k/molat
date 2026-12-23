@@ -1,10 +1,12 @@
-import { createBlockId, ok } from "@molat/engine";
+import { createBlockId, ok, TOGGLE } from "@molat/engine";
 import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
-import { ReadFailure } from "../draft.ts";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
-import { BlockParser, type Block as ParsedBlock } from "./block-parser.ts";
+import { unmatchedDetailsTags } from "./details.ts";
+import { ReadFailure } from "../draft.ts";
+import { type Block as ParsedBlock, BlockParser } from "./block-parser.ts";
 import { readMarkdownPart } from "./read.ts";
 import { append } from "../append.ts";
+import { own } from "../own.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
 export const DEFAULT_MAX_PENDING_LENGTH = 128 * 1024;
@@ -50,13 +52,14 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   const maxPending = options.maxPendingLength ?? DEFAULT_MAX_PENDING_LENGTH;
   const maxBlocks = options.maxBlocks ?? DEFAULT_MAX_STREAM_BLOCKS;
   const issued = new Set<BlockId>();
+  const hasToggles = own(schema.blocks, TOGGLE)?.kind === "container";
   let produced = 0;
 
   // The unfinished unit: whole lines, each ending in "\n".
   let unit = "";
   let unitLength = 0;
   let isAfterBlank = false;
-  // Fallback blocks opened (`<!-- block:TYPE -->`) and not yet closed: blank lines inside them don't end the unit.
+  // Fallback blocks (`<!-- block:TYPE -->`) and toggles (`<details>`) opened and not yet closed: blank lines inside them don't end the unit.
   let openBlocks = 0;
   // The unit nests too deep to follow. It is read, which gives the error, when a line comes after it.
   let isTooDeep = false;
@@ -67,14 +70,22 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   let finished = false;
   let failure: MolatError | null = null;
 
-  /** Counts the comments that open and close fallback blocks. Nothing else of a closed block is needed. */
+  const noteDetails = (html: string): void => {
+    if (hasToggles) for (const { isClosing } of unmatchedDetailsTags(html)) openBlocks = Math.max(0, openBlocks + (isClosing ? -1 : 1));
+  };
+  /** Counts the comments and tags that open and close fallback blocks and toggles. Nothing else of a closed block is needed. */
   const noteClosed = (block: ParsedBlock): null => {
-    if (block.kind !== "html" || block.level !== 2 || block.parent?.kind !== "document") return null;
-    const comment = block.lines.join("\n").trim();
-    const opener = readBlockOpener(comment);
+    if (block.kind !== "html" || block.parent?.kind !== "document") return null;
+    const html = block.lines.join("\n").trim();
+    if (block.level !== 2) {
+      noteDetails(html);
+      return null;
+    }
+    const opener = readBlockOpener(html);
     if (opener) {
       if (!opener.isSelfClosing) openBlocks++;
-    } else if (readBlockCloser(comment) !== null && openBlocks > 0) openBlocks--;
+    } else if (readBlockCloser(html) !== null) openBlocks = Math.max(0, openBlocks - 1);
+    else noteDetails(html);
     return null;
   };
   let parser = new BlockParser(noteClosed);

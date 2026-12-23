@@ -350,6 +350,13 @@ describe("a save after the file changed outside the editor, inside lists and tab
           expect(await saveAfter(monday, "", copyMonday, tick(2))).toMatchObject(refused);
         });
 
+        test("is a conflict when a section was deleted and a line was typed at the top of its list", async () => {
+          const deleteTuesday = (doc: Doc): Doc => ({ blocks: doc.blocks.slice(0, 3) });
+          const typeAtTop = (file: string): string => `${file.slice(0, file.indexOf("## Tuesday"))}${file.slice(file.indexOf("## Tuesday")).replace("- [ ] standup", "- [ ] first\n- [ ] standup")}`;
+          expect(await saveAfter(`${monday}\n${tuesday}`, "", typeAtTop, deleteTuesday)).toMatchObject(refused);
+          expect(await saveAfter(`${monday}\n${tuesday}`, "", (file) => file.replace("## Monday", "## Mon"), deleteTuesday)).toMatchObject({ result: "saved", texts: ["Journal", "Mon", "standup", "mon"] });
+        });
+
         test("merges when every one was saved and a day is typed above", async () => {
           const typeDay = (file: string): string => file.replace("## Monday", "## Wednesday\n\n- [ ] standup\n- [ ] wed\n\n## Monday");
           const merged = await saveAfter(`${monday}\n${tuesday}`, "", typeDay, inList(4, (items) => [{ ...items[0]!, attrs: { checked: true } }, ...items.slice(1), added]));

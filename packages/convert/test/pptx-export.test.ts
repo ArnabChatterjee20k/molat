@@ -92,6 +92,15 @@ describe("PPTX export", () => {
     expect(slide).toMatch(/<a:rPr[^>]* b="1"[^>]*\/?>(?:(?!<a:t>).)*<a:t>Caution<\/a:t>/s);
   });
 
+  it("writes a toggle open, its title in bold and the rest set in", async () => {
+    const toggle: Block = { id: "t", type: "toggle", children: [p(text("Title")), p(text("Hidden")), ul(li(p(text("listed"))))] };
+    const slide = slidePart(unzipText(await exportPptx(doc(toggle, p(text("after"))))), 1);
+    expect(paragraphs(slide)).toEqual(["Title", "Hidden", "listed", "after"]);
+    expect(slide).toMatch(/<a:rPr[^>]* b="1"[^>]*\/?>(?:(?!<a:t>).)*<a:t>Title<\/a:t>/s);
+    const indents = slide.split("<a:p>").slice(1).map((paragraph) => /marL="(\d+)"/.exec(paragraph)?.[1] ?? "0");
+    expect(Number(indents.at(-3))).toBeGreaterThan(Number(indents.at(-4)));
+  });
+
   it("writes the text of one column after the other", async () => {
     const columns: Block = { id: "l", type: "column_layout", children: [{ id: "c1", type: "layout_column", children: [p(text("left")), ul(li(p(text("listed"))))] }, { id: "c2", type: "layout_column", children: [p(text("right"))] }] };
     expect(paragraphs(slidePart(unzipText(await exportPptx(doc(columns, p(text("after"))))), 1))).toEqual(["left", "listed", "right", "after"]);
