@@ -21,6 +21,8 @@ Optional headers name the agent in the edits it makes: `Molat-Agent-Model` (for 
 
 The token goes to the server's `Authorize` hook with the document id, like a WebSocket client's. A missing, invalid, expired or wrong-document token gets HTTP 401 with `WWW-Authenticate: Bearer`. An edit is made by the actor the hook returns, as `{ kind, id, model?, runId? }`. `kind` is the principal's own (a token with none is a `user`): a client cannot make itself an agent, so issue agent tokens with `kind: "agent"`. Issuing them is up to you; with the development authorizer, `signToken(secret, { sub, doc, access, exp, kind: "agent" })` makes one.
 
+Connected editors receive each edit with that actor, and see the agent among the people present for about 30 seconds after it.
+
 | Tool | Needs access |
 |---|---|
 | `read_document`, `search_document`, `slides_outline`, `slides_read` | `read` (or any higher level) |
@@ -91,5 +93,5 @@ Protocol problems are JSON-RPC errors: `-32700` (not JSON), `-32600` (not a requ
 The shipped `molat-server` serves the endpoint unless it is started with `MOLAT_MCP=off`. When you embed the server yourself, it is off until you pass `mcp`:
 
 ```ts
-createCollabServer({ /* ... */, mcp: { blocks: [pollBlock] } }); // `mcp: {}` for the built-in tools only
+createCollabServer({ ...options, mcp: { blocks: [pollBlock] } }); // `mcp: {}` for the built-in tools only
 ```

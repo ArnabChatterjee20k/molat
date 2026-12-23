@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { builtInSkillFiles, builtInSkills } from "../src/built-in-skills.ts";
 import { parseSkill, skillLimits, styleGuidesForPrompt } from "../src/skill.ts";
 import type { Skill } from "../src/skill.ts";
@@ -107,9 +107,8 @@ describe("reading a skill file", () => {
     ];
     for (const [, text] of cases) parseSkill(text);
     for (const [label, text] of cases) {
-      const start = performance.now();
-      const parsed = parseSkill(text);
-      expect(performance.now() - start, label).toBeLessThan(timeBudgetMs());
+      const { ms, value: parsed } = timeFastest(() => parseSkill(text));
+      expect(ms, label).toBeLessThan(timeBudgetMs());
       if (label !== "unmatched fences in the body") expect(parsed.ok, label).toBe(false);
     }
   });
@@ -156,9 +155,7 @@ describe("a skill in a prompt", () => {
     }
     const hostile = parsedSkill(file("name: V", `<${" ".repeat(30_000)}`));
     styleGuidesForPrompt([hostile]);
-    const start = performance.now();
-    styleGuidesForPrompt([hostile]);
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(timeFastest(() => styleGuidesForPrompt([hostile])).ms).toBeLessThan(timeBudgetMs());
   });
 
   test("at most the allowed number of skills, and no more text than the cap, reach a prompt", () => {

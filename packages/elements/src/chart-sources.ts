@@ -25,8 +25,8 @@ export interface ChartSourceFollower {
   stop(): void;
 }
 
-/** The actor the sync binding applies changes from other replicas as. Those are written by the editor that made them. */
-const isSyncActor = (actor: Actor): boolean => actor.kind === "system" && actor.id === "sync";
+/** Changes from other replicas are written down by the editor that made them. A controller that doesn't set `isRemote` still names the sync actor. */
+const isFromSync = ({ isRemote, actor }: EditorChange): boolean => isRemote === true || (actor.kind === "system" && actor.id === "sync");
 
 /** The actor the follower writes kept data as: not a person, so a suggestion mode or another author's pending suggestion cannot turn it into a suggestion or refuse it. */
 const CHART_SOURCE_ACTOR: Actor = { kind: "system", id: "chart-source" };
@@ -62,7 +62,7 @@ export function followChartSources(surface: HTMLElement, controller: EditorContr
       element.sourceState = state;
     }
     // Any change applied by this editor writes the data down (a person, an agent, a stream or the table repair); one from sync is written by the editor that made it.
-    if (change?.docChanged && !isSyncActor(change.actor) && change.transaction.ops.some((op) => op.type === "remove_block")) {
+    if (change?.docChanged && !isFromSync(change) && change.transaction.ops.some((op) => op.type === "remove_block")) {
       const { ops } = keptChartData(before, doc);
       if (ops.length > 0) controller.apply({ ops, actor: CHART_SOURCE_ACTOR, addToHistory: false });
     }

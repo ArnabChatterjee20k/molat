@@ -97,6 +97,7 @@ Rules:
 Set `assets` and `documentId` on `<molat-editor>`, once. A `<molat-slash-menu>` pointed at that editor reads them: the Image popover then offers a file, and an image pasted into the editor is uploaded and inserted.
 
 ```ts
+const editor = document.querySelector("molat-editor")!;
 editor.assets = backend.assets;
 editor.documentId = "doc-1";
 ```

@@ -82,6 +82,7 @@ export async function startServer(options: TestServerOptions = {}): Promise<Test
       flushIntervalMs: options.flushIntervalMs ?? 1000,
       compactAfterUpdates: options.compactAfterUpdates ?? 5,
       acceptQueryToken: false,
+      mcp: {},
       reauthorizeIntervalMs: 0,
       heartbeatIntervalMs: 60_000,
       assets: { storage: assetStorage },

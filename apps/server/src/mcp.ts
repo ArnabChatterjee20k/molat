@@ -382,7 +382,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
         } finally {
           binding.destroy();
         }
-      });
+      }, context.actor);
     } catch (error) {
       if (!(error instanceof RoomFailedError)) throw error;
       return failure({ code: "document_unavailable", message: "The document could not take this edit.", fix: "Read the document again before you retry: part of the edit may be in it." });
