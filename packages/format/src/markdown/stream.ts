@@ -2,8 +2,9 @@ import { createBlockId, ok } from "@molat/engine";
 import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { ReadFailure } from "../draft.ts";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
-import { BlockParser, type Block as ParsedBlock } from "./block-parser.ts";
+import { BlockParser, UpcomingLines, type Block as ParsedBlock } from "./block-parser.ts";
 import { own } from "../own.ts";
+import { mayOpenMath, settlesMath } from "./math-span.ts";
 import { readMarkdownPart } from "./read.ts";
 import { append } from "../append.ts";
 
@@ -80,10 +81,14 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   };
   const hasMath = own(schema.blocks, "math_block")?.kind === "atom";
   let parser = new BlockParser(noteClosed, hasMath);
+  // Lines from one with a `$$` on, not followed yet: a later line shows whether it is ever closed.
+  let held: string[] = [];
+  let heldLength = 0;
 
   const stop = (error: MolatError): Result<readonly Block[]> => {
     failure = error;
     unit = tail = ready = "";
+    held = [];
     return { ok: false, error };
   };
 
@@ -113,9 +118,9 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   };
 
   /** Lets the block parser read the line. */
-  const follow = (line: string): void => {
+  const follow = (line: string, upcoming: UpcomingLines): void => {
     try {
-      parser.addLine(line);
+      parser.addLine(line, upcoming);
     } catch (error) {
       if (!(error instanceof ReadFailure)) throw error;
       isTooDeep = true;
@@ -129,11 +134,45 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   };
 
   const readLine = (line: string): MolatError | null => {
+    if (!hasMath) return followLines([line], 1);
+    if (held.length > 0) {
+      held.push(line);
+      heldLength += line.length + 1;
+      if (unitLength + heldLength > maxPending) return tooLarge(maxPending);
+      if (!settlesMath(line)) return null;
+      // The last line can close what came before it and, when it doesn't, open TeX of its own.
+      return followHeld(mayOpenMath(line) ? held.length - 1 : held.length);
+    }
+    if (parser.openTop?.kind === "fencedCode" || !mayOpenMath(line)) return followLines([line], 1);
+    held = [line];
+    heldLength = line.length + 1;
+    return null;
+  };
+
+  /** Follows the first `count` of the held lines. */
+  const followHeld = (count: number): MolatError | null => {
+    const lines = held;
+    held = lines.slice(count);
+    heldLength = held.reduce((length, line) => length + line.length + 1, 0);
+    return followLines(lines, count);
+  };
+
+  const followLines = (lines: readonly string[], count: number): MolatError | null => {
+    const upcoming = new UpcomingLines(lines);
+    for (let i = 0; i < count; i++) {
+      upcoming.next = i + 1;
+      const error = followLine(lines[i]!, upcoming);
+      if (error) return error;
+    }
+    return null;
+  };
+
+  const followLine = (line: string, upcoming: UpcomingLines): MolatError | null => {
     if (isBlank(line)) {
       if (unit === "" || isTooDeep) return null;
       // More blank lines in a list say nothing new.
       if (isAfterBlank && !parser.isInLiteralText) return null;
-      follow(line);
+      follow(line, upcoming);
       if (openBlocks === 0 && parser.openTop === null) {
         endUnit();
         return null;
@@ -145,10 +184,10 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     const top = parser.openTop;
     // After a blank line, a list or indented code ends when a line doesn't go on with it.
     const mayEnd = isAfterBlank && openBlocks === 0 && (top?.kind === "list" || top?.kind === "indentedCode");
-    follow(line);
+    follow(line, upcoming);
     if (mayEnd && parser.openTop !== top) {
       endUnit();
-      follow(line);
+      follow(line, upcoming);
     }
     isAfterBlank = false;
     const error = add(line);
@@ -181,7 +220,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
       from = newline + 1;
     }
     tail += text.slice(from);
-    return unitLength + tail.length > maxPending ? tooLarge(maxPending) : null;
+    return unitLength + heldLength + tail.length > maxPending ? tooLarge(maxPending) : null;
   };
 
   return {
@@ -204,12 +243,13 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
         tail = "";
         error = readLines(line);
       }
+      error ??= followHeld(held.length);
       endUnit();
       error ??= readReady(out);
       return error ? stop(error) : ok(out);
     },
     get pending() {
-      return unit + tail;
+      return unit + held.map((line) => `${line}\n`).join("") + tail;
     },
   };
 }

@@ -34,6 +34,12 @@ describe("names without an attr their type requires", () => {
     }
   });
 
+  test("an equation without TeX is left out, and what the fallback comment holds stays", () => {
+    const read = (text: string) => shown(loaded(unwrap(fromMarkdown(text, defaultSchemaSpec))).blocks);
+    expect(read("a\n\n<!-- block:math_block -->\nx\n<!-- /block:math_block -->\n")).toEqual(["paragraph(a)", "paragraph(x)"]);
+    expect(read("a\n\n<!-- block:math_block -->\n<!-- block:table_cell -->\n<!-- /block:math_block -->\n")[0]).toBe("paragraph(a)");
+  });
+
   test("an image without an address is left out, and what the fallback comment holds stays", () => {
     const read = (text: string) => shown(loaded(unwrap(fromMarkdown(text, defaultSchemaSpec))).blocks);
     expect(read("a\n\n<!-- block:image /-->\n\nb\n")).toEqual(["paragraph(a)", "paragraph(b)"]);

@@ -538,23 +538,36 @@ function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean, isCell:
 export function writeInline(inlines: readonly Inline[], context: InlineContext, isDense = false, writesReviewMarkup = false): string {
   const isCell = context === "cell";
   const content = splitNewlines(normalizeInlines(inlines));
-  const dense = (): string => writeInlineWith(content, context, true, true, writesReviewMarkup, true).text;
-  if (isDense) return dense();
   const asRead = (markdown: string): Inline[] => readInlineMarkdown(isCell ? markdown.replace(/\\\|/g, "|") : markdown);
+  const formulas = content.filter(isMath);
+  /** TeX that would read as part of a link, a tag or an address next to it is written in a tag. */
+  const hasLostMath = (markdown: string): boolean => formulas.length > 0 && !sameInlines(withoutMarks(asRead(markdown).filter(isMath)), withoutMarks(formulas));
+  const dense = (): string => {
+    const { text } = writeInlineWith(content, context, true, true, writesReviewMarkup, true);
+    return hasLostMath(text) ? writeInlineWith(content, context, true, true, writesReviewMarkup, true, true).text : text;
+  };
+  if (isDense) return dense();
   let escapesDollars = false;
+  let writesMathTags = false;
   let markdown = writeInlineWith(content, context, false, false, writesReviewMarkup);
   // Two dollar signs in text could read as TeX. They are escaped only when they do, so prices stay as they are.
   if (markdown.hasTextDollar && markdown.text.indexOf("$") !== markdown.text.lastIndexOf("$") && !sameInlines(withoutMarks(asRead(markdown.text)), withoutMarks(content))) {
     escapesDollars = true;
     markdown = writeInlineWith(content, context, false, false, writesReviewMarkup, true);
   }
+  if (hasLostMath(markdown.text)) {
+    writesMathTags = true;
+    markdown = writeInlineWith(content, context, false, false, writesReviewMarkup, escapesDollars, true);
+  }
   // Past the reader's delimiter cap, delimiters would read as literal text: write the dense form,
   // with HTML tags for emphasis and every `_` escaped.
   if (countDelimiters(markdown.text) > maxDelimiters) return dense();
   if (!markdown.usesDelimiters) return markdown.text;
   if (sameInlines(asRead(markdown.text), content)) return markdown.text;
-  return writeInlineWith(content, context, true, false, writesReviewMarkup, escapesDollars).text;
+  return writeInlineWith(content, context, true, false, writesReviewMarkup, escapesDollars, writesMathTags).text;
 }
+
+const isMath = (inline: Inline): boolean => !isTextRun(inline) && inline.type === "math";
 
 /** The text and atoms alone: emphasis that doesn't read back is another check's. */
 function withoutMarks(inlines: readonly Inline[]): Inline[] {
@@ -589,7 +602,7 @@ function sameInlines(a: readonly Inline[], b: readonly Inline[]): boolean {
 /** Where inline content goes: a block's lines, one heading line, or one table cell. */
 type InlineContext = "block" | "heading" | "cell";
 
-function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean, escapesDollars = false): { text: string; usesDelimiters: boolean; hasTextDollar: boolean } {
+function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean, escapesEveryUnderscore: boolean, writesReviewMarkup: boolean, escapesDollars = false, writesMathTags = false): { text: string; usesDelimiters: boolean; hasTextDollar: boolean } {
   const isCell = context === "cell";
   let out = "";
   // Asking `out` itself would copy all of it for every run.
@@ -643,7 +656,7 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
     } else {
       const isLast = i === inlines.length - 1;
       if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
-      else piece = writeMath(inline, inlines[i + 1], isCell) ?? writeAtom(inline.type, inline.attrs, inline.extra, isCell, escape);
+      else piece = (writesMathTags ? null : writeMath(inline, inlines[i + 1], isCell)) ?? writeAtom(inline.type, inline.attrs, inline.extra, isCell, escape);
       if (isCode) piece = `<code>${piece}</code>`;
     }
     if (codeWithAttrs) {

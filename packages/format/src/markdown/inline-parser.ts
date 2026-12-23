@@ -9,7 +9,7 @@
 // Copyright (c) 2014 John MacFarlane); see packages/format/NOTICE.md.
 import { isAsciiLetter, isAttributeNameChar, isAttributeNameStart, isTagNameChar, isUnquotedValueStop, normalizeLabel, readDestination, scanTitle, titleCloser, type Definition } from "./block-parser.ts";
 import { isAsciiPunctuation, readCharacterReference } from "./character-references.ts";
-import { mathSpanEnd } from "./math-span.ts";
+import { mathSpansIn, type Stretch } from "./math-span.ts";
 import type { ImageNode, LinkNode, PhrasingNode, TextNode } from "./syntax.ts";
 
 export interface InlineOptions {
@@ -133,6 +133,31 @@ export function parseInlines(text: string, options: InlineOptions): InlineResult
   return new InlineParser(text, options).parse();
 }
 
+/**
+ * Where `text`, read without TeX, has the brackets, addresses and titles of its links and images, its autolinks, bare
+ * addresses and tags, in order. A dollar sign there belongs to them.
+ */
+export function addressesIn(text: string, options: InlineOptions): Stretch[] {
+  const found = new InlineParser(text, { ...options, hasMath: false, isEmphasisOff: true }).addresses();
+  const all: Stretch[] = [];
+  let from = 0;
+  for (const stretch of found) {
+    addBareAddresses(text, from, stretch.start, all);
+    all.push(stretch);
+    from = stretch.end;
+  }
+  addBareAddresses(text, from, text.length, all);
+  return all;
+}
+
+// A bare address up to the space or `<` after it, or the characters around the `@` of an email address.
+const bareAddress = /(?<![^\s*_~(])(?:www\.|(?:https?|ftp):\/\/)[^\s<]+|(?<=[\w.+-])@[\w-]+\.[^\s<]/gi;
+
+/** Adds the bare addresses that start in `text` from `from` to `to`, cut off at `to`. */
+function addBareAddresses(text: string, from: number, to: number, out: Stretch[]): void {
+  for (const match of text.slice(from, to).matchAll(bareAddress)) out.push({ start: from + match.index, end: from + match.index + match[0].length });
+}
+
 /** Whether `text` holds none of the characters the pass stops at: it reads as itself. */
 function isPlainText(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -162,6 +187,10 @@ class InlineParser {
   /** Where the characters at the end of the buffer start being copied as written; -1 when they are not. */
   private literalRunStart = -1;
 
+  private readonly mathEnd: (at: number) => number;
+  /** Where links, images, autolinks and tags are, when asked for (see addressesIn). */
+  private taken: Stretch[] | undefined;
+
   /** For each backtick run length, the run starts after a cursor (code span closers). */
   private backtickRuns: Map<number, { starts: number[]; next: number }> | undefined;
   /** Count of unescaped `[` and `]` before each index, for checking link labels. */
@@ -175,6 +204,13 @@ class InlineParser {
     this.text = text;
     this.options = options;
     this.lastCloseBracket = text.lastIndexOf("]");
+    this.mathEnd = options.hasMath ? mathSpansIn(text, () => addressesIn(text, options)) : () => -1;
+  }
+
+  addresses(): Stretch[] {
+    this.taken = [];
+    this.parse();
+    return this.taken.sort((a, b) => a.start - b.start);
   }
 
   parse(): InlineResult {
@@ -252,7 +288,10 @@ class InlineParser {
         return this.closeBracket(at);
       case 60 /* < */: {
         const end = this.autolink(at) || this.rawHtml(at);
-        if (end) return end;
+        if (end) {
+          this.taken?.push({ start: at, end });
+          return end;
+        }
         this.appendLiteral(at, at + 1);
         return at + 1;
       }
@@ -401,7 +440,7 @@ class InlineParser {
 
   private dollars(at: number): number {
     const text = this.text;
-    let end = this.options.hasMath ? mathSpanEnd(text, at) : -1;
+    let end = this.mathEnd(at);
     if (end !== -1) {
       this.flush();
       this.append({ type: "inlineMath", value: text.slice(at + 1, end - 1).replace(/\n/g, " ") });
@@ -600,6 +639,7 @@ class InlineParser {
       this.appendLiteral(at, at + 1);
       return at + 1;
     }
+    this.taken?.push({ start: opener.textStart - (opener.isImage ? 2 : 1), end: opener.textStart }, { start: at, end: target.end });
     this.flush();
     const first = this.splitAt(opener);
     this.processEmphasis(opener.previousDelimiter);

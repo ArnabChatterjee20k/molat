@@ -10,8 +10,27 @@ import { schema } from "./schema.ts";
 
 const spec = defaultSchema.spec;
 const math = (tex: string): Inline => ({ type: "math", attrs: { tex } });
+/** The same schema, which reads as Molat did before it had math. */
+const withoutMath = ((): SchemaSpec => {
+  const { math: _math, ...atoms } = spec.atoms;
+  const { math_block: _block, ...blocks } = spec.blocks;
+  return { ...spec, atoms, blocks, topLevel: spec.topLevel?.filter((type) => type !== "math_block") } as SchemaSpec;
+})();
 const mathBlock = (tex: string, id = "m"): Block => ({ id, type: "math_block", attrs: { tex } });
 const read = (markdown: string, readSchema: SchemaSpec = spec) => unwrap(fromMarkdown(markdown, readSchema)).blocks;
+const withoutIds = (blocks: readonly Block[]): unknown => JSON.parse(JSON.stringify(blocks, (key, value) => (key === "id" || key === "column" || key === "columns" ? undefined : value)));
+/** The blocks of a stream that brings `size` characters at a time. */
+const streamed = (markdown: string, size: number, readSchema: SchemaSpec = spec): Block[] => {
+  const reader = createMarkdownStreamReader(readSchema);
+  const blocks: Block[] = [];
+  const add = (read: ReturnType<typeof reader.push>): void => {
+    if (!read.ok) throw new Error(read.error.message);
+    blocks.push(...read.value);
+  };
+  for (let at = 0; at < markdown.length; at += size) add(reader.push(markdown.slice(at, at + size)));
+  add(reader.finish());
+  return blocks;
+};
 /** Text with formulas as `⟨tex⟩`, blocks as their type and content. */
 const outline = (blocks: readonly Block[]): string =>
   blocks
@@ -71,10 +90,73 @@ describe("$…$ in Markdown", () => {
   });
 
   test("a schema without math reads dollar signs as text", () => {
-    const { math: _math, ...atoms } = spec.atoms;
-    const { math_block: _block, ...blocks } = spec.blocks;
-    const without = { ...spec, atoms, blocks, topLevel: spec.topLevel?.filter((type) => type !== "math_block") } as SchemaSpec;
-    expect(outline(read("$x$\n\n$$\ny\n$$\n", without))).toBe("$x$ / $$ y $$");
+    expect(outline(read("$x$\n\n$$\ny\n$$\n", withoutMath))).toBe("$x$ / $$ y $$");
+  });
+
+  test.each([
+    "Costs $5, see [docs](https://a.b/items?$filter=x) <!-- b:p -->",
+    "Costs $5, see [docs](<https://a.b/items?$filter=x>)",
+    'Costs $5, see [docs](https://a.b "the $filter one")',
+    "Costs $5, see [docs](https://a.b/$x 'a $title') and US$",
+    "Costs $5, see ![docs](https://a.b/$x.png) now",
+    "Costs $5, see [![docs](https://a.b/$x.png)](https://a.b/$y)",
+    "Costs $5, see [docs][$ref] now\n\n[$ref]: https://a.b/$x",
+    "Costs $5, see [docs $x][] now\n\n[docs $x]: https://a.b/$x",
+    "Costs $5, see [docs $x] now\n\n[docs $x]: https://a.b/$x",
+    "Costs $5, see <https://a.b/items?$filter=x> now",
+    "Costs $5, mail <a$b@c.de> now",
+    "Costs $5, see https://a.b/items?$filter=x now",
+    "Costs $5, see www.a.b/items?$filter=x now",
+    "Costs $5, mail joe@a.de, US$",
+    'Costs $5, see <a href="https://a.b/items?$filter=x">docs</a> now',
+    "Costs $5, <!-- b$x --> now",
+    "Costs $5, <b>US$</b> now",
+    "[the API](https://api.x/items?$filter=a) costs US$ and [more](https://api.x/$x)",
+    "[Costs $5](https://a.b), US$",
+    "Costs $5 [US$](https://a.b)",
+    "a <https://a.b/$x$> b",
+    "a https://a.b/$x$ b",
+    "[a](https://a.b/$x$) b",
+  ])("a link, address or tag is read before a formula: %j", (markdown) => {
+    expect(read(markdown).map(({ id: _id, ...block }) => block)).toEqual(read(markdown, withoutMath).map(({ id: _id, ...block }) => block));
+    expect(JSON.stringify(read(markdown))).not.toContain('"math"');
+  });
+
+  test("a formula next to links, in one and with brackets of its own is still read", () => {
+    expect(outline(read("[$x$](https://a.b/$c) $a[i][j]$, $f(x)$ and $[0,1)$ or [see](u),$y$"))).toBe("⟨x⟩ ⟨a[i][j]⟩, ⟨f(x)⟩ and ⟨[0,1)⟩ or see,⟨y⟩");
+  });
+
+  test("TeX that would read as a link or tag there is kept in a tag", () => {
+    const link = { type: "link", attrs: { href: "https://a.b/" } };
+    for (const written of [
+      doc(p(math("f[x](y)"))),
+      doc(p(math("a<b>c"))),
+      doc(p(math("a<!--b"), t(" --> c"))),
+      doc(p(math("<b"), t(" c> d"))),
+      doc(p(math("<b c=x"), t(" d> e"))),
+      doc(p({ text: "see " }, { ...math("[a"), marks: [link] }, { text: " b", marks: [link] })),
+      doc(p({ text: "see " }, { ...math("a]"), marks: [link] }, { text: " b", marks: [link] })),
+      doc(p(t("[see "), math("a](b)"), t("](c)"))),
+      doc(p(t("https://a.b/"), math("x"))),
+      doc(p(t("joe"), math("x@a.de"))),
+    ]) {
+      const back = unwrap(fromMarkdown(toMarkdown(written, { ids: true }), spec));
+      expect(back.blocks[0]!.content!.filter((inline) => !("text" in inline)), toMarkdown(written)).toEqual(written.blocks[0]!.content!.filter((inline) => !("text" in inline)));
+    }
+  });
+
+  test("a dollar sign in a link's address leaves suggestions alone", () => {
+    const suggested = (markdown: string) => JSON.stringify(unwrap(fromMarkdown(markdown, spec, { keepReviewMarks: true })).blocks[0]!.content);
+    for (const markdown of [
+      "[the API](https://api.x/items?$filter=a) gives {++$x^2$++}{>>s:s1 a:user:ann<<} <!-- b:p -->",
+      "https://api.x/items?$filter=a gives {++$x^2$++}{>>s:s1 a:user:ann<<} <!-- b:p -->",
+      "[the API $f][] gives {++$x^2$++}{>>s:s1 a:user:ann<<} <!-- b:p -->\n\n[the api $f]: https://a.b",
+    ]) {
+      const content = suggested(markdown);
+      expect(content, markdown).toContain('"insertion"');
+      expect(content, markdown).toContain('"x^2"');
+      expect(content, markdown).not.toContain("{++");
+    }
   });
 });
 
@@ -87,13 +169,69 @@ describe("$$ in Markdown", () => {
     ["> $$\n> - a\n> # b\n> $$\n", "blockquote([- a\n# b])"],
     ["- a\n\n  $$\n  x\n    y\n  $$\n", "bullet_list(list_item(a / [x\n  y]))"],
     // Not closed before a blank line, or not alone on its line.
-    ["$$\nx\n\ny\n$$\n", "$$ x / y / $$"],
+    ["$$\nx\n\ny\n$$\n", "$$ x / y $$"],
     ["$$x$$ is text\n", "$$x$$ is text"],
     ["$$ pricing\n", "$$ pricing"],
     ["$$\n$$\n", "[]"],
     ["    $$\n    x\n    $$\n", "code_block:$$\nx\n$$"],
   ])("reads %j", (markdown, expected) => {
     expect(outline(read(markdown))).toBe(expected);
+  });
+
+  const unclosed = [
+    "- $$ Moderate <!-- b:l/i/p -->\n  - Joe's <!-- b:l2/a/pa -->\n  - Al's <!-- b:b/pb -->\n",
+    "$$ Moderate\n- Joe's\n- Al's\n",
+    "$$$ Expensive\n- Joe's\n",
+    "$$ Budget <!-- b:p -->\n# Heading <!-- b:h -->\n",
+    "$$ Budget\n# Heading\ntext\n",
+    "$$ a | b\n--- | ---\n1 | 2\n",
+    "$$ a\n<!-- b:t -->\n| a | b |\n| - | - |\n| 1 | 2 |\n",
+    "$$ cost\n```sh\necho a\n\necho b\n```\n# Rest\n",
+    "$$ cost\n```sh\n$$ a\n```\n# Rest\n\nend $$\n",
+    "$$\n- a\n- b\n",
+    "$$\n> quote\n",
+    "> $$ a\n> - b\n\nlater $$\n",
+    "> $$ a\n> - b\nlazy $$\n",
+    "> $$ a\n>\n> b $$\n",
+    "- $$ a\n- b $$\n",
+    "- $$ a\nlazy $$\n",
+    "- $$ a\n\n  b $$\n",
+    "1. $$ a\n   - b\n   ---\n2. c\n",
+    "$$ a\n$$ b\n***\n$$ c\n",
+    "$$ a\n<div>\nb\n</div>\n",
+    "text\n$$\n- a\n",
+    "$$ a\r\n- b\r\n",
+    "$$ a\r- b\r",
+  ];
+  test.each(unclosed)("nothing closes it, so the lines read as they would without math: %j", (markdown) => {
+    const expected = withoutIds(read(markdown, withoutMath));
+    expect(withoutIds(read(markdown))).toEqual(expected);
+    expect(JSON.stringify(read(markdown))).not.toContain("math_block");
+    for (const size of [1, 7, 1000]) expect(withoutIds(streamed(markdown, size))).toEqual(expected);
+  });
+
+  test("keeps the ids of the blocks after a line that starts with dollar signs", () => {
+    const markdown = unclosed[0]!;
+    expect(read(markdown)).toEqual(read(markdown, withoutMath));
+    expect(JSON.stringify(read(markdown))).toContain('"id":"pa"');
+  });
+
+  test("a stream reads the same blocks as the whole text", () => {
+    const pieces = ["$$ a", "$$", "b $$", "$$ c $$", "> $$ d", "> $$", "- $$ e", "  $$", "  f", "", ">", "```", "# h", "text", "| a |", "| - |", "<!-- block:callout -->", "<!-- /block:callout -->"];
+    for (let seed = 1; seed <= propertyRuns(); seed++) {
+      const random = seeded(seed * 17);
+      const markdown = Array.from({ length: 2 + Math.floor(random() * 12) }, () => pieces[Math.floor(random() * pieces.length)]!).join("\n");
+      const whole = withoutIds(read(markdown));
+      const isEmpty = JSON.stringify(whole) === '[{"type":"paragraph","content":[]}]';
+      if (!isEmpty) expect(withoutIds(streamed(markdown, 1 + Math.floor(random() * 9))), JSON.stringify(markdown)).toEqual(whole);
+    }
+  });
+
+  test("text that starts with dollar signs is written so that a later line can't close it", () => {
+    const written = doc(ul(li(p(t("$$ a")), ul(li(p(t("b $$")))))));
+    const markdown = toMarkdown(written);
+    expect(markdown).toContain("- \\$$ a");
+    expect(outline(read(markdown))).toBe(outline(written.blocks));
   });
 
   test("is written on lines of its own, with its id before it", () => {
@@ -152,10 +290,15 @@ test("random documents with math and dollar signs keep them, with and without id
 
 describe("hostile input", () => {
   const size = 300_000;
-  test.each(["$", "$a ", "$a\\", "$a`", "$ ", "\\$", "$$", "$$\n", "$$a\n", "$$\na\n", "$a$", "$a$5", "<math>", '<math><annotation encoding="application/x-tex">{', "$5 {++a++}{>>s:b<<}"])("reads %j over and over in time", (unit) => {
+  const wholeStream = (text: string) => {
+    const reader = createMarkdownStreamReader(schema);
+    const pushed = reader.push(text);
+    return pushed.ok ? reader.finish() : pushed;
+  };
+  test.each(["$", "$a ", "$a\\", "$a`", "$ ", "\\$", "$$", "$$\n", "$$a\n", "$$\na\n", "$a$", "$a$5", "<math>", '<math><annotation encoding="application/x-tex">{', "$5 {++a++}{>>s:b<<}", "$$ a\n- b\n", "> $$ a\n", "- $$ a\n", "- $$ a\n\n", "> $$ a\n>\n", "$$ a\n```\n```\n", "> - $$ a\n>   b\n", "$a [b](", "$a](b) ", "$a <b c=", "$a <!-- ", "$a$ https://a.b/$", "$[a]$ ", "$a@b.c$"])("reads %j over and over in time", (unit) => {
     const text = unit.repeat(Math.ceil(size / unit.length));
     const run = (): void => {
-      for (const result of [fromMarkdown(text, schema), fromHTML(text, schema)]) if (!result.ok) expect(["too_large", "too_deep"]).toContain(result.error.code);
+      for (const result of [fromMarkdown(text, schema), fromHTML(text, schema), wholeStream(text)]) if (!result.ok) expect(["too_large", "too_deep", "stream_too_large", "stream_too_long"]).toContain(result.error.code);
     };
     run();
     expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());

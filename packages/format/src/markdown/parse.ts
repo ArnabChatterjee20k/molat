@@ -16,7 +16,7 @@ export interface MarkdownParseOptions {
    */
   readonly maxDelimiters?: number;
   /** Rewrites the text of each paragraph, heading and table cell before its inlines are read. */
-  readonly prepareInline?: (text: string) => string;
+  readonly prepareInline?: (text: string, definitions: ReadonlyMap<string, Definition>) => string;
   /** Reads a quote that opens with a line like `[!NOTE]` as a callout. Off by default. */
   readonly hasCallouts?: boolean;
   /** Reads `$…$` in text as TeX. Off by default. */
@@ -35,10 +35,10 @@ export function parseMarkdown(markdown: string, options: MarkdownParseOptions = 
   return { type: "root", children: document.nodes as FlowNode[] };
 }
 
-/** Texts, already rewritten by `prepareInline`, whose inlines are read at the end, and the nodes that receive them, in order. */
+/** Texts whose inlines are read at the end, when every link definition is known, and the nodes that receive them, in order. */
 interface InlineUnit {
   texts: string[];
-  targets: { children: PhrasingNode[] }[];
+  targets: { children: PhrasingNode[]; sourceLine?: string | null }[];
   /** A task item's paragraph: one space, tab or line ending after the checkbox leaves it too. */
   isTaskText: boolean;
 }
@@ -56,9 +56,13 @@ class TreeBuilder {
   readInlines(definitions: ReadonlyMap<string, Definition>): void {
     this.definitions = definitions;
     for (const unit of this.units) {
-      if (unit.texts.length === 1) unit.targets[0]!.children = this.inline(unit.texts[0]!);
-      else {
-        const read = this.inlines(unit.texts);
+      const texts = unit.texts.map((text) => this.prepared(text));
+      if (texts.length === 1) {
+        const target = unit.targets[0]!;
+        target.children = this.inline(texts[0]!);
+        if (target.sourceLine && texts[0] !== unit.texts[0]) target.sourceLine = null;
+      } else {
+        const read = this.inlines(texts);
         for (let i = 0; i < read.length; i++) unit.targets[i]!.children = read[i]!;
       }
       if (unit.isTaskText) {
@@ -74,7 +78,7 @@ class TreeBuilder {
 
   /** `text` as its inlines are read. Asked once per text, as it can use up what stands in for set-aside markup. */
   private prepared(text: string): string {
-    return this.options.prepareInline?.(text) ?? text;
+    return this.options.prepareInline?.(text, this.definitions) ?? text;
   }
 
   /** The inlines of the prepared text of a paragraph or heading. */
@@ -120,15 +124,13 @@ class TreeBuilder {
           }
         }
         const text = block.text;
-        const prepared = this.prepared(text);
-        const isOneLine = !text.includes("\n") && prepared === text;
-        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: isOneLine ? text : null };
-        this.units.push({ texts: [prepared], targets: [node], isTaskText });
+        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: text.includes("\n") ? null : text };
+        this.units.push({ texts: [text], targets: [node], isTaskText });
         return node;
       }
       case "heading": {
         const node: HeadingNode = { type: "heading", depth: block.level, children: [] };
-        this.units.push({ texts: [this.prepared(block.text)], targets: [node], isTaskText: false });
+        this.units.push({ texts: [block.text], targets: [node], isTaskText: false });
         return node;
       }
       case "thematicBreak":
@@ -138,13 +140,8 @@ class TreeBuilder {
       case "fencedCode":
       case "indentedCode":
         return { type: "code", info: block.info, value: block.lines.map((line) => `${line}\n`).join("") };
-      case "math": {
-        if (block.isClosedMath) return { type: "math", value: block.lines.join("\n").trim() };
-        // Never closed: the lines are a paragraph.
-        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: null };
-        this.units.push({ texts: [block.lines.map((line) => line.trim()).join("\n")], targets: [node], isTaskText: false });
-        return node;
-      }
+      case "math":
+        return { type: "math", value: block.lines.join("\n").trim() };
       case "html":
         return { type: "html", value: block.lines.join("\n") };
       case "list": {
@@ -158,7 +155,7 @@ class TreeBuilder {
         const children: TableRowNode[] = rows.map((cells) => {
           const kept = cells.slice(0, align.length);
           const row: TableRowNode = { type: "tableRow", children: kept.map(() => ({ type: "tableCell", children: [] })) };
-          this.units.push({ texts: kept.map((cell) => this.prepared(cell)), targets: row.children, isTaskText: false });
+          this.units.push({ texts: kept, targets: row.children, isTaskText: false });
           return row;
         });
         return { type: "table", align, children };
