@@ -135,6 +135,8 @@ describe("math in HTML", () => {
   test("MathML from elsewhere is read by the TeX it names", () => {
     const katex = '<p>So <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">x^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span>x2</span></span></span>.</p>';
     expect(outline(unwrap(fromHTML(katex, spec)).blocks)).toBe("So ⟨x^2⟩.");
+    // Drawn without MathML, its characters are all there is.
+    expect(outline(unwrap(fromHTML('<p><span class="katex"><span class="katex-html">x2</span></span></p>', spec)).blocks)).toBe("x2");
     const display = '<p>a <math display="block"><semantics><mi>y</mi><annotation encoding="application/x-tex">{\\displaystyle y}</annotation></semantics></math> b</p>';
     expect(outline(unwrap(fromHTML(display, spec)).blocks)).toBe("a / [y] / b");
     expect(outline(unwrap(fromHTML("<p><math><mi>x</mi><mo>+</mo><mi>y</mi></math></p>", spec)).blocks)).toBe("x+y");

@@ -15,7 +15,7 @@ export function seeded(seed: number): () => number {
 }
 
 const pieces = ["a", "b", "word", " ", "  ", "*", "**", "_", "__", "`", "``", "\\", "[", "]", "(", ")", "<", ">", "<b>", "&", "&amp;", "#", "# ", "-", "- ", "+", "1.", "2)", "!", "~", "|", "\t", ":", "/", '"', "'", "=", "é", "😀", "<!--", "-->", "{#x}", "http://x.y", "www.a.b", "[!NOTE]", "$", "$$", "$5"];
-const formulas = ["x", "x_1^2", "\\frac{a}{b}", "|x|", "a \\\\ b", "a\nb", "a\n\nb", "\\$5", "\\|", "a$$", "- a", " x ", "", "# a\n> b", "`", "\\"];
+const formulas = ["x", "x_1^2", "\\frac{a}{b}", "|x|", "a \\\\ b", "a\nb", "a\n\tb", "a\n    b", "a\n\nb", "\\$5", "\\|", "a$$", "- a", " x ", "", "# a\n> b", "`", "\\"];
 const markChoices: Mark[] = [
   { type: "bold" },
   { type: "italic" },

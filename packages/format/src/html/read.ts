@@ -119,6 +119,8 @@ function isBlockElement(node: ChildNode): boolean {
   return transparentBlocks.has(node.name) || textBlocks.has(node.name) || otherBlocks.has(node.name) || node.attribs["data-type"] !== undefined;
 }
 
+const hasClass = (element: Element, name: string): boolean => (element.attribs.class ?? "").split(/\s+/).includes(name);
+
 /** Part of a line, or a block that stood in it (an image, a formula of its own), which splits the line. */
 type Piece = Inline | { block: Draft };
 
@@ -362,8 +364,8 @@ class HtmlReader {
       this.isInMath = true;
       node.children.forEach((child) => this.inline(child, marks, pieces));
       this.isInMath = false;
-    } else if (/(?:^|\s)katex-html(?:\s|$)/.test(attribs.class ?? "")) {
-      // KaTeX draws each formula a second time, for the eye only.
+    } else if (hasClass(node, "katex-html") && node.prev && isTag(node.prev) && hasClass(node.prev, "katex-mathml")) {
+      // KaTeX draws a formula a second time, for the eye only.
     } else {
       const inner = this.marksOf(node, marks);
       const wasExact = this.isExact;
