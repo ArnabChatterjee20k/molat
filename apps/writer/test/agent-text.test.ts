@@ -42,6 +42,26 @@ describe("which words the agent wrote", () => {
     expect(agentWordsIn(editor, words)).toEqual(["Agent", " wrote this."]);
   });
 
+  test.each([["Backspace", "deleteBackward", 14], ["Delete", "deleteForward", 7]] as const)("words deleted letter by letter with %s are the agent's again after undo, in one step or in several", (_key, command, caret) => {
+    for (const stops of [[7], [3, 4]]) {
+      const { editor, words } = followed(paragraph("a", "Now we "));
+      editor.apply({ ops: [insert("a", 7, "utilize")], actor: agent });
+      const point = { blockId: "a", offset: caret };
+      editor.apply({ ops: [], actor: you, selectionAfter: { kind: "text", anchor: point, head: point } });
+      for (const count of stops) {
+        for (let i = 0; i < count; i++) editor.run(command);
+        // Moving the caret away and back starts another undo step.
+        const here = editor.selection;
+        editor.apply({ ops: [], actor: you, selectionAfter: { kind: "text", anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 0 } } });
+        editor.apply({ ops: [], actor: you, selectionAfter: here });
+      }
+      expect(agentWordsIn(editor, words)).toEqual([]);
+      for (let i = 0; i < 9; i++) editor.run("undo");
+      expect(contentText(editor.doc.blocks[0]!.content!)).toBe("Now we utilize");
+      expect(agentWordsIn(editor, words)).toEqual(["utilize"]);
+    }
+  });
+
   test("another wording the person picks from the agent's suggestion is still the agent's", () => {
     const { editor, words } = followed(paragraph("a", "We utilize it"));
     editor.apply({ ops: [{ type: "insert_inline", blockId: "a", offset: 10, inlines: [{ text: "apply", marks: [{ type: "insertion", attrs: { suggestion: "s1", author: { ...agent } } }] }] }], actor: you });

@@ -13,6 +13,8 @@ export interface WordRange {
 const maxRangesInBlock = 1_000;
 /** How many texts that were taken out are remembered, to know them when undo, or a paste, puts them back. */
 const maxTakenTexts = 500;
+/** The most text joined from letters deleted one after the other. */
+const maxCutChars = 10_000;
 /** Shorter text is as likely to be typed anew as put back. */
 const minReturnedChars = 3;
 
@@ -27,9 +29,21 @@ export interface AgentText {
   set(blockId: BlockId, ranges: readonly WordRange[]): void;
 }
 
+/** Text deleted from one place, by one deletion or by several next to each other (Backspace held down). */
+interface Cut {
+  readonly blockId: BlockId;
+  readonly offset: number;
+  readonly text: string;
+  readonly ranges: readonly WordRange[];
+}
+
 export function createAgentText(): AgentText {
   const written = new Map<BlockId, readonly WordRange[]>();
   const taken = new Map<string, readonly WordRange[]>();
+
+  let lastCut: Cut | null = null;
+  /** Whether nothing was edited since the last cut, so a deletion beside it belongs to it. */
+  let isCutOpen = false;
 
   const rangesIn = (blockId: BlockId): readonly WordRange[] => written.get(blockId) ?? [];
   function put(blockId: BlockId, ranges: readonly WordRange[]): void {
@@ -46,12 +60,34 @@ export function createAgentText(): AgentText {
     if (taken.size > maxTakenTexts) taken.delete(taken.keys().next().value!);
   }
 
+  function rememberCut(blockId: BlockId, offset: number, text: string, ranges: readonly WordRange[]): void {
+    const earlier = isCutOpen && lastCut?.blockId === blockId && lastCut.text.length + text.length <= maxCutChars ? lastCut : null;
+    const isBefore = earlier?.offset === offset + text.length;
+    if (earlier && (isBefore || earlier.offset === offset)) {
+      const [first, second] = isBefore ? [{ text, ranges }, earlier] : [earlier, { text, ranges }];
+      taken.delete(earlier.text);
+      lastCut = { blockId, offset, text: first.text + second.text, ranges: joined([...first.ranges, ...moved(second.ranges, first.text.length)]) };
+    } else lastCut = { blockId, offset, text, ranges };
+    isCutOpen = true;
+    remember(lastCut.text, lastCut.ranges);
+  }
+
+  /** What was the agent's in text that comes back: the whole of something taken out, or, as undo can go in steps, a part of the last cut. */
+  function rangesOfReturned(text: string): readonly WordRange[] | undefined {
+    const whole = taken.get(text);
+    if (whole || !lastCut || text.length < minReturnedChars) return whole;
+    const at = lastCut.text.indexOf(text);
+    if (at === -1) return undefined;
+    const [part] = cutAt(cutAt(lastCut.ranges, at)[1], text.length);
+    return part.length > 0 ? part : undefined;
+  }
+
   /** The agent's words in text that comes in. */
   function rangesOfNew(content: readonly Inline[], isByAgent: boolean): readonly WordRange[] {
     const text = contentText(content);
     if (text === "") return [];
     if (isByAgent) return [{ from: 0, to: text.length }];
-    return taken.get(text) ?? suggestedByAgent(content);
+    return rangesOfReturned(text) ?? suggestedByAgent(content);
   }
 
   /** What was known of each block the edit being followed touches. */
@@ -61,6 +97,7 @@ export function createAgentText(): AgentText {
   }
 
   function followOperation(op: Operation, isByAgent: boolean): void {
+    if (op.type !== "remove_inline") isCutOpen = false;
     switch (op.type) {
       case "insert_inline": {
         touch(op.blockId);
@@ -73,7 +110,7 @@ export function createAgentText(): AgentText {
         touch(op.blockId);
         const [before, rest] = cutAt(rangesIn(op.blockId), op.offset);
         const [removed, after] = cutAt(rest, op.length);
-        if (op.removed) remember(contentText(op.removed), removed);
+        if (op.removed) rememberCut(op.blockId, op.offset, contentText(op.removed), removed);
         put(op.blockId, joined([...before, ...moved(after, op.offset)]));
         return;
       }
@@ -111,7 +148,7 @@ export function createAgentText(): AgentText {
     covers: (blockId, from, to) => rangesIn(blockId).some((range) => range.from <= from && to <= range.to),
     follow({ transaction, actor }) {
       earlier = new Map();
-      for (const op of transaction.ops) followOperation(op, actor.kind === "agent");
+      for (const op of withInsertsJoined(transaction.ops)) followOperation(op, actor.kind === "agent");
       return [...earlier].filter(([id, ranges]) => !isSame(ranges, rangesIn(id))).map(([id]) => id);
     },
     set: put,
@@ -130,6 +167,30 @@ export function readWordRanges(value: unknown, length: number): WordRange[] {
     end = to as number;
   }
   return ranges;
+}
+
+/** The ops with each run of inserts beside each other as one: undo puts letters back one by one. */
+function withInsertsJoined(ops: readonly Operation[]): Operation[] {
+  const out: Operation[] = [];
+  let run: { blockId: BlockId; offset: number; end: number; before: (readonly Inline[])[]; after: (readonly Inline[])[] } | null = null;
+  const endRun = (): void => {
+    if (run) out.push({ type: "insert_inline", blockId: run.blockId, offset: run.offset, inlines: [...run.before.reverse(), ...run.after].flat() });
+    run = null;
+  };
+  for (const op of ops) {
+    if (op.type !== "insert_inline") {
+      endRun();
+      out.push(op);
+      continue;
+    }
+    const isBeside: boolean = run !== null && run.blockId === op.blockId && (op.offset === run.offset || op.offset === run.end);
+    if (!isBeside) endRun();
+    run ??= { blockId: op.blockId, offset: op.offset, end: op.offset, before: [], after: [] };
+    (op.offset === run.end ? run.after : run.before).push(op.inlines);
+    run.end += contentText(op.inlines).length;
+  }
+  endRun();
+  return out;
 }
 
 /** Another wording the person picks on a suggestion's card is still the agent's: it goes in marked as suggested by it. */

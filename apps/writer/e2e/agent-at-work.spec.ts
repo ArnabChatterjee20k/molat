@@ -88,3 +88,19 @@ test("the agent's caret goes along a rewrite and is gone after Cancel", async ({
   await waitUntilIdle(page);
   await expect(caret(page)).toHaveCount(0);
 });
+
+test("Start over while the agent works says that undo brings the text back, and the next run has its own message", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode, "&stubDelay=300");
+  await notes(page).click();
+  await page.getByRole("button", { name: "Turn into" }).click();
+  await page.getByRole("menuitem", { name: "Table" }).click();
+  await expect(page.locator("#status")).toHaveText("Turning it into a table…");
+  await page.getByRole("button", { name: "Start over" }).click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toHaveText("Started over. Undo brings your text back.");
+  await page.getByRole("button", { name: "Turn into" }).click();
+  await page.getByRole("menuitem", { name: "Table" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toHaveText("Cancelled.");
+});

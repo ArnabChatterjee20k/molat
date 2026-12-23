@@ -187,6 +187,8 @@ interface ActiveRun {
   readonly usesStatus: boolean;
 }
 let active: ActiveRun | null = null;
+/** Whether another document took the place of the one the run was writing in: the status line is about that, not about the run. */
+let isDocumentReplaced = false;
 const agentButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-agent]")];
 
 const skills = createSkillShelf();
@@ -233,7 +235,8 @@ function end(message: string): void {
   // Cancel hides itself when the run ends: focus goes back to the text instead of the page.
   if (document.activeElement === cancelButton) element.view?.focus();
   cancelButton.hidden = true;
-  say(message);
+  if (!isDocumentReplaced) say(message);
+  isDocumentReplaced = false;
 }
 
 cancelButton.addEventListener("click", () => active?.cancel());
@@ -530,6 +533,7 @@ kept.onCutOff((suggestion) => {
 });
 /** Puts `blocks` in place of the whole document as one edit of the person, with the caret at the end of the block `caretIn`. */
 function replaceDocument(blocks: readonly Block[], caretIn: Block): Result<unknown> {
+  isDocumentReplaced = active !== null;
   active?.cancel();
   const caret = { blockId: caretIn.id, offset: contentText(caretIn.content!).length };
   return editor.apply({
