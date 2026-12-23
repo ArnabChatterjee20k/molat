@@ -9,23 +9,22 @@ const LARGE = 10_000;
 test.skip(({ browserName }) => browserName !== "chromium", "Only Chromium lets tests read the system clipboard");
 test.beforeEach(({ context }) => context.grantPermissions(["clipboard-read", "clipboard-write"]));
 
-async function open(page: Page, inputMode: InputModeOption["inputMode"], blocks: number): Promise<void> {
-  await page.goto(`/bench.html?input=${inputMode}&blocks=${blocks}`);
-  await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0);
-}
-
-/** Selects from the first block to the last, as whole blocks or as text. Returns how many parts of the document were not drawn yet. */
-function selectAll(page: Page, kind: "blocks" | "text"): Promise<number> {
-  return page.evaluate((kind) => {
+/** Opens a document of paragraphs and selects from the first to the last as soon as it is painted, as whole blocks or as text. Returns how many parts were not drawn yet then. */
+async function openSelected(page: Page, inputMode: InputModeOption["inputMode"], blocks: number, kind: "blocks" | "text"): Promise<number> {
+  await page.goto(`/bench.html?input=${inputMode}&blocks=${blocks}`, { waitUntil: "commit" });
+  // Selected in the page itself: by the time a second call got there, everything could be drawn.
+  const found = await page.waitForFunction((kind) => {
+    if (!window.bench || window.bench.mount.paintedAt === 0) return null;
     const { editor, view } = window.bench;
     const ids = editor.doc.blocks.map((block) => block.id);
     const last = ids.at(-1)!;
-    view.focus();
     const selection: Selection = kind === "blocks" ? { kind, blockIds: ids } : { kind, anchor: { blockId: ids[0]!, offset: 0 }, head: { blockId: last, offset: window.bench.textLength(last) } };
+    view.focus();
     const selected = editor.apply({ ops: [], actor: editor.actor, selectionAfter: selection, addToHistory: false });
     if (!selected.ok) throw new Error(selected.error.message);
-    return document.querySelectorAll("#editor [data-molat-deferred]").length;
+    return { undrawn: document.querySelectorAll("#editor [data-molat-deferred]").length };
   }, kind);
+  return (await found.jsonValue())!.undrawn;
 }
 
 /** Scrolls to each part that is not drawn yet, until none is left. */
@@ -73,8 +72,7 @@ const paragraphsIn = (html: string): number => html.match(/<p[ >]/g)?.length ?? 
 
 for (const kind of ["blocks", "text"] as const) {
   test(`copy and cut of a ${kind} selection hold every block, those drawn after it was made too`, async ({ page, inputMode }) => {
-    await open(page, inputMode, LARGE);
-    expect(await selectAll(page, kind)).toBeGreaterThan(0);
+    expect(await openSelected(page, inputMode, LARGE, kind)).toBeGreaterThan(0);
     await drawAll(page);
     const expected = await documentLines(page);
     expect(expected).toHaveLength(LARGE);
@@ -93,8 +91,7 @@ for (const kind of ["blocks", "text"] as const) {
   });
 
   test(`in a document of a few screens, copy, drag, cut and paste of a ${kind} selection keep what was added off screen meanwhile`, async ({ page, inputMode }) => {
-    await open(page, inputMode, 150);
-    await selectAll(page, kind);
+    await openSelected(page, inputMode, 150, kind);
     await addBelow(page);
     const expected = await documentLines(page);
     expect(expected).toHaveLength(151);
@@ -125,7 +122,6 @@ for (const kind of ["blocks", "text"] as const) {
     await page.mouse.up();
     expect(await documentLines(page)).toEqual(expected);
 
-    await selectAll(page, kind);
     await page.keyboard.press("ControlOrMeta+x");
     expect(await documentLines(page)).toEqual([]);
     await page.keyboard.press("ControlOrMeta+v");
