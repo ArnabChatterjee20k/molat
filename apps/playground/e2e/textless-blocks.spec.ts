@@ -410,8 +410,9 @@ for (const [name, row] of Object.entries(rows)) {
   test(`the middle one of ${name} can be selected, and keys act on it`, async ({ page, inputMode }) => {
     await openWith(page, inputMode, blocks);
     const select = async () => {
-      const box = await boxOf(page, "2");
-      await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+      const { width } = await boxOf(page, "2");
+      // The picture is one pixel high: this waits until it stays in place, and checks that it is what gets the click.
+      await block(page, "2").click({ position: { x: width - 4, y: 0.5 } });
       await settle(page);
       expect(await selected(page)).toBe("2");
       expect(await page.evaluate(() => getComputedStyle(document.querySelector("#pane-a .molat-view")!).caretColor)).toBe("rgba(0, 0, 0, 0)");
