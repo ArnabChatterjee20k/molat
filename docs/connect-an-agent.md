@@ -78,5 +78,5 @@ Protocol problems are JSON-RPC errors: `-32700` (not JSON), `-32600` (not a requ
 The shipped `molat-server` serves the endpoint unless it is started with `MOLAT_MCP=off`. When you embed the server yourself, it is off until you pass `mcp`:
 
 ```ts
-createCollabServer({ /* ... */, mcp: { blocks: [pollBlock] } }); // `mcp: {}` for the built-in tools only
+createCollabServer({ ...options, mcp: { blocks: [pollBlock] } }); // `mcp: {}` for the built-in tools only
 ```

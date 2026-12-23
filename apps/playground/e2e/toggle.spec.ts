@@ -11,7 +11,7 @@ const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
     const outline = (block: Block): Outline => (block.children ? block.children.map(outline) : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
     const blocks = window.molatDemo[pane].doc.blocks;
     const at = (id: string) => blocks.findIndex((block) => block.id === id);
-    return blocks.slice(at("start") + 1, at("more")).map(outline);
+    return blocks.slice(at("start") + 1, at("note")).map(outline);
   }, pane);
 
 const putCaret = (page: Page, blockId: string, offset: number) =>

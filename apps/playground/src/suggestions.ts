@@ -90,6 +90,9 @@ const editor = createEditor({ doc, actor: you });
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
 element.controller = editor;
+// An app would look its people up; suggestions carry only their ids.
+const names = new Map([[you.id, "You"], [writer.id, "Molat Writer"]]);
+element.authorNames = (author) => names.get(author.id);
 for (const control of document.querySelectorAll<MolatToolbar | MolatLinkPopover | MolatTableMenu | MolatBlockMenu>("molat-toolbar, molat-link-popover, molat-table-menu, molat-block-menu")) control.controller = editor;
 const panel = document.getElementById("panel") as MolatSuggestionsPanel;
 panel.controller = editor;
