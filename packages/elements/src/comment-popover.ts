@@ -1,4 +1,4 @@
-import type { CommentAnchor, CommentStore, CommentThread } from "@molat/backend";
+import { isBackendError, type CommentAnchor, type CommentStore, type CommentThread } from "@molat/backend";
 import { findCommentThreads, mapPoint, textBlocks, type Doc, type EditorChange, type EditorController, type Operation, type Point, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { commentAuthorName, type AuthorNames } from "@molat/view";
@@ -53,6 +53,17 @@ interface ThreadSection {
   readonly error: HTMLElement;
   readonly submit: HTMLButtonElement;
   readonly resolve: HTMLButtonElement;
+  readonly remove: HTMLButtonElement;
+  /** Shown in place of the thread once this person deleted it. */
+  readonly deleted: { readonly root: HTMLElement; readonly text: HTMLElement; readonly undo: HTMLButtonElement };
+  /** The words the thread was on when this person deleted it, following every edit since, for Undo; null while it isn't deleted. */
+  deletedFrom: readonly Selection[] | null;
+  /** The store's list had the thread. */
+  isListed: boolean;
+  /** This person's delete is on its way to the store. */
+  isDeleting: boolean;
+  /** Someone else deleted the thread: the store's list had it and no longer does. */
+  isGone: boolean;
   /** Null until it is read, or when it couldn't be. */
   thread: CommentThread | null;
   /** What to say about reading it, until that succeeds. */
@@ -72,8 +83,13 @@ const threadMarkup = `
       <div class="molat-comment-actions">
         <button type="submit" class="molat-comment-button" data-primary>Reply</button>
         <button type="button" class="molat-comment-button" data-action="resolve" hidden>Resolve</button>
+        <button type="button" class="molat-comment-button" data-action="delete" hidden>Delete</button>
       </div>
     </form>
+    <div class="molat-comment-deleted" hidden>
+      <p role="status"></p>
+      <button type="button" class="molat-comment-button" data-action="undo-delete">Undo</button>
+    </div>
   </section>
 `;
 
@@ -94,13 +110,16 @@ const messages = {
   emptyComment: "Write a comment first.",
   emptyReply: "Write a reply first.",
   threadGone: "This comment thread no longer exists.",
+  threadDeleted: "Comment thread deleted.",
+  deleteReadOnly: "The document is read-only now, so the thread wasn't deleted.",
+  deleteForbidden: "You don't have permission to delete this thread.",
   notAnchored: "The comment is saved, but its words couldn't be marked. Try again, or find it listed in the comments panel.",
 };
 
 /**
  * `<molat-comment-popover>`: comments on the text. Give it the document's `CommentStore` and `documentId`
  * (and a `controller`). It opens beside the commented words when the caret or a click lands in them, showing
- * the thread with a reply box and Resolve; `compose()` opens it on the selected words to start a thread.
+ * the thread with a reply box, Resolve and, when the store can delete, Delete with an Undo; `compose()` opens it on the selected words to start a thread.
  * Toolbars and bubble menus show a Comment button once it has a store; Mod+Alt+M in the text box calls `start()`.
  */
 export class MolatCommentPopover extends EditorElement {
@@ -122,8 +141,8 @@ export class MolatCommentPopover extends EditorElement {
   #request = 0;
   /** The threads being read; null when none are. */
   #loading: readonly string[] | null = null;
-  /** The popover itself is moving the selection: nothing opens or closes over it. */
-  #isPlacingCaret = false;
+  /** The popover itself is moving the selection or a thread's mark: nothing opens or closes over it. */
+  #isPlacing = false;
   /** Whether the form with the focus was in view when it was last looked at: a person who scrolled away from it stays there. */
   #isFormInView = false;
   /** The popover's size and that of what is in it, when it was last looked at. */
@@ -263,9 +282,12 @@ export class MolatCommentPopover extends EditorElement {
       else if (section) void this.#reply(section);
     });
     threads.addEventListener("click", (event) => {
-      if (!(event.target as Element).closest('button[data-action="resolve"]')) return;
+      const action = (event.target as Element).closest<HTMLElement>("button[data-action]")?.dataset["action"];
       const section = this.#sectionOf(event.target);
-      if (section) void this.#toggleResolved(section);
+      if (!section) return;
+      if (action === "resolve") void this.#toggleResolved(section);
+      else if (action === "delete") void this.#delete(section);
+      else if (action === "undo-delete") void this.#undoDelete(section);
     });
     content.addEventListener("compositionstart", (event) => {
       this.#composition?.end();
@@ -299,6 +321,14 @@ export class MolatCommentPopover extends EditorElement {
       form?.querySelector<HTMLElement>(".molat-comment-error")?.toggleAttribute("hidden", true);
     });
     content.addEventListener("keydown", (event) => {
+      // The undo shortcut on "Comment thread deleted": the last thing done is what it takes back.
+      if (event.key.toLowerCase() === "z" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+        const section = this.#sectionOf(event.target);
+        if (!section?.deletedFrom) return;
+        event.preventDefault();
+        void this.#undoDelete(section);
+        return;
+      }
       if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.isComposing || !(event.target as Element).matches("textarea")) return;
       event.preventDefault();
       (event.target as Element).closest("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -327,8 +357,14 @@ export class MolatCommentPopover extends EditorElement {
     if (change) this.#place(controller, change.docChanged ? "typing" : "selection");
   }
 
-  /** Moves the words new comments are being written for along with an edit made meanwhile. */
+  /** Moves the words new comments are being written for, and those of deleted threads, along with an edit made meanwhile. */
   #followEdits(change: EditorChange): void {
+    for (const section of this.#sections.values()) {
+      if (!section.deletedFrom || section.deletedFrom.length === 0) continue;
+      let words = section.deletedFrom;
+      for (const op of change.transaction.ops) words = words.map((part) => mapWords(part, false, op)).filter((part) => part !== null);
+      section.deletedFrom = words;
+    }
     for (const draft of this.#drafts) {
       if (!draft.selection || draft.controller !== this.controller) continue;
       let selection: Selection | null = draft.selection;
@@ -382,10 +418,30 @@ export class MolatCommentPopover extends EditorElement {
     const documentId = this.#documentId;
     if (!store || documentId === null || this.#source) return;
     const list = documentThreads(store, documentId);
-    const stop = list.subscribe(() => styleResolvedThreads(this, list));
+    const stop = list.subscribe(() => {
+      styleResolvedThreads(this, list);
+      this.#followList(list);
+    });
     this.#source = { list, stop };
     void list.load();
     styleResolvedThreads(this, list);
+  }
+
+  /** A thread someone else deleted says so in its place, until they bring it back. */
+  #followList(list: DocumentThreads): void {
+    const listed = new Map(list.threads.map((thread) => [thread.id, thread]));
+    for (const section of this.#sections.values()) {
+      if (section.deletedFrom || section.isDeleting) continue;
+      const thread = listed.get(section.id);
+      if (thread && section.isGone) {
+        section.thread = thread;
+        this.#renderThread(section);
+      } else if (!thread && section.isListed && !section.isGone) {
+        section.isGone = true;
+        this.#renderStatus(section);
+        this.#renderActions(section);
+      }
+    }
   }
 
   #detachSource(): void {
@@ -430,7 +486,7 @@ export class MolatCommentPopover extends EditorElement {
 
   /** Opens for the threads at the caret, or closes, after the selection moved, text was typed, or the pointer was released in the text. */
   #place(controller: EditorController, cause: "selection" | "typing" | "pointer"): void {
-    if (!this.#parts || !this.isAvailable || this.#isPlacingCaret || this.#shown?.kind === "compose") return;
+    if (!this.#parts || !this.isAvailable || this.#isPlacing || this.#shown?.kind === "compose") return;
     // The person is in the popover: only they close it, or the next key would go somewhere else.
     if (this.#shown && this.isOpen && this.#hasFocus()) {
       if (cause === "typing") this.#followThreads(controller);
@@ -505,6 +561,8 @@ export class MolatCommentPopover extends EditorElement {
         section.thread = thread;
         this.#renderThread(section);
         sections.push(section);
+      } else if (section?.deletedFrom) {
+        sections.push(section);
       } else if (section && (section.input.value !== "" || (error !== null && section.root.isConnected && hadFocus))) {
         // What was typed is never taken away, and a box being typed in stays: Reply tries again.
         section.loadStatus = error ?? messages.threadGone;
@@ -530,7 +588,7 @@ export class MolatCommentPopover extends EditorElement {
     for (const [id, section] of this.#sections) {
       if (sections.includes(section)) continue;
       section.root.remove();
-      if (section.input.value === "") this.#sections.delete(id);
+      if (section.input.value === "" && !section.isBusy) this.#sections.delete(id);
     }
     // Only a section out of place is moved: moving the box being typed in would end the typing.
     sections.forEach((section, index) => {
@@ -716,6 +774,16 @@ export class MolatCommentPopover extends EditorElement {
         error: root.querySelector(".molat-comment-error")!,
         submit: root.querySelector("button[type=submit]")!,
         resolve: root.querySelector('button[data-action="resolve"]')!,
+        remove: root.querySelector('button[data-action="delete"]')!,
+        deleted: {
+          root: root.querySelector(".molat-comment-deleted")!,
+          text: root.querySelector(".molat-comment-deleted p")!,
+          undo: root.querySelector('button[data-action="undo-delete"]')!,
+        },
+        deletedFrom: null,
+        isListed: false,
+        isDeleting: false,
+        isGone: false,
         thread: null,
         loadStatus: null,
         isDetached: false,
@@ -732,7 +800,7 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   #renderStatus(section: ThreadSection): void {
-    const text = [section.loadStatus, section.isDetached ? messages.wordsRemoved : null].filter((part) => part !== null).join(" ");
+    const text = section.isGone ? messages.threadGone : [section.loadStatus, section.isDetached ? messages.wordsRemoved : null].filter((part) => part !== null).join(" ");
     // Only when it changed, so a screen reader hears it once.
     if (section.status.textContent !== text) section.status.textContent = text;
     section.status.hidden = text === "";
@@ -742,11 +810,29 @@ export class MolatCommentPopover extends EditorElement {
     const { thread } = section;
     if (!thread) return;
     section.loadStatus = null;
+    section.isGone = false;
+    section.isListed = true;
+    this.#showDeleted(section, null);
     this.#renderStatus(section);
-    section.resolve.hidden = false;
+    this.#renderActions(section);
     this.#renderComments(section);
     section.root.toggleAttribute("data-resolved", thread.isResolved);
     section.resolve.textContent = thread.isResolved ? "Reopen" : "Resolve";
+  }
+
+  #renderActions(section: ThreadSection): void {
+    const isThere = section.thread !== null && !section.isGone;
+    section.resolve.hidden = !isThere;
+    // Deleting takes the thread's mark out of the text, so it needs a text that can be changed.
+    section.remove.hidden = !isThere || !this.#store?.delete || (this.controller !== null && isReadOnly(this.controller));
+  }
+
+  /** Shows that the thread was deleted from `words`, with Undo, in place of the thread; null shows the thread. */
+  #showDeleted(section: ThreadSection, words: readonly Selection[] | null): void {
+    section.deletedFrom = words;
+    section.root.toggleAttribute("data-deleted", words !== null);
+    section.deleted.root.hidden = words === null;
+    section.deleted.text.textContent = words === null ? "" : messages.threadDeleted;
   }
 
   #renderComments({ list, thread }: ThreadSection): void {
@@ -853,11 +939,17 @@ export class MolatCommentPopover extends EditorElement {
 
   /** Selects this without opening or closing anything over it, and then does `then`. */
   #placeCaret(controller: EditorController, selection: Selection, then: () => boolean = () => true): boolean {
-    this.#isPlacingCaret = true;
+    return this.#placeQuietly(() => controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: selection, addToHistory: false }).ok && then());
+  }
+
+  /** Does `change` without opening or closing anything over it. */
+  #placeQuietly(change: () => boolean): boolean {
+    const wasPlacing = this.#isPlacing;
+    this.#isPlacing = true;
     try {
-      return controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: selection, addToHistory: false }).ok && then();
+      return change();
     } finally {
-      this.#isPlacingCaret = false;
+      this.#isPlacing = wasPlacing;
     }
   }
 
@@ -930,6 +1022,69 @@ export class MolatCommentPopover extends EditorElement {
     }
   }
 
+  /** Deletes the thread, then takes its mark out of the text. The popover stays, with Undo in the thread's place, until the person leaves it. */
+  async #delete(section: ThreadSection): Promise<void> {
+    const store = this.#store;
+    const { controller } = this;
+    if (!store?.delete || !controller || section.isBusy || !section.thread) return;
+    if (isReadOnly(controller)) {
+      this.#showError(section.error, messages.deleteReadOnly);
+      return;
+    }
+    const visit = this.#shown;
+    const list = this.#source?.list;
+    this.#showError(section.error, null);
+    this.#setBusy(section, true);
+    section.isDeleting = true;
+    try {
+      await store.delete(section.id, true);
+    } catch (error) {
+      this.#showError(section.error, isBackendError(error) && error.kind === "forbidden" ? messages.deleteForbidden : describeStoreError(error));
+      return;
+    } finally {
+      section.isDeleting = false;
+      this.#setBusy(section, false);
+    }
+    const words = (findCommentThreads(controller.doc).find(({ thread }) => thread === section.id)?.ranges ?? []).map(
+      ({ blockId, from, to }): Selection => ({ kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: to } }),
+    );
+    // Before the mark and the list change: what they set off then knows the thread is deleted.
+    this.#showDeleted(section, words);
+    if (words.length > 0) this.#placeQuietly(() => runEdit(controller, "removeComment", { thread: section.id }).ok);
+    list?.remove(section.id);
+    // Its own button is gone, so the focus goes to Undo, unless the person is in another form by now.
+    const form = this.#focusedForm();
+    if (this.#shown === visit && this.isOpen && (form === null || section.root.contains(form))) this.#focus(section.deleted.undo);
+    this.#loadAgain();
+  }
+
+  /** Brings back the thread this person just deleted, and puts its mark back on the words it was on, where they are now. */
+  async #undoDelete(section: ThreadSection): Promise<void> {
+    const store = this.#store;
+    const documentId = this.#documentId;
+    const { controller } = this;
+    if (!store?.delete || documentId === null || !controller || section.isBusy || !section.deletedFrom) return;
+    const list = this.#source?.list;
+    const hadFocus = section.root.contains(this.#focused());
+    this.#setBusy(section, true);
+    try {
+      await store.delete(section.id, false);
+      const { thread } = await readThread(store, documentId, section.id);
+      section.thread = thread ?? section.thread;
+      if (this.controller === controller) for (const words of section.deletedFrom ?? []) this.#markWords(controller, words, section.id);
+      this.#renderThread(section);
+      if (section.thread) list?.change(section.thread);
+    } catch (error) {
+      section.deleted.text.textContent = describeStoreError(error);
+      return;
+    } finally {
+      this.#setBusy(section, false);
+    }
+    if (!section.root.isConnected || !this.isOpen) return;
+    this.#followThreads(controller);
+    if (hadFocus) this.#focus(section.input);
+  }
+
   /** After a write: an answer still on its way may be from before it, so the threads are read again. */
   #loadAgain(): void {
     if (this.#loading && this.controller && this.#shown?.kind === "threads") void this.#showThreads(this.controller, this.#loading, false);
@@ -962,6 +1117,8 @@ export class MolatCommentPopover extends EditorElement {
     section.isBusy = isBusy;
     section.submit.disabled = isBusy;
     section.resolve.disabled = isBusy;
+    section.remove.disabled = isBusy;
+    section.deleted.undo.disabled = isBusy;
   }
 
   #showError(element: HTMLElement, message: string | null): void {
