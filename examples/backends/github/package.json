@@ -1,0 +1,19 @@
+{
+  "name": "@molat/example-backend-github",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Example: a page on a GitHub repository, with a file in the editor and its commits in the history panel.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/backend": "*",
+    "@molat/backend-git": "*",
+    "@molat/elements": "*",
+    "@molat/engine": "*",
+    "@molat/example-backend-editor": "*",
+    "@molat/sync": "*"
+  }
+}

@@ -1,7 +1,10 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import type { Block } from "@molat/engine";
 import { defaultSchema, validateDoc } from "@molat/engine";
-import { exportPdf } from "../src/index.ts";
+import { exportPdf, exportSlidesPdf } from "../src/index.ts";
 import { createFontSet } from "../src/fonts/faces.ts";
 import { layoutBlocks, type Fragment } from "../src/layout/blocks.ts";
 import type { Paint } from "../src/layout/paint.ts";
@@ -151,23 +154,6 @@ describe("PDF tables: a table with spans that breaks across pages", () => {
 });
 
 describe("PDF tables: other layouts", () => {
-  it("clips a row taller than a page instead of looping", async () => {
-    const tall: Block[] = Array.from({ length: 400 }, (_, index) => p(text(`P${index}`)));
-    const blocks = [table([300], [{ header: true, cells: [cell(0, "Head")] }, { cells: [{ column: 0, blocks: tall }] }, { cells: [cell(0, "next row")] }]), p(text("end"))];
-    const { fragments, pages } = laidOut(blocks);
-    for (const fragment of fragments) expect(fragment.height).toBeLessThanOrEqual(column.height + 0.01);
-    for (const page of pages) {
-      const last = page[page.length - 1]!;
-      expect(last.top + last.fragment.height).toBeLessThanOrEqual(column.height + 0.01);
-    }
-    const pdf = await readPdf(await exportPdf(doc(...blocks)));
-    expect(pdf.pageCount).toBeLessThanOrEqual(4);
-    expect(pdf.text).toContain("P0");
-    expect(pdf.text).not.toContain("P399");
-    expect(pdf.text).toContain("next row");
-    expect(pdf.text).toContain("end");
-  });
-
   it("sets a table in a list item and a table in a cell", async () => {
     const inner = table([100, 100], [{ header: true, cells: [cell(0, "ix"), cell(1, "iy")] }, { cells: [cell(0, "i1"), cell(1, "i2")] }], "Inner caption");
     const outer = table([200, 200], [{ cells: [cell(0, "left"), { column: 1, blocks: [p(text("before")), inner, p(text("after"))] }] }]);
@@ -191,5 +177,145 @@ describe("PDF tables: other layouts", () => {
     const pdf = await readPdf(await exportPdf(doc(empty, p(text("after")))));
     expect(pdf.text).toContain("Only a caption");
     expect(pdf.text).toContain("after");
+  });
+});
+
+/** Paragraphs `<name>0.` to `<name>(count - 1).`, one line each. */
+const numbered = (name: string, count: number): Block[] => Array.from({ length: count }, (_, index) => p(text(`${name}${index}.`)));
+
+/** The words drawn on each page, in the order they are drawn, without repeated headers. */
+const wordsOf = (pages: ReturnType<typeof paginate>): string[][] =>
+  pages.map((page) =>
+    page.flatMap(({ fragment }) =>
+      fragment.layers
+        .filter((layer) => layer.node !== null)
+        .map((layer) => layer.paints.map((paint) => (paint.kind === "text" ? paint.text : "")).join("").trim())
+        .filter((word) => word !== ""),
+    ),
+  );
+
+function expectWithinPages(pages: ReturnType<typeof paginate>): void {
+  for (const page of pages) {
+    for (const { fragment, top } of page) {
+      expect(top + fragment.height).toBeLessThanOrEqual(column.height + 0.01);
+      for (const paint of textPaints(fragment)) expect(paint.baseline).toBeLessThanOrEqual(fragment.height);
+    }
+  }
+}
+
+describe("PDF tables: rows taller than a page (#871)", () => {
+  it("go on over the next pages, below the header rows, and keep all their text", async () => {
+    const blocks = [table([300], [{ header: true, cells: [cell(0, "Head")] }, { cells: [{ column: 0, blocks: numbered("P", 400) }] }, { cells: [cell(0, "next row")] }]), p(text("end"))];
+    const { pages } = laidOut(blocks);
+    expectWithinPages(pages);
+    const pdf = await readPdf(await exportPdf(doc(...blocks)));
+    expect(pdf.pageCount).toBe(pages.length);
+    expect(pdf.pageCount).toBeGreaterThan(8);
+    for (const page of pdf.pageTexts) expect(page).toContain("Head");
+    for (let index = 0; index < 400; index++) expect(pdf.pageTexts.filter((page) => page.includes(`P${index}.`)), `P${index}`).toHaveLength(1);
+    expect(pdf.pageTexts[pdf.pageCount - 1]).toMatch(/P399\.[^]*next row[^]*end/);
+  });
+
+  it("start in what is left of the page, and move on when not one line fits there", () => {
+    const tall = table([300], [{ cells: [{ column: 0, blocks: numbered("P", 80) }] }]);
+    const [first] = wordsOf(laidOut([p(text("before")), tall]).pages);
+    expect(first!.slice(0, 2)).toEqual(["before", "P0."]);
+    expect(first!.length).toBeGreaterThan(20);
+
+    const line = laidOut([p(text("x"))]).fragments[0]!.height;
+    const { fragments } = laidOut([tall]);
+    const filler: Fragment = { height: column.height - line - 2, spaceBefore: 0, keepWithPrevious: false, layers: [], links: [], anchors: [], quoteBars: [] };
+    expect(wordsOf(paginate([filler, ...fragments], column.height))[1]![0]).toBe("P0.");
+  });
+
+  it("continue every cell of the row from where it stopped, with borders to the end of the page", () => {
+    const row = { cells: [{ column: 0, blocks: numbered("A", 90) }, { column: 1, blocks: numbered("B", 60) }, cell(2, "short")] };
+    const { pages } = laidOut([table([100, 100, 100], [row])]);
+    expectWithinPages(pages);
+    expect(pages.length).toBe(3);
+    const second = wordsOf(pages)[1]!;
+    expect(second.filter((word) => word.startsWith("A")).length).toBeGreaterThan(20);
+    expect(second.filter((word) => word.startsWith("B")).length).toBeGreaterThan(20);
+    for (const page of pages) expect(boxPaints(page[0]!.fragment)).toHaveLength(3);
+    expect(boxPaints(pages[0]![0]!.fragment).every((box) => round(box.height) === column.height)).toBe(true);
+  });
+
+  it("keep a list marker beside the first line, and a link target where the text is", () => {
+    const tall = table([300], [{ cells: [{ column: 0, blocks: numbered("P", 80) }] }]);
+    const list: Block = { id: nextId(), type: "ordered_list", children: [{ id: "item", type: "list_item", children: [tall] }] };
+    const { pages } = laidOut([list]);
+    expect(wordsOf(pages)[0]!.slice(0, 2)).toEqual(["1.", "P0."]);
+    expect(wordsOf(pages).slice(1).flat()).not.toContain("1.");
+    const anchors = pages.map((page) => page.flatMap((item) => item.fragment.anchors));
+    expect(anchors[0]).toContain("item");
+    expect(new Set(anchors.flat()).size).toBe(anchors.flat().length);
+    const lastCellBlock = tall.children![1]!.children![0]!.children![79]!.id;
+    expect(anchors[anchors.length - 1]).toContain(lastCellBlock);
+  });
+
+  it("draw a picture as tall as the page on a page of its own, without the header rows it has no room under", () => {
+    const picture: Block = { id: nextId(), type: "image", attrs: { src: "", alt: "Tall picture", width: 300, height: 5_000 } };
+    const { pages } = laidOut([table([600], [{ header: true, cells: [cell(0, "Head")] }, { cells: [{ column: 0, blocks: [p(text("above")), picture, p(text("below"))] }] }])]);
+    expectWithinPages(pages);
+    expect(wordsOf(pages).flat()).toEqual(["Head", "above", "Tall picture", "below"]);
+  });
+
+  it("keep all the text of a table inside a cell", () => {
+    const inner = table([200], [{ cells: [{ column: 0, blocks: numbered("I", 100) }] }]);
+    const { pages } = laidOut([table([300], [{ header: true, cells: [cell(0, "Head")] }, { cells: [{ column: 0, blocks: [p(text("before")), inner, p(text("after"))] }] }])]);
+    expectWithinPages(pages);
+    expect(wordsOf(pages).flat()).toEqual(["Head", "before", ...numbered("I", 100).map((block) => (block.content![0] as { text: string }).text), "after"]);
+  });
+
+  it("hold every word once, in order within its cell, whatever the spans and heights", () => {
+    const heights = fc.integer({ min: 0, max: 130 });
+    fc.assert(
+      fc.property(fc.array(fc.record({ left: heights, right: heights, spans: fc.boolean() }), { minLength: 1, maxLength: 6 }), fc.integer({ min: 0, max: 50 }), fc.boolean(), (specs, before, hasHeader) => {
+        const rows: RowSpec[] = hasHeader ? [{ header: true, cells: [cell(0, "H0"), cell(1, "H1")] }] : [];
+        const cells: string[][] = [];
+        const add = (columnIndex: number, count: number, rowspan = 1): CellSpec => {
+          const blocks = numbered(`c${cells.length}n`, count);
+          cells.push(blocks.map((block) => (block.content![0] as { text: string }).text));
+          return { column: columnIndex, blocks: blocks.length > 0 ? blocks : [p()], rowspan };
+        };
+        for (const { left, right, spans } of specs) {
+          rows.push({ cells: [add(0, left, spans ? 2 : 1), add(1, right)] });
+          if (spans) rows.push({ cells: [add(1, Math.floor(right / 3))] });
+        }
+        const { pages } = laidOut([...numbered("before", before), table([150, 150], rows)]);
+        expectWithinPages(pages);
+        const words = wordsOf(pages).flat();
+        for (const [index, expected] of cells.entries()) expect(words.filter((word) => word.startsWith(`c${index}n`))).toEqual(expected);
+      }),
+      { numRuns: Math.ceil(propertyRuns() / 10) },
+    );
+  }, 30_000);
+
+  it("lay out the widest table with one very tall row in linear time", () => {
+    const wide = (tall: Block[]): Block => table(Array.from({ length: 1_000 }, () => null), [{ header: true, cells: Array.from({ length: 1_000 }, (_, c) => cell(c, "h")) }, { cells: Array.from({ length: 1_000 }, (_, c) => (c === 0 ? { column: 0, blocks: tall } : cell(c, "x"))) }]);
+    const blocks = [wide([p(text("word ".repeat(25_000)))])];
+    laidOut(blocks);
+    const { ms, value } = timeFastest(() => laidOut(blocks));
+    expect(value.pages.length).toBeGreaterThan(300);
+    const paints = value.pages.reduce((sum, page) => sum + page.reduce((count, item) => count + paintsOf(item.fragment).length, 0), 0);
+    expect(paints).toBeLessThan(300_000);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuse a document whose narrow columns would take more pages than an export writes, in time", async () => {
+    const wide = table(Array.from({ length: 1_000 }, () => null), [{ cells: [{ column: 0, blocks: [p(text("word ".repeat(60_000)))] }] }]);
+    let error: unknown;
+    const run = () => {
+      try {
+        laidOut([wide]);
+      } catch (thrown) {
+        error = thrown;
+      }
+    };
+    run();
+    const { ms } = timeFastest(run);
+    expect(error).toMatchObject({ name: "PdfExportError", code: "too_large" });
+    expect(ms).toBeLessThan(timeBudgetMs());
+    await expect(exportSlidesPdf(doc(wide))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
   });
 });

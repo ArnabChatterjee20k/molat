@@ -1,8 +1,8 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
-import { contentOf, coversDescribedImage, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
+import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -33,6 +33,8 @@ import {
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
+import type { AuthorNames } from "./author-names.ts";
+import { describeAgain, suggestionMarkRenderers } from "./review-marks.ts";
 import { installStyles } from "./style.ts";
 import { cellsBetween, cellToward, gridOf, textEnds, type Direction } from "./table.ts";
 import { diffText, type TextChange } from "./text-change.ts";
@@ -69,6 +71,14 @@ export interface ViewOptions {
    * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
+  /** Names the authors of suggestions in their descriptions; `EditorView.setAuthorNames` changes it later. Default: their ids. */
+  readonly authorNames?: AuthorNames;
+  /**
+   * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
+   * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
+   * don't fit at the caret. @molat/elements sets it to read tables with @molat/format.
+   */
+  readonly readPastedText?: (text: string) => readonly Block[] | null;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
 }
@@ -102,6 +112,10 @@ export interface EditorView {
    * Text an input method is composing is committed first.
    */
   setReadOnly(isReadOnly: boolean): void;
+  /** Finds the names suggestions' authors are shown by; null when only their ids are. */
+  readonly authorNames: AuthorNames | null;
+  /** Changes `authorNames` and writes the names shown again. Call it with the same function when it knows more names. */
+  setAuthorNames(names: AuthorNames | null): void;
   destroy(): void;
 }
 
@@ -164,6 +178,11 @@ export interface InputHost {
   run(command: string, args?: Readonly<Record<string, unknown>>): boolean;
   insertTyped(text: string): void;
   setSelection(selection: Selection): void;
+  /**
+   * Deletes the selected text, which is what the browser found beside the caret for a word or line delete
+   * (`inputType`). Text struck already is passed over: the word or line past it goes instead.
+   */
+  deleteBesideCaret(inputType: string): void;
   /** Replaces `from..to` of a text block with `text` as one edit. */
   replaceInBlock(blockId: BlockId, change: TextChange): void;
   /** Re-renders the document, rebuilding `force` blocks and showing `preview` in one block. */
@@ -214,6 +233,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
+  readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
@@ -223,6 +243,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
   #isReadOnly = false;
+  #authorNames: AuthorNames | null;
   /** Whether the view made the element focusable (it had no tabindex of its own). */
   #hasOwnTabStop = false;
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
@@ -240,6 +261,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
   #selectedBlockEls: HTMLElement[] = [];
+  /** The text being dragged from here, kept in place through others' edits, and the value the drag carries as `DRAG_TYPE`. */
+  #dragged: { readonly selection: Selection; readonly key: string } | null = null;
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
@@ -257,17 +280,21 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
+    this.#readPastedText = options.readPastedText;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
     this.#isReadOnly = options.readOnly ?? false;
+    this.#authorNames = options.authorNames ?? null;
+    const namesNow: AuthorNames = (author) => this.#authorNames?.(author);
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
         blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
-        marks: { ...defaultMarkRenderers, ...options.marks },
+        marks: { ...defaultMarkRenderers, ...suggestionMarkRenderers(namesNow), ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
+        authorNames: namesNow,
       },
       options.schema,
     );
@@ -289,6 +316,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
     this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
+    this.#listen(element, "dragend", () => (this.#dragged = null));
+    this.#listen(element, "drop", (e) => this.#onDrop(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
@@ -341,6 +370,15 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   get isReadOnly(): boolean {
     return this.#isReadOnly;
+  }
+
+  get authorNames(): AuthorNames | null {
+    return this.#authorNames;
+  }
+
+  setAuthorNames(names: AuthorNames | null): void {
+    this.#authorNames = names;
+    describeAgain(this.root);
   }
 
   setReadOnly(isReadOnly: boolean): void {
@@ -462,6 +500,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   #onChange(change: EditorChange): void {
+    for (const op of change.transaction.ops) {
+      const selection = this.#dragged && mapSelection(this.#dragged.selection, { op });
+      this.#dragged = this.#dragged && selection && { ...this.#dragged, selection };
+    }
     // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
     if (this.isComposing || this.#compositionBlock) {
       this.#transactionsDuringComposition.push(change.transaction);
@@ -714,6 +756,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
       return;
     }
     if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html)) return;
+    if (this.#readPastedText && !this.#isCaretInCode()) {
+      const blocks = this.#readPastedText(text);
+      if (blocks && this.run("insertContent", { blocks })) return;
+    }
     // Stops at the first refused command: what follows would land somewhere unintended (or, over a
     // selection the editor won't replace, take its place another way).
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -776,6 +822,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (!isTab && !arrow && !isSelectAll && !isEscape) return false;
     // Read-only there is no caret to see: Tab goes to the next link or control, and arrows scroll.
     if (this.#isReadOnly && (isTab || (arrow && !name.startsWith("Shift-")))) return false;
+    // Also for #selectAllInModel, which runs after this: selectAll widens from the current selection.
     this.readDOMSelection();
     const sel = this.controller.selection;
     const ends = this.mapping.cellEnds(sel);
@@ -1011,6 +1058,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
+    // Something else on the page used the key, as a menu does Tab to choose.
+    if (event.defaultPrevented) return;
     this.#commitComposition();
     if (this.#handleTableKey(event)) return;
     if (this.handleShortcut(event)) return;
@@ -1026,8 +1075,6 @@ class View implements EditorView, InputHost, TaskBoxHost {
    */
   #selectAllInModel(event: KeyboardEvent): boolean {
     if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
-    // selectAll widens from the current selection (a table cell first), so read the DOM's in first.
-    this.readDOMSelection();
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
@@ -1070,7 +1117,42 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #onDragStart(event: DragEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
     const range = this.#selectedRange();
-    if (range && event.target instanceof Node && event.target.nodeType === Node.TEXT_NODE && range.intersectsNode(event.target)) this.#putOwnCopy(range, event.dataTransfer);
+    if (!range || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !range.intersectsNode(event.target)) return;
+    this.readDOMSelection();
+    this.#dragged = { selection: this.controller.selection, key: Math.random().toString(36) };
+    this.#putOwnCopy(range, event.dataTransfer);
+    event.dataTransfer.setData(DRAG_TYPE, this.#dragged.key);
+  }
+
+  /** Text dragged within the editor moves (or is copied, with the platform's key for it) in one step; what comes from elsewhere is pasted where it is dropped. */
+  #onDrop(event: DragEvent): void {
+    // A drag whose text was drawn again meanwhile ends without a dragend, so what is dropped says whether it is that text.
+    const dragged = this.#dragged?.key === event.dataTransfer?.getData(DRAG_TYPE) ? this.#dragged?.selection : undefined;
+    this.#dragged = null;
+    if (event.defaultPrevented || this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
+    const html = event.dataTransfer?.getData("text/html") ?? "";
+    const text = event.dataTransfer?.getData("text/plain") ?? "";
+    if (!dragged && !html && !text) return;
+    event.preventDefault();
+    this.#commitComposition();
+    const to = this.#pointAt(event.clientX, event.clientY);
+    if (!to) return;
+    this.root.focus({ preventScroll: true });
+    if (dragged?.kind === "text") this.run("moveContent", { anchor: dragged.anchor, head: dragged.head, to, isCopy: event.dataTransfer?.dropEffect === "copy" });
+    else {
+      this.setSelection({ kind: "text", anchor: to, head: to });
+      this.#paste(html, text);
+    }
+    this.syncDOMSelection();
+  }
+
+  /** The place in the text nearest a point of the viewport. */
+  #pointAt(x: number, y: number): Point | null {
+    const doc = this.root.ownerDocument as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    const position = doc.caretPositionFromPoint?.(x, y);
+    if (position) return this.root.contains(position.offsetNode) ? this.mapping.pointFromDOM(position.offsetNode, position.offset) : null;
+    const range = doc.caretRangeFromPoint?.(x, y);
+    return range && this.root.contains(range.startContainer) ? this.mapping.pointFromDOM(range.startContainer, range.startOffset) : null;
   }
 
   #selectedRange(): Range | null {
@@ -1096,10 +1178,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
   }
 
-  /** Whether the browser's copy of a range would lack something: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in. */
+  /** Whether the browser's copy of a range would differ from the document: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
   #needsOwnCopy(range: Range): boolean {
     const coversOwnDrawn = [...this.root.querySelectorAll(this.#ownDrawnBlocks)].some((block) => range.intersectsNode(block));
-    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range);
+    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
   }
 
   /**
@@ -1195,8 +1277,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
       const before = this.controller.selection;
       this.#selectTargetRange(event);
       const sel = this.controller.selection;
-      const isCollapsed = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
-      if (!isCollapsed) this.run("deleteSelection");
+      if (!isCaret(sel)) isCaret(before) ? this.deleteBesideCaret(type) : this.run("deleteSelection");
+      else if (type === "deleteSoftLineBackward" && before === sel && this.#selectLineBeforeWrap()) this.deleteBesideCaret(type);
       else if (before === sel) this.run(type.endsWith("Forward") ? "deleteForward" : "deleteBackward");
     } else if (type in FORMAT_MARKS) {
       this.run("toggleMark", { type: FORMAT_MARKS[type] });
@@ -1210,6 +1292,73 @@ class View implements EditorView, InputHost, TaskBoxHost {
       this.#paste(data?.getData("text/html") ?? "", data?.getData("text/plain") ?? "");
     }
     // Anything else (deleteByDrag, insertOrderedList, …) is cancelled: the model is the only source of change.
+  }
+
+  deleteBesideCaret(inputType: string): void {
+    const isBackward = inputType.endsWith("Backward");
+    // Only suggesting leaves struck text behind; a direct edit deletes it like any other text.
+    if (this.controller.isActive("suggesting") && (isBackward || inputType.endsWith("Forward"))) {
+      const edge = this.#pastStruckSelection(isBackward ? -1 : 1);
+      if (edge) {
+        this.setSelection({ kind: "text", anchor: edge, head: edge });
+        if (!this.#selectToward(edge, isBackward, inputType)) {
+          this.run(isBackward ? "deleteBackward" : "deleteForward");
+          return;
+        }
+      }
+    }
+    const sel = this.controller.selection;
+    if (!this.run("deleteSelection") || !isBackward || sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId) return;
+    // While suggesting the text is still there, struck: the caret steps back over it, as with Backspace, so the next press takes the text before it.
+    const start = { blockId: sel.anchor.blockId, offset: Math.min(sel.anchor.offset, sel.head.offset) };
+    const after = this.controller.selection;
+    if (isCaret(after) && after.head.blockId === start.blockId && after.head.offset > start.offset) this.setSelection({ kind: "text", anchor: start, head: start });
+  }
+
+  /** When all selected text of one block is struck already: the end of that struck text, going in `direction`. */
+  #pastStruckSelection(direction: -1 | 1): Point | null {
+    const sel = this.controller.selection;
+    if (sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId) return null;
+    const { blockId } = sel.anchor;
+    const content = this.tree.get(blockId)?.block.content;
+    if (!content) return null;
+    const from = Math.min(sel.anchor.offset, sel.head.offset);
+    const to = Math.max(sel.anchor.offset, sel.head.offset);
+    const offset = skipDeletedText(content, direction === -1 ? to : from, direction);
+    return offset < from || offset > to || offset === (direction === -1 ? from : to) ? { blockId, offset } : null;
+  }
+
+  /**
+   * A delete to the start of the line while suggesting, with the caret where the text wraps and the line after it
+   * struck: the browser finds nothing there. Without that line the caret would be at the end of the line above, so
+   * this selects that line, with the space it wraps at. False anywhere else.
+   */
+  #selectLineBeforeWrap(): boolean {
+    const sel = this.controller.selection;
+    if (!isCaret(sel) || !this.controller.isActive("suggesting")) return false;
+    const { blockId, offset } = sel.head;
+    const content = this.tree.get(blockId)?.block.content ?? [];
+    if (offset === 0 || skipDeletedText(content, offset, 1) === offset || contentText(content)[offset - 1] !== " ") return false;
+    const beforeSpace = { blockId, offset: offset - 1 };
+    this.setSelection({ kind: "text", anchor: beforeSpace, head: beforeSpace });
+    const isFound = this.#selectToward(beforeSpace, true, "deleteSoftLineBackward");
+    const { selection } = this.controller;
+    this.setSelection(isFound && selection.kind === "text" ? { kind: "text", anchor: sel.head, head: selection.head } : sel);
+    return isFound;
+  }
+
+  /** Selects what the browser would delete from the caret at `edge` for a word or line delete, in that block. False when there is nothing. */
+  #selectToward(edge: Point, isBackward: boolean, inputType: string): boolean {
+    const length = contentLength(this.tree.get(edge.blockId)?.block.content ?? []);
+    const dom = this.root.ownerDocument.getSelection();
+    if (edge.offset === (isBackward ? 0 : length) || !dom) return false;
+    dom.modify("extend", isBackward ? "backward" : "forward", inputType.includes("Word") ? "word" : inputType.includes("SoftLine") ? "lineboundary" : "paragraphboundary");
+    const reached = this.mapping.selectionFromDOM();
+    if (reached?.kind !== "text") return false;
+    // Never past the block: a word may be sought in the next one.
+    const head = reached.head.blockId === edge.blockId ? reached.head : { blockId: edge.blockId, offset: isBackward ? 0 : length };
+    this.setSelection({ kind: "text", anchor: edge, head });
+    return head.offset !== edge.offset;
   }
 
   #selectionBlocks(): Set<BlockId> {
@@ -1378,6 +1527,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 }
 
+function isCaret(selection: Selection): selection is Selection & { kind: "text" } {
+  return selection.kind === "text" && selection.anchor.blockId === selection.head.blockId && selection.anchor.offset === selection.head.offset;
+}
+
 function sameRange(a: Selection & { kind: "text" }, b: Selection & { kind: "text" }): boolean {
   const same = (p: Point, q: Point) => p.blockId === q.blockId && p.offset === q.offset;
   return (same(a.anchor, b.anchor) && same(a.head, b.head)) || (same(a.anchor, b.head) && same(a.head, b.anchor));
@@ -1394,6 +1547,9 @@ function union(rects: DOMRect[]): Rect {
   const bottom = Math.max(...rects.map((r) => r.bottom));
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
+
+/** Marks a drag as text of the editor it started in. */
+const DRAG_TYPE = "application/x-molat-drag";
 
 /** Elements that act on a click themselves. */
 const CONTROLS = "a[href], button, input, select, textarea, iframe, summary, [contenteditable=''], [contenteditable='true'], [tabindex]";

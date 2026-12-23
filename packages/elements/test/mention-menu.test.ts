@@ -127,6 +127,35 @@ describe("<molat-mention-menu>", () => {
     expect(content()).toEqual(before);
   });
 
+  test.each([
+    ["O'Br", "O’Brien"],
+    ["O’Br", "O'Brien"],
+    ["soren", "Søren"],
+    ["yilmaz", "Ali Yılmaz"],
+    ["strasse", "Straße"],
+    ["lukasz", "Łukasz"],
+  ])("%s finds %s", async (typed, label) => {
+    const { type, listed } = await mountMenus({ people: [{ id: "x", label }, ...team] });
+    await type(`@${typed}`);
+    expect(listed()).toEqual([label]);
+  });
+
+  test("setting the same people again keeps the highlight where it is", async () => {
+    const { element, type, press, content } = await mountMenus();
+    await type("@");
+    await press("ArrowDown");
+    await press("ArrowDown");
+    element.people = team.map((person) => ({ ...person }));
+    await settle();
+    await press("Enter");
+    expect(content()![0]).toEqual({ type: "mention", attrs: { id: "u3", label: "Bo Adams" } });
+    await type("@");
+    element.people = [team[1]!];
+    await settle();
+    await press("Enter");
+    expect(content()!.filter((inline) => !("text" in inline)).at(-1)).toEqual({ type: "mention", attrs: { id: "u2", label: "José Martín" } });
+  });
+
   test("closes once what follows a name is plainly text, and Enter is the editor's", async () => {
     const { menu, type, press } = await mountMenus();
     await type("@Ada");
@@ -182,6 +211,13 @@ describe("people from a function", () => {
     await settle();
     await type("jo");
     expect(listed()).toEqual(["José Martín"]);
+  });
+
+  test("while nothing is listed yet, Enter is the editor's", async () => {
+    const { menu, type, press } = await mountMenus({ people: () => new Promise(() => {}) });
+    await type("@Ada said hello");
+    expect((await press("Enter")).defaultPrevented).toBe(false);
+    expect(menu.open).toBe(false);
   });
 
   test("closing the menu ends the lookup", async () => {
@@ -251,6 +287,14 @@ describe("people are untrusted", () => {
     expect(content()![0]).toEqual({ type: "mention", attrs: { id: "u1", label: hostile } });
   });
 
+  test("a picture that can't load leaves the initial", async () => {
+    const { type, list } = await mountMenus({ people: [{ id: "x", label: "Ada", avatar: "/nope.png" }] });
+    await type("@");
+    list.querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(list.querySelector("img")).toBeNull();
+    expect(list.querySelector(".molat-avatar")!.textContent).toBe("A");
+  });
+
   test("only safe pictures are loaded", async () => {
     const people = ["https://example.com/a.png", "javascript:alert(1)", "data:image/svg+xml,<svg/>", '/a.png" onerror="alert(1)'].map((avatar, index) => ({ id: `u${index}`, label: `P${index}`, avatar }));
     const { type, list } = await mountMenus({ people });
@@ -260,7 +304,7 @@ describe("people are untrusted", () => {
   });
 
   test("entries without an id or a name are left out", async () => {
-    const people = [null, 4, {}, { id: 3, label: "Three" }, { id: "x", label: " " }, { id: "", label: "None" }, { id: "ok", label: "Fine" }] as unknown as Person[];
+    const people = [null, 4, {}, { id: 3, label: "Three" }, { id: "x", label: " " }, { id: "", label: "None" }, { id: "y", label: "\u200b" }, { id: "ok", label: "Fine" }] as unknown as Person[];
     const { type, listed } = await mountMenus({ people });
     await type("@");
     expect(listed()).toEqual(["Fine"]);

@@ -15,6 +15,7 @@ import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
 import { OfflineComments } from "./offline-comments.ts";
+import { saveFile } from "./save-file.ts";
 
 declare global {
   interface Window {
@@ -94,6 +95,9 @@ const samplePeople: readonly Person[] = [
 
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
+/** What the two people are called. */
+const names = new Map([["ana", "Ana"], ["ben", "Ben"]]);
+
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
 function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore): Editor {
   const element = document.getElementById(id) as MolatEditor;
@@ -103,6 +107,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
   element.controller = editor;
   element.assets = assets;
   element.documentId = documentId;
+  element.authorNames = (author) => names.get(author.id);
   const pane = element.closest(".pane")!;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;
@@ -217,4 +222,10 @@ document.getElementById("stream-sample")!.addEventListener("click", () => {
   if (!started.ok) return;
   status.session = started.value;
   void started.value.consume(fakeModelStream(sampleAnswer));
+});
+
+// The converters are loaded when a file is asked for: the page doesn't need them to open.
+document.getElementById("download-epub")!.addEventListener("click", async () => {
+  const { exportEpub } = await import("@molat/convert");
+  saveFile(await exportEpub(window.molatDemo.a.doc), "application/epub+zip", "document.epub");
 });

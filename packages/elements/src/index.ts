@@ -5,6 +5,7 @@ export { MolatBubbleMenu } from "./bubble-menu.ts";
 export { DEFAULT_DOC_CHANGE_DELAY, MAX_VALUE_LENGTH, REMEMBERED_REPORTS, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
 export { MolatCommentPanel, MAX_LISTED_THREADS } from "./comment-panel.ts";
 export { MolatCommentPopover } from "./comment-popover.ts";
+export type { AuthorNames } from "@molat/view";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatEmojiMenu } from "./emoji-menu.ts";

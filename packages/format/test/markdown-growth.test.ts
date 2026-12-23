@@ -51,6 +51,12 @@ describe("the Markdown reader grows linearly", () => {
     expectLinear(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024)));
   });
 
+  // Brackets are only looked up as links when the document defines one, so the shapes above never get there.
+  test.each(["[a]", "[a][", "[a][]", "[a][x]", "[a", "a]", "[", "![a]", "[[a]](", "[x]", "\\[x]"])("one paragraph of %j after a link definition grows linearly from 16 KB to 128 KB", (unit) => {
+    const defined = (size: number) => `[x]: /u\n\n${sized(unit, size)}`;
+    expectLinear(growth(defined(16 * 1024), defined(128 * 1024)));
+  });
+
   // Block shapes. The 99 markers open a chain of 198 blocks, then nine lines indented into its
   // deepest item walk every open container; the parser alone reads a chain on every line below.
   test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n${`${" ".repeat(198)}y\n`.repeat(9)}`, "- a\n  - b\n    - c\n", "- *a\n", "[a]: x\n", "> > x\n"])(
@@ -113,6 +119,13 @@ describe("the Markdown parser alone grows linearly", () => {
   ];
   test.each(shapes)("%s grows linearly from 128 KB to 1 MB", (_name, shape) => {
     expectLinear(measureGrowth(parse(shape(131_072)), parse(shape(1_048_576))));
+  });
+
+  // Extended autolinks (#648), which fromMarkdown leaves off. Whole units, so that the end of a
+  // URL's path is always trimmed.
+  test.each([["", "www.a_"], ["www.a.b/", ")"], ["www.a.b/", ")&a;."], ["", "a@b_"]])("extended autolinks in %j then %j grow linearly from 4 KB to 32 KB", (start, unit) => {
+    const read = (size: number) => () => parseMarkdown(start + unit.repeat(Math.ceil(size / unit.length)), { maxDelimiters, hasAutolinkLiterals: true });
+    expectLinear(measureGrowth(read(4096), read(32_768)));
   });
 
   // The marker chain above has the same 99 markers on every line at both sizes, so its growth can't

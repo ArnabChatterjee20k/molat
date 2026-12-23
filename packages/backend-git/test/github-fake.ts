@@ -32,6 +32,8 @@ export interface FakeGitHub {
   readonly commits: FakeCommit[];
   /** Makes a commit by someone else, as an outside edit does. */
   commitFile(path: string, content: string | Uint8Array, message?: string): string;
+  /** What the repository's own endpoint says about the token's user and the repository. */
+  access: { permissions?: Readonly<Record<string, boolean>>; archived?: boolean };
   /** When true, the next write sees the branch move (a commit to another file) and is answered 409 though its file is unchanged. */
   movesBranchDuringNextWrite: boolean;
   /** Answers the matching requests with this instead of the normal answer, until `answer` returns undefined or it is cleared. */
@@ -74,6 +76,7 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
   function handle(request: FakeRequest): Response {
     if (request.headers.authorization !== `Bearer ${token}`) return jsonResponse(401, { message: "Bad credentials" });
     const path = request.url.pathname;
+    if (path === prefix && request.method === "GET") return jsonResponse(200, { full_name: `${owner}/${repo}`, archived: false, ...fake.access });
     if (!path.startsWith(`${prefix}/`)) return jsonResponse(404, { message: "Not Found" });
     const rest = path.slice(prefix.length);
     const query = request.url.searchParams;
@@ -167,6 +170,7 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
     files,
     commits,
     override: undefined,
+    access: { permissions: { pull: true, push: true, admin: false } },
     movesBranchDuringNextWrite: false,
     commitFile(path, content, message = `Edit ${path}`) {
       return commit(path, typeof content === "string" ? new TextEncoder().encode(content) : content, message, "Outside Editor", "outside@example.invalid");

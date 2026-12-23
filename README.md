@@ -34,7 +34,7 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 | [`@molat/offline`](packages/offline) | Offline-first sync: IndexedDB storage and a reconnecting connection shared by every tab. |
 | [`@molat/backend`](packages/backend) | Types for the backend contracts: documents, updates, presence, identity. |
 | [`@molat/embeds`](packages/embeds) | Paste a link, get an embed: YouTube, tweets and more, with a server-side link preview handler. |
-| [`@molat/convert`](packages/convert) | DOCX import and export. |
+| [`@molat/convert`](packages/convert) | DOCX import and export, EPUB and PPTX export. |
 | [`@molat/present`](packages/present) | Turns a document into slides, split at top-level headings and horizontal rules. |
 | [`@molat/ai`](packages/ai) | Model providers with your own API key, encrypted key storage and usage budgets. |
 | [`@molat/auth`](packages/auth) | OIDC and SAML sign-in, SCIM provisioning, roles for people and agents, an audit log. |
@@ -68,11 +68,16 @@ One call puts your backend behind `<molat-editor>`: it opens the document, sends
 ```ts
 import "@molat/elements";
 import { createMolatBackend } from "@molat/backend-molat"; // or a Backend of your own
-import { connectBackend } from "@molat/sync/backend";
+import { connectBackend, type DocumentError } from "@molat/sync/backend";
 
 const backend = createMolatBackend({ url: "wss://collab.example.com", identity: { actor: { kind: "user", id: user.id }, token: fetchMolatToken } });
 const opened = await connectBackend(backend, "my-document", document.querySelector("molat-editor")!);
 document.querySelector("molat-toolbar")!.controller = opened.editor;
+
+// Before your app shows something else:
+await opened.close().catch((error: DocumentError) => {
+  if (!error.isKeptInBrowser) warnThatEditsAreLost(error.code);
+});
 ```
 
 With no server, `const backend: Backend = { identity: { actor: { kind: "user", id: "me" } } }` keeps the document in the browser. [Connect a backend to the editor](docs/backend/connect.md) covers sync status, conflicts and closing, and [docs/backend](docs/backend/README.md) how to write a backend of your own.

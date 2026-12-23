@@ -99,7 +99,7 @@ const deck = document.querySelector(&quot;molat-presentation&quot;);
 deck.controller = editor;   <span class="c">// any EditorController, such as createEditor's</span>
 deck.open();</pre>
 </div>
-<p><code>&lt;molat-presentation&gt;</code> shows the document as slides, full screen. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, <kbd>O</kbd> for the overview, Escape to leave. Attributes: <code>heading-level</code>, <code>notes-type</code>, <code>theme</code>, <code>deep-link</code> (the URL names the slide) and <code>presenter-channel</code>.</p>
+<p><code>&lt;molat-presentation&gt;</code> shows the document as slides, full screen. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, <kbd>O</kbd> for the overview, Escape to leave. Attributes: <code>heading-level</code>, <code>notes-type</code>, <code>theme</code>, <code>deep-link</code> (the URL names the slide) and <code>presenter-channel</code>. Charts are drawn on slides as they are; give your own blocks as the <code>customBlocks</code> property, the same array the editor takes.</p>
 <p>With <code>presenter-channel="name"</code>, a <code>&lt;molat-presenter channel="name"&gt;</code> in another window of the same origin shows the current and next slide, the notes and a timer, and drives the deck.</p>
 </section>
 
@@ -110,11 +110,11 @@ deck.open();</pre>
 <pre id="code-29">import { exportSlidesPdf } from &quot;@molat/pdf&quot;;
 import { exportPptx } from &quot;@molat/convert&quot;;
 
-const pdf = await exportSlidesPdf(editor.doc, { notesType: &quot;notes&quot; }); <span class="c">// one page per slide</span>
+const pdf = await exportSlidesPdf(editor.doc, { notesType: &quot;notes&quot; }); <span class="c">// one page per slide, more for a very long one</span>
 const handout = await exportSlidesPdf(editor.doc, { notesPages: true }); <span class="c">// each slide, then its notes</span>
 const pptx = await exportPptx(editor.doc);</pre>
 </div>
-<p>Both return the file's bytes as a <code>Uint8Array</code> and need no DOM: <code>@molat/pdf</code> runs in Node, Bun, workers and browsers, and <code>@molat/convert</code> in Node and web workers. With <code>notesPages: true</code>, the PDF adds a page of speaker notes after each slide that has some. A <code>fontSize</code> or <code>headingLevel</code> out of range reads as the default.</p>
+<p>Both return the file's bytes as a <code>Uint8Array</code> and need no DOM: <code>@molat/pdf</code> runs in Node, Bun, workers and browsers, and <code>@molat/convert</code> in Node and web workers. With <code>notesPages: true</code>, the PDF adds a page of speaker notes after each slide that has some. A slide with more text than fits is set in smaller type, down to 8 points; a longer one goes on over as many pages as it needs, with its title and <code>(2/3)</code> above the later ones. A <code>fontSize</code> or <code>headingLevel</code> out of range reads as the default.</p>
 <p>molat-server sends the live document as a deck at <code>GET /export/&lt;documentId&gt;/slides.pptx</code>, to a caller with read access (<code>Authorization: Bearer &lt;token&gt;</code>). <code>?headingLevel=2</code> and <code>?notesType=aside</code> split it as above. It refuses a document over the PDF export's size caps, and a deck over 32 MiB, with 413.</p>
 </section>
 

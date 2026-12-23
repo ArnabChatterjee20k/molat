@@ -60,10 +60,10 @@ test("the playground's other pages open from the hosted copy, and embeds says it
   await expect(await presenter).toHaveURL(/\/molat\/playground\/presenter\.html$/);
   await page.locator("header").getByRole("link", { name: "demo" }).click();
   await expect(page).toHaveURL(/\/molat\/playground\/$/);
-  expect(missing).toEqual([]);
   await page.goto("playground/embeds.html");
   await expect(page.locator("#no-server")).toBeVisible();
   await expect(page.locator("molat-embed")).toHaveCount(4);
+  expect(missing).toEqual([]);
 });
 
 test("the copy button copies the setup prompt, and the files agents read are served next to the pages", async ({ page, context }) => {

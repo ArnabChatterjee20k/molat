@@ -55,8 +55,12 @@ export class MolatMentionMenu extends CaretMenu<Person> {
   }
 
   set people(people: PeopleSource | null | undefined) {
+    const wasListed = Array.isArray(this.#people);
+    const before = this.#searchable;
     this.#people = people ?? null;
     this.#searchable = Array.isArray(people) ? readable(people).map((person) => ({ person, text: searchText(person) })) : [];
+    // The same people again, as from a component that renders again: an open menu stays as it is.
+    if (wasListed && Array.isArray(people) && areSame(before, this.#searchable)) return;
     this.#noOne = null;
     this.refresh();
   }
@@ -134,7 +138,8 @@ function readable(answer: unknown): Person[] {
     if (typeof entry?.id !== "string" || entry.id === "" || typeof entry.label !== "string") return [];
     // One line, of a length that can be read.
     const label = entry.label.slice(0, MAX_LABEL_LENGTH).replace(/\p{Cs}/gu, "").replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
-    if (label === "") return [];
+    // Nothing, or only characters that don't show.
+    if (/^[\s\p{Cf}]*$/u.test(label)) return [];
     return [
       {
         id: entry.id,
@@ -146,9 +151,17 @@ function readable(answer: unknown): Person[] {
   });
 }
 
-/** Text without case or accents, so "jose" finds "José". */
+/** Whether two lists hold equal people in the same order. */
+function areSame(a: readonly { readonly person: Person }[], b: readonly { readonly person: Person }[]): boolean {
+  return a.length === b.length && a.every(({ person }, i) => (["id", "label", "description", "avatar"] as const).every((key) => person[key] === b[i]!.person[key]));
+}
+
+/** Letters that aren't a plain letter with an accent, and quotes, as people type them on a keyboard without them. */
+const plainSpellings = new Map([["ø", "o"], ["ł", "l"], ["đ", "d"], ["ð", "d"], ["ı", "i"], ["ß", "ss"], ["æ", "ae"], ["œ", "oe"], ["þ", "th"], ["’", "'"], ["‘", "'"], ["ʼ", "'"]]);
+
+/** Text without case or accents, so "jose" finds "José" and "soren" finds "Søren". */
 function folded(text: string): string {
-  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[øłđðıßæœþ’‘ʼ]/g, (char) => plainSpellings.get(char)!).trim();
 }
 
 function searchText({ label, description }: Person): string {

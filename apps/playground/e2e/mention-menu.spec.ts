@@ -56,6 +56,18 @@ test("one undo after picking someone brings the typed text back", async ({ page 
   await expect(line(page, "b")).toHaveText("Start writing here: @jose");
 });
 
+test("while people are being looked up, Enter after ordinary text still starts a new paragraph", async ({ page }) => {
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement & { people: unknown }>("section.pane:has(#pane-a) molat-mention-menu")!.people = () => new Promise((resolve) => setTimeout(() => resolve([]), 100));
+  });
+  await placeCaret(page, "a");
+  await page.keyboard.type("@Ada said hello", { delay: 60 });
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Thanks", { delay: 60 });
+  await expect(line(page, "b")).toHaveText("Start writing here: @Ada said hello");
+  await expect(line(page, "b").locator("xpath=following-sibling::*[1]")).toHaveText("Thanks");
+});
+
 test("Mention someone in the slash menu opens the same menu, and a click picks one", async ({ page }) => {
   await placeCaret(page, "a");
   await page.keyboard.type("/mention");

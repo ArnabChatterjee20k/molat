@@ -647,7 +647,9 @@ function flags(): Emoji[] {
   const names = new Intl.DisplayNames(["en"], { type: "region" });
   return flagRegions.split(" ").map((region) => {
     const name = regionName(names.of(region) ?? region);
-    return { text: flagOf(region), name: `flag_${name}`, otherNames: [`flag_${region.toLowerCase()}`], keywords: [region.toLowerCase(), ...name.split("_")] };
+    // People write UK, whose code is GB.
+    const codes = region === "GB" ? ["gb", "uk"] : [region.toLowerCase()];
+    return { text: flagOf(region), name: `flag_${name}`, otherNames: codes.map((code) => `flag_${code}`), keywords: [...codes, ...name.split("_")] };
   });
 }
 

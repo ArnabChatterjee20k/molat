@@ -65,9 +65,10 @@ export abstract class CaretMenu<Item> extends SurfaceElement {
   /** What the list was last filled for; null while closed. */
   #query: string | null = null;
   #search: AbortController | null = null;
-  #isLoading = false;
   /** Set while the slash menu opened it: it then opens before anything is typed after the trigger. */
   #isAsked = false;
+  /** Where the slash menu put the trigger, which nobody typed. */
+  #askedAt: { readonly blockId: string; readonly offset: number } | null = null;
 
   /** Whether the menu has anything to offer. The slash menu lists it only then. */
   get isOffered(): boolean {
@@ -105,23 +106,26 @@ export abstract class CaretMenu<Item> extends SurfaceElement {
     this.#menu = this.querySelector("ui-trigger-menu") as TriggerMenuElement;
     this.#list = this.querySelector("ui-trigger-menu-list")!;
     this.#message = this.querySelector("ui-trigger-menu-empty span")!;
+    // A picture that can't load uncovers what is shown in its place. The event doesn't bubble.
+    this.#list.addEventListener("error", ({ target }) => target instanceof HTMLImageElement && target.remove(), true);
     const menu = this.#menu;
     // `find` decides what is listed, so the menu itself filters nothing out.
     menu.triggers = [{ char: trigger, pattern: queryPattern, maxLength: maxQueryLength, filter: false, ...(queryWords ? { spaces: queryWords } : {}) }];
     menu.addEventListener("querychange", (event) => this.#fill((event as CustomEvent<{ value: string }>).detail.value));
     menu.addEventListener("openchange", (event) => {
-      const { value: isOpen, reason } = (event as CustomEvent<{ value: boolean; reason: string }>).detail;
-      if (isOpen) {
+      if ((event as CustomEvent<{ value: boolean }>).detail.value) {
         window.addEventListener("keydown", this.#onKeyDown, true);
+        document.addEventListener("focusin", this.#onFocusIn);
         if (this.#query === null) this.#fill("");
         return;
       }
-      window.removeEventListener("keydown", this.#onKeyDown, true);
-      const isUnused = this.#isAsked && this.#query === "" && reason === "escape-key";
+      this.#stopListening();
+      const unused = this.#isAsked && this.#query === "" ? this.#askedAt : null;
       this.#stopSearch();
       this.#query = null;
       this.#isAsked = false;
-      if (isUnused) this.#removeTrigger();
+      // Once the change or choice that closed it is through.
+      if (unused) queueMicrotask(() => this.#removeTrigger(unused));
     });
     menu.addEventListener("itemselect", (event) => {
       const detail = (event as CustomEvent<{ value: string; match: { start: number; end: number }; preventDefault(): void }>).detail;
@@ -143,15 +147,26 @@ export abstract class CaretMenu<Item> extends SurfaceElement {
     } else if (!this.#menu.editor) this.connectSurface(controller);
   }
 
-  /** When nothing was found there is nothing to choose: Enter and Tab close the menu and do what they do in the text. */
+  /** While nothing is listed, found or still loading, there is nothing to choose: these keys close the menu and do what they do in the text. */
   readonly #onKeyDown = (event: KeyboardEvent): void => {
-    if ((event.key !== "Enter" && event.key !== "Tab") || event.isComposing || this.#isLoading || this.#items.size > 0) return;
+    if (!["Enter", "Tab", "ArrowUp", "ArrowDown"].includes(event.key) || event.isComposing || this.#items.size > 0) return;
     if (this.surface?.contains(event.target as Node)) this.#menu.api.setOpen(false);
   };
 
+  /** The menu is about the text being typed: it closes once the focus is in neither. */
+  readonly #onFocusIn = ({ target }: FocusEvent): void => {
+    if (!this.surface?.contains(target as Node) && !this.#list.contains(target as Node)) this.#menu.api.setOpen(false);
+  };
+
+  #stopListening(): void {
+    if (typeof window === "undefined") return;
+    window.removeEventListener("keydown", this.#onKeyDown, true);
+    document.removeEventListener("focusin", this.#onFocusIn);
+  }
+
   protected override release(): void {
     this.#stopSearch();
-    if (typeof window !== "undefined") window.removeEventListener("keydown", this.#onKeyDown, true);
+    this.#stopListening();
     if (this.#menu) this.#menu.editor = undefined;
     const controller = this.controller;
     if (controller) menusOf.set(controller, (menusOf.get(controller) ?? []).filter((menu) => menu !== this));
@@ -171,6 +186,8 @@ export abstract class CaretMenu<Item> extends SurfaceElement {
     if (!controller || !menu?.editor || !this.isOffered || !textHasFocus(controller)) return;
     this.#isAsked = true;
     if (query && isStillThere(controller, query)) menu.editor.replace(query, this.setup.trigger);
+    const { selection } = controller;
+    this.#askedAt = selection.kind === "text" ? { blockId: selection.head.blockId, offset: selection.head.offset - this.setup.trigger.length } : null;
     void menu.api.open({ trigger: this.setup.trigger });
     if (!menu.open) this.#isAsked = false;
   }
@@ -189,14 +206,16 @@ export abstract class CaretMenu<Item> extends SurfaceElement {
     return start >= 0 && this.opensFor(recent.slice(start + trigger.length));
   }
 
-  /** Takes back the trigger the slash menu put in, when Escape closes the menu before anything was typed. */
-  #removeTrigger(): void {
-    const controller = this.controller;
-    const selection = controller?.selection;
-    if (!controller || selection?.kind !== "text") return;
-    const end = selection.head.offset;
-    const query = typedQuery(controller, { start: end - this.setup.trigger.length, end });
-    if (query?.text === this.setup.trigger) this.#menu.editor?.replace(query, "");
+  /** Takes back the trigger the slash menu put in, when the menu closes before anything was typed. */
+  #removeTrigger({ blockId, offset }: { readonly blockId: string; readonly offset: number }): void {
+    const { controller } = this;
+    if (!controller || isReadOnly(controller)) return;
+    const { trigger } = this.setup;
+    const { selection } = controller;
+    // With the caret before it, Backspace has taken it, and what follows is the text's own.
+    if (selection.kind === "text" && selection.head.blockId === blockId && selection.head.offset === offset) return;
+    if (!isStillThere(controller, { blockId, start: offset, end: offset + trigger.length, text: trigger })) return;
+    controller.apply({ ops: [{ type: "remove_inline", blockId, offset, length: trigger.length }], actor: controller.actor, selectionBefore: selection });
   }
 
   #stopSearch(): void {
@@ -212,7 +231,6 @@ export abstract class CaretMenu<Item> extends SurfaceElement {
     const { messages } = this.setup;
     const show = (items: readonly Item[], message: string) => {
       if (search.signal.aborted) return;
-      this.#isLoading = message === messages.loading;
       this.#show(items);
       this.#message.textContent = message;
       // What was typed turned out to be text. Afterwards, as ui-sdk may be in the middle of opening the list.

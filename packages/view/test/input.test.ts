@@ -119,6 +119,19 @@ describe("beforeinput", () => {
     expect(docText(controller.doc)).toBe("ab");
   });
 
+  it("leaves a key that something else on the page has used, such as Tab choosing from a menu", () => {
+    const { el, controller } = mount(paragraphs("abc"), { kind: "text", anchor: { blockId: "p1", offset: 0 }, head: { blockId: "p1", offset: 2 } });
+    const press = () => el.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
+    const use = (event: Event) => event.preventDefault();
+    window.addEventListener("keydown", use, true);
+    press();
+    window.removeEventListener("keydown", use, true);
+    expect(el.querySelector("strong")).toBeNull();
+    expect(controller.calls).toEqual([]);
+    press();
+    expect(el.querySelector("strong")?.textContent).toBe("ab");
+  });
+
   it("lets Tab move focus when there is nothing to indent", () => {
     const { el } = mount(paragraphs("a"), at("p1", 1));
     const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
@@ -511,6 +524,19 @@ describe("composition (contenteditable)", () => {
 });
 
 describe("input rules", () => {
+  it("undoes the change as one step that brings the typed marker back, for someone who wanted it as text", () => {
+    for (const [typed, type] of [["# ", "heading"], ["- ", "bullet_list"], ["```", "code_block"]] as const) {
+      const { el, controller } = mount(paragraphs(""), at("p1", 0));
+      for (const character of typed) beforeInput(el, "insertText", { data: character });
+      expect(controller.doc.blocks[0]!.type).toBe(type);
+      controller.run("undo");
+      expect(controller.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: typed }] });
+      expect(controller.selection).toEqual(at("p1", typed.length));
+      view!.destroy();
+      document.body.replaceChildren();
+    }
+  });
+
   it("turns '# ' at a block start into a heading", () => {
     const { el, controller } = mount(paragraphs("#"), at("p1", 1));
     beforeInput(el, "insertText", { data: " " });
@@ -554,6 +580,16 @@ describe("input rules", () => {
     expect(controller.doc.blocks[0]!.type).toBe(type);
     expect(controller.doc.blocks[0]!.children?.length).toBe(1);
     expect(docText(controller.doc)).toBe("");
+  });
+
+  it("turns '> ' at a block start into a quote, and leaves it as typed inside one", () => {
+    const { el, controller } = mount(paragraphs(">"), at("p1", 1));
+    beforeInput(el, "insertText", { data: " " });
+    expect(controller.doc.blocks).toMatchObject([{ type: "blockquote", children: [{ id: "p1", type: "paragraph", content: [] }] }]);
+    expect(el.querySelector("blockquote")).not.toBeNull();
+    beforeInput(el, "insertText", { data: ">" });
+    beforeInput(el, "insertText", { data: " " });
+    expect(controller.doc.blocks).toMatchObject([{ type: "blockquote", children: [{ id: "p1", content: [{ text: "> " }] }] }]);
   });
 
   it("does nothing when the controller can't run the rule's command", () => {
