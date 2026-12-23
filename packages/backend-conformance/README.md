@@ -1,6 +1,6 @@
 # @molat/backend-conformance
 
-This kit checks that your backend adapter keeps the rules in [`docs/backend/`](../../docs/backend/README.md). Each rule becomes one Vitest test. The tests run in process against your adapter, which talks to your backend the way the editor would. The kit makes no network calls of its own.
+This kit checks that your backend adapter keeps the rules in [`docs/backend/`](https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/README.md). Each rule becomes one Vitest test. The tests run in process against your adapter, which talks to your backend the way the editor would. The kit makes no network calls of its own.
 
 The backend the kit is checked against is `createMemoryBackend` from `@molat/backend/memory`: every contract in memory, keeping every rule. Use it as a worked example, or as a stand-in backend in a demo or in your own tests.
 
@@ -28,7 +28,7 @@ describePresenceChannel("my backend", {
 describeDocumentStore("my backend", { open: (role) => backendFor(role).documents! });
 ```
 
-If your backend has the optional comment or suggestion-details store (both experimental, see [optional stores](../../docs/backend/optional-stores.md)), check them the same way. They use the same roles, and the rules cover a missing thread or missing details (`null`, not an error), the size caps, and access:
+If your backend has the optional comment or suggestion-details store (both experimental, see [optional stores](https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/optional-stores.md)), check them the same way. They use the same roles, and the rules cover a missing thread or missing details (`null`, not an error), the size caps, and access:
 
 ```ts
 describeCommentStore("my backend", { open: (role) => backendFor(role).comments!, roles: ["reader", "outsider", "signed-out"] });

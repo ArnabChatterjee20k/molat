@@ -183,6 +183,7 @@ describe("rendering", () => {
 });
 
 const para = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+const itemOf = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children });
 const cellOf = (id: string, column: string, ...children: Block[]): Block => ({ id, type: "table_cell", attrs: { column }, children });
 
 /** Ids in depth-first order: the order the rendered `[data-block-id]` elements must have. */
@@ -283,22 +284,25 @@ function flatten(blocks: readonly Block[], out: Block[] = []): Block[] {
 /**
  * Up to `count` random insert, remove and move operations, each checked against the engine on a
  * working copy so the whole list is valid in order. Moves go anywhere a block may sit: the top
- * level, list items, quotes and table cells.
+ * level, lists, list items, quotes and table cells. A list takes only items.
  */
 function randomOperations(random: ReturnType<typeof randomFrom>, doc: Doc, count: number, nextId: () => string): Operation[] {
   const ops: Operation[] = [];
   let working = doc;
   for (let attempt = 0; attempt < count * 4 && ops.length < count; attempt++) {
     const blocks = flatten(working.blocks);
-    const containers = blocks.filter((block) => ["list_item", "blockquote", "table_cell"].includes(block.type));
+    const containers = blocks.filter((block) => ["bullet_list", "ordered_list", "list_item", "blockquote", "table_cell"].includes(block.type));
     const movable = blocks.filter((block) => !tablePartTypes.has(block.type));
     const parent = random.pick<Block | null>([null, null, ...containers]);
     const index = random.int(parent ? (parent.children?.length ?? 0) : working.blocks.length);
+    const isList = parent?.type === "bullet_list" || parent?.type === "ordered_list";
     const kind = random.pick(["insert", "move", "move", "remove"] as const);
+    const candidates = kind === "move" ? movable.filter((block) => (block.type === "list_item") === isList) : movable;
+    if (kind !== "insert" && candidates.length === 0) continue;
     let op: Operation;
-    if (kind === "insert") op = { type: "insert_block", parentId: parent?.id ?? null, index, block: para(nextId()) };
-    else if (kind === "remove") op = { type: "remove_block", blockId: random.pick(movable).id };
-    else op = { type: "move_block", blockId: random.pick(movable).id, parentId: parent?.id ?? null, index };
+    if (kind === "insert") op = { type: "insert_block", parentId: parent?.id ?? null, index, block: isList ? itemOf(nextId(), para(nextId())) : para(nextId()) };
+    else if (kind === "remove") op = { type: "remove_block", blockId: random.pick(candidates).id };
+    else op = { type: "move_block", blockId: random.pick(candidates).id, parentId: parent?.id ?? null, index };
     const applied = applyOperation(working, op, defaultSchema);
     if (!applied.ok) continue;
     working = applied.value.doc;
@@ -326,7 +330,7 @@ describe("block order under random edits", () => {
           const expected = depthFirstIds(controller.doc.blocks);
           expect(renderedIds(el), label).toEqual(expected);
           // Every container holds only block elements: nothing the render left behind.
-          for (const node of el.querySelectorAll("ul, ol, blockquote, li")) {
+          for (const node of el.querySelectorAll("ul, ol, blockquote, li, td, th")) {
             for (const child of node.children) if (!child.hasAttribute("data-molat-filler")) expect(child.hasAttribute(BLOCK_ATTR), `${label}: stray <${child.tagName}> in <${node.tagName}>`).toBe(true);
           }
           for (const child of el.children) expect(child.hasAttribute(BLOCK_ATTR), `${label}: stray top-level <${child.tagName}>`).toBe(true);

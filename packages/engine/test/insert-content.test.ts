@@ -330,6 +330,41 @@ describe("insertContent with tables", () => {
     for (const cell of cells) expect(newColumns).toContain(cell.attrs?.column);
   });
 
+  it("keeps a table inside a cell of a pasted table well-formed: each cell names a column of its own table", () => {
+    // Both tables use the column ids c0 and c1.
+    const inner = anchoredTable([["x", "y"]], "inner");
+    const outer = anchoredTable([["a", "b"]]);
+    const holding: Block = { ...outer, children: outer.children!.map((child) => (child.type === "table_row" ? { ...child, children: child.children!.map((cell, i) => (i === 1 ? { ...cell, children: [...cell.children!, inner] } : cell)) } : child)) };
+    const [table] = pastedTables("<p>x|</p>", holding);
+    const pastedInner = table!.children!.at(-1)!.children![1]!.children![1]!;
+    for (const pasted of [table!, pastedInner]) {
+      const grid = tableGrid(pasted);
+      expect(grid.ok && grid.value.problems, pasted.id).toEqual([]);
+      expect(grid.ok && grid.value.isAnchored, pasted.id).toBe(true);
+    }
+  });
+
+  it("refuses a whole table pasted with the caret in a cell, and changes nothing", () => {
+    const caret = { blockId: "pa", offset: 1 };
+    const state = createState({ doc: docWith(anchoredTable([["a"]])), selection: { kind: "text", anchor: caret, head: caret } });
+    const blocks = [anchoredTable([["x", "y"]], "pasted")];
+    const result = runCommand(state, "insertContent", { blocks }, user);
+    expect(result.ok ? "" : result.error.code).toBe("schema_violation");
+    expect(canRunCommand(state, "insertContent", { blocks }, user)).toBe(false);
+  });
+
+  it("keeps cells in the first of two columns with the same id, where the table showed them", () => {
+    const source = anchoredTable([["a", "b"]]);
+    const repeated: Block = { ...source, children: [source.children![0]!, source.children![0]!, ...source.children!.slice(1)] };
+    const columnsOf = (table: Block) => {
+      const grid = tableGrid(table);
+      return grid.ok ? grid.value.cells.map((cell) => cell.column) : grid.error.code;
+    };
+    expect(columnsOf(repeated)).toEqual([0, 2]);
+    const [table] = pastedTables("<p>x|</p>", repeated);
+    expect(columnsOf(table!)).toEqual([0, 2]);
+  });
+
   it("pastes a table written without columns as it is", () => {
     const [table] = pastedTables("<p>x|</p>", positionalTable([["a", "b"]]));
     const grid = tableGrid(table!);
