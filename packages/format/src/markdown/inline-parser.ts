@@ -13,6 +13,8 @@ import type { ImageNode, LinkNode, PhrasingNode, TextNode } from "./syntax.ts";
 
 export interface InlineOptions {
   readonly definitions: ReadonlyMap<string, Definition>;
+  /** A reference link's label as the input wrote it, when the text was rewritten before it was given here. */
+  readonly labelAsWritten?: ((label: string) => string) | undefined;
   /** Reads `*`, `_` and `~` as plain text. */
   readonly isEmphasisOff?: boolean;
   /** Turns bare `www.`, `http://`, `https://`, `ftp://` and email addresses into links (GFM). */
@@ -664,13 +666,13 @@ class InlineParser {
         if (close > at + 2) label = text.slice(at + 2, close);
         else label = this.bracketText(opener.textStart, at);
         if (label === null) return null;
-        const definition = definitions.get(normalizeLabel(label));
+        const definition = definitions.get(normalizeLabel(this.options.labelAsWritten?.(label) ?? label));
         return definition ? { url: definition.url, title: definition.title, end } : null;
       }
     }
     label = this.bracketText(opener.textStart, at);
     if (label === null) return null;
-    const definition = definitions.get(normalizeLabel(label));
+    const definition = definitions.get(normalizeLabel(this.options.labelAsWritten?.(label) ?? label));
     return definition ? { url: definition.url, title: definition.title, end: at + 1 } : null;
   }
 

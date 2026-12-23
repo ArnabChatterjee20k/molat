@@ -2,13 +2,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
 import { ChartError } from "../src/error.ts";
+import { readCsv, renderChart } from "../src/index.ts";
+import { nameOfFoldedRest } from "../src/prepare.ts";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { largestTriangleThreeBuckets } from "../src/downsample.ts";
 import { compactNumber, formatDate, formatNumber, plainNumber } from "../src/format.ts";
 import { linearTicks, logTicks, timeTicks } from "../src/scale.ts";
 import { histogramBins } from "../src/render/bars.ts";
-import { escapeText, fitText, num } from "../src/svg.ts";
+import { escapeText, fitText, num, textWidth } from "../src/svg.ts";
 import { DARK_THEME, inkOn, LIGHT_THEME, PAGE_THEME } from "../src/theme.ts";
 
 describe("ticks", () => {
@@ -76,6 +78,108 @@ describe("ticks near the limits of numbers", () => {
     expect(compactNumber(-999_950)).toBe("-1M");
     expect(compactNumber(999.96)).toBe("1K");
     expect(compactNumber(999.94)).toBe("999.9");
+  });
+});
+
+describe("spans at or below float precision", () => {
+  /** The number `steps` float steps from `value`. */
+  const floatStepsFrom = (value: number, steps: number): number => {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, value);
+    view.setBigInt64(0, view.getBigInt64(0) + BigInt(steps));
+    return view.getFloat64(0);
+  };
+  /** Two values at most 1,000 float steps apart, of any size and sign. */
+  const closePair = fc
+    .tuple(fc.oneof(fc.double({ min: -1e300, max: 1e300, noNaN: true }), fc.constantFrom(1e20, -1e20, 2 ** 53, -(2 ** 53), 2 ** 53 - 1, 1e21, 1e-12, 1, 5e-324)), fc.integer({ min: 0, max: 1_000 }))
+    .map(([value, steps]) => [value, floatStepsFrom(value, steps)].sort((a, b) => a - b) as [number, number]);
+  const examples: [[number, number]][] = [[[1e20, 1e20]], [[-1e20, -1e20]], [[2 ** 53, 2 ** 53]], [[2 ** 53 - 1, 2 ** 53 + 2]], [[-(2 ** 53) - 2, -(2 ** 53)]], [[0, 5e-324]], [[1e-12, 3e-12]], [[1e21, 1e21]]];
+
+  /** Each bin's label and the axis labels under the bars, as a reader sees them. */
+  const histogramText = (values: readonly number[]) => {
+    const { table, svg } = renderChart(readCsv(`v\n${values.join("\n")}\n`), { version: 1, type: "histogram", x: "v" });
+    return { ranges: [...table.matchAll(/<th scope="row"[^>]*>([^<]+)<\/th>/g)].map((match) => match[1]!), svg };
+  };
+
+  it("spreads ticks that rise, never repeat and cover the values", () => {
+    fc.assert(
+      fc.property(closePair, fc.integer({ min: 2, max: 10 }), fc.boolean(), ([low, high], count, wholeNumbers) => {
+        const ticks = linearTicks(low, high, count, wholeNumbers);
+        expect(ticks.min).toBeLessThanOrEqual(low);
+        expect(ticks.max).toBeGreaterThanOrEqual(high);
+        expect(ticks.max).toBeGreaterThan(ticks.min);
+        expect(ticks.values.length).toBeGreaterThan(1);
+        expect(ticks.values.length).toBeLessThanOrEqual(52);
+        for (let i = 1; i < ticks.values.length; i++) {
+          const gap = ticks.values[i]! - ticks.values[i - 1]!;
+          expect(gap).toBeGreaterThan(ticks.step * 0.5);
+          expect(gap).toBeLessThan(ticks.step * 1.5);
+        }
+      }),
+      { numRuns: propertyRuns(), examples: examples.map(([pair]) => [pair, 5, false]) },
+    );
+  });
+
+  it("gives every histogram bin two different edges, in numbers and in words", () => {
+    fc.assert(
+      fc.property(closePair, (values) => {
+        const { start, step, counts } = histogramBins(values, 5);
+        expect(counts.reduce((sum, count) => sum + count, 0)).toBe(2);
+        for (let i = 0; i < counts.length; i++) expect(start + (i + 1) * step).toBeGreaterThan(start + i * step);
+        const { ranges, svg } = histogramText(values);
+        expect(ranges).toHaveLength(counts.length);
+        for (const range of ranges) {
+          const [from, to] = range.split(" to ");
+          expect(from).not.toBe(to);
+        }
+        expect(new Set(ranges).size).toBe(ranges.length);
+        expect(svg).not.toMatch(/NaN|Infinity/);
+      }),
+      { numRuns: propertyRuns(), examples },
+    );
+  });
+
+  it("writes labels a person can read for equal, close and tiny values", () => {
+    expect(histogramText([1e20, 1e20]).ranges).toEqual(["100,000,000,000,000,000,000 to 101,000,000,000,000,000,000"]);
+    expect(histogramText([1e21, 1e21]).ranges).toEqual(["1.00e+21 to 1.01e+21"]);
+    expect(histogramText([2 ** 53, 2 ** 53 + 2]).ranges).toEqual(["9,007,199,254,740,992 to 9,007,199,254,740,994"]);
+    expect(histogramText([1e-12, 3e-12]).ranges[0]).toBe("1.0e-12 to 1.5e-12");
+    expect(histogramText([1.79e308, 1.79e308]).ranges).toEqual(["1.78e+308 to 1.80e+308"]);
+    // Whole numbers would name these bins "100 to 100".
+    expect(histogramText([100.1, 100.5, 100.9]).ranges.slice(0, 2)).toEqual(["100 to 100.2", "100.2 to 100.4"]);
+  });
+
+  it("leaves out an axis label that would cover the one before it", () => {
+    const { svg } = histogramText([1e20, 1e20]);
+    const boxes = [...svg.matchAll(/<text x="([\d.]+)"[^>]*text-anchor="(start|middle|end)"[^>]*>(10[\d,]+)<\/text>/g)].map(([, x, anchor, label]) => {
+      const width = textWidth(label!, 11);
+      const left = Number(x) - (anchor === "start" ? 0 : anchor === "middle" ? width / 2 : width);
+      return { left, right: left + width };
+    });
+    expect(boxes.length).toBeGreaterThan(1);
+    for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.left).toBeGreaterThan(boxes[i - 1]!.right + 7);
+  });
+
+  it("keeps the decimals and the compact style a spec asks for", () => {
+    const table = readCsv("v\n100.1\n100.9\n");
+    for (const number of [{ decimals: 0 }, { style: "compact" as const, decimals: 0 }]) {
+      expect(renderChart(table, { version: 1, type: "histogram", x: "v", format: { number } }).table).toContain("100 to 100");
+    }
+  });
+
+  it("tells the axis labels of close large values apart", () => {
+    const { svg } = renderChart(readCsv("x,y\n1,1234567\n2,1234569\n3,1234571\n"), { version: 1, type: "line", x: "x", y: ["y"] });
+    const labels = [...svg.matchAll(/<text[^>]*text-anchor="end"[^>]*>([^<]+)<\/text>/g)].map((match) => match[1]!);
+    expect(labels).toContain("1,234,568");
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+});
+
+describe("the name of the folded rest", () => {
+  it("is Other, or the first plain name the data doesn't use", () => {
+    expect(nameOfFoldedRest(["North", "Others"])).toBe("Other");
+    expect(nameOfFoldedRest(["North", " oTHER "])).toBe("All others");
+    expect(nameOfFoldedRest(["Other", "ALL OTHERS", "all others 2"])).toBe("All others 3");
   });
 });
 
