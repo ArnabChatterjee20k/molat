@@ -373,13 +373,8 @@ describe("suggestion mode with block edits (property)", () => {
         const runs = logicalBlocks(suggested);
         const index = blockPick % runs.length;
         const units = unitsOf(runs[index]!);
-        // A paste replaces an empty block. One whose text is only struck isn't empty yet, and replacing it takes a suggested removal (#543).
-        if (units.length === 0 && runs[index]!.some((block) => block.content!.length > 0 || runs[index]!.length > 1)) return;
         const at = atPick % (units.length + 1);
         const point = at === 0 ? { blockId: runs[index]![0]!.id, offset: 0 } : { blockId: units[at - 1]!.blockId, offset: units[at - 1]!.offset + 1 };
-        // Pasted at the end of a block that another is suggested to join, the blocks land between the two, so the join reaches them instead (#702).
-        const block = runs[index]!.find((candidate) => candidate.id === point.blockId)!;
-        if (block !== runs[index]!.at(-1) && !unitsOf([block]).some((unit) => unit.offset >= point.offset)) return;
         const caretAt = (place: UnitPlace) => ({ kind: "text" as const, anchor: place, head: place });
         const editor = createEditor({ doc: suggested, selection: caretAt(point), actor: user, now: () => 0 });
         expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);

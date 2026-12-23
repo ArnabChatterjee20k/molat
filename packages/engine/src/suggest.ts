@@ -426,6 +426,19 @@ export function joinHost(view: DocView, block: Block): Block | undefined {
   return current;
 }
 
+/** The text blocks that make one line with `block` once every join is accepted, in order. */
+export function joinedRun(view: DocView, block: Block): Block[] {
+  const run: Block[] = [block];
+  for (let first = block; first.suggestion?.kind === "join"; ) {
+    const before = keptTextNear(view, first.id, "before");
+    if (!before) break;
+    run.push((first = before));
+  }
+  run.reverse();
+  for (let next = keptTextNear(view, block.id, "after"); next?.suggestion?.kind === "join"; next = keptTextNear(view, next.id, "after")) run.push(next);
+  return run;
+}
+
 function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "split_block" }>): Result {
   const view = d.run.view;
   const target = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;

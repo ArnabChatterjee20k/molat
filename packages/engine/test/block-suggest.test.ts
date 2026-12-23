@@ -189,6 +189,50 @@ const removedIds = (doc: Doc) => findBlockSuggestions(doc).filter((found) => fou
 
 const rowsOf = (table: Block) => table.children!.filter((child) => child.type === "table_row");
 
+describe("a paste of several blocks where other changes are suggested", () => {
+  const paragraph = (text: string): Block => ({ id: "x", type: "paragraph", content: [{ text }] });
+  const list: Block = { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("item")] }] };
+  const rule: Block = { id: "r", type: "horizontal_rule" };
+  const paste = (...blocks: Block[]): Step => ["insertContent", { blocks }];
+  const cases: [string, string, Step[]][] = [
+    ["over a selection across two blocks (#702)", "<p>a[b</p><p>c]d</p>", [paste(list)]],
+    ["over a selection across two blocks, with a paragraph last (#702)", "<p>a[b</p><p>c]d</p>", [paste(list, paragraph("last"))]],
+    ["over a selection across two blocks of different types (#702)", "<h1>a[b</h1><p>c]d</p>", [paste(list)]],
+    ["over all of the text of a block (#702)", "<p>a</p><p>[bc]</p><p>d</p>", [["deleteSelection"], paste(list)]],
+    ["over all of the text of a block, with a heading first (#702)", "<p>a</p><p>[bc]</p>", [["deleteSelection"], paste({ ...paragraph("t"), type: "heading", attrs: { level: 2 } }, rule)]],
+    ["over all of the text of two blocks (#702)", "<p>[ab</p><p>cd]</p>", [["deleteSelection"], paste(rule, list)]],
+    ["in formatted text that joins code (#713)", "<pre>x</pre><p>|a<b>b</b></p>", [["deleteBackward"], ["insertText", { text: "y" }], paste(list, rule, paragraph("last"))]],
+    ["Enter in formatted text that joins code (#713)", "<pre>x</pre><p>|a<b>b</b></p>", [["deleteBackward"], ["insertText", { text: "y" }], ["splitBlock"], ["insertText", { text: "z" }]]],
+    ["lines of text in formatted text that joins code (#713)", "<pre>x</pre><p>|a<b>b</b></p>", [["deleteBackward"], ["insertText", { text: "y\n\nz" }]]],
+  ];
+  for (const [name, text, steps] of cases) {
+    it(`${name}: accepting all gives the direct paste, rejecting all the original`, () => {
+      const { original, suggested, direct } = runBoth(text, steps);
+      expect(render(resolveAll(suggested.doc, true))).toBe(render(direct.doc));
+      expect(resolveAll(suggested.doc, false)).toEqual(original);
+    });
+  }
+
+  it("keeps text someone else struck after the caret in the actor's own new block (#713)", () => {
+    const first = editorOn("<p>a|</p>");
+    expectOk(first.run("splitBlock"));
+    expectOk(first.run("insertText", { text: "new" }));
+    const { id } = findText(first.doc, "new");
+    const range = (from: number, to: number) => ({ kind: "text" as const, anchor: { blockId: id, offset: from }, head: { blockId: id, offset: to } });
+    const second = createEditor({ doc: first.doc, selection: range(1, 3), actor: agent, now: () => 0 });
+    expectOk(second.run("setSuggesting", { on: true }));
+    expectOk(second.run("deleteSelection"));
+    const struck = findSuggestions(second.doc).filter((found) => found.deletions.length > 0).map((found) => found.id);
+    const editor = createEditor({ doc: second.doc, selection: range(1, 1), actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertContent", { blocks: [list] }));
+    expect(findSuggestions(editor.doc).filter((found) => found.deletions.length > 0).map((found) => found.id)).toEqual(struck);
+    const review = createEditor({ doc: editor.doc, actor: reviewer });
+    expectOk(review.run("rejectSuggestions", { suggestions: struck }));
+    expect(render(resolveAll(review.doc, true))).toBe("<p>a</p><p>new</p><ul><li><p>item</p></li></ul>");
+  });
+});
+
 describe("suggested removal of whole blocks (#543)", () => {
   const three = "<p>ab</p><h2>cd</h2><p>ef</p>";
 

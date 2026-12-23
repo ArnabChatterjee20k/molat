@@ -1190,6 +1190,11 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
   if (lines.length > MAX_INSERT_BLOCKS) return tooLarge(`text has more than ${MAX_INSERT_BLOCKS} lines.`);
+  if (lines.length > 1 && joinsCode(d, target)) {
+    const inlines = lines.flatMap((line, i): Inline[] => [...(i > 0 ? [{ type: "hard_break" }] : []), ...(line.length > 0 ? [textRun(line, marks)] : [])]);
+    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines });
+    return setCaret(d, { blockId: point.blockId, offset: point.offset + contentLength(inlines) });
+  }
   const insertLine = (line: string): void => {
     if (line.length === 0) return;
     step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [textRun(line, marks)] });
@@ -1209,6 +1214,14 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
     insertLine(lines[lines.length - 1]!);
   }
   setCaret(d, point);
+}
+
+/** Whether a text block is suggested to join a code block, where a new line is a line break: accepting the join makes it one. */
+function joinsCode(d: Draft, target: Block): boolean {
+  const spec = specOf(d, target.type);
+  if (target.suggestion?.kind !== "join" || !d.suggest || !spec || spec.code || !d.state.schema.atoms.has("hard_break") || (spec.atoms && !spec.atoms.includes("hard_break"))) return false;
+  const host = joinHost(view(d), target);
+  return host !== undefined && specOf(d, host.type)?.code === true;
 }
 
 const textRun = (text: string, marks: readonly Mark[]): Inline => (marks.length > 0 ? { text, marks } : { text });
@@ -1467,6 +1480,11 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
       return;
     }
     step(d, { type: "insert_inline", blockId: target.id, offset, inlines: [{ text: "\n" }] });
+    setCaret(d, { blockId: target.id, offset: offset + 1 });
+    return;
+  }
+  if (joinsCode(d, target)) {
+    step(d, { type: "insert_inline", blockId: target.id, offset, inlines: [{ type: "hard_break" }] });
     setCaret(d, { blockId: target.id, offset: offset + 1 });
     return;
   }
