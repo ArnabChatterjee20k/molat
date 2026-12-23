@@ -2,6 +2,7 @@
 import { loadChartFiles, type LoadChartFile, resolveChartSources } from "@molat/charts";
 import type { Block, Doc } from "@molat/engine";
 import { isSafeImageUrl, withSuggestionsResolved } from "@molat/engine";
+import { PdfExportError } from "./errors.ts";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
 import { decodeImage, fromDataUrl, maxJpegPixels, maxPixels, maxPngExpansion, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
 import { layoutBlocks, type Fragment, type ImageSkipReason, type PlacedImageSource } from "./layout/blocks.ts";
@@ -66,19 +67,7 @@ export interface PdfExportOptions {
   readonly onImageSkipped?: (image: SkippedImage) => void;
 }
 
-/** Thrown for a document the export won't take on: nested too deep, or too much text. */
-export class PdfExportError extends Error {
-  override readonly name = "PdfExportError";
-  readonly code: "too_deep" | "too_large";
-  /** What the caller can do about it. */
-  readonly fix: string;
-
-  constructor(code: PdfExportError["code"], message: string, fix: string) {
-    super(message);
-    this.code = code;
-    this.fix = fix;
-  }
-}
+export { PdfExportError };
 
 /** Blocks nested deeper than this are refused; layout recurses once per level. */
 export const maxBlockDepth = 100;
