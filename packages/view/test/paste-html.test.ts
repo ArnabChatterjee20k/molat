@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { MAX_INSERT_BLOCKS, type Block, type Doc, type Selection } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mountView, type EditorView, type ViewOptions } from "../src/index.ts";
+import { mountView, type EditorView, type PasteLoss, type ViewOptions } from "../src/index.ts";
 import { createTestEditor, docText, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;
@@ -143,6 +143,21 @@ describe("pasting plain text of many lines", () => {
       expect(controller.run("undo").ok).toBe(true);
       expect(controller.doc, name).toEqual(doc);
       expect(controller.can("undo"), name).toBe(false);
+      view?.destroy();
+      document.body.replaceChildren();
+    }
+  });
+});
+
+describe("readPastedText", () => {
+  it("pastes the lines when the reader fails or finds nothing, and tells of a failure", () => {
+    const cases: [ViewOptions["readPastedText"], PasteLoss[]][] = [[() => { throw new Error("no"); }, ["formatting"]], [() => [], []], [() => null, []]];
+    for (const [readPastedText, losses] of cases) {
+      const onPasteLoss = vi.fn();
+      const { el, controller } = mount(paragraphs("ab"), at("p1", 1), { readPastedText: readPastedText!, onPasteLoss });
+      paste(el, { "text/plain": "x\ty\nz" });
+      expect(docText(controller.doc)).toBe("ax\ty\nzb");
+      expect(onPasteLoss.mock.calls.flat()).toEqual(losses);
       view?.destroy();
       document.body.replaceChildren();
     }
