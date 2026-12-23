@@ -27,7 +27,7 @@ export function seeded(seed: number): () => number {
 }
 
 // Names chosen to break writers that put a type name into markup: XML names, quotes, entities, and names of built-ins.
-const unknownBlockTypes = ["callout", "w:p", "a:t", "<x>", 'a"b', "a&b", "constructor", "toString", "__proto__", "my block", "-->", "]]>"];
+const unknownBlockTypes = ["panel", "w:p", "a:t", "<x>", 'a"b', "a&b", "constructor", "toString", "__proto__", "my block", "-->", "]]>"];
 const unknownMarkTypes = ["footnote", "w:b", "<i>", "hasOwnProperty", 'q"t'];
 const unknownAtomTypes = ["emoji", "w:br", "<br/>", "valueOf", "&amp;"];
 const hostile = ["<", ">", "&", '"', "'", "<w:p/>", "]]>", "&amp;", "\t", "é"];

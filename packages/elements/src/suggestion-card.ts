@@ -9,6 +9,7 @@ import { appendBlockChanges } from "./suggestion-changes.ts";
 import {
   authorLabel,
   changeOf,
+  kindLabel,
   placeOf,
   shortened,
   suggestionAtCaret,
@@ -53,7 +54,7 @@ interface CardTarget {
 /**
  * `<molat-suggestion-card>`: a small card beside the suggestion the caret is in or the pointer is over,
  * in the text or on a whole block.
- * It says who suggested what, why and with which other wordings (when `details` can find them), and
+ * It says who suggested what, of which kind, why and with which other wordings (when `details` can find them), and
  * has Accept and Reject. It never takes focus from the text. Set `controller`, and `details` to look
  * up a suggestion's details (for example `(id) => backend.suggestionDetails.get(documentId, id)`).
  * Mod+Alt+Enter and Mod+Alt+Backspace in the text accept and reject the suggestion at the caret.
@@ -82,7 +83,7 @@ export class MolatSuggestionCard extends EditorElement {
   #content!: HTMLElement;
   #body!: HTMLElement;
 
-  /** Finds a suggestion's reason and alternatives. Without it the card shows only the author and the change. */
+  /** Finds a suggestion's kind, reason and alternatives. Without it the card shows only the author and the change. */
   get details(): SuggestionDetailsLookup | null {
     return this.#details;
   }
@@ -332,6 +333,8 @@ export class MolatSuggestionCard extends EditorElement {
     appendBlockChanges(change, controller, suggestion);
 
     const parts: HTMLElement[] = [author, change];
+    const kind = kindLabel(details?.kind);
+    if (kind) parts.push(make("p", "molat-suggestion-kind", kind));
     if (details?.reason) parts.push(make("p", "molat-suggestion-reason", shortened(details.reason, 400)));
     // Each wording keeps its place in the list, so an empty one before it doesn't shift the buttons.
     const alternatives = suggestion.insertions.length > 0 ? (details?.alternatives ?? []).slice(0, MAX_ALTERNATIVES).map((wording, index) => ({ wording, index })).filter((entry) => entry.wording !== "") : [];
@@ -405,13 +408,14 @@ export class MolatSuggestionCard extends EditorElement {
 }
 
 /**
- * The parts of a lookup's answer the card can show: a string reason and skill, and string alternatives (at most
+ * The parts of a lookup's answer the card can show: a string kind, reason and skill, and string alternatives (at most
  * MAX_ALTERNATIVES, each kept in its place). Anything else in it is left out; an answer that isn't an object is none.
  */
 function readDetails(found: unknown): SuggestionDetailsView | null {
   if (typeof found !== "object" || found === null) return null;
-  const { reason, skill, alternatives } = found as Record<string, unknown>;
+  const { kind, reason, skill, alternatives } = found as Record<string, unknown>;
   return {
+    ...(typeof kind === "string" ? { kind } : {}),
     ...(typeof reason === "string" ? { reason } : {}),
     ...(typeof skill === "string" ? { skill } : {}),
     ...(Array.isArray(alternatives) ? { alternatives: alternatives.slice(0, MAX_ALTERNATIVES).map((wording) => (typeof wording === "string" ? wording : "")) } : {}),

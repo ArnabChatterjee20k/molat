@@ -2,7 +2,7 @@
 
 This kit checks that your backend adapter keeps the rules in [`docs/backend/`](https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/README.md). Each rule becomes one Vitest test. The tests run in process against your adapter, which talks to your backend the way the editor would. The kit makes no network calls of its own.
 
-The kit also ships `createMemoryBackend`, an in-memory backend that keeps every rule. Use it as a worked example, or as a stand-in backend in your own tests.
+The backend the kit is checked against is `createMemoryBackend` from `@molat/backend/memory`: every contract in memory, keeping every rule. Use it as a worked example, or as a stand-in backend in a demo or in your own tests.
 
 ## For coding agents
 
@@ -35,7 +35,7 @@ describeCommentStore("my backend", { open: (role) => backendFor(role).comments!,
 describeSuggestionDetailsStore("my backend", { open: (role) => backendFor(role).suggestionDetails!, roles: ["reader", "outsider", "signed-out"] });
 ```
 
-Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vitest 3.
+Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vitest 5.
 
 ## Roles
 
@@ -60,7 +60,7 @@ Each hook is optional. When one is missing, the rules that need it are **skipped
 |---|---|---|
 | `maxUpdateBytes` | the largest update your backend accepts | `stated-limit`, `too-big-is-too-large` |
 | `restart()` | **crash** the backend and start it again: SIGKILL, or a container kill with no shutdown hooks. Anything held in memory and not yet written is lost. A graceful restart, one that flushes first, proves nothing about "saved". | `survives-restart` (both contracts) |
-| `backup(documentId)` | take a backup; its `restore()` follows the restore procedure in `docs/backend/update-channel.md` (a new incarnation) | `restore-recovery`; part of `cursors-checked` and `compaction-checked` |
+| `backup(documentId)` | take a backup; its `restore()` follows the restore procedure in [the update channel page](https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/update-channel.md) (a new incarnation) | `restore-recovery`; part of `cursors-checked` and `compaction-checked` |
 | `cursorBeyond(cursor)` | from a cursor `loadSince` returned, build one for the same document that is beyond the backend's current position. Only possible if your cursors have a format a test can build. | part of `cursors-checked` and `compaction-checked` |
 | `drop(channel)` | end a presence client the way a crash would: no leave, no more republishing | `stale-dropped` |
 | `advanceTime(ms)` | move the clocks of your channels and your backend forward | `stale-dropped`, `republishes` |

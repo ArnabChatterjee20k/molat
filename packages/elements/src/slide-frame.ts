@@ -17,9 +17,16 @@ export function slideStep(event: KeyboardEvent): SlideStep | null {
 const CHART_HEIGHT = 0.62;
 const SMALLEST_CHART_HEIGHT = 0.35;
 
-/** Makes a slide's content fit its 16:9 frame: first its charts give up height, then everything is scaled down (`transform`). */
+/** Halvings of the range the scale is in: each lays the slide out again and brings the scale closer to the largest that fits. */
+const SCALE_STEPS = 5;
+
+/**
+ * Makes a slide's content fit its 16:9 frame: first its charts give up height, then everything is scaled down (`transform`).
+ * Scaled content is laid out wider by as much, so its lines still run across the whole slide.
+ */
 export function fitSlide(slide: HTMLElement, body: HTMLElement): void {
   body.style.removeProperty("--molat-fit");
+  body.style.removeProperty("width");
   if (!slide.clientHeight || !slide.clientWidth) return;
   const style = getComputedStyle(slide);
   const height = slide.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
@@ -35,8 +42,27 @@ export function fitSlide(slide: HTMLElement, body: HTMLElement): void {
     const excess = body.scrollHeight - height;
     if (excess > 0) giveCharts(Math.max(slide.clientHeight * SMALLEST_CHART_HEIGHT, tallest - Math.ceil(excess / charts.length)));
   }
-  const scale = Math.min(1, height / Math.max(body.scrollHeight, 1), width / Math.max(body.scrollWidth, 1));
-  if (scale < 1) body.style.setProperty("--molat-fit", String(scale));
+  const fitting = () => Math.min(1, height / Math.max(body.scrollHeight, 1), width / Math.max(body.scrollWidth, 1));
+  let scale = fitting();
+  if (scale === 1) return;
+  // A picture alone on its slide has no lines to break again.
+  if (!slide.classList.contains("molat-slide-media")) {
+    const fitsAt = (candidate: number) => {
+      body.style.width = `${width / candidate}px`;
+      return body.scrollHeight * candidate <= height && body.scrollWidth * candidate <= width + 1;
+    };
+    let tooLarge = 1;
+    for (let step = 0; step < SCALE_STEPS; step++) {
+      const middle = (scale + tooLarge) / 2;
+      if (fitsAt(middle)) scale = middle;
+      else tooLarge = middle;
+    }
+    body.style.width = `${width / scale}px`;
+    for (const chart of charts) if (chart.frame) chart.frame = { width: chart.clientWidth, height: chart.frame.height };
+    // Pictures and charts can grow with the width.
+    scale = Math.min(scale, height / Math.max(body.scrollHeight, 1));
+  }
+  body.style.setProperty("--molat-fit", String(scale));
 }
 
 export function clampIndex(index: number, length: number): number {
