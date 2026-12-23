@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync } from "fflate";
 import { defineBlock } from "@molat/engine";
-import type { Block, Doc } from "@molat/engine";
-import { exportDocx } from "../src/index.ts";
+import type { Block, Doc, Inline } from "@molat/engine";
+import { exportDocx, importDocx } from "../src/index.ts";
 import { bold, doc, image, link, p, prettyXml, quote, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
@@ -30,6 +30,16 @@ describe("DOCX export", () => {
     for (const name of ["word/document.xml", "word/numbering.xml", "word/styles.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"]) {
       await expect(prettyXml(parts[name]!)).toMatchFileSnapshot(`golden/${name.replace(/[\[\]]/g, "").replace(/\//g, "_")}`);
     }
+  });
+
+  it("writes math as its TeX in code, which reads back as code", async () => {
+    const math: Inline = { type: "math", attrs: { tex: "x^2" } };
+    const file = await exportDocx(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "a < b\nc" } }));
+    const read = await importDocx(file);
+    expect(read.blocks.map(({ type, content }) => ({ type, content }))).toEqual([
+      { type: "paragraph", content: [{ text: "so " }, { text: "x^2", marks: [{ type: "code" }] }] },
+      { type: "code_block", content: [{ text: "a < b\nc" }] },
+    ]);
   });
 
   it("embeds data URL images and links the rest", async () => {

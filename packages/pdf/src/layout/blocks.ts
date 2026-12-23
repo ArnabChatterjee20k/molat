@@ -1,5 +1,6 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
+import { mathBlockAsCode } from "@molat/engine/math";
 import { calloutTone, calloutTones, type GridCell, tableGrid, type TableGrid } from "@molat/engine";
 import { PdfExportError } from "../errors.ts";
 import type { FontSet } from "../fonts/faces.ts";
@@ -221,6 +222,10 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
     }
     case "code_block":
       layoutCode(block, place, flow, child(parent, "Code"));
+      return;
+    case "math_block":
+      // Its TeX as code: PDF has no math layout, only glyphs placed one by one.
+      layoutCode(mathBlockAsCode(block), place, flow, child(parent, "Code"));
       return;
     case "horizontal_rule": {
       const width = 0.75;

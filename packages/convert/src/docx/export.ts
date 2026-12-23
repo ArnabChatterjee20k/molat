@@ -2,6 +2,7 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
+import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isBlockSuggestion, isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -477,6 +478,9 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
       return paragraphXml(block.content ?? [], { style: styleIds.heading(headingLevel(block)), place }, ctx, block);
     case "code_block":
       return codeBlockXml(block, place, ctx);
+    case "math_block":
+      // Its TeX as code: Word's own math is a format of its own.
+      return codeBlockXml(mathBlockAsCode(block), place, ctx);
     case "horizontal_rule":
       return paragraphOf(block, { place, hasBottomBorder: true }, () => "", ctx);
     case "image":
@@ -867,6 +871,8 @@ function inlineXml(inline: Inline, ctx: ExportContext): string {
 function runXml(inline: Inline, isDeleted: boolean): string {
   if (isTextRun(inline)) return textRunXml(inline.text, inline.marks ?? [], isDeleted);
   if (inline.type === "hard_break") return el("w:r", undefined, runPropsXml(inline.marks ?? []) + el("w:br"));
+  const formula = mathAsCode(inline);
+  if (formula) return textRunXml(formula.text, formula.marks ?? [], isDeleted);
   const attrs = inline.attrs ?? {};
   const label = typeof attrs.text === "string" ? attrs.text : typeof attrs.label === "string" ? attrs.label : "";
   if (!label) return "";

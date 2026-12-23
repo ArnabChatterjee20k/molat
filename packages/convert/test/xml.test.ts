@@ -53,7 +53,7 @@ describe("runtime", () => {
     for (const file of files) {
       const source = readFileSync(join(dir, file), "utf8");
       const imports = [...source.matchAll(/from\s+"([^"]+)"/g)].map((match) => match[1]);
-      for (const specifier of imports) expect(specifier, `${file} imports ${specifier}`).toMatch(/^(\.{1,2}\/|fflate$|@molat\/charts$|@molat\/engine$|@molat\/present$)/);
+      for (const specifier of imports) expect(specifier, `${file} imports ${specifier}`).toMatch(/^(\.{1,2}\/|fflate$|@molat\/charts$|@molat\/engine(\/math)?$|@molat\/present$)/);
       expect(source, file).not.toMatch(/\b(Buffer|process|require)\b/);
     }
   });

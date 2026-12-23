@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Block } from "@molat/engine";
+import type { Block, Inline } from "@molat/engine";
 import { exportPdf, type SkippedImage } from "../src/index.ts";
 import { createFontSet } from "../src/fonts/faces.ts";
 import { layoutLines } from "../src/layout/lines.ts";
@@ -245,6 +245,14 @@ describe("quotes, code and rules", () => {
     expect(shown.map((run) => run.text)).toEqual(["  indented", "x".repeat(81), "x".repeat(69), "    tab"]);
     expect(pageContents(bytes)[0]!).toMatch(/\/Artifact BMC\n0\.953 0\.957 0\.965 rg/);
     expect((await readPdf(bytes)).structRoles[0]).toEqual(["Document", "Code"]);
+  });
+
+  it("writes math as its TeX in monospace", async () => {
+    const math: Inline = { type: "math", attrs: { tex: "x^2" } };
+    const bytes = await exportPdf(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "a < b" } }));
+    expect(await lines(bytes)).toEqual(["so x^2", "a < b"]);
+    for (const tex of ["x^2", "a < b"]) expect(shownText(bytes).find((run) => run.text === tex)?.font).toBe("Courier");
+    expect((await readPdf(bytes)).structRoles[0]).toEqual(["Document", "P", "Code"]);
   });
 
   it("draws a horizontal rule across the column as decoration", async () => {

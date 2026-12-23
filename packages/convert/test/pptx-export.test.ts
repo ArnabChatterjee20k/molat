@@ -1,4 +1,4 @@
-import type { Block, Doc } from "@molat/engine";
+import type { Block, Doc, Inline } from "@molat/engine";
 import { unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
@@ -90,6 +90,13 @@ describe("PPTX export", () => {
     const slide = slidePart(unzipText(await exportPptx(doc(callout, p(text("after"))))), 1);
     expect(paragraphs(slide)).toEqual(["Caution", "Hot", "very", "after"]);
     expect(slide).toMatch(/<a:rPr[^>]* b="1"[^>]*\/?>(?:(?!<a:t>).)*<a:t>Caution<\/a:t>/s);
+  });
+
+  it("writes math as its TeX in code", async () => {
+    const math: Inline = { type: "math", attrs: { tex: "x^2" }, marks: [bold] };
+    const slide = slidePart(unzipText(await exportPptx(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "a < b" } }))), 1);
+    expect(paragraphs(slide)).toEqual(["so x^2", "a < b"]);
+    for (const tex of ["x^2", "a &lt; b"]) expect(slide.slice(0, slide.indexOf(`<a:t>${tex}</a:t>`)).split("<a:r>").pop()).toContain("Consolas");
   });
 
   it("puts the heading in the title placeholder", async () => {

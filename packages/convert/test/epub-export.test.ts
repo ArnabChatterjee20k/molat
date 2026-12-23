@@ -1,6 +1,6 @@
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { defineBlock, defaultSchema, validateDoc, type Block, type Doc } from "@molat/engine";
+import { defineBlock, defaultSchema, validateDoc, type Block, type Doc, type Inline } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { plainDoc, suggestedEdits } from "../../../test-support/suggested-edits.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
@@ -167,6 +167,18 @@ describe("exportEpub", () => {
     const { page } = await book(doc(p(...linked.map((block) => text(block.id, link(`#${block.id}`)))), ...targets));
     const pages = page("chapter-1.xhtml") + page("chapter-2.xhtml");
     expect(pages.match(/<a href="chapter-2\.xhtml#block-\d+">/g)).toHaveLength(linked.length);
+  });
+
+  it("writes math as MathML, says so in the manifest, and writes TeX it can't draw as code", async () => {
+    const math = (tex: string): Inline => ({ type: "math", attrs: { tex } });
+    const { files, page } = await book(doc(h(1, text("On "), math("\\pi")), p(text("so "), math("x^2"), math("\\foo & \u0001")), { id: "m", type: "math_block", attrs: { tex: "a < b" } }, h(1, text("Plain & <math ")), p(text("x"))));
+    const first = body(page("chapter-1.xhtml"));
+    expect(first).toContain('<math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msup><mi>x</mi><mn>2</mn></msup><annotation encoding="application/x-tex">x^2</annotation></semantics></math><code>\\foo &amp; ');
+    expect(first).toMatch(/<div><math [^>]*display="block"/);
+    const opf = strFromU8(files["EPUB/package.opf"]!);
+    expect(opf).toMatch(/href="chapter-1.xhtml"[^>]* properties="mathml"/);
+    expect(opf).not.toMatch(/href="chapter-2.xhtml"[^>]* properties/);
+    expect(page("nav.xhtml")).toContain("On \\pi");
   });
 
   it("uses an id once when two blocks share it", async () => {

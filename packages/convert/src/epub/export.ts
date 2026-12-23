@@ -2,6 +2,7 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
+import { mathMarkup, readTex, texOf } from "@molat/engine/math";
 import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
@@ -122,7 +123,7 @@ export async function exportEpub(input: Doc, options: EpubExportOptions = {}): P
   // `mimetype` comes first and uncompressed, so a program can tell the file is a book from its first bytes.
   const files: Zippable = { mimetype: [strToU8(epubMime), { level: 0, mtime }] };
   files["META-INF/container.xml"] = text(containerXml());
-  files[packagePath] = text(packageXml(book, chapters.map(({ name }, index) => ({ id: `chapter-${index + 1}`, href: name, mediaType: "application/xhtml+xml" })), ctx.mediaItems));
+  files[packagePath] = text(packageXml(book, chapters.map(({ name }, index) => ({ id: `chapter-${index + 1}`, href: name, mediaType: "application/xhtml+xml", hasMath: pages[index]![1].includes("<math ") })), ctx.mediaItems));
   files[packageFolder + navName] = text(navXml(book, navEntries(chapters, anchors, title)));
   files[packageFolder + styleName] = text(styleSheet);
   for (const [name, xhtml] of pages) files[packageFolder + name] = text(xhtml);
@@ -331,6 +332,8 @@ function blockXml(block: Block, ctx: ExportContext, prefix = ""): string {
       // XHTML keeps a newline right after <pre>, unlike HTML.
       return element("pre", { id }, element("code", { class: isWord ? `language-${language}` : undefined }, escapeText(code)));
     }
+    case "math_block":
+      return element("div", { id }, mathXml(texOf(block.attrs), true));
     case "horizontal_rule":
       return element("hr", { id });
     case "image":
@@ -523,6 +526,7 @@ const isHardBreak = (inline: Inline): boolean => !isTextRun(inline) && inline.ty
 /** The text an inline shows: a run's text, a mention's "@label", another atom's label. */
 function inlineText(inline: Inline): string {
   if (isTextRun(inline)) return inline.text;
+  if (inline.type === "math") return texOf(inline.attrs);
   const { text, label } = inline.attrs ?? {};
   const shown = typeof text === "string" ? text : typeof label === "string" ? label : "";
   return shown && inline.type === "mention" ? `@${shown}` : shown;
@@ -540,10 +544,17 @@ const markTags: readonly (readonly [mark: string, tag: string])[] = [
   ["code", "code"],
 ];
 
+/** A formula as MathML, which e-book readers draw; its TeX as code when it can't be read. */
+function mathXml(tex: string, isBlock: boolean): string {
+  const reading = readTex(tex);
+  if (reading.ok) return mathMarkup(reading.math, tex, isBlock);
+  return tex === "" ? "" : element("code", undefined, escapeText(tex));
+}
+
 function inlineXml(inline: Inline): string {
   const marks = new Map((inline.marks ?? []).map((mark): [string, Mark] => [mark.type, mark]));
   if (isHardBreak(inline)) return element("br");
-  let xml = escapeText(inlineText(inline)).replace(/\r\n|\r|\n/g, element("br"));
+  let xml = !isTextRun(inline) && inline.type === "math" ? mathXml(texOf(inline.attrs), false) : escapeText(inlineText(inline)).replace(/\r\n|\r|\n/g, element("br"));
   if (!xml) return "";
   for (let index = markTags.length - 1; index >= 0; index--) {
     const [type, tag] = markTags[index]!;
