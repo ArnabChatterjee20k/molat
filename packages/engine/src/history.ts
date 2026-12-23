@@ -102,7 +102,7 @@ function append(history: History, applied: readonly AppliedOperation[], mirrors:
     const known = mirrors?.[i];
     const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
+    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...(isFromElsewhere ? { isFromElsewhere } : {}) });
   });
   return log;
 }
