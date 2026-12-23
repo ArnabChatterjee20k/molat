@@ -59,15 +59,23 @@ interface MarkSet {
 
 const noMarks: MarkSet = { marks: [], keys: [] };
 
+/** The sets of the marks arrays readers made. They never change one, so its set is worked out once, however many blocks it is on. */
+const readMarkSets = new WeakMap<readonly Mark[], MarkSet>();
+
+/** `normalizeInlines` for inlines a reader made. */
+export function normalizeReadInlines(inlines: readonly Inline[]): Inline[] {
+  return normalizeInlines(inlines, readMarkSets);
+}
+
 /**
  * Merges adjacent text runs with the same marks and drops empty runs and duplicate marks.
  *
  * Runs that share one marks array (as readers give every run under the same open tags) are keyed
  * and sorted once, so many short runs under many marks cost time linear in the input.
  */
-export function normalizeInlines(inlines: readonly Inline[]): Inline[] {
+export function normalizeInlines(inlines: readonly Inline[], known?: WeakMap<readonly Mark[], MarkSet>): Inline[] {
   const result: Inline[] = [];
-  let sets: Map<readonly Mark[], MarkSet> | undefined;
+  let sets: Pick<WeakMap<readonly Mark[], MarkSet>, "get" | "set"> | undefined = known;
   const markSetOf = (marks: readonly Mark[] | undefined): MarkSet => {
     if (!marks || marks.length === 0) return noMarks;
     sets ??= new Map();
@@ -76,6 +84,7 @@ export function normalizeInlines(inlines: readonly Inline[]): Inline[] {
       const unique = uniqueMarks(marks);
       set = { marks: unique, keys: unique.map(markKey).sort() };
       sets.set(marks, set);
+      sets.set(unique, set);
     }
     return set;
   };
@@ -139,16 +148,34 @@ export function runExtraMark(extra: Extra): Mark {
 
 const isRunExtraMark = (m: Mark): boolean => runExtraMarks.has(m);
 
-/** The inlines with each run-extra stand-in mark turned into the run's `extra` (atoms drop it). */
+/** Marks without their stand-ins, and the `extra` the last of those holds. */
+interface RunMarks {
+  readonly marks: readonly Mark[];
+  readonly extra: Extra | undefined;
+}
+
+/** Each marks array a reader made, looked at once. */
+const runMarks = new WeakMap<readonly Mark[], RunMarks>();
+
+function runMarksOf(marks: readonly Mark[]): RunMarks {
+  let known = runMarks.get(marks);
+  if (!known) {
+    const standIn = marks.findLast(isRunExtraMark);
+    known = standIn ? { marks: marks.filter((m) => !isRunExtraMark(m)), extra: standIn.extra } : { marks, extra: undefined };
+    runMarks.set(marks, known);
+  }
+  return known;
+}
+
+/** The inlines a reader made, with each run-extra stand-in mark turned into the run's `extra` (atoms drop it). */
 export function withRunExtras(inlines: readonly Inline[]): Inline[] {
   return inlines.map((inline) => {
-    if (!inline.marks?.some(isRunExtraMark)) return inline;
-    const marks = inline.marks.filter((m) => !isRunExtraMark(m));
+    if (!inline.marks) return inline;
+    const { marks, extra } = runMarksOf(inline.marks);
+    if (marks === inline.marks) return inline;
     const { marks: _all, ...rest } = inline;
     const kept = withMarks(rest as Inline, marks);
-    if (!isTextRun(inline)) return kept;
-    const extra = inline.marks.findLast(isRunExtraMark)!.extra;
-    return withExtra(kept, extra);
+    return isTextRun(inline) ? withExtra(kept, extra) : kept;
   });
 }
 

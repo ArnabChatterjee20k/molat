@@ -160,6 +160,32 @@ describe("maxWork for HTML", () => {
   });
 });
 
+describe("text and atoms under many marks", () => {
+  const under = (count: number, pieces: string) => Array.from({ length: count }, (_, i) => `<span data-mark="m${i}">`).join("") + pieces;
+  const pieces: [string, string][] = [
+    ["text and line breaks", "x<br>".repeat(8_000)],
+    ["images", 'x<img src="https://a.b/c.png">'.repeat(8_000)],
+    ["mentions", `x<span data-atom="mention" data-attrs='{"id":"a"}'></span>`.repeat(8_000)],
+    ["list items", "<ul><li>" + "x<li>".repeat(8_000)],
+    ["elements written the same", '<i style="color:red">x</i>y'.repeat(4_000)],
+    ["elements with a mark each", Array.from({ length: 2_500 }, (_, i) => `<span data-mark="q${i}">x</span>y`).join("")],
+  ];
+  test.each(pieces.flatMap(([name, html]) => [90, 150].map((count): [number, string, string] => [count, name, html])))("%i marks around %s read within budget", (count, _name, html) => {
+    const { result, ms } = timed(() => fromHTML(under(count, html), schema, { maxLength: 1_000_000 }));
+    expect(result.ok).toBe(true);
+    expect(ms).toBeLessThan(budget);
+  });
+
+  test("every piece keeps all its marks", () => {
+    const result = fromHTML(under(90, "x<br><i>y</i><i>z</i>"), schema);
+    const [text, lineBreak, italic] = result.ok ? result.value.blocks[0]!.content! : [];
+    expect(text!.marks).toHaveLength(90);
+    expect(lineBreak!.marks).toEqual(text!.marks);
+    expect(italic).toMatchObject({ text: "yz" });
+    expect(italic!.marks!.map((m) => m.type).sort()).toEqual([...text!.marks!.map((m) => m.type), "italic"].sort());
+  });
+});
+
 /** `unit` repeated to exactly 16 KB. */
 const kb16 = (unit: string): string => unit.repeat(Math.ceil(16_384 / unit.length)).slice(0, 16_384);
 /**

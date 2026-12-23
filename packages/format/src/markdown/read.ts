@@ -10,7 +10,7 @@ import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, ParagraphNode, PhrasingNode, RootNode, TableNode, TextNode } from "./syntax.ts";
-import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
+import { mark, markKey, normalizeReadInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { endsInOpenSummary, pairDetails } from "./details.ts";
 import { markOfElement, readJsonObject, readTag } from "../tags.ts";
@@ -407,7 +407,7 @@ class MarkdownReader {
     const tagMarks = (): Mark[] => (openTagMarks ??= uniqueMarks(tagStack.flatMap((entry) => (entry.mark ? [entry.mark] : []))));
     /**
      * The marks of a run: its Markdown marks, then the open tags' marks. Runs under the same marks
-     * share one array, so normalizeInlines keys the set once instead of once per run.
+     * share one array, so normalizeReadInlines keys the set once instead of once per run.
      */
     let lastRun: { marksKey: string; tagMarks: Mark[]; all: Mark[] } | undefined;
     const runMarks = (marks: readonly Mark[]): Mark[] => {
@@ -560,7 +560,7 @@ class MarkdownReader {
     };
     this.withoutSeparators(nodes).forEach((node) => walk(node, []));
     endRun();
-    return names ? { content: normalizeInlines(content), images, names } : { content: normalizeInlines(content), images };
+    return names ? { content: normalizeReadInlines(content), images, names } : { content: normalizeReadInlines(content), images };
   }
 }
 
