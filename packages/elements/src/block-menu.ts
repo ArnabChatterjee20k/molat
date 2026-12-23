@@ -1,4 +1,4 @@
-import { calloutTone, calloutTones, findBlock, findPlace, type Attrs, type Block, type BlockId, type Doc, type EditorController, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, COLUMNS, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Selection } from "@molat/engine";
 import "@ui-sdk/web/menu";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
@@ -19,11 +19,13 @@ export interface BlockOptions {
   choose(block: Block, value: string): BlockAction;
   /** Takes the block away and keeps what is in it. */
   readonly remove: { readonly label: string; action(block: Block): BlockAction };
+  /** Whether the button sits above the block, which has text up to its corner. */
+  readonly isAbove?: boolean;
 }
 
 interface BlockAction {
   readonly command: string;
-  readonly args: { readonly type: string; readonly attrs?: Attrs; readonly containerId: BlockId };
+  readonly args: Readonly<Record<string, unknown>>;
 }
 
 const calloutOptions: BlockOptions = {
@@ -34,8 +36,17 @@ const calloutOptions: BlockOptions = {
   remove: { label: "Remove callout, keep text", action: (block) => ({ command: "toggleContainer", args: { type: "callout", containerId: block.id } }) },
 };
 
+const columnsOptions: BlockOptions = {
+  label: "Column options",
+  choices: { label: "Columns", values: [2, 3, 4].map((count) => ({ value: String(count), label: `${count} columns` })) },
+  chosen: (block) => String(block.children?.length),
+  choose: (block, count) => ({ command: "setColumns", args: { count: Number(count), columnsId: block.id } }),
+  remove: { label: "Remove columns, keep text", action: (block) => ({ command: "setColumns", args: { count: 1, columnsId: block.id } }) },
+  isAbove: true,
+};
+
 /** The kinds of block with an options menu. */
-const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions]]);
+const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], [COLUMNS, columnsOptions]]);
 
 /** The innermost block around the selection that has options, or null. Walks up from the selection, so it costs the selection's depth. */
 export function blockWithOptions(doc: Doc, selection: Selection): { readonly block: Block; readonly options: BlockOptions } | null {
@@ -198,16 +209,16 @@ export class MolatBlockMenu extends EditorElement {
   #scheduleLayout(): void {
     const layout = () => {
       this.#frame = 0;
-      if (this.controller && this.#current) this.#layout(this.controller, this.#current.block.id);
+      if (this.controller && this.#current) this.#layout(this.controller, this.#current);
     };
     if (this.#frame) return;
     if (typeof requestAnimationFrame === "undefined") return layout();
     this.#frame = requestAnimationFrame(layout);
   }
 
-  /** Puts the button in the block's top end corner; past the top of the window while the block is taller than what shows of it. */
-  #layout(controller: EditorController, id: BlockId): void {
-    const rect = screenRectOf(controller, id);
+  /** Puts the button in the block's top end corner, or above it; past the top of the window while the block is taller than what shows of it. */
+  #layout(controller: EditorController, { block, options }: { readonly block: Block; readonly options: BlockOptions }): void {
+    const rect = screenRectOf(controller, block.id);
     if (!rect) {
       this.#anchorBox.hidden = true;
       if (this.#unmeasuredFrames++ < MAX_UNMEASURED_FRAMES) this.#scheduleLayout();
@@ -216,8 +227,8 @@ export class MolatBlockMenu extends EditorElement {
     this.#unmeasuredFrames = 0;
     this.#anchorBox.hidden = false;
     const end = Math.min(rect.x + rect.width, window.innerWidth);
-    this.#anchorBox.style.left = `${Math.max(0, end - BUTTON_SIZE - INSET)}px`;
-    this.#anchorBox.style.top = `${rect.y + INSET}px`;
+    this.#anchorBox.style.left = `${Math.max(0, end - BUTTON_SIZE - (options.isAbove ? 0 : INSET))}px`;
+    this.#anchorBox.style.top = `${options.isAbove ? Math.max(4, rect.y - BUTTON_SIZE - INSET) : rect.y + INSET}px`;
   }
 }
 

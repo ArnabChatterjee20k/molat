@@ -19,6 +19,8 @@ const typeNames: ReadonlyMap<string, string> = new Map([
   ["blockquote", "Quote"],
   ["callout", "Callout"],
   ["toggle", "Toggle"],
+  ["columns", "Columns"],
+  ["column", "Column"],
   ["bullet_list", "Bulleted list"],
   ["ordered_list", "Numbered list"],
   ["task_list", "To-do list"],

@@ -78,6 +78,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | blockquote | `> ` |
 | callout (tone) | `> [!NOTE]` on the first line of a quote; see "Callout" below |
 | toggle | `<details>` with a `<summary>`; see "Toggle" below |
+| columns / column | the fallback syntax, so other tools show the text of one column after the other; see "Columns" below |
 | bullet_list / list_item | `- ` |
 | ordered_list (start) / list_item | `1. ` (start from attrs.start) |
 | task_list / task_item (checked) | `- [ ] ` / `- [x] ` |
@@ -116,6 +117,26 @@ never closed holds only what its own HTML block does. It is read only when the s
 Press **Ctrl+Z**.
 
 </details>
+```
+
+**Columns.** Markdown has no columns, so they are written in the fallback syntax: comments other tools don't show, around
+the blocks of each column in turn. A `columns` holds two to four `column`s; another number, which two people editing at
+once can leave, is written and read as it is. A `column` outside a `columns`, and columns anywhere but at the top level,
+read as the blocks in them. In HTML they are `<div>`s whose `style` puts them side by side:
+
+```md
+<!-- block:columns -->
+<!-- block:column -->
+On the left.
+
+<!-- /block:column -->
+
+<!-- block:column -->
+On the right.
+
+<!-- /block:column -->
+
+<!-- /block:columns -->
 ```
 
 **Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is

@@ -1,5 +1,5 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
+import { COLUMN, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, BlockSuggestion, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { withoutBlockSuggestions } from "./block-suggestion.ts";
 import { isPortableId, randomBlockId } from "./ids.ts";
@@ -340,7 +340,8 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
         result.push(fitted);
         continue;
       }
-      const wrapper = allowed.find((type) => own(schema.blocks, type)?.kind === "container" && own(schema.blocks, type)?.children?.includes(fitted.type));
+      // A column outside its layout, as in a copy of part of one, is just its blocks.
+      const wrapper = fitted.type === COLUMN ? undefined : allowed.find((type) => own(schema.blocks, type)?.kind === "container" && own(schema.blocks, type)?.children?.includes(fitted.type));
       if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, schema));
       else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
       else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {

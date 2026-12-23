@@ -103,6 +103,16 @@ export const toggleChoice: BlockChoice = {
   args: { type: "toggle", nests: true },
 };
 
+/** Puts the selected blocks in the first of this many columns. In columns already, gives them this many. */
+const columnsChoice = (count: number): BlockChoice => ({
+  value: `columns-${count}`,
+  label: `${count} columns`,
+  keywords: ["columns", "layout", "side by side", "split"],
+  glyph: "▥",
+  command: "setColumns",
+  args: { count },
+});
+
 export const listChoices: readonly BlockChoice[] = [
   list("bullet_list", "Bulleted list", "•", ["bullet", "unordered", "ul"]),
   list("ordered_list", "Numbered list", "1.", ["ordered", "numbered", "ol"]),
@@ -129,6 +139,8 @@ export const slashChoices: readonly BlockChoice[] = [
     accepts: isImageLink,
     refusedValueMessage: "Enter an image link, like example.com/cat.png.",
   },
+  columnsChoice(2),
+  columnsChoice(3),
   // Chosen in the slash menu, it opens the table size grid; the args are the grid's starting size.
   {
     value: "table",
