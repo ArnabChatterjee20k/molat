@@ -10,6 +10,7 @@ import {
   isTextRun,
   sliceContent,
   textBlocks,
+  type Block,
   type BlockId,
   type Doc,
   type Point,
@@ -17,10 +18,44 @@ import {
 } from "@molat/engine";
 import { blockText, findBlock } from "./doc-reading.ts";
 
+/**
+ * The text a comment on this selection is for: a text selection itself, or for selected blocks the text in them, from the
+ * first to the last. Null when they hold no text, or when text that isn't selected lies in between, as beside a few cells of a table.
+ */
+export function commentedText(doc: Doc, selection: Selection): (Selection & { kind: "text" }) | null {
+  if (selection.kind === "text") return selection;
+  const selected = new Set(selection.blockIds);
+  let first: Block | null = null;
+  let last: Block | null = null;
+  let hasText = false;
+  let isPastEnd = false;
+  let hasGap = false;
+  // A stack, not recursion, however deep the blocks nest. The next block in document order is on top.
+  const stack = doc.blocks.map((block) => ({ block, isInside: false })).reverse();
+  while (stack.length > 0 && !hasGap) {
+    const { block, isInside } = stack.pop()!;
+    const isSelected = isInside || selected.has(block.id);
+    if (block.content) {
+      if (!isSelected) isPastEnd = first !== null;
+      else if (isPastEnd) hasGap = true;
+      else {
+        first ??= block;
+        last = block;
+        hasText ||= block.content.some((inline) => isTextRun(inline) && inline.text !== "");
+      }
+    }
+    const children = block.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push({ block: children[i]!, isInside: isSelected });
+  }
+  if (!first || !last || !hasText || hasGap) return null;
+  return { kind: "text", anchor: { blockId: first.id, offset: 0 }, head: { blockId: last.id, offset: contentLength(last.content!) } };
+}
+
 /** The words a selection covers, and the block it starts in: what a new thread is anchored to. Both are cut to what a comment store takes. */
 export function quoteSelection(doc: Doc, selection: Selection): CommentAnchor | null {
-  if (selection.kind !== "text") return null;
-  const { anchor, head } = selection;
+  const words = commentedText(doc, selection);
+  if (!words) return null;
+  const { anchor, head } = words;
   const pieces: string[] = [];
   let length = 0;
   let startBlock: BlockId | null = null;

@@ -22,7 +22,7 @@ we check both. Tracking issue: #93.
 | `<molat-emoji-menu>` | `listbox` named "Emoji" of `option`s named by the emoji's name | As the slash menu. When both follow one text box, `aria-controls` names the list of the one that is open. Enter and Tab stay the editor's when nothing matches. | ui-sdk `ui-trigger-menu` |
 | `<molat-mention-menu>` | `listbox` named "People" of `option`s named by the person's name | As the emoji menu. Pictures are decorative. | ui-sdk `ui-trigger-menu` |
 | Slash menu value prompt | `dialog` named after the entry (such as "Image"); the field is named after what it asks for | Errors use `role="alert"` and `aria-describedby`. | `<molat-slash-menu>`, ui-sdk `ui-popover` |
-| Tables (`@molat/view`) | Native `table` with `caption`; header cells are `th`, with `scope="col"` in a header row and `scope="row"` in a header column | Merged cells carry `colspan`/`rowspan`. An empty slot (left by two people inserting a row and a column at once) is an empty, non-editable cell. Selected cells are marked `.molat-selected`. | `mountView`, `renderReadOnly` |
+| Tables (`@molat/view`) | Native `table` with `caption`; header cells are `th`, with `scope="col"` in a header row and `scope="row"` in a header column | Merged cells carry `colspan`/`rowspan`. An empty slot (left by two people inserting a row and a column at once) is an empty, non-editable cell until someone clicks it or goes to it with Tab, which makes it a cell to type in. Selected cells are marked `.molat-selected`. | `mountView`, `renderReadOnly` |
 | `<molat-presentation>` | `dialog` named "Presentation"; each slide a `group` with `aria-roledescription="slide"` | The slide position ("Slide 2 of 4: Title") is read from a polite status. | `<molat-presentation>` |
 
 `packages/elements/test/accessibility.test.ts` and `packages/view/test/accessibility.test.ts` check this table.
@@ -119,9 +119,9 @@ shortcut in its tooltip and in `aria-keyshortcuts`.
 
 | Keys | Does |
 | --- | --- |
-| Tab | Next cell, in reading order (left to right, then the next row), with its text selected. From the caption: the first cell. In a list inside a cell: indent the item when it can be indented. |
+| Tab | Next cell, in reading order (left to right, then the next row), with its text selected. An empty slot becomes a cell to type in; in suggestion mode it is passed over. From the caption: the first cell. In a list inside a cell: indent the item when it can be indented. |
 | Tab in the last cell | Adds a row below and goes to its first cell |
-| Shift+Tab | Previous cell, with its text selected; from the first cell, the caption. In a list inside a cell: outdent the item when it can be. |
+| Shift+Tab | Previous cell, with its text selected, an empty slot as with Tab; from the first cell, the caption. In a list inside a cell: outdent the item when it can be. |
 | Shift+Tab in the first cell of a table without a caption | Moves focus out of the editor, as Shift+Tab does elsewhere |
 | ArrowRight at the end of a cell, ArrowLeft at its start | The next or previous cell (caret at its start or end); past the last cell or before the caption, the text after or before the table. Swapped in right-to-left text. |
 | ArrowDown on a cell's last line, ArrowUp on its first | The cell below or above, under the caret when the cell spans columns (caret at its start going down, its end going up); past the last row, the text after the table; above the first row, the caption, else the text before the table |
@@ -136,9 +136,8 @@ shortcut in its tooltip and in `aria-keyshortcuts`.
 | Backspace at a cell's start | Joins the paragraph to the one before it in the cell; at the first one, nothing: text never joins another cell |
 | Any of these moving into a cell with no text (only an image or a rule) | Selects what the cell holds; the next Tab or arrow moves on from it |
 
-Keys an app binds itself with the view's `keymap` option win over these. Merged cells, header rows and columns,
-widths and the caption are changed through commands (`mergeCells`, `toggleHeaderRow`, …) until the table menu
-lands (#269).
+Keys an app binds itself with the view's `keymap` option win over these. Merged cells, header rows and columns
+and the caption are changed from the table menu (Alt+F10), or through commands (`mergeCells`, `toggleHeaderRow`, `toggleCaption`, …).
 
 ### Images
 

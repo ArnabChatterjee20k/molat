@@ -1,6 +1,6 @@
 import { createBlockId, fail, findBlock, findPlace, ok } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, EditorController, MolatError, Operation, Result, SchemaSpec } from "@molat/engine";
-import { createMarkdownStreamReader, type MarkdownStreamOptions, type MarkdownStreamReader } from "./markdown/stream.ts";
+import { asTaskItem, createPartsReader, type MarkdownPartsReader, type MarkdownStreamOptions, type StreamedPart } from "./markdown/stream.ts";
 import { append } from "./append.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
@@ -35,13 +35,13 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
  * `streaming`: text is still arriving. `finished`: everything arrived and was inserted. `cancelled`:
  * everything the stream inserted was taken out, by `cancel()` or, for an answer inserted as a suggestion, because someone
  * rejected it half way (noticed at the next `push` or `finish`, which return ok). `failed`: the stream or an insert failed; what was
- * inserted before stays until `cancel()` takes it out, or undo does when it is the editor's own actor's and not a suggestion.
+ * finished before stays until `cancel()` takes it out, or undo does when it is the editor's own actor's and not a suggestion.
  */
 export type StreamState = "streaming" | "finished" | "cancelled" | "failed";
 
 /**
  * An AI answer arriving as Markdown, inserted into the document as it becomes complete blocks.
- * Only whole, schema-valid blocks are inserted; the unfinished rest is `pending` plain text for the
+ * Only whole, schema-valid blocks are inserted, and a list grows item by item; the unfinished rest is `pending` plain text for the
  * UI to show. All inserts of a session are one undo step, as long as nothing else changes the document in between.
  * Inserted as suggestions, there is no undo step to join: the user's undo leaves the answer, and `cancel()` takes it out.
  */
@@ -73,12 +73,12 @@ export function startStreamSession(options: StreamSessionOptions): Result<Stream
   const { controller } = options;
   const anchor = anchorOf(controller, options.at ?? "caret");
   if (!anchor.ok) return anchor;
-  const reader = createMarkdownStreamReader(options.schema, {
+  const reader = createPartsReader(options.schema, {
     isIdTaken: (id) => findBlock(controller.doc, id) !== undefined,
     ...(options.maxPendingLength !== undefined ? { maxPendingLength: options.maxPendingLength } : {}),
     ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
     ...(options.blocks !== undefined ? { blocks: options.blocks } : {}),
-  });
+  }, true);
   return ok(new Session(controller, reader, anchor.value, options.asSuggestion?.author, options.actor));
 }
 
@@ -87,10 +87,12 @@ class Session implements StreamSession {
   error: MolatError | undefined;
   readonly blockIds: BlockId[] = [];
   readonly #controller: EditorController;
-  readonly #reader: MarkdownStreamReader;
+  readonly #reader: MarkdownPartsReader;
   readonly #listeners = new Set<() => void>();
   /** The top-level block the next inserted block goes after; null for the start of the document. */
   #after: BlockId | null;
+  /** The list inserted last, which may get further items: its last item, and the type this session gave it. */
+  #list: { readonly id: BlockId; readonly lastItem: BlockId | undefined; readonly type: string } | null = null;
   /** The document right after this session's last insert, to tell whether anything else changed it since (a selection change keeps the same document). */
   #docAfterInsert: Doc | null = null;
   /** Whether every insert joined the one undo step. */
@@ -106,7 +108,7 @@ class Session implements StreamSession {
   /** The actor of inserts and removals made while suggesting: not the editor's own actor, whose edits suggestion mode would rewrite. */
   readonly #streamActor: Actor;
 
-  constructor(controller: EditorController, reader: MarkdownStreamReader, after: BlockId | null, author: Actor | undefined, writer: Actor | undefined) {
+  constructor(controller: EditorController, reader: MarkdownPartsReader, after: BlockId | null, author: Actor | undefined, writer: Actor | undefined) {
     this.#controller = controller;
     this.#reader = reader;
     this.#after = after;
@@ -207,22 +209,35 @@ class Session implements StreamSession {
     return { ok: false, error };
   }
 
-  /** Inserts the blocks a reader call finished, fails the session with its error, or ends it when the answer was rejected. */
-  #insert(read: Result<readonly Block[]>): Result {
+  /** Inserts what a reader call finished, then fails the session with the reader's error if there is one, or ends it when the answer was rejected. */
+  #insert(read: StreamedPart): Result {
     if (this.#isRejected()) return this.#endCancelled();
-    if (!read.ok) return this.#fail(read.error);
-    const finished = read.value;
-    if (finished.length > 0) {
-      const doc = this.#controller.doc;
+    const isSuggesting = this.#isSuggesting();
+    const suggested = (block: Block): Block => (isSuggesting ? { ...block, suggestion: { kind: "insert", suggestion: this.#suggestion, author: authorOf(this.#suggestionAuthor()) } } : block);
+    const doc = this.#controller.doc;
+    const ops: Operation[] = [];
+    let list = this.#list;
+    if (read.items.length > 0 && list) {
+      const further = furtherItems(doc, list, read.items);
+      if (!further) return this.#fail({ code: "block_not_found", message: "The list the answer was being written in is gone.", fix: "Cancel the stream and start it again.", details: { blockId: list.id } });
+      ops.push(...further.retype);
+      // Suggested themselves too: the engine counts an item put in a suggested list later as not new with it, and rejecting would keep it.
+      further.items.forEach((item, i) => ops.push({ type: "insert_block", parentId: list!.id, index: further.index + i, block: suggested(item) }));
+      list = { id: list.id, lastItem: further.items[further.items.length - 1]!.id, type: further.type };
+    }
+    const blocks = read.blocks;
+    if (blocks.length > 0) {
       let index = 0;
       if (this.#after !== null) {
         const top = topIndexOf(doc, this.#after);
         if (top === undefined) return this.#fail({ code: "block_not_found", message: "The block the answer was being inserted after is gone.", fix: "Cancel the stream and start it again.", details: { blockId: this.#after } });
         index = top + 1;
       }
-      const isSuggesting = this.#isSuggesting();
-      const blocks = isSuggesting ? finished.map((block): Block => ({ ...block, suggestion: { kind: "insert", suggestion: this.#suggestion, author: authorOf(this.#suggestionAuthor()) } })) : finished;
-      const ops: Operation[] = blocks.map((block, i) => ({ type: "insert_block", parentId: null, index: index + i, block }));
+      blocks.forEach((block, i) => ops.push({ type: "insert_block", parentId: null, index: index + i, block: suggested(block) }));
+      const last = blocks[blocks.length - 1]!;
+      list = { id: last.id, lastItem: last.children?.[last.children.length - 1]?.id, type: last.type };
+    }
+    if (ops.length > 0) {
       // Joins the undo step only when the last insert left the document as it is now.
       const joins = !isSuggesting && this.blockIds.length > 0 && this.#docAfterInsert === doc;
       const before = this.#controller.version;
@@ -232,8 +247,10 @@ class Session implements StreamSession {
       else if (this.blockIds.length > 0 && !joins) this.#isOneStep = false;
       this.#docAfterInsert = this.#controller.version === before + 1 ? this.#controller.doc : null;
       for (const block of blocks) this.blockIds.push(block.id);
-      this.#after = blocks[blocks.length - 1]!.id;
+      this.#list = list;
+      if (blocks.length > 0) this.#after = blocks[blocks.length - 1]!.id;
     }
+    if (read.error) return this.#fail(read.error);
     this.#notify();
     return ok();
   }
@@ -252,6 +269,27 @@ class Session implements StreamSession {
     const removed = controller.apply({ ops, actor: this.#actorFor(this.#writer === undefined && controller.isActive("suggesting")), ...(this.#hasSuggested ? { addToHistory: false } : {}) });
     return removed.ok ? ok() : removed;
   }
+}
+
+/**
+ * Where further items of a list go and what they become there: after the last one this session wrote, or at the end when
+ * that is gone. `retype` makes a list that this session wrote without check boxes a task list once an item has one, as
+ * the whole text reads. A list whose type someone changed keeps it. Null when the list is gone.
+ */
+function furtherItems(doc: Doc, written: { readonly id: BlockId; readonly lastItem: BlockId | undefined; readonly type: string }, items: readonly Block[]): { index: number; items: readonly Block[]; type: string; retype: Operation[] } | null {
+  const list = findBlock(doc, written.id);
+  if (!list) return null;
+  const children = list.children ?? [];
+  const last = children.findIndex((child) => child.id === written.lastItem);
+  const index = last === -1 ? children.length : last + 1;
+  const hasTask = items.some((item) => item.type === "task_item");
+  if (list.type === "task_list") return { index, items: items.map(asTaskItem), type: list.type, retype: [] };
+  if (hasTask && list.type === written.type) {
+    const retype: Operation[] = [{ type: "set_block", blockId: list.id, blockType: "task_list", attrs: {} }];
+    for (const child of children) retype.push({ type: "set_block", blockId: child.id, blockType: "task_item", attrs: { checked: false } });
+    return { index, items: items.map(asTaskItem), type: "task_list", retype };
+  }
+  return { index, items: hasTask ? items.map(({ attrs: _attrs, ...item }) => ({ ...item, type: "list_item" })) : items, type: written.type, retype: [] };
 }
 
 /** The index in the document's top-level blocks of the block, or of the top-level block that holds it; undefined when it is not in the document. */

@@ -121,6 +121,8 @@ export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryB
   const rooms = new Map<string, PresenceRoom>();
   const documents = new Map<string, StoredDocument>();
   const threads = new Map<string, StoredThread>();
+  /** The ids of deleted threads, which stay in `threads` so they can be brought back. */
+  const deletedThreads = new Set<string>();
   /** What `CommentStore.subscribe` registered: each sends its listener the threads of its document, called after a change to one of them. */
   const threadSubscriptions = new Map<() => void, string>();
   const suggestionDetails = new Map<string, Map<string, SuggestionDetails>>();
@@ -439,7 +441,11 @@ export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryB
   }
 
   function threadsOf(documentId: string): CommentThread[] {
-    return [...threads.values()].filter((thread) => thread.documentId === documentId).map(snapshot);
+    return [...threads.values()].filter((thread) => thread.documentId === documentId && !deletedThreads.has(thread.id)).map(snapshot);
+  }
+
+  function shownThread(threadId: string): StoredThread | undefined {
+    return deletedThreads.has(threadId) ? undefined : threads.get(threadId);
   }
 
   function threadsChanged(documentId: string): void {
@@ -465,7 +471,7 @@ export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryB
       },
       async get(threadId) {
         await tick();
-        const thread = threads.get(threadId);
+        const thread = shownThread(threadId);
         const refused = thread === undefined ? refusal(actor, noDocument, "credentials") : refusal(actor, thread.documentId, "read");
         if (refused) throw refused;
         return thread === undefined ? null : snapshot(thread);
@@ -485,7 +491,7 @@ export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryB
       },
       async reply(threadId, body) {
         await tick();
-        const thread = threads.get(threadId);
+        const thread = shownThread(threadId);
         const refused = thread === undefined ? refusal(actor, noDocument, "credentials") : refusal(actor, thread.documentId, "edit");
         if (refused) throw refused;
         if (thread === undefined) throw new BackendError("not-found", "no such thread");
@@ -497,11 +503,22 @@ export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryB
       },
       async resolve(threadId, isResolved) {
         await tick();
-        const thread = threads.get(threadId);
+        const thread = shownThread(threadId);
         const refused = thread === undefined ? refusal(actor, noDocument, "credentials") : refusal(actor, thread.documentId, "edit");
         if (refused) throw refused;
         if (thread === undefined) throw new BackendError("not-found", "no such thread");
         thread.isResolved = isResolved;
+        threadsChanged(thread.documentId);
+      },
+      async delete(threadId, isDeleted) {
+        await tick();
+        const thread = threads.get(threadId);
+        const refused = thread === undefined ? refusal(actor, noDocument, "credentials") : refusal(actor, thread.documentId, "edit");
+        if (refused) throw refused;
+        if (thread === undefined) throw new BackendError("not-found", "no such thread");
+        if (isDeleted === deletedThreads.has(threadId)) return;
+        if (isDeleted) deletedThreads.add(threadId);
+        else deletedThreads.delete(threadId);
         threadsChanged(thread.documentId);
       },
       subscribe(documentId, listener) {
