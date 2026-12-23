@@ -611,6 +611,83 @@ describe("the panel", () => {
     expect(items(panel, "open")[0]!.textContent).toContain("<b>ana</b>");
   });
 
+  test.each(["pushes", "doesn't push"])("a reply sent after someone else answered and resolved the thread shows it as it is now, in a store that %s changes", async (kind) => {
+    const memory = createMemoryBackend();
+    const { subscribe, ...quiet } = memory.backend({ actor: writer }).comments!;
+    const mine: CommentStore = kind === "pushes" ? { ...quiet, subscribe: subscribe! } : quiet;
+    const bens = memory.backend({ actor: { kind: "user", id: "ben" } }).comments!;
+    const { thread, controller } = await threadOnBrave(mine);
+    const { popover, panel } = await mountComments(controller, mine);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    replyInput().value = "Mine";
+    await bens.reply(thread.id, "Ben's answer");
+    await bens.resolve(thread.id, true);
+    submitForm(replyForm());
+
+    await until(() => expect(bodies()).toEqual(["Is this the right word?", "Ben's answer", "Mine"]));
+    expect(content().querySelector('button[data-action="resolve"]')!.textContent).toBe("Reopen");
+    expect(items(panel, "open")).toEqual([]);
+    expect(items(panel, "resolved")[0]!.textContent).toContain("2 replies");
+    expect(replyInput().value).toBe("");
+  });
+
+  test("resolving keeps an answer that arrived since the thread was opened", async () => {
+    const memory = createMemoryBackend();
+    const mine = memory.backend({ actor: writer }).comments!;
+    const { thread, controller } = await threadOnBrave(mine);
+    const { popover, panel } = await mountComments(controller, mine);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    await memory.backend({ actor: { kind: "user", id: "ben" } }).comments!.reply(thread.id, "Ben's answer");
+    content().querySelector<HTMLButtonElement>('button[data-action="resolve"]')!.click();
+    await until(() => expect(items(panel, "resolved")).toHaveLength(1));
+    expect(items(panel, "resolved")[0]!.textContent).toContain("1 reply");
+  });
+
+  test("the focus stays on a thread when someone else changes it or another one, and goes to the next when it is resolved", async () => {
+    const memory = createMemoryBackend();
+    const mine = memory.backend({ actor: writer }).comments!;
+    const bens = memory.backend({ actor: { kind: "user", id: "ben" } }).comments!;
+    const first = await mine.create(documentId, { quote: "brave", blockId: "p1" }, "One");
+    const second = await mine.create(documentId, { quote: "Second", blockId: "p2" }, "Two");
+    const controller = createTestEditor({ doc: commentedDoc(first.id, second.id), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, mine);
+    await until(() => expect(items(panel, "open")).toHaveLength(2));
+    const focused = () => (document.activeElement as HTMLElement).dataset["thread"];
+    const button = items(panel, "open")[0]!;
+    button.focus();
+
+    // Another thread changes: this one isn't even drawn again.
+    await bens.reply(second.id, "Answer");
+    await until(() => expect(items(panel, "open")[1]!.textContent).toContain("1 reply"));
+    expect(document.activeElement).toBe(button);
+
+    await bens.reply(first.id, "Answer");
+    await until(() => expect(items(panel, "open")[0]!.textContent).toContain("1 reply"));
+    expect(focused()).toBe(first.id);
+
+    await bens.resolve(first.id, true);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(focused()).toBe(second.id);
+
+    // The last one goes into the closed Resolved list: the focus is on what opens it.
+    await bens.resolve(second.id, true);
+    await until(() => expect(items(panel, "open")).toHaveLength(0));
+    expect(document.activeElement).toBe(panel.querySelector("summary"));
+  });
+
+  test("a change by someone else never brings the focus into the panel", async () => {
+    const memory = createMemoryBackend();
+    const mine = memory.backend({ actor: writer }).comments!;
+    const { thread, controller } = await threadOnBrave(mine);
+    const { panel } = await mountComments(controller, mine);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    await memory.backend({ actor: { kind: "user", id: "ben" } }).comments!.reply(thread.id, "Answer");
+    await until(() => expect(items(panel, "open")[0]!.textContent).toContain("1 reply"));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   test("names an agent's comment as an agent's", async () => {
     const agent = createMemoryBackend().backend({ actor: { kind: "agent", id: "claude" } }).comments!;
     const thread = await agent.create(documentId, { quote: "brave", blockId: "p1" }, "From an agent");
