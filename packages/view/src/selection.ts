@@ -384,11 +384,14 @@ export class SelectionMapping {
   }
 
   /**
-   * The range from the first to the last drawn text in several blocks, or null for one block, cells, or blocks without
-   * text. Chromium can't go on from a range that starts or ends beside an image: a click or an arrow leaves it as it is.
+   * The range from the first to the last drawn text in several blocks or in one that holds others, or null for one block
+   * of text, a table or its cells, or blocks without text. Chromium can't go on from a range that starts or ends beside an
+   * image: a click or an arrow leaves it as it is.
    */
   #textIn({ blockIds }: Selection & { kind: "blocks" }, around: Range): Range | null {
-    if (blockIds.length < 2 || isTableStructureType(this.#tree.get(blockIds[0]!)?.block.type ?? "")) return null;
+    const block = this.#tree.get(blockIds[0]!)?.block;
+    if (!block || isTableStructureType(block.type)) return null;
+    if (blockIds.length < 2 && (!block.children || block.type === "table")) return null;
     const first = this.#textBlockAfter(around.startContainer, around.startOffset);
     const last = this.#textBlockBefore(around.endContainer, around.endOffset);
     if (!first || !last || !around.intersectsNode(first.dom) || !around.intersectsNode(last.dom)) return null;
