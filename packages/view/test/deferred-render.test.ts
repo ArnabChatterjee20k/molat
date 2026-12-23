@@ -4,6 +4,7 @@
 import type { Block, Doc, Operation } from "@molat/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { BLOCKS_TYPE } from "../src/copied-blocks.ts";
 import { mountView, type EditorView } from "../src/index.ts";
 import { BlockTree, DEFERRED_ATTR, defaultAtomRenderers, defaultBlockRenderers, defaultMarkRenderers, estimatedHeight } from "../src/render.ts";
 import { SelectionMapping } from "../src/selection.ts";
@@ -192,6 +193,9 @@ describe("first render of a large document", () => {
     html.innerHTML = data["text/html"]!;
     expect(html.querySelectorAll(`[${DEFERRED_ATTR}]`)).toHaveLength(0);
     expect([...html.querySelectorAll("[data-block-id]")].map((block) => block.textContent)).toEqual(expected);
+    // The blocks themselves are on the clipboard too, drawn or not.
+    const { blocks } = JSON.parse(data[BLOCKS_TYPE]!) as { blocks: Block[] };
+    expect(blocks.map((block) => (block.content![0] as { text: string }).text)).toEqual(expected);
     // Copying draws nothing: the blocks were drawn outside the document.
     expect(placeholders(el).length).toBeGreaterThan(0);
   });

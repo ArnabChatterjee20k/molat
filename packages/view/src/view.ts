@@ -1218,17 +1218,25 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
   }
 
-  /** Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. False when it can't be had as blocks (part of a table). */
+  /**
+   * Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. False when it
+   * can't be had as blocks: part of a table, or a read-only selection that runs on into the page around the editor.
+   */
   #putCopy(range: Range, data: DataTransfer): boolean {
     const content = this.#contentOf(range);
     resolveAddresses(content, this.root.ownerDocument.baseURI);
-    data.setData("text/plain", plainTextOf(content));
+    const isInside = this.root.contains(range.commonAncestorContainer);
+    data.setData("text/plain", isInside || this.#coversPlaceholder(range) ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString());
     data.setData("text/html", htmlOf(content));
     const { doc, selection, schema } = this.controller;
-    const blocks = schema ? copiedBlocks(doc, selection, schema) : null;
+    const blocks = schema && isInside ? copiedBlocks(doc, selection, schema) : null;
     const written = blocks && writeBlocks(blocks, this.root.ownerDocument.baseURI);
     if (written) data.setData(BLOCKS_TYPE, written);
     return !!written;
+  }
+
+  #coversPlaceholder(range: Range): boolean {
+    return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
   }
 
   /**
@@ -1260,7 +1268,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.readDOMSelection();
     // Content the schema doesn't know goes too, when the clipboard has it as it is. Otherwise it stays, as with Backspace.
     const removesUnknown = this.#putCopy(sel.getRangeAt(0), event.clipboardData);
-    this.run("deleteSelection", { removesUnknown });
+    this.run("deleteSelection", removesUnknown ? { removesUnknown } : undefined);
   }
 
   /** The DOM selection, set to the browser's target range for this input if it gave one. */

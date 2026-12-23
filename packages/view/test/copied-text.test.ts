@@ -170,6 +170,15 @@ describe("copying text under review", () => {
     expect(dispatch(el, "copy").text).toBe("in c1\tin c2\nnoted");
   });
 
+  it("keeps the text around the editor in a selection that runs on into the page", () => {
+    const { el } = mount();
+    el.after(Object.assign(document.createElement("p"), { textContent: "footer" }));
+    document.getSelection()!.setBaseAndExtent(el.querySelector('[data-block-id="end"]')!.firstChild!, 0, el.nextElementSibling!.firstChild!, 6);
+    const { html, text } = dispatch(el, "copy");
+    expect(html).toContain("footer");
+    expect(text).toContain("footer");
+  });
+
   it("puts an image's description in the plain text of a copy and a cut", () => {
     const { el, select } = mount();
     select(block("n2-a"), 0, block("end"), 3);
