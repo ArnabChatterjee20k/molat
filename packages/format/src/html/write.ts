@@ -1,5 +1,5 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { imageAlign, imageCaption, isTextRun, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, SuggestionsMode } from "@molat/engine";
 import { writtenSuggestion } from "../block-suggestion.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
@@ -188,6 +188,17 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
     const isPlain = block.content.every((run) => !run.marks?.length && !hasAttrs(run.extra));
     if (isPlain && !/\s/.test(typeof language === "string" ? language : "")) {
       return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}><code${codeClass}>${body}</code></pre>`;
+    }
+  }
+  if (block.type === "image") {
+    const { caption, align, ...rest } = block.attrs ?? {};
+    const place = imageAlign(block.attrs);
+    const isCaptioned = imageCaption(block.attrs) !== "";
+    if (place || isCaptioned) {
+      // What the figure can't say stays with the image, whose attrs it doesn't give.
+      const kept = { ...rest, ...(place || align === undefined ? {} : { align }), ...(isCaptioned || caption === undefined ? {} : { caption }) };
+      const style = place ? ` style="text-align:${place}"` : "";
+      return `<figure${style}>${writeBlock({ ...block, attrs: kept }, parentType, table, context)}${isCaptioned ? `<figcaption>${escapeHtmlText(caption as string)}</figcaption>` : ""}</figure>`;
     }
   }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);

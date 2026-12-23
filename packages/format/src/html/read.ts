@@ -163,6 +163,7 @@ class HtmlReader {
     if (isCell) drafts = [this.cell(element, marks)];
     else if (type === "image" && name !== "img") return this.imageElement(element, marks);
     else if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
+    else if (name === "figure") return this.figure(element, marks);
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
     else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
     else if (name === "blockquote") drafts = [{ type: "blockquote", children: this.blocks(element.children, marks) }];
@@ -193,9 +194,28 @@ class HtmlReader {
     return type !== "image" && spec?.kind === "atom" && lacksAttr(readJsonObject(element.attribs["data-attrs"]), spec.attrs);
   }
 
-  /** What an element around an image holds: the image, with what the element says about it, and any other text such as a caption. */
+  /**
+   * What a `<figure>` holds: one image with its caption and place, else its blocks in order. A caption that is
+   * more than lines of text follows the image as blocks. Each child is read once, however deep figures nest.
+   */
+  private figure(element: Element, marks: readonly Mark[]): Draft[] {
+    const at = element.children.findIndex((node) => isTag(node) && node.name === "figcaption");
+    const before = this.blocks(at < 0 ? element.children : element.children.slice(0, at), marks);
+    const caption = at < 0 ? [] : this.blocks((element.children[at] as Element).children, marks);
+    const after = at < 0 ? [] : this.blocks(element.children.slice(at + 1), marks);
+    const image = before[0] ?? after[0];
+    if (before.length + after.length !== 1 || image?.type !== "image") return at < 0 ? before : before.concat(caption, after);
+    const align = alignOf(parseStyle(element.attribs.style)["text-align"]) ?? /(?:^|[\s-])align-?(left|center|right)(?!\S)/.exec(element.attribs.class ?? "")?.[1];
+    if (align) image.attrs = { ...image.attrs, align };
+    if (!caption.every((draft) => draft.type === "paragraph")) return before.concat(caption, after);
+    const text = caption.map((draft) => textOf(draft.content ?? [])).join(" ");
+    if (text.trim()) image.attrs = { ...image.attrs, caption: text };
+    return [image];
+  }
+
+  /** What an element around an image holds: the image, with what the element says about it, and any other text. */
   private imageElement(element: Element, marks: readonly Mark[]): Draft[] {
-    const inner = this.blocks(element.children, marks).filter((draft) => draft.content === undefined || draft.content.length > 0);
+    const inner = (element.name === "figure" ? this.figure(element, marks) : this.blocks(element.children, marks)).filter((draft) => draft.content === undefined || draft.content.length > 0);
     const image = inner.find((draft) => draft.type === "image");
     if (image) {
       withIdentity(image, element);
@@ -575,6 +595,11 @@ function attrsFromTag(type: string, element: Element): { attrs?: Record<string, 
   }
   const attrs = type === "image" ? imageDraft(element)?.attrs : undefined;
   return attrs ? { attrs } : {};
+}
+
+/** Inlines as the text of a caption, which has no formatting. */
+function textOf(inlines: readonly Inline[]): string {
+  return inlines.map((inline) => ("text" in inline ? inline.text : inline.type === "hard_break" ? " " : typeof inline.attrs?.label === "string" ? inline.attrs.label : "")).join("");
 }
 
 /** Whether attrs lack a usable value for one that `specs` requires. */

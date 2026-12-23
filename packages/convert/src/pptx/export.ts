@@ -1,8 +1,8 @@
 // Molat Doc → .pptx (PresentationML, ECMA-376 transitional). Slides come from toSlides: one per
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { zipSync, strToU8, type Zippable } from "fflate";
-import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved } from "@molat/engine";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -59,6 +59,7 @@ const maxIndent = listStep * (maxLevel + 1);
 const bodySize = 2400;
 const codeSize = 2000;
 const notesSize = 1200;
+const captionSize = 1400;
 const headingSizes = [3600, 3200, 2800, 2400, 2400, 2400];
 const gap = 228600;
 
@@ -99,6 +100,7 @@ interface TextLine {
   readonly isBold: boolean;
   readonly isCode: boolean;
   readonly isQuote: boolean;
+  readonly align?: ImageAlign;
 }
 
 interface SlideContent {
@@ -328,8 +330,11 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
   let shapes = "";
   const hasTitle = slide?.title != null;
   if (slide?.title) shapes += titleShapeXml(++shapeId, slide.title.content ?? [], rels);
-  const pictures = content.images.filter((block) => typeof block.attrs?.src === "string" && ctx.images.has(block.attrs.src));
-  const hasText = content.lines.length > 0;
+  const isPictured = (block: Block) => typeof block.attrs?.src === "string" && ctx.images.has(block.attrs.src);
+  const pictures = content.images.filter(isPictured);
+  // The caption of a picture that can't be put in the file still says something.
+  const lines = [...content.lines, ...content.images.filter((block) => !isPictured(block) && imageCaption(block.attrs)).map((block) => captionLine(imageCaption(block.attrs), block))];
+  const hasText = lines.length > 0;
   const area: Box = hasTitle ? bodyBox : { x: bodyBox.x, y: titleBox.y, cx: bodyBox.cx, cy: bodyBox.y + bodyBox.cy - titleBox.y };
   let textArea = area;
   let pictureArea = area;
@@ -338,11 +343,16 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
     textArea = { ...area, cx: half };
     pictureArea = { ...area, x: area.x + half + gap, cx: half };
   }
-  if (hasText || pictures.length === 0) shapes += textShapeXml(++shapeId, "Content", textArea, content.lines, rels);
+  if (hasText || pictures.length === 0) shapes += textShapeXml(++shapeId, "Content", textArea, lines, rels);
   pictures.forEach((block, i) => {
     const slotHeight = Math.floor((pictureArea.cy - gap * (pictures.length - 1)) / pictures.length);
     const slot: Box = { x: pictureArea.x, y: pictureArea.y + i * (slotHeight + gap), cx: pictureArea.cx, cy: slotHeight };
-    shapes += pictureXml(++shapeId, block, slot, rels, ctx);
+    const caption = imageCaption(block.attrs);
+    const captionHeight = caption ? Math.min(captionBoxHeight, Math.floor(slot.cy / 3)) : 0;
+    const placed = pictureXml(++shapeId, block, { ...slot, cy: slot.cy - captionHeight }, rels, ctx);
+    shapes += placed.xml;
+    // Right under the picture, as wide as the space it had.
+    if (caption) shapes += textShapeXml(++shapeId, "Caption", { ...slot, y: placed.bottom, cy: captionHeight }, [captionLine(caption, block)], rels);
   });
   return (
     xmlDeclaration +
@@ -425,7 +435,7 @@ function paragraphXml(line: TextLine, rels: PartRelationships): string {
   const hanging = line.bullet ? listStep : 0;
   const props = el(
     "a:pPr",
-    { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined },
+    { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined, algn: line.align === "center" ? "ctr" : line.align === "right" ? "r" : undefined },
     el("a:spcBef", undefined, el("a:spcPts", { val: 600 })) + bullet,
   );
   const base: RunBase = { size: line.size, isBold: line.isBold, isItalic: line.isQuote, isCode: line.isCode };
@@ -528,7 +538,14 @@ function pixelSize(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(value, maxPixelSize) : undefined;
 }
 
-function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext): string {
+/** Height of an image's caption on a slide: a line or two; longer text shrinks to fit. */
+const captionBoxHeight = 500000;
+
+function captionLine(caption: string, block: Block): TextLine {
+  return { content: [{ text: caption }], left: 0, level: 0, bullet: null, size: captionSize, isBold: false, isCode: false, isQuote: false, align: imageAlign(block.attrs) ?? "center" };
+}
+
+function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext): { readonly xml: string; readonly bottom: number } {
   const attrs = block.attrs ?? {};
   const src = attrs.src as string;
   const part = ctx.images.get(src)!;
@@ -547,15 +564,18 @@ function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships
   const scale = Math.min(1, slot.cx / (width * emuPerPixel), slot.cy / (height * emuPerPixel));
   const cx = Math.max(1, Math.round(width * emuPerPixel * scale));
   const cy = Math.max(1, Math.round(height * emuPerPixel * scale));
-  const box: Box = { x: slot.x + Math.round((slot.cx - cx) / 2), y: slot.y + Math.round((slot.cy - cy) / 2), cx, cy };
+  const room = slot.cx - cx;
+  const align = imageAlign(attrs) ?? "center";
+  const box: Box = { x: slot.x + (align === "left" ? 0 : align === "right" ? room : Math.round(room / 2)), y: slot.y + Math.round((slot.cy - cy) / 2), cx, cy };
   const relId = part.kind === "embedded" ? rels.add(relTypes.image, part.target) : rels.add(relTypes.image, part.target, true);
   const blip = part.kind === "embedded" ? el("a:blip", { "r:embed": relId }) : el("a:blip", { "r:link": relId });
   const alt = typeof attrs.alt === "string" ? attrs.alt : undefined;
-  return el(
+  const xml = el(
     "p:pic",
     undefined,
     el("p:nvPicPr", undefined, el("p:cNvPr", { id, name: `Picture ${id - 1}`, descr: alt }) + el("p:cNvPicPr", undefined, el("a:picLocks", { noChangeAspect: 1 })) + el("p:nvPr")) +
       el("p:blipFill", undefined, blip + el("a:stretch", undefined, el("a:fillRect"))) +
       el("p:spPr", undefined, transformXml(box) + el("a:prstGeom", { prst: "rect" }, el("a:avLst"))),
   );
+  return { xml, bottom: box.y + cy };
 }

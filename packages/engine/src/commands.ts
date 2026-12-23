@@ -52,6 +52,8 @@ export interface CommandArgs {
   toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId };
   /** Ticks or unticks the to-do items of the selection, or `blockId`. Ticks all of them unless all are ticked. */
   toggleChecked: { readonly blockId?: BlockId } | undefined;
+  /** Sets these attrs of the block `blockId` and keeps its others. `null` takes an attr off. */
+  setBlockAttrs: { readonly blockId: BlockId; readonly attrs: Attrs };
   indent: undefined;
   outdent: undefined;
   insertHardBreak: undefined;
@@ -1545,6 +1547,15 @@ function toggleCheckedCommand(d: Draft, args: Record<string, unknown>): void {
   }
 }
 
+function setBlockAttrsCommand(d: Draft, args: Record<string, unknown>): void {
+  const { blockId, attrs } = args;
+  if (typeof blockId !== "string" || !isKept(d, blockId)) return badArgs("setBlockAttrs", "blockId must be the id of a block in the document.", "Pass { blockId, attrs }.");
+  if (typeof attrs !== "object" || attrs === null || Array.isArray(attrs)) return badArgs("setBlockAttrs", "attrs must be an object.", "Pass { blockId, attrs: { ... } }.");
+  const before = block(d, blockId).attrs ?? {};
+  const after = Object.fromEntries(Object.entries({ ...before, ...attrs }).filter(([name, value]) => value !== null || !Object.hasOwn(attrs, name))) as Attrs;
+  if (!attrsEqual(before, after)) step(d, { type: "set_block", blockId, attrs: after });
+}
+
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
 function wrapperTypes(d: Draft): string[] {
   const schema = d.state.schema;
@@ -2359,6 +2370,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   toggleList: toggleListCommand,
   toggleContainer: toggleContainerCommand,
   toggleChecked: toggleCheckedCommand,
+  setBlockAttrs: setBlockAttrsCommand,
   indent: indentCommand,
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,
