@@ -145,6 +145,53 @@ describe("a listener answers someone else's change with more than one edit", () 
     expectSame();
   });
 
+  // Yjs doesn't tell the listeners after one that throws about that change, only about the next.
+  for (const answers of [["P"], ["P", "Q"], []]) {
+    it(`an editor misses nothing when a listener before it makes ${answers.length} edits and then throws`, () => {
+      const [peer, ydoc] = [new Y.Doc(), new Y.Doc()];
+      [peer.clientID, ydoc.clientID] = [1, 2];
+      const writer = bindYDoc(peer, { onRemoteTransaction: () => {} });
+      writer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: p("a", "one") }]);
+      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer));
+      let isAnswering = false;
+      ydoc.on("afterTransaction", () => {
+        if (!isAnswering) return;
+        isAnswering = false;
+        const text = [...ydoc.getMap("texts").values()][0] as Y.Text;
+        for (const answer of answers) ydoc.transact(() => text.insert(1, answer));
+        throw new Error("the app's");
+      });
+      const editor = createEditor({ doc: readDoc(ydoc) });
+      bindEditor(ydoc, editor, { canWrite: true });
+      isAnswering = true;
+      const deliver = () => Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(ydoc)));
+      // The peer types and deletes in one change, so Yjs clears what was deleted before the editor hears of anything.
+      writer.applyOperations([{ type: "remove_inline", blockId: "a", offset: 1, length: 1 }, { type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "xz" }] }]);
+      expect(deliver).toThrow("the app's");
+      if (answers.length > 0) expect(editor.doc).toEqual(readDoc(ydoc));
+      writer.applyOperations([{ type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "y" }] }]);
+      deliver();
+      expect(contentText(readDoc(ydoc).blocks[0]!.content!)).toHaveLength(5 + answers.length);
+      expect(editor.doc).toEqual(readDoc(ydoc));
+    });
+  }
+
+  it("the second editor misses nothing when the first one's listener types and then throws", () => {
+    let isAnswered = false;
+    const { peer, editors, deliver, expectSame } = open([p("a", "one")], (editor, index) => {
+      if (index === 1 || isAnswered) return;
+      isAnswered = true;
+      make(editor, { command: "insertText", args: { text: "P" }, line: 0, offset: 0 });
+      throw new Error("the app's");
+    });
+    make(peer, { command: "insertText", args: { text: "x" }, line: 0, offset: 0 });
+    expect(deliver).toThrow("the app's");
+    expect(texts(editors[1])).toEqual(["Pxone"]);
+    make(peer, { command: "insertText", args: { text: "y" }, line: 0, offset: 0 });
+    deliver();
+    expectSame();
+  });
+
   const edits = fc.constantFrom<[string, Record<string, unknown>?]>(
     ["insertText", { text: "ab" }],
     ["insertText", { text: "c" }],

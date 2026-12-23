@@ -2929,7 +2929,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (!reshaped.has(key) && boundariesChanged(change)) reshaped.add(key);
     };
     const created = new Set<string>();
-    const changedKeys = changed ? [changed.textKeys] : textEvents.filter((event) => event.target === textsMap && event instanceof Y.YMapEvent).map((event) => (event as Y.YMapEvent<unknown>).keysChanged as Set<string>);
+    const changedKeys = textEvents.filter((event) => event.target === textsMap && event instanceof Y.YMapEvent).map((event) => (event as Y.YMapEvent<unknown>).keysChanged as Set<string>);
+    if (changed) changedKeys.push(changed.textKeys);
     for (const keys of changedKeys) {
       for (const key of keys) {
         const value: unknown = textsMap.get(key);
@@ -2948,22 +2949,24 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // The attributes come from reading the text again: review marks are records, which can change
     // what text shows without a text event (a peer's accept), or arrive in another update than it.
     const reread = new Set<SharedText>();
+    // One for each change to a text, in order. There are more when an earlier one wasn't told of (see `afterTransaction`).
+    const deltas = new Map<SharedText, DeltaOp[][]>();
+    const addDelta = (shared: SharedText, delta: DeltaOp[]): void => void (deltas.get(shared)?.push(delta) ?? deltas.set(shared, [delta]));
     for (const event of textEvents) {
       const key = event.path[0];
       if (!(event instanceof Y.YTextEvent) || typeof key !== "string" || created.has(key)) continue;
       const shared = sharedTexts.get(key);
-      if (shared === undefined || shared.text !== event.target || reread.has(shared)) continue;
+      if (shared !== undefined && shared.text === event.target) addDelta(shared, textDeltas.get(event)!);
+    }
+    for (const shared of changed?.texts ?? []) if (!created.has(shared.key) && sharedTexts.get(shared.key) === shared) addDelta(shared, deltaSince(shared.text, unheard!));
+    for (const [shared, inOrder] of deltas) {
       reread.add(shared);
       // Without records (and none just removed from it), the text shows its formatting: Yjs's delta
       // is already what it shows, unless a pair was cut without it saying so.
-      const isAsItsEventSays = reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared) && !cutTexts.has(shared);
-      const delta = isAsItsEventSays ? textDeltas.get(event)! : effectiveDelta(textDeltas.get(event)!, cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
-      record(key, shared.segments.apply(delta));
-    }
-    for (const shared of changed?.texts ?? []) {
-      if (created.has(shared.key) || sharedTexts.get(shared.key) !== shared) continue;
-      reread.add(shared);
-      record(shared.key, shared.segments.apply(effectiveDelta(deltaSince(shared.text, unheard!), cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()))));
+      const isAsItsEventSays = unheard === undefined && inOrder.length === 1 && reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared) && !cutTexts.has(shared);
+      const last = inOrder.pop()!;
+      for (const delta of inOrder) record(shared.key, shared.segments.apply(delta));
+      record(shared.key, shared.segments.apply(isAsItsEventSays ? last : effectiveDelta(last, cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()))));
     }
     const marked = reviewTexts === "all" ? sharedTexts.values() : reviewTexts;
     for (const shared of marked) {
@@ -3654,8 +3657,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // A peer can write under the placeholder's client without touching a block; another is shown then, as in readDoc.
     const isPlaceholderUsed = placeholder !== undefined && isUsed(ydoc, placeholder);
     if (unheard === undefined && pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges && !hasReadsToRepeat && !isPlaceholderUsed) return;
-    const events = pendingEntryEvents;
-    const textEvents = pendingTextEvents;
+    // Without the events of what is read at once. A listener that threw can have kept Yjs from telling of an earlier
+    // change, though: what its events say comes first.
+    for (const each of unheard?.transactions ?? []) heardTransactions.add(each);
+    const isLeft = (event: Y.YEvent<any>): boolean => !heardTransactions.has(event.transaction);
+    const events = pendingEntryEvents.filter(isLeft);
+    const textEvents = pendingTextEvents.filter(isLeft);
     let reviewTexts = pendingReviewTexts;
     pendingEntryEvents = [];
     pendingTextEvents = [];
@@ -3665,10 +3672,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       for (const value of reviewRecords) noteReach(value);
       reviewTexts = "all";
     }
-    for (const each of unheard?.transactions ?? []) heardTransactions.add(each);
     const taken = takePlaceholder();
     const rootsBefore = siblingsOf(null).length;
-    const ops = withPlaceholder(unheard ? operationsFromYEvents([], [], reviewTexts, new Set(), unheard) : operationsFromYEvents(events, textEvents, reviewTexts, textEvents.length === 0 ? new Set() : textsWithCutPairs(transaction)), taken, rootsBefore);
+    const ops = withPlaceholder(operationsFromYEvents(events, textEvents, reviewTexts, unheard || textEvents.length === 0 ? new Set() : textsWithCutPairs(transaction), unheard), taken, rootsBefore);
     sendStored(ops, transaction.origin);
     reportLeftOut();
   };
