@@ -200,7 +200,7 @@ export function blockChangesOf(doc: Doc, suggestion: PendingSuggestion, schema: 
       case "remove":
         // The moved block is gone: only its former place is left.
         if (change.moved !== undefined) return { kind: change.kind, label: "Moved block no longer here", text: "" };
-        if (block && wasEmptyWhenMarked(block)) return { kind: change.kind, label: "Remove empty line", text: "", note: isKeptWhenAccepted(doc, block) ? "Has content now, so accepting keeps it" : "Changed since it was marked" };
+        if (block && wasEmptyWhenMarked(block)) return { kind: change.kind, label: "Remove empty line", text: "", ...(hasChangedSinceMarked(block, schema) ? { note: isKeptWhenAccepted(doc, block) ? "Has content now, so accepting keeps it" : "Changed since it was marked" } : {}) };
         return { kind: change.kind, label: `Remove block: ${name}`, text: block ? textPreview(block, 80) : "", ...(block && hasChangedSinceMarked(block, schema) ? { note: "Changed since it was marked" } : {}) };
       case "move": {
         const was = block && change.previous ? `, was ${previousTypeName(block, change.previous)}` : "";
