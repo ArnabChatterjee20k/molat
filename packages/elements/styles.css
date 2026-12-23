@@ -857,10 +857,6 @@ molat-toolbar .molat-bar {
   font-size: 13px;
 }
 
-.molat-chart-file[hidden] {
-  display: none;
-}
-
 .molat-chart-file-name {
   min-width: 0;
   overflow: hidden;
