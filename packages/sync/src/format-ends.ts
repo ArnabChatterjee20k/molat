@@ -84,13 +84,19 @@ export function ownFormatEnds(transaction: Y.Transaction, text: Y.Text, delta: r
       for (const key of edges[next]!.keys) keys.add(key);
     }
     const markers = new Map<string, Y.Item[]>();
+    /** Keys with a deleted marker behind their last one here. Only this edit's deletions still say their key. */
+    const deletedLast = new Set<string>();
     let end = last;
     for (; item !== null && !isContent(item); item = item.right) {
       end = item;
       if (!(item.content instanceof Y.ContentFormat)) continue;
       const { key } = item.content;
       if (isCut || (isEdge && !item.deleted && isOwn(item))) keys.add(key);
-      if (item.deleted) continue;
+      if (item.deleted) {
+        deletedLast.add(key);
+        continue;
+      }
+      deletedLast.delete(key);
       const found = markers.get(key);
       if (found === undefined) markers.set(key, [item]);
       else found.push(item);
@@ -112,9 +118,11 @@ export function ownFormatEnds(transaction: Y.Transaction, text: Y.Text, delta: r
         if (own === undefined) write(last, key, null);
         for (const marker of found) if (marker !== own && (!isCut || isOwn(marker))) marker.delete(transaction);
       } else if (final === undefined || isOwn(final)) {
-        // The value goes on from here because this edit says so.
-        if (final === undefined) write(end, key, value);
-        for (const marker of found) if (marker !== final && isOwn(marker)) marker.delete(transaction);
+        // The value goes on from here because this edit says so. It says so behind a marker it deleted: someone else
+        // can have ended an earlier value just before that one, counting on it (#931).
+        const isLast = final !== undefined && !deletedLast.has(key);
+        if (!isLast) write(end, key, value);
+        for (const marker of found) if (isOwn(marker) && !(isLast && marker === final)) marker.delete(transaction);
         open.add(key);
       } else {
         // Another value starts here, which this edit leaves alone. What comes before it ends first.

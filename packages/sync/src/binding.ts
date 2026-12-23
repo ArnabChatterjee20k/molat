@@ -3508,10 +3508,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const end = offset + (piece.kind === "text" ? piece.text.length : 1);
         const before = piece.origin?.segment;
         const source = before && (ownersBefore.get(before) ?? before.boundary?.block);
+        const sourceFrom = piece.origin?.offset ?? 0;
         if (source !== undefined && source !== blockId) {
           const last = movedText[movedText.length - 1];
-          if (last?.blockId === blockId && last.source === source && last.to === offset) movedText[movedText.length - 1] = { ...last, to: end };
-          else movedText.push({ source, blockId, from: offset, to: end });
+          if (last?.blockId === blockId && last.source === source && last.to === offset && last.sourceFrom + offset - last.from === sourceFrom) movedText[movedText.length - 1] = { ...last, to: end };
+          else movedText.push({ source, sourceFrom, blockId, from: offset, to: end });
         }
         offset = end;
       }
