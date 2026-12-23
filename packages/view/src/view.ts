@@ -1,8 +1,9 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, TOGGLE_OPEN_ATTR, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { CodeColors } from "./code-colors.ts";
+import { columnToward, type ShownColumn } from "./columns.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentsEntryAt, ContentsLists, type ContentsHost } from "./contents.ts";
 import { contentOf, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
@@ -1150,7 +1151,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     else if (arrow && ends) handled = this.#arrowFromCells(arrow, isShift, ends);
     else if ((arrow === "left" || arrow === "right") && !isShift && sel.kind === "text") handled = this.#arrowOverCellEdge(arrow, sel);
     else if (arrow && !isShift && sel.kind === "blocks") handled = this.#arrowOutOfTextlessCell(arrow, sel);
-    else if ((arrow === "up" || arrow === "down") && !isShift && sel.kind === "text") handled = this.#arrowOverRowEdge(arrow, sel);
+    else if ((arrow === "up" || arrow === "down") && !isShift && sel.kind === "text") handled = this.#arrowOverColumnEdge(arrow === "up", sel) || this.#arrowOverRowEdge(arrow, sel);
     if (handled) event.preventDefault();
     return handled;
   }
@@ -1247,7 +1248,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const at = this.mapping.cellsAround(head.blockId)[0];
     const region: Block | undefined = entry.block.type === "table_caption" ? entry.block : at?.place.block;
     if (!region) return false;
-    const text = textEnds(region);
+    const text = this.#openToggles.shownEnds(region);
     if (!text) return false;
     const isAtEdge = isForward ? text.last.id === head.blockId && head.offset === length : text.first.id === head.blockId && head.offset === 0;
     if (!isAtEdge) return false;
@@ -1291,9 +1292,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!tableId) return false;
     const around = this.mapping.textBlockNeighbours(tableId);
     const id = isForward ? around.after : around.before;
-    const outside = id ? this.tree.get(id) : undefined;
+    // What a closed toggle hides is passed over, to its title.
+    const title = id ? this.#openToggles.hiding(this.controller.doc, id)?.children?.[0] : undefined;
+    const outside = (title && this.#openToggles.shownEnds(title)?.last) ?? (id ? this.tree.get(id)?.block : undefined);
     if (!outside) return false;
-    const point = { blockId: outside.block.id, offset: isForward ? 0 : blockText(outside.block).length };
+    const point = { blockId: outside.id, offset: isForward ? 0 : blockText(outside).length };
     this.setSelection({ kind: "text", anchor: point, head: point });
     return true;
   }
@@ -1308,7 +1311,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (head.blockId !== sel.anchor.blockId || head.offset !== sel.anchor.offset) return false;
     const at = this.mapping.cellsAround(head.blockId)[0];
     if (!at) return false;
-    const text = textEnds(at.place.block);
+    const text = this.#openToggles.shownEnds(at.place.block);
     if (!text) return false;
     const isUp = arrow === "up";
     const edgeBlock = isUp ? text.first : text.last;
@@ -1368,7 +1371,12 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
       if (isAcross ? sel.head.offset !== edge.offset : !this.#isOnLineOf(this.rectOf(sel), edge)) return false;
     }
-    const next = blockBeside(this.controller.doc, from.block.id, isForward);
+    const { doc } = this.controller;
+    let next = blockBeside(doc, from.block.id, isForward);
+    for (let toggle = next && this.#openToggles.hiding(doc, next.id); toggle; toggle = next && this.#openToggles.hiding(doc, next.id)) {
+      // What a closed toggle hides is passed over.
+      next = blockBeside(doc, isForward ? toggle.id : toggle.children![1]!.id, isForward);
+    }
     if (next && arrowStops.has(next.type)) {
       const selection: Selection = { kind: "blocks", blockIds: [next.id] };
       this.setSelection(selection);
@@ -1382,11 +1390,36 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   }
 
   /**
+   * A collapsed caret on the first line of a column (Up) or its last line (Down) goes to the column shown above or
+   * below it, else past the columns: the browser would go to the one beside it, which comes next in the text.
+   */
+  #arrowOverColumnEdge(isUp: boolean, sel: Selection & { kind: "text" }): boolean {
+    const { head, anchor } = sel;
+    if (head.blockId !== anchor.blockId || head.offset !== anchor.offset) return false;
+    const { doc } = this.controller;
+    let columnId: BlockId | undefined;
+    let top = head.blockId;
+    for (let parent = findPlace(doc, top)?.parentId; parent != null; parent = findPlace(doc, parent)?.parentId) [columnId, top] = [top, parent];
+    const layout = findBlock(doc, top);
+    if (layout?.type !== COLUMNS) return false;
+    const shown = layout.children!.flatMap((block): ShownColumn[] => {
+      const rect = this.rectOf(block.id);
+      return rect ? [{ block, rect }] : [];
+    });
+    const from = shown.find(({ block }) => block.id === columnId);
+    const text = from && this.#openToggles.shownEnds(from.block);
+    if (!text) return false;
+    const caretRect = this.rectOf(sel);
+    if (!this.#isOnLineOf(caretRect, isUp ? { blockId: text.first.id, offset: 0 } : { blockId: text.last.id, offset: blockText(text.last).length })) return false;
+    return this.#arrowToCellOrOut(!isUp, columnToward(shown, from, isUp, caretRect?.x ?? 0)?.block ?? null, top);
+  }
+
+  /**
    * Puts the selection in a cell or caption: all its text, or a caret at its start or end. A cell
    * without text (only an image or a rule) gets its blocks selected, so the next key moves on.
    */
   #enterCell(block: Block, where: "all" | "start" | "end"): boolean {
-    const text = textEnds(block);
+    const text = where === "end" ? this.#openToggles.shownEnds(block) : textEnds(block);
     if (!text) {
       const blockIds = (block.children ?? []).map((child) => child.id);
       if (blockIds.length === 0) return false;

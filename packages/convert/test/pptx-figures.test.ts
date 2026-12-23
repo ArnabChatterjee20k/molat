@@ -2,6 +2,7 @@ import type { Block } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportPptx } from "../src/index.ts";
+import { slideTable, splitTable, tableHeight } from "../src/pptx/table.ts";
 import { parseXml, type XmlElement } from "../src/xml.ts";
 import { bold, code, doc, h, image, p, pngDataUrl, text, unzipText } from "./kit.ts";
 
@@ -310,6 +311,19 @@ describe("crowded PowerPoint slides (the review of #933)", () => {
       expect(shown.length % 3).toBe(0);
       shown.forEach((row, i) => expect(all(row, "a:tc")[0]!.attrs.vMerge).toBe(i % 3 === 0 ? undefined : "1"));
     }
+  });
+
+  it("leaves the repeated header out above a row that only fits without it", () => {
+    const lines: Record<string, number> = { tall: 4, last: 1 };
+    const read = slideTable(table("t", [["Head"], ["a"], ["tall"], ["last"]]), 100, (cell) => {
+      const name = cell.children![0]!.content!.map((part) => ("text" in part ? part.text : "")).join("");
+      return { lines: [name], lengths: Array.from({ length: lines[name] ?? 1 }, () => 1) };
+    })!;
+    // At 12 points a row of one line is 274,320 high and one of four lines 822,960.
+    const parts = splitTable(read, 5_000_000, 1200, 1_000_000, 1_000_000);
+    expect(parts.map((part) => part!.rows)).toEqual([[0, 1], [2], [0, 3]]);
+    expect(parts.map((part) => tableHeight(part!, 5_000_000, 1200) <= 1_000_000)).toEqual([true, true, true]);
+    expect(parts.map((part) => [...part!.texts.values()].flatMap((text) => text.lines))).toEqual([["Head", "a"], ["tall"], ["Head", "last"]]);
   });
 
   it("gives a table its own slide when it is too high for its place beside a chart", async () => {

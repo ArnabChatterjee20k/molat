@@ -26,6 +26,8 @@ export const schema: SchemaSpec = {
     table_cell: cell,
     toggle: { kind: "container", children: flow },
     table_of_contents: { kind: "atom", attrs: { depth: { default: 3 } } },
+    column_layout: { kind: "container", children: ["layout_column"] },
+    layout_column: { kind: "container", children: flow },
     callout: { kind: "container", children: flow, attrs: { tone: { default: "note" } } },
     embed: { kind: "atom", attrs: { url: {} } },
   },
@@ -45,7 +47,7 @@ export const schema: SchemaSpec = {
     hard_break: {},
     mention: { attrs: { id: {}, label: { default: null } } },
   },
-  topLevel: flow,
+  topLevel: [...flow, "column_layout"],
   defaultBlock: "paragraph",
 };
 

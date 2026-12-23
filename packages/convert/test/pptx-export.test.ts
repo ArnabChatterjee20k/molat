@@ -101,6 +101,11 @@ describe("PPTX export", () => {
     expect(Number(indents.at(-3))).toBeGreaterThan(Number(indents.at(-4)));
   });
 
+  it("writes the text of one column after the other", async () => {
+    const columns: Block = { id: "l", type: "column_layout", children: [{ id: "c1", type: "layout_column", children: [p(text("left")), ul(li(p(text("listed"))))] }, { id: "c2", type: "layout_column", children: [p(text("right"))] }] };
+    expect(paragraphs(slidePart(unzipText(await exportPptx(doc(columns, p(text("after"))))), 1))).toEqual(["left", "listed", "right", "after"]);
+  });
+
   it("puts the heading in the title placeholder", async () => {
     const slide = slidePart(unzipText(await exportPptx(doc(h(1, text("Title"), text(" here", bold)), p(text("x"))))), 1);
     const title = elements(parseXml(slide)).find((e) => e.name === "p:ph");

@@ -25,8 +25,8 @@ const putCaret = (page: Page, blockId: string, offset: number) =>
 test.beforeEach(async ({ page, inputMode }) => {
   await page.goto(`/?input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);
-  // The demo's picture follows its toggle: without it, the empty last line does.
-  await page.evaluate(() => window.molatDemo.a.apply({ ops: [{ type: "remove_block", blockId: "photo" }], actor: { kind: "user", id: "setup" } }));
+  // The demo has more after its toggle: without that, the empty line `end` is next and last.
+  await page.evaluate(() => window.molatDemo.a.apply({ ops: ["photo", "sides", "last"].map((blockId) => ({ type: "remove_block" as const, blockId })), actor: { kind: "user", id: "setup" } }));
   await expect(page.locator("#pane-b [data-block-id=photo]")).toHaveCount(0);
 });
 
@@ -231,6 +231,78 @@ for (const action of ["type", "paste", "cut", "Delete", "Backspace", "Enter"]) {
     }
   });
 }
+
+test("the arrow keys pass what a closed toggle hides in columns, in a table and beside a picture", async ({ page }) => {
+  const p = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+  const closed = (id: string, ...hidden: Block[]): Block => ({ id, type: "toggle", children: [p(`${id}-title`), ...hidden] });
+  const picture = (id: string): Block => ({ id, type: "image", attrs: { src: "./hills.svg", alt: "x" } });
+  const blocks: Block[] = [
+    p("top"),
+    closed("above", p("above-hidden")),
+    { id: "columns", type: "column_layout", children: [{ id: "left", type: "layout_column", children: [p("left-text"), closed("in-left", p("left-hidden"))] }, { id: "right", type: "layout_column", children: [p("right-text")] }] },
+    p("between"),
+    { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [{ id: "c1", type: "table_cell", children: [closed("in-cell", p("cell-hidden"))] }, { id: "c2", type: "table_cell", children: [p("cell-text")] }] }] },
+    closed("last-toggle", picture("hidden-picture")),
+    picture("shown-picture"),
+    p("bottom"),
+  ];
+  await page.evaluate((json) => {
+    const editor = window.molatDemo.a;
+    const next: Block[] = JSON.parse(json);
+    const removed = editor.doc.blocks.map(({ id }) => ({ type: "remove_block" as const, blockId: id }));
+    editor.apply({ ops: [...removed, ...next.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))], actor: { kind: "user", id: "setup" } });
+  }, JSON.stringify(blocks));
+  const at = () => page.evaluate(() => {
+    const { selection } = window.molatDemo.a;
+    return selection.kind === "text" ? selection.head.blockId : selection.blockIds.join();
+  });
+  const steps: [from: string, offset: number, key: string, to: string][] = [
+    ["right-text", 0, "ArrowUp", "above-title"],
+    ["in-left-title", 13, "ArrowDown", "between"],
+    ["in-cell-title", 13, "ArrowRight", "cell-text"],
+    ["cell-text", 0, "ArrowLeft", "in-cell-title"],
+    ["last-toggle-title", 17, "ArrowRight", "shown-picture"],
+  ];
+  for (const [from, offset, key, to] of steps) {
+    await putCaret(page, from, offset);
+    await page.keyboard.press(key);
+    expect(await at(), `${key} from ${from}`).toBe(to);
+  }
+  await page.keyboard.press("ArrowLeft");
+  expect(await at(), "back from the picture").toBe("last-toggle-title");
+  await expect(page.locator('#pane-a [data-toggle-open="true"]')).toHaveCount(0);
+});
+
+test("part of a title, or all of it, is copied and cut as plain text too", async ({ page }) => {
+  const title = page.locator("#pane-a [data-block-id=more-title]");
+  const text = (await title.textContent())!;
+  const taken = (type: "copy" | "cut") => page.evaluate((type) => {
+    const data = new DataTransfer();
+    document.querySelector("#pane-a [role=textbox]")!.dispatchEvent(new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true }));
+    // A triple click on a line runs to the start of the next one that shows, here as anywhere: a cut takes that line break.
+    return [data.getData("text/plain").replace(/\n$/, ""), data.getData("text/html").replace(/<[^>]*>/g, "")];
+  }, type);
+  for (const isOpen of [false, true]) {
+    if (isOpen) await page.locator("#pane-a [data-block-id=more] > button").click();
+    for (const type of ["copy", "cut"] as const) {
+      await title.click({ clickCount: 3 });
+      expect(await taken(type), `all, ${type}, open: ${isOpen}`).toEqual([text, text]);
+      if (type === "cut") {
+        // With that line break gone, the next line that shows moves up.
+        await expect(title).toHaveText(isOpen ? /^Each person opens/ : "");
+        await page.keyboard.press("ControlOrMeta+z");
+      }
+      await putCaret(page, "more-title", 0);
+      for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowRight");
+      expect(await taken(type), `part, ${type}, open: ${isOpen}`).toEqual(["This", "This"]);
+      if (type === "cut") {
+        await expect(title).toHaveText(text.slice(4));
+        await page.keyboard.press("ControlOrMeta+z");
+      }
+      await expect(title).toHaveText(text);
+    }
+  }
+});
 
 type Selected = "select all" | "drag" | "drag from the title";
 

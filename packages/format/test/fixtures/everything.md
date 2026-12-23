@@ -55,3 +55,18 @@ return a;
 </details>
 
 <!-- block:embed b:x1l {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+
+<!-- block:column_layout b:x1t -->
+<!-- block:layout_column b:x1n -->
+On the left <!-- b:x1m -->
+
+<!-- /block:layout_column -->
+
+<!-- block:layout_column b:x1s -->
+On the right <!-- b:x1o -->
+
+- too <!-- b:x1r/x1q/x1p -->
+
+<!-- /block:layout_column -->
+
+<!-- /block:column_layout -->

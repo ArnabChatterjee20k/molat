@@ -42,7 +42,7 @@ export interface AssetOptions {
   maxConcurrentPerActor?: number;
   /** Largest image a header may claim, in pixels (width × height). Past it: HTTP 413. Default 40 million, as for `/image`. */
   maxPixels?: number;
-  /** Longest storing an image may take, in ms. Past it the upload is refused with 504 and its slot is freed. Default 30 s. */
+  /** Longest storing or removing an image may take, in ms. Past it the request is refused with 504, and an upload's slot is freed. Default 30 s. */
   putTimeoutMs?: number;
 }
 
@@ -129,7 +129,7 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
     const isUsed = await options.documentHolds(documentId, name);
     if (isUsed === null) return void refuseAndClose(request, response, 503, "The document could not be read; retry later.", { "retry-after": "1" });
     if (isUsed) return void refuseAndClose(request, response, 403, "The document uses this image.");
-    await discard(key);
+    if ((await within(putTimeoutMs, () => discard(key))) === "too-slow") return void refuseAndClose(request, response, 504, "Removing the image took too long; retry later.");
     response.writeHead(204, { "cache-control": "no-store" }).end();
   }
 
@@ -167,7 +167,7 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
         return void refuseAndClose(request, response, 413, `The image is ${size.width}×${size.height} pixels, more than is accepted.`);
       }
       const name = `${randomBytes(16).toString("hex")}.${extensionOf[type]}`;
-      if ((await putWithin(putTimeoutMs, (signal) => storage.put(`${documentId}/${name}`, body, signal))) === "too-slow") {
+      if ((await within(putTimeoutMs, (signal) => storage.put(`${documentId}/${name}`, body, signal))) === "too-slow") {
         return void refuseAndClose(request, response, 504, "Storing the image took too long; retry later.");
       }
       recent.set(`${documentId}/${name}`, { actor, until: Date.now() + removableForMs });
@@ -290,14 +290,14 @@ async function sizeOnly(storage: AssetStorage, key: string): Promise<{ size: num
   return size === null ? null : { size, body: null };
 }
 
-/** Runs `store` with a signal that aborts after `ms`; "too-slow" when it hasn't finished by then, whether or not `store` heeds the signal. */
-async function putWithin(ms: number, store: (signal: AbortSignal) => Promise<void>): Promise<"stored" | "too-slow"> {
+/** Runs `work` with a signal that aborts after `ms`; "too-slow" when it hasn't finished by then, whether or not `work` heeds the signal. */
+async function within(ms: number, work: (signal: AbortSignal) => Promise<void>): Promise<"done" | "too-slow"> {
   const signal = AbortSignal.timeout(ms);
-  const stored = store(signal).then(() => "stored" as const);
-  // If the deadline wins, the store's own failure (usually the abort) is not news.
-  stored.catch(() => {});
+  const done = work(signal).then(() => "done" as const);
+  // If the deadline wins, the work's own failure (usually the abort) is not news.
+  done.catch(() => {});
   const late = new Promise<"too-slow">((resolve) => signal.addEventListener("abort", () => resolve("too-slow"), { once: true }));
-  return Promise.race([stored, late]);
+  return Promise.race([done, late]);
 }
 
 /** The declared body length; null when absent (chunked), "invalid" when it isn't a plain number. */

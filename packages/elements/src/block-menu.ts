@@ -1,4 +1,4 @@
-import { calloutTone, calloutTones, contentsDepth, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, COLUMNS, contentsDepth, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
 import { codeLanguageOf, codeLanguages } from "@molat/view";
 import "@ui-sdk/web/combobox";
 import "@ui-sdk/web/menu";
@@ -28,6 +28,8 @@ export interface BlockOptions {
   readonly drawnIn?: string;
   /** The edit a click on this part of the block starts, or null. */
   editAt?(target: Element): string | null;
+  /** Whether the button sits above the block, which has text up to its corner. */
+  readonly isAbove?: boolean;
   /** Takes the block away, and keeps what is in it if it holds blocks. */
   readonly remove?: { readonly label: string; action(block: Block): BlockAction };
   /** For more choices than a menu can hold: they show in a list with a search field, and the button names the chosen one. */
@@ -104,8 +106,17 @@ const contentsOptions: BlockOptions = {
   remove: { label: "Remove table of contents", action: () => ({ command: "deleteSelection", args: {} }) },
 };
 
+const columnsOptions: BlockOptions = {
+  label: "Column options",
+  choices: { label: "Columns", values: [2, 3, 4].map((count) => ({ value: String(count), label: `${count} columns` })) },
+  chosen: (block) => String(block.children?.length),
+  choose: (block, count) => ({ command: "setColumns", args: { count: Number(count), columnsId: block.id } }),
+  remove: { label: "Remove columns, keep text", action: (block) => ({ command: "setColumns", args: { count: 1, columnsId: block.id } }) },
+  isAbove: true,
+};
+
 /** The kinds of block with an options menu. */
-const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["code_block", codeOptions], ["image", imageOptions], ["table_of_contents", contentsOptions]]);
+const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["code_block", codeOptions], [COLUMNS, columnsOptions], ["image", imageOptions], ["table_of_contents", contentsOptions]]);
 
 /** The innermost block around the selection that has options, or null. Walks up from the selection, so it costs the selection's depth. */
 export function blockWithOptions(doc: Doc, selection: Selection): { readonly block: Block; readonly options: BlockOptions } | null {
@@ -420,7 +431,7 @@ export class MolatBlockMenu extends EditorElement {
     this.#frame = requestAnimationFrame(layout);
   }
 
-  /** Puts the button in the block's top end corner; past the top of the window while the block is taller than what shows of it. */
+  /** Puts the button in the block's top end corner, or above it; past the top of the window while the block is taller than what shows of it. */
   #layout(controller: EditorController, { block, options }: { readonly block: Block; readonly options: BlockOptions }): void {
     const { id } = block;
     let rect: Rect | null = screenRectOf(controller, id);
@@ -443,8 +454,8 @@ export class MolatBlockMenu extends EditorElement {
     // The search's button is as wide as its value and sits across the block's top edge, clear of the first line.
     this.#anchorBox.dataset.block = block.type;
     const isBeside = options.drawnIn !== undefined && Math.min(rect.width, rect.height) < ROOM_FOR_BUTTON && end + INSET + BUTTON_SIZE <= window.innerWidth;
-    this.#anchorBox.style.left = `${isBeside ? end + INSET : Math.max(0, end - (isSearch ? this.#anchorBox.offsetWidth + INSET : BUTTON_SIZE + INSET))}px`;
-    this.#anchorBox.style.top = `${rect.y + (isSearch ? -BUTTON_SIZE / 2 : INSET)}px`;
+    this.#anchorBox.style.left = `${isBeside ? end + INSET : Math.max(0, end - (isSearch ? this.#anchorBox.offsetWidth + INSET : BUTTON_SIZE + (options.isAbove ? 0 : INSET)))}px`;
+    this.#anchorBox.style.top = `${options.isAbove ? Math.max(4, rect.y - BUTTON_SIZE - INSET) : rect.y + (isSearch ? -BUTTON_SIZE / 2 : INSET)}px`;
   }
 }
 

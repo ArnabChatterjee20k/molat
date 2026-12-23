@@ -2,6 +2,7 @@
 // hides them; elsewhere (renderReadOnly, a copy) they always show. Which ones are open is this view's, not the document's.
 import { findBlock, findPlace, TOGGLE, wholeDocSelection, type Block, type BlockId, type Doc, type Operation, type Selection } from "@molat/engine";
 import { blockText, type BlockRenderer } from "./render.ts";
+import { textEnds } from "./table.ts";
 
 /** On a toggle's element in the editor: whether what is under its title shows. The stylesheet hides it by this. */
 export const TOGGLE_OPEN_ATTR = "data-toggle-open";
@@ -158,6 +159,12 @@ export class OpenToggles {
       }
     }
     return null;
+  }
+
+  /** The first and last lines of text that show in a block; null when none does. */
+  shownEnds(block: Block): { first: Block; last: Block } | null {
+    const last = this.#lastLineIn(block);
+    return last && { first: textEnds(block)!.first, last };
   }
 
   /** The last line of text that shows in a block. */

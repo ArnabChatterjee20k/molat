@@ -69,6 +69,15 @@ const welcome: Doc = {
     },
     { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
     { id: "end", type: "paragraph", content: [] },
+    {
+      id: "sides",
+      type: "column_layout",
+      children: [
+        { id: "side-left", type: "layout_column", children: [{ id: "side-left-text", type: "paragraph", content: [{ text: "Two columns keep things side by side." }] }] },
+        { id: "side-right", type: "layout_column", children: [{ id: "side-right-text", type: "paragraph", content: [{ text: "Type /columns to make some. In a narrow window they stack." }] }] },
+      ],
+    },
+    { id: "last", type: "paragraph", content: [] },
   ],
 };
 

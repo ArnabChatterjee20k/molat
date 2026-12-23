@@ -38,6 +38,9 @@ export const defaultSchemaSpec: SchemaSpec = {
     callout: { kind: "container", children: flowBlocks, attrs: { tone: { default: "note", validate: isWord } } },
     // Its first child is the title: see toggle.ts.
     toggle: { kind: "container", children: flowBlocks },
+    // Two to four columns side by side: see columns.ts. Only at the top level, so never one in another.
+    column_layout: { kind: "container", children: ["layout_column"] },
+    layout_column: { kind: "container", children: flowBlocks },
     bullet_list: { kind: "container", children: ["list_item"], list: true },
     ordered_list: {
       kind: "container",
@@ -98,7 +101,7 @@ export const defaultSchemaSpec: SchemaSpec = {
     hard_break: {},
     mention: { attrs: { id: requiredString, label: optionalString } },
   },
-  topLevel: flowBlocks,
+  topLevel: [...flowBlocks, "column_layout"],
   defaultBlock: "paragraph",
 };
 

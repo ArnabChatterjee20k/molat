@@ -122,6 +122,7 @@ else console.error(result.error.code, result.error.fix);</pre>
 <tr><td data-label="Block or mark">toggle</td><td data-label="Markdown"><code>&lt;details&gt;</code> with the title in <code>&lt;summary&gt;</code>, a blank line, the blocks it hides, a blank line and <code>&lt;/details&gt;</code></td></tr>
 <tr><td data-label="Block or mark">table_of_contents</td><td data-label="Markdown"><code>[TOC]</code> alone on a line. The list itself is never stored: the editor and every export make it from the headings</td></tr>
 <tr><td data-label="Block or mark">image</td><td data-label="Markdown"><code>![alt](src "title")</code>; with a size, a place in the column or a caption, <code>&lt;img src="…" width="320"&gt;</code> with <code>align</code> and <code>caption</code> in its <code>data-attrs</code></td></tr>
+<tr><td data-label="Block or mark">column_layout</td><td data-label="Markdown">the fallback syntax: <code>&lt;!-- block:column_layout --&gt;</code> around a <code>&lt;!-- block:layout_column --&gt;</code> for each one, so other tools show their text one after the other</td></tr>
 <tr><td data-label="Block or mark">task list</td><td data-label="Markdown"><code>- [ ] </code> and <code>- [x] </code></td></tr>
 <tr><td data-label="Block or mark">code block, horizontal rule</td><td data-label="Markdown">fenced with backticks (info string is the language), <code>---</code></td></tr>
 <tr><td data-label="Block or mark">table</td><td data-label="Markdown">a GFM pipe table when GFM can hold all of it; otherwise the fallback syntax</td></tr>
