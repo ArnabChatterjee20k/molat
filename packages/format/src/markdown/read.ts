@@ -10,7 +10,7 @@ import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, ParagraphNode, PhrasingNode, RootNode, TableNode, TextNode } from "./syntax.ts";
-import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
+import { mark, markKey, normalizeReadInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { endsInOpenSummary, pairDetails } from "./details.ts";
 import { markOfElement, readJsonObject, readTag } from "../tags.ts";
@@ -412,7 +412,7 @@ class MarkdownReader {
     const tagMarks = (): Mark[] => (openTagMarks ??= uniqueMarks(tagStack.flatMap((entry) => (entry.mark ? [entry.mark] : []))));
     /**
      * The marks of a run: its Markdown marks, then the open tags' marks. Runs under the same marks
-     * share one array, so normalizeInlines keys the set once instead of once per run.
+     * share one array, so normalizeReadInlines keys the set once instead of once per run.
      */
     let lastRun: { marksKey: string; tagMarks: Mark[]; all: Mark[] } | undefined;
     const runMarks = (marks: readonly Mark[]): Mark[] => {
@@ -499,7 +499,7 @@ class MarkdownReader {
       const { name, attribs } = tag;
       if (name === "br") {
         endRun();
-        content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+        content.push(withMarks({ type: "hard_break" }, runMarks(marks)));
       } else if (name === "img") {
         const extra = readJsonObject(attribs["data-attrs"]) ?? {};
         for (const key of ["width", "height"] as const) {
@@ -512,7 +512,7 @@ class MarkdownReader {
         const attrs = readJsonObject(attribs["data-attrs"]);
         const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
         endRun();
-        content.push(withMarks(atom, [...marks, ...tagMarks()]));
+        content.push(withMarks(atom, runMarks(marks)));
         if (!/\/>$/.test(value.trim())) atomDepth = 1;
       } else if (!voidElements.has(name) && !/\/>$/.test(value.trim()) && tagStack.length < maxDepth) {
         // Void and self-closed tags never hold text, so they don't open. Past maxDepth open tags,
@@ -542,7 +542,7 @@ class MarkdownReader {
         case "inlineMath":
           if (atomDepth > 0) return;
           endRun();
-          content.push(withMarks({ type: "math", attrs: { tex: node.value } }, [...marks, ...tagMarks()]));
+          content.push(withMarks({ type: "math", attrs: { tex: node.value } }, runMarks(marks)));
           return;
         case "inlineCode":
           return pushText(node.value, [...marks, mark("code")]);
@@ -555,7 +555,7 @@ class MarkdownReader {
         case "break":
           if (atomDepth === 0) {
             endRun();
-            content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+            content.push(withMarks({ type: "hard_break" }, runMarks(marks)));
           }
           return;
         case "link":
@@ -570,7 +570,7 @@ class MarkdownReader {
     };
     this.withoutSeparators(nodes).forEach((node) => walk(node, []));
     endRun();
-    return names ? { content: normalizeInlines(content), images, names } : { content: normalizeInlines(content), images };
+    return names ? { content: normalizeReadInlines(content), images, names } : { content: normalizeReadInlines(content), images };
   }
 }
 

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { DomHandler } from "domhandler";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import type { Block } from "@molat/engine";
 import { fromHTML, fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
@@ -143,6 +144,32 @@ describe("maxWork for HTML", () => {
     expect(read(html, needed - 1)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
+  test.each([
+    ["text", "<p>"],
+    ["a list item", "<ul><li>"],
+    ["a table cell", "<table><tr><td>"],
+  ])("short runs under many marks in %s are refused before most of them are in the tree", (_, start) => {
+    const added = vi.spyOn(DomHandler.prototype, "onopentag");
+    const marks = Array.from({ length: 150 }, (_, i) => `<span data-mark="m${i}">`).join("");
+    const runs = "<i>x</i>".repeat(20_000);
+    const elementsOf = (html: string) => {
+      added.mockClear();
+      const { ok } = read(html, 100_000);
+      return { ok, elements: added.mock.calls.length };
+    };
+    try {
+      const all = elementsOf(start + runs);
+      expect(all.ok).toBe(true);
+      expect(all.elements).toBeGreaterThan(20_000);
+      // Each run costs its element and text and the 150 marks around it, so 100,000 is reached within 700 of them.
+      const refused = elementsOf(start + marks + runs);
+      expect(refused.ok).toBe(false);
+      expect(refused.elements).toBeLessThan(150 + 700);
+    } finally {
+      added.mockRestore();
+    }
+  });
+
   test("is not limited by default", () => {
     expect(fromHTML("<p>x</p>".repeat(20_000), schema).ok).toBe(true);
   });
@@ -157,6 +184,42 @@ describe("maxWork for HTML", () => {
     const { result, ms } = timed(() => read(html, 400_000));
     expect(ms).toBeLessThan(budget);
     expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+});
+
+describe("text and atoms under many marks", () => {
+  const under = (count: number, pieces: string) => Array.from({ length: count }, (_, i) => `<span data-mark="m${i}">`).join("") + pieces;
+  const pieces: [string, string][] = [
+    ["text and line breaks", "x<br>".repeat(8_000)],
+    ["images", 'x<img src="https://a.b/c.png">'.repeat(8_000)],
+    ["mentions", `x<span data-atom="mention" data-attrs='{"id":"a"}'></span>`.repeat(8_000)],
+    ["list items", "<ul><li>" + "x<li>".repeat(8_000)],
+    ["elements written the same", '<i style="color:red">x</i>y'.repeat(4_000)],
+    ["elements with a mark each", Array.from({ length: 2_500 }, (_, i) => `<span data-mark="q${i}">x</span>y`).join("")],
+  ];
+  test.each(pieces.flatMap(([name, html]) => [90, 150].map((count): [number, string, string] => [count, name, html])))("%i marks around %s read within budget", (count, _name, html) => {
+    const { result, ms } = timed(() => fromHTML(under(count, html), schema, { maxLength: 1_000_000 }));
+    expect(result.ok).toBe(true);
+    expect(ms).toBeLessThan(budget);
+  });
+
+  test.each([
+    ["line breaks", "x<br>"],
+    ["mentions", `x<span data-atom="mention" data-attrs='{"id":"a"}'></span>`],
+    ["formulas", "x $a$ "],
+  ])("90 marks around 8,000 %s in Markdown read within budget", (_, piece) => {
+    const { result, ms } = timed(() => fromMarkdown(under(90, piece.repeat(8_000)), schema, { maxLength: 1_000_000, ...noWorkLimit }));
+    expect(result.ok).toBe(true);
+    expect(ms).toBeLessThan(budget);
+  });
+
+  test("every piece keeps all its marks", () => {
+    const result = fromHTML(under(90, "x<br><i>y</i><i>z</i>"), schema);
+    const [text, lineBreak, italic] = result.ok ? result.value.blocks[0]!.content! : [];
+    expect(text!.marks).toHaveLength(90);
+    expect(lineBreak!.marks).toEqual(text!.marks);
+    expect(italic).toMatchObject({ text: "yz" });
+    expect(italic!.marks!.map((m) => m.type).sort()).toEqual([...text!.marks!.map((m) => m.type), "italic"].sort());
   });
 });
 

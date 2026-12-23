@@ -1,0 +1,256 @@
+// Undoing a suggested paste or drag after someone took away the text it struck: the copy it made is then all that is
+// left of those words, and stays (#1120).
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { applyTransaction, createState, discardHistoryStep, findBlockSuggestions, findSuggestions, runCommand, textBlocks } from "../src/index.ts";
+import type { Actor, AppliedTransaction, Block, EditorState, Operation, Result, Transaction } from "../src/index.ts";
+import { contentLength, contentText } from "../src/inline.ts";
+import { replay } from "../src/commands.ts";
+import { createSuggestionMode } from "../src/suggest.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+
+const ann: Actor = { kind: "user", id: "ann" };
+const ben: Actor = { kind: "user", id: "ben" };
+const ways = (["auto", "mapped"] as const).flatMap((path) => (["one shared history", "a history each"] as const).map((sharing) => [path, sharing] as const));
+type Way = (typeof ways)[number];
+type Place = readonly [line: number, offset: number];
+
+const line = (id: string, text: string, isBold = false): Block => ({ id, type: "paragraph", content: [{ text, ...(isBold ? { marks: [{ type: "bold" }] } : {}) }] });
+const code = (id: string, text: string): Block => ({ id, type: "code_block", content: [{ text }] });
+const list = (id: string, ...lines: Block[]): Block => ({ id, type: "bullet_list", children: lines.map((child, i) => ({ id: `${id}-item${i}`, type: "list_item", children: [child] })) });
+const boldList = () => list("list", line("a", "0123", true), line("b", "4567"));
+/** Bold can't go in code, so what follows the caret in a bold line is struck there and copied after this. */
+const listAndCode = [list("l", line("x", "A")), code("c", "B")];
+
+const names: Readonly<Record<string, string>> = { bullet_list: "list", list_item: "item", code_block: "code" };
+/** The document in one line, with struck text in brackets. */
+const shown = (blocks: readonly Block[]): string =>
+  blocks.map((block) => {
+    if (block.children) return `${names[block.type]}(${shown(block.children)})`;
+    const text = (block.content ?? []).map((inline) => (inline.marks?.some(({ type }) => type === "deletion") ? `[${contentText([inline])}]` : contentText([inline]))).join("");
+    return block.type === "code_block" ? `code(${text})` : text || "_";
+  }).join(" ");
+
+function must<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value;
+}
+
+class Session {
+  private readonly path: Way[0];
+  private readonly states: EditorState[];
+  private time = 0;
+
+  constructor([path, sharing]: Way, ...blocks: Block[]) {
+    this.path = path;
+    this.states = (sharing === "a history each" ? [ann, ben] : [ann]).map(() => createState({ doc: { blocks } }));
+  }
+
+  private indexOf(who: Actor): number {
+    return this.states.length > 1 && who === ben ? 1 : 0;
+  }
+
+  state(who: Actor = ann): EditorState {
+    return this.states[this.indexOf(who)]!;
+  }
+
+  get shown(): string {
+    const [mine, ...others] = this.states.map(({ doc }) => shown(doc.blocks));
+    for (const theirs of others) expect(theirs).toBe(mine);
+    return mine!;
+  }
+
+  at([index, offset]: Place): { blockId: string; offset: number } {
+    return { blockId: [...textBlocks(this.state().doc)][index]!.id, offset };
+  }
+
+  /** Runs a command with a selection, as a suggestion or directly. False when it doesn't apply there. */
+  run(who: Actor, how: "suggests" | "does", command: string, args?: Readonly<Record<string, unknown>>, from: Place = [0, 0], to: Place = from): boolean {
+    const selected = must(applyTransaction(this.state(who), { ops: [], actor: who, selectionAfter: { kind: "text", anchor: this.at(from), head: this.at(to) } })).state;
+    const result = runCommand(selected, command, args, who, { time: (this.time += 5000), ...(how === "suggests" ? { suggesting: createSuggestionMode(who, null) } : {}) });
+    if (result.ok) this.share(who, result.value);
+    return result.ok;
+  }
+
+  /** Accepts or rejects every suggestion, or with `only` one of them. */
+  resolve(who: Actor, command: "acceptSuggestions" | "rejectSuggestions", only?: number): boolean {
+    const { doc } = this.state(who);
+    const ids = [...new Set([...findSuggestions(doc).map(({ id }) => id), ...findBlockSuggestions(doc).map(({ suggestion }) => suggestion)])];
+    return ids.length > 0 && this.run(who, "does", command, { suggestions: only === undefined ? ids : [ids[only % ids.length]] });
+  }
+
+  /** Undoes or redoes, or drops a step that no longer applies, as the editor does. */
+  replay(who: Actor, mode: "undo" | "redo"): "done" | "refused" | "nothing" {
+    const result = replay(this.state(who), who, mode, { time: (this.time += 5000) }, this.path);
+    if (result.ok) {
+      this.share(who, result.value);
+      return "done";
+    }
+    if (result.error.code === `nothing_to_${mode}`) return "nothing";
+    expect(result.error.code).toBe(`${mode}_conflict`);
+    this.states[this.indexOf(who)] = discardHistoryStep(this.state(who), who, mode);
+    return "refused";
+  }
+
+  private share(who: Actor, { state, transaction }: AppliedTransaction): void {
+    const mine = this.indexOf(who);
+    this.states.forEach((other, i) => {
+      this.states[i] = i === mine ? state : must(applyTransaction(other, { ops: (transaction as Transaction).ops, actor: who, addToHistory: false }, { time: this.time, origin: "remote" })).state;
+    });
+  }
+}
+
+describe.each(ways)("undoing a suggested change that copied text (%s, %s)", (...way) => {
+  const pasted = () => {
+    const session = new Session(way, boldList());
+    session.run(ann, "suggests", "insertContent", { blocks: listAndCode }, [0, 1]);
+    expect(session.shown).toBe("list(item(0[123]) item(A) item(code(B123)) item(4567))");
+    return session;
+  };
+
+  it("leaves what is left of the copy when someone deleted the struck text and part of the copy", () => {
+    const session = pasted();
+    session.run(ben, "does", "deleteBackward", undefined, [0, 1], [2, 3]);
+    expect(session.shown).toBe("list(item(03) item(4567))");
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("list(item(03) item(4567))");
+  });
+
+  it("leaves the rest of the line in the pasted code once the paste was accepted", () => {
+    const session = pasted();
+    session.resolve(ben, "acceptSuggestions");
+    expect(session.shown).toBe("list(item(0) item(A) item(code(B123)) item(4567))");
+    expect(session.replay(ann, "undo")).toBe("done");
+    expect(session.shown).toBe("list(item(0) item(code(123)) item(4567))");
+  });
+
+  it("leaves only the part of the copy whose original is gone", () => {
+    const session = pasted();
+    session.run(ben, "does", "deleteBackward", undefined, [0, 2], [0, 3]);
+    expect(session.shown).toBe("list(item(0[13]) item(A) item(code(B123)) item(4567))");
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("list(item(013) item(code(2)) item(4567))");
+  });
+
+  it("takes the whole paste back while the struck text is there, or is there again", () => {
+    const session = pasted();
+    session.run(ben, "does", "insertText", { text: "x" }, [0, 0]);
+    session.resolve(ben, "acceptSuggestions");
+    session.replay(ben, "undo");
+    expect(session.replay(ann, "undo")).toBe("done");
+    expect(session.shown).toBe("list(item(x0123) item(4567))");
+  });
+
+  it("leaves the copy of a paste that was undone and redone before it was accepted", () => {
+    const session = pasted();
+    session.replay(ann, "undo");
+    session.replay(ann, "redo");
+    session.resolve(ben, "acceptSuggestions");
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("list(item(0) item(code(123)) item(4567))");
+  });
+
+  it("leaves dragged text where it went once the drag was accepted", () => {
+    const session = new Session(way, line("a", "0123"), line("b", "4567"), line("c", "89"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([1, 2]), to: session.at([2, 1]) });
+    expect(session.shown).toBe("0[123] [45]67 8123 459");
+    session.resolve(ben, "acceptSuggestions");
+    expect(session.shown).toBe("067 8123 459");
+    session.replay(ann, "undo");
+    expect(session.shown.replace(/[^0-9]/g, "")).toBe("0678123459");
+  });
+
+  it("leaves whole dragged lines where they went once the drag was accepted", () => {
+    const session = new Session(way, line("a", "01"), line("b", "23"), line("c", "45"), line("d", "67"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([2, 1]), to: session.at([3, 1]) });
+    session.resolve(ben, "acceptSuggestions");
+    session.replay(ann, "undo");
+    expect([...session.shown.replace(/[^0-9]/g, "")].sort().join("")).toBe("01234567");
+  });
+
+  it("takes back a word typed over another with the same letters", () => {
+    const session = new Session(way, line("a", "a cat"));
+    session.run(ann, "suggests", "insertText", { text: "cats" }, [0, 2], [0, 5]);
+    session.resolve(ben, "acceptSuggestions");
+    expect(session.shown).toBe("a cats");
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("a ");
+  });
+});
+
+const fraction = fc.nat(99).map((n) => n / 100);
+const stepArb = fc.record({
+  who: fc.constantFrom(ann, ben),
+  kind: fc.constantFrom("paste", "drag", "delete", "delete", "type", "accept", "accept", "reject", "undo", "undo", "undo", "redo"),
+  which: fc.nat(99),
+  from: fc.tuple(fraction, fraction),
+  to: fc.tuple(fraction, fraction),
+  caret: fc.tuple(fraction, fraction),
+});
+const pastes: readonly (readonly Block[])[] = [listAndCode, [line("x", "A"), code("c", "B")], [code("c", "B")], [line("x", "A"), line("y", "B")], [line("x", "A"), { id: "r", type: "horizontal_rule" }]];
+
+it("never takes the last of the original text away with an undo, whatever two people suggest, accept, reject and take back", () => {
+  fc.assert(
+    fc.property(fc.constantFrom(...ways), fc.boolean(), fc.boolean(), fc.array(stepArb, { minLength: 3, maxLength: 9 }), (way, inList, isBold, steps) => {
+      const lines = [line("a", "0123", isBold), line("b", "4567")];
+      const session = new Session(way, ...(inList ? [list("list", ...lines)] : lines));
+      const place = ([index, offset]: readonly [number, number]): Place => {
+        const all = [...textBlocks(session.state().doc)];
+        const at = Math.floor(index * all.length);
+        return [at, Math.floor(offset * (contentLength(all[at]!.content!) + 1))];
+      };
+      for (const { who, kind, which, from, to, caret } of steps) {
+        if (kind === "paste") session.run(who, "suggests", "insertContent", { blocks: pastes[which % pastes.length] }, place(from));
+        else if (kind === "drag") session.run(who, "suggests", "moveContent", { anchor: session.at(place(from)), head: session.at(place(to)), to: session.at(place(caret)) });
+        else if (kind === "delete") session.run(who, "does", "deleteBackward", undefined, place(from), place(to));
+        else if (kind === "type") session.run(who, "does", "insertText", { text: "x" }, place(from));
+        else if (kind === "accept" || kind === "reject") session.resolve(who, `${kind}Suggestions`, which % 2 ? which : undefined);
+        else {
+          const before = session.shown;
+          session.replay(who, kind);
+          const after = session.shown;
+          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) expect(after, `${before} → ${after} (${way.join(", ")})`).toContain(letter);
+        }
+      }
+    }),
+    { numRuns: propertyRuns() },
+  );
+});
+
+/** A line that a paste struck in `pieces`, with a copy of each in code: text others struck before is left between them. */
+function struckInPieces(pieces: number): EditorState {
+  const struck = { type: "deletion", attrs: { suggestion: "s", author: { kind: "user", id: "cem" } } };
+  const content = Array.from({ length: 2 * pieces }, (_, i) => (i % 2 ? { text: "-", marks: [struck] } : { text: "ab", marks: [{ type: "bold" }] }));
+  const session = new Session(["auto", "one shared history"], { id: "a", type: "paragraph", content });
+  expect(session.run(ann, "suggests", "insertContent", { blocks: [line("x", "A"), code("c", "B")] })).toBe(true);
+  return session.state();
+}
+
+const lineTexts = (state: EditorState) => [...textBlocks(state.doc)].map((block) => contentText(block.content!));
+
+it("undoes a paste that struck a line in thousands of pieces, after someone typed in it, in time", () => {
+  const { state } = must(applyTransaction(struckInPieces(4_000), { ops: [{ type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "x" }] }], actor: ben }));
+  const { ms, value } = timeFastest(() => replay(state, ann, "undo", {}));
+  expect(lineTexts(must(value).state)).toEqual(["x" + "ab-".repeat(4_000)]);
+  expect(ms).toBeLessThan(timeBudgetMs());
+});
+
+it("leaves hundreds of letters that were deleted one by one where the paste copied them, in time", () => {
+  // The pasted "A" comes first, so these are the letters "a".
+  const ops = Array.from({ length: 200 }, (_, i): Operation => ({ type: "remove_inline", blockId: "a", offset: 3 * (199 - i) + 1, length: 1 }));
+  const { state } = must(applyTransaction(struckInPieces(400), { ops, actor: ben }));
+  const { ms, value } = timeFastest(() => replay(state, ann, "undo", {}));
+  expect(lineTexts(must(value).state)).toEqual(["b-".repeat(200) + "ab-".repeat(200), "a".repeat(200)]);
+  expect(ms).toBeLessThan(timeBudgetMs());
+});
+
+it("suggests dragging a line that is struck in thousands of places, in time", () => {
+  const struck = { type: "deletion", attrs: { suggestion: "s", author: { kind: "user", id: "cem" } } };
+  const content = Array.from({ length: 4_000 }, (_, i) => (i % 2 ? { text: "-", marks: [struck] } : { text: "ab" }));
+  const state = createState({ doc: { blocks: [{ id: "a", type: "paragraph", content }, line("b", "01")] } });
+  const drag = { anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: contentLength(content) }, to: { blockId: "b", offset: 1 } };
+  const { ms, value } = timeFastest(() => runCommand(state, "moveContent", drag, ann, { suggesting: createSuggestionMode(ann, null) }));
+  expect(lineTexts(must(value).state)).toEqual(["ab-".repeat(2_000), `0${"ab".repeat(2_000)}1`]);
+  expect(ms).toBeLessThan(timeBudgetMs());
+});
