@@ -3,15 +3,18 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "The live demo on the landing page: the real editor, with a scripted agent writing into the same document.",
+  "description": "The live pieces of the landing page: the real editor on the first screen and in each section, with a scripted agent.",
   "scripts": {
     "build": "vite build",
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@molat/charts": "*",
+    "@molat/convert": "*",
     "@molat/elements": "*",
     "@molat/engine": "*",
     "@molat/format": "*",
+    "@molat/pdf": "*",
     "@molat/sync": "*",
     "@molat/view": "*",
     "y-protocols": "^1.0.6",
