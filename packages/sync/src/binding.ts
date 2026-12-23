@@ -1079,10 +1079,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * in its attributes are written as records on the content's ids, the rest as formatting.
    */
   const edit = ({ key, text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
-    const { formatting, writes } = splitReviewMarks(delta);
+    // One that moves past or deletes nothing would still cut an emoji in the segments, and not in the Y.Text.
+    const ops = delta.filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0));
+    const { formatting, writes } = splitReviewMarks(ops);
     const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
     // Yjs cuts its string wherever a retain ends. Without the review marks, that can be between the halves of an emoji.
-    const changes = joinedRetains(formatting.filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0)));
+    const changes = joinedRetains(formatting);
     const plainAt = plainInsertAt(changes, !text._hasFormatting);
     if (plainAt !== undefined) {
       // Only boundaries and end markers at one place (a split), or typing without marks: Yjs finds the place through its
@@ -1113,7 +1115,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     if (mayMoveFormatEnds(text, changes, Y.getState(ydoc.store, ydoc.clientID) - clockBefore)) ydoc.transact((transaction) => ownFormatEnds(transaction, text, changes, clockBefore));
     writeReviewMarks(text, writes, clockBefore, firstInsertAt(changes));
-    const change = segments.apply(delta);
+    const change = segments.apply(ops);
     let runs = editedRuns.get(key);
     if (runs === undefined) editedRuns.set(key, (runs = []));
     runs.push({ first: segments.at(change.from), next: segments.at(change.to) });

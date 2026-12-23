@@ -145,6 +145,19 @@ describe("edits of one text written together", () => {
     }
   });
 
+  it("read back what is stored after removing nothing in the middle of an emoji", () => {
+    const seed = seeded([[{ text: `${emoji}a` }]]);
+    const ops: Operation[] = [
+      { type: "remove_inline", blockId: "p0", offset: 1, length: 0 },
+      { type: "insert_inline", blockId: "p0", offset: 1, inlines: [{ text: "x" }] },
+      { type: "remove_inline", blockId: "p0", offset: 1, length: 1 },
+    ];
+    const [together, apart] = [copyOf(seed, 1), copyOf(seed, 1)];
+    write(together, [ops]);
+    write(apart, ops.map((op) => [op]));
+    expect(read(together)).toEqual(read(apart));
+  });
+
   it("keep every offset the writer's editor has, and store no half of an emoji", () => {
     fc.assert(
       fc.property(fc.array(contentArb, { minLength: 1, maxLength: 3 }), fc.array(stepArb, { minLength: 2, maxLength: 20 }), (contents, steps) => {
