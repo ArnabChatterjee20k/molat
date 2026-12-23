@@ -153,3 +153,49 @@ test("a selection extended just before someone else's Enter still covers the sam
   await page.keyboard.press("Backspace");
   expect(await docText(page)).toBe("o\ntwo");
 });
+
+const wordKeys = { Backspace: "ControlOrMeta+Backspace", Delete: "ControlOrMeta+Delete" } as const;
+
+for (const key of ["Backspace", "Delete"] as const) {
+  test(`while suggesting, each Ctrl+${key} strikes one more word, and accepting gives what the same presses remove directly`, async ({ page, inputMode }) => {
+    // On a Mac these shortcuts delete to the end of the line, and Option deletes a word.
+    test.skip(process.platform === "darwin", "Ctrl deletes a word on Windows and Linux only");
+    const left: Record<string, string[]> = {};
+    for (const isSuggesting of [false, true]) {
+      await openPlain(page, inputMode);
+      await page.evaluate((on) => {
+        window.molat.controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 3, inlines: [{ text: " two, three four five six." }] }], actor: { kind: "user", id: "e2e" } });
+        window.molat.controller.run("setSuggesting", { on });
+      }, isSuggesting);
+      await select(page, ["p1", key === "Backspace" ? 29 : 0]);
+      const seen: string[] = [];
+      for (let press = 0; press < 5; press++) {
+        await page.keyboard.press(wordKeys[key]);
+        seen.push(await page.evaluate(() => {
+          const kept = window.molat.controller.doc.blocks[0]!.content!.filter((inline) => !inline.marks?.some((mark) => mark.type === "deletion"));
+          return kept.map((inline) => ("text" in inline ? inline.text : "")).join("");
+        }));
+      }
+      left[String(isSuggesting)] = seen;
+    }
+    expect(new Set(left.true).size).toBe(5);
+    // Punctuation beside struck text can be a press of its own; the words are the same.
+    if (inputMode === "editcontext") expect(left.true).toEqual(left.false);
+  });
+}
+
+test("while suggesting, Ctrl+Backspace after struck text takes the word before it", async ({ page, inputMode }) => {
+  test.skip(process.platform === "darwin", "Ctrl deletes a word on Windows and Linux only");
+  await openPlain(page, inputMode);
+  await page.evaluate(() => {
+    window.molat.controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 3, inlines: [{ text: " two three" }] }], actor: { kind: "user", id: "e2e" } });
+    window.molat.controller.run("setSuggesting", { on: true });
+  });
+  await select(page, ["p1", 8], ["p1", 13]);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("End");
+  await page.keyboard.press(wordKeys.Backspace);
+  await expect(page.locator("#editor del")).toHaveText(["two ", "three"]);
+  await page.keyboard.press(wordKeys.Backspace);
+  await expect(page.locator("#editor del").first()).toHaveText(/^one/);
+});
