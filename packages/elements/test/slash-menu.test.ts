@@ -65,6 +65,9 @@ describe("<molat-slash-menu>", () => {
       "horizontal_rule",
       "table_of_contents",
       "image",
+      "video_player",
+      "audio_player",
+      "file_download",
       "columns-2",
       "columns-3",
       "table",
@@ -347,7 +350,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
       element.blocks = [poll, quiet];
       return element;
     });
-    expect(new Set(session.values()).size).toBe(18);
+    expect(new Set(session.values()).size).toBe(21);
     await expectKeyboardWorks(session);
   });
 

@@ -1,21 +1,24 @@
 // Agent operations: read, search and version-checked edits with dry run, on plain JSON requests.
 // Requests come from agents over MCP, REST or in-process, so every field is checked before use.
 import { blockHash, topLevelHash } from "./block-hash.ts";
+import type { DocView } from "./doc-index.ts";
 import { createBlockId } from "./block-id.ts";
-import { findBlock, findPlace, viewOf } from "./doc-index.ts";
+import { runCommand } from "./commands.ts";
+import { findBlock, findPlace, peekBlock, peekSiblings, viewOf } from "./doc-index.ts";
 import { foldCase, textMatcher } from "./find-text.ts";
 import { holdsOnlyFormerPlaces, withoutFormerPlaces } from "./former-place.ts";
 import { contentLength, contentText, inlineAt } from "./inline.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
-import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, JsonValue } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, JsonValue, Mark } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { checkOffsets, checkOffsetsIn, runOperation, startRun } from "./apply-operation.ts";
 import { quotedId } from "./quoted-id.ts";
-import { pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
-import { applyTransaction, checkExpectedBlocks } from "./state.ts";
-import type { EditorState } from "./state.ts";
+import { COMMENT_MARK, isReviewId, isSuggestionMark, MAX_REVIEW_ID_LENGTH, pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
+import { addEdit, applyTransaction, checkExpectedBlocks, finishDraft, startDraft } from "./state.ts";
+import type { AppliedTransaction, EditorState } from "./state.ts";
+import { createSuggestionMode, suggestionUnsupported } from "./suggest.ts";
 import { isInsidePair, wellFormed } from "./well-formed.ts";
 
 /** Caps on one agent request. Larger requests fail with `too_large` before any work is done. */
@@ -127,14 +130,31 @@ interface EditBase {
   readonly dryRun?: boolean;
 }
 
+interface SuggestableEdit extends EditBase {
+  /**
+   * Make the edit a suggestion by the agent, which someone accepts or rejects, as an editor in suggestion mode does.
+   * Text and blocks suggested for removal stay in place until then, so the later ops of a patch still count them.
+   * Formatting can't be suggested (`suggestion_unsupported`).
+   */
+  readonly suggest?: boolean;
+}
+
 /** An edit an agent asks for. */
 export type AgentEdit =
-  | (EditBase & { readonly kind: "insert"; readonly at: InsertPlace; readonly blocks: readonly BlockInput[] })
-  | (EditBase & {
+  | (SuggestableEdit & { readonly kind: "insert"; readonly at: InsertPlace; readonly blocks: readonly BlockInput[] })
+  | (SuggestableEdit & {
       /** Replaces [from, to) of one text block (default: all of it) with `text` or `content`. `text` takes the marks of the first replaced unit, except `insertion` and `deletion`. */
       readonly kind: "replace"; readonly blockId: BlockId; readonly from?: number; readonly to?: number; readonly text?: string; readonly content?: readonly Inline[];
     })
-  | (EditBase & { readonly kind: "patch"; readonly ops: readonly Operation[] });
+  | (SuggestableEdit & { readonly kind: "patch"; readonly ops: readonly Operation[] })
+  | (EditBase & {
+      /** Anchors the comment thread `thread` on [from, to) of one text block (default: all of it). What the thread says is kept beside the document. Undo leaves the anchor. */
+      readonly kind: "comment"; readonly blockId: BlockId; readonly from?: number; readonly to?: number; readonly thread: string;
+    })
+  | (EditBase & {
+      /** Accepts or rejects pending suggestions (on text and on blocks) by id, in one step. Needs the hash of every block that changes. */
+      readonly kind: "resolve"; readonly suggestions: readonly string[]; readonly accept: boolean;
+    });
 
 export interface AgentEditResult {
   /** The transaction as applied, with every op's "filled in by apply" fields set. */
@@ -145,6 +165,8 @@ export interface AgentEditResult {
   readonly blocks: readonly AgentBlock[];
   readonly rootHash: string;
   readonly dryRun: boolean;
+  /** For an edit with `suggest`: the ids of the suggestions it made or added to. */
+  readonly suggestions?: readonly string[];
 }
 
 function invalidRequest(message: string, fix: string, details?: Readonly<Record<string, unknown>>) {
@@ -237,22 +259,26 @@ function withStoredIndexes(state: EditorState, ops: readonly unknown[]): readonl
     if ((op.type === "insert_block" || op.type === "move_block") && Number.isInteger(op.index)) {
       const parent = typeof op.parentId === "string" ? findBlock(run.view.doc, op.parentId) : undefined;
       const siblings = (op.parentId === null || op.parentId === undefined ? run.view.doc.blocks : (parent?.children ?? []));
-      out[i] = { ...op, index: storedIndex(op.type === "move_block" ? siblings.filter((block) => block.id !== op.blockId) : siblings, op.index as number) };
+      out[i] = { ...op, index: storedIndex(siblings, op.index as number, op.type === "move_block" ? op.blockId : undefined) };
     }
     if (!runOperation(run, out[i] as Operation).ok) return out;
   }
   return out;
 }
 
-/** The index among all of `siblings` of the `index`-th one a read shows; past the last of those, the end. */
-function storedIndex(siblings: readonly Block[], index: number): number {
+/** The index among all of `siblings` of the `index`-th one a read shows; past the last of those, the end. `without`: a block to leave out, as a move counts its new place without the block it moves. */
+function storedIndex(siblings: readonly Block[], index: number, without?: unknown): number {
   let left = index;
-  for (let i = 0; i < siblings.length; i++) {
-    if (holdsOnlyFormerPlaces(siblings[i]!)) continue;
-    if (left === 0) return i;
-    left--;
+  let stored = 0;
+  for (const block of siblings) {
+    if (block.id === without) continue;
+    if (!holdsOnlyFormerPlaces(block)) {
+      if (left === 0) return stored;
+      left--;
+    }
+    stored++;
   }
-  return siblings.length + left;
+  return stored + left;
 }
 
 /** One block as `readDoc` gives it, or undefined when the doc has no such block. */
@@ -533,12 +559,10 @@ function planInsert(doc: Doc, request: Record<string, unknown>): Result<Operatio
   return ok(ops);
 }
 
-function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operation[]> {
-  const { blockId, from, to, text, content } = request;
-  if (typeof blockId !== "string") return invalidRequest("blockId must be a block id.", "Pass the id of the text block to change.");
-  if ((text === undefined) === (content === undefined)) return invalidRequest("Pass exactly one of text or content.", "Use text for plain text, or content for inlines with marks and atoms.");
-  if (text !== undefined && typeof text !== "string") return invalidRequest("text must be a string.", "Pass the new text.");
-  if (content !== undefined && !Array.isArray(content)) return invalidRequest("content must be a list of inlines.", "Use { text, marks? } runs and { type, attrs? } atoms.");
+/** The text block and the range [from, to) in it that a request names; all of the block when it gives no offsets. */
+function textRangeOf(doc: Doc, request: Record<string, unknown>): Result<{ readonly block: Block; readonly content: readonly Inline[]; readonly start: number; readonly end: number }> {
+  const { blockId, from, to } = request;
+  if (typeof blockId !== "string") return invalidRequest("blockId must be a block id.", "Pass the id of a text block.");
   const block = findBlock(doc, blockId);
   if (!block) return fail("block_not_found", `No block with id ${quotedId(blockId)}.`, "Read the document again to get current block ids.", { blockId });
   if (!block.content) return fail("not_a_text_block", `Block ${quotedId(blockId)} holds no inline content.`, "Target a text block, or use patch for other blocks.", { blockId });
@@ -549,11 +573,22 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operati
     return fail("offset_out_of_range", `The range [${shown(start)}, ${shown(end)}) is outside block ${quotedId(blockId)} (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
   }
   const inside = checkOffsetsIn(viewOf(doc), block, [["from", start], ["to", end]]);
-  if (!inside.ok) return inside;
+  return inside.ok ? ok({ block, content: block.content, start, end }) : inside;
+}
+
+function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operation[]> {
+  const { text, content } = request;
+  if ((text === undefined) === (content === undefined)) return invalidRequest("Pass exactly one of text or content.", "Use text for plain text, or content for inlines with marks and atoms.");
+  if (text !== undefined && typeof text !== "string") return invalidRequest("text must be a string.", "Pass the new text.");
+  if (content !== undefined && !Array.isArray(content)) return invalidRequest("content must be a list of inlines.", "Use { text, marks? } runs and { type, attrs? } atoms.");
+  const range = textRangeOf(doc, request);
+  if (!range.ok) return range;
+  const { start, end } = range.value;
+  const blockId = range.value.block.id;
   let inlines: readonly Inline[];
   if (typeof text === "string") {
     // Formatting and comment anchors carry over; a suggestion on the old text never claims the new text.
-    const marks = start < end ? withoutSuggestionMarks(inlineAt(block.content, start)?.marks ?? []) : undefined;
+    const marks = start < end ? withoutSuggestionMarks(inlineAt(range.value.content, start)?.marks ?? []) : undefined;
     inlines = text === "" ? [] : [{ text, ...(marks && marks.length > 0 ? { marks } : {}) }];
   } else {
     inlines = content as readonly Inline[];
@@ -564,22 +599,147 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operati
   return ok(ops);
 }
 
+function planComment(doc: Doc, request: Record<string, unknown>): Result<Operation[]> {
+  if (!isReviewId(request.thread)) return invalidRequest("thread must be a comment thread id.", `Pass 1 to ${MAX_REVIEW_ID_LENGTH} letters, digits, "_" or "-".`);
+  const range = textRangeOf(doc, request);
+  if (!range.ok) return range;
+  const { block, start, end } = range.value;
+  if (start === end) return fail("empty_range", `There is no text to comment on in [${start}, ${end}) of block ${quotedId(block.id)}.`, "Pass a range that holds text.", { blockId: block.id, from: start, to: end });
+  return ok([{ type: "add_mark", blockId: block.id, from: start, to: end, mark: { type: COMMENT_MARK, attrs: { thread: request.thread } } }]);
+}
+
+/** The keys a suggested op needs: what it addresses, and everything inside a block it suggests removing. */
+function keysOfSuggested(view: DocView, op: Record<string, unknown>): unknown[] {
+  const keys = addressedBy(op);
+  const removed = op.type === "remove_block" && typeof op.blockId === "string" ? peekBlock(view, op.blockId) : undefined;
+  const stack = [...(removed?.children ?? [])];
+  while (stack.length > 0 && keys.length <= agentLimits.expectedBlocks) {
+    const block = stack.pop()!;
+    if (!holdsOnlyFormerPlaces(block)) keys.push(block.id);
+    for (const child of block.children ?? []) stack.push(child);
+  }
+  return keys;
+}
+
+/**
+ * Makes ops as suggestions by `actor`, one after the other, as an editor in suggestion mode does. A patch's
+ * indexes count the blocks a read shows at that point, and its hashes are checked before anything is reported.
+ */
+function suggestOps(state: EditorState, ops: readonly unknown[], base: Omit<Transaction, "ops">, kind: "insert" | "replace" | "patch", dryRun: boolean): Result<AppliedTransaction> {
+  const mode = createSuggestionMode(base.actor, null);
+  const draft = startDraft(state, base.actor);
+  draft.suggest = mode;
+  const created = new Set<string>();
+  const keys: unknown[] = [];
+  let failure: Result | undefined;
+  for (let index = 0; index < ops.length; index++) {
+    const asked = ops[index];
+    if (!isPlainObject(asked)) {
+      failure ??= invalidRequest(`Operation ${index} must be an object.`, "See the Operation type.", { opIndex: index });
+      continue;
+    }
+    let op: Record<string, unknown> = asked;
+    if (kind === "patch") {
+      const { view } = draft.run;
+      for (const key of failure ? addressedBy(op) : keysOfSuggested(view, op)) if (typeof key !== "string" || !created.has(key)) keys.push(key);
+      if (keys.length > ops.length * 2 + agentLimits.expectedBlocks) return tooLargeInside();
+      createdBy(op, created);
+      if ((op.type === "insert_block" || op.type === "move_block") && Number.isInteger(op.index)) {
+        const siblings = peekSiblings(view, typeof op.parentId === "string" ? op.parentId : null);
+        op = { ...op, index: storedIndex(siblings, op.index as number, op.type === "move_block" ? op.blockId : undefined) };
+      }
+    }
+    if (failure) continue;
+    // The new text of a replacement goes after the old text, which stays until the suggestion is accepted.
+    if (kind === "replace" && index > 0 && op.type === "insert_inline") {
+      const before = ops[index - 1] as { readonly length: number };
+      op = { ...op, offset: (op.offset as number) + before.length - mode.removedCount };
+    }
+    const isFormatting = op.type === "add_mark" || op.type === "remove_mark";
+    const made = isFormatting ? suggestionUnsupported("formatting") : addEdit(draft, op as unknown as Operation);
+    if (!made.ok) failure = { ok: false, error: { ...made.error, details: { ...made.error.details, opIndex: index } } };
+  }
+  if (kind === "patch") {
+    const covered = requireHashes(keys, base.expectedBlocks!);
+    if (!covered.ok) return covered;
+    const current = checkExpectedBlocks(state.doc, base.expectedBlocks!);
+    if (!current.ok) return current;
+  }
+  if (failure) return failure as Result<AppliedTransaction>;
+  return finishDraft(draft, { dryRun, transaction: base });
+}
+
+/** Accepts or rejects suggestions, when the edit has the hash of every block that changes. */
+function resolve(state: EditorState, request: Record<string, unknown>, actor: Actor, expected: Readonly<Record<string, string>>, dryRun: boolean): Result<AppliedTransaction> {
+  if (typeof request.accept !== "boolean") return invalidRequest("accept must be true or false.", "Pass true to accept the suggestions, false to reject them.");
+  const { suggestions } = request;
+  if (!Array.isArray(suggestions) || suggestions.length === 0) return invalidRequest("suggestions must be a non-empty list of suggestion ids.", "Pass the ids a read shows in suggestion fields and in insertion and deletion marks.");
+  if (suggestions.length > agentLimits.expectedBlocks) return tooLarge("suggestions", agentLimits.expectedBlocks);
+  const current = checkExpectedBlocks(state.doc, expected);
+  if (!current.ok) return current;
+  const resolved = runCommand(state, request.accept ? "acceptSuggestions" : "rejectSuggestions", { suggestions }, actor, { dryRun });
+  if (!resolved.ok) return resolved;
+  const needed = keysNeededBy(state, resolved.value.transaction.ops);
+  if (!needed.ok) return needed;
+  // The empty block that keeps a moved block's former place is never read, so it has no hash to give.
+  const keys = needed.value.keys.filter((key) => {
+    const block = typeof key === "string" ? findBlock(state.doc, key) : undefined;
+    return !block || !holdsOnlyFormerPlaces(block);
+  });
+  if (new Set(keys).size > agentLimits.expectedBlocks) {
+    return fail("too_large", `These suggestions change more than ${agentLimits.expectedBlocks} blocks.`, "Resolve fewer suggestions in one edit.", { field: "suggestions", max: agentLimits.expectedBlocks });
+  }
+  const covered = requireHashes(keys, expected);
+  return covered.ok ? resolved : covered;
+}
+
+/** The ids of the suggestions that ops write: on text, and on blocks. */
+function suggestionsIn(ops: readonly Operation[]): string[] {
+  const ids = new Set<string>();
+  const addFrom = (marks: readonly Mark[] | undefined) => {
+    for (const mark of marks ?? []) if (isSuggestionMark(mark.type)) ids.add(mark.attrs!.suggestion as string);
+  };
+  for (const op of ops) {
+    if (op.type === "add_mark") addFrom([op.mark]);
+    else if (op.type === "insert_inline") for (const inline of op.inlines) addFrom(inline.marks);
+    else if (op.type === "insert_block" && op.block.suggestion) ids.add(op.block.suggestion.suggestion);
+    else if (op.type === "set_block" && op.suggestion) ids.add(op.suggestion.suggestion);
+  }
+  return [...ids];
+}
+
 /**
  * Checks an agent's edit and turns it into the transaction to apply (with `expectedBlocks`), without
  * applying it. Fails with `invalid_request`, `too_large`, `too_deep`, `expected_blocks_missing` or
  * `version_conflict` before building anything; an op that cannot apply to this document fails the plan with its error and `details.opIndex`.
  */
 export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Record<string, unknown>>, actor: Actor): Result<Transaction> {
+  const planned = planEdit(state, edit, actor, true);
+  return planned.ok ? ok(planned.value.transaction) : planned;
+}
+
+/** An edit's transaction and, when planning it made it already (suggesting and resolving), the result: making its ops again as direct edits could mark what a suggestion holds. */
+interface PlannedEdit {
+  readonly transaction: Transaction;
+  readonly made?: AppliedTransaction;
+}
+
+function planEdit(state: EditorState, edit: AgentEdit | Readonly<Record<string, unknown>>, actor: Actor, dryRun: boolean): Result<PlannedEdit> {
   const checked = checkRequest(edit, "edit");
   if (!checked.ok) return checked;
   const request = checked.value;
   const expected = checkExpected(request.expectedBlocks);
   if (!expected.ok) return expected;
   if (request.dryRun !== undefined && typeof request.dryRun !== "boolean") return invalidRequest("dryRun must be true or false.", "Pass a boolean, or leave it out.");
+  if (request.suggest !== undefined && typeof request.suggest !== "boolean") return invalidRequest("suggest must be true or false.", "Pass a boolean, or leave it out.");
+  if (request.suggest !== undefined && (request.kind === "comment" || request.kind === "resolve")) return invalidRequest(`A ${request.kind} edit can't be a suggestion.`, "Leave out suggest.");
+  const base = { actor, expectedBlocks: expected.value };
+  const already = (made: Result<AppliedTransaction>): Result<PlannedEdit> => (made.ok ? ok({ transaction: { ...base, ops: made.value.transaction.ops }, made: made.value }) : made);
   let ops: readonly Operation[];
   if (request.kind === "patch") {
     if (!Array.isArray(request.ops)) return invalidRequest("ops must be a list of operations.", "See the Operation type.");
     if (request.ops.length > agentLimits.patchOps) return tooLarge("ops", agentLimits.patchOps);
+    if (request.suggest === true) return already(suggestOps(state, request.ops, base, "patch", dryRun));
     const patch = withStoredIndexes(state, request.ops);
     const needed = keysNeededBy(state, patch);
     if (!needed.ok) return needed;
@@ -588,22 +748,27 @@ export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Rec
     const current = checkExpectedBlocks(state.doc, expected.value);
     if (!current.ok) return current;
     // A plan is held and applied later: every op must apply to this document, or a removal could go unpinned.
-    if (needed.value.failure) return needed.value.failure as Result<Transaction>;
+    if (needed.value.failure) return needed.value.failure as Result<PlannedEdit>;
     ops = patch as readonly Operation[];
-  } else if (request.kind === "insert" || request.kind === "replace") {
+  } else if (request.kind === "resolve") {
+    return already(resolve(state, request, actor, expected.value, dryRun));
+  } else if (request.kind === "insert" || request.kind === "replace" || request.kind === "comment") {
     // Coverage first, then hashes, so a stale anchor reports version_conflict rather than block_not_found.
     const addressed = request.kind === "insert" ? insertKey(request.at) : typeof request.blockId === "string" ? [request.blockId] : [];
     const covered = requireHashes(addressed, expected.value);
     if (!covered.ok) return covered;
     const current = checkExpectedBlocks(state.doc, expected.value);
     if (!current.ok) return current;
-    const planned = request.kind === "insert" ? planInsert(state.doc, request) : planReplace(state.doc, request);
+    const planned = request.kind === "insert" ? planInsert(state.doc, request) : request.kind === "replace" ? planReplace(state.doc, request) : planComment(state.doc, request);
     if (!planned.ok) return planned;
+    if (request.suggest === true) return already(suggestOps(state, planned.value, base, request.kind as "insert" | "replace", dryRun));
+    // As for the editor's own addComment: a comment's anchor follows its thread, not the text history.
+    if (request.kind === "comment") return ok({ transaction: { ...base, ops: planned.value, addToHistory: false } });
     ops = planned.value;
   } else {
-    return invalidRequest(`Unknown edit kind ${typeof request.kind === "string" ? JSON.stringify(request.kind) : shown(request.kind)}.`, 'Use kind "insert", "replace" or "patch".');
+    return invalidRequest(`Unknown edit kind ${typeof request.kind === "string" ? JSON.stringify(request.kind) : shown(request.kind)}.`, 'Use kind "insert", "replace", "patch", "comment" or "resolve".');
   }
-  return ok({ ops, actor, expectedBlocks: expected.value });
+  return ok({ transaction: { ...base, ops } });
 }
 
 /** The key an insert's place needs in `expectedBlocks`; empty when the place is malformed (planInsert reports it). */
@@ -647,12 +812,14 @@ function changedBy(op: Operation, into: Set<string>): void {
  * Plans and applies an agent's edit. With `dryRun` in the edit, nothing is committed: the result
  * previews the transaction and the changed blocks, and the caller keeps its state. Otherwise the
  * caller adopts `result.state` (or applies `planAgentEdit`'s transaction through its editor).
+ * A suggested edit's transaction holds the suggestions already: apply it as it is, not in suggestion mode.
  */
 export function runAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Record<string, unknown>>, actor: Actor): Result<AgentEditResult> {
-  const planned = planAgentEdit(state, edit, actor);
+  const dryRun = (edit as { dryRun?: boolean } | null)?.dryRun === true;
+  const planned = planEdit(state, edit, actor, dryRun);
   if (!planned.ok) return planned;
-  const dryRun = (edit as { dryRun?: boolean }).dryRun === true;
-  const applied = applyTransaction(state, planned.value, { dryRun });
+  const { made } = planned.value;
+  const applied = made ? ok(made) : applyTransaction(state, planned.value.transaction, { dryRun });
   if (!applied.ok) return applied;
   const doc = applied.value.state.doc;
   const ids = new Set<string>();
@@ -663,5 +830,5 @@ export function runAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Reco
     const view = block && !holdsOnlyFormerPlaces(block) ? agentBlockOf(doc, id) : undefined;
     if (view) blocks.push(view);
   }
-  return ok({ transaction: applied.value.transaction, state: applied.value.state, blocks, rootHash: topLevelHash(doc), dryRun });
+  return ok({ transaction: applied.value.transaction, state: applied.value.state, blocks, rootHash: topLevelHash(doc), dryRun, ...((edit as { suggest?: boolean }).suggest === true ? { suggestions: suggestionsIn(applied.value.transaction.ops) } : {}) });
 }

@@ -1,6 +1,6 @@
-// The AssetStore of a molat-server: uploads an image with `POST /assets/<documentId>` and returns the address it can be
+// The AssetStore of a molat-server: uploads a file with `POST /assets/<documentId>` and returns the address it can be
 // read at; `DELETE` on that address takes back an upload that was dropped.
-import { BackendError, type AssetStore, type Identity } from "@molat/backend";
+import { BackendError, type AssetKind, type AssetStore, type Identity } from "@molat/backend";
 import { isSafeImageUrl } from "@molat/engine";
 
 /** molat-server's default `MOLAT_ASSETS_MAX_BYTES`. */
@@ -25,7 +25,9 @@ export interface MolatAssetStoreOptions {
 /**
  * An AssetStore over molat-server's `POST /assets/<documentId>`.
  * - `upload` resolves with an absolute http(s) address on the server's own origin, which passes `isSafeImageUrl`.
- * - Over `maxBytes`, or refused by the server for size: `too-large`. Not a PNG, JPEG, GIF, WebP or AVIF: `invalid`.
+ * - Over `maxBytes`, or refused by the server for size: `too-large`. Not a PNG, JPEG, GIF, WebP or AVIF, or for a `video`
+ *   or an `audio` not one a browser plays: `invalid`. A server from before uploads of other kinds refuses them the same way.
+ * - The address of a `file` also asks for the name it is saved under.
  * - `remove` deletes an upload of this identity from the last hour that the document doesn't use. Any other is `forbidden`.
  * - No edit access: `forbidden`. A token the server doesn't accept is asked for again once, then `unauthorized`.
  */
@@ -57,9 +59,12 @@ export function createMolatAssetStore(options: MolatAssetStoreOptions): AssetSto
     async upload(file, context) {
       if (file.size > maxBytes) throw new BackendError("too-large", `the file is over ${maxBytes} bytes`);
       const base = serverUrl(options.url);
-      const response = await send(new URL(assetsPath(context.documentId), base), { method: "POST", body: file });
+      const kind = context.kind ?? "image";
+      const address = new URL(`${assetsPath(context.documentId)}${kind === "image" ? "" : `?kind=${kind}`}`, base);
+      const response = await send(address, { method: "POST", body: file });
       if (response.status !== 201) throw errorFor(response, "upload");
-      return { url: await readUrl(response, base) };
+      const url = await readUrl(response, base);
+      return { url: kind === "file" && context.name ? `${url}?name=${encodeURIComponent(context.name.replace(/\p{Cs}/gu, ""))}` : url };
     },
     async remove(url, context) {
       const base = serverUrl(options.url);

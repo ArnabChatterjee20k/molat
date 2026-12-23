@@ -176,6 +176,7 @@ export function randomDocWithUnknown(random: () => number): Doc {
       if (roll < 0.57) return maybeExtra({ id: id(), type: "horizontal_rule" });
       if (roll < 0.62) return maybeExtra({ id: id(), type: "code_block", ...(random() < 0.5 ? { attrs: { language: "js" } } : {}), content: [{ text: "let a = 1;\nb" }] });
       if (roll < 0.67) return maybeExtra({ id: id(), type: "image", attrs: { src: "https://a.b/c.png", ...(random() < 0.5 ? { caption: "C" } : {}), ...(random() < 0.3 ? { align: "center" } : {}) } });
+      if (roll < 0.69) return maybeExtra({ id: id(), type: pick(["video_player", "audio_player", "file_download"]), attrs: { src: "https://a.b/c d.mp4?e=1&f=2", ...(random() < 0.5 ? { name: "C \"d\" *e*" } : {}), ...(random() < 0.3 ? { caption: "C" } : {}) } });
       if (roll < 0.72) return maybeExtra({ id: id(), type: "heading", attrs: { level: 2, ...(random() < 0.3 ? { anchor: "h" } : {}) }, content: inlines() });
       return paragraph();
     });

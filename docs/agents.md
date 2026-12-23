@@ -41,7 +41,7 @@ if (!result.ok) console.log(result.error.code, result.error.message, result.erro
 - When you insert or move a block by index, guard its parent too. For the top level, the key is `$root` and the hash is `topLevelHash(editor.doc)`.
 - `editor.apply` returns a result and does not throw. When `ok` is false, read `error.code` and `error.message`, and follow `error.fix` when there is one. Never ignore a failure. `createEditor` throws when the document is not valid.
 - Undo is per actor: undoing the user's edits leaves yours in place, and the other way round.
-- Check every URL before you insert it: links with `isSafeLinkUrl`, images with `isSafeImageUrl`.
+- Check every URL before you insert it: links with `isSafeLinkUrl`, images with `isSafeImageUrl`, videos, sounds and files with `isSafeMediaSrc`.
 
 ## Editing over MCP
 
@@ -49,6 +49,7 @@ molat-server has an MCP endpoint for each document, so you can edit while people
 
 - `tools/list` shows the tools your token may use.
 - Read before you edit. `read_document` and `search_document` return each block's `hash`. Pass those hashes in `expectedBlocks` with every edit; on `version_conflict`, read again and retry.
+- Pass `suggest: true` to propose an edit that a person accepts or rejects. With a `suggest` token it is the only way to edit.
 - `not_saved` means the edit was made and the server will store it later. Do not repeat it.
 - `document_unavailable` means part of your edit may be in the document. Read it again before you retry.
 
