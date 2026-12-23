@@ -11,6 +11,9 @@ export function uniqueId(prefix: string): string {
   return `${prefix}-${++lastId}`;
 }
 
+/** How long a tag that was in the page's HTML stays empty without a controller. Then it fills itself in and says in the console what is missing. */
+const WAIT_FOR_CONTROLLER_MS = 3000;
+
 /**
  * A custom element driven by an EditorController. It builds its markup once, then
  * reflects the controller's state after every change while it's in the page.
@@ -24,6 +27,7 @@ export abstract class EditorElement extends ElementBase {
   #controller: EditorController | null = null;
   #unsubscribe: (() => void) | null = null;
   #isBuilt = false;
+  #waiting: ReturnType<typeof setTimeout> | undefined;
   /**
    * Whether the tag was in the page's HTML. React may still have to hydrate it, and draws the page again when it finds
    * content it didn't render. It gives a controller only after that, so until then the tag stays empty.
@@ -46,15 +50,21 @@ export abstract class EditorElement extends ElementBase {
     if (!this.#isFromHtml || (this.constructor as typeof EditorElement).isPart) this.fillIn();
     adoptEarlyProperties(this, (this.constructor as typeof EditorElement).earlyProperties);
     this.#connectController();
+    if (!this.#isBuilt) this.#waiting = setTimeout(() => {
+      this.fillIn();
+      console.warn(`<${this.localName}> has no controller yet, so its controls do nothing. Set its controller property to your editor's.`);
+    }, WAIT_FOR_CONTROLLER_MS);
   }
 
   disconnectedCallback(): void {
+    clearTimeout(this.#waiting);
     this.#disconnectController();
   }
 
   /** Builds the markup if it isn't there yet. For an element that shows something before it has a controller. */
   protected fillIn(): void {
     if (this.#isBuilt) return;
+    clearTimeout(this.#waiting);
     this.#isBuilt = true;
     this.build();
   }
