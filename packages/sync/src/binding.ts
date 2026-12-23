@@ -104,6 +104,12 @@ export interface YDocBinding {
   resolveAnchor(anchor: unknown): Point | null;
   /** Whether the editor's Doc has this block. */
   isShown(id: BlockId): boolean;
+  /**
+   * Gives text back to the block before it when the latest remote changes left it behind the
+   * boundary of a block that isn't shown (see `strayTexts`). It is a change to the Y.Doc, so only
+   * a client that can write calls it. Replicas that do so at once delete the same boundary, and agree.
+   */
+  returnStrayText(): void;
   /** Stops listening to the Y.Doc. */
   destroy(): void;
 }
@@ -497,9 +503,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const looseTokens = new Map<string, string>();
   /** The blocks that loose text names: they may show it. */
   let named = new Set<BlockId>();
+  /** Where the entries of blocks that show loose text, though they aren't joined, say their own text is: another block shows that. */
+  let handedOver = new Map<BlockId, TextPlace>();
   /** Works out again which blocks show loose text, after a change to the blocks `ids`. Returns those for which that changed. */
   const settleHomes = (ids: Iterable<BlockId>): BlockId[] => {
     let isChanged = false;
+    if (handedOver.size > 0) {
+      for (const id of ids) {
+        const place = handedOver.get(id);
+        if (place !== undefined) toReview.set(place.token, place.text);
+      }
+    }
     for (const [token, key] of toReview) {
       const segment = sharedTexts.get(key)?.segments.segmentOf(token);
       const isNowLoose = segment !== undefined && isLoose(segment, storedText);
@@ -525,7 +539,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const before = homes;
     for (const id of before.keys()) named.add(id);
     homes = homesOf(loose, storedText, (place) => sharedTexts.get(place.text)?.segments.segmentOf(place.token));
-    for (const id of homes.keys()) named.add(id);
+    handedOver = new Map();
+    for (const id of homes.keys()) {
+      named.add(id);
+      const stored = storedText(id);
+      if (stored?.isJoined === false && stored.place !== undefined) handedOver.set(id, stored.place);
+    }
     return [...new Set([...before.keys(), ...homes.keys()])].filter((id) => before.get(id)?.token !== homes.get(id)?.token);
   };
 
@@ -1561,7 +1580,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * Deletes the content in [from, to) of a segment and the end markers between it, so they don't add up.
    * Markers that name a joined block stay: someone can be typing in that block at the same time. When the
    * block that shows the text is removed (`names: "gone"`), the blocks joined into it go too, with their
-   * entries. When its text was copied elsewhere with their names (`names: "copied"`), only the names here go.
+   * entries. Except one with a single name here and nothing after it: its text is behind a block that a peer
+   * added between its two names. When its text was copied elsewhere with their names (`names: "copied"`), only the names here go.
    */
   const removeText = ({ shared, segment }: Located, from: number, to: number, names: "kept" | "gone" | "copied" = "kept"): void => {
     const delta: DeltaOp[] = [];
@@ -1573,10 +1593,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       kept = 0;
       delta.push({ delete: size });
     };
+    const seen = new Set<BlockId>();
+    const whollyHere = new Set(segment.joined);
+    if (names === "gone") for (const block of segment.named) (seen.has(block) ? whollyHere : seen).add(block);
     let offset = 0;
     for (const unit of segment.units) {
       if (unit.kind === "end") {
-        if (names === "gone" && unit.block !== undefined && isHiddenJoin(unit.block)) storedEntries.delete(unit.block);
+        if (names === "gone" && unit.block !== undefined && whollyHere.has(unit.block) && isHiddenJoin(unit.block)) storedEntries.delete(unit.block);
         const goes = unit.block === undefined ? names === "kept" && offset >= from && offset < to : names !== "kept" && offset >= from;
         if (goes) drop(1);
         else kept += 1;
@@ -1755,11 +1778,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const copyOf = (segment: Segment, from: number): DeltaOp[] => {
     const copy: DeltaOp[] = [];
     let at = 0;
+    let lastName: BlockId | undefined;
     for (const unit of segment.units) {
       if (unit.kind === "end") {
-        if (unit.block !== undefined && at >= from) copy.push({ insert: joinEmbed(unit.block) });
+        // A name is on both sides of the block's old boundary; here there is none.
+        const isRepeated = unit.block === lastName;
+        lastName = unit.block;
+        if (unit.block !== undefined && !isRepeated && at >= from) copy.push({ insert: joinEmbed(unit.block) });
         continue;
       }
+      lastName = undefined;
       const size = unit.kind === "text" ? unit.text.length : 1;
       if (at + size > from) copy.push({ insert: unit.kind === "text" ? unit.text.slice(Math.max(0, from - at)) : unit.embed, attributes: unit.attributes });
       at += size;
@@ -1868,7 +1896,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
               ? // At the end: after the end marker, so typing at the end of the original stays there.
                 [{ retain: shared.segments.startOf(segment) + segment.size }, boundary, { insert: endEmbed }]
               : // Right before the text it takes, also where that was joined: the end markers there stay before it.
-                [{ retain: shared.segments.indexBefore(segment, op.offset, op.newBlockId) }, { insert: endEmbed }, boundary],
+                [{ retain: shared.segments.indexBefore(segment, op.offset, op.newBlockId, op.blockId) }, { insert: endEmbed }, boundary],
           );
           textPlace = { text: shared.key, token };
           // Sorts by its text: blocks split off one block stay in reading order. Its own key, the
@@ -1909,23 +1937,27 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const into = textSegment(op.intoBlockId);
         const merged = textSegment(op.blockId);
         const { segments } = into.shared;
-        const [first] = merged.segment.units;
         // From an earlier join that was undone.
-        const startsWithOwnName = first?.kind === "end" && first.block === op.blockId;
+        let ownNames = 0;
+        for (const unit of merged.segment.units) {
+          if (unit.kind !== "end" || unit.block !== op.blockId) break;
+          ownNames++;
+        }
+        const name = { insert: joinEmbed(op.blockId) };
         if (isRightAfter(into, merged)) {
           // Delete what separates the two texts (hidden leftovers, the boundary), so text a peer
           // types into the merged block at the same time ends up in the result. The original's
           // end markers stay: a peer's concurrent split at its end goes after them and must
           // leave the original with one.
           const from = segments.startOf(into.segment) + into.segment.size;
-          const start = segments.startOf(merged.segment) + 1;
+          const start = segments.startOf(merged.segment);
           // Says whose text follows, for when the original is gone (see joined-text.ts). After the boundary, so a
-          // block a peer adds between the two at the same time stays before it.
-          if (!startsWithOwnName) edit(into.shared, [{ retain: start }, { insert: joinEmbed(op.blockId) }]);
-          edit(into.shared, [{ retain: from }, { delete: start - from }]);
+          // block a peer adds between the two at the same time stays before it. And before the boundary, so there
+          // is a place for a new one that text a peer types at the start at the same time comes after.
+          const second = ownNames === 0 ? [name] : ownNames === 1 ? [] : [{ delete: ownNames - 1 }];
+          edit(into.shared, [{ retain: from }, ...(start > from ? [{ delete: start - from }] : []), name, { delete: 1 }, ...second]);
         } else if (merged.segment.length > 0) {
-          const name = startsWithOwnName ? [] : [{ insert: joinEmbed(op.blockId) }];
-          edit(into.shared, [{ retain: segments.indexIn(into.segment, into.segment.length) }, ...name, ...copyOf(merged.segment, 0)]);
+          edit(into.shared, [{ retain: segments.indexIn(into.segment, into.segment.length) }, ...(ownNames === 0 ? [name] : []), ...copyOf(merged.segment, 0)]);
         }
         return removeBlock(op.blockId, true);
       }
@@ -2687,6 +2719,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   const operationsFromYEvents = (events: readonly Y.YEvent<any>[], textEvents: readonly Y.YEvent<any>[], reviewTexts: ReadonlySet<SharedText> | "all", cutTexts: ReadonlySet<SharedText>): Operation[] => {
+    strayTexts = [];
     const ops: Operation[] = [];
     const structural = new Set<BlockId>();
     const retyped = new Set<BlockId>();
@@ -2791,6 +2824,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const claimant = guests.get(segment.boundary.token) ?? claimantIn(segment);
       if (claimant !== undefined) touched.add(claimant);
     };
+    const wasShown = new Set<BlockId>();
+    for (const change of changes) {
+      for (const { boundary } of change.consumed) if (boundary !== null && shownParent.has(boundary.block)) wasShown.add(boundary.block);
+    }
     for (const change of changes) {
       for (const segment of change.consumed) touch(segment);
       for (const [segment, pieces] of change.rebuilt) {
@@ -3289,7 +3326,51 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       ops.push(...textOperations(id, parts, rebuilt.get(after) ?? piecesOf(after), encoding));
     }
     ops.push(...settleAwaitingTypes());
+    for (const [segment, pieces] of rebuilt) {
+      const { boundary } = segment;
+      if (boundary === null || isShownSegment(segment)) continue;
+      let offset = 0;
+      for (const piece of pieces) {
+        const from = piece.origin?.segment.boundary?.block;
+        if (from !== undefined && from !== boundary.block && wasShown.has(from)) {
+          for (const { key, segments } of sharedTexts.values()) if (segments.segmentOf(boundary.token) === segment) strayTexts.push({ key, token: boundary.token, offset });
+          break;
+        }
+        offset += piece.kind === "text" ? piece.text.length : 1;
+      }
+    }
     return ops;
+  };
+
+  const isShownSegment = (segment: Segment): boolean => {
+    const id = ownerOf(segment);
+    return id !== undefined && shownParent.has(id) && segmentOf(id)?.segment === segment;
+  };
+
+  /**
+   * Text that was shown until a remote change and is now in the segment of a block that isn't, from
+   * `offset` on. A join deletes what lies between the two blocks' texts. When someone split a removed
+   * block there at the same moment, their boundary is still in the way: the joined text is behind it,
+   * in a block that went with the rest (#787).
+   */
+  let strayTexts: { readonly key: string; readonly token: string; readonly offset: number }[] = [];
+  const returnStrayText = (): void => {
+    const found = strayTexts;
+    strayTexts = [];
+    for (const { key, token, offset } of found) {
+      const shared = sharedTexts.get(key);
+      const segment = shared?.segments.segmentOf(token);
+      if (shared === undefined || segment === undefined || isShownSegment(segment) || offset > segment.length) continue;
+      const { segments, text } = shared;
+      let ordinal = segments.ordinal(segment) - 1;
+      while (ordinal >= 0 && !isShownSegment(segments.at(ordinal)!)) ordinal--;
+      const before = segments.at(ordinal);
+      if (ordinal < 0 || before === undefined) continue;
+      // As a join does: what lies between goes, with what was typed in blocks that are gone.
+      const from = segments.startOf(before) + before.size;
+      // Not one of this binding's own transactions: the editor hears of it like of any other change.
+      ydoc.transact(() => text.delete(from, segments.indexIn(segment, offset) - from));
+    }
   };
 
   // The events of one transaction come from two observers; they are collected and turned into
@@ -3417,6 +3498,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     applyOperations,
     anchorPoint,
     resolveAnchor,
+    returnStrayText,
     isShown: (id) => shownParent.has(wellFormed(id)),
     destroy: () => {
       storedEntries.unobserveDeep(entriesObserver);
