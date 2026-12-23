@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createMemoryBackend } from "../src/memory-backend.ts";
+import { createMemoryBackend } from "@molat/backend/memory";
 
 const user = (id: string) => ({ kind: "user", id }) as const;
 const anchor = { quote: "brave", blockId: "p1" };

@@ -7,7 +7,7 @@ import { chartBlock } from "@molat/charts";
 import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
 import type { CommentStore } from "@molat/backend";
 import { createMolatAssetStore } from "@molat/backend-molat";
-import { createMemoryBackend } from "@molat/backend-conformance/memory";
+import { createMemoryBackend } from "@molat/backend/memory";
 import { startStreamSession, type MolatEditor, type MolatMentionMenu, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type Person, type SyncStatusSource } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "@molat/sync";

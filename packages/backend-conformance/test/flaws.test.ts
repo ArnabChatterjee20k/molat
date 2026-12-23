@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import { ruleContext } from "../src/describe.ts";
 import { commentStoreRules } from "../src/comment-store-rules.ts";
 import { documentStoreRules } from "../src/document-store-rules.ts";
-import type { Flaw } from "../src/memory-backend.ts";
 import { presenceChannelRules } from "../src/presence-channel-rules.ts";
 import type { Rule } from "../src/subject.ts";
 import { suggestionDetailsStoreRules } from "../src/suggestion-details-rules.ts";
 import { ConformanceFailure } from "../src/support.ts";
 import { updateChannelRules } from "../src/update-channel-rules.ts";
+import type { Flaw } from "./flawed-memory-backend.ts";
 import { memorySubjects } from "./subjects.ts";
 
 type Contract = "updates" | "presence" | "documents" | "comments" | "suggestions";
