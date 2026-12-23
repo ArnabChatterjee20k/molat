@@ -13,7 +13,7 @@ The package carries a skill, [`skills/molat-backend-adapter/SKILL.md`](skills/mo
 ```ts
 // my-backend.conformance.test.ts
 import { describeDocumentStore, describePresenceChannel, describeUpdateChannel } from "@molat/backend-conformance";
-// For the optional (experimental) stores: describeCommentStore, describeSuggestionDetailsStore
+// For uploads: describeAssetStore. For the optional (experimental) stores: describeCommentStore, describeSuggestionDetailsStore
 
 describeUpdateChannel("my backend", {
   open: (documentId, role) => backendFor(role).updates!(documentId),
