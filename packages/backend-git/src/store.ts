@@ -74,6 +74,8 @@ export interface GitDocumentStoreOptions {
    * With `mergeOutsideEdits`: what a save does when both sides changed the same block (or one changed and one deleted
    * it). Blocks only one side touched are always merged. "reject" (default) fails the save with `conflict`.
    * "keep-both" saves the merge with both texts in it and lists the conflicts in the result's `merge`.
+   * An edit to a block that can't be told for sure in the file (several have the same text and not all have an id, or
+   * a line was copied with its id) is always a `conflict`: the store never guesses which block was meant.
    */
   readonly blockConflicts?: "reject" | "keep-both";
 }

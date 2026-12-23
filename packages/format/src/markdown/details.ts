@@ -56,6 +56,13 @@ export function unmatchedDetailsTags(html: string): DetailsTag[] {
   return tags;
 }
 
+/** Where a comment starts when nothing but spaces is before it; -1 otherwise. */
+function commentStart(html: string, from: number): number {
+  let at = from;
+  while (at < html.length && /\s/.test(html[at]!)) at++;
+  return html.startsWith("<!--", at) ? at : -1;
+}
+
 /** Whether HTML ends right after an opening `<summary>`: a blank line ended the block, and the title is the Markdown after it. */
 export function endsInOpenSummary(html: string): boolean {
   const start = html.lastIndexOf("<");
@@ -80,6 +87,13 @@ export function pairDetails(nodes: readonly FlowNode[]): { readonly nodes: reado
     hasDetails = true;
     let from = 0;
     const cutTo = (end: number): void => {
+      // A comment is a node of its own, so what follows it isn't taken for part of it.
+      for (let start = commentStart(node.value, from); start !== -1 && start < end; start = commentStart(node.value, from)) {
+        const close = node.value.indexOf("-->", start + 4);
+        if (close === -1 || close + 3 > end) break;
+        cut.push({ ...node, value: node.value.slice(start, close + 3) });
+        from = close + 3;
+      }
       const value = node.value.slice(from, end);
       if (value.trim() !== "") cut.push({ ...node, value });
       from = end;

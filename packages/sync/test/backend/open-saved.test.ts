@@ -257,9 +257,9 @@ it("without create, a conflict's version is kept over a close, until the user gi
 
 it("says that nothing is kept when this browser can't", async () => {
   const { open } = setUp(() => ({ save: () => Promise.reject(new BackendError("too-large", "too big")) }));
+  vi.stubGlobal("indexedDB", undefined);
   const opened = await open();
   type(opened.editor, "mine ");
-  vi.stubGlobal("indexedDB", undefined);
   const failure = await failureOf(opened.close());
   vi.unstubAllGlobals();
   expect(failure).toMatchObject({ code: "document-too-large", isKeptInBrowser: false });

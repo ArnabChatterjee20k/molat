@@ -5,8 +5,15 @@ import type { ModelEvent, ModelProvider, ModelRequest, TokenUsage } from "./mode
 import { partsOf } from "./model.ts";
 import { explainRejectedLimit, modelOutputLimit } from "./output-limit.ts";
 
-/** What one model charges, in US dollars per million tokens. Cache tokens are counted as input tokens. */
-export type ModelPrice = { inputUsdPerMillion: number; outputUsdPerMillion: number };
+/** What one model charges, in US dollars per million tokens. */
+export type ModelPrice = {
+  inputUsdPerMillion: number;
+  outputUsdPerMillion: number;
+  /** For prompt tokens read from the provider's cache. The input price when absent. */
+  cacheReadUsdPerMillion?: number;
+  /** For prompt tokens written to the provider's cache. The input price when absent. */
+  cacheWriteUsdPerMillion?: number;
+};
 
 /** Prices by `provider/model` key (see `priceKey`). */
 export type PriceTable = ReadonlyMap<string, ModelPrice>;
@@ -24,10 +31,17 @@ export function createPriceTable(...layers: Array<Record<string, ModelPrice>>): 
   const table = new Map<string, ModelPrice>();
   for (const layer of layers) {
     for (const [key, price] of Object.entries(layer)) {
-      if (!isPrice(price.inputUsdPerMillion) || !isPrice(price.outputUsdPerMillion)) {
+      const { inputUsdPerMillion, outputUsdPerMillion, cacheReadUsdPerMillion, cacheWriteUsdPerMillion } = price;
+      const cachePrices = [cacheReadUsdPerMillion, cacheWriteUsdPerMillion].filter((value) => value !== undefined);
+      if (![inputUsdPerMillion, outputUsdPerMillion, ...cachePrices].every(isPrice)) {
         throw new RangeError(`Price for "${key.slice(0, 100)}" must be finite, non-negative numbers of US dollars per million tokens.`);
       }
-      table.set(key, { inputUsdPerMillion: price.inputUsdPerMillion, outputUsdPerMillion: price.outputUsdPerMillion });
+      table.set(key, {
+        inputUsdPerMillion,
+        outputUsdPerMillion,
+        ...(cacheReadUsdPerMillion !== undefined ? { cacheReadUsdPerMillion } : {}),
+        ...(cacheWriteUsdPerMillion !== undefined ? { cacheWriteUsdPerMillion } : {}),
+      });
     }
   }
   return table;
@@ -40,7 +54,14 @@ function isPrice(value: unknown): value is number {
 /** The cost of `usage` in millionths of a US dollar, rounded up to a whole unit. */
 export function costMicroUsd(usage: TokenUsage, price: ModelPrice): number {
   // One token at $1 per million tokens costs exactly 1 micro-USD. Round off float noise before rounding up.
-  const exact = usage.inputTokens * price.inputUsdPerMillion + usage.outputTokens * price.outputUsdPerMillion;
+  // Cache tokens are part of the input, so a report of more than the whole input is cut to it.
+  const read = Math.min(usage.cacheReadTokens ?? 0, usage.inputTokens);
+  const written = Math.min(usage.cacheWriteTokens ?? 0, usage.inputTokens - read);
+  const exact =
+    (usage.inputTokens - read - written) * price.inputUsdPerMillion +
+    read * (price.cacheReadUsdPerMillion ?? price.inputUsdPerMillion) +
+    written * (price.cacheWriteUsdPerMillion ?? price.inputUsdPerMillion) +
+    usage.outputTokens * price.outputUsdPerMillion;
   return Math.ceil(Math.round(exact * 1e6) / 1e6);
 }
 
@@ -183,7 +204,9 @@ export function meterCost(provider: ModelProvider, options: CostMeteredProviderO
       // An estimate that is not a number cannot be held against the budget, so it is treated as too large.
       const estimated = estimate(request);
       const promptTokens = Number.isFinite(estimated) ? Math.max(0, estimated) : Number.MAX_SAFE_INTEGER;
-      const promptCost = costMicroUsd({ inputTokens: promptTokens, outputTokens: 0 }, price);
+      // How much of the prompt gets cached is known only afterwards, so the hold uses the dearer of the two prices.
+      const promptPrice = Math.max(price.inputUsdPerMillion, price.cacheWriteUsdPerMillion ?? 0);
+      const promptCost = costMicroUsd({ inputTokens: promptTokens, outputTokens: 0 }, { ...price, inputUsdPerMillion: promptPrice });
       const wantedHold = promptCost + costMicroUsd({ inputTokens: 0, outputTokens: wantedOutput }, price);
       const granted = await ledger.hold(scopeId, wantedHold, maxMicroUsd);
       let held = granted;
@@ -216,6 +239,8 @@ export function meterCost(provider: ModelProvider, options: CostMeteredProviderO
           reported = {
             inputTokens: Math.max(reported.inputTokens, event.inputTokens),
             outputTokens: Math.max(reported.outputTokens, event.outputTokens),
+            cacheReadTokens: Math.max(reported.cacheReadTokens ?? 0, event.cacheReadTokens ?? 0),
+            cacheWriteTokens: Math.max(reported.cacheWriteTokens ?? 0, event.cacheWriteTokens ?? 0),
           };
           const increment = Math.max(0, costMicroUsd(reported, price) - recordedCost);
           if (increment > 0) {

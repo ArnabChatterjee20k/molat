@@ -479,7 +479,9 @@ function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode)
   flow.chartSvgLength += picture.svg.length;
   const size = flow.input.fontSize;
   // Without a space to fill, a chart is drawn at its natural size in points (0.75 per CSS pixel). It is scaled down to fit the column and the page.
-  const scale = Math.min(space ? space.height / picture.height : pointsPerPixel * share, place.width / picture.width, flow.input.height / picture.height);
+  // One with its own proportions can be limited by the width, so its width shrinks with the slide too.
+  const width = place.width * (picture.isFixedShape ? share : 1);
+  const scale = Math.min(space ? space.height / picture.height : pointsPerPixel * share, width / picture.width, flow.input.height / picture.height);
   const node = child(parent, "Figure", picture.alt);
   pushFragment(flow, place, {
     height: picture.height * scale,

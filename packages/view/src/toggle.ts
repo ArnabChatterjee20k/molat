@@ -103,14 +103,19 @@ export class OpenToggles {
     return isBackward ? { kind: "text", anchor: end, head } : { kind: "text", anchor, head: end };
   }
 
-  /** The text block after what the closed toggle titled by `titleId` hides, when `titleId` ends such a title. */
+  /**
+   * The next line of text that shows after a closed toggle's title; null when `titleId` isn't one. Dividers and
+   * pictures between them are passed over: a browser ends a triple click after them.
+   */
   #showsNextAfter(doc: Doc, titleId: BlockId): BlockId | null {
-    const hidden = blockAfter(doc, titleId);
-    const toggle = hidden && this.hiding(doc, hidden.id);
-    if (!toggle || this.hiding(doc, titleId)) return null;
-    let next = blockAfter(doc, toggle.id);
-    while (next?.children?.[0]) next = next.children[0];
-    return next?.id ?? null;
+    let next = blockAfter(doc, titleId);
+    if (!next || !this.hiding(doc, next.id) || this.hiding(doc, titleId)) return null;
+    while (next) {
+      const toggle = this.hiding(doc, next.id);
+      if (!toggle && next.content) return next.id;
+      next = toggle || !next.children?.[0] ? blockAfter(doc, (toggle ?? next).id) : next.children[0];
+    }
+    return null;
   }
 
   /** Opens the closed toggles that hide the whole selection. Returns the ones it opened. */
@@ -125,6 +130,16 @@ export class OpenToggles {
     for (const id of hiding) this.#open.add(id);
     return hiding;
   }
+}
+
+/** The closed toggles in `root` that a selection from `first` to `last`, two blocks' elements in either order, takes with all they hide. */
+export function closedTogglesBetween(root: Element, first: Element, last: Element): HTMLElement[] {
+  const [from, to] = first.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING ? [first, last] : [last, first];
+  const isAfter = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  return [...root.querySelectorAll<HTMLElement>(`[${TOGGLE_OPEN_ATTR}="false"]`)].filter((toggle) => {
+    const hidden = toggle.lastElementChild?.children[1];
+    return hidden !== undefined && isAfter(from, hidden) && isAfter(toggle, to) && !toggle.contains(to);
+  });
 }
 
 /** The block after a block and everything in it, in reading order. */

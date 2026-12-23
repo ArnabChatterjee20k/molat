@@ -1,12 +1,14 @@
-import { createBlockId, findPlace, type Attrs, type BlockDefinition, type BlockId, type Block, type EditorController, type RunOptions } from "@molat/engine";
+import { createBlockId, findPlace, type Attrs, type BlockDefinition, type BlockId, type Block, type EditorController } from "@molat/engine";
+import { takesPaste } from "@molat/view";
 import "@ui-sdk/web/file-input";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
-import { argsWith, canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
-import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
+import { argsWith, canChoose, caretMenuChoices, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
+import { caretMenuFor, isInCode } from "./caret-menu.ts";
+import { define, setMarkup, SurfaceElement, uniqueId } from "./editor-element.ts";
 import { followBlock, type BlockFollower } from "./block-follower.ts";
 import { blockText, findBlock } from "./doc-reading.ts";
-import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
+import { editorTextAdapter, removing, typedQuery, type TypedQuery } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
@@ -17,14 +19,6 @@ import { focusText } from "./shown-views.ts";
 import type { MolatTablePicker } from "./table-picker.ts";
 import "./table-picker.ts";
 import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
-
-/** The typed "/query" a choice replaces: where it is, and its text, to check it's still there when the choice runs. */
-interface TypedQuery {
-  readonly blockId: string;
-  readonly start: number;
-  readonly end: number;
-  readonly text: string;
-}
 
 type TriggerMenuElement = HTMLElement & {
   triggers: unknown;
@@ -47,6 +41,8 @@ const messages = {
  * `<molat-slash-menu>`: typing "/" in the editor lists the blocks it can become,
  * narrowed as you type. Keyboard first, and it opens and closes without animation.
  * Point it at the element people type in with `surface="id"` or the `surface` property (an element or an id).
+ * "Emoji" and "Mention someone" are listed while the page has a `<molat-emoji-menu>` or a `<molat-mention-menu>`
+ * (with `people`) for the same controller, and open it.
  * Custom blocks with a `menu` entry, set through the `blocks` property, are listed after the built-ins.
  * An entry with an `input` (an embed's URL) asks for it in a small field at the caret, also unanimated.
  * The typed "/query" is removed by the chosen command itself, as the controller's actor, so one
@@ -54,10 +50,9 @@ const messages = {
  * Image also takes a file, by choosing one or pasting one, when `assets` is set: the file is uploaded
  * there and the block is inserted with its pixel size, so the page doesn't move when it loads.
  */
-export class MolatSlashMenu extends EditorElement {
+export class MolatSlashMenu extends SurfaceElement {
   protected static override readonly earlyProperties = ["controller", "surface", "blocks", "assets", "documentId"];
 
-  #surface: HTMLElement | null = null;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
   #items: HTMLElement[] = [];
   #list: HTMLElement | null = null;
@@ -74,7 +69,6 @@ export class MolatSlashMenu extends EditorElement {
   /** Counts uploads started: a chosen file's answer is dropped when the popover closed or another upload started. A pasted image is kept either way. */
   #uploadCount = 0;
   #pasteTarget: HTMLElement | null = null;
-  #isComposing = false;
   #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement; file: HTMLElement; status: HTMLElement };
 
   /**
@@ -116,10 +110,7 @@ export class MolatSlashMenu extends EditorElement {
 
   set blocks(blocks: readonly BlockDefinition[]) {
     this.#blocks = blocks;
-    const seen = new Set<string>();
-    const custom = customBlockChoices(blocks).filter((choice) => !seen.has(choice.value) && seen.add(choice.value));
-    this.#choices = [...slashChoices, ...custom];
-    this.#renderCustomItems();
+    this.#listChoices();
     // A field asking for an entry that's no longer offered closes.
     if (this.#asking && !this.#choices.some((choice) => choice.value === this.#asking!.value)) {
       this.#asking = null;
@@ -127,21 +118,14 @@ export class MolatSlashMenu extends EditorElement {
     }
   }
 
-  get surface(): HTMLElement | null {
-    if (this.#surface) return this.#surface;
-    const id = this.getAttribute("surface");
-    return id ? ((this.getRootNode() as Document).getElementById?.(id) ?? null) : null;
-  }
-
-  /** An element, or the id of one: frameworks set a `surface="id"` prop as this property. */
-  set surface(surface: HTMLElement | string | null) {
-    if (typeof surface === "string") {
-      this.#surface = null;
-      this.setAttribute("surface", surface);
-    } else {
-      this.#surface = surface;
-    }
-    if (this.controller && this.isConnected) this.#connectEditor(this.controller);
+  /** Lists the built-in choices, then the caret menus the page has for this editor, then the custom blocks. */
+  #listChoices(): void {
+    const { controller } = this;
+    const menus = controller ? caretMenuChoices.filter((choice) => caretMenuFor(controller, choice.opens!)) : [];
+    const seen = new Set<string>();
+    const custom = customBlockChoices(this.#blocks).filter((choice) => !seen.has(choice.value) && seen.add(choice.value));
+    this.#choices = [...slashChoices, ...menus, ...custom];
+    this.#renderAddedItems();
   }
 
   protected build(): void {
@@ -223,7 +207,9 @@ export class MolatSlashMenu extends EditorElement {
       // The command removes the "/query" itself (in the same undo step), so the menu inserts nothing.
       detail.preventDefault();
       const query = typedQuery(controller, detail.match);
-      if (choice.value === "table") this.#tablePicker().openAt(removing(query));
+      // Once this menu has closed: only one of the two can be open.
+      if (choice.opens) queueMicrotask(() => caretMenuFor(controller, choice.opens!)?.openInPlaceOf(query));
+      else if (choice.value === "table") this.#tablePicker().openAt(removing(query));
       else if (choice.input) this.#ask(choice, query);
       else choose(controller, choice, removing(query), query?.text.replace(/^\//, ""));
     });
@@ -236,21 +222,24 @@ export class MolatSlashMenu extends EditorElement {
       if (this.#menu().open) this.#menu().api.setOpen(false);
       this.#menu().editor = undefined;
       closeForReading(controller, this.#prompt.popover, this.#prompt.content);
-    } else if (!this.#menu().editor) this.#connectEditor(controller);
-    this.#updateItems(controller);
+    } else if (!this.#menu().editor) this.connectSurface(controller);
+    // A caret menu may have joined or left the page since.
+    const areMenusListed = caretMenuChoices.every((choice) => this.#choices.includes(choice) === (caretMenuFor(controller, choice.opens!) !== undefined));
+    if (areMenusListed) this.#updateItems(controller);
+    else this.#listChoices();
   }
 
   #updateItems(controller: EditorController): void {
-    this.#items.forEach((item, index) => item.toggleAttribute("disabled", !canChoose(controller, this.#choices[index]!)));
+    this.#items.forEach((item, index) => item.toggleAttribute("disabled", !canChoose(controller, this.#choices[index]!) || (this.#choices[index]!.opens !== undefined && isInCode(controller))));
   }
 
   /**
-   * Brings the custom-block items in line with `#choices`, leaving the built-in items alone.
+   * Brings the items after the built-in ones in line with `#choices`, leaving the built-in items alone.
    * ui-sdk drops a removed item's value later, not at once, so an item that is removed and
    * written again with the same value in one task counts twice and breaks keyboard
    * navigation. Items whose value stays are therefore updated in place, never replaced.
    */
-  #renderCustomItems(): void {
+  #renderAddedItems(): void {
     const list = this.#list;
     if (!list) return;
     const builtIns = this.#items.slice(0, slashChoices.length);
@@ -411,8 +400,7 @@ export class MolatSlashMenu extends EditorElement {
     const data = (event as ClipboardEvent).clipboardData;
     const controller = this.controller;
     const surface = this.#pasteTarget;
-    if (!this.assets || !controller || !data || !surface || this.#isComposing || isViewComposing(surface)) return;
-    if (isPasteForOtherElement(event, surface)) return;
+    if (!this.assets || !controller || !data || !surface || !takesPaste(surface, event)) return;
     const file = [...(data.files ?? [])].find((candidate) => candidate.type.startsWith("image/"));
     // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.
     if (!file || data.getData("text/plain")) return;
@@ -424,14 +412,6 @@ export class MolatSlashMenu extends EditorElement {
     const selection = controller.selection;
     const anchorId = selection.kind === "text" ? selection.head.blockId : (selection.blockIds[selection.blockIds.length - 1] ?? null);
     void this.#insertFile(file, null, followBlock(controller, anchorId));
-  };
-
-  readonly #onCompositionStart = (): void => {
-    this.#isComposing = true;
-  };
-
-  readonly #onCompositionEnd = (): void => {
-    this.#isComposing = false;
   };
 
   /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
@@ -499,24 +479,19 @@ export class MolatSlashMenu extends EditorElement {
   #unwatchPaste(): void {
     const surface = this.#pasteTarget;
     surface?.removeEventListener("paste", this.#onPaste, true);
-    surface?.removeEventListener("compositionstart", this.#onCompositionStart, true);
-    surface?.removeEventListener("compositionend", this.#onCompositionEnd, true);
     this.#pasteTarget = null;
-    this.#isComposing = false;
   }
 
-  #connectEditor(controller: EditorController): void {
+  protected connectSurface(controller: EditorController): void {
     const surface = this.surface;
     const menu = this.#menu();
     if (!surface || !menu) return;
     if (this.#pasteTarget !== surface) {
       this.#unwatchPaste();
       surface.addEventListener("paste", this.#onPaste, true);
-      surface.addEventListener("compositionstart", this.#onCompositionStart, true);
-      surface.addEventListener("compositionend", this.#onCompositionEnd, true);
       this.#pasteTarget = surface;
     }
-    if (!isReadOnly(controller)) menu.editor = editorTextAdapter(controller, surface);
+    if (!isReadOnly(controller)) menu.editor = editorTextAdapter(controller, surface, { isOpen: () => menu.open });
   }
 
   #tablePicker(): MolatTablePicker {
@@ -543,39 +518,6 @@ function imageSource(typed: string): string {
   // and the image check refuses it with the image message.
   if (isNetworkPath(typed)) return withHttps(typed.slice(2)) ?? typed;
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
-}
-
-/** Whether the editor's view is composing: it knows in EditContext mode too, where there are no composition events. */
-function isViewComposing(surface: HTMLElement): boolean {
-  const editor = surface.closest("molat-editor") as (HTMLElement & { view?: { isComposing?: boolean } | null }) | null;
-  return editor?.view?.isComposing === true;
-}
-
-/**
- * Whether a paste came from something inside the surface that takes it itself: a form field, or the
- * element of a custom atom block (a field in its shadow root counts, so this reads the whole event path).
- * The same rule as the view's, which leaves these pastes alone.
- */
-function isPasteForOtherElement(event: Event, surface: HTMLElement): boolean {
-  // The menu may be pointed at the <molat-editor> rather than its text box: the text box (contenteditable when the
-  // view doesn't use EditContext) is the editor's own text, not another element.
-  const textBox = (surface.closest("molat-editor") as (HTMLElement & { view?: { dom?: Element } | null }) | null)?.view?.dom ?? null;
-  for (const target of event.composedPath()) {
-    if (target === surface || target === textBox) return false;
-    if (!(target instanceof Element)) continue;
-    if (target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
-    if (target.hasAttribute("data-block-id") && target.localName.includes("-") && target.getAttribute("contenteditable") === "false") return true;
-  }
-  return false;
-}
-
-/** The text at `range` in the caret's block, when the caret is in one text block. */
-function typedQuery(controller: EditorController, range: { readonly start: number; readonly end: number }): TypedQuery | null {
-  const selection = controller.selection;
-  if (selection.kind !== "text" || selection.anchor.blockId !== selection.head.blockId) return null;
-  const blockId = selection.head.blockId;
-  const text = blockText(findBlock(controller.doc, blockId)).slice(range.start, range.end);
-  return text.length === range.end - range.start ? { blockId, start: range.start, end: range.end, text } : null;
 }
 
 /** Starts listening for the image block the next change inserts; `stop` ends it and returns that block's id, if any. */
@@ -614,11 +556,6 @@ function forgetUpload(assets: ImageUploader, url: string, documentId: string): v
   void Promise.resolve()
     .then(() => assets.remove!(url, { documentId }))
     .catch(() => {});
-}
-
-/** Run options that remove the typed query first, in the same undo step. */
-function removing(query: TypedQuery | null): RunOptions {
-  return query ? { before: queryRemoval(query.blockId, query) } : {};
 }
 
 /** One item's markup. Labels, keywords and icons come from app code, so all of it is escaped. */

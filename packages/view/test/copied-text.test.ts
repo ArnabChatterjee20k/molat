@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // What a copy, cut or drag of suggested and commented text carries: the text's own formatting only.
 import { createEditor, type Actor, type Block, type Mark } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { withoutTouchedBlocks } from "../src/copied-text.ts";
 import { mountView, type EditorView } from "../src/index.ts";
 
 let view: EditorView | undefined;
@@ -185,5 +186,89 @@ describe("copying text under review", () => {
     // Dragging an image is not dragging the selected text.
     select(block("i2"), 0, block("end"), 3);
     expect(dispatch(document.querySelector("img")!, "dragstart").html).toBeUndefined();
+  });
+});
+
+describe("copying blocks the selection only touches", () => {
+  const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+  const cells = (row: string): Block => ({ id: row, type: "table_row", children: ["c1", "c2"].map((column): Block => ({ id: `${row}-${column}`, type: "table_cell", attrs: { column }, children: [paragraph(`${row}-${column}-text`, `${row} ${column}`)] })) });
+  const content: Block[] = [
+    paragraph("a", "first"),
+    paragraph("b", "second"),
+    { id: "list", type: "bullet_list", children: [item("i1", "one"), item("i2", "two")] },
+    { id: "quote", type: "blockquote", children: [paragraph("q", "said")] },
+    { id: "grid", type: "table", children: [{ id: "c1", type: "table_column" }, { id: "c2", type: "table_column" }, cells("r1"), cells("r2")] },
+  ];
+
+  /** The ids of the blocks in what is left of a selection. */
+  const kept = (select: ReturnType<typeof mount>["select"], from: [string, number], to: [string, number]): string[] => {
+    select(block(from[0]), from[1], block(to[0]), to[1]);
+    const copied = withoutTouchedBlocks(document.getSelection()!.getRangeAt(0), document.querySelector<HTMLElement>(".molat-view")!).cloneContents();
+    return [...copied.querySelectorAll("[data-block-id]")].map((element) => element.getAttribute("data-block-id")!);
+  };
+
+  it.each([
+    ["the next paragraph", "a", "b", ["a"]],
+    ["the next list", "b", "i1-text", ["b"]],
+    ["the next list item", "i1-text", "i2-text", ["i1", "i1-text"]],
+    ["the next quote", "i2-text", "q", ["list", "i2", "i2-text"]],
+    ["the next table", "q", "r1-c1-text", ["quote", "q"]],
+  ])("leaves out %s", (_what, from, to, expected) => {
+    const { select } = mount(content);
+    expect(kept(select, [from, 0], [to, 0])).toEqual(expected);
+  });
+
+  it.each([
+    ["the paragraph before", ["a", 5], ["b", 6], ["b"]],
+    ["the list before", ["i2-text", 3], ["q", 4], ["quote", "q"]],
+    ["the list item before", ["i1-text", 3], ["i2-text", 3], ["i2", "i2-text"]],
+    ["the paragraph before and the list after", ["a", 5], ["i1-text", 0], ["b"]],
+  ] as [string, [string, number], [string, number], string[]][])("leaves out %s when the selection starts at its end", (_what, from, to, expected) => {
+    const { select } = mount(content);
+    expect(kept(select, from, to)).toEqual(expected);
+  });
+
+  it("keeps the break when nothing else is selected", () => {
+    const { select } = mount(content);
+    expect(kept(select, ["a", 5], ["b", 0])).toEqual(["a", "b"]);
+  });
+
+  it("keeps the text of an item before the list inside it", () => {
+    const nested: Block = { id: "outer", type: "bullet_list", children: [{ ...item("i1", "one"), children: [paragraph("i1-text", "one"), { id: "inner", type: "bullet_list", children: [item("i2", "two")] }] }] };
+    const { select } = mount([nested, paragraph("end", "end")]);
+    expect(kept(select, ["i1-text", 3], ["end", 3])).toEqual(["outer", "i1", "i1-text", "inner", "i2", "i2-text", "end"]);
+  });
+
+  it("carries the break in a cut, which removes it", () => {
+    const { el, select } = mount(content);
+    select(block("a"), 0, block("b"), 0);
+    expect(dispatch(el, "cut").html).toMatch(/<p[^>]*>first<\/p><p[^>]*><\/p>$/);
+  });
+
+  it("leaves what a block keeps but doesn't show out of the plain text", () => {
+    const { el, select } = mount([paragraph("a", "first"), paragraph("b", "second"), paragraph("c", "third")]);
+    el.querySelector(block("b"))!.insertAdjacentHTML("beforeend", "<style>b { color: red }</style><span hidden>menu</span>");
+    select(block("a"), 0, block("c"), 5);
+    const skipping = vi.spyOn(document.getSelection()!, "toString").mockReturnValue("first");
+    try {
+      expect(dispatch(el, "copy").text).toBe("first\nsecond\nthird");
+      skipping.mockReturnValue("first\n\nsecond\n\nthird");
+      expect(dispatch(el, "copy").text).toBe("first\n\nsecond\n\nthird");
+    } finally {
+      skipping.mockRestore();
+    }
+  });
+
+  it("keeps every cell of a row when a selection inside a table ends at the start of a cell", () => {
+    const { select } = mount(content);
+    expect(kept(select, ["r1-c1-text", 0], ["r2-c2-text", 0]).filter((id) => /^r\d-c\d$/.test(id))).toHaveLength(4);
+  });
+
+  it("keeps an image or a block the selection covers just before its end", () => {
+    const { el, select } = mount([paragraph("a", "first"), { id: "map", type: "image", attrs: { src: "/map.png", alt: "" } }, paragraph("b", "second")]);
+    select(block("a"), 0, block("b"), 0);
+    const { html } = dispatch(el, "copy");
+    expect(html).toContain("/map.png");
+    expect(html).not.toContain('data-block-id="b"');
   });
 });

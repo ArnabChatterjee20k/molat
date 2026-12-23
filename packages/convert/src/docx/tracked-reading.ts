@@ -2,8 +2,9 @@
 // shows only from a run of paragraphs: rejecting an inserted mark, or accepting a deleted one, joins two of them.
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isTextRun } from "@molat/engine";
 import type { Actor, BlockSuggestion, Inline, Mark } from "@molat/engine";
-import type { MutableBlock, ReviewReading } from "./import.ts";
-import { normalizeInlines, sameMarks } from "./inline-runs.ts";
+import { normalizeInlines, sameMarks } from "../inline-runs.ts";
+import type { MutableBlock } from "../reading.ts";
+import type { ReviewReading } from "./import.ts";
 import { readWordDate } from "./review.ts";
 
 /** One tracked insertion or deletion. A move away is a deletion and a move here an insertion, both with the move's name. */

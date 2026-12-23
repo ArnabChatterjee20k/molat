@@ -32,6 +32,19 @@ describe("doc → HTML → doc", () => {
     expect(readHTML(toHTML(d), schema)).toEqual(d);
   });
 
+  test("keeps mentions, with the space after one and markup in a name as text", () => {
+    const d = doc(p(t("Ask "), mention("u1", "Ada Lovelace"), t(" ")), p(mention("u2", '<img src=x onerror="a()"> "q" \' & 你好'), t(" ok")));
+    const html = toHTML(d);
+    // The name is also kept in an attribute, where markup is only text.
+    expect(html.replace(/data-attrs='[^']*'/g, "")).not.toContain("<img");
+    expect(readHTML(html, schema)).toEqual(d);
+  });
+
+  test("keeps emoji of many code points", () => {
+    const d = doc(p(t("Hi 👋🏽 "), t("❤️👩‍💻", "bold"), t(" 1️⃣🇫🇷")), h(2, t("🚀 Launch 🏴󠁧󠁢󠁳󠁣󠁴󠁿")));
+    expect(readHTML(toHTML(d), schema)).toEqual(d);
+  });
+
   test("random documents", () => {
     const random = seeded(11);
     for (let i = 0; i < propertyRuns(); i++) {

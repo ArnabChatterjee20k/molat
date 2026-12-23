@@ -144,6 +144,49 @@ test("editing at the title of a closed toggle keeps what it hides", async ({ pag
   await undo();
 });
 
+test("a new title for a closed toggle keeps what it hides, whatever comes after it", async ({ page }) => {
+  const texts = () => page.evaluate(() => {
+    const line = (block: Block): Outline => (block.children ? block.children.map(line) : block.content ? block.content.map((inline) => ("text" in inline ? inline.text : "")).join("") : block.type);
+    return window.molatDemo.b.doc.blocks.slice(0, 3).map(line);
+  });
+  const line = (id: string): Block => ({ id: `x-${id}`, type: "paragraph", content: [{ text: id }] });
+  const closed = (id: string, ...children: Block[]): Block => ({ id, type: "toggle", children });
+  const table: Block = { id: "x", type: "table", children: [{ id: "x-row", type: "table_row", children: [{ id: "x-cell", type: "table_cell", children: [line("words")] }] }] };
+  const cases: [string, Block[], Outline[]][] = [
+    ["divider", [closed("x-t", line("title"), line("hidden")), { id: "x", type: "horizontal_rule" }, line("next")], [["New", "hidden"], "horizontal_rule", "next"]],
+    ["table", [closed("x-t", line("title"), line("hidden")), table, line("next")], [["New", "hidden"], ["table_column", [["words"]]], "next"]],
+    ["title that is a toggle", [closed("x-t", closed("x-in", line("title"), line("inner")), line("hidden")), line("next"), line("last")], [[["New", "inner"], "hidden"], "next", "last"]],
+  ];
+  for (const [name, blocks, expected] of cases) {
+    await page.evaluate((json) => {
+      const blocks: Block[] = JSON.parse(json);
+      const editor = window.molatDemo.b;
+      const removed = editor.doc.blocks.flatMap(({ id }) => (id.startsWith("x") ? [{ type: "remove_block" as const, blockId: id }] : []));
+      editor.apply({ ops: [...removed, ...blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))], actor: editor.actor });
+    }, JSON.stringify(blocks));
+    await page.locator("#pane-a [data-block-id=x-title]").click({ clickCount: 3 });
+    await page.keyboard.type("New");
+    await expect.poll(texts, name).toEqual(expected);
+  }
+});
+
+test("deleting to the line's end before a closed toggle doesn't take its title apart", async ({ page }) => {
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "lead", type: "paragraph", content: [{ text: "lead" }] } }, { type: "insert_block", parentId: null, index: 1, block: { id: "t", type: "toggle", children: [{ id: "t-title", type: "paragraph", content: [{ text: "title" }] }, { id: "t-body", type: "paragraph", content: [{ text: "body" }] }] } }], actor: editor.actor });
+  });
+  const first = () => page.evaluate(() => JSON.stringify(window.molatDemo.b.doc.blocks.slice(0, 3), (key, value) => (key === "attrs" ? undefined : value)));
+  await expect.poll(first).toContain("lead");
+  await putCaret(page, "lead", 4);
+  await page.keyboard.press("Delete");
+  const plain = await first();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(first).not.toBe(plain);
+  await putCaret(page, "lead", 4);
+  await page.keyboard.press("ControlOrMeta+Delete");
+  await expect.poll(first).toBe(plain);
+});
+
 test("Shift+arrows go on past a closed toggle", async ({ page }) => {
   await putCaret(page, "end", 0);
   await page.keyboard.type("after");

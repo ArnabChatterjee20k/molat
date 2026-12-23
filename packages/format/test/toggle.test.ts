@@ -66,6 +66,7 @@ describe("toggles in Markdown", () => {
 
   test("a title written as Markdown", () => {
     expect(outline(read("<details>\n<summary>\n\n## T\n\n</summary>\n\nbody\n\n</details>\n"))).toBe('toggle(heading"T" paragraph"body")');
+    expect(outline(read("<details>\nlead\n<summary>\n\nT\n\n</summary>\n\nbody\n\n</details>\n"))).toBe('toggle(paragraph"T" paragraph"lead" paragraph"body")');
   });
 
   test("a tag in an attribute or a script is not one", () => {
@@ -75,6 +76,9 @@ describe("toggles in Markdown", () => {
   });
 
   test("toggles right after one another, with no blank line between them", () => {
+    for (const after of ["\n<!-- next -->\n<p>words</p>", " <!-- end --> words", "\n<!-- a --><!-- b -->\nwords"]) {
+      expect(outline(read(`<details>\n<summary>A</summary>\n\na\n\n</details>${after}\n`)), after).toBe('toggle(paragraph"A" paragraph"a") paragraph"words"');
+    }
     const markdown = "<details>\n<summary>A</summary>\n\na\n\n</details>\n<details>\n<summary>B</summary>\n\nb\n\n</details>\n";
     expect(outline(read(markdown))).toBe('toggle(paragraph"A" paragraph"a") toggle(paragraph"B" paragraph"b")');
   });
