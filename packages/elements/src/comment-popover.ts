@@ -228,12 +228,13 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   /**
-   * Opens a thread whose words are gone from the text when a reply to it is still unsent, with the focus in its
-   * box: there are no words left to open it from. Returns false when nothing is waiting there.
+   * Opens one thread with the focus in its reply box, also when its words are gone from the text. It opens beside
+   * the selection, so select the thread's words first. Returns false when comments aren't set up.
    */
-  openUnsentReply(thread: string): boolean {
+  openThread(thread: string): boolean {
     const controller = this.controller;
-    if (!controller || !this.#parts || !this.isAvailable || !this.#sections.get(thread)?.input.value.trim()) return false;
+    if (!controller || !this.#parts || !this.isAvailable) return false;
+    this.#dismissedFor = null;
     void this.#showThreads(controller, [thread], true);
     return true;
   }

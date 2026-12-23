@@ -724,6 +724,20 @@ describe("the panel", () => {
     expect(items(panel, "open")[0]!.dataset["thread"]).toBe(thread.id);
   });
 
+  test.each([
+    ["its words are in the text", { quote: "brave", blockId: "p1" }, true],
+    ["its words were deleted", { quote: "gone", blockId: "p1" }, false],
+  ])("choosing a thread opens it with the focus in its reply box, when %s", async (_when, anchor, isInText) => {
+    const store = storeFor();
+    const { thread, controller } = isInText ? await threadOnBrave(store) : { thread: await store.create(documentId, anchor, "Where did it go?"), controller: createTestEditor({ doc: commentedDoc(), selection: caret("p1", 0) }) };
+    const { root, popover, panel } = await mountComments(controller, store);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    items(panel, "open")[0]!.click();
+    await until(() => expect(popover.isOpen).toBe(true));
+    const reply = root.ownerDocument.querySelector<HTMLTextAreaElement>(`[data-thread="${thread.id}"] textarea`)!;
+    expect(document.activeElement).toBe(reply);
+  });
+
   test("choosing a detached thread selects the words it quoted, where they still are in its block", async () => {
     const store = storeFor();
     const detached = await store.create(documentId, { quote: "Second", blockId: "p2" }, "Where did it go?");
@@ -1144,11 +1158,12 @@ describe("a request that finishes changes its own form, and leaves the person wh
     expect(popover.isOpen).toBe(true);
     expect(document.activeElement).toBe(replyInput());
     expect(replyInput().value).toBe(" two");
-    // A thread with nothing unsent isn't opened: choosing it goes to the place it was, as before.
+    // A thread with nothing unsent opens too: with its words gone, the panel is the only way to read or answer it.
     escape(root);
     items(panel, "open").find((entry) => entry.textContent!.includes("On brave"))!.click();
     await settle();
-    expect(popover.isOpen).toBe(false);
+    expect(popover.isOpen).toBe(true);
+    expect(replyInput().value).toBe("");
   });
 
   test("an unsent comment is there again when the same words are selected the other way", async () => {
