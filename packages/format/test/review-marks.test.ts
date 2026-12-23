@@ -103,7 +103,7 @@ describe("readers drop comment, insertion and deletion marks by default", () => 
   });
 });
 
-describe("block suggestions (Block.suggestion) never come in through a reader", () => {
+describe("block suggestions (Block.suggestion) come in only in the form our writers give them", () => {
   const suggestion = { kind: "insert", suggestion: "s1", author: { kind: "user", id: "mallory" } } as const;
   const suggestionsIn = (d: Doc): unknown[] => {
     const found: unknown[] = [];
@@ -123,10 +123,11 @@ describe("block suggestions (Block.suggestion) never come in through a reader", 
     expect(suggestionsIn(unwrap(fromMarkdown(markdown, schema, { keepReviewMarks: true })))).toEqual([]);
   });
 
-  test("a document with block suggestions written and read back has none, even with keepReviewMarks", () => {
+  test("a document with block suggestions written and read back has none, unless keepReviewMarks asks for them", () => {
     for (const keepReviewMarks of [false, true]) {
-      expect(suggestionsIn(unwrap(fromHTML(toHTML(withSuggestion(), { suggestions: "markup" }), schema, { keepReviewMarks })))).toEqual([]);
-      expect(suggestionsIn(unwrap(fromMarkdown(toMarkdown(withSuggestion(), { ids: true }), schema, { keepReviewMarks })))).toEqual([]);
+      const expected = keepReviewMarks ? [suggestion, suggestion, suggestion] : [];
+      expect(suggestionsIn(unwrap(fromHTML(toHTML(withSuggestion(), { suggestions: "markup" }), schema, { keepReviewMarks })))).toEqual(expected);
+      expect(suggestionsIn(unwrap(fromMarkdown(toMarkdown(withSuggestion(), { ids: true }), schema, { keepReviewMarks })))).toEqual(expected);
     }
   });
 });

@@ -126,6 +126,17 @@ table("toggleList", [
   ["<bq><p>a|</p></bq>", "<bq><ul><li><p>a|</p></li></ul></bq>", { type: "bullet_list" }],
 ]);
 
+table("toggleChecked", [
+  ["<tl><ti><p>a|b</p></ti></tl>", "<tl><ti checked=true><p>a|b</p></ti></tl>"],
+  ["<tl><ti checked=true><p>a|b</p></ti></tl>", "<tl><ti><p>a|b</p></ti></tl>"],
+  // Of several, all are ticked unless they all are.
+  ["<tl><ti checked=true><p>[a</p></ti><ti><p>b]</p></ti><ti><p>c</p></ti></tl>", "<tl><ti checked=true><p>[a</p></ti><ti checked=true><p>b]</p></ti><ti><p>c</p></ti></tl>"],
+  ["<tl><ti checked=true><p>[a</p></ti><ti checked=true><p>b]</p></ti></tl>", "<tl><ti><p>[a</p></ti><ti><p>b]</p></ti></tl>"],
+  // The nearest item, also from a line or a list inside it.
+  ["<tl><ti><p>a</p><tl><ti><p>b|</p></ti></tl></ti></tl>", "<tl><ti><p>a</p><tl><ti checked=true><p>b|</p></ti></tl></ti></tl>"],
+  ["<tl><ti><p>a</p><ul><li><p>b|</p></li></ul></ti></tl>", "<tl><ti checked=true><p>a</p><ul><li><p>b|</p></li></ul></ti></tl>"],
+]);
+
 table("toggleContainer", [
   // On and off again.
   ["<p>a|</p>", "<bq><p>a|</p></bq>", { type: "blockquote" }],

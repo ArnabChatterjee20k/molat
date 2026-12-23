@@ -49,6 +49,8 @@ export const ATOM_ATTR = "data-atom";
 /** The attrs of what an element shows, as JSON, where its tag can't say them: a copy pasted back is read from them. */
 export const ATTRS_ATTR = "data-attrs";
 export const FILLER_ATTR = "data-molat-filler";
+/** Set on the checkbox of a to-do item. */
+export const TASK_BOX_ATTR = "data-task-box";
 export const BLOCK_ATTR = "data-block-id";
 /** Set on a block or inline atom whose type neither the schema nor any renderer knows: it is shown read-only. */
 export const UNKNOWN_BLOCK_ATTR = "data-molat-unknown";
@@ -123,6 +125,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
     li.dataset.checked = String(b.attrs?.checked === true);
     const box = nonEditable(element(d, "input"));
     box.type = "checkbox";
+    box.setAttribute(TASK_BOX_ATTR, "");
     box.checked = b.attrs?.checked === true;
     box.disabled = true;
     const body = element(d, "div");

@@ -5,7 +5,7 @@ import type { Attrs, Block, BlockDefinition } from "@molat/engine";
 import { hasAttrs, stableJson } from "../inline.ts";
 import { isJson } from "../draft.ts";
 import { own } from "../own.ts";
-import { readIdComment } from "../ids.ts";
+import { readNameComment, type BlockNames } from "./block-comment.ts";
 import { withoutInlineTags } from "./dense.ts";
 
 /** The longest line offered to a custom block, in characters. The writer never writes a longer one. */
@@ -15,17 +15,17 @@ export const maxCustomBlockLine = 4096;
 const maxLineSource = maxCustomBlockLine + 128;
 
 /**
- * The line a paragraph of one source line offers to custom blocks, without its trailing id comment, and that id
- * path; null when it is longer than a custom block reads, or has inline tags or autolinks in it. The reader offers
+ * The line a paragraph of one source line offers to custom blocks, without its trailing id comment, and what that
+ * comment names; null when it is longer than a custom block reads, or has inline tags or autolinks in it. The reader offers
  * this line, and the writer checks with it what it is about to write.
  */
-export function offeredLine(source: string): { line: string; idPath?: string[] } | null {
+export function offeredLine(source: string): { line: string; names?: BlockNames } | null {
   if (source.length > maxLineSource) return null;
   const open = source.endsWith("-->") ? source.lastIndexOf("<!--") : -1;
-  const idPath = open === -1 ? null : readIdComment(source.slice(open));
-  const line = (idPath ? source.slice(0, open) : source).trim();
+  const names = open === -1 ? null : readNameComment(source.slice(open));
+  const line = (names ? source.slice(0, open) : source).trim();
   if (line === "" || withoutInlineTags(line) !== line) return null;
-  return { line, ...(idPath ? { idPath } : {}) };
+  return { line, ...(names ? { names } : {}) };
 }
 
 /** Whether a line can be read as this block: an atom block with a `fromMarkdown`. */
