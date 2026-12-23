@@ -105,9 +105,13 @@ describe("$$ in Markdown", () => {
 
   test("streams as blocks", () => {
     const reader = createMarkdownStreamReader(spec);
+    const finished = (read: ReturnType<typeof reader.push>): readonly Block[] => {
+      if (!read.ok) throw new Error(read.error.message);
+      return read.value;
+    };
     const blocks: Block[] = [];
-    for (const piece of ["Then $x", "$ is\n\n$", "$\nx^2", "\n$$\n\nand $5"]) blocks.push(...unwrap(reader.push(piece)));
-    blocks.push(...unwrap(reader.finish()));
+    for (const piece of ["Then $x", "$ is\n\n$", "$\nx^2", "\n$$\n\nand $5"]) blocks.push(...finished(reader.push(piece)));
+    blocks.push(...finished(reader.finish()));
     expect(outline(blocks)).toBe("Then ⟨x⟩ is / [x^2] / and $5");
   });
 });
