@@ -3718,12 +3718,13 @@ function markChanges(blockId: BlockId, from: number, to: number, before: Attribu
   const now = attributesToMarks(after as Record<string, unknown>, encoding);
   const oldIds = new Set(old.map(identity));
   const nowIds = new Set(now.map(identity));
+  const typesNow = new Set(now.map((mark) => mark.type));
   const ops: MarkOperation[] = [];
   for (const mark of old) {
     if (nowIds.has(identity(mark))) continue;
     if (encoding.overlapping.has(mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type, attrs: mark.attrs ?? {} });
     // Otherwise a mark of the same type that is still shown replaces it through add_mark.
-    else if (!now.some((other) => other.type === mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type });
+    else if (!typesNow.has(mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type });
   }
   for (const mark of now) if (!oldIds.has(identity(mark))) ops.push({ type: "add_mark", blockId, from, to, mark });
   return ops;
