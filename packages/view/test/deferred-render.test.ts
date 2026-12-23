@@ -194,12 +194,13 @@ describe("first render of a large document", () => {
     expect(placeholders(el).length).toBeGreaterThan(0);
   });
 
-  it("leaves Mod+A to the browser once every block is drawn", () => {
-    const { el } = mount(words(BLOCK_COUNT));
+  it("selects the whole document through the model on Mod+A once every block is drawn, too", () => {
+    const { el, controller } = mount(words(BLOCK_COUNT));
     drawAll();
     const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true, cancelable: true });
     el.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(false);
+    expect(event.defaultPrevented).toBe(true);
+    expect(controller.selection).toMatchObject({ anchor: { blockId: "p1", offset: 0 }, head: { blockId: `p${BLOCK_COUNT}` } });
   });
 
   it("copies the whole text of a DOM selection across placeholders, reading undrawn blocks from the document", () => {

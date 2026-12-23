@@ -1872,12 +1872,24 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /**
+   * Whether what makes a segment a block's own (see `claimantOf`) is a name that comes only after a Y.Text index.
+   * When that goes with the text there, the block needs another.
+   */
+  const isClaimAfter = ({ shared, segment }: Located, id: BlockId, index: number): boolean => segment.boundary?.block !== id && !shared.segments.isNamedBefore(segment, index, id);
+
+  /**
    * Undoes a join that copied text: the text goes back to where it was. The new boundary replaces the old
    * one there, so text someone typed in the block when it was joined comes after it.
    */
   const moveBack = (op: SplitBlock, from: Located, former: Located, boundary: DeltaOp): void => {
     const copy = copyOf(from.segment, op.offset);
-    removeText(from, op.offset, from.segment.length, "copied");
+    const { shared, segment } = from;
+    const isClaimLost = isClaimAfter(from, op.blockId, shared.segments.indexIn(segment, op.offset));
+    removeText(from, op.offset, segment.length, "copied");
+    if (isClaimLost) {
+      const left = shared.segments.segmentOf(segment.boundary!.token)!;
+      edit(shared, [{ retain: shared.segments.startOf(left) + left.size }, { insert: joinEmbed(op.blockId) }]);
+    }
     edit(former.shared, [{ retain: former.shared.segments.startOf(former.segment) }, boundary, ...copy, { delete: 1 }]);
   };
 
@@ -1975,8 +1987,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           order = keyAt(parent, indexOfShown(op.blockId) + 1);
         } else if (op.offset < segment.length || hasRoom(shared)) {
           const cut = shared.segments.indexBefore(segment, op.offset, op.newBlockId, op.blockId);
-          // A name can be what makes the segment its own (see `claimantOf`). When that goes with the text, it gets another.
-          const isClaimLost = segment.boundary?.block !== op.blockId && !shared.segments.isNamedBefore(segment, cut, op.blockId);
+          const isClaimLost = isClaimAfter({ shared, segment }, op.blockId, cut);
           edit(
             shared,
             op.offset === segment.length

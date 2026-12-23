@@ -167,3 +167,20 @@ test("offline, a new thread and a reply that is too long are refused at once", a
   await expect(comments.resolve("missing", true)).rejects.toMatchObject({ kind: "not-found" });
   expect(comments.waitingCount).toBe(0);
 });
+
+test("deleting needs the connection, and a reply that waited for a thread Ben deleted doesn't hold up the ones after it", async () => {
+  const { connection, comments, ben, id, bodies } = await anaAndBen();
+  const kept = await comments.create(documentId, { quote: "world", blockId: "p1" }, "Kept");
+  connection.goOffline();
+  await expect(comments.delete(id, true)).rejects.toMatchObject({ kind: "offline" });
+  await comments.reply(id, "Too late");
+  await comments.reply(kept.id, "In time");
+  await ben.delete!(id, true);
+  connection.goOnline();
+  expect((await comments.list(documentId)).map((thread) => thread.id)).toEqual([kept.id]);
+  expect((await ben.get(kept.id))!.comments.map((comment) => comment.body)).toEqual(["Kept", "In time"]);
+  expect(comments.waitingCount).toBe(0);
+
+  await comments.delete(id, false);
+  expect(await bodies(ben)).toEqual(["First"]);
+});

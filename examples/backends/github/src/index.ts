@@ -16,7 +16,8 @@ export interface GitHubPage extends DocumentPage {
 }
 
 export async function openGitHubPage(repository: GitHubStoreOptions, documentId: string, page: GitHubPage, options?: ConnectOptions): Promise<SavedDocument> {
-  const documents = createGitHubStore(repository);
+  // What others push to other parts of the text is merged into it, and shown.
+  const documents = createGitHubStore({ mergeOutsideEdits: true, ...repository });
   const seen = followingVersion(documents);
   const opened = await openPage({ identity: { actor: repository.actor }, documents: seen.documents }, documentId, page, { saveAfterMs, ...options });
   if (opened.kind !== "saved") throw new TypeError("a backend with documents only opens as a saved document");

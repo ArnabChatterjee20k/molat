@@ -1,16 +1,34 @@
 // Save and load, no realtime: an editor on a DocumentStore. The rules it follows are in docs/backend/document-store.md.
-import { BackendError, defaultTimeoutMs, isBackendError, recoveryFor, type Backend } from "@molat/backend";
+import { BackendError, defaultTimeoutMs, isBackendError, recoveryFor, type Backend, type SavedVersion } from "@molat/backend";
 import { createEditor, type Doc, type Editor } from "@molat/engine";
 import { answerWithin, backendErrorOf, DocumentError } from "./document-error.ts";
 import { openKeptText, type KeptText, type UnsavedEdits } from "./kept-text.ts";
 import { localDatabaseName } from "./local-database.ts";
+import { showMerged } from "./outside-changes.ts";
 import { emptyDocument } from "./starter.ts";
+
+/**
+ * Merges two versions of a document that were both made from `base`: `ours` from this editor, and `theirs`, saved
+ * meanwhile. Null, or any `conflicts`, when it can't be done without the user. `mergeByBlock` from
+ * `@molat/backend-git/github` is one.
+ */
+export type MergeHook = (base: Doc, ours: Doc, theirs: Doc) => MergedDocument | null | Promise<MergedDocument | null>;
+
+interface MergedDocument {
+  readonly doc: Doc;
+  readonly conflicts: readonly unknown[];
+}
 
 export interface SavedOptions {
   /** What a document that doesn't exist yet starts with. It is stored on the first edit. Default: an empty paragraph. */
   readonly starter?: Doc;
   /** How long after an edit it is saved. Default 1 s. */
   readonly saveAfterMs?: number;
+  /**
+   * Called when someone else saved first. The merge is saved and shown, with what was typed meanwhile; when there is none,
+   * this version becomes a draft. Without the hook it always does. A store that merges by itself needs none.
+   */
+  readonly merge?: MergeHook;
 }
 
 /**
@@ -52,6 +70,9 @@ export interface SavedDocument {
 
 /** How long after a save was refused for lack of access it is tried again. */
 const retryAccessMs = 30_000;
+
+/** How often a merge is made again because yet another version was saved meanwhile. */
+const maxMergeAttempts = 3;
 
 /** The saves and closings going on, per user and document: opening it again waits for them, so it loads what they store. */
 const running = new Map<string, Set<Promise<void>>>();
@@ -108,6 +129,8 @@ async function openInTurn(backend: Backend, documentId: string, options: SavedOp
     return { ...left, editor: createEditor({ doc: left.doc, actor }) };
   });
   const editor = restored?.editor ?? loadedEditor;
+  // The document that `target.version` is, where it is known: what a merge starts from.
+  let baseDoc: Doc | null = !restored ? loadedEditor.doc : loaded && restored.target.documentId === documentId && restored.target.version === loaded.version ? loaded.doc : null;
   // Shows cells an outside merge hid. It is stored with the first edit.
   if (!isReadOnly) editor.repairTables();
 
@@ -180,13 +203,9 @@ async function openInTurn(backend: Backend, documentId: string, options: SavedOp
     // Kept as sent first: if the page goes away before the answer, the next visit knows this save may have arrived.
     kept?.keepSoon(0);
     try {
-      try {
-        const { version } = await answer(store!.save(target.documentId, doc, target.version));
-        noteSaved(doc, version);
-      } catch (cause) {
-        if (!isBackendError(cause) || cause.kind !== "conflict") throw cause;
-        await settleConflict(doc);
-      }
+      const saved = await saveOn(target.version, doc);
+      if (saved) await goOnFrom(doc, saved.merge?.doc, saved.version);
+      else await settleConflict(doc);
       error = null;
       isReadOnly = false;
       retries = 0;
@@ -206,19 +225,60 @@ async function openInTurn(backend: Backend, documentId: string, options: SavedOp
     }
   }
 
+  /** Null when another version was saved meanwhile. */
+  async function saveOn(version: string | null, doc: Doc): Promise<SavedVersion | null> {
+    try {
+      return await answer(store!.save(target.documentId, doc, version));
+    } catch (cause) {
+      if (isBackendError(cause) && cause.kind === "conflict") return null;
+      throw cause;
+    }
+  }
+
   function noteSaved(doc: Doc, version: string): void {
     target = { ...target, version };
     savedDoc = doc;
+    baseDoc = doc;
     unanswered = null;
+    beingSent = null;
+  }
+
+  /** `sent` was saved: as it is, or as part of `merged`, which the editor then shows with what was typed since. */
+  async function goOnFrom(sent: Doc, merged: Doc | undefined, version: string): Promise<void> {
+    if (!merged) return noteSaved(sent, version);
+    const shown = showMerged(editor, sent, merged);
+    // Until the draft is stored the old version stays the target, so a retry merges again and takes nothing out.
+    if (!shown) return keepAsDraft(editor.doc);
+    noteSaved(shown, version);
+    if (!isReadOnly) editor.repairTables();
+  }
+
+  async function mergeFrom(theirs: Doc, ours: Doc): Promise<Doc | null> {
+    if (!options.merge || !baseDoc) return null;
+    try {
+      const merged = await answer(Promise.resolve(options.merge(baseDoc, ours, theirs)));
+      return merged && merged.conflicts.length === 0 ? merged.doc : null;
+    } catch (cause) {
+      console.warn("the merge hook failed, so this version is kept as a draft", cause);
+      return null;
+    }
   }
 
   async function settleConflict(doc: Doc): Promise<void> {
-    const current = await answer(store!.load(target.documentId));
-    // Our own earlier save, whose answer never came: go on from it.
-    if (current && isSameDoc(current.doc, doc)) {
-      noteSaved(doc, current.version);
-      return;
+    for (let attempt = 0; attempt < maxMergeAttempts; attempt++) {
+      const current = await answer(store!.load(target.documentId));
+      // Our own earlier save, whose answer never came: go on from it.
+      if (current && isSameDoc(current.doc, doc)) return noteSaved(doc, current.version);
+      const merged = current && (await mergeFrom(current.doc, doc));
+      if (!merged) break;
+      if (isSameDoc(merged, current.doc)) return goOnFrom(doc, merged, current.version);
+      const saved = await saveOn(current.version, merged);
+      if (saved) return goOnFrom(doc, saved.merge?.doc ?? merged, saved.version);
     }
+    await keepAsDraft(doc);
+  }
+
+  async function keepAsDraft(doc: Doc): Promise<void> {
     if (!store!.create) {
       conflict = { draftId: null };
       return;
@@ -281,6 +341,7 @@ async function openInTurn(backend: Backend, documentId: string, options: SavedOp
         target = { documentId, version: current?.version ?? null };
         conflict = null;
         savedDoc = null;
+        baseDoc = current?.doc ?? null;
         unanswered = null;
         await saveOnce();
       }).catch((cause: unknown) => {

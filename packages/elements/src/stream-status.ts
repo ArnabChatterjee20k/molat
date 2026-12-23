@@ -9,7 +9,8 @@ const SHOWN_PENDING_LENGTH = 400;
  * `<molat-stream-status>`: shows an AI answer that is still arriving. While the session streams it
  * shows the text that isn't part of a block yet and a Cancel button; Escape cancels too. If the
  * stream fails it says so and offers to remove what arrived. Set `session` from `startStreamSession`.
- * Place it under the editor, where the answer is being written.
+ * Place it right after the editor, in the same parent: it stays in sight at the bottom of the window while the
+ * editor's text goes on below.
  */
 export class MolatStreamStatus extends EditorElement {
   protected static override readonly earlyProperties: readonly string[] = ["controller", "session"];

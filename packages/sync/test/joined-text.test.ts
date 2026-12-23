@@ -405,3 +405,17 @@ it.each([[0, 1], [1, 0]])("two people joining around the same empty paragraph ke
   const text = session.blocks(0).map(textOf).join(" ");
   for (const word of ["one", "topA", "newA", "newB", "four"]) expect(text.split(word)).toHaveLength(2);
 });
+
+it.each([[0, 1], [1, 0]])("a line that has its text from a join keeps it when a later join into it is undone (#1190), first person %i", (one, other) => {
+  const session = new Session(2, [paragraph("c", "cc"), paragraph("a", "A"), paragraph("b", "b")]);
+  session.join(one, "b");
+  session.remove(other, "a");
+  session.sync();
+  session.edit(one, { type: "move_block", blockId: "c", parentId: null, index: 1 });
+  session.edit(one, { type: "remove_inline", blockId: "b", offset: 0, length: 1 });
+  session.edit(one, { type: "insert_inline", blockId: "b", offset: 0, inlines: [{ text: "x" }] });
+  session.join(one, "c");
+  expect(session.people[one]!.editor.run("undo")).toMatchObject({ ok: true });
+  session.sync();
+  expect(shown(session.blocks(0))).toEqual(["b:x", "c:cc"]);
+});
