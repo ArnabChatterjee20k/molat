@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, contentText, createEditor, createState, defaultSchema, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
+import { applyOperation, blockHash, contentText, hasChangedSinceMarked, wasEmptyWhenMarked, createEditor, createState, defaultSchema, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Block, BlockSuggestion, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -164,7 +164,7 @@ describe("suggested removal of whole blocks (#543)", () => {
   it("deleting a selected block marks it and keeps it, with the caret in the text still there", () => {
     const editor = overBlocks(parse(three).doc, ["b2"], "deleteBackward");
     expect(outline(editor.doc)).toEqual(["ab", "cd", "ef"]);
-    expect(findBlockSuggestions(editor.doc)).toEqual([{ kind: "remove", suggestion: expect.any(String), author: user, blockId: "b2" }]);
+    expect(findBlockSuggestions(editor.doc)).toEqual([{ kind: "remove", suggestion: expect.any(String), author: user, blockId: "b2", contentHash: expect.stringMatching(/^[0-9a-f]{14}$/) }]);
     expect(findSuggestions(editor.doc)).toEqual([]);
     const forward = overBlocks(parse(three).doc, ["b2"], "deleteForward");
     expect(removedIds(forward.doc)).toEqual(["b2"]);
@@ -791,7 +791,9 @@ describe("the block suggestion field", () => {
       "insert",
       { kind: "insert", suggestion: "bad id", author },
       { kind: "insert", suggestion: "s", author: { kind: "robot", id: "x" } },
-      { kind: "insert", suggestion: "s", author, extra: 1 },
+      { kind: "insert", suggestion: "s", author, extra: undefined },
+      { kind: "insert", suggestion: "s", author, extra: new Date(0) },
+      { kind: "insert", suggestion: "s", author, extra: Array.from({ length: 10_001 }, () => 0) },
       { kind: "split", suggestion: "s", author },
       { kind: "split", suggestion: "s", author, from: "$root" },
       { kind: "join", suggestion: "s", author, from: "b1" },
@@ -952,6 +954,143 @@ describe("a suggestion kind from a newer client (#722)", () => {
     }
     // A known kind with a field it doesn't take is not a newer kind.
     expect(isUnknownBlockSuggestion({ kind: "remove", suggestion: "s1", author: agent, extra: 1 })).toBe(false);
+  });
+});
+
+describe("a block changed since it was suggested for removal (#722)", () => {
+  /** The document with these blocks suggested for removal by `agent`. */
+  function marked(doc: Doc, ...ids: string[]): Doc {
+    const editor = createEditor({ doc, actor: agent, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.apply({ ops: ids.map((blockId) => ({ type: "remove_block", blockId })), actor: agent }));
+    return editor.doc;
+  }
+  /** The document after a direct edit by someone else. */
+  function edited(doc: Doc, ...ops: Operation[]): Doc {
+    const editor = createEditor({ doc, actor: user, now: () => 0 });
+    expectOk(editor.apply({ ops, actor: user }));
+    return editor.doc;
+  }
+  const changed = (doc: Doc, id: string) => hasChangedSinceMarked(findBlock(doc, id)!);
+  const nested: Doc = {
+    blocks: [
+      { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [{ id: "t", type: "paragraph", content: [{ text: "deep text" }] }] }] },
+      { id: "e", type: "paragraph", content: [] },
+      { id: "z", type: "paragraph", content: [{ text: "end" }] },
+    ],
+  };
+
+  it("counts text, formatting, a type and blocks, at any depth, and not once they are back", () => {
+    const doc = marked(nested, "l");
+    expect(changed(doc, "l")).toBe(false);
+    for (const op of [
+      { type: "insert_inline", blockId: "t", offset: 4, inlines: [{ text: "er" }] },
+      { type: "remove_inline", blockId: "t", offset: 0, length: 1 },
+      { type: "add_mark", blockId: "t", from: 0, to: 4, mark: { type: "bold" } },
+      { type: "set_block", blockId: "t", blockType: "heading", attrs: { level: 1 } },
+      { type: "split_block", blockId: "t", offset: 4, newBlockId: "u" },
+      { type: "insert_block", parentId: "i", index: 1, block: { id: "n", type: "paragraph", content: [] } },
+      { type: "move_block", blockId: "z", parentId: "i", index: 0 },
+    ] satisfies Operation[]) {
+      const editor = createEditor({ doc, actor: user, now: () => 0 });
+      expectOk(editor.apply({ ops: [op], actor: user }));
+      expect(changed(editor.doc, "l"), op.type).toBe(true);
+      expectOk(editor.run("undo"));
+      expect(changed(editor.doc, "l"), `${op.type} undone`).toBe(false);
+    }
+    expect(changed(edited(doc, { type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "x" }] }), "l")).toBe(false);
+  });
+
+  it("does not count a comment or another suggestion on it", () => {
+    const doc = marked(nested, "l");
+    const mark = (type: string, attrs: Record<string, string | { kind: string; id: string }>): Operation => ({ type: "add_mark", blockId: "t", from: 2, to: 5, mark: { type, attrs } });
+    expect(changed(edited(doc, mark("comment", { thread: "th1" })), "l")).toBe(false);
+    expect(changed(edited(doc, mark("deletion", { suggestion: "s9", author: { kind: "user", id: "u9" } })), "l")).toBe(false);
+    expect(changed(edited(doc, { type: "set_block", blockId: "t", suggestion: { kind: "remove", suggestion: "s9", author: reviewer } }), "l")).toBe(false);
+  });
+
+  it("compares with the block as the whole edit left it", () => {
+    const editor = createEditor({ doc: nested, actor: agent, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    // Removing a block whose type or place is a pending change of the same author takes that change back first.
+    expectOk(editor.apply({ ops: [{ type: "set_block", blockId: "t", blockType: "heading", attrs: { level: 1 } }, { type: "remove_block", blockId: "t" }], actor: agent }));
+    expect(findBlock(editor.doc, "t")).toMatchObject({ type: "paragraph", suggestion: { kind: "remove" } });
+    expect(changed(editor.doc, "t")).toBe(false);
+    // A quote around the list, a line moved out of the list into it, and the quote removed: the line is back in the list, which is marked before it.
+    const doc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [{ id: "t", type: "paragraph", content: [{ text: "a" }] }, { id: "u", type: "paragraph", content: [{ text: "b" }] }] }] }, { id: "z", type: "paragraph", content: [{ text: "end" }] }] };
+    const wrapping = createEditor({ doc, actor: agent, now: () => 0 });
+    expectOk(wrapping.run("setSuggesting", { on: true }));
+    const ops: Operation[] = [{ type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "blockquote", children: [{ id: "n", type: "paragraph", content: [] }] } }, { type: "move_block", blockId: "l", parentId: "q", index: 1 }, { type: "move_block", blockId: "u", parentId: "q", index: 2 }];
+    expectOk(wrapping.apply({ ops, actor: agent }));
+    expectOk(wrapping.apply({ ops: [{ type: "remove_block", blockId: "q" }], actor: agent }));
+    expect(findPlace(wrapping.doc, "u")).toEqual({ parentId: "i", index: 1 });
+    expect(removedIds(wrapping.doc)).toContain("l");
+    expect(removedIds(wrapping.doc).filter((id) => changed(wrapping.doc, id))).toEqual([]);
+  });
+
+  it("isn't known without a hash it can read: such a value loads, is kept, and changes nothing", () => {
+    for (const contentHash of [undefined, 7, null, "", "ABC", "0".repeat(100_000), { a: 1 }, ["0".repeat(14)]]) {
+      const suggestion = { kind: "remove", suggestion: "s1", author: agent, ...(contentHash === undefined ? {} : { contentHash }) } as unknown as BlockSuggestion;
+      const doc: Doc = { blocks: [{ id: "a", type: "paragraph", content: [{ text: "ab" }], suggestion }, { id: "z", type: "paragraph", content: [{ text: "end" }] }] };
+      expect(validateDoc(doc, defaultSchema).ok).toBe(true);
+      const after = edited(doc, { type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "x" }] });
+      expect(findBlock(after, "a")!.suggestion).toEqual(suggestion);
+      expect([changed(after, "a"), wasEmptyWhenMarked(findBlock(after, "a")!)]).toEqual([false, false]);
+      expect(outline(resolveAll(after, true))).toEqual(["end"]);
+    }
+  });
+
+  it("accepting a suggested table on an empty line keeps what someone wrote there since, whatever they made of the line", () => {
+    const editor = createEditor({ doc: nested, actor: agent, now: () => 0, selection: caretAt("e", 0) });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("insertTable", { rows: 1, columns: 2 }));
+    expect(outline(resolveAll(editor.doc, true))).toHaveLength(4);
+    const typed: Operation = { type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "Bo's text" }] };
+    for (const ops of [[typed], [typed, { type: "set_block", blockId: "e", blockType: "heading", attrs: { level: 2 } }]] satisfies Operation[][]) {
+      const doc = edited(editor.doc, ...ops);
+      expect(wasEmptyWhenMarked(findBlock(doc, "e")!)).toBe(true);
+      const accepted = resolveAll(doc, true);
+      expect(suggestionIds(accepted)).toEqual([]);
+      expect(contentText(findBlock(accepted, "e")!.content!)).toBe("Bo's text");
+      expect(accepted.blocks.filter((block) => block.type === "table")).toHaveLength(1);
+      const rejected = resolveAll(doc, false);
+      expect(contentText(findBlock(rejected, "e")!.content!)).toBe("Bo's text");
+      expect(rejected.blocks.some((block) => block.type === "table")).toBe(false);
+    }
+    // A block that held text is still removed, with what was added to it.
+    expect(findBlock(resolveAll(edited(marked(nested, "z"), { type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "x" }] }), true), "z")).toBeUndefined();
+  });
+
+  it("reads a large or deeply nested block within the time budget, and after an edit only what changed", () => {
+    const wide: Block = { id: "w", type: "blockquote", children: Array.from({ length: 5_000 }, (_, i) => ({ id: `w${i}`, type: "paragraph", content: Array.from({ length: 10 }, (_, j) => ({ text: `word ${j}`, ...(j % 2 ? { marks: [{ type: "bold" }] } : {}) })) })) };
+    let deep: Block = { id: "d", type: "paragraph", content: [{ text: "deep" }] };
+    for (let i = 0; i < 90; i++) deep = { id: `d${i}`, type: "blockquote", children: [deep] };
+    const doc: Doc = { blocks: [wide, deep, { id: "z", type: "paragraph", content: [{ text: "end" }] }] };
+    marked(doc, "w", deep.id);
+    const { ms, value: result } = timeFastest(() => marked(doc, "w", deep.id));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect([changed(result, "w"), changed(result, deep.id)]).toEqual([false, false]);
+    const editor = createEditor({ doc: result, actor: user, now: () => 0, selection: caretAt("w2500", 0) });
+    const each = timeFastest(() => {
+      expectOk(editor.run("insertText", { text: "x" }));
+      expect(changed(editor.doc, "w")).toBe(true);
+    });
+    expect(each.ms).toBeLessThan(timeBudgetMs() / 5);
+  });
+});
+
+describe("a field from a newer client on a kind this version knows (#722)", () => {
+  it("loads, is kept through edits and undo, and doesn't stop accept or reject", () => {
+    const suggestion = { kind: "set", suggestion: "s1", author: agent, previous: { blockType: "paragraph" }, glow: { at: [1, 2] } } as unknown as BlockSuggestion;
+    const doc: Doc = { blocks: [{ id: "a", type: "heading", attrs: { level: 1 }, content: [{ text: "ab" }], suggestion }] };
+    const editor = createEditor({ doc, actor: user, now: () => 0, selection: caretAt("a", 1) });
+    expect(editor.doc).toEqual(doc);
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(findBlock(editor.doc, "a")!.suggestion).toEqual(suggestion);
+    expectOk(editor.run("undo"));
+    expect(editor.doc).toEqual(doc);
+    expect(resolveAll(doc, false).blocks[0]).toEqual({ id: "a", type: "paragraph", content: [{ text: "ab" }] });
+    expect(resolveAll(doc, true).blocks[0]!.suggestion).toBeUndefined();
   });
 });
 

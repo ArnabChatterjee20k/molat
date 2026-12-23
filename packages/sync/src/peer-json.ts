@@ -208,9 +208,6 @@ export function readPeerAttrs(value: unknown, budget: { nodes: number } = { node
   return count > 0 ? (attrs as Attrs) : undefined;
 }
 
-/** Fields a `BlockSuggestion` has at most: kind, suggestion, author, from and previous (a move whose type changed). */
-const suggestionFieldCount = 5;
-
 /**
  * The own keys of a plain object whose values are not undefined (undefined counts as no key, as in
  * attrs). Undefined when `value` is not a plain object; null when it has more keys than one
@@ -233,18 +230,17 @@ function definedFields(value: unknown): Record<string, unknown> | undefined | nu
  * author, its `previous` and the attrs there, as they do in attrs. Used for local values before
  * they are stored too. Never changes `value`.
  *
- * A kind from a newer client (`isUnknownBlockSuggestion`) is read as it is, within the same budget, so
- * it is still there when the document is saved.
+ * A kind from a newer client (`isUnknownBlockSuggestion`), and a field from one on a known kind, is read as it is, within the
+ * same budget, so it is still there when the document is saved.
  */
 export function readPeerSuggestion(value: unknown): BlockSuggestion | undefined {
-  // Checked before anything is copied, so a huge object costs no more than reading its keys.
   if (!isPlainObject(value)) return undefined;
   if (isUnknownBlockSuggestion(value)) {
     const read = readPeerAttrs({ value })?.value;
     return isUnknownBlockSuggestion(read) ? (read as unknown as BlockSuggestion) : undefined;
   }
-  if (Object.keys(value).length > suggestionFieldCount) return undefined;
-  const fields = definedFields(value)!;
+  const fields = definedFields(value);
+  if (!fields) return undefined;
   const author = definedFields(fields.author);
   const previous = definedFields(fields.previous);
   const attrs = previous ? definedFields(previous.attrs) : undefined;

@@ -36,6 +36,7 @@ import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
 import type { BlockPlace, Operation, Result } from "./operation.ts";
+import { removalHash } from "./removal-changes.ts";
 import { fail, ok } from "./result.ts";
 import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
 import { isTableStructureType } from "./table.ts";
@@ -50,7 +51,7 @@ export const directCommands: ReadonlySet<string> = new Set(["undo", "redo", "acc
 
 /** A suggestion mode for one transaction by `actor`, carrying on from the typing run of the previous one. */
 export function createSuggestionMode(actor: Actor, run: SuggestionRun | null): SuggestionMode {
-  return { actor, run, removedCount: 0, settle: settleMoves, rewrite: rewriteOperation };
+  return { actor, run, removedCount: 0, settle, rewrite: rewriteOperation };
 }
 
 /** Whether an inline (as given, unchecked) is inserted text of one of `ids`, with no review mark of any other suggestion. */
@@ -391,9 +392,16 @@ export function joinsFormerPlace(blockId: BlockId) {
 }
 
 /** A new block suggestion by the mode's actor, under the id shared by this transaction's block suggestions. */
-function blockSuggestionOf(mode: SuggestionMode, kind: BlockSuggestion["kind"], details: { from?: BlockId; moved?: BlockId; previous?: BlockSuggestion["previous"] } = {}): BlockSuggestion {
+function blockSuggestionOf(mode: SuggestionMode, kind: BlockSuggestion["kind"], details: { from?: BlockId; moved?: BlockId; contentHash?: string; previous?: BlockSuggestion["previous"] } = {}): BlockSuggestion {
   mode.blockSuggestion ??= newSuggestionId();
   return { kind, suggestion: mode.blockSuggestion, author: authorOf(mode.actor) as unknown as Actor, ...details };
+}
+
+/** The suggestion to remove `block`, which gets the type it had before its own pending change, if any. */
+function removalOf(mode: SuggestionMode, block: Block): BlockSuggestion {
+  (mode.removed ??= new Set()).add(block.id);
+  const previous = pendingSuggestion(block)?.previous;
+  return blockSuggestionOf(mode, "remove", { contentHash: removalHash(previous ? { ...block, type: previous.blockType, attrs: previous.attrs ?? {} } : block) });
 }
 
 /** Whether a block holds a suggestion of a kind this version doesn't know, which a new one would replace for good. */
@@ -644,14 +652,14 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
     return ok();
   }
   // Removing a block suggested to move removes it where it was.
-  if (pending?.kind === "move") return putBack(d, block, { suggestion: blockSuggestionOf(mode, "remove") });
+  if (pending?.kind === "move") return putBack(d, block, { suggestion: removalOf(mode, block) });
   if (pending?.kind === "split") {
     const origin = originOf(view, block);
     if (origin) return removeSplit(d, mode, block, origin);
   }
   // A suggested type change goes with the removal: rejecting it gives back the block as it was.
   const before = pending?.kind === "set" && pending.previous ? { blockType: pending.previous.blockType, attrs: pending.previous.attrs ?? {} } : {};
-  return plain(d, { type: "set_block", blockId: block.id, ...before, suggestion: blockSuggestionOf(mode, "remove") });
+  return plain(d, { type: "set_block", blockId: block.id, ...before, suggestion: removalOf(mode, block) });
 }
 
 /** Suggests removing an own suggested split: the split is taken back, and the text it moved is struck in the block it came from. */
@@ -911,6 +919,23 @@ function isAtFormerPlace(view: DocView, block: Block): boolean {
   const step = from.index > at.index ? 1 : -1;
   for (let i = at.index + step; i !== from.index; i += step) if (!isGone(siblings[i]!)) return false;
   return true;
+}
+
+/** What is left to do once a transaction's edits are made: see `SuggestionMode.settle`. */
+function settle(d: Draft): Result {
+  const settled = settleMoves(d);
+  if (!settled.ok || !d.suggest!.removed) return settled;
+  // A later edit of the same transaction may have changed what a block holds: a block put back in it, for one.
+  for (const id of d.suggest!.removed) {
+    const block = blockOf(d.run.view, id);
+    const suggestion = block?.suggestion;
+    if (!block || suggestion?.kind !== "remove" || suggestion.contentHash === undefined) continue;
+    const contentHash = removalHash(block);
+    if (contentHash === suggestion.contentHash) continue;
+    const updated = plain(d, { type: "set_block", blockId: id, suggestion: { ...suggestion, contentHash } });
+    if (!updated.ok) return updated;
+  }
+  return ok();
 }
 
 /** Takes back the actor's suggested moves whose block is where it came from again. */
