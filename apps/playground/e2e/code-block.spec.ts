@@ -125,6 +125,19 @@ test("in long code, colors only what is near the screen, and follows scrolling",
   });
   const screenful = Math.ceil(page.viewportSize()!.height / height);
   await expect.poll(() => counted().then(({ first, last }) => first < 1500 && first > 1500 - 3 * screenful && last > 1500 + screenful && last < 1500 + 4 * screenful)).toBe(true);
+
+  // Out of sight and back at another place, without a scroll in between.
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    editor.apply({ ops: Array.from({ length: 120 }, (_, i) => ({ type: "insert_block" as const, parentId: null, index: 1, block: { id: `after${i}`, type: "paragraph", content: [{ text: "x" }] } })), actor: editor.actor });
+    window.scrollTo(0, document.documentElement.scrollHeight);
+  });
+  await expect.poll(() => colored(page, "a", "long")).toEqual([]);
+  await page.evaluate(() => {
+    const block = document.querySelector<HTMLElement>("#pane-a [data-block-id=long]")!;
+    window.scrollTo(0, block.getBoundingClientRect().top + window.scrollY + block.offsetHeight / 4);
+  });
+  await expect.poll(() => counted().then(({ first, last }) => first < 750 && last > 750)).toBe(true);
 });
 
 test("is easy to read in light and dark", async ({ page }) => {

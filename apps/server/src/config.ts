@@ -32,6 +32,8 @@ export interface Config {
   metricsToken: string | undefined;
   /** POST /mcp/<documentId>. Off removes the route, so agents cannot connect. */
   mcp: { isEnabled: boolean };
+  /** Charts that follow a URL. Off keeps the server from fetching them; they show the data they have. */
+  chartUrls: { isEnabled: boolean };
   /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
   unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
   /** GET /image. Off removes the route, so card and thumbnail images load from their own hosts. */
@@ -94,6 +96,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const mcpSwitch = optional("MOLAT_MCP");
   if (mcpSwitch !== undefined && mcpSwitch !== "on" && mcpSwitch !== "off") {
     problems.push(`MOLAT_MCP must be "on" or "off", got "${mcpSwitch}"`);
+  }
+  const chartUrlsSwitch = optional("MOLAT_CHART_URLS");
+  if (chartUrlsSwitch !== undefined && chartUrlsSwitch !== "on" && chartUrlsSwitch !== "off") {
+    problems.push(`MOLAT_CHART_URLS must be "on" or "off", got "${chartUrlsSwitch}"`);
   }
   const unfurlSwitch = optional("MOLAT_UNFURL");
   if (unfurlSwitch !== undefined && unfurlSwitch !== "on" && unfurlSwitch !== "off") {
@@ -166,6 +172,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     maxIdleRooms: integer("MOLAT_MAX_IDLE_ROOMS", 1000, 0, 1_000_000),
     metricsToken,
     mcp: { isEnabled: mcpSwitch !== "off" },
+    chartUrls: { isEnabled: chartUrlsSwitch !== "off" },
     unfurl: {
       isEnabled: unfurlSwitch !== "off",
       limits: {

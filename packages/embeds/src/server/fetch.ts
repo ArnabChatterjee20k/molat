@@ -49,7 +49,7 @@ export interface FetchPolicy {
 
 /** What to fetch and how much of it. */
 export interface PublicRequest {
-  /** Accepted media types, e.g. ["text/html"]. */
+  /** Accepted media types, e.g. ["text/html"]. An empty string also accepts a response that names no type. */
   readonly accept: readonly string[];
   /** Keep the first `maxBytes` of a longer body instead of failing (enough for an HTML head). */
   readonly allowPartial?: boolean;
@@ -187,7 +187,7 @@ export async function fetchPublic(url: URL, request: PublicRequest, policy: Fetc
   let current = url;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const address = await checkedAddress(current, policy, deadline);
-    const response = await send(current, address, types.join(", "), policy, deadline);
+    const response = await send(current, address, types.filter((type) => type !== "").join(", "), policy, deadline);
     const status = response.statusCode ?? 0;
     if (status >= 300 && status < 400 && status !== 304) {
       response.destroy();
@@ -210,7 +210,7 @@ export async function fetchPublic(url: URL, request: PublicRequest, policy: Fetc
     const mediaType = contentType.split(";")[0]!.trim();
     if (!types.includes(mediaType)) {
       response.destroy();
-      throw new UnfurlError("unsupported-content", `Unsupported content type ${mediaType || "(none)"}`);
+      throw new UnfurlError("unsupported-content", `Unsupported content type ${mediaType.slice(0, 100) || "(none)"}`);
     }
     const length = Number(response.headers["content-length"]);
     const maxBytes = policy.maxBytes ?? 1_000_000;

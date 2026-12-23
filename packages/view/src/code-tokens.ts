@@ -125,6 +125,10 @@ interface Syntax {
   readonly hasDirectives?: boolean;
   /** What `@word` is. */
   readonly at?: CodeTokenKind;
+  /** `<T extends …>` where a value can start lists types, also when `<Tag>` is an element. */
+  readonly hasTypeLists?: boolean;
+  /** What opens a text of several lines and names the word that ends it, as its second group. */
+  readonly heredoc?: RegExp;
   /** `$word` is a variable. */
   readonly hasDollarVariables?: boolean;
 }
@@ -172,6 +176,7 @@ const php: Syntax = {
   constants: words("true false null TRUE FALSE NULL"),
   quotes: [{ ...single, spansLines: true }, { ...double, spansLines: true }],
   hasDollarVariables: true,
+  heredoc: /<<<[ \t]*(["']?)([\p{L}_][\p{L}\p{N}_]{0,63})\1/uy,
 };
 
 type WordLanguage = Exclude<CodeLanguageId, "text" | "json" | "css" | "scss" | "html" | "xml" | "php" | "bash" | "yaml" | "toml" | "markdown" | "diff" | "dockerfile">;
@@ -180,7 +185,7 @@ const syntaxes: Readonly<Record<WordLanguage, Syntax>> = {
   javascript,
   jsx: javascript,
   typescript,
-  tsx: { ...typescript, hasElements: true },
+  tsx: { ...typescript, hasElements: true, hasTypeLists: true },
   c,
   cpp: {
     ...c,
@@ -243,7 +248,7 @@ const syntaxes: Readonly<Record<WordLanguage, Syntax>> = {
     keywords: words("as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self static struct super trait type union unsafe use where while"),
     types: words("bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize Self"),
     constants: words("true false None"),
-    quotes: [{ open: 'r#"', close: '"#', spansLines: true, escape: "none" }, { ...double, spansLines: true }],
+    quotes: [...["##", "#", ""].map((marks): Quote => ({ open: `r${marks}"`, close: `"${marks}`, spansLines: true, escape: "none" })), { ...double, spansLines: true }],
     isRust: true,
   },
   python: {
@@ -265,6 +270,8 @@ const syntaxes: Readonly<Record<WordLanguage, Syntax>> = {
     constants: words("true false nil"),
     quotes: [{ ...single, spansLines: true }, { ...double, spansLines: true }, { open: "`", close: "`" }],
     hasRegex: true,
+    // In capitals, as is usual: `list <<name` adds to a list.
+    heredoc: /<<[~-]?(["'`]?)([A-Z_][A-Z\d_]{0,63})\1/y,
     at: "property",
   },
   sql: {
@@ -304,6 +311,9 @@ type Place =
 
 const TAG_NAME = /[\p{L}_$][\p{L}\p{N}_$.:-]*/uy;
 const ELEMENT_START = /<(?:\/?[\p{L}_$]|\/?>)/uy;
+const TYPE_LIST_START = /<(?:const\s+)?[\p{L}_$][\p{L}\p{N}_$]*\s+extends\s/uy;
+const INDENT = /[ \t]*/y;
+const WORD_CHARACTER = /[\p{L}\p{N}_]/uy;
 
 function scanCode(code: string, add: Add, syntax: Syntax): void {
   const { quotes, lineComments, blockComments } = syntax;
@@ -315,6 +325,8 @@ function scanCode(code: string, add: Add, syntax: Syntax): void {
   let lastWord = "";
   /** No regular expression closes before here. */
   let noRegexBefore = 0;
+  /** The word that ends the text starting on the next line. */
+  let textEndsAt = "";
   let i = 0;
 
   const scanQuoted = (from: number, contentFrom: number, quote: Quote) => {
@@ -380,9 +392,26 @@ function scanCode(code: string, add: Add, syntax: Syntax): void {
       continue;
     }
 
-    const space = endOf(SPACE, code, i);
+    if (char === "\n" && textEndsAt) {
+      const end = heredocEnd(i + 1, textEndsAt);
+      add("string", i + 1, end);
+      i = end;
+      textEndsAt = "";
+      afterValue = true;
+      continue;
+    }
+    // With such a text ahead, up to its line only.
+    const space = endOf(textEndsAt ? INDENT : SPACE, code, i);
     if (space > i) {
       i = space;
+      continue;
+    }
+    if (char === "<" && syntax.heredoc && !textEndsAt && endOf(syntax.heredoc, code, i) > i) {
+      syntax.heredoc.lastIndex = i;
+      textEndsAt = syntax.heredoc.exec(code)![2]!;
+      add("string", i, syntax.heredoc.lastIndex);
+      i = syntax.heredoc.lastIndex;
+      afterValue = true;
       continue;
     }
     if (markStarts.has(char)) {
@@ -457,7 +486,7 @@ function scanCode(code: string, add: Add, syntax: Syntax): void {
       }
       noRegexBefore = end.at;
     }
-    if (char === "<" && syntax.hasElements && !afterValue && endOf(ELEMENT_START, code, i) > i) {
+    if (char === "<" && syntax.hasElements && !afterValue && endOf(ELEMENT_START, code, i) > i && !(syntax.hasTypeLists && endOf(TYPE_LIST_START, code, i) > i)) {
       openTag();
       continue;
     }
@@ -467,6 +496,16 @@ function scanCode(code: string, add: Add, syntax: Syntax): void {
     afterValue = char === ")" || char === "]";
     lastWord = "";
     i++;
+  }
+
+  /** Where the word that ends a text starting at `from` ends: the first on its line, and whole. */
+  function heredocEnd(from: number, word: string): number {
+    for (let line = from; line < code.length; line = lineEnd(code, line) + 1) {
+      const start = endOf(INDENT, code, line);
+      const end = start + word.length;
+      if (code.startsWith(word, start) && endOf(WORD_CHARACTER, code, end) === end) return end;
+    }
+    return code.length;
   }
 
   function kindOfWord(text: string, from: number, to: number): CodeTokenKind | null {
@@ -794,7 +833,8 @@ function scanShell(code: string, add: Add): void {
       i = end;
       startsCommand = false;
     } else if (char === "\\") {
-      i += 2;
+      // Past the whole character after it: an emoji is two code units.
+      i += (code.codePointAt(i + 1) ?? 0) > 0xffff ? 3 : 2;
     } else if (char === "$") {
       const end = endOf(SHELL_VARIABLE, code, i);
       add("property", i, end);

@@ -4,7 +4,7 @@
 import { ModelProviderError } from "./errors.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
-import { guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
+import { errorField, errorText, guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
 
 export const geminiDefaultModel = "gemini-3.8-flash";
 /** gemini-3.8-flash's documented output token limit, thinking included. */
@@ -120,7 +120,7 @@ async function* translate(events: AsyncIterable<ServerSentEvent>, apiKey: string
       throw new ModelProviderError({
         code: "stream_error",
         provider: name,
-        message: redact(`${chunk.error.status ?? "error"}: ${chunk.error.message ?? "unknown error"}`, apiKey),
+        message: errorText(`${errorField(chunk.error.status, "error")}: ${errorField(chunk.error.message, "unknown error")}`, (text) => redact(text, apiKey)),
       });
     }
     const candidate = chunk.candidates?.[0];

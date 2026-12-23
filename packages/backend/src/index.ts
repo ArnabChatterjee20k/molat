@@ -13,6 +13,7 @@ export type { Identity } from "./identity.ts";
 export {
   commentLimits,
   isAnchorId,
+  isSuggestionKind,
   suggestionDetailsLimits,
   type AssetStore,
   type Comment,

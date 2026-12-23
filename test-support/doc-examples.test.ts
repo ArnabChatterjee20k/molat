@@ -13,7 +13,7 @@ import * as pdf from "@molat/pdf";
 import * as present from "@molat/present";
 import * as sync from "@molat/sync";
 import { describe, expect, it, vi } from "vitest";
-import { Awareness } from "y-protocols/awareness";
+import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { exampleWith, readMarkdownExamples } from "./doc-examples/examples.ts";
 import { runExample } from "./doc-examples/run.ts";
@@ -42,6 +42,13 @@ describe("reading examples", () => {
     expect(readMarkdownExamples("a.md", "# A\n\n```ts\nlet a = 1;\n```\n\n```bash\nls\n```\n\n```js\nb();\nc();\n```\n")).toEqual([
       { file: "a.md", at: "4", language: "ts", code: "let a = 1;" },
       { file: "a.md", at: "12", language: "js", code: "b();\nc();" },
+    ]);
+  });
+
+  it("reads fences in a list, and ones that spell the language out", () => {
+    expect(readMarkdownExamples("a.md", "- First:\n\n  ```typescript\n  if (a) {\n    b();\n  }\n  ```\n\n```jsx\n<b />;\n```\n")).toEqual([
+      { file: "a.md", at: "4", language: "ts", code: "if (a) {\n  b();\n}" },
+      { file: "a.md", at: "10", language: "jsx", code: "<b />;" },
     ]);
   });
 
@@ -82,7 +89,7 @@ describe("documents", () => {
 });
 
 describe("editing", () => {
-  it.each([["site/docs/agents.html", "release-notes"], ["docs/agents.md", "notes-bot"]])("%s: an agent edits a block it has read", async (file, text) => {
+  it.each([["site/docs/agents.html", "release-notes"], ["docs/agents.md", "notes-bot"], ["site/index.html", "blockHash(p1)"]])("%s: an agent edits a block it has read", async (file, text) => {
     const { editor, result } = await runExample(exampleWith(file, text), { modules, given: { doc }, results: ["editor", "result"] });
     expect(result).toMatchObject({ ok: true });
     expect(textIn(editor.doc, "p1")).toBe("Update: Buy these today:");
@@ -123,18 +130,47 @@ describe("collaboration", () => {
     const filled = new Y.Doc();
     sync.bindYDoc(filled, { onRemoteTransaction: () => {} }).applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "w", type: "paragraph", content: [] } }]);
     const FilledDoc = function () { return filled; };
-    const { ydoc, editor, binding } = await runExample(exampleWith("site/docs/collaboration.html", "bindEditor"), { modules: { ...modules, yjs: { ...Y, Doc: FilledDoc } }, results: ["ydoc", "editor", "binding"] });
+    const { ydoc, editor, binding } = await runExample(exampleWith("site/docs/collaboration.html", "readDoc(ydoc)"), { modules: { ...modules, yjs: { ...Y, Doc: FilledDoc } }, results: ["ydoc", "editor", "binding"] });
     expect(editor.apply({ actor: editor.actor, ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [{ text: "hi" }] } }] })).toMatchObject({ ok: true });
     expect(sync.readDoc(ydoc)).toEqual(editor.doc);
 
     const awareness = new Awareness(ydoc);
-    const drawCursors = vi.fn();
-    const { presence } = await runExample(exampleWith("site/docs/collaboration.html", "createPresence"), { modules, given: { awareness, editor, binding, drawCursors }, results: ["presence"] });
+    const editorElement: { peers?: unknown } = {};
+    const { presence } = await runExample(exampleWith("site/docs/collaboration.html", "presence.setSelection"), { modules, given: { awareness, editor, binding, editorElement }, results: ["presence"] });
     editor.apply({ actor: editor.actor, ops: [], selectionAfter: { kind: "text", anchor: { blockId: "x", offset: 1 }, head: { blockId: "x", offset: 1 } } });
     expect(awareness.getLocalState()).toMatchObject({ molat: { actor: { kind: "user", id: "ana" }, selection: { kind: "text", anchor: { blockId: "x", offset: 1 } } } });
+
+    const bensAwareness = new Awareness(new Y.Doc());
+    const bensPresence = sync.createPresence(bensAwareness, { actor: { kind: "user", id: "ben" }, binding });
+    bensPresence.setSelection(editor.selection);
+    applyAwarenessUpdate(awareness, encodeAwarenessUpdate(bensAwareness, [bensAwareness.clientID]), "ben");
+    expect(editorElement.peers).toMatchObject([{ name: "ben", caret: { blockId: "x", offset: 1 } }]);
+
+    for (const made of [bensPresence, bensAwareness]) made.destroy();
     presence.destroy();
     binding.destroy();
     awareness.destroy();
+  });
+
+  it("tells who made a remote change", async () => {
+    const [ydoc, bensYdoc] = [new Y.Doc(), new Y.Doc()];
+    sync.bindYDoc(bensYdoc, { onRemoteTransaction: () => {} }).applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "p", type: "paragraph", content: [{ text: "hi" }] } }]);
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(bensYdoc));
+    const editorOf = (id: string): Editor => engine.createEditor({ doc: sync.readDoc(ydoc), actor: { kind: "user", id } });
+    const [awareness, bensAwareness] = [new Awareness(ydoc), new Awareness(bensYdoc)];
+    const log = vi.fn();
+    const { binding, presence } = await runExample(exampleWith("site/docs/collaboration.html", "actorOf"), { modules, given: { ydoc, editor: editorOf("ana"), awareness, console: { log } }, results: ["binding", "presence"] });
+
+    const ben = editorOf("ben");
+    const bensBinding = sync.bindEditor(bensYdoc, ben, { canWrite: true });
+    const bensPresence = sync.createPresence(bensAwareness, { actor: ben.actor, binding: bensBinding });
+    bensPresence.setSelection(ben.selection);
+    applyAwarenessUpdate(awareness, encodeAwarenessUpdate(bensAwareness, [bensYdoc.clientID]), "ben");
+    ben.apply({ actor: ben.actor, ops: [{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "!" }] }] });
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(bensYdoc), "ben");
+    expect(log.mock.calls).toEqual([[{ kind: "user", id: "ben" }]]);
+
+    for (const made of [presence, bensPresence, binding, bensBinding, awareness, bensAwareness]) made.destroy();
   });
 });
 

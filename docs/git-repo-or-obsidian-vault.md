@@ -95,6 +95,32 @@ const opened = await connectBackend(backend, "guides/setup", document.querySelec
 - **History.** `listHistory` reads the commits API (at most 100 entries), `loadAt` and `restore` work as on disk, and `listDocuments()` lists the Markdown files in `folder`.
 - **Commits** have the actor as author and the token's owner as committer, so an App's commits are signed by GitHub.
 
+### A branch and a pull request
+
+When the main branch is protected, or others read a text before it goes live, give each person or document a branch:
+
+```ts
+import { createGitHubStore } from "@molat/backend-git/github";
+
+const documents = createGitHubStore({
+  owner: "acme",
+  repo: "handbook",
+  branch: "ann/setup-guide",
+  folder: "docs",
+  token: () => installationToken(),
+  actor: { kind: "user", id: "ann" },
+});
+
+await documents.startBranch("main"); // made from main the first time, left as it is after that
+// …open, edit and save documents as usual, then:
+const { number, url, isNew } = await documents.openPullRequest("main", { title: "Rewrite the setup guide" });
+```
+
+- Asking again while the pull request is open returns the same one, so one button can both open it and show it.
+- With nothing changed on the branch the call is `invalid`. Save in the editor first, as only saves that were already started are waited for, and check that the save succeeded: a pull request opened after a failed save doesn't have the last text.
+- The token also needs **Pull requests: Read and write**. Without it `openPullRequest` is `forbidden`, and everything else works.
+- Merging, closing and deleting the branch happen on GitHub. After a merge, delete the branch there: the next `startBranch` makes it again from the new `main`.
+
 ### Errors and rate limits
 
 Every failure is a `BackendError`:
@@ -134,6 +160,7 @@ panel.addEventListener("molat-history-restore", async (event) => {
 });
 ```
 
+- **Changes** lists what a version changed since the one before it, block by block: added, removed, changed (with the words), moved and formatted. The save that adds block ids to a file shows only the edit. It needs `loadAt`, which both Git stores have; a store without it has no Changes button. Each version is read when its changes are first opened.
 - Restore asks first, then saves the old version as a new one on top of `version`, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.
 - Changing `documentId` or `history` closes the question. A restore that finishes after the change doesn't touch `version` and isn't reported, because the panel shows another document now.
 - Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.
@@ -143,6 +170,6 @@ With `connectBackend`, restore on top of the version the page shows, after a las
 
 ## Not here yet
 
-Branches and pull requests, and a store for a folder the browser opens itself. See [#476](https://github.com/ArnabChatterjee20k/molat/issues/476).
+Ready-made buttons for branches and pull requests ([#1000](https://github.com/ArnabChatterjee20k/molat/issues/1000)), and a store for a folder the browser opens itself ([#999](https://github.com/ArnabChatterjee20k/molat/issues/999)).
 
 The package's [README](../packages/backend-git/README.md) has every detail: limits, what happens with several processes, and the full error rules.

@@ -43,7 +43,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## HTML named character references
 
-`src/markdown/named-references.ts` holds the named character references of HTML, converted to a
+`test/named-references.ts`, used only by tests, holds the named character references of HTML, converted to a
 compact form from `entities.json` (https://github.com/w3c/html/blob/master/entities.json). This
 software includes material derived from that file. Copyright © 2014 W3C® (MIT, ERCIM, Keio, Beihang).
 It is used under the W3C Software and Document License:

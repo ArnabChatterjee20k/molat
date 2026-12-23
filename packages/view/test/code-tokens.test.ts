@@ -42,6 +42,11 @@ const samples: readonly [CodeLanguageId, string, readonly string[]][] = [
   ["dockerfile", "FROM a AS b\nRUN ls \\\n  -y # c", ["keyword FROM", "keyword RUN", "constant -y", "comment # c"]],
   ["diff", "@@ -1 @@\n-a\n+b\n c", ["function @@ -1 @@", "property -a", "string +b"]],
   ["text", "const a = 1", []],
+  ["tsx", "const f = <T extends object>(x: T) => { return x; };\nconst a = 1", ["keyword const", "type T", "keyword extends", "type object", "property x", "type T", "keyword return", "keyword const", "constant 1"]],
+  ["php", "$a = f(<<<EOT\nit's EOTs\n  EOT, 1);\nfunction b() {}", ["property $a", "function f", "string <<<EOT", "string it's EOTs\n  EOT", "constant 1", "keyword function", "function b"]],
+  ["ruby", "a(<<~EOS, 1)\n  it's\nEOS\ndef b", ["function a", "string <<~EOS", "constant 1", "string   it's\nEOS", "keyword def", "function b"]],
+  ["rust", "let a = r##\"a \"# b'\"##; let b = r\"\\\"; 1", ["keyword let", 'string r##"a "# b\'"##', "keyword let", 'string r"\\"', "constant 1"]],
+  ["bash", "ls \\😀a", ["function ls"]],
 ];
 
 describe("codeTokens", () => {
@@ -54,7 +59,7 @@ describe("codeTokens", () => {
   });
 
   // Openers with nothing to close them, deep nesting, and runs that a careless pattern would read over and over.
-  const hostile = ["/*", "<!--", "'", '"', "`", "`${", "/[ ", "/ [", "<a ", "<a>", "<script>", "<style>", "</", "<?", "<?php ", "](", "[", "{", "}", "((", "<<A\n", "<<A ", "&a", "&", "$", "${", "#", "a: ", "a:", "- ", ": |\n ", '"""', "'''", "```\n", "`\n", "](\n", "\\", "'\\", '@"', 'R"(', 'r#"', "=begin", "a", "A", "1", "1_", " ", "\t", "\n", ";", "\u00e9", "\ud83d", "a.", "a!", "FROM ", "RUN \\\n", "/[ RUN \\\n", "-1", "@", "@a", "--", "x{", "x:y;", "a=\"", "<a b='>"];
+  const hostile = ["/*", "<!--", "'", '"', "`", "`${", "/[ ", "/ [", "<a ", "<a>", "<script>", "<style>", "</", "<?", "<?php ", "](", "[", "{", "}", "((", "<<A\n", "<<A ", "<<<A\n", "<<~A\nA", "<a extends ", "<const ", 'r##"', "&a", "&", "$", "${", "#", "a: ", "a:", "- ", ": |\n ", '"""', "'''", "```\n", "`\n", "](\n", "\\", "'\\", '@"', 'R"(', 'r#"', "=begin", "a", "A", "1", "1_", " ", "\t", "\n", ";", "\u00e9", "\ud83d", "a.", "a!", "FROM ", "RUN \\\n", "/[ RUN \\\n", "-1", "@", "@a", "--", "x{", "x:y;", "a=\"", "<a b='>"];
   const SIZE = 200_000;
   // One language for each way of reading code: the others differ in their words only.
   const readings: readonly CodeLanguageId[] = ["tsx", "cpp", "csharp", "rust", "ruby", "python", "sql", "json", "html", "php", "scss", "bash", "yaml", "toml", "markdown", "dockerfile", "diff"];

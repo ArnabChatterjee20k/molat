@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Block, Doc } from "@molat/engine";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportPdf, exportSlidesPdf, slidePageSize, type SkippedImage } from "../src/index.ts";
+import { createFontSet } from "../src/fonts/faces.ts";
+import { chartPaints } from "../src/layout/chart.ts";
 import { doc, h, hr, image, p, pngDataUrl, text, ul, li } from "./kit.ts";
 import { imageObjects, pageContents, readPdf } from "./read-pdf.ts";
 
@@ -295,5 +297,34 @@ describe("a chart on a slide of the PDF (#864)", () => {
     const read = await readPdf(await exportPdf(doc(kpi)));
     expect(read.text).toContain("+50% vs Jan 2024");
     expect(read.text).not.toContain("?");
+  });
+
+  it("shrinks a chart that keeps its own proportions with the rest of a full slide", async () => {
+    const csv = "Month,Sales\n2024-01,100\n2024-02,150\n2024-03,120\n2024-04,180\n";
+    const spark = chart({ spec: { version: 1, type: "sparkline", x: "Month", y: ["Sales"] }, csv });
+    const list = chart({ spec: { version: 1, type: "table", x: "Month", y: ["Sales"] }, csv });
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Sales")), { ...spark, id: "spark" }, { ...list, id: "list" })));
+    expect(read.pageCount).toBe(1);
+  });
+
+  it("puts the arrow of a chart label beside its text, however the label is anchored", () => {
+    const fonts = createFontSet();
+    const line = (anchor: string, isVertical = false) =>
+      chartPaints({ svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><text x="100" y="100" font-size="10" fill="#000000" text-anchor="${anchor}"${isVertical ? ' transform="rotate(-90 100 100)"' : ""}>▲ North</text></svg>`, width: 200, height: 200, alt: "", isFixedShape: false }, 1, 0, fonts);
+    for (const anchor of ["start", "middle", "end"]) {
+      const paints = line(anchor);
+      const arrow = paints.find((paint) => paint.kind === "shape")!;
+      const words = paints.find((paint) => paint.kind === "text")!;
+      const right = Math.max(...arrow.steps.flatMap((step) => (step.length > 1 ? [step[1] as number] : [])));
+      expect(right, anchor).toBeLessThanOrEqual(words.x);
+      expect(right, anchor).toBeGreaterThan(words.x - 5);
+    }
+    // A vertical label runs up the page, so its arrow is below the text.
+    const upright = line("middle", true);
+    const arrow = upright.find((paint) => paint.kind === "shape")!;
+    const words = upright.find((paint) => paint.kind === "text")!;
+    const top = Math.min(...arrow.steps.flatMap((step) => (step.length > 2 ? [step[2] as number] : [])));
+    expect(top).toBeGreaterThanOrEqual(words.baseline);
+    expect(top).toBeLessThan(words.baseline + 5);
   });
 });

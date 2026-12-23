@@ -1,4 +1,4 @@
-// A small XML reader and writer for OOXML parts. No DOM, so it runs in Node and in workers.
+// A small XML reader and writer for OOXML and ODF parts. No DOM, so it runs in Node and in workers.
 // Element names are rewritten to a canonical prefix per namespace ("w:p" whatever prefix the file used).
 // DOCTYPE declarations are skipped and custom entities are never expanded.
 
@@ -22,13 +22,29 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
   "http://purl.oclc.org/ooxml/drawingml/main": "a",
   "http://schemas.openxmlformats.org/drawingml/2006/picture": "pic",
   "http://purl.oclc.org/ooxml/drawingml/picture": "pic",
+  "http://schemas.openxmlformats.org/drawingml/2006/chart": "c",
+  "http://purl.oclc.org/ooxml/drawingml/chart": "c",
+  "http://schemas.openxmlformats.org/drawingml/2006/diagram": "dgm",
+  "http://purl.oclc.org/ooxml/drawingml/diagram": "dgm",
+  "http://schemas.openxmlformats.org/officeDocument/2006/math": "m",
+  "http://purl.oclc.org/ooxml/officeDocument/math": "m",
   "http://schemas.microsoft.com/office/word/2010/wordml": "w14",
   "http://schemas.microsoft.com/office/word/2012/wordml": "w15",
   "http://schemas.openxmlformats.org/markup-compatibility/2006": "mc",
   "urn:schemas-microsoft-com:vml": "v",
   "urn:schemas-microsoft-com:office:office": "o",
   "http://www.w3.org/XML/1998/namespace": "xml",
+  "http://www.w3.org/2000/svg": "svg",
+  "http://www.w3.org/1999/xlink": "xlink",
   "http://schemas.openxmlformats.org/package/2006/content-types": "ct",
+  "urn:oasis:names:tc:opendocument:xmlns:office:1.0": "office",
+  "urn:oasis:names:tc:opendocument:xmlns:text:1.0": "text",
+  "urn:oasis:names:tc:opendocument:xmlns:table:1.0": "table",
+  "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0": "draw",
+  "urn:oasis:names:tc:opendocument:xmlns:style:1.0": "style",
+  "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0": "fo",
+  "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0": "svg",
+  "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0": "manifest",
 };
 
 /** Deeper nesting than any real document part; the walkers that read the tree recurse once per level. */
@@ -51,6 +67,13 @@ interface OpenElement {
   rawAttrs: [string, string][];
   scope: Scope;
   children: XmlNode[];
+}
+
+/** The text of an XML file: UTF-8, or UTF-16 with a byte order mark. */
+export function decodeXmlBytes(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  return new TextDecoder("utf-8").decode(bytes);
 }
 
 /** Parses an XML document and returns its root element. */
@@ -239,8 +262,11 @@ export function textOf(element: XmlElement): string {
 // XML 1.0 forbids most C0 control characters, lone surrogates and U+FFFE/U+FFFF.
 const invalidXmlChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
+/** The text without the characters XML can't hold, which is what gets written of it. */
+export const writableText = (text: string): string => text.replace(invalidXmlChars, "");
+
 export function escapeText(text: string): string {
-  return text.replace(invalidXmlChars, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return writableText(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function escapeAttr(text: string): string {

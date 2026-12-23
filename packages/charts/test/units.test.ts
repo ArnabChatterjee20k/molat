@@ -93,7 +93,7 @@ describe("spans at or below float precision", () => {
   const closePair = fc
     .tuple(fc.oneof(fc.double({ min: -1e300, max: 1e300, noNaN: true }), fc.constantFrom(1e20, -1e20, 2 ** 53, -(2 ** 53), 2 ** 53 - 1, 1e21, 1e-12, 1, 5e-324)), fc.integer({ min: 0, max: 1_000 }))
     .map(([value, steps]) => [value, floatStepsFrom(value, steps)].sort((a, b) => a - b) as [number, number]);
-  const examples: [[number, number]][] = [[[1e20, 1e20]], [[-1e20, -1e20]], [[2 ** 53, 2 ** 53]], [[2 ** 53 - 1, 2 ** 53 + 2]], [[-(2 ** 53) - 2, -(2 ** 53)]], [[0, 5e-324]], [[1e-12, 3e-12]], [[1e21, 1e21]]];
+  const examples: [[number, number]][] = [[[1e20, 1e20]], [[-1e20, -1e20]], [[2 ** 53, 2 ** 53]], [[2 ** 53 - 1, 2 ** 53 + 2]], [[-(2 ** 53) - 2, -(2 ** 53)]], [[0, 5e-324]], [[1e-12, 3e-12]], [[1e21, 1e21]], [[-6.125619670607976e-308, -6.125619670607773e-308]], [[1.794850720212183e-308, 1.7948507202123655e-308]], [[-6.793675151205277e-305, -6.793675151205053e-305]], [[3.2995242005426106e-298, 3.2995242005427073e-298]], [[-1.3513429610000193e-296, -1.351342961e-296]], [[1.20934576895509e-309, 1.20934576895516e-309]], [[1.1684031033297146e-299, 1.1684031033297963e-299]]];
 
   /** Each bin's label and the axis labels under the bars, as a reader sees them. */
   const histogramText = (values: readonly number[]) => {
@@ -116,8 +116,14 @@ describe("spans at or below float precision", () => {
           expect(gap).toBeLessThan(ticks.step * 1.5);
         }
       }),
-      { numRuns: propertyRuns(), examples: examples.map(([pair]) => [pair, 5, false]) },
+      { numRuns: propertyRuns(), examples: examples.flatMap(([pair]) => [2, 3, 5, 6, 7, 8].map((count): [[number, number], number, boolean] => [pair, count, false])) },
     );
+  });
+
+  it.each([1e-310, 1e-307, 1e-299, 1e-295])("spreads ticks over values near %d, not over a larger range", (size) => {
+    const ticks = linearTicks(0, 9 * size, 5);
+    expect(ticks.max).toBeLessThan(11 * size);
+    expect(ticks.values.length).toBeGreaterThan(4);
   });
 
   it("gives every histogram bin two different edges, in numbers and in words", () => {

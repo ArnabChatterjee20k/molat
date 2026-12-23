@@ -1,7 +1,7 @@
 // The adapters against a broken or hostile backend: every call settles, with bounded work, and says why.
 import { isBackendError } from "@molat/backend";
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../../test-support/time-budget.ts";
 import { createSsePresenceChannel, createSseUpdateChannel } from "../src/index.ts";
 
 const hello = new TextEncoder().encode('event: hello\ndata: {"peerId":"p","isReadOnly":false,"maxUpdateBytes":8}\n\n');
@@ -31,9 +31,8 @@ async function kindOf(promise: Promise<unknown>): Promise<string> {
 
 async function timed(run: () => Promise<string>): Promise<{ kind: string; ms: number }> {
   await run(); // warm-up
-  const started = performance.now();
-  const kind = await run();
-  return { kind, ms: performance.now() - started };
+  const { ms, value: kind } = await timeFastestAsync(run);
+  return { kind, ms };
 }
 
 describe("REST+SSE adapters against a hostile backend", () => {

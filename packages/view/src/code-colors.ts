@@ -101,7 +101,11 @@ export class CodeColors {
           if (near?.dom !== target || near.isNear === isIntersecting) continue;
           near.isNear = isIntersecting;
           if (isIntersecting) this.#color(nearId!, near);
-          else this.#erase(near);
+          else {
+            this.#erase(near);
+            // It can come back at another place in it.
+            near.shown = null;
+          }
         }
         this.#watchScrolling();
       },

@@ -3,6 +3,7 @@
 import type * as backendModule from "@molat/backend";
 import type * as conformanceModule from "@molat/backend-conformance";
 import type { GitDocumentStore, GitSaved, createGitDocumentStore as realCreateGitDocumentStore } from "@molat/backend-git";
+import type { createGitHubStore as realCreateGitHubStore } from "@molat/backend-git/github";
 import type * as elementsModule from "@molat/elements";
 import type * as embedsModule from "@molat/embeds";
 import type * as engine from "@molat/engine";
@@ -12,6 +13,7 @@ import type * as syncModule from "@molat/sync";
 import type * as syncBackend from "@molat/sync/backend";
 import type * as react from "react";
 import type { Awareness } from "y-protocols/awareness";
+import type * as Y from "yjs";
 
 declare global {
   // The document and the editor.
@@ -19,6 +21,9 @@ declare global {
   const editor: engine.Editor;
   const agentTransaction: engine.TransactionInput;
   const editedText: string;
+  const editedByModel: string;
+  const element: embedsModule.MolatEmbed;
+  function log(actor: engine.Actor, transaction: engine.Transaction): void;
   function useDoc(doc: engine.Doc): void;
   const pollBlock: engine.BlockDefinition;
   const bytes: Uint8Array;
@@ -49,6 +54,8 @@ declare global {
   function backendFor(role: string, actor?: engine.Actor): backendModule.Backend;
   const subject: Parameters<typeof conformanceModule.describeUpdateChannel>[1];
   const createGitDocumentStore: typeof realCreateGitDocumentStore;
+  const createGitHubStore: typeof realCreateGitHubStore;
+  const token: string;
   const createCollabServer: typeof serverModule.createCollabServer;
   const options: serverModule.CollabServerOptions;
   const describeUpdateChannel: typeof conformanceModule.describeUpdateChannel;
@@ -59,6 +66,7 @@ declare global {
   const documentId: string;
 
   // Collaboration.
+  const ydoc: Y.Doc;
   const awareness: Awareness;
   const binding: syncModule.YDocBinding;
   const provider: OfflineProvider;
@@ -66,8 +74,9 @@ declare global {
   const keyA: CryptoKey;
   const keyB: CryptoKey;
 
-  // What the app shows.
-  function drawCursors(peers: readonly unknown[]): void;
+  // What the app shows and does.
+  const editorElement: elementsModule.MolatEditor;
+  function save(doc: engine.Doc): void;
   function showPeople(peers: readonly unknown[]): void;
   function showStatus(status: string): void;
   function showError(error: unknown): void;
