@@ -27,6 +27,7 @@ test("a light-only page on a dark system gets the light mark colours", async ({ 
   const colours = await computedColours(page, "light");
   expect(colours.insertion).toBe("rgb(23, 111, 49)");
   expect(colours.deletion).toBe("rgb(180, 35, 24)");
+  expect(colours.comment).toBe("rgba(255, 212, 0, 0.3)");
 });
 
 test("a dark page gets the dark mark colours, on a light system too", async ({ page }) => {
@@ -34,4 +35,5 @@ test("a dark page gets the dark mark colours, on a light system too", async ({ p
   const colours = await computedColours(page, "dark");
   expect(colours.insertion).toBe("rgb(107, 221, 121)");
   expect(colours.deletion).toBe("rgb(255, 168, 154)");
+  expect(colours.comment).toBe("rgba(255, 200, 0, 0.14)");
 });
