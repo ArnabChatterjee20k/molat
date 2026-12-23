@@ -5,7 +5,7 @@ import { expect, test } from "./fixtures.ts";
 
 type Outline = string | { readonly [tone: string]: Outline[] };
 
-/** The blocks after the welcome text in Ben's editor: text, or a callout as its tone and what it holds. */
+/** The blocks between the typing line and the demo's callout in Ben's editor: text, or a callout as its tone and what it holds. */
 const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
   page.evaluate((pane) => {
     const outline = (block: Block): Outline =>
@@ -13,7 +13,8 @@ const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
         ? { [String(block.attrs?.tone ?? "note")]: (block.children ?? []).map(outline) }
         : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
     const blocks = window.molatDemo[pane].doc.blocks;
-    return blocks.slice(blocks.findIndex((block) => block.id === "start") + 1).map(outline);
+    const at = (id: string) => blocks.findIndex((block) => block.id === id);
+    return blocks.slice(at("start") + 1, at("note")).map(outline);
   }, pane);
 
 test.beforeEach(async ({ page, inputMode }) => {
