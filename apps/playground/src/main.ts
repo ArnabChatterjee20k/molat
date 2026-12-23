@@ -219,9 +219,20 @@ syncToggle.addEventListener("click", () => {
 const status = document.getElementById("stream-status-a") as MolatStreamStatus;
 status.controller = window.molatDemo.a;
 // "Stream sample answer". What reads its Markdown is loaded with the first one: the page doesn't need it to open.
+let isAnswerLoading = false;
 document.getElementById("stream-sample")!.addEventListener("click", async () => {
-  const { streamSampleAnswer } = await import("./sample-answer.ts");
-  status.session = streamSampleAnswer(window.molatDemo.a) ?? status.session;
+  if (isAnswerLoading) return;
+  isAnswerLoading = true;
+  const pageStatus = document.getElementById("file-status")!;
+  try {
+    const { streamSampleAnswer } = await import("./sample-answer.ts");
+    status.session = streamSampleAnswer(window.molatDemo.a) ?? status.session;
+    pageStatus.textContent = "";
+  } catch (error) {
+    console.error(error);
+    pageStatus.textContent = "The sample answer could not be loaded. Try again.";
+  }
+  isAnswerLoading = false;
 });
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
