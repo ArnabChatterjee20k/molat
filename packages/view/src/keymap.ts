@@ -1,4 +1,6 @@
+import { contentLength, findBlock } from "@molat/engine";
 import type { Actor, Block, BlockId, EditorController } from "@molat/engine";
+import { signedTextRule, webAddressRule } from "./typed-marks.ts";
 
 /** A named controller command bound to a key. `fallThrough` lets the browser act when the command fails (Tab moves focus), unless suggestion mode refused it. */
 export interface KeyBinding {
@@ -94,6 +96,8 @@ export interface InputRuleMatch {
   readonly from: number;
   readonly to: number;
   readonly match: RegExpExecArray;
+  /** The text is a line that Enter or Shift+Enter has just ended: the caret is on the next one. See `InputRule.runsAtLineEnd`. */
+  readonly isLineEnd?: true;
 }
 
 /**
@@ -103,6 +107,8 @@ export interface InputRuleMatch {
 export interface InputRule {
   readonly match: RegExp;
   readonly apply: (rule: InputRuleMatch) => boolean;
+  /** Runs on a line too when Enter or Shift+Enter ends it, with the text before the break. */
+  readonly runsAtLineEnd?: true;
 }
 
 /** An input rule that deletes the typed marker and runs a block command, if the controller can. One undo brings the marker back as text. */
@@ -132,7 +138,12 @@ function isInQuote(blocks: readonly Block[], blockId: BlockId): boolean {
 
 const quoteRule = blockCommandRule(/^> $/, "toggleContainer", () => ({ type: "blockquote" }));
 
-/** Markdown shortcuts typed at the start of a block: "# ", "- ", "1. ", "[] ", "> ", "```". */
+const dividerRule = blockCommandRule(/^---$/, "insertAtom", () => ({ type: "horizontal_rule" }));
+
+/**
+ * Markdown shortcuts: "# ", "- ", "1. ", "[] ", "> " and "```" typed at the start of a block, "---" on a line of its own,
+ * text between signs ("**bold**", "*italic*", "`code`", "~~strike~~"), and web addresses.
+ */
 export const markdownInputRules: readonly InputRule[] = [
   blockCommandRule(/^(#{1,6}) $/, "setBlockType", (m) => ({ type: "heading", attrs: { level: m[1]!.length } })),
   blockCommandRule(/^[-*] $/, "toggleList", () => ({ type: "bullet_list" })),
@@ -141,4 +152,7 @@ export const markdownInputRules: readonly InputRule[] = [
   // In a quote the command would take the block out of it, so there "> " stays as typed.
   { match: quoteRule.match, apply: (rule) => !isInQuote(rule.controller.doc.blocks, rule.blockId) && quoteRule.apply(rule) },
   blockCommandRule(/^```$/, "setBlockType", () => ({ type: "code_block" })),
+  { match: dividerRule.match, apply: (rule) => contentLength(findBlock(rule.controller.doc, rule.blockId)?.content ?? []) === rule.to && dividerRule.apply(rule) },
+  signedTextRule,
+  webAddressRule,
 ];

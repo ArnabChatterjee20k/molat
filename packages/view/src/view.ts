@@ -254,6 +254,8 @@ export interface InputHost {
   /** Runs a command; also checks input rules after typed text. */
   run(command: string, args?: Readonly<Record<string, unknown>>): boolean;
   insertTyped(text: string): void;
+  /** Runs Enter's or Shift+Enter's command, then the input rules for the line it ended. */
+  breakLine(command: "splitBlock" | "insertHardBreak"): void;
   setSelection(selection: Selection): void;
   /**
    * Deletes the selected text, which is what the browser found beside the caret for a word or line delete
@@ -1156,20 +1158,26 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
   insertTyped(text: string): void {
     if (!this.run("insertText", { text })) return;
-    this.#applyInputRules();
+    const { selection } = this.controller;
+    if (isCaret(selection)) this.#applyInputRules(selection.head);
   }
 
-  #applyInputRules(): void {
-    const sel = this.controller.selection;
-    if (!this.#inputRules.length || sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset) return;
-    const entry = this.tree.get(sel.head.blockId);
+  breakLine(command: "splitBlock" | "insertHardBreak"): void {
+    const { selection } = this.controller;
+    if (this.run(command) && isCaret(selection)) this.#applyInputRules(selection.head, true);
+  }
+
+  /** Runs the first rule that applies to the text before `end`: the caret, or where the line that was just left ends. */
+  #applyInputRules(end: Point, isLineEnd = false): void {
+    const rules = isLineEnd ? this.#inputRules.filter((rule) => rule.runsAtLineEnd) : this.#inputRules;
+    const entry = rules.length ? this.tree.get(end.blockId) : undefined;
     if (!entry || entry.kind !== "text" || this.#isCode(entry.block.type)) return;
-    const before = blockText(entry.block).slice(0, sel.head.offset);
-    for (const rule of this.#inputRules) {
+    const before = blockText(entry.block).slice(0, end.offset);
+    for (const rule of rules) {
       const match = rule.match.exec(before);
       if (!match) continue;
-      const from = sel.head.offset - match[0].length;
-      if (rule.apply({ controller: this.controller, actor: this.#actor, blockId: sel.head.blockId, from, to: sel.head.offset, match })) return;
+      const from = end.offset - match[0].length;
+      if (rule.apply({ controller: this.controller, actor: this.#actor, blockId: end.blockId, from, to: end.offset, match, ...(isLineEnd ? { isLineEnd } : {}) })) return;
     }
   }
 
@@ -1526,6 +1534,17 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     return this.#arrowToCellOrOut(!isUp, target, at.table.id);
   }
 
+  /** Down on the last line of code that ends the document: to a new line below, which Enter alone reaches only from an empty line. */
+  #arrowBelowCode(event: KeyboardEvent): boolean {
+    const sel = this.controller.selection;
+    if (event.key !== "ArrowDown" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || this.#isReadOnly || !isCaret(sel)) return false;
+    const block = this.tree.get(sel.head.blockId)?.block;
+    if (block?.type !== "code_block" || blockBeside(this.controller.doc, block.id, true)) return false;
+    if (!this.#isOnLineOf(this.rectOf(sel), { blockId: block.id, offset: blockText(block).length }) || !this.#addLineAfter(block.id)) return false;
+    event.preventDefault();
+    return true;
+  }
+
   /** Tab on a selected table of contents goes to its first line. */
   #tabIntoContents(event: KeyboardEvent): boolean {
     const sel = this.controller.selection;
@@ -1662,7 +1681,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     // A player that was used has the focus, and keys of its own.
     if (isPlayer(event.target)) return;
     this.#commitComposition();
-    if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
+    if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#arrowBelowCode(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     const extendsTo = event.shiftKey ? LEAVING_KEYS[event.key] : undefined;
@@ -1944,9 +1963,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       if (type !== "insertText") this.#selectTargetRange(event);
       if (text) this.insertTyped(text);
     } else if (type === "insertParagraph") {
-      this.run("splitBlock");
+      this.breakLine("splitBlock");
     } else if (type === "insertLineBreak") {
-      this.run("insertHardBreak");
+      this.breakLine("insertHardBreak");
     } else if (type === "deleteContentBackward") {
       this.run("deleteBackward");
     } else if (type === "deleteContentForward") {
