@@ -30,7 +30,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
-import { FoundText, scrollToRange } from "./found-text.ts";
+import { FoundText, scrollToRange, type FindInBlock } from "./found-text.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -104,12 +104,13 @@ export interface EditorView {
    * Where `query` occurs in the text shown here, in document order, also in blocks of a large document that aren't
    * drawn yet (the browser's own find misses those). Content this editor can't display is left out. See `findText` in @molat/engine.
    */
-  findText(query: string, options?: { readonly matchCase?: boolean }): readonly TextRange[];
+  findText(query: string, options?: { readonly matchCase?: boolean; readonly wholeWord?: boolean }): readonly TextRange[];
   /**
    * Marks found text, and `current`, one of `matches`, in a stronger colour, in place of what was marked before; `[]`
-   * marks nothing. Blocks drawn later get their marks then. A block that changes loses them until this is called again.
+   * marks nothing. Blocks drawn later get their marks then. In a block that changes, `findInBlock` finds them again;
+   * without it, the block loses its marks until this is called again. A block with thousands of matches shows the first 1,000 and `current`.
    */
-  showFoundText(matches: readonly TextRange[], current?: TextRange): void;
+  showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: (block: Block) => readonly TextRange[]): void;
   /** Scrolls text into sight, drawing its block first if it isn't yet. */
   scrollToText(range: TextRange): void;
   focus(): void;
@@ -672,12 +673,12 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return toRect(rect);
   }
 
-  findText(query: string, options: { readonly matchCase?: boolean } = {}): readonly TextRange[] {
+  findText(query: string, options: { readonly matchCase?: boolean; readonly wholeWord?: boolean } = {}): readonly TextRange[] {
     return findText(this.controller.doc, query, { ...options, leavesOut: (block) => this.tree.isShownAsUnknown(block) });
   }
 
-  showFoundText(matches: readonly TextRange[], current?: TextRange): void {
-    this.#foundText.show(matches, current, (id) => findBlock(this.controller.doc, id)?.content);
+  showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: FindInBlock): void {
+    this.#foundText.show(matches, current, (id) => findBlock(this.controller.doc, id)?.content, findInBlock);
   }
 
   scrollToText({ blockId, from, to }: TextRange): void {

@@ -22,6 +22,8 @@ export const icons = {
   close: icon('<path d="m4 4 8 8M12 4l-8 8"/>'),
   matchCase: icon('<path d="M1.75 12 5 4l3.25 8M2.9 9.25h4.2M14.25 7v5M14.25 9.5a2.25 2.5 0 1 1-4.5 0 2.25 2.5 0 0 1 4.5 0z"/>'),
   replace: icon('<path d="M3 3.25h6M3 6.25h3.5M12.75 4.5v3a2 2 0 0 1-2 2H4M6 7.25 3.75 9.5 6 11.75M9 12.75h4"/>'),
+  find: icon('<circle cx="7" cy="7" r="4.25"/><path d="m10.25 10.25 3.25 3.25"/>'),
+  wholeWord: icon('<path d="M2 10.5v2.25h12V10.5"/><circle cx="5" cy="7" r="1.75"/><path d="M6.75 5.25v3.5M9.25 3.25v5.5"/><circle cx="11" cy="7" r="1.75"/>'),
   check: icon('<path d="m3.25 8.5 3 3 6.5-7"/>'),
   comment: icon('<path d="M2.75 3.75h10.5v7h-5l-3 2.5v-2.5h-2.5z"/>'),
   openLink: icon('<path d="M9.25 2.75h4v4M13.25 2.75 7.5 8.5M11.25 9.75v3.5h-8.5v-8.5h3.5"/>'),

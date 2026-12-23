@@ -43,11 +43,13 @@ export interface ChromeProps {
 
 /**
  * The toolbar and bubble menu: `link-popover` is the id of the `<molat-link-popover>` their link button opens,
- * and `comment-popover` the id of the `<molat-comment-popover>` their comment button opens.
+ * `comment-popover` the id of the `<molat-comment-popover>` their comment button opens, and `find-bar` the id of the
+ * `<molat-find-bar>` the toolbar's Find button opens.
  */
 export interface LinkingChromeProps extends ChromeProps {
   "link-popover"?: string;
   "comment-popover"?: string;
+  "find-bar"?: string;
 }
 
 /** The comment popover and panel: where the document's comment threads are read and written. */

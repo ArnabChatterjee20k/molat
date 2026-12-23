@@ -12,6 +12,8 @@ export const MAX_FIND_LENGTH = 1000;
 export interface FindTextOptions {
   /** Whether upper and lower case differ. Default: false. */
   readonly matchCase?: boolean;
+  /** Whether a match must be whole words: no letter, digit or underscore goes on at either end. Default: false. */
+  readonly wholeWord?: boolean;
   /** Leaves out a block with everything in it, such as one the reader shows only as a placeholder. */
   readonly leavesOut?: (block: Block) => boolean;
 }
@@ -53,19 +55,37 @@ function prefixTable(pattern: string): Int32Array {
   return table;
 }
 
-/** Yields where `pattern` starts in a text, left to right and never overlapping. Linear in the text, whatever the pattern. */
-export function textMatcher(pattern: string): (text: string) => Generator<number> {
+/**
+ * Yields where `pattern` starts in a text, left to right and never overlapping. Linear in the text, whatever the pattern.
+ * `accepts` can turn a place down; one that overlaps it can then still match.
+ */
+export function textMatcher(pattern: string): (text: string, accepts?: (from: number) => boolean) => Generator<number> {
   const table = prefixTable(pattern);
-  return function* (text) {
+  return function* (text, accepts) {
     let k = 0;
     for (let i = 0; i < text.length; i++) {
       while (k > 0 && text[i] !== pattern[k]) k = table[k - 1]!;
       if (text[i] === pattern[k]) k++;
       if (k < pattern.length) continue;
-      yield i + 1 - pattern.length;
+      const from = i + 1 - pattern.length;
+      if (accepts && !accepts(from)) {
+        k = table[k - 1]!;
+        continue;
+      }
+      yield from;
       k = 0;
     }
   };
+}
+
+const wordCharacter = /[\p{L}\p{M}\p{N}_]/u;
+
+/** Whether a word goes on across `at`: the characters on both sides of it are word characters. */
+function splitsWord(text: string, at: number): boolean {
+  if (at <= 0 || at >= text.length) return false;
+  const isPairBefore = at >= 2 && text.codePointAt(at - 2)! > 0xffff;
+  const isWordAt = (index: number) => wordCharacter.test(String.fromCodePoint(text.codePointAt(index)!));
+  return isWordAt(at) && isWordAt(isPairBefore ? at - 2 : at - 1);
 }
 
 /** A text block's text with a gap for each atom and for text suggested for removal. Offsets match the content. */
@@ -82,7 +102,7 @@ function searchableText(content: readonly Inline[]): string {
 export function findText(doc: Doc, query: string, options: FindTextOptions = {}): TextRange[] {
   // The document holds no half of a surrogate pair, so a match for one would be part of a character.
   if (query.length === 0 || query.length > MAX_FIND_LENGTH || query.includes(GAP) || wellFormed(query) !== query) return [];
-  const { matchCase = false, leavesOut } = options;
+  const { matchCase = false, wholeWord = false, leavesOut } = options;
   const fold = (text: string) => asTyped(matchCase ? text : foldCase(text));
   const pattern = fold(query);
   const startsIn = textMatcher(pattern);
@@ -91,7 +111,11 @@ export function findText(doc: Doc, query: string, options: FindTextOptions = {})
   while (pending.length > 0) {
     const block = pending.pop()!;
     if (pendingSuggestion(block)?.kind === "remove" || leavesOut?.(block)) continue;
-    if (block.content) for (const from of startsIn(fold(searchableText(block.content)))) found.push({ blockId: block.id, from, to: from + pattern.length });
+    if (block.content) {
+      const text = searchableText(block.content);
+      const isWhole = (from: number) => !splitsWord(text, from) && !splitsWord(text, from + pattern.length);
+      for (const from of startsIn(fold(text), wholeWord ? isWhole : undefined)) found.push({ blockId: block.id, from, to: from + pattern.length });
+    }
     const children = block.children ?? [];
     for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!);
   }

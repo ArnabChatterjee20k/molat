@@ -75,6 +75,8 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. Outside a to-do list: Enter |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
 | Mod+F | Opens the [find bar](#find-bar) (when the page has one for this editor), with the selected text to find |
+| Mod+Alt+F | Opens the find bar with the replace field |
+| Mod+G or F3, with Shift for the one before | Opens the find bar with what it last looked for, at the match after the caret |
 | Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
@@ -151,6 +153,7 @@ The keys work in the bar; those that step through the matches also work in the t
 | Mod+G or F3, with Shift for the one before | The same, from anywhere in the bar or the text |
 | Enter in the Replace field | Replaces the match and goes to the next one |
 | Mod+F | Back to the Find field |
+| Mod+Alt+F | To the Replace field, showing it |
 | Escape | Closes the bar; the focus goes to the text, with the match selected |
 
 ### Slash menu
@@ -225,7 +228,7 @@ with evidence (a test, a PR) or an issue.
 | A.3.2 | Enough time | ⬜ | No time limits known |
 | A.3.3 | No flashing | ✅ | Only `transform` and `opacity` transitions; none on keyboard-opened UI |
 | A.3.4 | Navigation by structure (headings, blocks) | ⬜ | |
-| A.3.5 | Text search in the editing view | ⬜ | |
+| A.3.5 | Text search in the editing view | ✅ | `<molat-find-bar>`: in document order, with match case and whole word |
 | A.3.6 | Preferences are kept (e.g. reduced motion) | 🟨 | `prefers-reduced-motion` honoured |
 | A.3.7 | Previews are accessible (presentation mode) | 🟨 | Slide status announcements |
 | A.4.1 | Mistakes can be undone and are hard to make | 🟨 | Undo and redo; refused input explained |

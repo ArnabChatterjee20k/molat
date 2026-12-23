@@ -174,6 +174,56 @@ test("while suggesting, a replacement is a suggestion", async ({ page }) => {
   expect(await marked(page)).toEqual({ found: [], current: ["cat"] });
 });
 
+test("the toolbar's Find button and Mod+Alt+F open it, and pressing its buttons keeps the focus in the field", async ({ page }) => {
+  await show(page, paragraphs("cat cats", "Cat"));
+  await page.evaluate(() => {
+    const pane = document.querySelector("section:has(#pane-a)")!;
+    pane.querySelector("molat-toolbar")!.controller = document.querySelector<MolatEditor>("#pane-a")!.controller;
+  });
+  await page.locator("section:has(#pane-a) molat-toolbar").getByRole("button", { name: "Find" }).click();
+  await expect(field(page, "Find")).toBeFocused();
+  await page.keyboard.type("cat");
+  await expect(count(page)).toHaveText("1 of 3");
+  await bar(page).getByRole("button", { name: "Whole word" }).click();
+  await expect(count(page)).toHaveText("1 of 2");
+  await expect(field(page, "Find")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(count(page)).toHaveText("2 of 2");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+Alt+f");
+  await expect(field(page, "Find")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+Alt+f");
+  await expect(field(page, "Replace with")).toBeFocused();
+  await page.keyboard.type("dog");
+  await bar(page).getByRole("button", { name: "Replace all" }).click();
+  await expect(field(page, "Replace with")).toBeFocused();
+  expect(await text(page)).toEqual(["dog cats", "dog"]);
+});
+
+test("marks keep up with typing in their paragraph", async ({ page }) => {
+  await show(page, paragraphs("one two one"));
+  await page.keyboard.press("ControlOrMeta+f");
+  await page.keyboard.type("one");
+  // Read before the count is brought up to date.
+  const found = await page.evaluate(() => {
+    const editor = document.querySelector<MolatEditor>("#pane-a")!.controller!;
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p0", offset: 11, inlines: [{ text: " one" }] }], actor: { kind: "agent", id: "helper" } });
+    return (CSS.highlights.get("molat-found")?.size ?? 0) + (CSS.highlights.get("molat-found-current")?.size ?? 0);
+  });
+  expect(found).toBe(3);
+});
+
+test("fits a phone's width with the replace row", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await show(page, paragraphs("one"));
+  await page.keyboard.press("ControlOrMeta+Alt+f");
+  await page.keyboard.type("nothing like it");
+  await expect(count(page)).toHaveText("No results");
+  expect(await bar(page).evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  expect((await field(page, "Find").boundingBox())!.width).toBeGreaterThan(70);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test("read-only text can be searched but not replaced", async ({ page }) => {
   await show(page, paragraphs("one", "two"));
   await page.evaluate(() => {

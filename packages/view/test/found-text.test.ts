@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Which text is marked as found. happy-dom has no CSS highlights, so these are stand-ins with the browser's shape;
 // apps/playground/e2e/find.spec.ts checks the real ones.
-import { createEditor, type Doc, type EditorController } from "@molat/engine";
+import { createEditor, findText, type Block, type Doc, type EditorController } from "@molat/engine";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 
@@ -73,6 +73,25 @@ describe("found text", () => {
     view.showFoundText(again, again[0]);
     expect(marked("molat-found")).toHaveLength(2);
     expect(marked("molat-found-current")).toEqual(["needle"]);
+  });
+
+  test("keeps its marks in a block that changes when it can find them again, also the first match there", () => {
+    const { editor, view } = show(doc);
+    const findInBlock = (block: Block) => findText({ blocks: [block] }, "one");
+    const matches = view.findText("one");
+    view.showFoundText(matches, matches[0], findInBlock);
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "b", offset: 10, inlines: [{ text: " and one" }] }], actor: editor.actor });
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "one " }] }], actor: editor.actor });
+    expect(marked("molat-found")).toEqual(["one", "one"]);
+    expect(marked("molat-found-current")).toEqual(["one"]);
+  });
+
+  test("marks the first 1,000 matches of a block and the one stepped to", () => {
+    const { view } = show({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x ".repeat(3000) }] }] });
+    const matches = view.findText("x");
+    view.showFoundText(matches, matches[2500]);
+    expect(marked("molat-found")).toHaveLength(1000);
+    expect(marked("molat-found-current")).toEqual(["x"]);
   });
 
   test("leaves the marks of another editor on the page alone, also when it goes away", () => {

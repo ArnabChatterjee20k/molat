@@ -35,7 +35,7 @@ export interface CommandArgs {
   insertText: { readonly text: string };
   /**
    * Puts `text` (one line, or empty to delete) in place of each range, in one undo step. The new text takes the
-   * formatting of the first character it replaces. The ranges are text only and don't overlap, such as those `findText` finds.
+   * formatting of the first character it replaces, and a range that holds `text` already stays as it is. The ranges are text only and don't overlap, such as those `findText` finds.
    */
   replaceText: { readonly ranges: readonly TextRange[]; readonly text: string };
   deleteBackward: undefined;
@@ -1234,6 +1234,7 @@ function replaceTextCommand(d: Draft, args: Record<string, unknown>): void {
     for (const [i, { from, to }] of inBlock.entries()) {
       if (to > (inBlock[i - 1]?.from ?? covered.length)) return badArgs("replaceText", "the ranges overlap or go past the end of a block.", "Find the text again in the current document.");
       if (splitsPair(covered, from) || splitsPair(covered, to) || covered.slice(from, to).includes("\uFFFC")) return badArgs("replaceText", "a range covers something that is not text, or part of a character.", "Pass ranges as findText returns them.");
+      if (covered.slice(from, to) === text) continue;
       const marks = withoutSuggestionMarks(inlineAt(target.content, from)?.marks ?? []);
       step(d, { type: "remove_inline", blockId, offset: from, length: to - from });
       if (text.length === 0) continue;

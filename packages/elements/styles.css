@@ -589,7 +589,7 @@ molat-find-bar {
 
 .molat-find-bar {
   box-sizing: border-box;
-  width: 400px;
+  width: 440px;
   max-width: calc(100% - 16px);
   margin-block-end: 8px;
   margin-inline: auto 8px;
@@ -1234,7 +1234,8 @@ molat-comment-panel {
 /* The Comment button and its separator stay out until comments are set up, and the Link button until there is a link popover. */
 
 [data-comment-control][hidden],
-[data-link-control][hidden] {
+[data-link-control][hidden],
+[data-find-control][hidden] {
   display: none !important;
 }
 

@@ -22,6 +22,16 @@ describe("findText", () => {
     expect(findText(text("Molat molat"), "molat", { matchCase: true })).toEqual([range("p", 6, 11)]);
   });
 
+  it("finds whole words only when asked, in any script and next to punctuation", () => {
+    const starts = (content: string, query: string) => findText(text(content), query, { wholeWord: true }).map(({ from }) => from);
+    expect(starts("cat cats (cat) _cat bobcat cat", "cat")).toEqual([0, 10, 27]);
+    expect(starts("мир миру \u{1D4B3}cat cat\u{1D4B3} cat\u{1F600}", "cat")).toEqual([21]);
+    expect(starts("мир миру", "МИР")).toEqual([0]);
+    expect(starts("a (cat)s", "(cat)")).toEqual([2]);
+    // A place turned down doesn't hide one that overlaps it.
+    expect(starts("xa a a", "a a")).toEqual([3]);
+  });
+
   it("keeps offsets right after letters whose lower case is longer, and matches every sigma", () => {
     expect(findText(text("İİ end"), "END")).toEqual([range("p", 3, 6)]);
     expect(findText(text("ΟΔΟΣ οδος"), "οδοσ")).toHaveLength(2);
@@ -59,7 +69,7 @@ describe("findText", () => {
 
   it("stays linear on text that nearly matches everywhere", () => {
     const large = text("a".repeat(400_000));
-    const find = () => findText(large, `${"a".repeat(999)}b`);
+    const find = () => [...findText(large, `${"a".repeat(999)}b`), ...findText(large, "a".repeat(1000), { wholeWord: true })];
     find();
     const { ms, value } = timeFastest(find);
     expect(value).toEqual([]);
@@ -100,6 +110,16 @@ describe("replaceText", () => {
     expect(findText(editor.doc, "cat")).toEqual([]);
     editor.run("acceptSuggestions", { suggestions: suggestions.map(({ id }) => id) });
     expect(render(editor.doc)).toBe("<p>dog and dog</p>");
+  });
+
+  it("leaves a range that holds the new text already as it is, also while suggesting", () => {
+    const editor = createEditor({ doc: text("Cat and cat") });
+    editor.run("setSuggesting", { on: true });
+    expect(editor.run("replaceText", { ranges: findText(editor.doc, "cat"), text: "Cat" }).ok).toBe(true);
+    expect(findSuggestions(editor.doc)).toHaveLength(1);
+    const before = editor.doc;
+    expect(editor.run("replaceText", { ranges: [range("p", 0, 3)], text: "Cat" })).toEqual({ ok: true });
+    expect(editor.doc).toEqual(before);
   });
 
   it("refuses, with the document untouched, what isn't a range of text", () => {
