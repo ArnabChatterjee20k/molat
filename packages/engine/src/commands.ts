@@ -4546,6 +4546,9 @@ interface Found {
   comparesLeft: number;
 }
 
+/** How many lines, all removals of a step together, are looked through for text that others moved on. */
+const MOVED_ON_LIMIT = 10_000;
+
 /**
  * Replays a step by mapping the inverse of each of its ops through everything since. `staying` are
  * the lines a split of the step made that can't be joined back, and the containers it made that
@@ -4652,6 +4655,21 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     spendWork(1 + removed.length + (text.length >> 6));
     return removed.some((line) => line.includes(text));
   });
+  // Text the step moved to another line, that others moved on from there and is still in the document:
+  // it stays where they put it, and only the rest goes back.
+  let ownPut: ReadonlySet<string> | null = null;
+  let filled: readonly BlockId[] | null = null;
+  let looksLeft = MOVED_ON_LIMIT;
+  const movedOn = (text: string) => {
+    ownPut ??= new Set(isSuggested ? [] : own.flatMap(({ applied: { op } }) => (op.type === "insert_block" ? [...textsIn(op).values()] : [])));
+    if (text === "" || !ownPut.has(text)) return "";
+    filled ??= [...new Set(later.flatMap(({ applied: { op } }) => [...textsIn(op).keys()]))];
+    if ((looksLeft -= filled.length) < 0) return "";
+    return filled.flatMap((id) => {
+      const line = peekBlock(view(draft), id);
+      return line ? origin().stepTexts(line).filter((piece) => isPartOf(piece, text)) : [];
+    }).join("");
+  };
   // Others put some of what the step removed in the document again: then its text can be there again as well.
   const isPartlyBack = own.some(({ applied: { op } }) => (op.type === "remove_block" || op.type === "merge_block") && peekBlock(view(draft), op.blockId));
   /** Lines the step joined to others that someone else put back already. */
@@ -4679,6 +4697,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
     const followedOps = rebase.through(undone).result();
+    const stillThere = reverted.type === "remove_inline" && reverted.removed && followedOps.some((op) => op.type === "insert_inline") ? movedOn(contentText(reverted.removed)) : "";
     const mapped = followedOps.length === 0 ? intoParentAgain(view(draft), reverted, later, undone) : followedOps;
     const ops = withoutLastCopies([...elsewhere, ...mapped].flatMap((op) => {
       if (op.type === "insert_block" && reverted.type === "remove_block") {
@@ -4702,6 +4721,11 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
         const pieces = missingPieces(text, line, found).reverse();
         return pieces.map(({ after, from, to }): Operation => ({ type: "insert_inline", blockId: reverted.blockId, offset: to - from === text.length ? Math.min(offset, line.length) : after, inlines: sliceContent(inlines, from, to) }));
       }
+      if (stillThere !== "" && op.type === "insert_inline") {
+        const { inlines } = op;
+        const rest = missingPieces(contentText(inlines), stillThere, found).flatMap(({ from, to }) => sliceContent(inlines, from, to));
+        return rest.length > 0 ? [{ ...op, inlines: rest }] : [];
+      }
       if (isPartlyBack && op.type === "insert_inline" && reverted.type === "remove_inline" && isTextBack(view(draft), op, later)) return [];
       if (isPlain) return [op];
       if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
@@ -4724,7 +4748,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     // Nor does right below the first line do once someone moved that line.
     const goesByMapping = reverted.type === "merge_block" && (own.some((link) => link.id < k && link.applied.op.type === "remove_block") || movedSince().has(reverted.intoBlockId));
     // Text the step moved away can't be taken from there when the line it came from is gone.
-    if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && (takenOut.has(contentText(reverted.removed)) || wentAlong(contentText(reverted.removed)))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
+    if (reverted.type === "remove_inline" && ops.length === 0 && stillThere === "" && reverted.removed && (takenOut.has(contentText(reverted.removed)) || wentAlong(contentText(reverted.removed)))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
     const texts = textsIn(reverted);
     if (reverted.type === "insert_inline" && ops.length === 0 && !isPlain && lost.length < LOST_TEXT_LIMIT) for (const text of texts.values()) lost.push(text);
     let hasTakenText = false;

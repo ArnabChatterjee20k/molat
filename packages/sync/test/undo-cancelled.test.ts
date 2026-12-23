@@ -110,3 +110,24 @@ it.each([
   for (const who of undone) undo(who === 0 ? ann : ben);
   expect(pair.sides.map(({ editor }) => linesOf(editor.doc))).toEqual([end, end]);
 });
+
+it.each([
+  { where: "start", at: 0, rest: "4567" },
+  { where: "middle", at: 2, rest: "67" },
+])("leaves the rest of a list item where someone else's paste put it, when the paste before it at its $where is undone", ({ at, rest }) => {
+  const items = (id: string, ...texts: string[]): Block => ({ id, type: "bullet_list", children: texts.map((text, i) => ({ id: `${id}-item${i}`, type: "list_item", children: [p(`${id}-line${i}`, text)] })) });
+  const pair = new Pair([items("list", "0123", "4567")]);
+  const paste = (who: 0 | 1, letter: string, line: number, offset: number): void => {
+    const { editor } = pair.sides[who];
+    const point = { blockId: [...textBlocks(editor.doc)][line]!.id, offset };
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: point, head: point } });
+    expect(editor.run("insertContent", { blocks: [items("new", letter, letter)] }).ok).toBe(true);
+    pair.settle();
+  };
+  paste(0, "A", 1, at);
+  paste(1, "B", 4, 0);
+  expect(pair.sides[0].editor.run("undo").ok).toBe(true);
+  pair.settle();
+  const left = ["0123", "4567".slice(0, at), "B", "B", rest].join("\n");
+  expect(pair.sides.map(({ editor }) => linesOf(editor.doc))).toEqual([left, left]);
+});
