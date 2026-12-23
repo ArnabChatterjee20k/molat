@@ -19,6 +19,7 @@ interface CommentStore {
   create(documentId: string, anchor: CommentAnchor, body: string): Promise<CommentThread>;
   reply(threadId: string, body: string): Promise<Comment>;
   resolve(threadId: string, isResolved: boolean): Promise<void>;
+  delete?(threadId: string, isDeleted: boolean): Promise<void>;
   subscribe?(documentId: string, listener: (threads: readonly CommentThread[]) => void): Unsubscribe;
 }
 ```
@@ -27,13 +28,14 @@ Rules:
 
 - `create` and `reply` resolve once stored. Ids are made by the backend, and a thread id matches `isAnchorId` (1 to 64 of `A-Z a-z 0-9 _ -`), because the `comment` mark carries it.
 - **A missing thread is "no thread".** An anchor in the document can outlive its thread (for example, undo of a deletion after the thread was removed), so `get` of an id with no thread resolves with `null`, never an error. Look ids up in a `Map` (or `Object.create(null)`), so an id such as `constructor` or `__proto__` finds nothing. `reply` and `resolve` on a missing thread reject with `not-found`.
-- Offer `subscribe` when several people use the document: call the listener with the whole list after anyone starts, answers, resolves or reopens a thread. Without it, a person's comment panel may keep showing a thread as open after someone else resolves it.
+- **`delete` is optional, and can be taken back.** `delete(id, true)` makes the thread a missing one: `get` returns `null`, `list` leaves it out, `reply` and `resolve` reject with `not-found`. `delete(id, false)` brings it back as it was, with its id, comments, authors, dates and resolved state: the editor's Undo calls it. So keep a deleted thread for a while (a flag on it will do), and erase it later if you want to. Doing either twice is no error. An id that never was, or whose thread is erased, is `not-found`. You decide who may delete (everyone who may comment, or only the person who started the thread); refuse others with `forbidden`. Without `delete`, the editor shows no Delete button. The editor takes the thread's mark out of the text itself, and puts it back on Undo.
+- Offer `subscribe` when several people use the document: call the listener with the whole list after anyone starts, answers, resolves, reopens, deletes or brings back a thread. Without it, a person's comment panel may keep showing a thread as open after someone else resolves it.
 - `anchor.quote` and `anchor.blockId` are stored as given, or refused when over their caps. The quote is plain text; the editor cuts a longer selection, or a longer block id, down to its cap before it creates a thread.
 - `author` is set by the backend from its own check of the credentials, where it has one.
 - `createdAt` comes from the backend's clock. Comments are listed oldest first.
 - `body` is plain text. The editor never renders it as HTML.
 - Strings are capped, because agents write comments: `body` at 10000, `anchor.quote` at 1000 and `anchor.blockId` at 128 UTF-16 code units (what `String.length` counts). Over a cap, reject with `too-large` and store nothing. An empty `body` is `invalid`.
-- Errors: `forbidden` when this identity may not comment, `unauthorized` without valid credentials, `not-found` for `reply` and `resolve` on an unknown thread.
+- Errors: `forbidden` when this identity may not comment, `unauthorized` without valid credentials, `not-found` for `reply`, `resolve` and `delete` on an unknown thread.
 
 ## SuggestionDetailsStore (experimental)
 
