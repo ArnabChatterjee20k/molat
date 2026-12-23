@@ -2,7 +2,7 @@ import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task
 import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
 import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
-import { keepInSight } from "./caret-in-sight.ts";
+import { isPartlyInSight, keepInSight } from "./caret-in-sight.ts";
 import { CodeColors } from "./code-colors.ts";
 import { columnToward, type ShownColumn } from "./columns.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
@@ -461,7 +461,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       this.#isSelectingAll = false;
       handler(event);
       if (this.#isSelectingAll) return;
-      if (this.controller.doc !== doc || !sameSelection(this.controller.selection, selection)) this.showCaret();
+      const isSelectedAsBefore = sameSelection(this.controller.selection, selection);
+      if (this.controller.doc === doc && isSelectedAsBefore) return;
+      // Formatting what is selected: the person is looking at some of it, not at where it ends.
+      if (isSelectedAsBefore && !isCaret(selection) && this.#isSelectionInSight()) return;
+      this.showCaret();
     });
   }
 
@@ -740,6 +744,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const { selection } = this.controller;
     this.readDOMSelection();
     if (isMovedByKey && !sameSelection(this.controller.selection, selection)) this.showCaret();
+  }
+
+  #isSelectionInSight(): boolean {
+    const box = this.rectOfSelection();
+    return !!box && isPartlyInSight(this.root, box);
   }
 
   showCaret(): void {
@@ -1971,6 +1980,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (this.isComposing) {
       // The browser wrote the text itself, so nothing was drawn.
       if (this.#compositionBlock) this.#codeColors.refresh([this.#compositionBlock]);
+      this.showCaret();
       return;
     }
     if (this.#blocksToRestore) {

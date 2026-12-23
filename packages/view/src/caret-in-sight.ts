@@ -48,6 +48,22 @@ export function keepInSight(inside: Element, boxNow: () => Box | null): void {
   if (down !== 0 || across !== 0) view.scrollBy({ top: down, left: across, behavior: "instant" });
 }
 
+/** Whether some of `target` is in the window, and in every box around `inside` that scrolls up and down. */
+export function isPartlyInSight(inside: Element, target: Box): boolean {
+  const doc = inside.ownerDocument;
+  const view = doc.defaultView;
+  if (!view) return false;
+  const isWithin = (from: number, size: number): boolean => target.bottom > from && target.top < from + size;
+  for (let node: Node | null = inside; node; node = node.parentNode ?? (node as ShadowRoot).host ?? null) {
+    if (node.nodeType !== 1 || node === doc.scrollingElement || node === doc.body) continue;
+    const box = node as Element;
+    if (box.scrollHeight <= box.clientHeight || !scrolls(view.getComputedStyle(box).overflowY)) continue;
+    if (!isWithin(box.getBoundingClientRect().top + box.clientTop, box.clientHeight)) return false;
+  }
+  const seen = view.visualViewport;
+  return isWithin(seen?.offsetTop ?? 0, seen?.height ?? view.innerHeight);
+}
+
 const vertical = ({ top, bottom }: Box): Stretch => ({ from: top, to: bottom });
 const horizontal = ({ left, right }: Box): Stretch => ({ from: left, to: right });
 

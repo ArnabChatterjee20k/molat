@@ -129,3 +129,54 @@ test("an input method's text comes into sight while it is composed", async ({ pa
   await expect.poll(() => caretInWindow(page)).toBe(true);
   await client.send("Input.insertText", { text: "に" });
 });
+
+for (const [name, first, last] of [["everything", null, null], ["35 lines", 5, 40]] as const) {
+  test(`formatting ${name} with a key leaves the page where it is while some of the selection is in the window`, async ({ page }) => {
+    await openScrolledAway(page, "line50", "top");
+    if (first === null) await page.keyboard.press("ControlOrMeta+KeyA");
+    else await selectLines(page, first, last);
+    await scrollToLine(page, 12);
+    const before = await scrollY(page);
+    for (const key of ["ControlOrMeta+KeyB", "ControlOrMeta+KeyZ"]) {
+      await page.keyboard.press(key);
+      await expect(page.locator('#pane-a [data-block-id="line12"] [data-mark="bold"]')).toHaveCount(key === "ControlOrMeta+KeyB" ? 1 : 0);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+      expect(await scrollY(page)).toBe(before);
+    }
+  });
+}
+
+test("formatting a selection that is all out of the window shows where it ends", async ({ page }) => {
+  await openScrolledAway(page, "line50", "top");
+  await selectLines(page, 30, 40);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await page.keyboard.press("ControlOrMeta+KeyB");
+  await expect.poll(() => caretInWindow(page)).toBe(true);
+});
+
+test("formatting a selection that an editor's own scrolling box hides shows where it ends", async ({ page }) => {
+  const pane = page.locator("#pane-a");
+  await pane.evaluate((element) => Object.assign(element.style, { height: "200px", minHeight: "0", overflow: "auto" }));
+  await openScrolledAway(page, "line50", "top");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await selectLines(page, 8, 10);
+  await pane.evaluate((element) => (element.scrollTop = 0));
+  await page.keyboard.press("ControlOrMeta+KeyB");
+  await expect.poll(() => pane.evaluate((element) => element.querySelector('[data-block-id="line10"]')!.getBoundingClientRect().bottom <= element.getBoundingClientRect().bottom)).toBe(true);
+});
+
+/** Selects from the start of one line to the fourth character of another, the caret at the second. */
+async function selectLines(page: Page, first: number, last: number): Promise<void> {
+  await page.evaluate(
+    ([from, to]) => {
+      const { a } = window.molatDemo;
+      a.apply({ ops: [], actor: a.actor, selectionAfter: { kind: "text", anchor: { blockId: `line${from}`, offset: 0 }, head: { blockId: `line${to}`, offset: 4 } } });
+    },
+    [first, last],
+  );
+}
+
+/** Puts a line at the top of the window. */
+async function scrollToLine(page: Page, line: number): Promise<void> {
+  await page.locator(`#pane-a [data-block-id="line${line}"]`).evaluate((element) => element.scrollIntoView({ block: "start", behavior: "instant" }));
+}
