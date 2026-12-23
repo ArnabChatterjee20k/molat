@@ -2363,7 +2363,7 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   let swapped: Doc | null | undefined;
   const keepsOrder = (applied: AppliedTransaction, withBlank: boolean) => {
     if (keepsLineOrder(state.doc, own, applied, withBlank)) return true;
-    if (swapped === undefined) swapped = docBeforeSwap(state, actor, own, later);
+    if (swapped === undefined) swapped = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => docBeforeSwap(state, actor, own, later));
     return swapped !== null && isInSameOrder(swapped, applied.state.doc, withBlank) && hasNoOtherLines(swapped, applied.state.doc);
   };
   const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
@@ -2512,8 +2512,11 @@ function docBeforeSwap(state: EditorState, actor: Actor, own: readonly ChainLink
   if (later.length > SWAP_CHECK_LIMIT) return null;
   const draft = startDraft(state, actor);
   draft.origin = "restore";
+  // Each of these edits can copy a list of lines.
+  const perEdit = 1 + ([...leavesOf(state.doc.blocks)].length >> 6);
   const docs = [later, own].map((links) => {
     for (let i = links.length - 1; i >= 0; i--) {
+      spendWork(perEdit);
       const inverse = invertOperation(links[i]!.applied.op);
       if (!inverse.ok || !inverse.value.every((op) => addOperation(draft, op).ok)) return null;
     }
