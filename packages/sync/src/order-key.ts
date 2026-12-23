@@ -4,7 +4,8 @@
 // The integer part's first character says how many digits follow: "a".."z" are 1..26 digits
 // (non-negative numbers), "Z".."A" are 1..26 digits (negative numbers). So appending or
 // prepending only bumps the integer, and keys grow by one character per 62× more blocks, not
-// linearly. A fraction never ends in "0", so there is always a key before any key.
+// linearly. A fraction counts up the same way when blocks keep going in before the same one, as
+// typed lines and pasted blocks do. It never ends in "0", so there is always a key before any key.
 
 const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const base = digits.length;
@@ -30,10 +31,10 @@ export function keyBetween(before: string | null, after: string | null): string 
   }
   const integer = integerPart(before);
   const fraction = before.slice(integer.length);
-  if (after === null) return increment(integer) ?? integer + midpoint(fraction, null);
+  if (after === null) return increment(integer) ?? integer + above(fraction);
   if (integer === integerPart(after)) return integer + midpoint(fraction, after.slice(integer.length));
   const higher = increment(integer);
-  return higher !== null && higher < after ? higher : integer + midpoint(fraction, null);
+  return higher !== null && higher < after ? higher : integer + above(fraction);
 }
 
 /** `count` increasing keys strictly between `before` and `after`. */
@@ -119,5 +120,23 @@ function midpoint(low: string, high: string | null): string {
   if (highDigit - lowDigit > 1) return digits[Math.round((lowDigit + highDigit) / 2)]!;
   // Adjacent first digits: a longer `high` cut to its first digit already fits.
   if (high !== null && high.length > 1) return high.slice(0, 1);
-  return digits[lowDigit]! + midpoint(low.slice(1), null);
+  return digits[lowDigit]! + above(low.slice(1));
+}
+
+/**
+ * A short fraction above `low`, however often it is asked for one above its last answer: the middle
+ * digit first, then a counter written like an integer part ("a1", "a2", … "b01", …).
+ */
+function above(low: string): string {
+  if (low.length === 0) return digits[base >> 1]!;
+  const head = low[0]!;
+  if (head < "a") return "a1";
+  const length = integerLength(head)!;
+  if (low.length >= length) {
+    let next = increment(low.slice(0, length));
+    if (next?.endsWith(zero)) next = increment(next);
+    if (next !== null) return next;
+  }
+  // Not a counter: the next digit, or one level deeper after the last one.
+  return head === top ? top + above(low.slice(1)) : digits[digits.indexOf(head) + 1]!;
 }

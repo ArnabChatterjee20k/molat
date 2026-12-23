@@ -2,7 +2,7 @@ import type { AppliedOperation } from "./apply-operation.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { contentLength } from "./inline.ts";
 import { jsonEqual } from "./json.ts";
-import type { BlockId, JsonValue } from "./model.ts";
+import type { Block, BlockId, JsonValue } from "./model.ts";
 import type { BlockPlace, Operation } from "./operation.ts";
 import type { ChainLink } from "./rebase.ts";
 import { subtreeIds } from "./rebase.ts";
@@ -49,14 +49,23 @@ export function withoutCancelled(links: readonly ChainLink[], isAroundOthers: bo
       const { mirror: _gone, isInferred, ...rest } = other;
       const op = other.applied.op;
       // The move that came with a split changes nothing when taken back.
-      if (mirror === undefined && op.type === "move_block" && op.from && op.from.parentId === op.parentId && op.from.index === op.index) {
+      if (mirror === undefined && staysPut(op)) {
         standsFor.set(other.id, undefined);
         continue;
+      }
+      // Of two moves home for the same join, only one takes places back with it (#941).
+      if (mirror !== undefined && op.type === "move_block") {
+        const last = kept.dropLast((link) => link.mirror === mirror && link.applied.op.type === "move_block" && link.applied.op.blockId === op.blockId && staysPut(link.applied.op));
+        if (last) standsFor.set(last.id, undefined);
       }
       kept.add(mirror === undefined ? rest : { ...rest, mirror, ...(isInferred ? { isInferred } : {}) });
     }
   }
   return kept.links();
+}
+
+function staysPut(op: Operation): boolean {
+  return op.type === "move_block" && op.from !== undefined && op.from.parentId === op.parentId && op.from.index === op.index;
 }
 
 /** The links kept so far. With `isAroundOthers` they are found by the blocks they touch, so that a pair looks only at edits near it. */
@@ -88,12 +97,26 @@ class KeptLinks {
     else this.touching.set(key, [id]);
   }
 
+  private last(): number | undefined {
+    while (this.order.length > 0 && !this.byId.has(this.order[this.order.length - 1]!)) this.order.pop();
+    return this.order[this.order.length - 1];
+  }
+
+  /** Takes the latest link out and returns it, if it is one of these. */
+  dropLast(isDropped: (link: ChainLink) => boolean): ChainLink | null {
+    const id = this.last();
+    const link = id === undefined ? undefined : this.byId.get(id);
+    if (!link || !isDropped(link)) return null;
+    this.byId.delete(link.id);
+    this.order.pop();
+    return link;
+  }
+
   /** Takes a link and those that take it back out, and returns it; null when it has to stay. */
   takeOut(id: number, back: readonly ChainLink[]): ChainLink | null {
     const done = this.byId.get(id);
     if (!done) return null;
-    while (this.order.length > 0 && !this.byId.has(this.order[this.order.length - 1]!)) this.order.pop();
-    const isLast = this.order[this.order.length - 1] === id;
+    const isLast = this.last() === id;
     if (!isLast && (!this.isAroundOthers || this.work >= PAIR_WORK_LIMIT)) return null;
     const between = isLast ? [] : this.near(done);
     const rewritten = withoutPair(done, back, between);
@@ -194,11 +217,11 @@ function withoutPair(done: ChainLink, back: readonly ChainLink[], between: reado
       break;
     }
     case "insert_block":
-      if (first.type !== "remove_block" || !first.removed || touchesAny(others, subtreeIds(op.block, new Set()))) return null;
+      if (first.type !== "remove_block" || !first.removed || touchesAny(others, idsIn(op.block))) return null;
       others = withoutExtraChild(others, op, first.removed);
       break;
     case "remove_block":
-      if (first.type !== "insert_block" || !op.removed || touchesAny(others, subtreeIds(op.removed.block, new Set()))) return null;
+      if (first.type !== "insert_block" || !op.removed || touchesAny(others, idsIn(op.removed.block))) return null;
       others = withMissingChild(others, op.removed, first);
       break;
     case "move_block":
@@ -233,15 +256,29 @@ function isSameEdit(planned: Operation, op: Operation): boolean {
   return true;
 }
 
+const knownIds = new WeakMap<Block, ReadonlySet<BlockId>>();
+
+/** The ids of a block and those inside it. Kept, as every pair around a big block asks for them. */
+function idsIn(block: Block): ReadonlySet<BlockId> {
+  let ids = knownIds.get(block);
+  if (!ids) knownIds.set(block, (ids = subtreeIds(block, new Set<BlockId>())));
+  return ids;
+}
+
+function overlap(a: ReadonlySet<BlockId>, b: ReadonlySet<BlockId>): boolean {
+  const [few, many] = a.size < b.size ? [a, b] : [b, a];
+  for (const id of few) if (many.has(id)) return true;
+  return false;
+}
+
 function touchesAny(others: readonly AppliedOperation[], ids: ReadonlySet<BlockId>): boolean {
   return others.some(({ op, removedIds, insertedAt }) => {
     if (op.type === "insert_block") {
       if (op.parentId !== null && ids.has(op.parentId)) return true;
-      for (const id of subtreeIds(op.block, new Set())) if (ids.has(id)) return true;
-      return false;
+      return overlap(idsIn(op.block), ids);
     }
     if (ids.has(op.blockId)) return true;
-    for (const id of removedIds ?? []) if (ids.has(id)) return true;
+    if (removedIds && overlap(removedIds, ids)) return true;
     const parents = [insertedAt, op.type === "move_block" ? op : undefined, op.type === "move_block" ? op.from : undefined, op.type === "remove_block" || op.type === "merge_block" ? op.removed : undefined];
     if (parents.some((place) => place && place.parentId !== null && ids.has(place.parentId))) return true;
     return (op.type === "split_block" && ids.has(op.newBlockId)) || (op.type === "merge_block" && ids.has(op.intoBlockId));
@@ -250,14 +287,14 @@ function touchesAny(others: readonly AppliedOperation[], ids: ReadonlySet<BlockI
 
 /** Whether an edit moves a block, removes it or puts it in. */
 function placesOrRemoves({ op, removedIds }: AppliedOperation, id: BlockId): boolean {
-  if (op.type === "insert_block") return op.block.id === id || subtreeIds(op.block, new Set()).has(id);
+  if (op.type === "insert_block") return op.block.id === id || idsIn(op.block).has(id);
   return (op.type === "move_block" && op.blockId === id) || (op.type === "split_block" && op.newBlockId === id) || removedIds?.has(id) === true;
 }
 
 /** Whether an edit removes a whole block with `id` in it, or puts one in. */
 function removesOrInserts({ op, removedIds }: AppliedOperation, id: BlockId | null): boolean {
   if (id === null) return false;
-  return op.type === "insert_block" ? subtreeIds(op.block, new Set()).has(id) : op.type === "remove_block" && removedIds?.has(id) === true;
+  return op.type === "insert_block" ? idsIn(op.block).has(id) : op.type === "remove_block" && removedIds?.has(id) === true;
 }
 
 // Places among a parent's children.

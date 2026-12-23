@@ -34,6 +34,13 @@ describe("properties set before the element is defined", () => {
     expect(editor.textContent).toBe("early");
   });
 
+  it("reach <molat-editor>: the names of authors", () => {
+    const { controller } = countedController("early");
+    const editor = defineAfterProps<MolatEditor>(MolatEditor, { controller, authorNames: () => "Ada" });
+    expect(editor.authorNames?.({ kind: "user", id: "a" })).toBe("Ada");
+    expect(editor.view!.authorNames?.({ kind: "user", id: "a" })).toBe("Ada");
+  });
+
   it("reach chrome elements (EditorElement): the controller is subscribed", () => {
     const { controller, activeSubscriptions } = countedController("x");
     class Chrome extends EditorElement {

@@ -69,13 +69,10 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, maxChars: num
   const decoder = new TextDecoder("utf-8", { fatal: true });
   // UTF-8 has at most 3 bytes for each UTF-16 unit, so this many bytes can never be a file within the cap.
   const maxBytes = maxChars * 3 + 4;
-  // A body that stalls ends with the deadline even when its stream ignores the signal.
-  const aborted = new Promise<never>((_, reject) => {
-    const stop = () => reject(new Error("aborted"));
-    if (signal.aborted) stop();
-    else signal.addEventListener("abort", stop, { once: true });
-  });
-  aborted.catch(() => undefined);
+  // A body that stalls ends with the deadline even when its stream ignores the signal: cancelling ends a waiting read.
+  const stop = () => void reader.cancel().catch(() => undefined);
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
   let bytes = 0;
   let text = "";
   const tooLarge = () => {
@@ -85,7 +82,8 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, maxChars: num
   const invalid = () => fail("invalid_text", "The file is not valid UTF-8 text.", "Choose a plain Markdown file.");
   try {
     for (;;) {
-      const { done, value } = await Promise.race([reader.read(), aborted]);
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw new Error("aborted");
       if (done) break;
       bytes += value.byteLength;
       if (bytes > maxBytes) return tooLarge();
