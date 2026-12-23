@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, contentText, hasChangedSinceMarked, wasEmptyWhenMarked, createEditor, createState, defaultSchema, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
-import type { Actor, Block, BlockSuggestion, Doc, Editor, Operation } from "../src/index.ts";
+import { applyOperation, blockHash, contentText, hasChangedSinceMarked, wasEmptyWhenMarked, createEditor, createSchema, createState, defaultSchema, defaultSchemaSpec, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
+import type { Actor, Attrs, Block, BlockSuggestion, Doc, Editor, Inline, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
 import { outline } from "./suggest-doc.ts";
@@ -76,6 +76,17 @@ describe("block suggestions: reject all gives the original, accept all gives the
     ["<p>ab|</p><p>cd</p>", [["deleteForward"]]],
     ["<p>ab</p><p>c|d</p>", [["deleteBackward"], ["deleteBackward"]]],
     ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["splitBlock"]]],
+    // Delete goes on in the text it suggested joining (#715).
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["deleteForward"]]],
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["deleteForward"], ["insertText", { text: "X" }]]],
+    ["<p>ab|</p><p>c</p><p>de</p>", [["deleteForward"], ["deleteForward"], ["deleteForward"], ["deleteForward"]]],
+    ["<p>ab|</p><p></p><p>de</p>", [["deleteForward"], ["deleteForward"], ["deleteForward"]]],
+    ["<p>ab|</p><hr/><p>cd</p>", [["deleteForward"], ["deleteForward"], ["deleteForward"]]],
+    ["<p>a|b</p><h2>cd</h2>", [["deleteForward"], ["deleteForward"], ["deleteForward"], ["deleteBackward"]]],
+    ["<p>ab|</p><ul><li><p>cd</p></li><li><p>ef</p></li></ul>", [["deleteForward"], ["deleteForward"]]],
+    // And Backspace from that text back into the line it joins.
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["deleteForward"], ["deleteBackward"]]],
+    ["<p>ab</p><p></p><p>|cd</p>", [["deleteBackward"], ["deleteBackward"], ["deleteBackward"]]],
     ["<p>a|b</p>", [["setBlockType", { type: "heading", attrs: { level: 2 } }]]],
     ["<p>a|b</p>", [["setBlockType", { type: "heading", attrs: { level: 2 } }], ["splitBlock"], ["insertText", { text: "x" }]]],
     ["<p>ab</p><p>|cd</p>", [["setBlockType", { type: "heading", attrs: { level: 1 } }], ["deleteBackward"]]],
@@ -116,6 +127,47 @@ describe("block suggestions: reject all gives the original, accept all gives the
       expect(suggestionIds(accepted)).toEqual([]);
     });
   }
+
+  it("Delete goes on in text someone else suggested joining, and does nothing more at its end than any Delete there (#715)", () => {
+    const { doc, selection } = parse("<p>ab|</p><p>cd</p>");
+    const theirs = createEditor({ doc, selection: selection!, actor: agent });
+    expectOk(theirs.run("setSuggesting", { on: true }));
+    expectOk(theirs.run("deleteForward"));
+    const mine = createEditor({ doc: theirs.doc, selection: selection!, actor: user });
+    expectOk(mine.run("setSuggesting", { on: true }));
+    expectOk(mine.run("deleteForward"));
+    expectOk(mine.run("deleteForward"));
+    expect(codeOf(mine.run("deleteForward"))).toBe("command_not_applicable");
+    expect(render(resolveAll(mine.doc, true))).toBe("<p>ab</p>");
+    expect(resolveAll(mine.doc, false)).toEqual(doc);
+  });
+
+  it("Backspace at the start of text someone else suggested joining deletes the character before it (#715)", () => {
+    const { doc, selection } = parse("<p>ab</p><p>|cd</p>");
+    const theirs = createEditor({ doc, selection: selection!, actor: agent });
+    expectOk(theirs.run("setSuggesting", { on: true }));
+    expectOk(theirs.run("deleteBackward"));
+    const mine = createEditor({ doc: theirs.doc, selection: selection!, actor: user });
+    expectOk(mine.run("setSuggesting", { on: true }));
+    expectOk(mine.run("deleteBackward"));
+    expect(render(resolveAll(mine.doc, true))).toBe("<p>acd</p>");
+    expect(resolveAll(mine.doc, false)).toEqual(doc);
+  });
+
+  it("Delete goes through thousands of lines suggested to join within the time budget (#715)", () => {
+    const blocks: Block[] = Array.from({ length: 5000 }, (_, i) => ({ id: `b${i}`, type: "paragraph", content: i === 0 || i === 4999 ? [{ text: "x" }] : [], ...(i > 0 ? { suggestion: { kind: "join" as const, suggestion: "s1", author: user } } : {}) }));
+    const { doc } = createState({ doc: { blocks } });
+    const press = () => {
+      const editor = createEditor({ doc, selection: caretAt("b0", 1), actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.run("deleteForward"));
+      return editor;
+    };
+    press(); // warm-up
+    const { ms, value } = timeFastest(press);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(value.selection).toMatchObject({ head: { blockId: "b4999", offset: 1 } });
+  });
 
   it("a paste of several blocks", () => {
     const blocks = [
@@ -971,7 +1023,7 @@ describe("a block changed since it was suggested for removal (#722)", () => {
     expectOk(editor.apply({ ops, actor: user }));
     return editor.doc;
   }
-  const changed = (doc: Doc, id: string) => hasChangedSinceMarked(findBlock(doc, id)!);
+  const changed = (doc: Doc, id: string) => hasChangedSinceMarked(findBlock(doc, id)!, defaultSchema);
   const nested: Doc = {
     blocks: [
       { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [{ id: "t", type: "paragraph", content: [{ text: "deep text" }] }] }] },
@@ -1051,6 +1103,82 @@ describe("a block changed since it was suggested for removal (#722)", () => {
     expect(contentText(findBlock(acceptRemoval(written), "z")!.content!)).toBe("Boend");
   });
 
+  describe("attrs with their default value (#857)", () => {
+    const link = (attrs: Attrs) => [{ type: "link", attrs: { href: "https://example.com/", ...attrs } }];
+    /** A quote with default attrs on a block in it, on the block in that, on marks and on an atom; `isWritten` says whether they are written out. */
+    const quote = (isWritten: boolean): Block => {
+      const attrs = (written: Attrs) => (isWritten ? { attrs: written } : {});
+      const title: Attrs = isWritten ? { title: null } : {};
+      return {
+        id: "q",
+        type: "blockquote",
+        children: [
+          { id: "h", type: "heading", ...attrs({ level: 1 }), content: [{ text: "Title " }, { text: "linked", marks: link(title) }, { text: " lit", marks: [{ type: "highlight", ...attrs({ color: null }) }] }] },
+          { id: "l", type: "ordered_list", ...attrs({ start: 1 }), children: [{ id: "i", type: "list_item", children: [{ id: "t", type: "paragraph", content: [{ type: "mention", attrs: { id: "bo", ...(isWritten ? { label: null } : {}) } }] }] }] },
+        ],
+      };
+    };
+    const end: Block = { id: "z", type: "paragraph", content: [{ text: "end" }] };
+    /** The suggested blocks with `block` in place of the one of its id, as a reader that writes attrs otherwise gives them. */
+    const reread = (doc: Doc, block: Block): Doc => ({ blocks: doc.blocks.map((old) => (old.id === block.id ? { ...block, suggestion: old.suggestion! } : old)) });
+
+    it("count like none, on blocks at any depth, atoms and marks", () => {
+      for (const isWritten of [true, false]) {
+        const read = reread(marked({ blocks: [quote(isWritten), end] }, "q"), quote(!isWritten));
+        expect(changed(read, "q"), `marked ${isWritten ? "with" : "without"} them`).toBe(false);
+        // Any other value still counts.
+        expect(changed(edited(read, { type: "set_block", blockId: "h", attrs: { level: 2 } }), "q")).toBe(true);
+        expect(changed(edited(read, { type: "set_block", blockId: "l", attrs: { start: 3 } }), "q")).toBe(true);
+      }
+    });
+
+    it("don't keep apart text that only differs in them", () => {
+      const line = (...content: Inline[]): Block => ({ id: "p", type: "paragraph", content });
+      const doc = marked({ blocks: [line({ text: "one ", marks: link({ title: null }) }, { text: "link", marks: link({}) }), end] }, "p");
+      expect(changed(reread(doc, line({ text: "one link", marks: link({}) })), "p")).toBe(false);
+    });
+
+    it("are read from the schema given, whose own names are the only ones that count", () => {
+      const poll = (attrs?: Attrs): Block => ({ id: "x", type: "poll", ...(attrs ? { attrs } : {}) });
+      const schemaOf = (votes: number) => createSchema({ ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, poll: { kind: "atom", attrs: { votes: { default: { most: votes, least: 0 } } } } }, topLevel: [...defaultSchemaSpec.topLevel, "poll"] });
+      const schema = schemaOf(3);
+      const editor = createEditor({ schema, doc: { blocks: [poll({ votes: { least: 0, most: 3 } }), end] }, actor: agent });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "x" }], actor: agent }));
+      const block = findBlock(reread(editor.doc, poll()), "x")!;
+      expect(hasChangedSinceMarked(block, schema)).toBe(false);
+      const three = findBlock(reread(editor.doc, poll({ votes: { most: 3, least: 0 } })), "x")!;
+      // The same block read with another schema is not answered from the first one's hashes.
+      expect([hasChangedSinceMarked(three, schema), hasChangedSinceMarked(three, schemaOf(4)), hasChangedSinceMarked(three, schema)]).toEqual([false, true, false]);
+      for (const name of ["constructor", "__proto__", "toString"]) {
+        const odd = JSON.parse(`{"${name}":null}`) as Attrs;
+        expect(hasChangedSinceMarked(findBlock(reread(editor.doc, poll(odd)), "x")!, schema), name).toBe(true);
+      }
+    });
+
+    it("leave a removal that was marked before they stopped counting as it was", () => {
+      // Hashes made with every attr counted, by the version before #857.
+      const heading: Block = { id: "a", type: "heading", attrs: { level: 1 }, content: [{ text: "ab" }] };
+      const doc: Doc = { blocks: [{ ...heading, suggestion: { kind: "remove", suggestion: "s1", author: agent, contentHash: "118c5fd030fd51" } }, { ...quote(true), suggestion: { kind: "remove", suggestion: "s2", author: agent, contentHash: "1560b696d29705" } }, end] };
+      expect([changed(doc, "a"), changed(doc, "q")]).toEqual([false, false]);
+      expect(changed(edited(doc, { type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "x" }] }), "a")).toBe(true);
+      // Text its author takes back into it still goes with it.
+      const split: Doc = { blocks: [doc.blocks[0]!, { id: "half", type: "heading", attrs: { level: 1 }, content: [{ text: "cd" }], suggestion: { kind: "split", suggestion: "s3", author: agent, from: "a" } }, end] };
+      const taken = marked(split, "half");
+      expect(findBlock(taken, "half")).toBeUndefined();
+      expect(contentText(findBlock(taken, "a")!.content!)).toBe("abcd");
+      expect(changed(taken, "a")).toBe(false);
+    });
+
+    it("text its author takes back into a line read without them goes with it", () => {
+      const heading = (attrs?: Attrs): Block => ({ id: "h", type: "heading", ...(attrs ? { attrs } : {}), content: [{ text: "ab" }] });
+      const read = reread(marked({ blocks: [heading({ level: 1 }), end] }, "h"), heading());
+      const taken = marked({ blocks: [read.blocks[0]!, { id: "half", type: "heading", content: [{ text: "cd" }], suggestion: { kind: "split", suggestion: "s3", author: agent, from: "h" } }, end] }, "half");
+      expect(contentText(findBlock(taken, "h")!.content!)).toBe("abcd");
+      expect(changed(taken, "h")).toBe(false);
+    });
+  });
+
   it("isn't known without a hash it can read: such a value loads, is kept, and changes nothing", () => {
     for (const contentHash of [undefined, 7, null, "", "ABC", "0".repeat(100_000), { a: 1 }, ["0".repeat(14)]]) {
       const suggestion = { kind: "remove", suggestion: "s1", author: agent, ...(contentHash === undefined ? {} : { contentHash }) } as unknown as BlockSuggestion;
@@ -1082,6 +1210,18 @@ describe("a block changed since it was suggested for removal (#722)", () => {
     }
     // A block that held text is still removed, with what was added to it.
     expect(findBlock(resolveAll(edited(marked(nested, "z"), { type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "x" }] }), true), "z")).toBeUndefined();
+  });
+
+  it("accepting a removed range keeps what someone typed since in an empty line it went over, and the end of the range joins that line", () => {
+    const line = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+    const before: Doc = { blocks: [line("a", "aaaa"), line("e", ""), line("z", "zzzz")] };
+    const editor = createEditor({ doc: before, actor: agent, now: () => 0, selection: { kind: "text", anchor: { blockId: "a", offset: 2 }, head: { blockId: "z", offset: 2 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("deleteSelection"));
+    expect(outline(resolveAll(editor.doc, true))).toEqual(["aazz"]);
+    const typed = edited(editor.doc, { type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "BO" }] });
+    expect(outline(resolveAll(typed, true))).toEqual(["aa", "BOzz"]);
+    expect(outline(resolveAll(typed, false))).toEqual(["aaaa", "BO", "zzzz"]);
   });
 
   it("reads a large or deeply nested block within the time budget, and after an edit only what changed", () => {
@@ -1153,5 +1293,27 @@ describe("untrusted input", () => {
     const { ms, value } = timeFastest(run);
     expect(ms).toBeLessThan(timeBudgetMs());
     expect(value).toBe(20_000);
+  });
+
+  // Each new line used to read the whole document to find the splits made off the line before (#764).
+  it("inserts 4,000 lines in a document of 20,000 paragraphs within the time budget, and takes them back", () => {
+    const others = Array.from({ length: 20_000 }, (_, i) => ({ id: `o${i}`, type: "paragraph", content: [{ text: "x" }] }));
+    const { doc } = createState({ doc: { blocks: [{ id: "b0", type: "paragraph", content: [{ text: "ab" }] }, ...others] } });
+    const lines = Array.from({ length: 4000 }, (_, i) => `line ${i}`);
+    const insert = () => {
+      const editor = createEditor({ doc, selection: caretAt("b0", 1), actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.run("insertText", { text: lines.join("\n") }));
+      return editor;
+    };
+    insert(); // warm-up
+    const { ms, value: editor } = timeFastest(insert);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(editor.doc.blocks).toHaveLength(20_001 + 3999);
+    expect(contentText(editor.doc.blocks[3999]!.content!)).toBe("line 3999b");
+    const suggestions = [...new Set([...findSuggestions(editor.doc).map((found) => found.id), ...findBlockSuggestions(editor.doc).map((found) => found.suggestion)])];
+    const reviewing = createEditor({ doc: editor.doc, actor: reviewer });
+    expectOk(reviewing.run("rejectSuggestions", { suggestions }));
+    expect(reviewing.doc).toEqual(doc);
   });
 });

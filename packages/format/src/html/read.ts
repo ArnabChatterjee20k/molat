@@ -2,13 +2,14 @@ import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { readSuggestion } from "../block-suggestion.ts";
-import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { finishDrafts, lacksAttr, maxDepth, ReadFailure, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
+import { append } from "../append.ts";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
@@ -16,27 +17,50 @@ import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge,
  * elements nest more than `maxDepth` levels; never throws.
  */
 export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema, undefined, options.readsUnknownByTag), schema, options));
+  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema, undefined, options.readsUnknownByTag, options.maxWork), schema, options));
 }
 
-export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget(), readsUnknownByTag = false): Draft[] {
-  const dom = parseShallow(html);
+export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget(), readsUnknownByTag = false, maxWork = Number.POSITIVE_INFINITY): Draft[] {
+  const work = new WorkBudget(maxWork);
+  const dom = parseShallow(html, work);
   const holdsBlocks = elementsHoldingBlocks(dom.children);
   // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
   const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
-  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, schema, readsUnknownByTag).blocks(dom.children, []);
+  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, work, schema, readsUnknownByTag).blocks(dom.children, []);
+}
+
+/** What one read may still cost (see ReadOptions.maxWork). */
+class WorkBudget {
+  private used = 0;
+  private readonly max: number;
+
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  /** Counts `amount` more work, failing with `too_large` past the most accepted. */
+  spend(amount: number): void {
+    this.used += amount;
+    if (this.used <= this.max) return;
+    throw new ReadFailure({ code: "too_large", message: `The HTML takes more than ${this.max} steps to read, counting its elements, attributes, comments and pieces of text.`, fix: "Read it in smaller parts, or raise the maxWork read option.", details: { maxWork: this.max } });
+  }
 }
 
 /**
  * The HTML parsed into a tree, stopping with `too_deep` as soon as more than `maxDepth` elements
- * are open: the parser's cost per element grows with the number open.
+ * are open (the parser's cost per element grows with the number open), and with `too_large` once
+ * `work` is used up, before the tree outgrows memory.
  */
-function parseShallow(html: string): Document {
+function parseShallow(html: string, work: WorkBudget): Document {
   const handler = new DomHandler();
   let open = 0;
+  const spendOne = (): void => work.spend(1);
   const openTag = handler.onopentag.bind(handler);
   const closeTag = handler.onclosetag.bind(handler);
+  const text = handler.ontext.bind(handler);
+  const comment = handler.oncomment.bind(handler);
   handler.onopentag = (name, attribs) => {
+    spendOne();
     if (++open > maxDepth) throw tooDeep("The HTML");
     openTag(name, attribs);
   };
@@ -44,7 +68,17 @@ function parseShallow(html: string): Document {
     open--;
     closeTag();
   };
-  new Parser(handler).end(html);
+  handler.ontext = (data) => {
+    spendOne();
+    text(data);
+  };
+  handler.oncomment = (data) => {
+    spendOne();
+    comment(data);
+  };
+  // Attributes are counted as they are read: one tag can hold as many as the whole input.
+  // HTML can't hold a NUL character: LibreOffice ends what it copies with one.
+  new Parser(Object.assign(handler, { onattribute: spendOne })).end(html.replaceAll("\0", ""));
   return handler.root;
 }
 
@@ -105,12 +139,16 @@ class HtmlReader {
   private readonly holdsBlocks: WeakSet<Element>;
   private readonly schema: SchemaSpec | undefined;
   private readonly budget: TableBudget;
+  private readonly work: WorkBudget;
   private readonly readsUnknownByTag: boolean;
+  /** Whether the reader is in the text of a block of unknown type, which is kept as written. */
+  private isUnknownText = false;
 
-  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
+  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, work: WorkBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
     this.keepsWhitespace = keepsWhitespace;
     this.holdsBlocks = holdsBlocks;
     this.budget = budget;
+    this.work = work;
     this.schema = schema;
     this.readsUnknownByTag = readsUnknownByTag;
   }
@@ -121,7 +159,7 @@ class HtmlReader {
     const flush = (): void => {
       // Whitespace between block elements is layout, not text.
       const isBlank = pieces.every((piece) => "text" in piece && !piece.text.trim());
-      if (!isBlank) drafts.push(...this.textBlocks("paragraph", undefined, pieces, false));
+      if (!isBlank) append(drafts, this.textBlocks("paragraph", undefined, pieces, false));
       pieces = [];
     };
     for (const node of nodes) {
@@ -131,7 +169,7 @@ class HtmlReader {
         const inner = isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks));
         // Taken over, not copied: nested elements would copy all their blocks once per level.
         if (drafts.length === 0) drafts = inner;
-        else drafts.push(...inner);
+        else append(drafts, inner);
       } else {
         this.inline(node, marks, pieces);
       }
@@ -177,7 +215,7 @@ class HtmlReader {
     if (drafts.length === 1 && declared === type && (type !== undefined || !transparentBlocks.has(name))) withIdentity(drafts[0]!, element);
     // Text in an element from elsewhere that names a block which can't hold it comes after the block.
     if (type !== undefined && own(this.schema?.blocks, type)?.kind === "atom" && element.attribs["data-block-id"] === undefined && element.attribs["data-rendition"] === undefined) {
-      drafts.push(...this.blocks(element.children, marks));
+      append(drafts, this.blocks(element.children, marks));
     }
     return drafts;
   }
@@ -216,7 +254,13 @@ class HtmlReader {
     if (element.attribs["data-rendition"] !== undefined && (known === undefined || known === "atom")) return { type };
     const kind = known ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
     const attrs = attrsFromTag(type, element);
-    if (kind === "text") return { type, ...attrs, content: this.content(element.children, marks).inlines };
+    if (kind === "text") {
+      const wasUnknownText = this.isUnknownText;
+      this.isUnknownText = known === undefined;
+      const { inlines } = this.content(element.children, marks);
+      this.isUnknownText = wasUnknownText;
+      return { type, ...attrs, content: inlines };
+    }
     if (kind === "atom") return { type, ...attrs };
     return { type, ...attrs, children: this.blocks(element.children, marks) };
   }
@@ -299,7 +343,7 @@ class HtmlReader {
       const attrs = readJsonObject(attribs["data-attrs"]);
       const spec = own(this.schema?.atoms, attribs["data-atom"]);
       // An atom without an attr its type requires is read as its text.
-      if (spec ? lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
+      if (spec ? !this.isUnknownText && lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
         node.children.forEach((child) => this.inline(child, marks, pieces));
         return;
       }
@@ -317,6 +361,8 @@ class HtmlReader {
 
   /** The marks inside an element: its tag's mark, then what its style adds or turns off. */
   private marksOf(element: Element, outer: readonly Mark[]): Mark[] {
+    // Every element copies the marks around it, so many short runs under many marks cost their product.
+    this.work.spend(outer.length);
     let marks = [...outer];
     const tagMark = markOfElement(element.name, element.attribs);
     if (tagMark) marks = tagMark.type === "link" ? [...marks.filter((m) => m.type !== "link"), tagMark] : [...marks, tagMark];
@@ -374,7 +420,7 @@ class HtmlReader {
       const nested = this.blocks([child], marks);
       if (!nested.length) continue;
       const last = items[items.length - 1];
-      if (last && !last.isTyped) last.draft.children!.push(...nested);
+      if (last && !last.isTyped) append(last.draft.children!, nested);
       else items.push({ draft: { type: "list_item", children: nested }, checked: undefined });
     }
     const isTask = element.attribs["data-type"] === "task_list" || items.some((item) => item.checked !== undefined);
@@ -575,14 +621,6 @@ function attrsFromTag(type: string, element: Element): { attrs?: Record<string, 
   }
   const attrs = type === "image" ? imageDraft(element)?.attrs : undefined;
   return attrs ? { attrs } : {};
-}
-
-/** Whether attrs lack a usable value for one that `specs` requires. */
-function lacksAttr(attrs: Readonly<Record<string, JsonValue>> | undefined, specs: Readonly<Record<string, AttrSpec>> = {}): boolean {
-  return Object.entries(specs).some(([name, spec]) => {
-    const value = own(attrs, name);
-    return spec.default === undefined && (value === undefined || spec.validate?.(value) === false);
-  });
 }
 
 /** Whether a `<br>` is one a browser adds to what it copies, which is no line break of the text. */

@@ -16,7 +16,7 @@ interface Edit {
   readonly at: number;
   readonly to: number;
   readonly offset: number;
-  readonly command: "insertText" | "splitBlock" | "joinBackward" | "toggleContainer" | "toggleList" | "setBlockType" | "move" | "insert" | "insertTable" | "deleteSelection";
+  readonly command: "insertText" | "splitBlock" | "joinBackward" | "toggleContainer" | "toggleList" | "setBlockType" | "move" | "insert" | "insertTable" | "deleteSelection" | "indent" | "outdent";
 }
 
 const editArb: fc.Arbitrary<Edit> = fc.record({
@@ -24,17 +24,19 @@ const editArb: fc.Arbitrary<Edit> = fc.record({
   at: fc.nat(30),
   to: fc.nat(30),
   offset: fc.nat(3),
-  command: fc.constantFrom<Edit["command"]>("insertText", "insertText", "splitBlock", "splitBlock", "joinBackward", "toggleContainer", "toggleContainer", "toggleList", "setBlockType", "move", "insert", "insertTable", "deleteSelection"),
+  command: fc.constantFrom<Edit["command"]>("insertText", "insertText", "splitBlock", "splitBlock", "joinBackward", "toggleContainer", "toggleContainer", "toggleList", "setBlockType", "move", "insert", "insertTable", "deleteSelection", "indent", "indent", "outdent"),
 });
 
 const edit = (isDirect: boolean, command: Edit["command"], at: number, to = 0, offset = 0): Edit => ({ isDirect, command, at, to, offset });
 
-type Shape = "text" | "empty" | { readonly quote: readonly Shape[] } | { readonly list: readonly Shape[] };
+type Shape = "text" | "empty" | { readonly quote: readonly Shape[] } | { readonly list: readonly Shape[] } | { readonly outline: readonly (readonly Shape[])[] };
 const textArb = fc.constantFrom<Shape>("text", "text", "empty");
 const shapeArb = fc.oneof(
   { weight: 3, arbitrary: textArb },
   { weight: 1, arbitrary: fc.record({ quote: fc.array(textArb, { minLength: 1, maxLength: 3 }) }) },
   { weight: 1, arbitrary: fc.record({ list: fc.array(textArb, { minLength: 1, maxLength: 3 }) }) },
+  // Each item with a sub-list of the lines after its first.
+  { weight: 1, arbitrary: fc.record({ outline: fc.array(fc.array(textArb, { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 3 }) }) },
 );
 
 /** Every character in these documents is a different one, so none can go missing unseen. */
@@ -51,6 +53,7 @@ function build(shapes: readonly Shape[], characters: Characters): Doc {
     const id = `b${++count}`;
     if (typeof shape === "string") return { id, type: "paragraph", content: shape === "text" ? [{ text: characters.take() + characters.take() }] : [] };
     if ("quote" in shape) return { id, type: "blockquote", children: shape.quote.map(block) };
+    if ("outline" in shape) return { id, type: "bullet_list", children: shape.outline.map(([line, ...nested]) => ({ id: `b${++count}`, type: "list_item", children: [block(line!), ...(nested.length > 0 ? [block({ list: nested })] : [])] })) };
     return { id, type: "bullet_list", children: shape.list.map((item) => ({ id: `b${++count}`, type: "list_item", children: [block(item)] })) };
   };
   return { blocks: [...shapes.map(block), { id: "last", type: "paragraph", content: [{ text: characters.take() }] }] };
@@ -67,6 +70,24 @@ function withoutNewIds(doc: Doc, before: Doc): Block[] {
   return doc.blocks.map(renamed);
 }
 
+/** The text that is there only because of suggestion `id`: marked as inserted by it, or unmarked in the new block nearest around it. */
+function textNewWith(doc: Doc, id: string): string {
+  const visit = (blocks: readonly Block[], around: string | undefined): string =>
+    blocks
+      .map((block): string => {
+        const own = block.suggestion?.kind === "insert" ? block.suggestion.suggestion : block.suggestion?.kind === "move" || block.suggestion?.kind === "split" ? undefined : around;
+        // Where a new block holds something that was kept, only what carries its suggestion is new.
+        const inside = block.suggestion?.kind === "insert" && block.suggestion.holdsKept ? undefined : own;
+        const text = (block.content ?? []).map((inline) => {
+          const mark = inline.marks?.find((mark) => mark.type === "insertion");
+          return (mark ? mark.attrs!.suggestion : own) === id && !inline.marks?.some((mark) => mark.type === "deletion") ? contentText([inline]) : "";
+        });
+        return text.join("") + visit(block.children ?? [], inside);
+      })
+      .join("");
+  return visit(doc.blocks, undefined);
+}
+
 function succeed(result: Result): void {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
 }
@@ -79,7 +100,7 @@ function make(editor: Editor, edit: Edit, characters: Characters): string {
     return { blockId: block.id, offset: Math.min(offset, contentText(block.content!).length) };
   };
   const first = edit.at % texts.length;
-  const isRange = edit.command === "toggleContainer" || edit.command === "toggleList" || edit.command === "deleteSelection";
+  const isRange = edit.command === "toggleContainer" || edit.command === "toggleList" || edit.command === "deleteSelection" || edit.command === "indent" || edit.command === "outdent";
   const anchor = point(first, edit.command === "joinBackward" ? 0 : edit.offset);
   const head = isRange ? point(Math.min(first + (edit.to % 3), texts.length - 1), edit.offset) : anchor;
   if (!editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor, head } }).ok) return "";
@@ -99,6 +120,8 @@ function make(editor: Editor, edit: Edit, characters: Characters): string {
       editor.run("setBlockType", edit.to % 2 === 0 ? { type: "heading", attrs: { level: 1 } } : { type: "paragraph" });
       return "";
     case "joinBackward":
+    case "indent":
+    case "outdent":
     case "splitBlock":
     case "deleteSelection":
       editor.run(edit.command);
@@ -175,7 +198,10 @@ function check(shapes: readonly Shape[], edits: readonly Edit[], picks: readonly
     expect(step).toBeLessThan(200);
     const id = ids[(picks[step % Math.max(picks.length, 1)] ?? 0) % ids.length]!;
     // One that waits for another to be accepted can always be rejected.
+    const added = textNewWith(editor.doc, id);
     if (removes || !decisions[step % decisions.length] || !editor.run("acceptSuggestion", { suggestion: id }).ok) succeed(editor.run("rejectSuggestion", { suggestion: id }));
+    // Accepted text is there to stay, whatever is rejected around it afterwards.
+    else kept += added;
     expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
     for (const character of kept) expect(textOf(editor.doc), "one by one").toContain(character);
   }
@@ -198,6 +224,10 @@ describe("suggestions and direct edits in the same blocks (property)", () => {
           [["text"], [edit(false, "insertTable", 0), edit(false, "toggleList", 6, 10), edit(true, "insert", 0, 11)], [], [false]],
           // Text typed directly after a suggested Enter that is taken back into a suggested new block.
           [[{ quote: ["text"] }], [edit(false, "splitBlock", 9, 0, 1), edit(true, "insertText", 2), edit(false, "insert", 0), edit(true, "deleteSelection", 0, 26, 1), edit(false, "deleteSelection", 0, 1, 1)], [], [false]],
+          // Text typed directly in a suggested table inside a suggested quote: the table is accepted, then the quote rejected (#851).
+          [["text"], [edit(false, "insertTable", 0), edit(false, "toggleContainer", 7, 1), edit(true, "insertText", 1)], [1, 0], [true, false]],
+          // A suggested paragraph wrapped in a suggested list: the paragraph is accepted, then the list rejected.
+          [["text"], [edit(false, "insert", 0), edit(false, "toggleList", 0)], [1, 0], [true, false]],
         ],
       },
     );

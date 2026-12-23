@@ -1,7 +1,8 @@
 // Content the schema doesn't know, and `extra` fields, survive every format's round trip (#123).
 import { describe, expect, test } from "vitest";
-import { createEditor, createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, MAX_NESTING, validateDoc as validateForEngine } from "@molat/engine";
+import { createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, MAX_NESTING } from "@molat/engine";
 import type { Block, Doc, JsonValue, SchemaSpec } from "@molat/engine";
+import { loadInEditor } from "../../../test-support/editor-load.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
 import { unwrap } from "./docs.ts";
@@ -16,7 +17,7 @@ function expectRoundTrips(seed: number, roundTrip: (d: Doc) => { written: string
   for (let i = 0; i < propertyRuns(); i++) {
     const d = randomDocWithUnknown(random);
     // The generator only makes documents the engine loads.
-    expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+    expect(loadInEditor(d, engineSchema).ok).toBe(true);
     const { written, back } = roundTrip(d);
     if (JSON.stringify(back) !== JSON.stringify(d)) expect({ written, back }).toEqual({ written, back: d });
   }
@@ -149,7 +150,7 @@ describe("readers keep what the schema doesn't know", () => {
       { id: "n1", type: "aside", attrs: { ok: 1 }, content: [{ text: "x" }] },
       { id: "n2", type: "paragraph", content: [{ text: "y" }] },
     ]);
-    expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+    expect(loadInEditor(d, engineSchema).ok).toBe(true);
   });
 });
 
@@ -171,7 +172,7 @@ describe("validateDoc checks extra", () => {
         { id: "c", type: "heading", attrs: { level: 1, note: wide }, content: [] },
       ],
     };
-    expect(validateForEngine(d as Doc, engineSchema).ok).toBe(false);
+    expect(loadInEditor(d, engineSchema).ok).toBe(false);
     const result = validateDoc(d, schema);
     const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
     expect(codes).toEqual([
@@ -217,7 +218,7 @@ describe("unknown blocks directly in a table, a row or a list", () => {
   };
   for (const [name, d] of Object.entries(docs)) {
     test(`${name} survives HTML and Markdown`, () => {
-      expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+      expect(loadInEditor(d, engineSchema).ok).toBe(true);
       expect(unwrap(fromHTML(toHTML(d), schema))).toEqual(d);
       expect(unwrap(fromMarkdown(toMarkdown(d, { ids: true }), schema))).toEqual(d);
     });
@@ -234,7 +235,7 @@ describe("unknown blocks directly in a table, a row or a list", () => {
 describe("empty type names", () => {
   test("a block and a mark of type \"\" survive HTML and Markdown", () => {
     const d: Doc = { blocks: [{ id: "e", type: "", content: [{ text: "x", marks: [{ type: "", extra: { k: 1 } }] }, { text: "y", extra: { r: 2 } }] }] };
-    expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+    expect(loadInEditor(d, engineSchema).ok).toBe(true);
     expect(unwrap(fromHTML(toHTML(d), schema))).toEqual(d);
     expect(unwrap(fromMarkdown(toMarkdown(d, { ids: true }), schema))).toEqual(d);
   });
@@ -250,7 +251,7 @@ describe("hand-edited HTML: a loose block after a list item of unknown type", ()
   test.each(inputs)("%s reads, keeps the typed block unchanged, and loads in the engine", (html) => {
     for (const read of [() => fromHTML(html, schema), () => fromMarkdown(html, schema)]) {
       const d = unwrap(read());
-      expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+      expect(loadInEditor(d, engineSchema).ok).toBe(true);
       const list = d.blocks[0]!;
       expect(list.children![0]!.type).toBe("x");
       expect(list.children![0]!.id).toBe("a");
@@ -263,7 +264,7 @@ describe("hand-edited HTML: a loose block after a list item of unknown type", ()
     for (let i = 0; i < propertyRuns(); i++) {
       const html = toHTML(randomDocWithUnknown(random)).replaceAll("</li>", "</li><ul><li>loose</li></ul>");
       const d = unwrap(fromHTML(html, schema));
-      expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+      expect(loadInEditor(d, engineSchema).ok).toBe(true);
     }
   });
 });
@@ -280,16 +281,16 @@ describe("validateDoc ok means the engine loads the document", () => {
   };
 
   test("an empty document is a problem", () => {
-    expect(validateForEngine({ blocks: [] }, engineSchema).ok).toBe(false);
+    expect(loadInEditor({ blocks: [] }, engineSchema).ok).toBe(false);
     expect(codesOf({ blocks: [] })).toEqual(["blocks empty_doc"]);
   });
 
   test("a known container with no children is a problem; one of unknown type is not", () => {
     const empty = { blocks: [{ id: "q", type: "blockquote", children: [] }] };
-    expect(validateForEngine(empty, engineSchema).ok).toBe(false);
+    expect(loadInEditor(empty, engineSchema).ok).toBe(false);
     expect(codesOf(empty)).toEqual(["blocks[0].children empty_container"]);
     const unknown = { blocks: [{ id: "x", type: "x-box", children: [] }] };
-    expect(validateForEngine(unknown, engineSchema)).toEqual({ ok: true });
+    expect(loadInEditor(unknown, engineSchema).ok).toBe(true);
     expect(codesOf(unknown)).toEqual([]);
   });
 
@@ -307,11 +308,11 @@ describe("validateDoc ok means the engine loads the document", () => {
       { blocks: [{ id: "p", type: "paragraph", content: [{ text: "x", foo: deep }] }] },
     ];
     for (const d of cases) {
-      expect(validateForEngine(d as unknown as Doc, engineSchema).ok).toBe(false);
+      expect(loadInEditor(d, engineSchema).ok).toBe(false);
       expect(codesOf(d)).toEqual([" too_deep"]);
     }
     const shallow = { blocks: [{ id: "p", type: "paragraph", content: [], foo: deepValue(200) }] };
-    expect(validateForEngine(shallow as unknown as Doc, engineSchema)).toEqual({ ok: true });
+    expect(loadInEditor(shallow, engineSchema).ok).toBe(true);
     expect(codesOf(shallow)).toEqual([]);
   });
 
@@ -331,7 +332,7 @@ describe("validateDoc ok means the engine loads the document", () => {
       { blocks: [{ id: "p", type: "paragraph", content: [] }], meta: new Array(2) },
     ];
     for (const d of cases) {
-      expect(validateForEngine(d as Doc, engineSchema).ok).toBe(false);
+      expect(loadInEditor(d, engineSchema).ok).toBe(false);
       expect(validateDoc(d, schema).ok).toBe(false);
     }
   });
@@ -342,7 +343,8 @@ describe("validateDoc ok means the engine loads the document", () => {
       ...[null, [], 0, "", false].map((attrs) => ({ blocks: [{ id: "p", type: "paragraph", attrs, content: [] }] })),
     ];
     for (const d of cases) {
-      expect(() => createEditor({ doc: structuredClone(d) as Doc })).not.toThrow();
+      const loaded = loadInEditor(structuredClone(d), engineSchema);
+      expect(loaded.ok && validateDoc(loaded.doc, schema).ok).toBe(true);
       expect(validateDoc(d, schema).ok).toBe(false);
     }
   });
@@ -355,7 +357,7 @@ describe("validateDoc ok means the engine loads the document", () => {
       { blocks: [{ id: "p", type: "paragraph", attrs: { pair: [shared, shared] }, extra: { pair: [shared, shared] }, content: [] }] },
     ];
     for (const d of docs) {
-      expect(validateForEngine(d as unknown as Doc, engineSchema)).toEqual({ ok: true });
+      expect(loadInEditor(d, engineSchema).ok).toBe(true);
       expect(codesOf(d)).toEqual([]);
     }
   });
@@ -368,12 +370,12 @@ describe("validateDoc ok means the engine loads the document", () => {
     };
     const customEngine = createSchema(custom);
     const missing = { blocks: [{ id: "b", type: "box" }] };
-    expect(validateForEngine(missing, customEngine).ok).toBe(false);
+    expect(loadInEditor(missing, customEngine).ok).toBe(false);
     const result = validateDoc(missing, custom);
     const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
     expect(codes).toEqual(["blocks[0].attrs.constructor missing_attr", "blocks[0].attrs.toString missing_attr", "blocks[0].attrs.size missing_attr"]);
     const present = { blocks: [{ id: "b", type: "box", attrs: JSON.parse('{"constructor":1,"toString":2,"size":3}') }] };
-    expect(validateForEngine(present, customEngine)).toEqual({ ok: true });
+    expect(loadInEditor(present, customEngine).ok).toBe(true);
     expect(validateDoc(present, custom).ok).toBe(true);
   });
 
@@ -383,12 +385,12 @@ describe("validateDoc ok means the engine loads the document", () => {
       { blocks: [{ id: "x", type: "aside", content: [{ text: "" }, { text: "a", marks: [{ type: "glow" }, { type: "glow" }, { type: "bold" }, { type: "bold" }] }, { type: "mention" }] }] },
     ];
     for (const d of docs) {
-      expect(validateForEngine(d as unknown as Doc, engineSchema)).toEqual({ ok: true });
+      expect(loadInEditor(d, engineSchema).ok).toBe(true);
       expect(codesOf(d)).toEqual([]);
     }
   });
 
-  test("random documents with random breakage: whenever validateDoc says ok, the engine loads it", () => {
+  test("random documents with random breakage: whenever validateDoc says ok an editor loads it, and what an editor loads is valid", () => {
     const random = seeded(127);
     const breakages: ((d: { blocks: Block[] }) => void)[] = [
       (d) => void (d.blocks = []),
@@ -407,22 +409,29 @@ describe("validateDoc ok means the engine loads the document", () => {
       () => {},
     ];
     let accepted = 0;
+    let tidied = 0;
     for (let i = 0; i < propertyRuns(); i++) {
       const d = structuredClone(randomDocWithUnknown(random)) as { blocks: Block[] };
       breakages[Math.floor(random() * breakages.length)]!(d);
+      const loaded = loadInEditor(d, engineSchema);
       if (validateDoc(d, schema).ok) {
         accepted++;
-        expect(validateForEngine(d as Doc, engineSchema)).toEqual({ ok: true });
+        expect(loaded.ok).toBe(true);
       }
+      if (!loaded.ok) continue;
+      // The other direction: what the editor holds, once tidied, is valid here too.
+      expect(validateDoc(loaded.doc, schema)).toEqual({ ok: true, value: loaded.doc });
+      if (!validateDoc(d, schema).ok) tidied++;
     }
     expect(accepted).toBeGreaterThan(0);
+    expect(tidied).toBeGreaterThan(0);
   });
 
   test("blocks nest at most as deep as the engine allows", () => {
     for (const type of ["blockquote", "x-box"]) {
-      expect(validateForEngine(nested(MAX_BLOCK_DEPTH, type), engineSchema)).toEqual({ ok: true });
+      expect(loadInEditor(nested(MAX_BLOCK_DEPTH, type), engineSchema).ok).toBe(true);
       expect(codesOf(nested(MAX_BLOCK_DEPTH, type))).toEqual([]);
-      expect(validateForEngine(nested(MAX_BLOCK_DEPTH + 1, type), engineSchema).ok).toBe(false);
+      expect(loadInEditor(nested(MAX_BLOCK_DEPTH + 1, type), engineSchema).ok).toBe(false);
       expect(codesOf(nested(MAX_BLOCK_DEPTH + 1, type))).toHaveLength(1);
       expect(codesOf(nested(MAX_BLOCK_DEPTH + 1, type))[0]).toMatch(/ too_deep$/);
     }

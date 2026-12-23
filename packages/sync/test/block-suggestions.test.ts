@@ -678,7 +678,8 @@ const cases = (weights: { readonly edit: number; readonly suggest: number; reado
   fc.tuple(fc.integer({ min: 2, max: 3 }), fc.array(stepOf(weights), { maxLength: 40 }), fc.array(fc.nat(), { maxLength: 20 }));
 
 describe("block suggestion properties", () => {
-  it("block suggestions survive concurrent edits: every block keeps the one it was seeded with", () => {
+  // The parts share the runs, so each has a time limit of its own.
+  it.each([1, 2, 3])("block suggestions survive concurrent edits: every block keeps the one it was seeded with, part %s", () => {
     const seeded = new Map(all(seedBlocks()).map((block) => [block.id, block.suggestion]));
     fc.assert(
       fc.property(cases({ edit: 4, suggest: 0, resolve: 0 }), ([count, steps, finalPicks]) => {
@@ -690,16 +691,16 @@ describe("block suggestion properties", () => {
           expect(block.suggestion, `${block.id} keeps its suggestion`).toEqual(seeded.get(block.id));
         }
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 3) },
     );
   });
 
-  it("concurrent suggest, accept and reject converge, with edits around them", () => {
+  it.each([1, 2, 3])("concurrent suggest, accept and reject converge, with edits around them, part %s", () => {
     fc.assert(
       fc.property(cases({ edit: 2, suggest: 2, resolve: 4 }), ([count, steps, finalPicks]) => {
         runReplicas(count, steps, finalPicks);
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 3) },
     );
   });
 

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { defineBlock, fail, MAX_NESTING, ok, type Operation } from "@molat/engine";
-import { readCsv, writeCsv } from "@molat/charts";
-import { bindYDoc, readDoc } from "@molat/sync";
-import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
+import { blockHash, createEditor, createSchema, createState, defaultSchemaSpec, defineBlock, fail, findBlock, MAX_NESTING, ok, runAgentEdit, schemaWithBlocks, type Doc, type EditorChange, type Operation } from "@molat/engine";
+import { chartBlock, readCsv, writeCsv } from "@molat/charts";
+import { bindEditor, bindYDoc, createPresence, readDoc, type Presence } from "@molat/sync";
+import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { createCollabServer, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import type { McpEdit } from "../src/mcp.ts";
+import { chartsKeepingData } from "../src/mcp-charts.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
@@ -340,6 +341,61 @@ describe("MCP tools", () => {
       expect(edit.documentId).toBe("d1");
       expect(edit.actor).toEqual({ kind: "agent", id: "writer-bot", model: "test-model", runId: "run-7" });
     }
+  });
+
+  it("a connected editor hears each agent's edit with that agent's actor, and sees the agent in the document", async () => {
+    const { base } = await start();
+    const client = await editorWith(base, "d1", [paragraph("p1", "one")]);
+    const editor = createEditor({ doc: readDoc(client.doc), actor: { kind: "user", id: "alice" } });
+    let presence: Presence | undefined;
+    const binding = bindEditor(client.doc, editor, { actorOf: (clientId) => presence?.actorOf(clientId) });
+    presence = createPresence(client.awareness, { actor: editor.actor, binding });
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+
+    const add = async (text: string, bot: string, runId: string) => {
+      const count = changes.length;
+      const patched = await tool(base, "d1", "patch_document", { ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text }] }], expectedBlocks: { p1: (await tool(base, "d1", "read_document", {})).value.blocks[0].hash } }, token("d1", "edit", bot), { "molat-agent-model": "m", "molat-run-id": runId });
+      expect(patched.isError).toBe(false);
+      await waitFor(() => changes.length > count);
+    };
+    await add("a ", "writer-bot", "run-1");
+    await add("b ", "other-bot", "run-2");
+    await add("c ", "writer-bot", "run-3");
+    const bot = (id: string, runId: string) => ({ kind: "agent", id, model: "m", runId });
+    expect(changes.map((change) => [change.actor, change.isRemote])).toEqual([
+      [bot("writer-bot", "run-1"), true],
+      [bot("other-bot", "run-2"), true],
+      [bot("writer-bot", "run-3"), true],
+    ]);
+    // One id per agent, however many runs: each id stays in the document's state for good.
+    expect(presence.peers().map((peer) => [peer.actor, peer.selection])).toEqual([[bot("writer-bot", "run-3"), null], [bot("other-bot", "run-2"), null]]);
+    presence.destroy();
+    binding.destroy();
+  });
+
+  it("takes neither content nor presence from a client under an agent's id", async () => {
+    const { base } = await start();
+    const client = await editorWith(base, "d1", [paragraph("p1", "one")]);
+    const other = new TestClient(`ws://${base}/collab/d1?token=${token("d1", "edit", "bo", "user")}`);
+    clients.push(other);
+    await other.synced;
+    await tool(base, "d1", "insert_blocks", { at: { after: "p1" }, blocks: [paragraph("n1", "by the agent")], expectedBlocks: { p1: (await tool(base, "d1", "read_document", {})).value.blocks[0].hash } });
+    await waitFor(() => textOf(client).length === 2 && client.awareness.getStates().size > 1);
+    const [agentId] = [...client.awareness.getStates()].find(([, state]) => state.actor?.id === "writer-bot")!;
+
+    // An id has one owner, so what a client says under it is left out.
+    client.awareness.clientID = agentId;
+    client.doc.clientID = agentId;
+    client.setPresence({ note: "from a client" });
+    const next = await tool(base, "d1", "read_document", {});
+    expect(next.isError).toBe(false);
+    expect(other.awareness.getStates().get(agentId)).toMatchObject({ actor: { kind: "agent", id: "writer-bot" } });
+    expect(other.awareness.getStates().get(agentId)!.note).toBeUndefined();
+
+    client.doc.getMap("elsewhere").set("a", 1);
+    expect((await client.closed).code).toBe(4400);
+    expect(other.doc.getMap("elsewhere").size).toBe(0);
   });
 
   it("reads and edits a block the schema doesn't allow where it is as editors show it, and leaves the rest of it stored", async () => {
@@ -791,6 +847,19 @@ describe("MCP chart tools", () => {
     expect(edits.at(-1)!.blockIds).toEqual(["k1"]);
   });
 
+  it("shows a chart it updates as a read does, with its suggestion and extra fields", async () => {
+    const author = { kind: "user", id: "alice" };
+    const formerPlace = { ...paragraph("f1", ""), suggestion: { kind: "remove", suggestion: "s1", author, moved: "k1" } };
+    const moved = { ...followed("k1"), extra: { note: "kept" }, suggestion: { kind: "move", suggestion: "s1", author, from: "f1" } };
+    const { base } = await startHolding([formerPlace, paragraph("p1", "x"), moved, salesTable]);
+    const done = await tool(base, "d1", "patch_document", await removalOf(base, salesTable));
+    expect(done.isError).toBe(false);
+    const { attrs, ...shown } = (await tool(base, "d1", "read_document", { blockIds: ["k1"] })).value.blocks[0];
+    expect(attrs.csv).toBe(salesCsv);
+    expect(shown).toMatchObject({ index: 1, extra: { note: "kept" }, suggestion: { kind: "move", suggestion: "s1", from: "f1" } });
+    expect(done.value.blocks.find((block: { id: string }) => block.id === "k1")).toEqual(shown);
+  });
+
   it("leaves alone a chart the same patch removes or unlinks", async () => {
     const { base } = await start();
     const editor = await editorWith(base, "d1", [paragraph("p1", "x"), salesTable, followed("k1"), followed("k2"), followed("k3")]);
@@ -852,6 +921,20 @@ describe("MCP chart tools", () => {
     }
     expect(Math.min(times[0]!, times[2]!), "dry run").toBeLessThan(timeBudgetMs());
     expect(Math.min(times[1]!, times[3]!), "edit").toBeLessThan(timeBudgetMs());
+  });
+
+  // The test above times the whole call, most of which is reading and storing the document. This times the charts' part alone.
+  it("works out the updates for the many charts of a removed table in linear time", () => {
+    const schema = createSchema(schemaWithBlocks(defaultSchemaSpec, [chartBlock]));
+    const doc = { blocks: [salesTable, ...Array.from({ length: 100_000 }, (_, i) => followed(`k${i}`))] } as Doc;
+    const edited = runAgentEdit(createState({ schema, doc }), { kind: "patch", ops: [{ type: "remove_block", blockId: "t1" }], expectedBlocks: Object.fromEntries(tableIds(salesTable).map((id) => [id, blockHash(findBlock(doc, id)!)])) }, { kind: "agent", id: "a" });
+    if (!edited.ok) throw new Error(edited.error.message);
+    const run = () => chartsKeepingData(doc, edited.value);
+    run();
+    const { ms, value } = timeFastest(run);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(value.ops.map((op) => (op as { blockId: string }).blockId)).toEqual(Array.from({ length: 1_000 }, (_, i) => `k${i}`));
+    expect(value.notRefreshed).toBe(99_000);
   });
 
   const wideTable = { ...salesTable, children: [...salesTable.children.slice(0, 4), { id: "r3", type: "table_row", children: [{ ...cell("b1", "S".repeat(20_000)), attrs: { column: "c1" } }, { ...cell("b2", "25"), attrs: { column: "c2" } }] }] };

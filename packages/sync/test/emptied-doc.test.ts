@@ -13,8 +13,8 @@ const p = (id: string, text: string): Block => ({ id, type: "paragraph", content
 const textOf = (doc: Doc): string[] => doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "*")).join(""));
 
 /** Editors on one document. Edits reach the others only through `sync`. */
-function open(blocks: readonly Block[], count = 2, schema?: SchemaSpec) {
-  const withSchema = schema === undefined ? {} : { schema };
+function open(blocks: readonly Block[], count = 2, schema?: SchemaSpec, textCapacity?: number) {
+  const withSchema = { ...(schema === undefined ? {} : { schema }), ...(textCapacity === undefined ? {} : { textCapacity }) };
   const first = new Y.Doc();
   const writer = bindYDoc(first, { ...withSchema, onRemoteTransaction: () => {} });
   writer.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
@@ -53,8 +53,8 @@ const remove = (editor: Editor, blockId: string): void => apply(editor, { type: 
 const type = (editor: Editor, text: string, offset = 0): void => apply(editor, { type: "insert_inline", blockId: editor.doc.blocks[0]!.id, offset, inlines: [{ text }] });
 
 /** Two people who each removed one of the two blocks. */
-function emptied(count = 2, schema?: SchemaSpec) {
-  const session = open([p("a", "one"), p("b", "two")], count, schema);
+function emptied(count = 2, schema?: SchemaSpec, textCapacity?: number) {
+  const session = open([p("a", "one"), p("b", "two")], count, schema, textCapacity);
   remove(session.sides[0]!.editor, "a");
   remove(session.sides[1]!.editor, "b");
   session.sync();
@@ -126,6 +126,24 @@ describe("a document emptied by two people (#737)", () => {
     sides[1]!.editor.run("undo");
     sync();
     expect(textOf(sides[0]!.editor.doc)).toEqual(["one", "two"]);
+  });
+
+  it("leaves an empty paragraph when a person undoes the block they put next to it, and redo brings the block back (#1010)", () => {
+    const { sides, sync } = emptied(3);
+    const { editor } = sides[0]!;
+    apply(editor, { type: "insert_block", parentId: null, index: 0, block: p("n", "new") });
+    sync();
+    for (const [command, texts] of [["undo", [""]], ["redo", ["new"]], ["undo", [""]]] as const) {
+      expect(editor.run(command)).toMatchObject({ ok: true });
+      sync();
+      expect(textOf(editor.doc)).toEqual(texts);
+    }
+    // Someone else can go on in it, and redo leaves their text.
+    type(sides[2]!.editor, "theirs");
+    sync();
+    expect(editor.run("redo")).toMatchObject({ ok: true });
+    sync();
+    expect(textOf(editor.doc).sort()).toEqual(["new", "theirs"]);
   });
 
   it("both undo at once", () => {
@@ -453,10 +471,41 @@ describe("a stored block that isn't a map (#754)", () => {
   });
 });
 
+describe.each([["the default", undefined], ["4", 4]])("one edit that changes the empty paragraph and more, before it is stored (text capacity %s)", (_, textCapacity) => {
+  const insert = (index: number, block: Block): Operation => ({ type: "insert_block", parentId: null, index, block });
+  const quote: Block = { id: "q", type: "blockquote", children: [p("n", "new")] };
+
+  it.each<[string, (id: string) => Operation[], string[]]>([
+    ["merges a new block into it (#981)", (id) => [insert(1, p("n", "new")), { type: "merge_block", blockId: "n", intoBlockId: id }], ["new"]],
+    ["merges a new empty block into it", (id) => [insert(1, p("n", "")), { type: "merge_block", blockId: "n", intoBlockId: id }], [""]],
+    ["merges it into a new block", (id) => [insert(0, p("n", "new")), { type: "merge_block", blockId: id, intoBlockId: "n" }], ["new"]],
+    ["splits it and merges the two again", (id) => [{ type: "split_block", blockId: id, offset: 0, newBlockId: "n" }, { type: "merge_block", blockId: "n", intoBlockId: id }], [""]],
+    ["splits it after a new block", (id) => [insert(0, p("n", "new")), { type: "split_block", blockId: id, offset: 0, newBlockId: "s" }], ["new", "", ""]],
+    ["moves it past a new block", (id) => [insert(1, p("n", "new")), { type: "move_block", blockId: id, parentId: null, index: 1 }], ["new", ""]],
+    ["moves it into a new quote", (id) => [insert(1, quote), { type: "move_block", blockId: id, parentId: "q", index: 0 }], [""]],
+    ["makes it a heading next to a new block", (id) => [insert(1, p("n", "new")), { type: "set_block", blockId: id, blockType: "heading", attrs: { level: 1 } }], ["", "new"]],
+    ["removes it next to a new block", (id) => [insert(1, p("n", "new")), { type: "remove_block", blockId: id }], ["new"]],
+  ])("%s: everyone gets it, also after undo and redo", (_name, ops, texts) => {
+    const { sides, sync } = emptied(3, undefined, textCapacity);
+    const { editor } = sides[0]!;
+    expect(sides[0]!.ydoc.getMap("blocks").size).toBe(0);
+    apply(editor, ...ops(editor.doc.blocks[0]!.id));
+    expect(textOf(editor.doc)).toEqual(texts);
+    sync();
+    const edited = editor.doc;
+    expect(editor.run("undo")).toMatchObject({ ok: true });
+    sync();
+    expect(textOf(editor.doc)).toEqual([""]);
+    expect(editor.run("redo")).toMatchObject({ ok: true });
+    sync();
+    expect(editor.doc).toEqual(edited);
+  });
+});
+
 const step = fc.record({
   /** 3: someone whose Y.Doc holds updates back, if there is one. */
   side: fc.constantFrom(0, 1, 2, 3, 3),
-  kind: fc.constantFrom("type", "delete", "remove", "remove", "remove", "insert", "split", "nest", "retype", "undo", "undo", "redo"),
+  kind: fc.constantFrom("type", "delete", "remove", "remove", "remove", "insert", "join", "split", "nest", "retype", "undo", "undo", "redo"),
   at: fc.nat(),
   /** Which updates in flight arrive next; -1: the newest, so those it needs come later. */
   delivers: fc.array(fc.oneof(fc.nat(), fc.constant(-1)), { maxLength: 4 }),
@@ -466,9 +515,11 @@ const step = fc.record({
 const isHolding = (ydoc: Y.Doc): boolean => ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null;
 
 describe("editors that keep emptying a small document", () => {
-  it("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same", () => {
-    let emptiedTimes = 0;
-    let editsWhileHeld = 0;
+  // The parts share the runs, so each has a time limit of its own. What must have come up is counted over all of them.
+  const parts = [1, 2, 3];
+  let emptiedTimes = 0;
+  let editsWhileHeld = 0;
+  it.each(parts)("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same, part %s", (part) => {
     fc.assert(
       fc.property(fc.boolean(), fc.array(step, { maxLength: 40 }), (startsEmptied, steps) => {
         const { sides } = startsEmptied ? emptied(3) : open([p("a", "one"), p("b", "two")], 3);
@@ -507,7 +558,10 @@ describe("editors that keep emptying a small document", () => {
           else if (kind === "delete") run({ type: "remove_inline", blockId: block.id, offset: 0, length: 1 });
           else if (kind === "remove") run({ type: "remove_block", blockId: block.id });
           else if (kind === "insert") run({ type: "insert_block", parentId: null, index: at % (roots.length + 1), block: at % 3 === 0 ? { id: `n${ids++}`, type: "blockquote", children: [p(`n${ids++}`, "q")] } : p(`n${ids++}`, "") });
-          else if (kind === "split") run({ type: "split_block", blockId: block.id, offset: 0, newBlockId: `n${ids++}` });
+          else if (kind === "join") {
+            const id = `n${ids++}`;
+            run({ type: "insert_block", parentId: null, index: index + 1, block: p(id, "j") }, { type: "merge_block", blockId: id, intoBlockId: block.id });
+          } else if (kind === "split") run({ type: "split_block", blockId: block.id, offset: 0, newBlockId: `n${ids++}` });
           else if (kind === "retype") run({ type: "set_block", blockId: block.id, blockType: "heading", attrs: { level: 2 } });
           else if (kind === "nest") {
             const quote = roots.find((each) => each.type === "blockquote");
@@ -521,8 +575,9 @@ describe("editors that keep emptying a small document", () => {
         for (const { editor } of sides) expect(editor.doc).toEqual(sides[0]!.editor.doc);
         expect(sides.map(({ ydoc }) => ydoc.clientID)).toEqual(clients);
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / parts.length) },
     );
+    if (part !== parts.length) return;
     expect(emptiedTimes).toBeGreaterThan(0);
     expect(editsWhileHeld).toBeGreaterThan(0);
   });

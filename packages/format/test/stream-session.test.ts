@@ -250,6 +250,52 @@ describe("a stream session in suggestion mode", () => {
     }
   });
 
+  test("rejecting the answer half way ends the stream quietly, with nothing left of it", async () => {
+    const reject = (editor: Editor) => expect(editor.run("rejectSuggestion", { suggestion: findBlockSuggestions(editor.doc)[0]!.suggestion }).ok).toBe(true);
+    // The rest of the answer comes as text that finishes a block, text that doesn't, or nothing more.
+    for (const rest of ["Three\n\n", "Thr", null]) {
+      const { editor, original } = setup();
+      const session = start(editor, { asSuggestion: { author: agent } });
+      const states: string[] = [];
+      session.push("One\n\nTwo\n\nHalf");
+      reject(editor);
+      session.subscribe(() => states.push(session.state));
+      expect((rest === null ? session.finish() : session.push(rest)).ok).toBe(true);
+      expect(session).toMatchObject({ state: "cancelled", error: undefined, pending: "", blockIds: [] });
+      expect(states).toEqual(["cancelled"]);
+      expect(editor.doc).toEqual(original);
+    }
+    // Reading a stream stops there and reports no failure.
+    const { editor, original } = setup();
+    editor.run("setSuggesting", { on: true });
+    const session = start(editor);
+    let isClosed = false;
+    async function* answer(): AsyncGenerator<string> {
+      try {
+        yield "One\n\nTwo\n\n";
+        reject(editor);
+        yield "Three\n\n";
+        yield "Four\n\n";
+      } finally {
+        isClosed = true;
+      }
+    }
+    expect((await session.consume(answer())).ok).toBe(true);
+    expect(session.state).toBe("cancelled");
+    expect(isClosed).toBe(true);
+    expect(editor.doc).toEqual(original);
+  });
+
+  test("a stream whose last block is gone still fails while other blocks of the answer are left", () => {
+    const { editor } = setup();
+    const session = start(editor, { asSuggestion: { author: agent } });
+    session.push("One\n\nTwo\n\n");
+    expect(editor.apply({ ops: [{ type: "remove_block", blockId: session.blockIds[1]! }], actor: agent }).ok).toBe(true);
+    const next = session.push("Three\n\n");
+    expect(!next.ok && next.error.code).toBe("block_not_found");
+    expect(session.state).toBe("failed");
+  });
+
   test("cancel removes the blocks directly, not as a suggestion", () => {
     for (const asSuggestion of [undefined, { author: agent }]) {
       const { editor, original } = setup();
@@ -261,6 +307,17 @@ describe("a stream session in suggestion mode", () => {
       expect(editor.doc).toEqual(original);
       expect(session.state).toBe("cancelled");
     }
+  });
+
+  test("the person's undo leaves a suggested answer, whole and still suggested", () => {
+    const { editor } = setup();
+    expect(editor.run("insertText", { text: "!" }).ok).toBe(true);
+    const session = start(editor, { asSuggestion: { author: agent } });
+    session.push("One\n\nTwo\n\n");
+    session.finish();
+    editor.run("undo");
+    expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
+    expect(findBlockSuggestions(editor.doc).map(({ blockId }) => blockId)).toEqual(session.blockIds);
   });
 
   test("cancel of a suggested answer is not an undo step: undo does not bring it back (#479)", () => {

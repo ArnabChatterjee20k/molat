@@ -159,11 +159,32 @@ export function peekSiblings(view: DocView, parentId: BlockId | null): readonly 
   return peekBlock(view, parentId)?.children ?? [];
 }
 
+/**
+ * How far the last block looked up in a list was from its hint. Blocks added or removed before it
+ * moved it, and its neighbours by about as much, so the next search looks there too.
+ */
+const drifts = new WeakMap<readonly Block[], number>();
+
+/** How far around a hint to look before searching the whole list. */
+const NEARBY = 32;
+
 function indexIn(siblings: readonly Block[], entry: IndexEntry): number {
-  if (siblings[entry.hint] === entry.block) return entry.hint;
-  const index = siblings.indexOf(entry.block);
-  if (index >= 0) entry.hint = index;
+  const { hint, block } = entry;
+  if (siblings[hint] === block) return hint;
+  const index = indexNear(siblings, block, hint, hint + (drifts.get(siblings) ?? 0)) ?? siblings.indexOf(block);
+  if (index < 0) return index;
+  // A block still by its hint says nothing about how far the others moved.
+  if (Math.abs(index - hint) > NEARBY) drifts.set(siblings, index - hint);
+  entry.hint = index;
   return index;
+}
+
+/** Where `block` is, when that is close to one of two places. */
+function indexNear(siblings: readonly Block[], block: Block, one: number, other: number): number | undefined {
+  for (let distance = 0; distance <= NEARBY; distance++) {
+    for (const index of [one - distance, one + distance, other - distance, other + distance]) if (siblings[index] === block) return index;
+  }
+  return undefined;
 }
 
 export function placeOf(view: DocView, id: BlockId): BlockPlace | undefined {
@@ -209,6 +230,7 @@ export function editableChildren(view: DocView, parentId: BlockId | null): Block
   const siblings = peekSiblings(view, parentId);
   if (view.unread.has(siblings)) return siblings as Block[];
   const children = siblings.slice();
+  drifts.set(children, drifts.get(siblings) ?? 0);
   if (parentId === null) view.current = { ...view.current, blocks: children };
   else replaceBlock(view, { ...peekBlock(view, parentId)!, children });
   view.unread.add(children);

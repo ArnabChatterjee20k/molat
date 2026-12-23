@@ -22,9 +22,9 @@ const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
 const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 
 /** How the steps of reading `large` grow over reading `small`, after checking that both end in no reader bug. */
-const growth = (small: string, large: string, limit = LINEAR_LIMIT): Growth => {
+const growth = (small: string, large: string, limit = LINEAR_LIMIT, options: { keepReviewMarks?: boolean } = {}): Growth => {
   const read = (markdown: string) => () => {
-    const result = fromMarkdown(markdown, schema, { maxLength: large.length, ...noWorkLimit });
+    const result = fromMarkdown(markdown, schema, { maxLength: large.length, ...noWorkLimit, ...options });
     expect(result.ok || result.error.code).not.toBe("unreadable");
   };
   return measureGrowth(read(small), read(large), limit);
@@ -49,6 +49,26 @@ describe("the Markdown reader grows linearly", () => {
     "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "](", "[", "a]", "![", "[x]: <", "``a`", "&#", "prose, ",
   ])("one paragraph of %j grows linearly from 16 KB to 128 KB", (unit) => {
     expectLinear(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024)));
+  });
+
+  // Comments and suggestions on text (SPEC.md §9): spans, and what only looks like one.
+  const suffix = "{>>s:s1 a:user:a<<}";
+  test.each([
+    "{++", "{>>", `++}${suffix}`, `{++x++}${suffix}`, "{==x==}{>>t:t1<<}", `{++x--}${suffix}`, `{++a{--b{==c++}${suffix}d--}${suffix}e==}{>>t:t1<<}`, "{++a++}{>>{>>", "{++x++}{>>s:s1 a:{xxxx<<}",
+    `<!-- {++x++}${suffix}`, `*{++_x_++}${suffix}`,
+  ])("one paragraph of %j grows linearly from 16 KB to 128 KB, with the marks kept and dropped", (unit) => {
+    for (const keepReviewMarks of [true, false]) expectLinear(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024), LINEAR_LIMIT, { keepReviewMarks }));
+  });
+
+  test("spans nested past the depth limit grow linearly from 625 to 5000 deep", () => {
+    const nested = (depth: number) => "{++".repeat(depth) + "x" + `++}${suffix}`.repeat(depth);
+    expectLinear(growth(nested(625), nested(5_000), LINEAR_LIMIT, { keepReviewMarks: true }));
+  });
+
+  // Brackets are only looked up as links when the document defines one, so the shapes above never get there.
+  test.each(["[a]", "[a][", "[a][]", "[a][x]", "[a", "a]", "[", "![a]", "[[a]](", "[x]", "\\[x]"])("one paragraph of %j after a link definition grows linearly from 16 KB to 128 KB", (unit) => {
+    const defined = (size: number) => `[x]: /u\n\n${sized(unit, size)}`;
+    expectLinear(growth(defined(16 * 1024), defined(128 * 1024)));
   });
 
   // Block shapes. The 99 markers open a chain of 198 blocks, then nine lines indented into its
@@ -113,6 +133,13 @@ describe("the Markdown parser alone grows linearly", () => {
   ];
   test.each(shapes)("%s grows linearly from 128 KB to 1 MB", (_name, shape) => {
     expectLinear(measureGrowth(parse(shape(131_072)), parse(shape(1_048_576))));
+  });
+
+  // Extended autolinks (#648), which fromMarkdown leaves off. Whole units, so that the end of a
+  // URL's path is always trimmed.
+  test.each([["", "www.a_"], ["www.a.b/", ")"], ["www.a.b/", ")&a;."], ["", "a@b_"]])("extended autolinks in %j then %j grow linearly from 4 KB to 32 KB", (start, unit) => {
+    const read = (size: number) => () => parseMarkdown(start + unit.repeat(Math.ceil(size / unit.length)), { maxDelimiters, hasAutolinkLiterals: true });
+    expectLinear(measureGrowth(read(4096), read(32_768)));
   });
 
   // The marker chain above has the same 99 markers on every line at both sizes, so its growth can't

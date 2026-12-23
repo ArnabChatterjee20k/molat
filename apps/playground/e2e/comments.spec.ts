@@ -62,13 +62,17 @@ test("Ana comments on a word, replies and resolves with the keyboard, and Ben se
   await expect(reply).toBeHidden();
   await expect(anaText).toBeFocused();
 
-  // Choosing the thread in the panel selects its words.
+  // Choosing the thread in the panel selects its words and opens it, ready for a reply; Escape goes back to the text.
   await page.locator("#pane-a-panel .molat-comment-item").click();
   expect(await page.evaluate(() => window.molatDemo.a.selection)).toEqual({
     kind: "text",
     anchor: { blockId: "title", offset: 0 },
     head: { blockId: "title", offset: 7 },
   });
+  await expect(reply).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(reply).toBeHidden();
+  await expect(anaText).toBeFocused();
 
   // Mod+Alt+M with the caret in the words opens the thread again; Resolve closes it and un-highlights the words.
   await selectInAna(page, "title", 3);
@@ -465,4 +469,23 @@ test("when Ben answers or resolves a thread, Ana's panel follows without an edit
   await expect(page.locator("#pane-b-panel [data-count]")).toHaveText("1");
   await expect(anaPanel.locator("[data-count]")).toHaveText("1");
   await expect(anaPanel.locator("[data-open] .molat-comment-item")).toHaveCount(0);
+});
+
+test("the focus on a thread in Ana's panel stays there while Ben answers it, and Enter still opens it", async ({ page }) => {
+  await selectInAna(page, "title", 0, 7);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await page.keyboard.type("Is a rename better?");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  const item = page.locator("#pane-a-panel [data-open] .molat-comment-item");
+  await item.focus();
+
+  await page.evaluate(async () => {
+    const ben = document.querySelector("#pane-b-panel molat-comment-panel, molat-comment-panel#pane-b-panel") as HTMLElement & { store: { list(id: string): Promise<{ id: string }[]>; reply(id: string, body: string): Promise<unknown> }; documentId: string };
+    const [thread] = await ben.store.list(ben.documentId);
+    await ben.store.reply(thread!.id, "Yes");
+  });
+  await expect(item).toContainText("1 reply");
+  await expect(item).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Reply" })).toBeFocused();
 });
