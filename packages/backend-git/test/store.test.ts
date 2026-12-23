@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { isBackendError, type BackendError, type BackendErrorKind } from "@molat/backend";
 import type { Actor, Block, Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestComputing } from "../../../test-support/time-budget.ts";
 import { scrubbedLine } from "../src/git.ts";
 import { createGitDocumentStore, type GitLimits } from "../src/index.ts";
 import { createTestRepo, editor, paragraphDoc, type TestRepo } from "./test-repo.ts";
@@ -576,15 +576,9 @@ describe("hostile files", () => {
       }
     };
     await outcome();
-    let elapsed = Number.POSITIVE_INFINITY;
-    let result = "";
-    for (let run = 0; run < 2; run++) {
-      const start = performance.now();
-      result = await outcome();
-      elapsed = Math.min(elapsed, performance.now() - start);
-    }
+    const { ms, value: result } = await timeFastestComputing(outcome);
     expect(result, name).not.toBe("missing");
-    expect(elapsed, `${name} took ${Math.round(elapsed)} ms`).toBeLessThan(timeBudgetMs());
+    expect(ms, name).toBeLessThan(timeBudgetMs());
   });
 
   test("a file over the cap is refused before it is parsed", async () => {

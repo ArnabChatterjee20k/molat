@@ -14,8 +14,8 @@ export interface Ticks {
 const MAX_TICKS = 50;
 /** Tick values stay within this, so rounding outward never overflows. */
 const LARGEST_TICK = 1e300;
-/** Ticks are at least this far apart: floats much smaller lose digits, and the spacing would come out uneven. */
-const SMALLEST_STEP = 1e-305;
+/** Between these sizes the distance between ticks can be too small for a float to hold accurately. */
+const SMALL_VALUES = { from: 1e-308, to: 1e-290 };
 
 /** 1, 2 or 5 times a power of ten, near span / count. */
 export function niceStep(span: number, count: number): number {
@@ -45,6 +45,16 @@ export function isFloatNoise(min: number, max: number): boolean {
 /** Round ticks covering [min, max], about `count` of them. */
 export function linearTicks(min: number, max: number, count: number, wholeNumbers = false): Ticks {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1, values: [0, 1], step: 1 };
+  const largest = Math.max(Math.abs(min), Math.abs(max));
+  if (!wholeNumbers && largest >= SMALL_VALUES.from && largest < SMALL_VALUES.to) {
+    // Work them out 100 powers of ten larger, then move the exponents back.
+    const larger = linearTicks(min * 1e100, max * 1e100, count);
+    const back = (value: number) => {
+      const [digits, exponent] = value.toExponential().split("e");
+      return Number(`${digits}e${Number(exponent) - 100}`);
+    };
+    return { min: Math.min(back(larger.min), min), max: Math.max(back(larger.max), max), values: larger.values.map(back), step: back(larger.step) };
+  }
   // Keep the span and the rounded outer ticks finite.
   min = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, min));
   max = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, max));
@@ -56,7 +66,7 @@ export function linearTicks(min: number, max: number, count: number, wholeNumber
   let step = niceStep(max - min, count);
   if (wholeNumbers) step = Math.max(1, Math.round(step));
   // Ticks are printed to 15 digits, so a step below the 15th digit of the largest value would repeat them.
-  step = Math.max(step, SMALLEST_STEP, 10 ** (Math.floor(Math.log10(Math.max(Math.abs(min), Math.abs(max)))) - 14));
+  step = Math.max(step, 10 ** (Math.floor(Math.log10(Math.max(Math.abs(min), Math.abs(max)))) - 14));
   while ((max - min) / step > MAX_TICKS) step *= 2;
   // The tolerance keeps float noise from adding a tick; the checks keep the data inside the range.
   let first = Math.floor(min / step + 1e-9) * step;
@@ -74,6 +84,8 @@ export function linearTicks(min: number, max: number, count: number, wholeNumber
 
 /** Removes float noise such as 0.30000000000000004. */
 function clean(value: number): number {
+  // The smallest floats hold fewer than 15 digits, and multiples of a step are exact there.
+  if (Math.abs(value) < 2 ** -1022) return value === 0 ? 0 : value;
   const rounded = Number(value.toPrecision(15));
   return rounded === 0 ? 0 : rounded;
 }

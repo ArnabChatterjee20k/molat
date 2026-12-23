@@ -257,7 +257,8 @@ describe("formatting announcements", () => {
     const notice = element.querySelector<HTMLElement>(".molat-unknown-notice")!;
     const region = element.querySelector<HTMLElement>(".molat-format-announcements")!;
     expect(notice).not.toBe(region);
-    expect(element.querySelectorAll("[role=status]")).toHaveLength(2);
+    // The third is the paste notice, empty here.
+    expect(element.querySelectorAll("[role=status]")).toHaveLength(3);
     vi.advanceTimersByTime(1000);
     const noticeText = notice.textContent;
     expect(noticeText).not.toBe("");

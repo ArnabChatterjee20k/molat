@@ -43,10 +43,11 @@ const step: fc.Arbitrary<Step> = fc.oneof(
 const capacity = fc.option(fc.integer({ min: 2, max: 4 }), { nil: undefined, freq: 2 });
 
 describe("convergence", () => {
-  it("random concurrent operations on 2-3 replicas converge to one valid Doc", () => {
+  // The parts share the runs, so each has a time limit of its own.
+  it.each([1, 2])("random concurrent operations on 2-3 replicas converge to one valid Doc, part %s", () => {
     fc.assert(
       fc.property(fc.integer({ min: 2, max: 3 }), fc.array(step, { maxLength: 40 }), fc.array(fc.nat(), { maxLength: 20 }), capacity, runReplicas),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 2) },
     );
   });
 
