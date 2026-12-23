@@ -7,7 +7,7 @@ import { nameOfFoldedRest } from "../src/prepare.ts";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { largestTriangleThreeBuckets } from "../src/downsample.ts";
-import { compactNumber, formatDate, formatNumber, plainNumber } from "../src/format.ts";
+import { compactNumber, distinctLabels, formatDate, formatNumber, plainNumber } from "../src/format.ts";
 import { linearTicks, logTicks, timeTicks } from "../src/scale.ts";
 import { histogramBins } from "../src/render/bars.ts";
 import { escapeText, fitText, num, textWidth } from "../src/svg.ts";
@@ -155,15 +155,55 @@ describe("spans at or below float precision", () => {
     expect(histogramText([100.1, 100.5, 100.9]).ranges.slice(0, 2)).toEqual(["100 to 100.2", "100.2 to 100.4"]);
   });
 
-  it("leaves out an axis label that would cover the one before it", () => {
-    const { svg } = histogramText([1e20, 1e20]);
-    const boxes = [...svg.matchAll(/<text x="([\d.]+)"[^>]*text-anchor="(start|middle|end)"[^>]*>(10[\d,]+)<\/text>/g)].map(([, x, anchor, label]) => {
-      const width = textWidth(label!, 11);
-      const left = Number(x) - (anchor === "start" ? 0 : anchor === "middle" ? width / 2 : width);
-      return { left, right: left + width };
+  describe("labels under a number axis", () => {
+    /** The labels with the room each takes, digits at the 0.65em they have in common system fonts. */
+    const axisLabels = (values: readonly number[], width: number, type: "histogram" | "scatter" = "histogram") => {
+      const { svg } = renderChart(readCsv(`v,y\n${values.map((value) => `${value},1`).join("\n")}\n`), { version: 1, type, x: "v", ...(type === "scatter" ? { y: ["y"] } : {}) }, { width });
+      const texts = [...svg.matchAll(/<text x="([\d.]+)" y="([\d.]+)"[^>]*text-anchor="(start|middle|end)"[^>]*tabular-nums[^>]*>([^<]+)<\/text>/g)];
+      const bottom = Math.max(...texts.map((match) => Number(match[2])));
+      return texts.filter((match) => Number(match[2]) === bottom).map(([, x, , anchor, label]) => {
+        const size = [...label!].reduce((sum, char) => sum + (/\d/.test(char) ? 0.65 * 11 : textWidth(char, 11)), 0);
+        const left = Number(x) - (anchor === "start" ? 0 : anchor === "middle" ? size / 2 : size);
+        return { label: label!, left, right: left + size };
+      });
+    };
+    const expectApart = (labels: ReturnType<typeof axisLabels>) => {
+      for (let i = 1; i < labels.length; i++) expect(labels[i]!.left - labels[i - 1]!.right).toBeGreaterThan(1.8);
+    };
+
+    it("keep the end of the axis: a neighbour it would touch goes instead", () => {
+      const labels = axisLabels([18_000, 45_000, 72_000, 90_000], 640);
+      expect(labels.map(({ label }) => label)).toEqual(["10,000", "20,000", "30,000", "40,000", "50,000", "60,000", "70,000", "80,000", "100,000"]);
+      expectApart(labels);
+      expect(axisLabels([1_000, 450_000], 390).at(-1)!.label).toBe("500,000");
+      expect(axisLabels([1_000, 900_000], 390).at(-1)!.label).toBe("1,000,000");
     });
-    expect(boxes.length).toBeGreaterThan(1);
-    for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.left).toBeGreaterThan(boxes[i - 1]!.right + 7);
+
+    it("keep the second one next to a first one moved inward, when they don't touch", () => {
+      const labels = axisLabels([-135_000, -156_000, 164_000, 424_000], 470, "scatter");
+      expect(labels.map(({ label }) => label)).toEqual(["-200K", "-100K", "0", "100K", "200K", "300K", "400K", "500K"]);
+      expectApart(labels);
+    });
+
+    it("never touch and always reach the end of the axis, at any width", () => {
+      for (let width = 300; width <= 900; width += 7) {
+        const labels = axisLabels([18_000, 45_000, 72_000, 90_000], width);
+        expectApart(labels);
+        if (width > 400) expect(labels.at(-1)!.label).toBe("100,000");
+      }
+    });
+
+    it("never cover each other when they are long", () => {
+      const labels = axisLabels([1e20, 1e20], 480);
+      expect(labels.length).toBeGreaterThan(1);
+      expectApart(labels);
+    });
+  });
+
+  it("writes the half years between bins of years, without a comma", () => {
+    expect(histogramText([2001, 2002, 2003]).ranges).toEqual(["2001 to 2001.5", "2001.5 to 2002", "2002 to 2002.5", "2002.5 to 2003", "2003 to 2003.5"]);
+    // The same number with and without a separator is one label.
+    expect(distinctLabels([2001.5, 2002], 0.5, (value, { decimals }) => (decimals === undefined ? (value === 2002 ? "2002" : "2,002") : value.toFixed(decimals)))).toEqual(["2001.5", "2002.0"]);
   });
 
   it("keeps the decimals and the compact style a spec asks for", () => {

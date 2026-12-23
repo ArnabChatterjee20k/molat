@@ -46,6 +46,7 @@ export {
   undo,
 } from "./commands.ts";
 export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
+export { copiedBlocks } from "./copied-blocks.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
 export { skipDeletedText } from "./suggest.ts";
@@ -70,8 +71,23 @@ export type { AnchoredThread, SuggestedBlock, Suggestion, TextRange } from "./re
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
 // Callouts.
+export {
+  blockHref,
+  contentsDepth,
+  contentsEntries,
+  contentsReader,
+  defaultContentsDepth,
+  maxContentsEntries,
+  maxWrittenContentsEntries,
+  TABLE_OF_CONTENTS,
+  withContentsWritten,
+} from "./contents.ts";
+export type { ContentsEntry } from "./contents.ts";
 export { calloutTone, calloutTones, isCalloutTone } from "./callout.ts";
 export type { CalloutTone } from "./callout.ts";
+// Images.
+export { imageAlign, imageAligns, imageCaption } from "./image.ts";
+export type { ImageAlign } from "./image.ts";
 // Custom blocks.
 export {
   ATTRS_CHANGE_EVENT,

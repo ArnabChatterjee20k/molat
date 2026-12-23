@@ -25,6 +25,8 @@ export interface UnsavedTextStoreOptions {
   readonly databaseName: string;
   /** Whether the open document has edits that would be lost, so `clearLocalCopy` can refuse. */
   readonly hasUnsavedEdits: () => boolean;
+  /** The database was deleted, by the browser or the app. What was kept is gone; the next `keep` makes a new one. */
+  readonly onDatabaseLost?: () => void;
 }
 
 const field = "text";
@@ -58,7 +60,9 @@ export class UnsavedTextStore {
   readonly canKeepWhileOpen: boolean;
   private readonly documentId: string;
   private readonly options: UnsavedTextStoreOptions;
-  private readonly db: IDBDatabase;
+  private db: IDBDatabase;
+  /** Set once the database is lost: opens it again, for the next call that needs it. */
+  private reopen: (() => Promise<void>) | null = null;
   private readonly locks = detectPlatform().locks;
   private readonly channel: BroadcastChannel | null;
   /** The time comes first, so the text kept longest is found first. */
@@ -67,13 +71,15 @@ export class UnsavedTextStore {
   private isWritten = false;
   private isStored = false;
   private isCleared = false;
+  private isClosed = false;
   /** Counts `keep` and `drop`, so a `keep` that had to wait doesn't undo a later call. */
   private turn = 0;
+  private writeCount = 0;
 
   private constructor(documentId: string, db: IDBDatabase, options: UnsavedTextStoreOptions) {
     this.documentId = documentId;
-    this.db = db;
     this.options = options;
+    this.db = this.watched(db);
     this.canKeepWhileOpen = this.locks !== null;
     const { BroadcastChannel } = detectPlatform();
     this.channel = BroadcastChannel && new BroadcastChannel(clearChannelName(options.databaseName));
@@ -83,7 +89,11 @@ export class UnsavedTextStore {
   static async open(documentId: string, options: UnsavedTextStoreOptions): Promise<UnsavedTextStore> {
     const { indexedDB } = detectPlatform();
     if (!indexedDB) throw new LocalStoreError("unavailable", "IndexedDB is not available");
-    return new UnsavedTextStore(documentId, await openDatabase(indexedDB, options.databaseName), options);
+    const store = new UnsavedTextStore(documentId, await openDatabase(indexedDB, options.databaseName), options);
+    // Before anything is written: a page can be hidden, and write, at any time.
+    store.release = store.hold(store.key);
+    await store.release;
+    return store;
   }
 
   /** The text kept longest that no open document holds and `read` can use, or null. It belongs to this document from here on. */
@@ -116,7 +126,6 @@ export class UnsavedTextStore {
   async keep({ text, draftId }: UnsavedText, isPageLeaving = false): Promise<boolean> {
     const turn = ++this.turn;
     if (!isPageLeaving) {
-      await (this.release ??= this.hold(this.key));
       if (this.isStored && !this.isCleared && turn === this.turn) {
         const isThere = (await this.read<number>((tx) => tx.objectStore(updatesStore).count(this.key))) > 0;
         if (!isThere && turn === this.turn) this.isCleared = true;
@@ -125,8 +134,9 @@ export class UnsavedTextStore {
     if (this.isCleared) throw new LocalStoreError("cleared", "the local copy was cleared");
     if (turn !== this.turn) return false;
     this.isWritten = true;
-    if (isPageLeaving) leaveText(this.options.databaseName, { key: this.key, documentId: this.documentId, draftId, text });
-    await this.put(this.key, this.documentId, { text, draftId });
+    const writeCount = ++this.writeCount;
+    if (isPageLeaving) leaveText(this.options.databaseName, { key: this.key, documentId: this.documentId, draftId, text, writeCount });
+    await this.put(this.key, this.documentId, { text, draftId }, writeCount);
     if (turn === this.turn) {
       this.isStored = true;
       removeLeftText(this.options.databaseName, this.key);
@@ -148,6 +158,7 @@ export class UnsavedTextStore {
   async close(): Promise<void> {
     this.turn++;
     this.channel?.close();
+    this.isClosed = true;
     this.db.close();
     await (await this.release)?.();
   }
@@ -176,22 +187,50 @@ export class UnsavedTextStore {
   private async storeLeft(key: IDBValidKey): Promise<void> {
     const left = textsLeft(this.options.databaseName).find((each) => each.key === key);
     if (!left) return;
-    await this.put(key, left.documentId, left);
+    const record = await this.read<UpdateRecord | undefined>((tx) => tx.objectStore(updatesStore).get(key));
+    if ((record?.writeCount ?? 0) <= left.writeCount) await this.put(key, left.documentId, left, left.writeCount);
     removeLeftText(this.options.databaseName, key);
   }
 
-  private put(key: IDBValidKey, documentId: string, { text, draftId }: UnsavedText): Promise<void> {
-    const record: UpdateRecord = { documentId: unsavedTextId(documentId), iv: null, bytes: encode(text), isSaved: false, ...(draftId === null ? {} : { draftId }) };
+  private put(key: IDBValidKey, documentId: string, { text, draftId }: UnsavedText, writeCount: number): Promise<void> {
+    const record: UpdateRecord = { writeCount, documentId: unsavedTextId(documentId), iv: null, bytes: encode(text), isSaved: false, ...(draftId === null ? {} : { draftId }) };
     return this.write((updates) => void updates.put(record, key));
   }
 
   private async readKept<T>(key: IDBValidKey, read: (kept: UnsavedText) => T | null): Promise<T | null> {
     const record = await this.read<UpdateRecord | undefined>((tx) => tx.objectStore(updatesStore).get(key));
     const text = record && decode(record.bytes);
+    this.writeCount = Math.max(this.writeCount, record?.writeCount ?? 0);
     return typeof text === "string" ? read({ text, draftId: record?.draftId ?? null }) : null;
   }
 
-  private read<T>(request: (tx: IDBTransaction) => IDBRequest): Promise<T> {
+  /** The first call after the database is lost opens it again, and calls before it is open wait for the same one. */
+  private watched(db: IDBDatabase): IDBDatabase {
+    const onLost = (): void => {
+      if (this.isClosed || this.db !== db || this.reopen) return;
+      this.isWritten = this.isStored = false;
+      let reopening: Promise<void> | null = null;
+      this.reopen = () =>
+        (reopening ??= openDatabase(indexedDB, this.options.databaseName).then(
+          (again) => {
+            this.db = this.watched(again);
+            this.reopen = null;
+            if (this.isClosed) again.close();
+          },
+          (error: unknown) => {
+            reopening = null;
+            throw error;
+          },
+        ));
+      this.options.onDatabaseLost?.();
+    };
+    db.addEventListener("versionchange", onLost);
+    db.addEventListener("close", onLost);
+    return db;
+  }
+
+  private async read<T>(request: (tx: IDBTransaction) => IDBRequest): Promise<T> {
+    if (this.reopen) await this.reopen();
     return transact(this.db, [updatesStore], "readonly", (tx) => {
       const asked = request(tx);
       return () => asked.result as T;
@@ -201,6 +240,7 @@ export class UnsavedTextStore {
   /** Asks for everything before it returns, commit included, so the write also happens when the page is going away. */
   private async write(work: (updates: IDBObjectStore) => void): Promise<void> {
     try {
+      if (this.reopen) await this.reopen();
       await transact(this.db, [updatesStore], "readwrite", (tx) => {
         work(tx.objectStore(updatesStore));
         tx.commit();

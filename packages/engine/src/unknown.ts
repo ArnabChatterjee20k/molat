@@ -172,8 +172,9 @@ function unknownNames(found: readonly UnknownContent[]): MolatError {
  * Checks one local operation, applied to `view`, against the rules for unknown content: it may not
  * edit inside a block of unknown type, and (unless it restores earlier content, as undo and redo
  * do) it may not add names that neither the schema nor the document before the transaction has.
+ * With `namesBefore` null, it may add any name.
  */
-export function checkLocalOperation(view: DocView, schema: Schema, applied: AppliedOperation, restores: boolean, namesBefore: () => ReadonlySet<string>): MolatError | null {
+export function checkLocalOperation(view: DocView, schema: Schema, applied: AppliedOperation, restores: boolean, namesBefore: (() => ReadonlySet<string>) | null): MolatError | null {
   const op = applied.op;
   const targets: (BlockId | null)[] = [];
   switch (op.type) {
@@ -209,6 +210,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
     return { code: "invalid_operation", message: `Block id ${quotedId(illFormedId)} holds half of a character (a lone surrogate).`, fix: "Use whole characters in ids, or make one with createBlockId.", details: { blockId: illFormedId } };
   }
 
+  if (!namesBefore) return null;
   const found: UnknownContent[] = [];
   switch (op.type) {
     case "insert_inline": {

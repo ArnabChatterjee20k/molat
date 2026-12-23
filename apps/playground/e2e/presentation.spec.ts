@@ -281,3 +281,19 @@ test("the audience sees commented text plain, and no button to edit a chart", as
   await chart.hover();
   await expect(chart.getByRole("button", { name: "Edit chart" })).toBeHidden();
 });
+
+test("a slide with only a square picture shows it in the middle", async ({ page }) => {
+  await present(page);
+  await page.evaluate(() => {
+    const src = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200"><rect width="1200" height="1200" fill="#888"/></svg>')}`;
+    window.molatPresent.editor.apply({
+      ops: [
+        { type: "insert_block", parentId: null, index: 0, block: { id: "square", type: "image", attrs: { src, alt: "A square", width: 1200, height: 1200 } } },
+      ],
+      actor: { kind: "agent", id: "e2e" },
+    });
+  });
+  await page.keyboard.press("Home");
+  await expect(page.locator(".molat-slide-media")).toBeVisible();
+  await expect(page.getByAltText("A square")).toHaveCSS("object-position", "50% 50%");
+});

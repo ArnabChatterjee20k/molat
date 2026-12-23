@@ -38,7 +38,7 @@ describe("readConfig", () => {
           maxRunningPerActor: 4,
           maxQueued: 1024,
           maxInProgressPerActor: 64,
-          maxInProgressPerAddress: 64,
+          maxInProgressPerAddress: 256,
           queueTimeoutMs: 10_000,
         },
         cacheEntries: 10_000,

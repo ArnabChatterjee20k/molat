@@ -44,7 +44,8 @@ export function fitSlide(slide: HTMLElement, body: HTMLElement): void {
   }
   const fitting = () => Math.min(1, height / Math.max(body.scrollHeight, 1), width / Math.max(body.scrollWidth, 1));
   let scale = fitting();
-  if (scale === 1) return;
+  // Closer than this the difference is less than a pixel.
+  if (scale > 0.999) return;
   // A picture alone on its slide has no lines to break again.
   if (!slide.classList.contains("molat-slide-media")) {
     const fitsAt = (candidate: number) => {
