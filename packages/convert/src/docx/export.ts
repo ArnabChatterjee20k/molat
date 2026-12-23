@@ -2,10 +2,11 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, MAX_BLOCK_DEPTH, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
-import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
-import { isExportableHref, isExportableImageSrc } from "../url.ts";
+import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
+import { withNestingCapped } from "../nesting.ts";
+import { isExportableHref } from "../url.ts";
 import {
   contentTypesXml,
   indentStep,
@@ -36,6 +37,7 @@ import {
   type PeopleWritten,
   type WrittenComment,
 } from "./review.ts";
+import { withBlockSuggestionsOnText } from "./suggested-blocks.ts";
 import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
@@ -57,8 +59,8 @@ export interface DocxExportOptions {
   readonly threads?: readonly DocxThread[];
   /**
    * Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected,
-   * "accepted" as if all were accepted. "markup" writes suggested text as tracked changes, and blocks where they are
-   * now, whatever is suggested for them.
+   * "accepted" as if all were accepted. "markup" writes suggested text as tracked changes, with the text of new and
+   * removed blocks. Splits, joins, moves and type changes have none yet (#598): those blocks are written as they are now.
    */
   readonly suggestionsAs?: SuggestionsMode;
   /** When each suggestion was made, written with `suggestionsAs: "markup"` as the date of its tracked changes. `SuggestionDetailsStore.list()` returns these. */
@@ -151,7 +153,8 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
       annotationCount: 0,
     },
   };
-  const blocks = withNestingCapped(doc.blocks);
+  const capped = withNestingCapped(doc.blocks);
+  const blocks = suggestionsAs === "markup" ? withBlockSuggestionsOnText(capped) : capped;
   await loadImages(blocks, ctx, options.loadImage ?? fromDataUrl);
   const parts = writeDocxParts({ ...doc, blocks }, ctx);
 
@@ -285,56 +288,6 @@ function endsInTable(xml: string): boolean {
 }
 
 /**
- * Blocks are written nested at most this deep; the writer recurses once per level. The engine refuses deeper documents,
- * but `exportDocx` takes any Doc.
- */
-const maxNesting = MAX_BLOCK_DEPTH;
-
-/**
- * Blocks that are fixed parts of their parent (rows, cells, items): kept up to two levels past maxNesting, so a table
- * or list at the limit stays whole. Deeper ones (only a malformed document nests them in each other) are flattened too.
- */
-const structuralTypes = new Set(["table_row", "table_cell", "table_header", "list_item", "task_item"]);
-
-/**
- * The blocks with every container nested past maxNesting replaced by the blocks without children inside it, in
- * document order, so its text is written as flat paragraphs. The same blocks when nothing is that deep.
- */
-function withNestingCapped(blocks: readonly Block[]): readonly Block[] {
-  const stack: [Block, number][] = blocks.map((block): [Block, number] => [block, 1]);
-  let isTooDeep = false;
-  while (stack.length > 0 && !isTooDeep) {
-    const [block, depth] = stack.pop()!;
-    if (depth > maxNesting) isTooDeep = true;
-    for (const child of block.children ?? []) stack.push([child, depth + 1]);
-  }
-  return isTooDeep ? cappedBlocks(blocks, 1) : blocks;
-}
-
-/** Recurses at most maxNesting levels, plus the two structural levels kept below it. */
-function cappedBlocks(blocks: readonly Block[], depth: number): Block[] {
-  return blocks.flatMap((block): Block[] => {
-    if (!block.children) return [block];
-    if (depth < maxNesting || (structuralTypes.has(block.type) && depth < maxNesting + 2)) return [{ ...block, children: cappedBlocks(block.children, depth + 1) }];
-    return blocksWithoutChildren(block.children);
-  });
-}
-
-function blocksWithoutChildren(blocks: readonly Block[]): Block[] {
-  const found: Block[] = [];
-  const stack: Block[] = [...blocks].reverse();
-  while (stack.length > 0) {
-    const block = stack.pop()!;
-    if (!block.children) {
-      found.push(block);
-      continue;
-    }
-    for (let index = block.children.length - 1; index >= 0; index--) stack.push(block.children[index]!);
-  }
-  return found;
-}
-
-/**
  * A picture's size in EMUs, finite and at least 1: scaled down, keeping its shape, to the page's text width and height.
  * Sizes are divided before they are multiplied, so huge ones never overflow to Infinity.
  */
@@ -363,18 +316,10 @@ async function loadImages(
   ctx: ExportContext,
   loadImage: (src: string) => ImageBytes | null | Promise<ImageBytes | null>,
 ): Promise<void> {
-  const sources = new Set<string>();
-  const collect = (list: readonly Block[]) => {
-    for (const block of list) {
-      const src = block.attrs?.src;
-      if (block.type === "image" && typeof src === "string" && src && isLoadableImageSrc(src)) sources.add(src);
-      if (block.children) collect(block.children);
-    }
-  };
-  collect(blocks);
-  const loaded = await mapWithLimit([...sources], imageLoadConcurrency, (src) => loadImage(src));
+  const sources = imageSourcesOf(blocks);
+  const loaded = await mapWithLimit(sources, imageLoadConcurrency, (src) => loadImage(src));
   // Rel ids and media names follow document order, whatever order the loads finished in.
-  [...sources].forEach((src, index) => {
+  sources.forEach((src, index) => {
     const image = loaded[index];
     const extension = image ? extensionOf(image.mime) : undefined;
     // Word follows a linked picture when the file opens, so only absolute web addresses are linked.
@@ -393,27 +338,6 @@ async function loadImages(
       ctx.images.set(src, { kind: "linked", relId });
     }
   });
-}
-
-/** Whether an image block's `src` may be loaded or linked. `data:` sources are only ever embedded, so they go to the loader as before. */
-function isLoadableImageSrc(src: string): boolean {
-  return /^data:/i.test(src) || isExportableImageSrc(src);
-}
-
-/** How many images `loadImage` fetches at once. */
-const imageLoadConcurrency = 4;
-
-async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item: T) => R | Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await map(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
 }
 
 function blocksXml(blocks: readonly Block[], place: Placement, ctx: ExportContext): string {

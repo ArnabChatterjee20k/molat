@@ -11,7 +11,7 @@ import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
-import { isNetworkPath, normalizeHref, withHttps } from "./link-popover.ts";
+import { addressProblem, isNetworkPath, linkProblem, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
 import type { MolatTablePicker } from "./table-picker.ts";
@@ -30,6 +30,7 @@ type TriggerMenuElement = HTMLElement & {
   triggers: unknown;
   editor: unknown;
   open: boolean;
+  api: { setOpen(open: boolean): boolean };
 };
 
 type PopoverElement = HTMLElement & {
@@ -231,6 +232,8 @@ export class MolatSlashMenu extends EditorElement {
   protected update(controller: EditorController): void {
     this.#tablePicker().controller = controller;
     if (isReadOnly(controller)) {
+      // Without its editor the menu would stay as it is.
+      if (this.#menu().open) this.#menu().api.setOpen(false);
       this.#menu().editor = undefined;
       closeForReading(controller, this.#prompt.popover, this.#prompt.content);
     } else if (!this.#menu().editor) this.#connectEditor(controller);
@@ -441,7 +444,12 @@ export class MolatSlashMenu extends EditorElement {
     const value = choice.value === "image" ? imageSource(typed) : isAddress(choice) ? normalizeHref(typed) : typed;
     // An address the link rules refuse never reaches the command, which may not check it again.
     if (value === null) {
-      this.#showError(messages.invalid);
+      this.#showError(linkProblem(typed) ?? messages.invalid);
+      return;
+    }
+    const imageProblem = choice.value === "image" ? addressProblem(typed, value) : null;
+    if (imageProblem !== null) {
+      this.#showError(imageProblem);
       return;
     }
     if (value !== "") {

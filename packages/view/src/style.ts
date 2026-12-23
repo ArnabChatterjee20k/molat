@@ -1,6 +1,6 @@
 const STYLE_ID = "molat-view-styles";
 
-/** Base styles the view needs to behave: whitespace, off-screen rendering, selection and composition marks, read-only placeholders, tables. */
+/** Base styles the view needs to behave: whitespace, off-screen rendering, selection and composition marks, read-only placeholders, quotes, tables. */
 const CSS = `
 .molat-view { white-space: pre-wrap; overflow-wrap: break-word; outline: none; }
 .molat-view > .molat-top { content-visibility: auto; contain-intrinsic-size: auto 1.5em; }
@@ -8,15 +8,17 @@ const CSS = `
 .molat-view .molat-selected { outline: 2px solid Highlight; }
 .molat-view .molat-composition { text-decoration: underline; }
 .molat-view ul[data-task-list] { list-style: none; }
+.molat-view li > [data-task-box] { float: inline-start; box-sizing: border-box; width: 1em; height: 1em; margin-block: calc((1lh - 1em) / 2) 0; margin-inline: -1.5em 0.5em; font-size: inherit; line-height: inherit; }
 .molat-view [data-molat-unknown] { color: var(--molat-text-muted, inherit); border: 1px dashed currentColor; border-radius: 4px; cursor: default; }
 .molat-view div[data-molat-unknown] { margin: 0.25em 0; padding: 0.25em 0.5em; }
 .molat-view .molat-unknown-type { font-size: 0.85em; }
 .molat-view .molat-unknown-text { display: block; }
 .molat-view .molat-unknown-atom { padding: 0 0.25em; font-size: 0.85em; }
 .molat-view .molat-table { overflow-x: auto; }
+:where(.molat-view) blockquote { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 3px solid color-mix(in srgb, currentColor 25%, transparent); }
 .molat-view .molat-table > table { border-collapse: collapse; }
 .molat-view .molat-table :is(td, th) { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); padding: 0.25em 0.5em; min-width: 2em; vertical-align: top; }
-.molat-view .molat-table th { font-weight: 600; text-align: start; }
+.molat-view .molat-table th { font-weight: 600; text-align: start; background-color: color-mix(in srgb, currentColor 7%, transparent); }
 .molat-view .molat-table [hidden] { display: none !important; }
 .molat-view .molat-table [data-molat-gap] { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, currentColor 8%, transparent) 6px 7px); }
 .molat-view .molat-table :is(td, th).molat-selected { outline: none; background-color: color-mix(in srgb, Highlight 25%, transparent); }
@@ -38,6 +40,8 @@ const CSS = `
 .molat-view [data-suggested-change="join"]::before { text-decoration: line-through 2px; }
 .molat-view pre:is([data-suggested-change="split"], [data-suggested-change="join"])::before { display: block; }
 .molat-view :is([data-suggested-change="set"], [data-suggested-change="move"][data-suggested-from]):not(tr, col)::after { content: attr(data-suggested-from); margin-inline-start: 0.75em; padding: 0.1em 0.5em; border: 1px solid currentColor; border-radius: 4px; color: var(--molat-suggested-color); font: 500 12px/1.4 var(--molat-font, system-ui, sans-serif); white-space: nowrap; vertical-align: middle; pointer-events: none; }
+.molat-view li[data-suggested-from]:has(> [data-task-box])::after { position: absolute; inset-inline-end: 0; top: 0; max-width: 10em; overflow: hidden; text-overflow: ellipsis; }
+.molat-view li[data-suggested-from] > [data-task-box] + div { margin-inline-end: 8.5em; }
 .molat-view [data-suggested-change="set"]:has(> [data-molat-filler], > code > [data-molat-filler])::after { position: absolute; inset-inline-start: 0; top: 50%; transform: translateY(-50%); }
 .molat-view [data-suggested-change="moved"] { min-height: 1.4em; outline: 1px dashed color-mix(in srgb, currentColor 35%, transparent); outline-offset: 2px; border-radius: 4px; }
 .molat-view [data-suggested-change="moved"]:is(:empty, :has(> [data-molat-filler]))::after { content: "Moved from here"; position: absolute; inset-inline-start: 0.5em; top: 50%; transform: translateY(-50%); color: color-mix(in srgb, currentColor 65%, transparent); font: 500 12px/1.4 var(--molat-font, system-ui, sans-serif); white-space: nowrap; pointer-events: none; }

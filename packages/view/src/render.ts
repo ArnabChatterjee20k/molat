@@ -40,8 +40,9 @@ export interface CompositionPreview {
 export interface RenderedBlock {
   block: Block;
   readonly kind: BlockKind;
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement;
+  /** Replaced by `drawCellAs` when a table cell starts or stops being a header; every other block keeps its element. */
+  dom: HTMLElement;
+  contentDOM: HTMLElement;
   readonly update?: (block: Block) => boolean;
 }
 
@@ -49,6 +50,8 @@ export const ATOM_ATTR = "data-atom";
 /** The attrs of what an element shows, as JSON, where its tag can't say them: a copy pasted back is read from them. */
 export const ATTRS_ATTR = "data-attrs";
 export const FILLER_ATTR = "data-molat-filler";
+/** Set on the checkbox of a to-do item. */
+export const TASK_BOX_ATTR = "data-task-box";
 export const BLOCK_ATTR = "data-block-id";
 /** Set on a block or inline atom whose type neither the schema nor any renderer knows: it is shown read-only. */
 export const UNKNOWN_BLOCK_ATTR = "data-molat-unknown";
@@ -123,6 +126,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
     li.dataset.checked = String(b.attrs?.checked === true);
     const box = nonEditable(element(d, "input"));
     box.type = "checkbox";
+    box.setAttribute(TASK_BOX_ATTR, "");
     box.checked = b.attrs?.checked === true;
     box.disabled = true;
     const body = element(d, "div");
@@ -420,6 +424,24 @@ function setCellSpans(el: HTMLElement, rowspan: number, colspan: number): void {
   if (cell.colSpan !== colspan) cell.colSpan = colspan;
 }
 
+/**
+ * Draws a cell as a `<th>` or a `<td>`, moving what it holds into the new element. Whether a cell is a
+ * header depends on its row and column too, and they can change while the cell itself doesn't. An
+ * element that is neither (a custom renderer's) is left alone.
+ */
+function drawCellAs(entry: RenderedBlock, tag: "TH" | "TD"): void {
+  const { dom } = entry;
+  if (dom.tagName === tag || entry.contentDOM !== dom || (dom.tagName !== "TD" && dom.tagName !== "TH")) return;
+  const cell = element(dom.ownerDocument, tag === "TH" ? "th" : "td");
+  for (const { name, value } of [...dom.attributes]) cell.setAttribute(name, value);
+  cell.removeAttribute("scope");
+  // The view marks selected cells after each update, on the elements it finds then.
+  cell.classList.remove("molat-selected");
+  cell.append(...dom.childNodes);
+  dom.replaceWith(cell);
+  entry.dom = entry.contentDOM = cell;
+}
+
 export function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
   if (a === b) return true;
   return JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
@@ -443,8 +465,8 @@ export class BlockTree {
   readonly #deferred = new Set<BlockId>();
   /** The placeholders in the root, by the id of the first block each holds the place of. */
   #placeholders = new Map<BlockId, HTMLElement>();
-  /** The run of top-level blocks each placeholder stands for: its first block and how many. */
-  readonly #placeholderRuns = new WeakMap<HTMLElement, { readonly first: BlockId; readonly count: number }>();
+  /** The run of top-level blocks each placeholder stands for: its first block, where that is among the top-level blocks, and how many. */
+  readonly #placeholderRuns = new WeakMap<HTMLElement, { readonly first: BlockId; readonly start: number; readonly count: number }>();
   /** Blocks were drawn in place of a placeholder since the last `update`. */
   #isStale = false;
   /** Told when a placeholder is added or removed, so blocks are drawn as they come near the viewport. */
@@ -522,8 +544,7 @@ export class BlockTree {
     const run = this.#placeholderRuns.get(placeholder as HTMLElement);
     const blocks = this.#blocks;
     if (!run || !blocks || this.#placeholders.get(run.first) !== placeholder) return [];
-    const start = blocks.findIndex((block) => block.id === run.first);
-    return start < 0 ? [] : blocks.slice(start, start + run.count);
+    return blocks.slice(run.start, run.start + run.count);
   }
 
   /** The top-level blocks behind the placeholder whose first block is `firstId` (a copy of a placeholder carries that id). */
@@ -675,8 +696,8 @@ export class BlockTree {
       let em = 0;
       for (let i = start; i < start + count; i++) em += estimatedHeight(blocks[i]!);
       el.style.height = `${Math.round(em * 100) / 100}em`;
-      this.#placeholderRuns.set(el, { first, count });
     }
+    this.#placeholderRuns.set(el, { first, start, count });
     placeholders.set(first, el);
     return el;
   }
@@ -819,14 +840,18 @@ export class BlockTree {
     const placed: { column: number; el: HTMLElement }[] = [];
     const hidden: HTMLElement[] = [];
     for (const child of row.children ?? []) {
-      const cell = this.#renderBlock(child, force, preview, dropped).dom;
+      const cellEntry = this.#renderBlock(child, force, preview, dropped);
+      const place = layout?.grid.placeOfCell(child.id);
+      const column = place && layout?.grid.columns[place.column];
+      const isInHeaderColumn = column?.attrs?.header === true;
+      drawCellAs(cellEntry, child.type === "table_header" || isHeaderRow || isInHeaderColumn ? "TH" : "TD");
+      const cell = cellEntry.dom;
       if (!layout) {
         setCellSpans(cell, 1, 1);
         if (cell.hidden) cell.hidden = false;
         placed.push({ column: placed.length, el: cell });
         continue;
       }
-      const place = layout.grid.placeOfCell(child.id);
       if (!place || place.row !== r) {
         if (!cell.hidden) cell.hidden = true;
         hidden.push(cell);
@@ -834,12 +859,11 @@ export class BlockTree {
       }
       if (cell.hidden) cell.hidden = false;
       setCellSpans(cell, place.rowspan, place.colspan);
-      const column = layout.grid.columns[place.column];
       const align = column?.attrs?.align;
       const textAlign = typeof align === "string" && ALIGNMENTS.has(align) ? align : "";
       if (cell.style.textAlign !== textAlign) cell.style.textAlign = textAlign;
       if (cell.tagName === "TH") {
-        const scope = isHeaderRow ? "col" : column?.attrs?.header === true ? "row" : "";
+        const scope = isHeaderRow ? "col" : isInHeaderColumn ? "row" : "";
         if (scope) cell.setAttribute("scope", scope);
         else cell.removeAttribute("scope");
       }

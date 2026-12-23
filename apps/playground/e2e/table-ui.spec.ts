@@ -27,7 +27,7 @@ test("insert a 3 × 3 table, add a row, merge two cells and resize a column", as
   await expect(grid).toBeVisible();
   await grid.locator('[data-row="3"][data-column="3"]').click();
   await expect(table.locator("tr")).toHaveCount(3);
-  await expect(table.locator("tr").first().locator("td")).toHaveCount(3);
+  await expect(table.locator("tr").first().locator("th")).toHaveCount(3);
   // The picker's tables start with a header row.
   expect(await page.evaluate(() => window.molatDemo.a.doc.blocks.find((block) => block.type === "table")!.children!.find((child) => child.type === "table_row")!.attrs?.header)).toBe(true);
 
@@ -51,7 +51,7 @@ test("insert a 3 × 3 table, add a row, merge two cells and resize a column", as
   await expect(table.locator("tr").nth(1).locator("td").first()).toHaveAttribute("colspan", "2");
 
   // Drag the first column's right edge 80 pixels: one undo step, and the column is that much wider.
-  const before = await table.locator("tr").first().locator("td").first().boundingBox();
+  const before = await table.locator("tr").first().locator("th").first().boundingBox();
   const handle = pane.locator(".molat-column-handle").first();
   await handle.scrollIntoViewIfNeeded();
   const edge = (await handle.boundingBox())!;
@@ -59,7 +59,7 @@ test("insert a 3 × 3 table, add a row, merge two cells and resize a column", as
   await page.mouse.down();
   await page.mouse.move(edge.x + edge.width / 2 + 80, edge.y + 10, { steps: 6 });
   await page.mouse.up();
-  await expect.poll(async () => (await table.locator("tr").first().locator("td").first().boundingBox())!.width).toBeGreaterThan(before!.width + 60);
+  await expect.poll(async () => (await table.locator("tr").first().locator("th").first().boundingBox())!.width).toBeGreaterThan(before!.width + 60);
   const width = await page.evaluate(() => {
     const table = window.molatDemo.a.doc.blocks.find((block) => block.type === "table")!;
     return table.children!.find((child) => child.type === "table_column")!.attrs?.width;

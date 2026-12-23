@@ -71,12 +71,17 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Shift+8 | Bulleted list (again: back to a paragraph) |
 | Mod+Shift+7 | Numbered list |
 | Mod+Shift+9 | To-do list |
+| Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. Outside a to-do list: Enter |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
 | Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
+| `> ` | Quote |
 | ```` ``` ```` | Code block |
 | `/` | Opens the slash menu |
+
+A click on a to-do item's box ticks it too, and leaves the focus and the caret where they are. The boxes are named
+"Done" and are not Tab stops. In suggestion mode a tick is a suggestion; ticking the item again takes it back.
 
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
@@ -115,7 +120,7 @@ lands (#269).
 
 `<molat-editor readonly>` (property `readOnly`), or `mountView` with `readOnly: true` and `view.setReadOnly()`, shows
 text that people can read, select and copy but not change. It can be switched at any time; the selection and the
-focus stay. Typing, paste, cut, drop, undo and the formatting shortcuts do nothing, and so do keys the app binds with
+focus stay. Typing, paste, cut, drop, undo, ticking to-do items and the formatting shortcuts do nothing, and so do keys the app binds with
 the view's `keymap` option.
 
 | Keys | Does |

@@ -9,7 +9,6 @@ import {
   createState,
   defaultSchemaSpec,
   findBlock,
-  findPlace,
   MAX_NESTING,
   readDoc as readAgentDoc,
   topLevelHash,
@@ -19,8 +18,6 @@ import {
   agentLimits,
   type Actor,
   type AgentBlock,
-  type AgentEditResult,
-  type Attrs,
   type Block,
   type BlockDefinition,
   type BlockEdit,
@@ -33,10 +30,10 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
-import { ChartError, chartBlock, isChartSource, keptChartData, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
+import { ChartError, chartBlock, isChartSource, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc } from "@molat/sync";
-import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, type ChartAttrs } from "./mcp-charts.ts";
+import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, chartsKeepingData, noCharts, type ChartAttrs } from "./mcp-charts.ts";
 import { canEdit, type Authorization, type Authorize } from "./auth.ts";
 import { createDocumentReads } from "./document-reads.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
@@ -330,60 +327,12 @@ const slideOptionsSchema = {
   notesType: { type: "string", minLength: 1, maxLength: 100, description: 'Top-level blocks of this type are speaker notes. Default "notes".' },
 } as const;
 
-/** What an edit adds for the charts that followed the tables it removes. */
-interface ChartsKeepingData {
-  readonly ops: readonly Operation[];
-  /** The charts as they are after the edit, without their attrs: the data may be large, and an agent needs the hashes. */
-  readonly blocks: readonly AgentBlock[];
-  /** Bytes the document grows by for the charts' data, less the text the edit removes. */
-  readonly growth: number;
-  readonly notRefreshed: number;
-}
-
-const csvBytes = (attrs: Attrs | undefined): number => (typeof attrs?.csv === "string" ? Buffer.byteLength(attrs.csv) : 0);
-
-/** The size of the text in a block and the blocks inside it: less than the block takes in storage. */
-function textBytes(block: Block): number {
-  let bytes = 0;
-  const stack: Block[] = [block];
-  while (stack.length > 0) {
-    const { content, children } = stack.pop()!;
-    for (const inline of content ?? []) if ("text" in inline) bytes += Buffer.byteLength(inline.text);
-    for (const child of children ?? []) stack.push(child);
-  }
-  return bytes;
-}
-
 function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boolean): Tool[] {
   const documents = createDocumentReads({
     schema: schema.spec,
     maxKeptBytes: options.maxKeptDocumentBytes ?? defaultLimits.keptDocumentBytes,
     ...(options.onDocumentRead ? { onRead: options.onDocumentRead } : {}),
   });
-
-  /**
-   * The charts that followed a table the edit removes, to be given its last data: at most `agentLimits.patchOps`, as
-   * many blocks as a patch may change. Their operations go straight to the binding: applying them to the state first
-   * would copy the list of sibling blocks once per chart.
-   */
-  function chartsKeepingData(before: Doc, edited: AgentEditResult): ChartsKeepingData {
-    const removals = edited.transaction.ops.filter((op) => op.type === "remove_block");
-    const none = { ops: [], blocks: [], growth: 0, notRefreshed: 0 };
-    if (!hasOwnCharts || removals.length === 0) return none;
-    const now = edited.state.doc;
-    const { ops, notRefreshed } = keptChartData(before, now, { maxCharts: agentLimits.patchOps });
-    if (ops.length === 0) return { ...none, notRefreshed };
-    // New data takes the place of the chart's old data, and the text of the removed blocks goes.
-    let growth = 0;
-    const blocks = ops.map((op): AgentBlock => {
-      const block = findBlock(now, op.blockId)!;
-      const { parentId, index } = findPlace(now, op.blockId)!;
-      growth += csvBytes(op.attrs) - csvBytes(block.attrs);
-      return { id: block.id, type: block.type, parentId, index, hash: blockHash({ ...block, attrs: op.attrs }) };
-    });
-    for (const op of removals) if (op.removed) growth -= textBytes(op.removed.block);
-    return { ops, blocks, growth: Math.max(0, growth), notRefreshed };
-  }
 
   /** Checks and applies an edit to the room's document, or only previews it for a dry run. */
   async function edit(context: CallContext, toolName: string, plan: (doc: Doc, isUnopened: boolean) => Result<Planned>): Promise<ToolReply> {
@@ -415,7 +364,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     const planned = runAgentEdit(state.value.state, request, context.actor);
     if (!planned.ok) return failure(planned.error);
     const { transaction, rootHash, dryRun } = planned.value;
-    const charts = chartsKeepingData(state.value.state.doc, planned.value);
+    const charts = hasOwnCharts ? chartsKeepingData(state.value.state.doc, planned.value) : noCharts;
     const chartIds = new Set(charts.blocks.map((block) => block.id));
     const blocks = [...planned.value.blocks.filter((block) => !chartIds.has(block.id)), ...charts.blocks];
     const view = { dryRun, actor: context.actor, blocks, rootHash, ...(charts.notRefreshed > 0 ? { chartsNotRefreshed: charts.notRefreshed } : {}) };
@@ -548,7 +497,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     {
       name: "slides_outline",
       description:
-        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes. A page lists at most 500 block ids in all: it ends early (see next), and a slide with more has its ids cut (idsTruncated).",
+        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes. The deck is the document without its pending suggestions; hasSuggestions marks the slides that have some. A page lists at most 500 block ids in all: it ends early (see next), and a slide with more has its ids cut (idsTruncated).",
       access: "read",
       inputSchema: { type: "object", properties: { ...slideOptionsSchema, from: { type: "integer", minimum: 0, description: "Page: first slide index (the next of the previous page)." }, limit: { type: "integer", minimum: 1, maximum: 500 } } },
       call: (context, args) => {
@@ -558,7 +507,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     },
     {
       name: "slides_read",
-      description: "Reads one slide by index: its title, body and notes blocks with hashes, and the expectedBlocks to pass to slides_update.",
+      description: "Reads one slide by index, as the audience sees it (without pending suggestions; read_document shows them): its title, body and notes blocks with hashes, and the expectedBlocks to pass to slides_update.",
       access: "read",
       inputSchema: { type: "object", properties: { index: { type: "integer", minimum: 0 }, ...slideOptionsSchema }, required: ["index"] },
       call: (context, args) => {
@@ -569,7 +518,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     {
       name: "slides_update",
       description:
-        "Replaces one slide's title text, its body blocks, or both, in one undoable step. Notes and rules of the slide stay. Pass the expectedBlocks of slides_read. Body blocks may not be a heading at the split level, a horizontal rule or notes. A slide without a title keeps at least one body block (give a title to clear its body). A body too large for one update is refused with too_large and field body: change the title alone, or edit the body with patch_document.",
+        "Replaces one slide's title text, its body blocks, or both, in one undoable step. Notes and rules of the slide stay. Pass the expectedBlocks of slides_read. Body blocks may not be a heading at the split level, a horizontal rule or notes. A slide without a title keeps at least one body block (give a title to clear its body). A body too large for one update is refused with too_large and field body: change the title alone, or edit the body with patch_document. A title or body with pending suggestions is refused with suggestions_pending.",
       access: "edit",
       inputSchema: {
         type: "object",

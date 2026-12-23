@@ -1,14 +1,15 @@
 // Molat Writer: an agent drafts with you, rewrites on request, and checks the document with suggestions.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatEditor, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatToolbar } from "@molat/elements";
+import type { MolatEditor, MolatLinkPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, findSuggestions, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
 import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { applyCheckEdits, checkKinds, checkLimits, kindLabels, parseCheckResult, type CheckKind } from "./check-result.ts";
-import { startSuggestedReplacement } from "./replace-stream.ts";
+import { startSuggestedReplacement, takeOutReplacement } from "./replace-stream.ts";
+import { openKeptDraft, type SuggestionNote } from "./kept-draft.ts";
 import { truncateUnits } from "./plain-text.ts";
 import { learnSkill } from "./brand-voice.ts";
 import { messageForFailure } from "./run-message.ts";
@@ -43,20 +44,24 @@ const tryItBrief = "A launch post for the offline-sync feature, 600 words, for d
 /** The most Markdown one check sends to a model. */
 const MAX_CHECK_MARKDOWN = 100_000;
 
-const initialDoc: Doc = {
+const starterDoc = (titleId: BlockId, notesId: BlockId): Doc => ({
   blocks: [
-    { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Launch post: offline sync" }] },
-    { id: "notes", type: "paragraph", content: [{ text: "My notes:" }] },
+    { id: titleId, type: "heading", attrs: { level: 1 }, content: [{ text: "Launch post: offline sync" }] },
+    { id: notesId, type: "paragraph", content: [{ text: "My notes:" }] },
   ],
-};
+});
 
-const editor = createEditor({ doc: initialDoc, actor: you });
+const kept = await openKeptDraft(documentId, starterDoc("title", "notes"));
+const editor = createEditor({ doc: kept.doc, actor: you });
+kept.follow(editor);
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
 element.controller = editor;
 
 const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 byId<MolatToolbar>("toolbar").controller = editor;
+byId<MolatLinkPopover>("links").controller = editor;
+byId<MolatTableMenu>("table-menu").controller = editor;
 byId<MolatSuggestionsPanel>("panel").controller = editor;
 const streamStatus = byId<MolatStreamStatus>("stream-status");
 streamStatus.controller = editor;
@@ -73,6 +78,23 @@ card.details = (id) => store.get(documentId, id);
 
 /** The kind of each suggestion the check made, for "accept all grammar fixes". */
 const kindOfSuggestion = new Map<string, CheckKind>();
+
+/** Shows a kept note on its suggestion's card and in the list of kinds. */
+function showNote(suggestion: string, { kind, ...details }: SuggestionNote): void {
+  if (kind) kindOfSuggestion.set(suggestion, kind);
+  void store.put(documentId, suggestion, details).catch(() => undefined);
+}
+/** Saves what a suggestion carries, for its card now and after a reload. */
+async function saveNote(suggestion: string, note: SuggestionNote): Promise<void> {
+  const { kind: _kind, ...details } = note;
+  await store.put(documentId, suggestion, details);
+  kept.keepNote(suggestion, note);
+}
+for (const [suggestion, note] of kept.notes) showNote(suggestion, note);
+kept.onNoteFromOtherTab((suggestion, note) => {
+  showNote(suggestion, note);
+  drawKinds();
+});
 
 const changes: Window["molatWriter"]["changes"] = [];
 editor.subscribe((change) => {
@@ -274,6 +296,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
   const started = startSuggestedReplacement(editor, target, actor);
   if (!started.ok) return say(started.error.message);
   const replacement = started.value;
+  const isWritten = kept.startWriting(replacement.suggestion);
   const abort = new AbortController();
   begin(`${command === "rewrite" ? "Rewriting…" : "Shortening…"}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false });
   let message = "";
@@ -291,7 +314,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
     else if (message === "") {
       const finished = replacement.finish();
       if (finished.ok) {
-        await store.put(documentId, replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) }).catch(() => undefined);
+        await saveNote(replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) }).catch(() => undefined);
         message = "Suggested. Accept or reject it on the card.";
       } else message = finished.error.message;
     }
@@ -299,6 +322,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
     replacement.cancel();
     message = messageForFailure(error, abort.signal.aborted);
   } finally {
+    isWritten();
     end(message);
   }
 }
@@ -346,7 +370,7 @@ async function runCheck(): Promise<void> {
         const outcome = await applyCheckEdits(editor, parsed.value.edits, {
           actor,
           shown,
-          saveDetails: (suggestion, details) => store.put(documentId, suggestion, details),
+          saveDetails: saveNote,
         });
         for (const { suggestion, edit } of outcome.applied) kindOfSuggestion.set(suggestion, edit.kind);
         drawKinds();
@@ -412,6 +436,34 @@ kindsList.addEventListener("click", (event) => {
 
 // ---- Buttons and keys.
 
+kept.onStateChange((state) => {
+  const line = byId("kept-state");
+  if (line.textContent !== state) line.textContent = state;
+});
+// Half a rewrite looks like a finished one, and accepting it would lose the rest of the words.
+kept.onCutOff((suggestion) => {
+  takeOutReplacement(editor, suggestion, you);
+  say("The page closed while the agent was rewriting. Your words are as they were.");
+});
+// No question first: it is one undo step, so nothing is lost by a wrong press.
+byId("start-over").addEventListener("click", () => {
+  active?.cancel();
+  const title = createBlockId();
+  const notes = createBlockId();
+  const starter = starterDoc(title, notes).blocks;
+  const caret = { blockId: notes, offset: contentText(starter[1]!.content!).length };
+  const result = editor.apply({
+    ops: [
+      ...editor.doc.blocks.map((block) => ({ type: "remove_block" as const, blockId: block.id })),
+      ...starter.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })),
+    ],
+    actor: you,
+    selectionAfter: { kind: "text", anchor: caret, head: caret },
+  });
+  element.view?.focus();
+  say(result.ok ? "Started over. Undo brings your text back." : result.error.message);
+  if (result.ok && kept.isUnreadable) void kept.forgetUnreadable().catch(() => undefined);
+});
 byId("draft").addEventListener("click", draftFromBrief);
 // The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
 byId("try-it").addEventListener("click", () => {

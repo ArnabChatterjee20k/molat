@@ -1,8 +1,10 @@
 // Pending suggestions of every kind in DOCX and PPTX (#541): "original" is the document before them, "accepted" the one after.
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
+import { DELETION_MARK, INSERTION_MARK } from "@molat/engine";
+import type { Block, BlockSuggestion, Doc } from "@molat/engine";
 import { plainDoc, suggestedEdits } from "../../../test-support/suggested-edits.ts";
-import { exportDocx, exportPptx } from "../src/index.ts";
+import { exportDocx, exportPptx, importDocxWithReview } from "../src/index.ts";
 
 const documentXml = async (file: Promise<Uint8Array>): Promise<string> => strFromU8(unzipSync(await file)["word/document.xml"]!);
 const slides = async (file: Promise<Uint8Array>): Promise<string[]> =>
@@ -18,4 +20,26 @@ describe.each(suggestedEdits)("%s", (_name, suggested, direct) => {
     expect(await documentXml(exportDocx(suggested, { suggestionsAs: "accepted" }))).toBe(await documentXml(exportDocx(direct)));
     expect(await slides(exportPptx(suggested, { suggestions: "accepted" }))).toEqual(await slides(exportPptx(direct)));
   });
+});
+
+it("tracks the text of new and removed blocks in Word with \"markup\", by who suggested them", async () => {
+  const by = (id: string) => ({ kind: "user", id }) as const;
+  const suggestion = (kind: "insert" | "remove", id: string, author: string): BlockSuggestion => ({ kind, suggestion: id, author: by(author) });
+  const mark = (type: string, id: string, author: string) => ({ type, attrs: { suggestion: id, author: by(author) } });
+  const p = (id: string, more: Partial<Block> = {}): Block => ({ id, type: "paragraph", content: [{ text: id }], ...more });
+  const suggested: Doc = {
+    blocks: [
+      p("kept"),
+      p("new", { suggestion: suggestion("insert", "s1", "ann") }),
+      { id: "q", type: "blockquote", suggestion: suggestion("remove", "s2", "ben"), children: [p("gone"), p("both", { content: [{ text: "both", marks: [mark(INSERTION_MARK, "s3", "cy")] }] })] },
+    ],
+  };
+  const back = await importDocxWithReview(await exportDocx(suggested, { suggestionsAs: "markup" }));
+  const found: [string, string[]][] = [];
+  const visit = (block: Block): void => {
+    for (const inline of block.content ?? []) if ("text" in inline) found.push([inline.text as string, (inline.marks ?? []).map(({ type, attrs }) => `${type} ${(attrs!.author as { id: string }).id}`).sort()]);
+    block.children?.forEach(visit);
+  };
+  back.doc.blocks.forEach(visit);
+  expect(found).toEqual([["kept", []], ["new", [`${INSERTION_MARK} ann`]], ["gone", [`${DELETION_MARK} ben`]], ["both", [`${DELETION_MARK} ben`, `${INSERTION_MARK} cy`]]]);
 });

@@ -1,6 +1,7 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
-import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
+import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, BlockSuggestion, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
+import { withoutBlockSuggestions } from "./block-suggestion.ts";
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
@@ -13,7 +14,11 @@ export interface Draft {
   children?: Draft[];
   /** Id path read from an id comment, outermost first. This draft is the path's anchor. */
   idPath?: string[];
+  /** Suggestions read from the same comment, by how many levels above this draft their block is. */
+  pathSuggestions?: ReadonlyMap<number, BlockSuggestion>;
   id?: BlockId;
+  /** The pending suggestion on the block, already checked. */
+  suggestion?: BlockSuggestion;
   extra?: Extra;
   /** For a line a custom block took: the paragraph it stays when the block's attrs or place don't fit the schema. */
   asText?: Draft;
@@ -32,8 +37,8 @@ export interface ReadOptions {
    */
   readonly maxWork?: number;
   /**
-   * Keep `comment`, `insertion` and `deletion` marks. Default false: readers drop them and keep the
-   * text, so input from anyone (paste, upload, REST, agents) never brings anchors or forged authors.
+   * Keep `comment`, `insertion` and `deletion` marks and suggestions on blocks. Default false: readers drop them and keep the
+   * text and the blocks (all but the empty blocks that only keep a moved block's former place), so input from anyone (paste, upload, REST, agents) never brings anchors or forged authors.
    * A deletion's text stays as plain text, so nothing is lost. This covers Molat Markdown's
    * `{++ ++}`, `{-- --}` and `{== ==}` spans too (SPEC.md §9). Pass true only for input that came
    * from our own writer (a round trip); even then, a mark whose thread id, suggestion id or author
@@ -187,15 +192,19 @@ function anchorTableCells(drafts: readonly Draft[]): void {
   }
 }
 
-/** Gives every draft an id, makes the drafts fit the schema, and returns the blocks. */
-export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}): Block[] {
+/**
+ * Gives every draft an id, makes the drafts fit the schema, and returns the blocks. When nothing is left, that is one
+ * empty block of the default type, as the engine refuses a document without blocks; none for `isPart`, a piece of a document.
+ */
+export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}, isPart = false): Block[] {
   const used = new Set<string>();
   // Readers check the input's nesting; these check what they built from it.
   checkDraftDepth(drafts);
   anchorTableCells(drafts);
   withReviewMarksChecked(drafts, options.keepReviewMarks === true);
   assignReadIds(drafts, used);
-  const fitted = fitBlocks(drafts, schema.topLevel, schema);
+  let fitted = fitBlocks(options.keepReviewMarks === true ? drafts : withoutBlockSuggestions(drafts), schema.topLevel, schema);
+  if (fitted.length === 0 && !isPart) fitted = fitBlocks([{ type: schema.defaultBlock, content: [] }], schema.topLevel, schema);
   checkDraftDepth(fitted);
   const createId = options.createId ?? randomBlockId;
   const freshId = (): BlockId => {
@@ -214,7 +223,7 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
   };
   /** `columns` holds the ids of the columns of the table being built, so far. */
   const build = (draft: Draft, columns?: BlockId[]): Block => {
-    const block: { id: BlockId; type: string; attrs?: Draft["attrs"]; content?: Inline[]; children?: Block[]; extra?: Extra } = {
+    const block: { id: BlockId; type: string; attrs?: Draft["attrs"]; content?: Inline[]; children?: Block[]; extra?: Extra; suggestion?: BlockSuggestion } = {
       id: draft.id ?? freshId(),
       type: draft.type,
     };
@@ -233,6 +242,7 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
       block.children = draft.children.map((child) => build(child, tableColumns));
     }
     if (hasAttrs(draft.extra)) block.extra = draft.extra;
+    if (draft.suggestion) block.suggestion = draft.suggestion;
     return block;
   };
   return fitted.map((draft) => build(draft));
@@ -281,17 +291,22 @@ function withReviewMarksChecked(drafts: readonly Draft[], keep: boolean): void {
 
 /**
  * Hands out the ids of each id path: the last id to the anchor, the one before it to the anchor's
- * parent when the anchor is its first child, and so on. The first block to claim an id keeps it.
+ * parent when the anchor is its first child, and so on. The first block to claim an id keeps it. The
+ * suggestions read with the path go to the same blocks.
  */
 function assignReadIds(drafts: Draft[], used: Set<string>): void {
   const visit = (draft: Draft, ancestors: Draft[]): void => {
     if (draft.idPath) {
       let node: Draft = draft;
       let depth = ancestors.length;
-      for (let i = draft.idPath.length - 1; i >= 0; i--) {
-        const id = draft.idPath[i]!;
+      const suggestions = draft.pathSuggestions;
+      const levels = Math.max(draft.idPath.length, suggestions ? Math.max(...suggestions.keys()) + 1 : 0);
+      for (let level = 0; level < levels; level++) {
+        const id = draft.idPath[draft.idPath.length - 1 - level];
+        const suggestion = suggestions?.get(level);
+        if (suggestion) node.suggestion ??= suggestion;
         // Ids that Markdown cannot write (and "$…", which the contract reserves) get a fresh id.
-        if (node.id === undefined && isPortableId(id) && !used.has(id)) {
+        if (id !== undefined && node.id === undefined && isPortableId(id) && !used.has(id)) {
           node.id = id;
           used.add(id);
         }
@@ -319,7 +334,7 @@ function assignReadIds(drafts: Draft[], used: Set<string>): void {
 function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
   const result: Draft[] = [];
   for (const read of drafts) {
-    const draft = read.asText && !fitsSchema(read, allowed, schema) ? { ...read.asText, ...(read.id !== undefined ? { id: read.id } : {}) } : read;
+    const draft = read.asText && !fitsSchema(read, allowed, schema) ? { ...read.asText, ...(read.id !== undefined ? { id: read.id } : {}), ...(read.suggestion ? { suggestion: read.suggestion } : {}) } : read;
     for (const fitted of fitBlock(draft, schema)) {
       if (allowed === null || allowed.includes(fitted.type) || !own(schema.blocks, fitted.type)) {
         result.push(fitted);
@@ -358,6 +373,7 @@ function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
   const fitted: Draft = { type: draft.type };
   if (draft.id !== undefined) fitted.id = draft.id;
   if (hasAttrs(draft.extra)) fitted.extra = draft.extra;
+  if (draft.suggestion) fitted.suggestion = draft.suggestion;
   const attrs = fitAttrs(draft.attrs, spec?.attrs);
   if (attrs) fitted.attrs = attrs;
   if (!spec) {

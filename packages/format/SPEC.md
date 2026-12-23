@@ -33,6 +33,8 @@ when reading.
 | empty paragraph | `<p></p> <!-- b:p1 -->` (Markdown has no empty paragraph) |
 | block written with the fallback syntax (§4) | inside its opening comment |
 
+The comment also holds what is suggested for the block, if anything: `<!-- b:p1 suggestion:{…} -->` (§9).
+
 **Paths.** A container (list, list item, blockquote, table, row, cell) has no line of its own: it
 starts where its first child starts. So the anchor's comment also names the containers that start
 on its line, outermost first. Ids are matched from the inside out: the last id is the anchor's, the
@@ -194,7 +196,11 @@ claimed, as brackets do. An opener with no close reads as the self-closing form:
 in the blocks after it.
 
 JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
-plus `&#32;` for a leading or trailing space.
+plus `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
+is written `\|` in text, code spans and link targets, and `&#124;` in a tag's attributes. Code a span can't
+hold (a carriage return, or in a cell a `\` right before a `|`) is written with `<code>`. In a code fence a
+carriage return is a line ending, so it reads back as a line feed. A NUL character reads back as U+FFFD, as
+CommonMark has it.
 
 **Custom blocks** (`defineBlock`, passed as `blocks` to `toMarkdown` and `fromMarkdown`). Every custom
 block, defined or not, can be written with the syntax above, which keeps its declared attrs and
@@ -216,7 +222,7 @@ before ids meant the syntax above have one), in order, to the `fromMarkdown` of 
 throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
 returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
 or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
-as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or with the fallback syntax when that doesn't. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
+as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or, when a block still takes that line, as it is with a `<wbr>` after it: readers ignore that tag, and a line with a tag is never offered. An image that a block would read as itself is written as an `<img>` tag, which is never offered. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
 don't offer lines.
 
 ## 5. Schema
@@ -232,6 +238,8 @@ For the names it knows:
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
   works, or replaced by its own children;
 - an empty container gets an empty default block when it allows one, and is dropped otherwise;
+- input that holds no block at all (nothing, only comments, an empty table) reads as one empty default block, as the
+  engine refuses a document without blocks. A streaming read gives no block for it, as it reads a part of a document;
 - the marks on a run are ordered as the schema lists mark types, then marks of unknown types.
 
 JSON needs no reader: `validateDoc(doc, schema)` checks a document from an agent or a store and
@@ -292,7 +300,8 @@ and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
 shading, so it is dropped), monospace font → code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
-the document, and comments, `<style>` and Office tags are dropped.
+the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
+document each must become, is in `test/fixtures/clipboard/`.
 
 A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
 from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
@@ -311,7 +320,15 @@ the next free slot after the spans from above; a span is clipped to the table an
 a short row is padded with empty cells; `<thead>` rows, or a first row of only `<th>`, are header
 rows; a column whose body cells are all `<th>` is a header column; `<col>` widths in pixels (the
 `width` attribute or style), `<col>` or cell `align` and `text-align`, and the first `<caption>` are
-kept; other table markup is ignored. A table with no cells is dropped.
+kept; `font-weight` on a cell itself makes its text bold or not bold; other table markup is ignored.
+A table with no cells is dropped.
+
+`fromTSV(text, schema)` reads tab-separated plain text, as spreadsheets and databases copy it.
+Neighbouring lines with tabs become a table when at least two of them have the same number of tabs;
+shorter ones are padded with empty cells. Lines that all start with a tab are indented text, not a
+table. A cell in quotes holds its line breaks (as hard breaks), tabs and doubled quotes; other quotes
+stay as text. No row is taken for a header row. Every other line becomes a block of the default type,
+tabs kept. The limits below apply, and text of more than 20,000 lines is `too_large`.
 
 Reading limits (`too_large`): at most 1000 columns and 20,000 cells per table, counting the cells that
 pad a ragged table and the slots spans cover, so a `rowspan` of a billion costs what the table has
@@ -377,7 +394,8 @@ escaped too, so such a link reads as text. Molat's writer escapes literal `<` it
 
 The engine's default schema has three review marks: `comment` `{ thread }`, `insertion` and
 `deletion` `{ suggestion, author }`. Input can come from anyone, so **readers drop them by
-default**: `fromHTML` and `fromMarkdown` keep the text and remove the marks. An insertion's text stays
+default**, and suggestions on blocks (`Block.suggestion`) with them: `fromHTML` and `fromMarkdown` keep the text and the
+blocks and remove what marks them. What goes is the empty block that only keeps the former place of a moved block, and a container that holds nothing else. An insertion's text stays
 as plain text, and so does a deletion's, so nothing is lost. By default, then, a reviewed passage
 reads back with the old and the new text side by side (`a newoldc`). The drop matches the three mark
 names in any schema, so a custom schema's own `comment` mark is dropped too unless the caller opts in. This holds for every syntax that can
@@ -387,11 +405,12 @@ carry a mark (`<span data-mark>`, `data-attrs`, `<ins data-suggestion>`, `<del d
 Pass `{ keepReviewMarks: true }` to read back what our own writer wrote. Even then, a mark whose
 thread id or suggestion id is not 1-64 of `A-Z a-z 0-9 _ -`, or whose author is not an `Actor`
 (`kind` user, agent or system; `id`, `model`, `runId` 1-256 characters; no other keys), is dropped
-with its text kept.
+with its text kept. So is a suggestion on a block that the engine's `isBlockSuggestion` refuses, or whose
+earlier attrs hold a URL §7 refuses; the block stays. A kind of suggestion from a newer version is kept as it is.
 
 **Writing.** `toHTML(doc, options)` takes `suggestions` as below, `"original"` by default. With
 `"markup"` it writes suggested text as `<ins data-suggestion="s1" data-author='{"kind":"user","id":"ann"}'>`
-and `<del …>`, which `fromHTML` reads back exactly with `keepReviewMarks`. It always writes comment
+and `<del …>`, which `fromHTML` reads back exactly with `keepReviewMarks`, and what is suggested for a block as JSON in `data-block-suggestion` on its element. It always writes comment
 anchors, as `<span data-comment="t1">`. A plain `<ins>` or `<del>` (no `data-suggestion`) is still
 underline and strike. `toMarkdown(doc, options)` takes:
 
@@ -399,7 +418,7 @@ underline and strike. `toMarkdown(doc, options)` takes:
 |---|---|---|
 | `suggestions` | `"original"` (default) | pending suggestions are not part of the document: it is written as if every one were rejected |
 | | `"accepted"` | as if every suggestion were accepted |
-| | `"markup"` | both texts stay, with their marks, ids and authors, as `{++…++}` and `{--…--}` spans (below) |
+| | `"markup"` | both texts stay, with their marks, ids and authors, as `{++…++}` and `{--…--}` spans, and so do suggestions on blocks (below) |
 | `commentAnchors` | `false` (default) | the commented text is written plain |
 | | `true` | anchors are written with their thread id, as `{==…==}` spans (below) |
 
@@ -411,10 +430,29 @@ passed explicitly win over these defaults.
 
 `"original"` and `"accepted"` cover suggestions on text and on blocks (new, split, joined, removed, moved and
 retyped blocks). The writers get the document from the engine's `withSuggestionsResolved`, which runs what the
-editor runs to reject or accept them all, so an export never differs from the editor. `"markup"` has no form
-for suggestions on blocks yet: each block is written where it is now, as if new blocks, splits, moves and type
-changes were accepted, and joins and removals weren't. The empty block that keeps a moved block's former place
-is never written.
+editor runs to reject or accept them all, so an export gives what the editor would. Two things differ. A suggestion
+that can't be resolved, which only a document put together by hand has, is left out and its block stays where it is,
+where the editor refuses. And a document left without any text block has no empty line added for typing.
+
+**Suggestions on blocks.** With `"markup"` every block is written where it is now, and the comment that names it (§1)
+says what is suggested for it, as the JSON of `Block.suggestion`:
+
+```md
+A line someone broke in <!-- b:p1 -->
+
+two. <!-- b:p2 suggestion:{"kind":"split","suggestion":"s1","author":{"kind":"user","id":"ann"},"from":"p1"} -->
+
+- New item <!-- b:l1/i1/p3 suggestion^2:{"kind":"insert","suggestion":"s2","author":{"kind":"user","id":"ann"}} -->
+```
+
+- `suggestion:` is on the block the comment is on, `suggestion^1:` on the one it is the first child of, `suggestion^2:`
+  on the one around that, as the ids of a path go outwards. Here the list `l1` is new. Each has its own token.
+- In the fallback syntax (§4) the tokens come last in the opening comment, after `extra:`.
+- In the JSON, `<`, `>`, `&`, `|`, `` ` ``, and `"` and `\` inside a string are written as `\u` escapes, so the
+  comment holds in a table cell and on a code fence's line.
+- The empty block that keeps a moved block's former place is written too, as `<p></p>`: rejecting the move needs it.
+- Without `ids`, the blocks with a suggestion and the blocks a suggestion names still have their comment.
+- A comment with anything else in it is not an id comment. A token whose JSON is not a valid suggestion is left out.
 
 **Syntax in Molat Markdown.** Suggestions and comment anchors are CriticMarkup spans, each followed
 at once (no space) by a suffix `{>>…<<}` that carries the ids:
@@ -457,7 +495,7 @@ With it, the spans become marks.
 The writer escapes what would be read as a span: `{>>` is always written `\{>>`. When it writes spans
 (`suggestions: "markup"` or `commentAnchors`), it also escapes a `{` that could join a neighbouring
 span: one followed by `++`, `--` or `==`, or by one or no such character at the end of its text; the
-same holds in link destinations and titles. Text reads back as written.
+same holds in link destinations and titles, where a backtick and a `<` that could start a tag are escaped too. Text reads back as written.
 
 **Limits.** The reader finds spans in one pass per paragraph: openers wait on a stack of at most 200
 per kind (more are text), and a suffix is looked for with cursors that only move forward and may not

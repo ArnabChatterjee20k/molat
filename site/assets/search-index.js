@@ -316,7 +316,7 @@ window.MOLAT_SEARCH_INDEX = [
    },
    {
     "id": "in-the-editor",
-    "text": "In the editor today"
+    "text": "Connect it to the editor"
    },
    {
     "id": "conformance",
@@ -425,6 +425,10 @@ window.MOLAT_SEARCH_INDEX = [
    {
     "id": "content",
     "text": "Content and output"
+   },
+   {
+    "id": "files",
+    "text": "Import and export files"
    },
    {
     "id": "services",

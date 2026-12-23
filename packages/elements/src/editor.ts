@@ -2,7 +2,7 @@ import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, 
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
-import { pasteSchema, readPastedHtml } from "./paste-html.ts";
+import { pasteSchema, readPastedHtml, readPastedText } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
@@ -128,6 +128,7 @@ export class MolatEditor extends ElementBase {
   #hasConnected = false;
   /** The last `doc` or `value` set before the element first joined the page. */
   #sourceBeforeConnect: { readonly doc: Doc } | { readonly value: string } | null = null;
+  #isLocked = false;
   #assets: ImageUploader | null = null;
   #documentId = "";
   #viewOptions: ViewOptions = {};
@@ -300,6 +301,19 @@ export class MolatEditor extends ElementBase {
   }
 
   /**
+   * Whether the document takes no edits from this person. While true the text is read-only whatever `readOnly` says, and
+   * `readOnly` stays the page's own choice. `connectBackend` (`@molat/sync/backend`) sets it from the backend's access.
+   */
+  get isLocked(): boolean {
+    return this.#isLocked;
+  }
+
+  set isLocked(isLocked: boolean | null | undefined) {
+    this.#isLocked = Boolean(isLocked);
+    this.#followReadOnly();
+  }
+
+  /**
    * Milliseconds the document must stay unchanged before `molat-doc-change`. Attribute:
    * `doc-change-delay`; a value set on the property wins over the attribute.
    */
@@ -342,7 +356,7 @@ export class MolatEditor extends ElementBase {
 
   connectedCallback(): void {
     trackInput();
-    adoptEarlyProperties(this, ["viewOptions", "readOnly", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
+    adoptEarlyProperties(this, ["viewOptions", "readOnly", "isLocked", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
     if (!this.#hasConnected) {
       // The schema is in now, whatever order a framework set things in: load the last doc or value.
       this.#hasConnected = true;
@@ -371,8 +385,7 @@ export class MolatEditor extends ElementBase {
       return;
     }
     if (name === "readonly") {
-      this.#view?.setReadOnly(this.#isReadOnlyAsked());
-      if (this.#controller) tellReadOnlyChange(this.#controller);
+      this.#followReadOnly();
       return;
     }
     const surface = this.#view?.dom;
@@ -393,9 +406,14 @@ export class MolatEditor extends ElementBase {
     else surface.setAttribute("aria-label", DEFAULT_SURFACE_LABEL);
   }
 
-  /** `viewOptions.readOnly` asks for it too, whatever the attribute says. */
+  #followReadOnly(): void {
+    this.#view?.setReadOnly(this.#isReadOnlyAsked());
+    if (this.#controller) tellReadOnlyChange(this.#controller);
+  }
+
+  /** `isLocked` and `viewOptions.readOnly` ask for it too, whatever the attribute says. */
   #isReadOnlyAsked(): boolean {
-    return this.readOnly || this.#viewOptions.readOnly === true;
+    return this.readOnly || this.#isLocked || this.#viewOptions.readOnly === true;
   }
 
   /** Shows the controller in use, if it isn't shown already. `dropPending`: forget an unreported change. */
@@ -494,8 +512,13 @@ export class MolatEditor extends ElementBase {
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
-    // Pasted HTML is read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
-    const options: ViewOptions = withSchema.readPastedHtml ? withSchema : { ...withSchema, readPastedHtml: (html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? [])) };
+    // Pastes are read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
+    const schemaOfPastes = () => withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? []);
+    const options: ViewOptions = {
+      ...withSchema,
+      readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, schemaOfPastes())),
+      readPastedText: withSchema.readPastedText ?? ((text) => readPastedText(text, schemaOfPastes())),
+    };
     this.#viewSchema = schema;
     this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked() });
     // Menus given this controller measure and focus through this view, whoever made the controller.

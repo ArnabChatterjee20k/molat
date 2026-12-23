@@ -53,9 +53,10 @@ import { mayMoveFormatEnds, ownFormatEnds } from "./format-ends.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, isSameKey, type Placement, type Placer, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
+import { ComposedEdit } from "./composed-edit.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
-import { deltaOf } from "./text-delta.ts";
+import { deltaOf, isShownContent } from "./text-delta.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -244,17 +245,34 @@ const reviewLookupLimit = 4096;
 
 /**
  * Where a delta inserts, when all it does is insert boundaries and end markers (with no
- * attributes) at one place: after an optional plain retain. Undefined for any other delta.
+ * attributes) at one place: after an optional plain retain. In a text without formatting
+ * (`isPlain`), one insert of any content without attributes counts too. Undefined for any other delta.
  */
-function markerInsertAt(delta: readonly DeltaOp[]): number | undefined {
+function plainInsertAt(delta: readonly DeltaOp[], isPlain: boolean): number | undefined {
   const first = delta[0];
   const at = first !== undefined && isPlainRetain(first) ? first.retain : 0;
   const inserts = at > 0 ? delta.slice(1) : delta;
   if (inserts.length === 0) return undefined;
   for (const op of inserts) {
-    if (!("insert" in op) || !isMarker(op.insert) || Object.keys(op.attributes ?? {}).length > 0) return undefined;
+    if (!("insert" in op) || (!isMarker(op.insert) && !(isPlain && inserts.length === 1)) || Object.keys(op.attributes ?? {}).length > 0) return undefined;
   }
   return at;
+}
+
+type TextOperation = Extract<Operation, { type: "insert_inline" | "remove_inline" | "add_mark" | "remove_mark" }>;
+
+function isTextOperation(op: Operation): op is TextOperation {
+  return op.type === "insert_inline" || op.type === "remove_inline" || op.type === "add_mark" || op.type === "remove_mark";
+}
+
+/** The index a delta's first insert has once it is applied. */
+function firstInsertAt(delta: readonly DeltaOp[]): number | undefined {
+  let at = 0;
+  for (const op of delta) {
+    if ("insert" in op) return at;
+    if ("retain" in op) at += op.retain;
+  }
+  return undefined;
 }
 
 /** The ids of the blocks an operation inserts, splits off or changes. Written with an explicit stack, so any nesting depth works. */
@@ -1028,8 +1046,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * Records review marks on content just written to a shared text (see review-records.ts).
    * `clockBefore` is this client's clock before the write: if a record already names ids from
    * there on, the marks it gives are cleared first, so the content has exactly the marks written.
+   * `insertAt` is where the write's first new content is, if it has any.
    */
-  const writeReviewMarks = (text: Y.Text, writes: readonly ReviewWrite[], clockBefore: number): void => {
+  const writeReviewMarks = (text: Y.Text, writes: readonly ReviewWrite[], clockBefore: number, insertAt: number | undefined): void => {
     const records: ReviewRecord[] = [];
     const own = ydoc.clientID;
     const clockAfter = Y.getState(ydoc.store, own);
@@ -1040,10 +1059,24 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
       for (const key of keys) records.push({ key, value: null, runs: [own, clockBefore, clockAfter - clockBefore] });
     }
-    records.push(...recordsFor(text, writes));
+    // Marks on new content only: it is found by its id, not by a walk from the start of the text.
+    const inserted = insertAt !== undefined && writes.length > 0 && writes[0]!.at >= insertAt ? firstContentFrom(text, clockBefore) : undefined;
+    records.push(...recordsFor(text, writes, inserted && { item: inserted, index: insertAt! }));
     if (records.length === 0) return;
+    // Yjs pushes after a walk from its last known place in the list: reading the last record gives it one.
+    if (reviewRecords.length > 0) reviewRecords.get(reviewRecords.length - 1);
     reviewRecords.push(records as unknown[]);
     reviewIndex = null;
+  };
+
+  /** The first content of a shared text this client wrote from a clock on. */
+  const firstContentFrom = (text: Y.Text, clock: number): Y.Item | undefined => {
+    const structs = ydoc.store.clients.get(ydoc.clientID) ?? [];
+    for (let i = Y.findIndexSS(structs, clock); i < structs.length; i++) {
+      const item = structs[i]!;
+      if (item instanceof Y.Item && item.parent === text && !item.deleted && isShownContent(item.content)) return item;
+    }
+    return undefined;
   };
 
   /**
@@ -1057,14 +1090,19 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     let end = formatting.length;
     while (end > 0 && isPlainRetain(formatting[end - 1]!)) end--;
     const changes = formatting.slice(0, end).filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0));
-    const markerAt = markerInsertAt(changes);
-    if (markerAt !== undefined) {
-      // Only boundaries and end markers at one place (a split): Yjs finds the place through its
+    const plainAt = plainInsertAt(changes, !text._hasFormatting);
+    if (plainAt !== undefined) {
+      // Only boundaries and end markers at one place (a split), or typing without marks: Yjs finds the place through its
       // position cache when an insert is given no attributes, instead of walking the text from its
-      // start, which made many splits of one long text quadratic (#195). A marker can then take
+      // start, which made many splits and keystrokes in one long text quadratic (#195, #797). A marker can then take
       // formatting from its neighbours; markers' formatting is never read (see SegmentedText).
-      let at = markerAt;
-      for (const op of changes) if ("insert" in op) text.insertEmbed(at++, op.insert as object);
+      let at = plainAt;
+      for (const op of changes) {
+        if (!("insert" in op)) continue;
+        if (typeof op.insert === "string") text.insert(at, op.insert);
+        else text.insertEmbed(at, op.insert);
+        at += typeof op.insert === "string" ? op.insert.length : 1;
+      }
     } else if (changes.some((op) => "insert" in op || ("retain" in op && op.attributes !== undefined))) {
       // One walk of the text for the whole delta: Yjs finds the place of each insert or format
       // from the start of the text (it uses its position cache only for plain deletes), so an
@@ -1081,7 +1119,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
     }
     if (mayMoveFormatEnds(text, changes, Y.getState(ydoc.store, ydoc.clientID) - clockBefore)) ydoc.transact((transaction) => ownFormatEnds(transaction, text, changes, clockBefore));
-    writeReviewMarks(text, writes, clockBefore);
+    writeReviewMarks(text, writes, clockBefore, firstInsertAt(changes));
     const change = segments.apply(delta);
     let runs = editedRuns.get(key);
     if (runs === undefined) editedRuns.set(key, (runs = []));
@@ -1516,19 +1554,44 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /**
-   * Removes, on [from, to) of a block, every mark whose formatting key and value `matches` accepts.
+   * The changes that remove, from text with `attributes`, every mark whose formatting key and value `matches` accepts.
    * `isShown` says whether the text shows the mark there (see `attributesToMarks`), under whichever
    * key it is stored: an older client may have stored it by its type alone.
    */
-  const clearMarks = (id: BlockId, from: number, to: number, matches: (key: string, value: unknown, isShown: boolean) => boolean): void => {
-    const found = textSegment(id);
-    const ranges = contentRanges(found, from, to).map((range) => {
-      const shown = new Set(attributesToMarks(range.attributes, encoding).map((mark) => markKey(mark, encoding)));
-      const cleared: Record<string, null> = {};
-      for (const [key, value] of Object.entries(range.attributes)) if (value !== null && isMarkKey(key) && matches(key, value, shown.has(markKey(markFromAttribute(key, value), encoding)))) cleared[key] = null;
-      return { ...range, attributes: cleared };
-    });
-    formatRanges(found.shared, ranges);
+  const clearing = (attributes: Attributes, matches: (key: string, value: unknown, isShown: boolean) => boolean): Attributes => {
+    const shown = new Set(attributesToMarks(attributes, encoding).map((mark) => markKey(mark, encoding)));
+    const cleared: Record<string, null> = {};
+    for (const [key, value] of Object.entries(attributes)) if (value !== null && isMarkKey(key) && matches(key, value, shown.has(markKey(markFromAttribute(key, value), encoding)))) cleared[key] = null;
+    return cleared;
+  };
+
+  /** What a mark operation changes in text with given attributes, in steps: each one sees what the one before left. */
+  const markSteps = (op: MarkOperation): Array<(attributes: Attributes) => Attributes> => {
+    if (op.type === "remove_mark") {
+      const wanted = op.attrs === undefined ? undefined : canonicalJson(readMarkAttrs(op.attrs) ?? {});
+      // Also drop marks hidden by a conflicting mark, so removing that mark cannot reveal them.
+      return [
+        (attributes) =>
+          clearing(attributes, (key, value, isShown) => {
+            if (!isShown) return true;
+            if (markTypeOfKey(key) !== op.markType) return false;
+            return wanted === undefined || canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
+          }),
+      ];
+    }
+    // One formatting key per mark type replaces a same-type mark; overlapping types get a key per attrs.
+    // It also removes conflicting marks, and with them any marks those were hiding (see above).
+    const conflicting = encoding.conflicts.get(op.mark.type);
+    const added = marksToAttributes([op.mark], encoding);
+    const wanted = canonicalJson(readMarkAttrs(op.mark.attrs) ?? {});
+    // Like the engine: text that already has this mark with equal attrs keeps what is stored,
+    // its extra included. Only text without it, or with other attrs, gets the new value.
+    const isStored = ([key, value]: [string, unknown]): boolean =>
+      value !== null && value !== undefined && isMarkKey(key) && markTypeOfKey(key) === op.mark.type && canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
+    return [
+      ...(conflicting === undefined ? [] : [(attributes: Attributes) => clearing(attributes, (key, _value, isShown) => !isShown || conflicting.has(markTypeOfKey(key)))]),
+      (attributes) => (Object.entries(attributes).some(isStored) ? {} : added),
+    ];
   };
 
   /** Whether only hidden segments (no block shows them) separate `first` from `second` in the shared text. */
@@ -1556,32 +1619,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         edit(shared, [{ retain: from }, { delete: to - from }]);
         return;
       }
-      case "add_mark": {
-        // One formatting key per mark type replaces a same-type mark; overlapping types get a key per attrs.
-        // It also removes conflicting marks, and with them any marks those were hiding (see remove_mark).
-        const conflicting = encoding.conflicts.get(op.mark.type);
-        if (conflicting !== undefined) {
-          clearMarks(op.blockId, op.from, op.to, (key, _value, isShown) => !isShown || conflicting.has(markTypeOfKey(key)));
-        }
-        const attributes = marksToAttributes([op.mark], encoding);
-        const wanted = canonicalJson(readMarkAttrs(op.mark.attrs) ?? {});
-        const found = textSegment(op.blockId);
-        // Like the engine: text that already has this mark with equal attrs keeps what is stored,
-        // its extra included. Only text without it, or with other attrs, gets the new value.
-        const isStored = ([key, value]: [string, unknown]): boolean =>
-          value !== null && value !== undefined && isMarkKey(key) && markTypeOfKey(key) === op.mark.type && canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
-        const lacking = contentRanges(found, op.from, op.to).filter((range) => !Object.entries(range.attributes).some(isStored));
-        formatRanges(found.shared, lacking.map((range) => ({ ...range, attributes })));
-        return;
-      }
+      case "add_mark":
       case "remove_mark": {
-        const wanted = op.attrs === undefined ? undefined : canonicalJson(readMarkAttrs(op.attrs) ?? {});
-        // Also drop marks hidden by a conflicting mark, so removing that mark cannot reveal them.
-        return clearMarks(op.blockId, op.from, op.to, (key, value, isShown) => {
-          if (!isShown) return true;
-          if (markTypeOfKey(key) !== op.markType) return false;
-          return wanted === undefined || canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
-        });
+        for (const changesOf of markSteps(op)) {
+          const found = textSegment(op.blockId);
+          formatRanges(found.shared, contentRanges(found, op.from, op.to).map((range) => ({ ...range, attributes: changesOf(range.attributes) })));
+        }
+        return;
       }
       case "insert_block": {
         if (op.parentId !== null) entryOf(op.parentId);
@@ -1700,6 +1744,39 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return removeBlock(op.blockId);
       }
     }
+  };
+
+  /** Adds an operation to the edits of its block's text. False when it has to be written on its own (see `ComposedEdit`). */
+  const compose = (edits: ComposedEdit, op: TextOperation): boolean => {
+    switch (op.type) {
+      case "insert_inline":
+        return edits.insert(op.offset, inlinesToDelta(op.inlines, encoding));
+      case "remove_inline":
+        return edits.remove(op.offset, op.length);
+      default:
+        return markSteps(op).every((changesOf) => edits.format(op.from, op.to, changesOf));
+    }
+  };
+
+  /**
+   * Writes the operations from `ops[from]` on that edit the text of one block together, and returns how
+   * many: 0 when there is only one. The text then reads as if each was written on its own.
+   */
+  const applyTogether = (ops: readonly Operation[], from: number): number => {
+    const [first, second] = [ops[from]!, ops[from + 1]];
+    if (!isTextOperation(first) || second === undefined || !isTextOperation(second) || second.blockId !== first.blockId) return 0;
+    const id = wellFormed(first.blockId);
+    const found = shownParent.has(id) && !limitedTexts.has(id) ? segmentOf(id) : undefined;
+    if (found === undefined) return 0;
+    const edits = new ComposedEdit(found.segment);
+    let end = from;
+    for (let op: Operation | undefined = first; op !== undefined && isTextOperation(op) && op.blockId === first.blockId; op = ops[++end]) {
+      if (!compose(edits, wellFormedOperation(op) as TextOperation)) break;
+    }
+    if (end - from < 2) return 0;
+    const delta = edits.delta();
+    if (delta.length > 0) edit(found.shared, [{ retain: found.shared.segments.startOf(found.segment) + 1 }, ...delta]);
+    return end - from;
   };
 
   // ---- The form the editor shows (see shown-form.ts) -------------------------------------------
@@ -2239,9 +2316,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         }
       }
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
-      for (const op of ops) {
-        for (const id of blockIdsNamedBy(op)) if (wellFormed(id) !== id) renamed.add(wellFormed(id));
-        applyShown(wellFormedOperation(op), changed);
+      for (const op of ops) for (const id of blockIdsNamedBy(op)) if (wellFormed(id) !== id) renamed.add(wellFormed(id));
+      for (let i = 0; i < ops.length; ) {
+        const together = applyTogether(ops, i);
+        if (together === 0) applyShown(wellFormedOperation(ops[i]!), changed);
+        i += Math.max(1, together);
         // Only texts where a block was placed, moved or removed (see `restacked`); typing settles nothing.
         if (restacked.size > 0) settleSortKeys();
         else {
@@ -3295,11 +3374,17 @@ function coalesceMarkOps(ops: readonly MarkOperation[]): MarkOperation[] {
     op.type === "add_mark" ? `${op.mark.type}\u0000${canonicalJson(op.mark.attrs ?? {})}\u0000${canonicalJson(op.mark.extra ?? {})}` : `${op.markType}\u0000${op.attrs === undefined ? "-" : canonicalJson(op.attrs)}`;
   const joined = (kind: MarkOperation["type"]): MarkOperation[] => {
     const out: MarkOperation[] = [];
+    /** Where in `out` the first op that a mark's next one can go on from is, by the mark and its end. */
+    const ending = new Map<string, number>();
     for (const op of ops) {
       if (op.type !== kind) continue;
-      const at = out.findIndex((each) => keyOf(each) === keyOf(op) && each.to === op.from);
-      if (at === -1) out.push(op);
+      const mark = keyOf(op);
+      const before = `${op.from}\u0000${mark}`;
+      const at = ending.get(before);
+      ending.delete(before);
+      if (at === undefined) out.push(op);
       else out[at] = { ...out[at]!, to: op.to };
+      ending.set(`${op.to}\u0000${mark}`, at ?? out.length - 1);
     }
     return out;
   };

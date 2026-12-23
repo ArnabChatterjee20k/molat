@@ -1,4 +1,4 @@
-import type { Actor, BlockId, EditorController } from "@molat/engine";
+import type { Actor, Block, BlockId, EditorController } from "@molat/engine";
 
 /** A named controller command bound to a key. `fallThrough` lets the browser act when the command fails (Tab moves focus). */
 export interface KeyBinding {
@@ -23,6 +23,7 @@ export const defaultKeymap: Keymap = {
   "Shift-Mod-7": { command: "toggleList", args: { type: "ordered_list" } },
   "Shift-Mod-8": { command: "toggleList", args: { type: "bullet_list" } },
   "Shift-Mod-9": { command: "toggleList", args: { type: "task_list" } },
+  "Mod-Enter": { command: "toggleChecked", fallThrough: true },
   Tab: { command: "indent", fallThrough: true },
   "Shift-Tab": { command: "outdent", fallThrough: true },
 };
@@ -122,11 +123,26 @@ export function blockCommandRule(match: RegExp, command: string, args: (m: RegEx
   };
 }
 
-/** Markdown shortcuts typed at the start of a block: "# ", "- ", "1. ", "```". */
+/** Whether a block is in a quote, at any depth. */
+function isInQuote(blocks: readonly Block[], blockId: BlockId): boolean {
+  const open = blocks.map((block) => ({ block, isQuoted: false }));
+  for (let next = open.pop(); next; next = open.pop()) {
+    const { block, isQuoted } = next;
+    if (block.id === blockId) return isQuoted;
+    for (const child of block.children ?? []) open.push({ block: child, isQuoted: isQuoted || block.type === "blockquote" });
+  }
+  return false;
+}
+
+const quoteRule = blockCommandRule(/^> $/, "toggleContainer", () => ({ type: "blockquote" }));
+
+/** Markdown shortcuts typed at the start of a block: "# ", "- ", "1. ", "[] ", "> ", "```". */
 export const markdownInputRules: readonly InputRule[] = [
   blockCommandRule(/^(#{1,6}) $/, "setBlockType", (m) => ({ type: "heading", attrs: { level: m[1]!.length } })),
   blockCommandRule(/^[-*] $/, "toggleList", () => ({ type: "bullet_list" })),
   blockCommandRule(/^1\. $/, "toggleList", () => ({ type: "ordered_list" })),
   blockCommandRule(/^\[ ?\] $/, "toggleList", () => ({ type: "task_list" })),
+  // In a quote the command would take the block out of it, so there "> " stays as typed.
+  { match: quoteRule.match, apply: (rule) => !isInQuote(rule.controller.doc.blocks, rule.blockId) && quoteRule.apply(rule) },
   blockCommandRule(/^```$/, "setBlockType", () => ({ type: "code_block" })),
 ];

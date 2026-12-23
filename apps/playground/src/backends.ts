@@ -1,15 +1,16 @@
-// <molat-editor> on each example backend in examples/backends, connected as examples/backends/editor does it.
+// <molat-editor> on each example backend in examples/backends, on the page examples/backends/editor describes.
 // ?backend=local works by itself. The others need their server, which e2e/backends.spec.ts starts.
-import type { Backend, Identity } from "@molat/backend";
+import { isBackendError, type Backend, type Identity } from "@molat/backend";
 import { createMolatBackend } from "@molat/backend-molat";
-import type { MolatEditor, MolatSyncStatus, MolatToolbar } from "@molat/elements";
 import "@molat/elements";
-import type { Doc, Editor } from "@molat/engine";
+import "@molat/elements/styles.css";
+import type { Doc } from "@molat/engine";
 import { createAppwriteBackend } from "@molat/example-backend-appwrite";
-import { openCollaborative, openLocal, openSaved } from "@molat/example-backend-editor";
+import { openPage } from "@molat/example-backend-editor";
+import { openGitHubPage, type GitHubPage } from "@molat/example-backend-github";
 import { createRestDocumentStore } from "@molat/example-backend-rest";
 import { createSsePresenceChannel, createSseUpdateChannel } from "@molat/example-backend-rest-sse";
-import { renderReadOnly, type InputMode } from "@molat/view";
+import type { InputMode } from "@molat/view";
 import { Client } from "appwrite";
 
 declare global {
@@ -27,90 +28,81 @@ const input = (query.get("input") as InputMode | null) ?? "auto";
 const identity: Identity = { actor: { kind: "user", id: user }, token: async () => `token:${user}` };
 const starter: Doc = { blocks: [{ id: "start", type: "paragraph", content: [{ text: "Start" }] }] };
 
-const element = document.querySelector<MolatEditor>("molat-editor")!;
-const status = document.getElementById("status")!;
+const byId = (id: string): HTMLElement => document.getElementById(id)!;
+const page: GitHubPage = {
+  editor: document.querySelector("molat-editor")!,
+  toolbar: document.querySelector("molat-toolbar")!,
+  syncStatus: document.querySelector("molat-sync-status")!,
+  status: byId("status"),
+  people: byId("peers"),
+  conflict: byId("conflict"),
+  conflictText: byId("conflict-text"),
+  openTheirs: byId("open-theirs"),
+  replaceTheirs: byId("replace-theirs"),
+  history: document.querySelector("molat-history-panel")!,
+};
 
-function show(editor: Editor, isReadOnly: boolean): void {
-  if (isReadOnly) {
-    const container = document.getElementById("read-only")!;
-    const view = renderReadOnly(container);
-    view.update(editor.doc.blocks);
-    editor.subscribe(() => view.update(editor.doc.blocks));
-    container.hidden = false;
-    element.hidden = true;
-    document.querySelector("molat-toolbar")!.hidden = true;
-    return;
-  }
-  element.viewOptions = { actor: identity.actor, input };
-  element.controller = editor;
-  document.querySelector<MolatToolbar>("molat-toolbar")!.controller = editor;
-}
-
-async function collaborate(backend: Backend): Promise<void> {
-  const opened = await openCollaborative(backend, documentId, { starter });
-  window.closeDocument = () => opened.close();
-  show(opened.editor, opened.isReadOnly);
-  const badge = document.querySelector<MolatSyncStatus>("molat-sync-status")!;
-  badge.provider = opened;
-  badge.hidden = false;
-  const showState = (): void => {
-    status.textContent = opened.status;
-    document.getElementById("peers")!.textContent = opened.peers.map(({ name, caret }) => (caret ? `${name} at ${caret.blockId}:${caret.offset}` : name)).join(", ");
-  };
-  opened.onChange(showState);
-  // A peer's caret moves with the text, so an edit can change it too.
-  opened.editor.subscribe(showState);
-  showState();
-}
-
-async function saveAndLoad(backend: Backend): Promise<void> {
-  const opened = await openSaved(backend, documentId, { starter, saveAfterMs: 200 });
-  show(opened.editor, opened.isReadOnly);
-  const conflict = document.getElementById("conflict")!;
-  const showState = (): void => {
-    status.textContent = opened.isReadOnly ? "read-only" : opened.status;
-    conflict.hidden = opened.conflict === null;
-    const draftId = opened.conflict?.draftId;
-    document.getElementById("conflict-text")!.textContent = draftId ? `Someone else changed this document. Your version is kept as ${draftId}.` : "Someone else changed this document. Your version is only in this page.";
-  };
-  opened.onChange(showState);
-  showState();
-  document.getElementById("open-theirs")!.addEventListener("click", () => location.reload());
-  document.getElementById("replace-theirs")!.addEventListener("click", () => void opened.replaceTheirs().catch(showError));
-  addEventListener("beforeunload", (event) => {
-    if (opened.status !== "saved") event.preventDefault();
-  });
-}
-
-function open(): Promise<void> {
+function backendOf(kind: string): Backend {
   const connection = { baseUrl: "/molat", token: identity.token! };
-  if (kind === "rest") return saveAndLoad({ identity, documents: createRestDocumentStore(connection) });
+  if (kind === "rest") return { identity, documents: createRestDocumentStore(connection) };
   if (kind === "rest-sse") {
-    return collaborate({ identity, updates: (id) => createSseUpdateChannel(connection, id), presence: (id) => createSsePresenceChannel(connection, id) });
+    return { identity, updates: (id) => createSseUpdateChannel(connection, id), presence: (id) => createSsePresenceChannel(connection, id) };
   }
   if (kind === "appwrite") {
     const client = new Client().setEndpoint(query.get("endpoint")!).setProject(query.get("project")!);
     // A real app signs in with Account; the test signs in on the mock and hands the session over.
     client.setSession(sessionStorage.getItem("credential")!);
-    return collaborate(createAppwriteBackend({ client }, identity));
+    return createAppwriteBackend({ client }, identity);
   }
   if (kind === "molat") {
     // A real app asks its own server for the token.
     const token = async (): Promise<string> => sessionStorage.getItem("credential")!;
-    return collaborate(createMolatBackend({ url: query.get("endpoint")!, identity: { ...identity, token } }));
+    return createMolatBackend({ url: query.get("endpoint")!, identity: { ...identity, token } });
   }
-  return openLocal(identity, documentId, { starter }).then((opened) => {
-    window.closeDocument = () => opened.close();
-    show(opened.editor, false);
-    const showState = (): void => void (status.textContent = opened.error ? opened.error.message : "kept in this browser");
-    opened.onChange(showState);
-    showState();
-  });
+  return { identity };
 }
 
-function showError(error: unknown): void {
-  status.textContent = `error: ${error instanceof Error ? error.message : String(error)}`;
+/** Where the tab keeps the GitHub token. No other backend on this page reads it. */
+const gitHubTokenKey = "github-token";
+
+/** ?endpoint= for the GitHub mode. The token goes there, so it may only be a path of this page's own server. */
+function gitHubEndpoint(): string | null {
+  const endpoint = query.get("endpoint");
+  if (endpoint === null) return null;
+  const url = new URL(endpoint, location.href);
+  if (url.origin !== location.origin) throw new Error("the endpoint must be on this page's own server");
+  return url.origin + url.pathname;
 }
 
+/** A file of ?owner= and ?repo=, on ?branch= (main) below ?folder=. With ?endpoint=, a test's GitHub answers instead of api.github.com. */
+async function openRepository(): ReturnType<typeof openGitHubPage> {
+  const endpoint = gitHubEndpoint();
+  const token = sessionStorage.getItem(gitHubTokenKey) ?? prompt("A GitHub token with Contents read and write on this repository. It stays in this tab.");
+  if (!token) throw new Error("this page needs a GitHub token: reload it to enter one");
+  const repository = {
+    owner: query.get("owner")!,
+    repo: query.get("repo")!,
+    branch: query.get("branch") ?? "main",
+    folder: query.get("folder") ?? "",
+    token,
+    actor: identity.actor,
+    ...(endpoint ? { fetch: (url: unknown, init?: RequestInit) => fetch(String(url).replace("https://api.github.com", endpoint), init) } : {}),
+  };
+  try {
+    const opened = await openGitHubPage(repository, documentId, page, { starter, ...(endpoint ? { saveAfterMs: 200 } : {}) });
+    // Kept only once it has worked, so a mistyped one is asked for again.
+    sessionStorage.setItem(gitHubTokenKey, token);
+    return opened;
+  } catch (error) {
+    if (isBackendError(error) && error.kind === "unauthorized") sessionStorage.removeItem(gitHubTokenKey);
+    throw error;
+  }
+}
+
+page.editor.viewOptions = { input };
 document.getElementById("backend")!.textContent = kind;
-open().catch(showError);
+const opening = kind === "github" ? openRepository() : openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 });
+opening.then(
+  (opened) => void (window.closeDocument = () => opened.close()),
+  (error: unknown) => void (page.status.textContent = `error: ${error instanceof Error ? error.message : String(error)}`),
+);

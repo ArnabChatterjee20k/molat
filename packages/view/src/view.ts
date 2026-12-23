@@ -1,7 +1,8 @@
+import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
-import { contentOf, coversDescribedImage, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
+import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -68,6 +69,12 @@ export interface ViewOptions {
    * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
+  /**
+   * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
+   * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
+   * don't fit at the caret. @molat/elements sets it to read tables with @molat/format.
+   */
+  readonly readPastedText?: (text: string) => readonly Block[] | null;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
 }
@@ -196,7 +203,7 @@ export interface InputHost {
   rectOfSelection(): DOMRect | null;
 }
 
-class View implements EditorView, InputHost {
+class View implements EditorView, InputHost, TaskBoxHost {
   readonly dom: HTMLElement;
   readonly root: HTMLElement;
   readonly controller: EditorController;
@@ -213,6 +220,7 @@ class View implements EditorView, InputHost {
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
+  readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
@@ -256,14 +264,16 @@ class View implements EditorView, InputHost {
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
+    this.#readPastedText = options.readPastedText;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
+    this.#isReadOnly = options.readOnly ?? false;
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
-        blocks: { ...defaultBlockRenderers, ...customBlockRenderers(this.#customBlocks), ...options.blocks },
+        blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
         marks: { ...defaultMarkRenderers, ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
       },
@@ -303,7 +313,6 @@ class View implements EditorView, InputHost {
     }
     this.#listen(element.ownerDocument, "selectionchange", () => this.#onSelectionChange());
     this.#cleanup.push(() => this.#editContext?.detach());
-    this.#isReadOnly = options.readOnly ?? false;
     this.#applyReadOnly();
     if (this.inputMode === "contenteditable") {
       this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
@@ -349,6 +358,7 @@ class View implements EditorView, InputHost {
     if (this.hasFocus()) this.readDOMSelection();
     this.#isReadOnly = isReadOnly;
     this.#applyReadOnly();
+    setTaskBoxesDisabled(this.root, isReadOnly);
     this.syncDOMSelection();
   }
 
@@ -657,6 +667,11 @@ class View implements EditorView, InputHost {
     return this.controller.run(command, args).ok;
   }
 
+  toggleTask(blockId: BlockId): boolean {
+    this.run("toggleChecked", { blockId });
+    return findBlock(this.controller.doc, blockId)?.attrs?.checked === true;
+  }
+
   insertTyped(text: string): void {
     if (!this.run("insertText", { text })) return;
     this.#applyInputRules();
@@ -707,6 +722,10 @@ class View implements EditorView, InputHost {
       return;
     }
     if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html)) return;
+    if (this.#readPastedText && !this.#isCaretInCode()) {
+      const blocks = this.#readPastedText(text);
+      if (blocks && this.run("insertContent", { blocks })) return;
+    }
     // Stops at the first refused command: what follows would land somewhere unintended (or, over a
     // selection the editor won't replace, take its place another way).
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -769,6 +788,7 @@ class View implements EditorView, InputHost {
     if (!isTab && !arrow && !isSelectAll && !isEscape) return false;
     // Read-only there is no caret to see: Tab goes to the next link or control, and arrows scroll.
     if (this.#isReadOnly && (isTab || (arrow && !name.startsWith("Shift-")))) return false;
+    // Also for #selectAllInModel, which runs after this: selectAll widens from the current selection.
     this.readDOMSelection();
     const sel = this.controller.selection;
     const ends = this.mapping.cellEnds(sel);
@@ -1019,8 +1039,6 @@ class View implements EditorView, InputHost {
    */
   #selectAllInModel(event: KeyboardEvent): boolean {
     if ((!this.tree.hasDeferred && !this.#isReadOnly) || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
-    // selectAll widens from the current selection (a table cell first), so read the DOM's in first.
-    this.readDOMSelection();
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
@@ -1089,10 +1107,10 @@ class View implements EditorView, InputHost {
     return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
   }
 
-  /** Whether the browser's copy of a range would lack something: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in. */
+  /** Whether the browser's copy of a range would differ from the document: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
   #needsOwnCopy(range: Range): boolean {
     const coversOwnDrawn = [...this.root.querySelectorAll(this.#ownDrawnBlocks)].some((block) => range.intersectsNode(block));
-    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range);
+    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
   }
 
   /**
