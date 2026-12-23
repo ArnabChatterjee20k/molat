@@ -146,11 +146,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** Fails with `too_deep` when drafts nest more than `maxDepth` levels, checked without recursion. */
 function checkDraftDepth(drafts: readonly Draft[]): void {
-  const stack = drafts.map((draft) => ({ draft, depth: 1 }));
-  while (stack.length) {
-    const { draft, depth } = stack.pop()!;
+  let level = drafts;
+  for (let depth = 1; level.length > 0; depth++) {
     if (depth > maxDepth) throw tooDeep("The document");
-    for (const child of draft.children ?? []) stack.push({ draft: child, depth: depth + 1 });
+    const next: Draft[] = [];
+    for (const draft of level) if (draft.children) append(next, draft.children);
+    level = next;
   }
 }
 
@@ -190,7 +191,8 @@ function anchorTableCells(drafts: readonly Draft[]): void {
       const index = typeof column === "string" && !columnToken.test(column) ? inner.get(column) : undefined;
       if (index !== undefined) draft.attrs = { ...draft.attrs, column: `#${index}` };
     }
-    for (const child of draft.children ?? []) stack.push({ draft: child, tables: depth, columns: inner });
+    // Only a cell, or a block that holds others, has anything to check.
+    for (const child of draft.children ?? []) if (child.children || cellTypes.has(child.type)) stack.push({ draft: child, tables: depth, columns: inner });
   }
 }
 
@@ -212,10 +214,8 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
   const freshId = (): BlockId => {
     for (let attempt = 0; attempt < 1000; attempt++) {
       const id = createId();
-      if (!used.has(id)) {
-        used.add(id);
-        return id;
-      }
+      const { size } = used;
+      if (used.add(id).size > size) return id;
     }
     throw new ReadFailure({
       code: "create_id_failed",
@@ -233,9 +233,12 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
     const token = columns && cellTypes.has(draft.type) && typeof draft.attrs?.column === "string" ? columnToken.exec(draft.attrs.column) : null;
     if (token) {
       const id = columns![Number(token[1])];
-      const entries = Object.entries(draft.attrs!).flatMap(([key, value]): [string, JsonValue][] => (key !== "column" ? [[key, value]] : id !== undefined ? [[key, id]] : []));
-      if (entries.length) block.attrs = Object.fromEntries(entries);
-      else delete block.attrs;
+      if (id !== undefined) block.attrs = { ...draft.attrs, column: id };
+      else {
+        const { column: _column, ...attrs } = draft.attrs!;
+        if (hasAttrs(attrs)) block.attrs = attrs;
+        else delete block.attrs;
+      }
     }
     if (draft.content) block.content = draft.content;
     if (draft.children) {
@@ -348,9 +351,9 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
  * fitted for where it goes: made to fit the draft first, it could be in containers that have no place here, and be lost with them.
  */
 function isUnwrapped(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): boolean {
-  if (!draft.children || hasUnsafeUrl(draft.attrs) || own(schema.blocks, draft.type)?.kind !== "container") return false;
+  if (!draft.children || own(schema.blocks, draft.type)?.kind !== "container") return false;
   const way = wayInto(draft.type, allowed, schema);
-  return !way.isAccepted && way.wrapper === undefined;
+  return !way.isAccepted && way.wrapper === undefined && !hasUnsafeUrl(draft.attrs);
 }
 
 /**
