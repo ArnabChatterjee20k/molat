@@ -20,7 +20,8 @@ test.beforeEach(({ context }) => context.grantPermissions(["clipboard-read", "cl
 async function openWith(page: Page, inputMode: string, blocks: readonly Block[]): Promise<void> {
   await page.goto(`/?input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);
-  await page.evaluate((blocks) => {
+  await page.evaluate((json) => {
+    const blocks = JSON.parse(json) as Block[];
     const editor = window.molatDemo.a;
     const old = editor.doc.blocks.map((block) => block.id);
     const ops = [
@@ -29,7 +30,7 @@ async function openWith(page: Page, inputMode: string, blocks: readonly Block[])
     ];
     const replaced = editor.apply({ ops, actor: editor.actor, addToHistory: false });
     if (!replaced.ok) throw new Error(replaced.error.message);
-  }, blocks);
+  }, JSON.stringify(blocks));
 }
 
 /** Each block of the document: its text, or its type in angle brackets. */
