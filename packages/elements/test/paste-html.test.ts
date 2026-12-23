@@ -168,6 +168,50 @@ describe("pasting tab-separated plain text", () => {
     expect(controller.doc.blocks.map(textOf)).toEqual(["ax\ty\nz\twb"]);
   });
 
+  it("leaves an empty heading a heading, with the lines before the table in it", () => {
+    for (const type of ["heading", "paragraph"]) {
+      const doc: Doc = { blocks: [{ id: "h", type, ...(type === "heading" ? { attrs: { level: 2 } } : {}), content: [] }] };
+      const { element, controller } = mount({ doc, selection: caretAt("h", 0) });
+      paste(element, { "text/plain": `Totals\n${tabbed}` });
+      expect(typesIn(controller.doc).slice(0, 2)).toEqual([type, "table"]);
+      expect(controller.doc.blocks[0]).toEqual({ ...doc.blocks[0], content: [{ text: "Totals" }] });
+      expect(controller.run("undo").ok).toBe(true);
+      expect(controller.doc).toEqual(doc);
+    }
+  });
+
+  it("goes into an empty caption as one line", () => {
+    const table = anchoredTable([["x", "y"]]);
+    const doc: Doc = { blocks: [{ ...table, children: [{ id: "cap", type: "table_caption", content: [] }, ...table.children!] }] };
+    const { element, controller } = mount({ doc, selection: caretAt("cap", 0) });
+    paste(element, { "text/plain": `Totals\n${tabbed}` });
+    const caption = controller.doc.blocks[0]!.children!.find((block) => block.type === "table_caption")!;
+    expect(textOf(caption).split(/\s+/).filter(Boolean)).toEqual(["Totals", "Name", "Team", "Ann", "Editor"]);
+  });
+
+  it("keeps a table of thousands of rows, and says so when one is too large to be a table", () => {
+    const rows = (count: number, columns: number) => Array.from({ length: count }, (_, i) => Array.from({ length: columns }, (_, j) => `${i}.${j}`).join("\t")).join("\n");
+    const large = mount();
+    paste(large.element, { "text/plain": rows(3000, 2) });
+    expect(cellBlocks(large.controller.doc.blocks[1]!)).toHaveLength(6000);
+    expect(pasteNotice(large.element).textContent).toBe("");
+    // More cells than a table may have; then more blocks than one paste may insert.
+    for (const text of [rows(2100, 10), rows(1500, 10)]) {
+      const { element, controller } = mount();
+      paste(element, { "text/plain": text });
+      expect(controller.doc.blocks.map(textOf)).toEqual(`ab${text}`.split("\n"));
+      expect(pasteNotice(element).textContent).toContain("as plain text");
+    }
+  });
+
+  it("says nothing about long indented text, which is no table", () => {
+    const { element, controller } = mount();
+    const text = "{\n\ta\n\tb\n}\n".repeat(5_100);
+    paste(element, { "text/plain": text });
+    expect(controller.doc.blocks).toHaveLength(20_401);
+    expect(pasteNotice(element).textContent).toBe("");
+  });
+
   it("stays lines when it isn't a table, or is one too large", () => {
     for (const text of ["x\ty", "if (x) {\n\tone();\n\ttwo();\n}", `${"a\t".repeat(1100)}\n`.repeat(2)]) {
       const { element, controller } = mount();
