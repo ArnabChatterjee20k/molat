@@ -152,6 +152,8 @@ block always stays in its text. Moving a block never touches its text.
   it deleted text:
   - where its range ends, there is a marker the edit wrote itself;
   - a value it writes that goes on after that has such an end too, where that value stopped before.
+  - where it deleted a marker and the value goes on, its own marker stands behind the deleted one. Someone else can
+    have ended an earlier value just before that marker, counting on it to start the next (#931).
 
   The text reads the same, and clients from before #788 read it the same way. They still write the old way, so
   formatting can spread when one of them takes part. Text it has spread to in a stored document can't be
