@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type Operation, type Point, type SchemaSpec, type TextRun, type Transaction } from "@molat/engine";
+import { defaultSchemaSpec, MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type InlineAtom, type Mark, type Operation, type Point, type SchemaSpec, type TextRun, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   attrsFromStored,
@@ -31,6 +31,10 @@ import {
   readSortsByText,
   readSuggestion,
   isJoined,
+  isRemovedContainer,
+  isChildAllowed,
+  hasOwnContent,
+  markRemoved,
   readStoredText,
   readTextPlace,
   readType,
@@ -54,7 +58,7 @@ import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed,
 import { mayMoveFormatEnds, ownFormatEnds } from "./format-ends.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
-import { comesBefore, createPlacer, isSameKey, type Placement, type Placer, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
+import { comesBefore, createPlacer, firstKeyOf, isSameKey, type Placement, type Placer, type RemovedContainers, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
 import { ComposedEdit } from "./composed-edit.ts";
 import { claimantOf, homesOf, isLoose, type LooseText, type StoredText } from "./joined-text.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, joinEmbed, isPlainRetain, joinedRetains, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
@@ -344,10 +348,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** Where each block shows text that no entry claims (see joined-text.ts). */
   let homes = new Map<BlockId, TextPlace>();
   const isHiddenJoin = (id: BlockId): boolean => isJoined(storedEntries.get(id)) && !homes.has(id);
-  /** The stored blocks. One joined into another counts only while it shows text of its own. */
+  const isGone = (id: BlockId): boolean => isHiddenJoin(id) || isRemovedContainer(storedEntries.get(id));
+  /** The stored blocks, without removed containers. One joined into another counts only while it shows text of its own. */
   const entries = {
-    get: (id: BlockId): Y.Map<unknown> | undefined => (isHiddenJoin(id) ? undefined : storedEntries.get(id)),
-    has: (id: BlockId): boolean => storedEntries.has(id) && !isHiddenJoin(id),
+    get: (id: BlockId): Y.Map<unknown> | undefined => (isGone(id) ? undefined : storedEntries.get(id)),
+    has: (id: BlockId): boolean => storedEntries.has(id) && !isGone(id),
     set: (id: BlockId, entry: Y.Map<unknown>): void => void storedEntries.set(id, entry),
     delete: (id: BlockId): void => storedEntries.delete(id),
     keys: (): IterableIterator<BlockId> => storedEntries.keys(),
@@ -378,6 +383,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   // Every stored block, shown or not.
   const positions = new Map<BlockId, StoredPosition>();
+  /** Where the removed containers were (see placement.ts). */
+  const removedPlaces = new Map<BlockId, StoredPosition>();
+  /** Those of them that blocks were stored under. */
+  const occupied = new Set<BlockId>();
   const storedChildren = new Map<BlockId | null, Set<BlockId>>();
   const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
   /** The type and attrs the editor shows, for the blocks it shows in another form than stored. */
@@ -415,7 +424,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // A peer can put anything in the map; only Y.Texts hold content.
     if (text instanceof Y.Text) register(key, text, SegmentedText.from(readContent(text, currentReviewIndex())));
   }
-  const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id);
+  const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id) ?? removedPlaces.get(id);
   /** Stored blocks whose kind is missing or not their type's: what they hold decides it (see `kindByContent`). */
   const inDoubt = new Set<BlockId>();
   const noteKind = (id: BlockId): void => {
@@ -436,9 +445,44 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const refused = new Set<BlockId>();
   const canHoldBlocks = (id: BlockId): boolean => kindNow(id) === "container";
   const needsStoredChild = (id: BlockId): boolean => entries.has(id) && canHoldBlocks(id) && isContainerType(readType(entries.get(id)!), options.schema);
+  /** The blocks stored right under a removed container: put there by someone who didn't know. */
+  const strays = (): BlockId[] => {
+    const found: BlockId[] = [];
+    for (const id of occupied) {
+      const below = storedChildren.get(id);
+      if (below === undefined || below.size === 0) occupied.delete(id);
+      else for (const child of below) found.push(child);
+    }
+    return found;
+  };
+  /** The removed containers that give those blocks their place: the ones they are in, and those around them. */
+  const placesOfStrays = (): Set<BlockId> => {
+    const found = new Set(occupied);
+    for (const id of found) {
+      const parent = removedPlaces.get(id)?.parent;
+      if (parent !== undefined && parent !== null && removedPlaces.has(parent)) found.add(parent);
+    }
+    return found;
+  };
+  const removedContainers: RemovedContainers = {
+    has: (id) => removedPlaces.has(id),
+    strays,
+    hasContent: (id) => hasOwnContent(kindNow(id), typeAndAttrsOf(id).type, segmentOf(id)?.segment.length ?? 0, options.schema),
+    takes: (holder, id) => isChildAllowed(options.schema ?? defaultSchemaSpec, typeAndAttrsOf(holder).type, typeAndAttrsOf(id).type),
+  };
+  const setRemovedPlace = (id: BlockId, position: StoredPosition | undefined): void => {
+    occupied.delete(id);
+    if (position === undefined) {
+      // One that is back sorts by its own key again.
+      if (removedPlaces.delete(id)) shownAfter.delete(id);
+      return;
+    }
+    removedPlaces.set(id, position);
+    if ((storedChildren.get(id)?.size ?? 0) > 0) occupied.add(id);
+  };
   /** A placer over the stored state as it is now (make a new one after any change to it). */
   const placerOfStored = (): Placer =>
-    createPlacer(positionOf, (parent) => storedChildren.get(parent) ?? [], needsStoredChild, canHoldBlocks);
+    createPlacer(positionOf, (parent) => storedChildren.get(parent) ?? [], needsStoredChild, canHoldBlocks, removedPlaces.size === 0 ? undefined : removedContainers);
   // The tree as the editor's Doc has it: placement and sorted siblings of every shown block.
   const shownParent = new Map<BlockId, BlockId | null>();
   const shownSibling = new Map<BlockId, Sibling>();
@@ -604,6 +648,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     let siblings = storedChildren.get(position.parent);
     if (siblings === undefined) storedChildren.set(position.parent, (siblings = new Set()));
     siblings.add(id);
+    if (position.parent !== null && removedPlaces.has(position.parent)) occupied.add(position.parent);
   };
 
   /** Blocks read with a key missing while the Y.Doc held updates back: read again once it holds none. */
@@ -615,6 +660,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const entry = entries.get(id);
     readWhileWaiting.delete(id);
     refused.delete(id);
+    const stored = storedEntries.get(id);
+    if (!isRemovedContainer(stored)) setRemovedPlace(id, undefined);
+    else if (stored.has(field.parent) || !isHoldingUpdates()) setRemovedPlace(id, stored.has(field.parent) && isBlockId(id) ? { parent: readParent(stored), order: readOrder(stored) } : undefined);
     // A peer can put anything in the map; only Y.Maps are blocks.
     if (!(entry instanceof Y.Map)) return setStored(id, undefined);
     if (!isBlockId(id)) {
@@ -797,14 +845,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /** Whether the schema lets a block of `parentType` (null: the top level) hold a `childType`. Types it doesn't know hold and go anywhere. */
-  const allowsChild = (parentType: string | null, childType: string): boolean => {
-    const blocks = options.schema?.blocks;
-    if (blocks === undefined || !Object.hasOwn(blocks, childType)) return true;
-    if (parentType === null) return options.schema!.topLevel.includes(childType);
-    if (!Object.hasOwn(blocks, parentType)) return true;
-    const allowed = blocks[parentType]!.children;
-    return allowed === undefined || allowed.includes(childType);
-  };
+  const allowsChild = (parentType: string | null, childType: string): boolean => isChildAllowed(options.schema, parentType, childType);
 
   const hasShownChild = (id: BlockId): boolean => (childrenOf.get(id)?.length ?? 0) > 0;
 
@@ -909,13 +950,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** The key a stored block sorts by among its siblings. */
   const sortKeyOf = (id: BlockId): SortKey => (shownAfter.has(id) ? sharedKeyOf(id) : ownKeyOf(id));
-  const ownKeyOf = (id: BlockId): string => textSortKey.get(id) ?? positions.get(id)?.order ?? "";
+  const ownKeyOf = (id: BlockId): string => textSortKey.get(id) ?? positionOf(id)?.order ?? "";
   /** The keys of blocks shown after another, and of those others, kept so that all blocks after one share its key. */
   const sharedKeys = new Map<BlockId, SharedKey>();
   const sharedKeyOf = (id: BlockId): SharedKey => {
     const other = shownAfter.get(id);
     const after = other === undefined ? undefined : sharedKeyOf(other);
-    const order = other === undefined ? ownKeyOf(id) : (positions.get(id)?.order ?? "");
+    const order = other === undefined ? ownKeyOf(id) : (positionOf(id)?.order ?? "");
     const known = sharedKeys.get(id);
     if (known !== undefined && known.after === after && known.order === order) return known;
     const key: SharedKey = { order, after };
@@ -1119,9 +1160,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   toReview.clear();
   const initialPlacer = placerOfStored();
   for (const key of sharedTexts.keys()) resortText(key, placedParentIn(initialPlacer));
-  for (const id of positions.keys()) {
+  for (const id of [...positions.keys(), ...placesOfStrays()]) {
     const placement = initialPlacer.placementOf(id);
-    if (placement.isShown && placement.after !== undefined) shownAfter.set(id, placement.after);
+    if (placement.after !== undefined) shownAfter.set(id, placement.after);
   }
   for (const id of positions.keys()) {
     const placement = initialPlacer.placementOf(id);
@@ -1310,22 +1351,27 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return segmentOf(id)!;
   };
 
+  /** Whether a block is shown in the place of the removed container it is stored under. */
+  const isStray = (id: BlockId): boolean => shownAfter.has(id) && removedPlaces.has(positions.get(id)?.parent ?? "");
+
   /**
    * Order key for a new block at `index` among `parent`'s children. Re-keys siblings when nothing
    * fits: keys that collide, keys a peer wrote that are not order keys (they read as "", so they
    * sort first; see `readOrder`), and those of blocks shown after the one they are stored under,
-   * which are then stored where they are shown.
+   * which are then stored where they are shown. A block in a removed container's place counts as having that
+   * one's key: it stays stored in it if it can, so undo can bring both back together.
    */
   const keyAt = (parent: BlockId | null, index: number): string => {
     const list = siblingsOf(parent);
+    const orderAt = (i: number): SortKey | undefined => (list[i] === undefined ? undefined : isStray(list[i]!.id) ? firstKeyOf(list[i]!.order) : list[i]!.order);
     let start = index;
-    while (start > 0 && !isOrderKey(list[start - 1]!.order)) start--;
-    const before = list[start - 1];
+    while (start > 0 && !isOrderKey(orderAt(start - 1))) start--;
+    const before = orderAt(start - 1);
     let end = index;
-    while (list[end] !== undefined && (!isOrderKey(list[end]!.order) || (before !== undefined && list[end]!.order === before.order))) end++;
+    while (list[end] !== undefined && (!isOrderKey(orderAt(end)) || orderAt(end) === before)) end++;
     // Both are order keys: the loops above end at one.
-    const lower = (before?.order as string | undefined) ?? null;
-    let upper = (list[end]?.order as string | undefined) ?? null;
+    const lower = (before as string | undefined) ?? null;
+    let upper = (orderAt(end) as string | undefined) ?? null;
     // Keys between two long ones can all be as long. Re-keying every block up to the last gives short ones.
     if (lower !== null && upper !== null && (end - start) * Math.min(lower.length, upper.length) > longestRekey) {
       end = list.length;
@@ -1350,15 +1396,21 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return keys[index - start]!;
   };
 
-  /**
-   * Stores a block that is shown after the one it is stored under where it is shown, and so the blocks
-   * shown after `id`: before a local change that would take them along, or away.
-   */
+  /** Stores a block that is shown after the one it is stored under where it is shown. */
+  const storeWhereShown = (id: BlockId): void => {
+    const parent = shownParent.get(id)!;
+    // Re-keys it, and the blocks beside it that have no key of their own. One with its removed container's key can keep that.
+    const order = keyAt(parent, indexOfShown(id));
+    if (!shownAfter.delete(id)) return;
+    settleCycleAround(id);
+    writePosition(entries.get(id)!, parent, order);
+    setStored(id, { parent, order });
+    shownSibling.get(id)!.order = order;
+  };
+
+  /** Does that for `id` and the blocks shown after it: before a local change that would take them along, or away. */
   const settlePlaceAround = (id: BlockId): void => {
-    for (const other of [id, ...(storedChildren.get(id) ?? [])]) {
-      // A new key at its place re-keys it and the blocks beside it that have no key of their own.
-      if (shownAfter.has(other) && shownParent.has(other)) keyAt(shownParent.get(other)!, indexOfShown(other));
-    }
+    for (const other of [id, ...(storedChildren.get(id) ?? [])]) if (shownAfter.has(other) && shownParent.has(other)) storeWhereShown(other);
   };
 
   /** The last (or first) shown text block with a segment in a block's subtree, in reading order. */
@@ -1471,6 +1523,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** Writes a block's entry, and its children. A text block's segment must already exist at `textPlace`. */
   const writeEntry = (block: Block, parent: BlockId | null, order: string, textPlace: TextPlace | undefined, storesType = true): void => {
+    // Undo brings a removed container back: what others put in it meanwhile is in it again (see `strays`).
+    const isBack = removedPlaces.has(block.id);
+    if (isBack) {
+      setRemovedPlace(block.id, undefined);
+      for (const child of storedChildren.get(block.id) ?? []) storedOtherwise.add(child);
+    }
     if (entries.has(block.id)) {
       if (shownParent.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
@@ -1500,7 +1558,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // hides (past MAX_BLOCK_DEPTH) stay, and so do those that were hidden when the block was
     // removed (see keptHidden); revealBelow shows them here if placement now does.
     const leftovers = [...(storedChildren.get(block.id) ?? [])].filter((stored) => !shownParent.has(stored) && !keptHidden.has(stored));
-    if (leftovers.length === 0) return;
+    if (leftovers.length === 0 || isBack) return;
     const placer = placerOfStored();
     for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) dropHidden(stored);
   };
@@ -1646,6 +1704,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const removeBlock = (id: BlockId, isJoin = false): void => {
     entryOf(id);
     const staysStored = isStoredEmpty(id);
+    const keptPlaces: [BlockId, StoredPosition][] = [];
     for (const removed of shownSubtree(id).reverse()) {
       if (!staysStored) {
         for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
@@ -1653,13 +1712,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         clearText(removed, isJoin ? "copied" : "gone");
         noteWaitingType(removed);
         const entry = storedEntries.get(removed)!;
+        const kind = kindNow(removed);
         if (isJoin && readKind(entry) === "text") entry.set(field.joined, true);
-        else entries.delete(removed);
+        else if (kind === "container" && readKind(entry) === "container") {
+          markRemoved(entry);
+          keptPlaces.push([removed, { parent: readParent(entry), order: readOrder(entry) }]);
+        } else entries.delete(removed);
       }
       unplace(removed);
       if (!staysStored) setStored(removed, undefined);
       childrenOf.delete(removed);
     }
+    for (const [removed, position] of keptPlaces) setRemovedPlace(removed, position);
   };
 
   /** The Y.Text ranges of the content in [from, to) of a segment, each with its formatting. */
@@ -1817,8 +1881,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     edit(former.shared, [{ retain: former.shared.segments.startOf(former.segment) }, boundary, ...copy, { delete: 1 }]);
   };
 
+  /** Before a local change to a block shown in a removed container's place, or below one: it is stored where it is shown. */
+  const settleStray = (id: BlockId): void => {
+    for (let at: BlockId | null = shownParent.has(id) ? id : null; at !== null; at = shownParent.get(at) ?? null) {
+      if (isStray(at)) storeWhereShown(at);
+    }
+  };
+
   const applyOne = (op: Operation): void => {
     entriesChange();
+    if (occupied.size > 0) for (const id of blockIdsNamedBy(op)) settleStray(id);
     switch (op.type) {
       case "insert_inline": {
         const { shared, segment } = textSegment(op.blockId);
@@ -2580,6 +2652,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const rootsBefore = siblingsOf(null).length;
     // What a block holds can decide its kind, and the change can have altered that.
     for (const id of inDoubt) if (isKindChanged(id)) storedOtherwise.add(id);
+    if (occupied.size > 0 && !ops.every(isTextOperation)) for (const id of strays()) storedOtherwise.add(id);
     // The change can have made room for loose text, or taken it.
     for (const id of settleHomes(ops.flatMap(blockIdsNamedBy).map(wellFormed))) storedOtherwise.add(id);
     // As for a peer's change of their types: they can also be hidden now, or no longer fit.
@@ -2754,7 +2827,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
       const id = event.path[0];
       if (typeof id !== "string" || !(event instanceof Y.YMapEvent) || event.path.length !== 1) continue;
-      if (event.keysChanged.has(field.parent) || event.keysChanged.has(field.order) || event.keysChanged.has(field.sortsByText) || event.keysChanged.has(field.joined) || event.keysChanged.has(field.kind)) structural.add(id);
+      if (event.keysChanged.has(field.parent) || event.keysChanged.has(field.order) || event.keysChanged.has(field.sortsByText) || event.keysChanged.has(field.joined) || event.keysChanged.has(field.removed) || event.keysChanged.has(field.kind)) structural.add(id);
       if (event.keysChanged.has(field.type) || event.keysChanged.has(field.attrs)) retyped.add(id);
       if (event.keysChanged.has(field.suggestion)) resuggested.add(id);
       if (event.keysChanged.has(field.boundary) || event.keysChanged.has(field.text)) touched.add(id);
@@ -2889,7 +2962,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     for (const id of previousPlaces.keys()) {
       if (!entries.has(id) && shownParent.has(id)) goneForms.set(id, { type: shownTypeOf(id).type, text: limitedTexts.get(id) });
-      if (positions.has(id) || entries.has(id) || refused.has(id)) readStored(id);
+      if (positions.has(id) || storedEntries.has(id) || refused.has(id) || removedPlaces.has(id)) readStored(id);
     }
     // A block whose new parent waits keeps its last place only while its type may be there: its new
     // type, or its last parent's, can land first. Otherwise it is not placed, as `readDoc` has it,
@@ -3032,7 +3105,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // once per block from its parent's (see createPlacer).
     const next = new Map<BlockId, Placement>();
     const childless = [...retyped].filter((id) => (storedChildren.get(id)?.size ?? 0) === 0 && !places.has(id));
-    const queue = [...structural, ...hoisted, ...affectedParents, ...childless, ...inDoubt];
+    // Where a block in a removed container shows depends on the blocks around that, and whether it does on what is in it.
+    const canChangePlaces = (): boolean => {
+      if (structural.size > 0 || retyped.size > 0) return true;
+      for (const [id, before] of previousPlaces) if (before?.token !== places.get(id)?.token) return true;
+      for (const [key, before] of textsBefore) {
+        const segments = sharedTexts.get(key)?.segments;
+        for (const [token, segment] of before) if ((segment?.length ?? 0) === 0 !== ((segments?.segmentOf(token)?.length ?? 0) === 0)) return true;
+      }
+      return false;
+    };
+    const reconsidered = occupied.size > 0 && canChangePlaces() ? [...strays(), ...placesOfStrays()] : [];
+    const queue = [...structural, ...hoisted, ...affectedParents, ...left, ...childless, ...inDoubt, ...reconsidered];
     const placer = placerOfStored();
     // A cycle's members are queued once, not once for every block below the cycle.
     const queuedCycles = new Set<readonly BlockId[]>();
@@ -3064,7 +3148,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // A block that appears, disappears or moves can leave its parents without shown children,
       // or give them one (they are shown only while one of their children is).
       if (shownParent.has(id) !== placement.isShown || (placement.isShown && shownParent.get(id) !== placement.parent)) {
-        for (const parent of [positions.get(id)?.parent, shownParent.get(id)]) if (parent !== undefined && parent !== null && !next.has(parent)) queue.push(parent);
+        for (const parent of [positions.get(id)?.parent, shownParent.get(id), placement.isShown ? placement.parent : null]) if (parent !== undefined && parent !== null && !next.has(parent)) queue.push(parent);
       }
       // Blocks stored under one that can't hold them follow it wherever it goes.
       const below = storedChildren.get(id);
@@ -3078,7 +3162,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const [id, placement] of next) {
       if (placement.isShown && placement.parent === null && placement.after === undefined && positions.get(id)?.parent !== null) hoisted.add(id);
       else hoisted.delete(id);
-      if (placement.isShown && placement.after !== undefined) shownAfter.set(id, placement.after);
+      if (placement.after !== undefined) shownAfter.set(id, placement.after);
       else shownAfter.delete(id);
     }
 
@@ -3104,7 +3188,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
     }
 
-    for (const id of shownAfter.keys()) {
+    // Typing changes nobody's place.
+    if (next.size > 0 || resorted.size > 0) for (const id of shownAfter.keys()) {
       if (!next.has(id) && shownSibling.has(id) && !isSameKey(shownSibling.get(id)!.order, sortKeyOf(id))) next.set(id, placer.placementOf(id));
     }
 
@@ -3343,7 +3428,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     ops.push(...settleAwaitingTypes());
     for (const [segment, pieces] of rebuilt) {
       const { boundary } = segment;
-      if (boundary === null || isShownSegment(segment)) continue;
+      if (boundary === null || (isShownSegment(segment) && !isStray(boundary.block))) continue;
       let offset = 0;
       for (const piece of pieces) {
         const from = piece.origin?.segment.boundary?.block;
@@ -3366,7 +3451,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * Text that was shown until a remote change and is now in the segment of a block that isn't, from
    * `offset` on. A join deletes what lies between the two blocks' texts. When someone split a removed
    * block there at the same moment, their boundary is still in the way: the joined text is behind it,
-   * in a block that went with the rest (#787).
+   * in a block that went with the rest (#787), or is shown in a removed container's place (#775).
    */
   let strayTexts: { readonly key: string; readonly token: string; readonly offset: number }[] = [];
   const returnStrayText = (): void => {
@@ -3375,12 +3460,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const { key, token, offset } of found) {
       const shared = sharedTexts.get(key);
       const segment = shared?.segments.segmentOf(token);
-      if (shared === undefined || segment === undefined || isShownSegment(segment) || offset > segment.length) continue;
+      if (shared === undefined || segment === undefined || offset > segment.length) continue;
+      const isShown = isShownSegment(segment);
+      if (isShown && !isStray(segment.boundary!.block)) continue;
       const { segments, text } = shared;
       let ordinal = segments.ordinal(segment) - 1;
-      while (ordinal >= 0 && !isShownSegment(segments.at(ordinal)!)) ordinal--;
+      let isJoinedAcross = segment.joined.length > 0;
+      while (ordinal >= 0 && !isShownSegment(segments.at(ordinal)!)) {
+        const between = segments.at(ordinal)!.boundary?.block;
+        isJoinedAcross &&= between !== undefined && removedPlaces.has(positions.get(between)?.parent ?? "");
+        ordinal--;
+      }
       const before = segments.at(ordinal);
       if (ordinal < 0 || before === undefined) continue;
+      // In a removed container's place it stays, unless it was joined into the block before: that join also deleted
+      // the boundaries it saw in between, where removing a block keeps them.
+      if (isShown && !isJoinedAcross) continue;
       // As a join does: what lies between goes, with what was typed in blocks that are gone.
       const from = segments.startOf(before) + before.size;
       // Not one of this binding's own transactions: the editor hears of it like of any other change.
