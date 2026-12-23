@@ -36,6 +36,7 @@ import {
   type PeopleWritten,
   type WrittenComment,
 } from "./review.ts";
+import { withBlockSuggestionsOnText } from "./suggested-blocks.ts";
 import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
@@ -57,8 +58,8 @@ export interface DocxExportOptions {
   readonly threads?: readonly DocxThread[];
   /**
    * Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected,
-   * "accepted" as if all were accepted. "markup" writes suggested text as tracked changes, and blocks where they are
-   * now, whatever is suggested for them.
+   * "accepted" as if all were accepted. "markup" writes suggested text as tracked changes, with the text of new and
+   * removed blocks. Splits, joins, moves and type changes have none yet (#598): those blocks are written as they are now.
    */
   readonly suggestionsAs?: SuggestionsMode;
   /** When each suggestion was made, written with `suggestionsAs: "markup"` as the date of its tracked changes. `SuggestionDetailsStore.list()` returns these. */
@@ -151,7 +152,8 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
       annotationCount: 0,
     },
   };
-  const blocks = withNestingCapped(doc.blocks);
+  const capped = withNestingCapped(doc.blocks);
+  const blocks = suggestionsAs === "markup" ? withBlockSuggestionsOnText(capped) : capped;
   await loadImages(blocks, ctx, options.loadImage ?? fromDataUrl);
   const parts = writeDocxParts({ ...doc, blocks }, ctx);
 

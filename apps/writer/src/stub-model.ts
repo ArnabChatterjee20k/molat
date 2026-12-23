@@ -99,7 +99,7 @@ function styleOf(skill: Skill): StubStyle {
   return { fixes: stubFixes, closing: `Written to the "${skill.name}" guide.${learned}`, rewriteLead: "Put simply, " };
 }
 
-const blockIdOfLine = /<!--\s*b:(?:[A-Za-z0-9_-]+\/)*([A-Za-z0-9_-]+)\s*-->\s*$/;
+const blockIdOfLine = /<!--\s*b:(?:[A-Za-z0-9_-]+\/)*([A-Za-z0-9_-]+)(?:\s+suggestion[^<>]*)?\s*-->\s*$/;
 
 /** The canned check: every known slip found once in a block of the Markdown it is shown, as the JSON answer a model gives. With skills, each skill's slips and wording; the edit names the skill. */
 export function stubCheckAnswer(markdown: string, skills: readonly Skill[] = []): string {

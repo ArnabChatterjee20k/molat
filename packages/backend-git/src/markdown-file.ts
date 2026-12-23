@@ -10,6 +10,7 @@ export interface MarkdownFileReadOptions {
   readonly maxLength: number;
   /** The most parsing work the file may need (`maxWork` of `fromMarkdown`). */
   readonly maxWork: number;
+  /** Whether pending suggestions and comment anchors are read from the file. Default true: a save writes them, and a load must not lose them. */
   readonly keepReviewMarks?: boolean;
 }
 
@@ -17,7 +18,7 @@ function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Resul
   return fromMarkdown(markdown, options.schema, {
     maxLength: options.maxLength,
     maxWork: options.maxWork,
-    ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
+    keepReviewMarks: options.keepReviewMarks !== false,
   });
 }
 
