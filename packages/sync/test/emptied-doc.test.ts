@@ -466,9 +466,11 @@ const step = fc.record({
 const isHolding = (ydoc: Y.Doc): boolean => ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null;
 
 describe("editors that keep emptying a small document", () => {
-  it("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same", () => {
-    let emptiedTimes = 0;
-    let editsWhileHeld = 0;
+  // The parts share the runs, so each has a time limit of its own. What must have come up is counted over all of them.
+  const parts = [1, 2, 3];
+  let emptiedTimes = 0;
+  let editsWhileHeld = 0;
+  it.each(parts)("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same, part %s", (part) => {
     fc.assert(
       fc.property(fc.boolean(), fc.array(step, { maxLength: 40 }), (startsEmptied, steps) => {
         const { sides } = startsEmptied ? emptied(3) : open([p("a", "one"), p("b", "two")], 3);
@@ -521,8 +523,9 @@ describe("editors that keep emptying a small document", () => {
         for (const { editor } of sides) expect(editor.doc).toEqual(sides[0]!.editor.doc);
         expect(sides.map(({ ydoc }) => ydoc.clientID)).toEqual(clients);
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / parts.length) },
     );
+    if (part !== parts.length) return;
     expect(emptiedTimes).toBeGreaterThan(0);
     expect(editsWhileHeld).toBeGreaterThan(0);
   });

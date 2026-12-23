@@ -112,6 +112,48 @@ describe("suggestion marks", () => {
     expect(el.querySelector('[data-block-id="p"]')!.innerHTML).toMatch(/^<del [^>]*>old<\/del><ins [^>]*>new<\/ins>$/);
   });
 
+  it("names authors as the app knows them, else by id, and again when it knows more", () => {
+    const names = new Map([["u-1", "Ada Lovelace"], ["bot", "Writer"]]);
+    const lookup = (author: Actor) => names.get(author.id);
+    const editor = createEditor({
+      doc: docOf(
+        para([{ text: "a", marks: [insertion({ kind: "user", id: "u-1" })] }, { text: "b", marks: [deletion({ kind: "agent", id: "bot", model: "m-1" })] }, { text: "c", marks: [insertion({ kind: "user", id: "u-2" }, "s2")] }]),
+        { id: "q", type: "paragraph", content: [{ text: "gone" }], suggestion: { kind: "remove", suggestion: "s3", author: { kind: "user", id: "u-2" } } },
+      ),
+    });
+    const el = document.createElement("div");
+    document.body.append(el);
+    view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, authorNames: lookup });
+    const described = () => [...el.querySelectorAll("[data-suggestion], [data-block-suggestion]")].map((each) => each.getAttribute("aria-description")!.split(" by ")[1]);
+    expect(described()).toEqual(["Ada Lovelace", "Writer (m-1)", "u-2", "u-2"]);
+    const elements = [...el.querySelectorAll("*")];
+
+    names.set("u-2", "Grace Hopper");
+    view.setAuthorNames(lookup);
+    expect(described()).toEqual(["Ada Lovelace", "Writer (m-1)", "Grace Hopper", "Grace Hopper"]);
+    // Nothing is drawn again: the caret and a composition stay.
+    expect([...el.querySelectorAll("*")]).toEqual(elements);
+    // Text drawn later has the names too.
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "x" }] }], actor: editor.actor });
+    expect(described()).toEqual(["Ada Lovelace", "Writer (m-1)", "Grace Hopper", "Grace Hopper"]);
+
+    view.setAuthorNames(null);
+    expect(described()).toEqual(["u-1", "bot (m-1)", "u-2", "u-2"]);
+  });
+
+  it("cuts and cleans a name, and shows the id for one that is blank, not text, or can't be found", () => {
+    const { el, view } = mount(docOf(para([{ text: "new", marks: [insertion()] }])));
+    const shown = (names: () => unknown) => {
+      view.setAuthorNames(names as () => string);
+      return el.querySelector("ins")!.getAttribute("aria-description")!.replace("Suggested insertion by ", "");
+    };
+    expect(shown(() => " Ada\n\u202eLovelace ")).toBe("Ada Lovelace");
+    expect(shown(() => "n".repeat(500_000))).toBe(`${"n".repeat(79)}…`);
+    expect(shown(() => `"><img src=x>`)).toBe(`"><img src=x>`);
+    for (const none of [() => "  ", () => 7, () => null, () => { throw new Error("offline"); }]) expect(shown(none)).toBe("Ada");
+    expect(el.querySelector("img")).toBeNull();
+  });
+
   it("renders text from the document as text, whatever the author's name holds", () => {
     const hostile = [`<script>alert(1)</script>`, `"><img src=x onerror=alert(1)>`, `a'b"c&amp;d`];
     for (const name of hostile) {

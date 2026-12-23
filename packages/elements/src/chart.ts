@@ -1,9 +1,9 @@
-import { type ChartHover, ChartError, fetchChartData, parseChartDataFile, type ChartDataFile, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
+import { type ChartHover, type ChartType, chartSizeIn, ChartError, fetchChartData, parseChartDataFile, type ChartDataFile, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
 import type { Attrs } from "@molat/engine";
 import { define, setMarkup } from "./editor-element.ts";
 
 const STYLE = `
-:host { display: block; color-scheme: light dark; }
+:host { display: block; }
 :host([hidden]) { display: none; }
 /* In the editor: a gutter around the chart that isn't a control, so a click there selects the block. Layout doesn't move. */
 :host([data-block-id]) { padding: 6px; margin: -6px; border-radius: 10px; cursor: default; }
@@ -35,6 +35,8 @@ const STYLE = `
 .source-note { margin: 0 0 6px; padding: 6px 10px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 6px; font-size: 13px; }
 .source-note[hidden] { display: none; }
 .message { margin: 0; padding: 12px 14px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 8px; font-size: 14px; }
+/* Slides leave "Show data" out. */
+details:not([hidden]) { display: var(--molat-chart-data-display, block); }
 details { margin-top: 8px; font-size: 14px; }
 summary { cursor: pointer; width: fit-content; padding: 4px 0; }
 summary:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 2px; }
@@ -53,8 +55,8 @@ let chartCount = 0;
 /** Sent (bubbling, composed) when the person asks to edit the chart: the Edit chart button, or Enter on the focused chart. */
 export const CHART_EDIT_EVENT = "molat-chart-edit";
 
-/** A colour from the chart's own palette or spec (always #rrggbb); anything else is not used for styling. */
-const isHexColor = (value: string | undefined): value is string => value !== undefined && /^#[0-9a-f]{3,8}$/i.test(value);
+/** A colour from the chart's own palette or spec: #rrggbb, or a light-dark() pair of them. Anything else is not used for styling. */
+const isChartColor = (value: string | undefined): value is string => value !== undefined && /^(?:#[0-9a-f]{6}|light-dark\(#[0-9a-f]{6}, #[0-9a-f]{6}\))$/i.test(value);
 
 /** Whether a point (in the chart's own units) is over a mark: inside its sector, or inside its box with a little room. */
 function isOverMark(mark: HoverMark, x: number, y: number): boolean {
@@ -120,8 +122,9 @@ export class MolatChart extends ElementBase {
   #lastSourceTable: Table | null = null;
   /** What fetching the chart's attached data file gave, for the file the chart has now. */
   #file: ChartElementFile = null;
-  #scheme: MediaQueryList | null = null;
-  readonly #schemeChanged = () => this.#draw();
+  /** The block's CSV as last read. */
+  #inline: { readonly csv: string; readonly table: Table } | null = null;
+  #frame: { readonly width: number; readonly height: number } | null = null;
   #hover: ChartHover | null = null;
   #size = { width: 1, height: 1 };
   /** The column or mark the keyboard is on, or -1. */
@@ -186,6 +189,19 @@ export class MolatChart extends ElementBase {
   }
 
   /**
+   * The space the chart has on a slide, in CSS pixels: it is drawn to fill it, on the slide's own
+   * background. Null (the default) draws the chart at its own shape, as wide as its container.
+   */
+  get frame(): { readonly width: number; readonly height: number } | null {
+    return this.#frame;
+  }
+
+  set frame(frame: { readonly width: number; readonly height: number } | null) {
+    this.#frame = frame;
+    this.#draw();
+  }
+
+  /**
    * What reading the chart's source table gave (see `readChartSource`). While it is "ok" the chart
    * draws that table; otherwise it keeps the last data it drew, with a note saying why. The editor
    * sets this when the block has a `source` attr and sets null when it has none.
@@ -204,15 +220,11 @@ export class MolatChart extends ElementBase {
 
   connectedCallback(): void {
     this.#markEditable();
-    this.#scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
-    this.#scheme?.addEventListener?.("change", this.#schemeChanged);
     if (this.#file === null && dataFileOf(this.#attrs.file)) this.#drawn = "";
     this.#draw();
   }
 
   disconnectedCallback(): void {
-    this.#scheme?.removeEventListener?.("change", this.#schemeChanged);
-    this.#scheme = null;
     // A fetch still going stops; it starts again if the element is put back.
     if (this.#file?.status === "loading") {
       this.#file.abort?.abort();
@@ -233,8 +245,7 @@ export class MolatChart extends ElementBase {
 
   #theme(): ThemeName {
     const asked = this.getAttribute("theme");
-    if (asked === "light" || asked === "dark") return asked;
-    return this.#scheme?.matches ? "dark" : "light";
+    return asked === "light" || asked === "dark" ? asked : "page";
   }
 
   #askToEdit(): void {
@@ -285,18 +296,20 @@ export class MolatChart extends ElementBase {
     const file = this.#fileNow();
     const fileKey = file ? `${file.url} ${file.status}` : "";
     // Drawing again for the same data is skipped, so an update that changed nothing keeps the disclosure and focus.
-    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}\n${this.#sourceVersion}\n${fileKey}`;
+    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}\n${this.#sourceVersion}\n${fileKey}\n${this.#frame ? `${this.#frame.width}x${this.#frame.height}` : ""}`;
     if (key === this.#drawn) return;
     this.#drawn = key;
     this.#hideTooltip();
     this.#active = -1;
     let sourceNote = "";
+    const type = (spec as { type?: ChartType } | null | undefined)?.type;
+    const options = { theme, id: this.#id, background: this.#frame === null, ...(this.#frame ? chartSizeIn(type, this.#frame) : {}) };
     try {
       const source = this.#sourceState;
       let rendered: ReturnType<typeof renderChart> | undefined;
       if (source?.status === "ok") {
         try {
-          rendered = renderChart(source.table, spec, { theme, id: this.#id });
+          rendered = renderChart(source.table, spec, options);
           this.#lastSourceTable = source.table;
         } catch (error) {
           if (!(error instanceof ChartError)) throw error;
@@ -317,17 +330,21 @@ export class MolatChart extends ElementBase {
         if (!table) {
           if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
           if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
-          table = readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+          // Fitting a slide draws the same data at several sizes; it is read once.
+          if (this.#inline?.csv !== csv) this.#inline = { csv, table: readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }) };
+          table = this.#inline.table;
         }
-        rendered = renderChart(table, spec, { theme, id: this.#id });
+        rendered = renderChart(table, spec, options);
       }
       setMarkup(this.#chart, rendered.svg);
       setMarkup(this.#data, rendered.table);
       this.#data.parentElement!.hidden = false;
       this.#hover = rendered.hover.columns.length > 0 || rendered.hover.marks.length > 0 ? rendered.hover : null;
       this.#size = { width: rendered.width, height: rendered.height };
+      this.#stage.style.maxWidth = this.#frame ? `${(this.#frame.height * rendered.width) / rendered.height}px` : "";
     } catch (error) {
       if (!(error instanceof ChartError) && !(error instanceof LoadingData)) throw error;
+      this.#stage.style.maxWidth = "";
       const message = document.createElement("p");
       message.className = "message";
       if (error instanceof LoadingData) {
@@ -468,7 +485,7 @@ export class MolatChart extends ElementBase {
       ...column.lines.map((line) => {
         const dot = document.createElement("div");
         dot.className = "dot";
-        if (isHexColor(line.color)) dot.style.background = line.color;
+        if (isChartColor(line.color)) dot.style.background = line.color;
         const at = this.#at(column.x, line.y);
         dot.style.left = at.left;
         dot.style.top = at.top;
@@ -509,7 +526,7 @@ export class MolatChart extends ElementBase {
       row.className = "tip-line";
       const swatch = document.createElement("span");
       swatch.className = "swatch";
-      if (isHexColor(line.color)) swatch.style.background = line.color;
+      if (isChartColor(line.color)) swatch.style.background = line.color;
       const text = document.createElement("span");
       text.textContent = line.text;
       row.append(swatch, text);

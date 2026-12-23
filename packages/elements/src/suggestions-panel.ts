@@ -1,9 +1,9 @@
 import { findBlock, type Doc, type EditorController, type Suggestion } from "@molat/engine";
-import { blockTypeName, textPreview } from "@molat/view";
+import { blockTypeName, textPreview, type AuthorNames } from "@molat/view";
 import { appendBlockChanges } from "./suggestion-changes.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
-import { focusText } from "./shown-views.ts";
+import { authorNamesOf, focusText } from "./shown-views.ts";
 import { authorLabel, changeOf, groupedByBlock, isSameAuthor, shortened, startOf, suggestionsIn, type PendingSuggestion } from "./suggestion-reading.ts";
 import { isReadOnly, runEdit } from "./read-only.ts";
 
@@ -30,6 +30,8 @@ export class MolatSuggestionsPanel extends EditorElement {
   #drawnFrom: unknown = null;
   /** Whether the list was drawn with its buttons disabled. */
   #isDrawnReadOnly = false;
+  /** What the list's authors were named with. */
+  #names: AuthorNames | null = null;
   /** The document last looked at. */
   #seenDoc: unknown = null;
   /** The blocks listed, by id: only those an edit changed are drawn again, so typing stays fast in a long list (#728). */
@@ -59,18 +61,20 @@ export class MolatSuggestionsPanel extends EditorElement {
   protected update(controller: EditorController): void {
     // Selection moves don't change the list, and neither does typing in a block without suggestions.
     const readOnly = isReadOnly(controller);
-    if (this.#seenDoc === controller.doc && this.#isDrawnReadOnly === readOnly) return;
+    const names = authorNamesOf(controller);
+    if (this.#seenDoc === controller.doc && this.#isDrawnReadOnly === readOnly && this.#names === names) return;
     this.#seenDoc = controller.doc;
-    if (this.#isDrawnReadOnly !== readOnly) {
-      // Every row is drawn again, with its buttons disabled or enabled.
+    if (this.#isDrawnReadOnly !== readOnly || this.#names !== names) {
+      // Every row is drawn again, with its buttons disabled or enabled and the names known now.
       this.#isDrawnReadOnly = readOnly;
+      this.#names = names;
       this.#drawnFrom = null;
       this.#listed.clear();
     }
     const suggestions = suggestionsIn(controller.doc);
     if (this.#drawnFrom === suggestions) return;
     this.#drawnFrom = suggestions;
-    this.#draw(controller.doc, suggestions);
+    this.#draw(controller, suggestions);
   }
 
   protected override release(): void {
@@ -80,7 +84,8 @@ export class MolatSuggestionsPanel extends EditorElement {
     this.#list?.replaceChildren();
   }
 
-  #draw(doc: Doc, suggestions: readonly PendingSuggestion[]): void {
+  #draw(controller: EditorController, suggestions: readonly PendingSuggestion[]): void {
+    const { doc } = controller;
     const owner = this.ownerDocument;
     const make = (tag: string, className: string, text?: string): HTMLElement => {
       const element = owner.createElement(tag);
@@ -119,7 +124,7 @@ export class MolatSuggestionsPanel extends EditorElement {
     for (const entry of authors) {
       const row = make("li", "molat-suggestions-author-row");
       row.setAttribute("data-author", authorKey(entry.author));
-      row.append(make("span", "molat-suggestions-author-name", `${authorLabel(entry.author)} (${entry.count})`), button("Accept", "accept-author", { "aria-label": `Accept all from ${authorLabel(entry.author)}` }), button("Reject", "reject-author", { "aria-label": `Reject all from ${authorLabel(entry.author)}` }));
+      row.append(make("span", "molat-suggestions-author-name", `${authorLabel(entry.author, this.#names)} (${entry.count})`), button("Accept", "accept-author", { "aria-label": `Accept all from ${authorLabel(entry.author, this.#names)}` }), button("Reject", "reject-author", { "aria-label": `Reject all from ${authorLabel(entry.author, this.#names)}` }));
       byAuthor.append(row);
     }
 
@@ -136,10 +141,10 @@ export class MolatSuggestionsPanel extends EditorElement {
         const show = make("button", "molat-suggestions-show", "");
         show.setAttribute("type", "button");
         show.setAttribute("data-action", "show");
-        show.append(make("span", "molat-suggestions-by", authorLabel(suggestion.author)));
+        show.append(make("span", "molat-suggestions-by", authorLabel(suggestion.author, this.#names)));
         if (deleted) show.append(make("del", "molat-suggestion-deleted", shortened(deleted, 80)));
         if (inserted) show.append(make("ins", "molat-suggestion-inserted", shortened(inserted, 80)));
-        appendBlockChanges(show, doc, suggestion);
+        appendBlockChanges(show, controller, suggestion);
         row.append(show, button("Accept", "accept"), button("Reject", "reject"));
         rows.append(row);
       }
