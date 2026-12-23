@@ -42,7 +42,7 @@ test("Present opens the deck full screen on the first slide, at 16:9", async ({ 
   await expect(slide(page)).toHaveAttribute("aria-roledescription", "slide");
   expect(await label(page)).toBe("Slide 1 of 5: Molat");
   await expect(page.locator(".molat-slide-body h1")).toHaveText("Molat");
-  await expect(page.getByRole("status")).toHaveText("Slide 1 of 5: Molat");
+  await expect(page.locator("molat-presentation").getByRole("status")).toHaveText("Slide 1 of 5: Molat");
   const box = (await page.locator(".molat-stage").boundingBox())!;
   const viewport = page.viewportSize()!;
   expect(box.width / box.height).toBeCloseTo(16 / 9, 1);

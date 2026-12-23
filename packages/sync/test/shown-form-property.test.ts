@@ -197,8 +197,8 @@ function isShownOtherwise(ydoc: Y.Doc): boolean {
 }
 
 describe("edits that combine into a document the schema refuses (property)", () => {
-  // Two tests that share the runs, so each has a time limit of its own.
-  const parts = [1, 2];
+  // Three tests that share the runs, so each has a time limit of its own.
+  const parts = [1, 2, 3];
   it.each(parts)("every editor takes every update and shows what readDoc reads, part %s", () => {
     // Each run is three editors with undo, all checked after every step: about ten times what most properties do.
     const runCount = Math.ceil(propertyRuns() / 4 / parts.length);
@@ -274,7 +274,7 @@ describe("joining text shown in another form (property)", () => {
   ];
   const blockStart: fc.Arbitrary<{ isCode: boolean; extra: number[] }> = fc.record({ isCode: fc.boolean(), extra: fc.array(fc.nat(extras.length - 1), { maxLength: 2 }) });
 
-  it("every editor takes several joins and edits in one update, and shows what readDoc reads", () => {
+  it.each([1, 2, 3, 4])("every editor takes several joins and edits in one update, and shows what readDoc reads, part %s", () => {
     fc.assert(
       fc.property(fc.array(blockStart, { minLength: 4, maxLength: 4 }), fc.array(edit, { minLength: 3, maxLength: 16 }), (starts, edits) => {
         const sides = createSides(3);
@@ -315,8 +315,8 @@ describe("joining text shown in another form (property)", () => {
         bringAll();
         for (const side of sides) expect(side.editor.doc).toEqual(sides[0]!.editor.doc);
       }),
-      // Three editors, all checked after every update.
-      { numRuns: Math.ceil(propertyRuns() / 2) },
+      // Three editors, all checked after every update. The four parts share the runs.
+      { numRuns: Math.ceil(propertyRuns() / 2 / 4) },
     );
   });
 });

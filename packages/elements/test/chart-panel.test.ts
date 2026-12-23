@@ -399,3 +399,41 @@ describe("specForType", () => {
     expect(specForType(labels, { version: 1, type: "table" }, "histogram")).toBeNull();
   });
 });
+
+describe("the panel of a chart that follows a URL", () => {
+  const source = { url: "https://user-data.example:8443/<b>sales</b>.csv?key=secret", refreshMinutes: 30 };
+  const originLine = () => content().querySelector<HTMLElement>(".molat-chart-origin")!;
+
+  async function openLinked() {
+    const { editor, panel } = await setup();
+    editor.apply({ ops: [{ type: "set_block", blockId: "c", attrs: { spec, csv, source } }], actor: user });
+    await open(panel);
+    return { editor, panel };
+  }
+
+  it("says which site the data comes from, and nothing for another chart", async () => {
+    const { panel, editor } = await openLinked();
+    expect(originLine().hidden).toBe(false);
+    expect(originLine().textContent).toBe("Data from user-data.example:8443. If you change the data here, the chart stops following that address.");
+    editor.apply({ ops: [{ type: "set_block", blockId: "c", attrs: { spec, csv } }], actor: user });
+    await open(panel);
+    expect(originLine().hidden).toBe(true);
+  });
+
+  it("keeps the source, and data that arrived meanwhile, when only the type changes", async () => {
+    const { editor } = await openLinked();
+    const newer = "Region,Sales,Costs\nNorth,11,5\n";
+    editor.apply({ ops: [{ type: "set_block", blockId: "c", attrs: { spec, csv: newer, source } }], actor: { kind: "system", id: "sync" } });
+    typeButton("bar").click();
+    submit();
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: { ...spec, type: "bar" }, csv: newer, source });
+  });
+
+  it("drops the source when new data is typed", async () => {
+    const { editor } = await openLinked();
+    typeCsv("Region,Sales\nWest,3\n");
+    submit();
+    expect(attrsOf(editor).csv).toBe("Region,Sales\nWest,3\n");
+    expect(editor.doc.blocks[1]!.attrs).not.toHaveProperty("source");
+  });
+});

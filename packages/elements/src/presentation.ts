@@ -542,3 +542,9 @@ export interface MolatPresentation {
 }
 
 define("molat-presentation", MolatPresentation);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-presentation": MolatPresentation;
+  }
+}

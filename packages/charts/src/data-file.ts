@@ -30,12 +30,8 @@ export const DATA_FILE_LIMITS: Readonly<{ maxBytes: number } & CsvLimits> = Obje
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The data file an attr holds, checked; throws ChartError("invalid_spec") for anything else. */
-export function parseChartDataFile(input: unknown): ChartDataFile {
-  const invalid = (message: string): ChartError => new ChartError("invalid_spec", `The chart data file is not valid: ${message}`);
-  if (!isPlainRecord(input)) throw invalid("it must be an object { url, name? }.");
-  for (const key of Object.keys(input)) if (key !== "url" && key !== "name") throw invalid(`"${key.slice(0, 40)}" is not a field of a data file.`);
-  const { url, name } = input;
+/** An address chart data is read from, checked: http or https, without a user name or password, and not too long. `invalid` makes the error for one that is not. */
+export function parseDataUrl(url: unknown, invalid: (message: string) => ChartError): URL {
   if (typeof url !== "string" || url.length === 0 || url.length > MAX_DATA_FILE_URL_LENGTH) throw invalid(`url must be an address of 1 to ${MAX_DATA_FILE_URL_LENGTH} characters.`);
   let parsed: URL;
   try {
@@ -45,12 +41,22 @@ export function parseChartDataFile(input: unknown): ChartDataFile {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw invalid("url must be an http or https address.");
   if (parsed.username !== "" || parsed.password !== "") throw invalid("url must not carry a user name or password.");
-  if (name === undefined) return { url };
+  return parsed;
+}
+
+/** The data file an attr holds, checked; throws ChartError("invalid_spec") for anything else. */
+export function parseChartDataFile(input: unknown): ChartDataFile {
+  const invalid = (message: string): ChartError => new ChartError("invalid_spec", `The chart data file is not valid: ${message}`);
+  if (!isPlainRecord(input)) throw invalid("it must be an object { url, name? }.");
+  for (const key of Object.keys(input)) if (key !== "url" && key !== "name") throw invalid(`"${key.slice(0, 40)}" is not a field of a data file.`);
+  const { url, name } = input;
+  parseDataUrl(url, invalid);
+  if (name === undefined) return { url: url as string };
   // eslint-disable-next-line no-control-regex
   if (typeof name !== "string" || name.length === 0 || name.length > MAX_DATA_FILE_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(name)) {
     throw invalid(`name must be 1 to ${MAX_DATA_FILE_NAME_LENGTH} characters without control characters.`);
   }
-  return { url, name };
+  return { url: url as string, name };
 }
 
 /** Whether an attr value is a data file parseChartDataFile accepts. */
@@ -84,7 +90,15 @@ const unavailable = (message: string): ChartError => new ChartError("data_unavai
  * attach; `application/vnd.ms-excel`, which Windows labels .csv files; and `application/octet-stream`, the default of
  * object stores. A host that names no type is accepted too. Whatever the type, the body is only ever read as capped CSV text.
  */
-const TEXT_TYPES = /^(text\/(csv|plain|comma-separated-values|tab-separated-values)|application\/(csv|vnd\.ms-excel|octet-stream))$/i;
+export const CSV_CONTENT_TYPES: readonly string[] = Object.freeze([
+  "text/csv",
+  "text/plain",
+  "text/comma-separated-values",
+  "text/tab-separated-values",
+  "application/csv",
+  "application/vnd.ms-excel",
+  "application/octet-stream",
+]);
 
 /**
  * Fetches a chart's data file and reads it as CSV. Bounded: the address is checked, no credentials or cookies are
@@ -109,8 +123,8 @@ export async function fetchChartData(file: ChartDataFile, options: FetchChartDat
     throw error;
   };
   if (!response.ok) refuse(unavailable(`The data file could not be loaded (status ${response.status}).`));
-  const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim();
-  if (type !== "" && !TEXT_TYPES.test(type)) refuse(unavailable("The data file is not a CSV file."));
+  const type = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+  if (type !== "" && !CSV_CONTENT_TYPES.includes(type)) refuse(unavailable("The data file is not a CSV file."));
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > DATA_FILE_LIMITS.maxBytes) refuse(new ChartError("input_too_large", `The data file is larger than ${DATA_FILE_LIMITS.maxBytes} bytes.`));
   const text = await readText(response, options.signal);

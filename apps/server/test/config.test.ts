@@ -28,6 +28,7 @@ describe("readConfig", () => {
       maxIdleRooms: 1000,
       metricsToken: undefined,
       mcp: { isEnabled: true },
+      chartUrls: { isEnabled: true },
       unfurl: {
         isEnabled: true,
         limits: {
@@ -146,6 +147,12 @@ describe("readConfig", () => {
     expect((readConfig({ ...minimal, MOLAT_MCP: "off" }) as unknown as { mcp?: unknown }).mcp).toEqual({ isEnabled: false });
     expect((readConfig({ ...minimal, MOLAT_MCP: "on" }) as unknown as { mcp?: unknown }).mcp).toEqual({ isEnabled: true });
     expect(() => readConfig({ ...minimal, MOLAT_MCP: "maybe" })).toThrowError(/MOLAT_MCP must be "on" or "off"/);
+  });
+
+  it("stops fetching charts that follow a URL with MOLAT_CHART_URLS=off, and refuses other values", () => {
+    expect(readConfig(minimal).chartUrls.isEnabled).toBe(true);
+    expect(readConfig({ ...minimal, MOLAT_CHART_URLS: "off" }).chartUrls.isEnabled).toBe(false);
+    expect(() => readConfig({ ...minimal, MOLAT_CHART_URLS: "no" })).toThrowError(/MOLAT_CHART_URLS must be "on" or "off"/);
   });
 
   it("turns image uploads off with MOLAT_ASSETS=off, sets their size cap, and refuses other values", () => {

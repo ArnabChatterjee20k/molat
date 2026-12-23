@@ -5,7 +5,7 @@
 import { ModelProviderError } from "./errors.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
-import { guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
+import { errorField, errorText, guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
 
 export const openAIDefaultModel = "gpt-6.3-astra";
 /** gpt-6.3-astra's documented maximum, which is also what a request without a limit may use. */
@@ -142,7 +142,7 @@ async function* translate(events: AsyncIterable<ServerSentEvent>, name: string, 
       throw new ModelProviderError({
         code: "stream_error",
         provider: name,
-        message: redact(String(chunk.error.message ?? chunk.error), apiKey),
+        message: errorText(errorField(chunk.error.message, errorField(chunk.error, "unknown error")), (text) => redact(text, apiKey)),
       });
     }
     for (const choice of chunk.choices ?? []) {

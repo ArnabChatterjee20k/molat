@@ -1,11 +1,15 @@
 // .docx (WordprocessingML) → Molat Doc.
-import type { BlockId, Doc, Inline, JsonValue, Mark, TextRun } from "@molat/engine";
+import type { Block, BlockId, BlockSuggestion, Doc, Inline, JsonValue, Mark } from "@molat/engine";
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isTextRun } from "@molat/engine";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import { childElements, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { mimeOfExtension, toDataUrl } from "../image.ts";
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
+import { equationText } from "./equation.ts";
+import { LeftOut, plainTextOf, type DocxLeftOut } from "./left-out.ts";
+import { normalizeInlines } from "./inline-runs.ts";
+import { addParagraph, readBlockSuggestions, type ParagraphFlow, type Revision, type TrackedParagraph } from "./tracked-reading.ts";
 import {
   authorAttrs,
   maxComments,
@@ -20,7 +24,7 @@ import {
   type DocxThread,
   type ReadComment,
 } from "./review.ts";
-import { blockquoteTag, isChartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames } from "./conventions.ts";
+import { blockquoteTag, commentKey, commentStretch, isChartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames, mentionTag } from "./conventions.ts";
 
 export interface DocxImportOptions {
   /** Stores an embedded image and returns the `src` to use for it. The default makes a `data:` URL. */
@@ -55,13 +59,16 @@ export interface DocxReview {
    * verified identities: a store creating these threads should set authors from its own credentials.
    */
   readonly threads: readonly DocxThread[];
-  /** One per suggestion the document's `insertion` and `deletion` marks carry, with the date of its tracked changes. */
+  /** One per suggestion on the document's text and blocks, in document order, with the date of its tracked changes. */
   readonly suggestions: readonly DocxSuggestion[];
+  /** What the file holds that the document has no place for, such as page headers and footers, with its text. At most 1,000 of them. */
+  readonly leftOut: readonly DocxLeftOut[];
 }
 
 /**
  * Reads a .docx file into a Molat document. Word comments become `comment` marks and tracked changes become
- * `insertion` and `deletion` marks; `importDocxWithReview` also returns the comment threads and suggestion dates.
+ * suggestions on text (`insertion` and `deletion` marks) and on blocks; `importDocxWithReview` also returns the comment threads, the
+ * suggestion dates, and what the file holds that the document doesn't.
  */
 export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxImportOptions = {}): Promise<Doc> {
   return (await importDocxWithReview(file, options)).doc;
@@ -69,10 +76,16 @@ export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxIm
 
 /**
  * Reads a .docx file into a Molat document and its review: comments and their replies (from `comments.xml` and
- * `commentsExtended.xml`) as threads anchored by `comment` marks, and tracked changes (`w:ins`, `w:del`, moves) as
- * `insertion` and `deletion` marks. Neighbouring changes by the same author at the same time are one suggestion, so a
+ * `commentsExtended.xml`) as threads anchored by `comment` marks, and tracked changes as suggestions: on text, and on
+ * blocks where whole paragraphs, lists or tables are new, removed or moved, where a paragraph was split or joined to
+ * another, and where its style changed between text, heading and code. Other tracked formatting reads as already made.
+ * A tracked move is kept as one when what was moved reads the same at both places, else as a removal and an insertion
+ * in one suggestion. Neighbouring changes by the same author at the same time are one suggestion, so a
  * deletion next to an insertion reads as a replacement. Authors Molat wrote come back as the same actors; other names
  * become users whose id is the name.
+ *
+ * Footnotes and endnotes become a number in the text, such as `[1]`, and paragraphs after the last one. The text of a
+ * text box follows the paragraph it is on, and an equation is one line of text.
  */
 export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, options: DocxImportOptions = {}): Promise<DocxReview> {
   const files = unzip(file instanceof Uint8Array ? file : new Uint8Array(file), options.maxUnpackedBytes ?? 256 * 1024 * 1024);
@@ -82,11 +95,11 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
   if (!documentXml) {
     throw new DocxImportError("not_a_docx", `The file has no main document part (${mainPath}).`, "Pass a Word document saved as .docx.");
   }
-  const mainDir = mainPath.includes("/") ? mainPath.slice(0, mainPath.lastIndexOf("/") + 1) : "";
-  const rels = readRelationships(files, `${mainDir}_rels/${mainPath.slice(mainDir.length)}.rels`, mainDir);
+  const rels = relationshipsOf(files, mainPath);
+  const pathOfType = (suffix: string) => [...rels.values()].find((candidate) => candidate.type.endsWith(suffix) && !candidate.isExternal)?.target;
   const partOfType = (suffix: string) => {
-    const rel = [...rels.values()].find((candidate) => candidate.type.endsWith(suffix) && !candidate.isExternal);
-    return rel ? readXml(files, rel.target) : undefined;
+    const path = pathOfType(suffix);
+    return path === undefined ? undefined : readXml(files, path);
   };
 
   const authorOf = readPeople(partOfType("/people"));
@@ -102,6 +115,9 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
     createId: options.createId ?? randomIds(),
     tableDepth: 0,
     tableCellCount: 0,
+    notes: { byKey: new Map(), references: [] },
+    boxBlocks: new WeakSet(),
+    leftOut: new LeftOut(),
     review: {
       authorOf,
       createReviewId,
@@ -109,16 +125,113 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
       openComments: new Map(),
       revisions: [],
       marks: null,
-      lastRevision: null,
+      neighbors: new Map(),
       suggestions: new Map(),
+      openMoves: { "w:moveFrom": { names: new Map(), order: [] }, "w:moveTo": { names: new Map(), order: [] } },
+      paragraphMoves: {},
+      suggestionOfMove: new Map(),
+      threadsByKey: threadsByKey(threads),
+      stretches: new Map(),
+      stretchOfThread: new Map(),
+      openBookmarks: new Map(),
+      flow: { paragraphs: [], isCell: false },
+      flows: [],
+      pictures: new Map(),
+      pictureParts: new Map(),
+      tables: new Map(),
+      lists: new Map(),
     },
   };
   const body = firstChild(documentXml, "w:body");
   const blocks = body ? readBody(body.children.filter(isElement), ctx, 0) : [];
+  for (const block of readNotes(ctx, pathOfType)) blocks.push(block);
+  reportHeadersAndFooters(rels, ctx);
+  ctx.review.flows.push(ctx.review.flow);
   await uploadImages(ctx.pendingImages, options.uploadImage ?? ((bytes, mime) => toDataUrl({ bytes, mime })));
+  readBlockSuggestions(blocks, ctx.review);
   if (blocks.length === 0) blocks.push(textBlock(ctx, "paragraph", undefined, []));
-  const suggestions = [...ctx.review.suggestions].map(([suggestion, createdAt]) => ({ suggestion, createdAt }));
-  return { doc: { blocks }, threads, suggestions };
+  return { doc: { blocks }, threads, suggestions: suggestionsIn(blocks, ctx.review.suggestions), leftOut: ctx.leftOut.items };
+}
+
+/** The suggestions the blocks still carry, in document order, with their dates. */
+function suggestionsIn(blocks: readonly Block[], dates: ReadonlyMap<string, number | null>): DocxSuggestion[] {
+  const found = new Set<string>();
+  const stack: Block[] = [...blocks].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (block.suggestion) found.add(block.suggestion.suggestion);
+    for (const inline of block.content ?? []) for (const { type, attrs } of inline.marks ?? []) if (type === INSERTION_MARK || type === DELETION_MARK) found.add(attrs!.suggestion as string);
+    for (let index = (block.children?.length ?? 0) - 1; index >= 0; index--) stack.push(block.children![index]!);
+  }
+  return [...found].map((suggestion) => ({ suggestion, createdAt: dates.get(suggestion) ?? null }));
+}
+
+// ---- Notes, headers and footers ----
+
+/** The footnotes and endnotes the text refers to. */
+interface Notes {
+  /** The label of each note by kind and Word id, once the text has referred to it. */
+  readonly byKey: Map<string, string>;
+  readonly references: { readonly kind: "footnote" | "endnote"; readonly id: string; readonly label: string }[];
+}
+
+/** The label for a reference: footnotes and endnotes are numbered together, in the order the text refers to them. */
+function noteLabel(kind: "footnote" | "endnote", id: string, { byKey, references }: Notes): string {
+  const key = `${kind} ${id}`;
+  let label = byKey.get(key);
+  if (label === undefined) {
+    label = `[${references.length + 1}]`;
+    byKey.set(key, label);
+    references.push({ kind, id, label });
+  }
+  return label;
+}
+
+/** The notes the text refers to, each starting with its label, after a line. */
+function readNotes(ctx: ReadContext, pathOfType: (suffix: string) => string | undefined): MutableBlock[] {
+  const parts = new Map<string, { readonly notes: ReadonlyMap<string, XmlElement>; readonly rels: ReadonlyMap<string, Relationship> }>();
+  const partOf = (kind: "footnote" | "endnote") => {
+    let part = parts.get(kind);
+    if (!part) {
+      const path = pathOfType(`/${kind}s`);
+      const root = path === undefined ? undefined : readXml(ctx.files, path);
+      const notes = new Map<string, XmlElement>();
+      for (const note of root ? childElements(root, `w:${kind}`) : []) if (note.attrs["w:id"] !== undefined && !notes.has(note.attrs["w:id"])) notes.set(note.attrs["w:id"], note);
+      parts.set(kind, (part = { notes, rels: path === undefined ? new Map() : relationshipsOf(ctx.files, path) }));
+    }
+    return part;
+  };
+  const blocks: MutableBlock[] = [];
+  const documentRels = ctx.rels;
+  // A note can refer to another; the list grows while it is read, once per note.
+  for (let index = 0; index < ctx.notes.references.length; index++) {
+    const { kind, id, label } = ctx.notes.references[index]!;
+    const { notes, rels } = partOf(kind);
+    ctx.rels = rels;
+    const content = readStory(notes.get(id)?.children.filter(isElement) ?? [], ctx);
+    const first = content[0];
+    if (first?.content && first.type !== "code_block") first.content = normalizeInlines([{ text: `${label} ` }, ...withoutLeadingSpace(first.content)]);
+    else content.unshift(textBlock(ctx, "paragraph", undefined, [{ text: label }]));
+    for (const block of content) blocks.push(block);
+  }
+  ctx.rels = documentRels;
+  return blocks.length > 0 ? [{ id: ctx.createId(), type: "horizontal_rule" }, ...blocks] : [];
+}
+
+/** A note's text starts with a space or a tab after its number. */
+function withoutLeadingSpace([first, ...rest]: readonly Inline[]): Inline[] {
+  if (!first) return [];
+  return isTextRun(first) ? [{ ...first, text: first.text.trimStart() }, ...rest] : [first, ...rest];
+}
+
+/** Page headers and footers repeat on every page, which a document has none of. */
+function reportHeadersAndFooters(rels: ReadonlyMap<string, Relationship>, ctx: ReadContext): void {
+  for (const { type, target, isExternal } of rels.values()) {
+    const kind = type.endsWith("/header") ? "header" : type.endsWith("/footer") ? "footer" : undefined;
+    if (!kind || isExternal || !ctx.leftOut.isNewPart(target)) continue;
+    const text = partText(target, ctx);
+    if (text) ctx.leftOut.add(kind, text);
+  }
 }
 
 // ---- Comments and tracked changes ----
@@ -270,6 +383,24 @@ function decodePathSegment(segment: string): string {
   } catch {
     return segment;
   }
+}
+
+/** The text of a part that is only reported. A broken one has none: it is no reason to refuse the document. */
+function partText(path: string, ctx: ReadContext): string {
+  const bytes = fileAt(ctx.files, path);
+  if (!bytes) return "";
+  try {
+    return plainTextOf(parseXml(decodeText(bytes)));
+  } catch (error) {
+    if (error instanceof XmlSyntaxError) return "";
+    throw error;
+  }
+}
+
+/** The relationships of a part, from the `.rels` file next to it. */
+function relationshipsOf(files: PackageFiles, path: string): Map<string, Relationship> {
+  const dir = path.slice(0, path.lastIndexOf("/") + 1);
+  return readRelationships(files, `${dir}_rels/${path.slice(dir.length)}.rels`, dir);
 }
 
 function readRelationships(files: PackageFiles, path: string, baseDir: string): Map<string, Relationship> {
@@ -512,7 +643,7 @@ function twips(value: string | undefined): number | undefined {
 
 // ---- Reading the body ----
 
-type MutableBlock = { id: BlockId; type: string; attrs?: Record<string, JsonValue>; content?: Inline[]; children?: MutableBlock[] };
+export type MutableBlock = { id: BlockId; type: string; attrs?: Record<string, JsonValue>; content?: Inline[]; children?: MutableBlock[]; suggestion?: BlockSuggestion };
 
 interface PendingImage {
   readonly attrs: Record<string, JsonValue>;
@@ -529,44 +660,92 @@ interface OpenField {
 
 interface ReadContext {
   readonly files: PackageFiles;
-  readonly rels: ReadonlyMap<string, Relationship>;
+  /** The relationships of the part the reader is in. */
+  rels: ReadonlyMap<string, Relationship>;
   readonly styles: Styles;
   readonly numbering: Numbering;
   readonly pendingImages: PendingImage[];
-  readonly fields: OpenField[];
+  fields: OpenField[];
   readonly createId: () => BlockId;
   /** How many tables the reader is inside (a table in a cell is one deeper). */
   tableDepth: number;
   /** Cells read so far in the whole document, nested tables included. */
   tableCellCount: number;
+  readonly notes: Notes;
+  /** Blocks that came from text boxes: they stand next to a paragraph and are no part of it. */
+  readonly boxBlocks: WeakSet<MutableBlock>;
+  readonly leftOut: LeftOut;
   readonly review: ReviewReading;
 }
 
 /** Where the reader is among comment ranges and tracked changes. */
-interface ReviewReading {
+export interface ReviewReading {
   readonly authorOf: AuthorLookup;
   readonly createReviewId: () => string;
   /** The thread of each Word comment id; a reply's id names the thread of its first comment. */
   readonly threadOf: ReadonlyMap<string, string>;
   /** Comment ranges open here: Word comment id → thread id, in the order they opened. At most maxOpenComments. */
   readonly openComments: Map<string, string>;
-  /** Tracked changes the reader is inside, as the marks they give, outermost first. */
-  readonly revisions: Mark[];
+  /** Tracked changes the reader is inside, outermost first. */
+  readonly revisions: OpenRevision[];
   /** The review marks of text read here; rebuilt when a range or a tracked change opens or closes. */
   marks: readonly Mark[] | null;
-  /** The last tracked change, until plain text follows it: the next change by the same author at the same time joins its suggestion. */
-  lastRevision: { readonly key: string; readonly suggestion: string } | null;
+  /** The suggestions of the tracked changes since the last plain text, by author and time: the next one like it joins its suggestion. */
+  readonly neighbors: Map<string, string>;
   /** Each suggestion read, with its date. */
   readonly suggestions: Map<string, number | null>;
+  /** The ranges of tracked moves open here. */
+  readonly openMoves: Readonly<Record<"w:moveFrom" | "w:moveTo", OpenMoves>>;
+  /** The move of each kind whose range is open where the paragraph starts, or opened last in it: its mark is read after the range has closed. */
+  readonly paragraphMoves: Partial<Record<"w:moveFrom" | "w:moveTo", string | undefined>>;
+  /** The suggestion of each named move, so both places are one. */
+  readonly suggestionOfMove: Map<string, string>;
+  /** The threads without stretches yet, by the key of their first comment, which our own bookmarks name. */
+  readonly threadsByKey: ReadonlyMap<string, Set<string>>;
+  /** Threads that are only on the stretches our own bookmarks mark, by the number in the bookmark names. */
+  readonly stretches: Map<string, CommentStretch>;
+  /** The same, by thread. */
+  readonly stretchOfThread: Map<string, CommentStretch>;
+  /** The bookmarks of ours that are open, by id. */
+  readonly openBookmarks: Map<string, CommentStretch>;
+  /** The paragraphs read in the body or the cell the reader is in. */
+  flow: ParagraphFlow;
+  /** The paragraphs of the body and of each cell. */
+  readonly flows: ParagraphFlow[];
+  /** What is tracked for each picture. */
+  readonly pictures: Map<MutableBlock, { readonly insertion: Revision | undefined; readonly deletion: Revision | undefined }>;
+  /** What each picture shows: the bytes of its part of the file, or its link. One object for every picture that shows the same. */
+  readonly pictureParts: Map<MutableBlock, object>;
+  /** Tables whose rows are all tracked as new or removed. */
+  readonly tables: Map<MutableBlock, Revision>;
+  /** Lists with items whose numbering has a tracked change from another kind of list; null when not all of them do. */
+  readonly lists: Map<MutableBlock, { readonly type: string; readonly change: XmlElement } | null>;
+}
+
+interface OpenRevision {
+  readonly mark: Mark;
+  readonly revision: Revision;
+}
+
+/** Ranges of tracked moves: range id → the name that ties both places together, and the ids as they opened, closed ones too. */
+interface OpenMoves {
+  readonly names: Map<string, string>;
+  readonly order: string[];
+}
+
+/** One of our own comments that is on several stretches of text, and how many of those the reader is in. */
+interface CommentStretch {
+  readonly thread: string;
+  openCount: number;
 }
 
 /** The marks open comment ranges and tracked changes give the text read here: one per thread, then the innermost insertion and deletion. */
 function reviewMarks(review: ReviewReading): readonly Mark[] {
   if (review.marks) return review.marks;
-  const marks: Mark[] = [...new Set(review.openComments.values())].map((thread) => ({ type: COMMENT_MARK, attrs: { thread } }));
+  const marks: Mark[] = [...new Set(review.openComments.values())].filter((thread) => review.stretchOfThread.get(thread)?.openCount !== 0).map((thread) => ({ type: COMMENT_MARK, attrs: { thread } }));
   for (const type of [INSERTION_MARK, DELETION_MARK]) {
-    const innermost = review.revisions.findLast((mark) => mark.type === type);
-    if (innermost) marks.push(innermost);
+    const innermost = review.revisions.findLast(({ mark }) => mark.type === type);
+    if (innermost) marks.push(innermost.mark);
   }
   review.marks = marks;
   return marks;
@@ -584,18 +763,124 @@ function closeComment(element: XmlElement, review: ReviewReading): void {
   if (review.openComments.delete(element.attrs["w:id"] ?? "")) review.marks = null;
 }
 
-/** Reads what a tracked change holds with its mark on; neighbouring changes by the same author at the same time share a suggestion. */
-function withRevision(element: XmlElement, type: typeof INSERTION_MARK | typeof DELETION_MARK, review: ReviewReading, read: () => void): void {
+function threadsByKey(threads: readonly DocxThread[]): Map<string, Set<string>> {
+  const byKey = new Map<string, Set<string>>();
+  for (const { id, comments } of threads) {
+    const key = commentKey(comments[0]!.body);
+    const known = byKey.get(key);
+    if (known) known.add(id);
+    else byKey.set(key, new Set([id]));
+  }
+  return byKey;
+}
+
+/**
+ * Our own bookmarks around the stretches of a comment that is on several. The comment is the one the bookmark's key
+ * names, which can start after the bookmark: LibreOffice writes them in that order. Of several with the key, or when the
+ * comment was edited since, it is the one opened last.
+ */
+function openStretch(element: XmlElement, review: ReviewReading): void {
+  const named = commentStretch(element.attrs["w:name"]);
+  if (!named) return;
+  const { group, key } = named;
+  const id = element.attrs["w:id"] ?? "";
+  if (review.openBookmarks.has(id)) return;
+  let stretch = review.stretches.get(group);
+  if (!stretch) {
+    const sameKey = review.threadsByKey.get(key);
+    const last = [...review.openComments.values()].at(-1);
+    const thread = !sameKey || (last !== undefined && sameKey.has(last)) ? last : sameKey.values().next().value;
+    if (thread === undefined || review.stretchOfThread.has(thread)) return;
+    stretch = { thread, openCount: 0 };
+    review.stretches.set(group, stretch);
+    review.stretchOfThread.set(thread, stretch);
+    sameKey?.delete(thread);
+  }
+  stretch.openCount++;
+  review.openBookmarks.set(id, stretch);
+  review.marks = null;
+}
+
+function closeStretch(element: XmlElement, review: ReviewReading): void {
+  const id = element.attrs["w:id"] ?? "";
+  const stretch = review.openBookmarks.get(id);
+  if (!stretch) return;
+  review.openBookmarks.delete(id);
+  stretch.openCount--;
+  review.marks = null;
+}
+
+/** Reads the markers that can stand between paragraphs and between runs; false for any other element. */
+function readMarker(element: XmlElement, review: ReviewReading): boolean {
+  switch (element.name) {
+    case "w:commentRangeStart":
+      openComment(element, review);
+      return true;
+    case "w:commentRangeEnd":
+      closeComment(element, review);
+      return true;
+    case "w:bookmarkStart":
+      openStretch(element, review);
+      return true;
+    case "w:bookmarkEnd":
+      closeStretch(element, review);
+      return true;
+    case "w:moveFromRangeStart":
+    case "w:moveToRangeStart": {
+      const kind = element.name === "w:moveToRangeStart" ? "w:moveTo" : "w:moveFrom";
+      const { names, order } = review.openMoves[kind];
+      names.set(element.attrs["w:id"] ?? "", element.attrs["w:name"] ?? "");
+      order.push(element.attrs["w:id"] ?? "");
+      review.paragraphMoves[kind] = element.attrs["w:name"] ?? "";
+      return true;
+    }
+    case "w:moveFromRangeEnd":
+    case "w:moveToRangeEnd":
+      review.openMoves[element.name === "w:moveToRangeEnd" ? "w:moveTo" : "w:moveFrom"].names.delete(element.attrs["w:id"] ?? "");
+      return true;
+    default:
+      return false;
+  }
+}
+
+const isMoveName = (name: string): name is "w:moveFrom" | "w:moveTo" => name === "w:moveFrom" || name === "w:moveTo";
+const isInsertion = (element: XmlElement) => element.name === "w:ins" || element.name === "w:moveTo";
+
+/**
+ * The suggestion a tracked change is part of. Neighbouring changes by the same author at the same time share one, and so
+ * do both places of a move; a move shares none with other changes, which can be made to the moved text afterwards.
+ */
+function revisionOf(element: XmlElement, review: ReviewReading): Revision {
   const name = element.attrs["w:author"];
   const date = element.attrs["w:date"];
-  const key = `${name ?? ""}\u0000${date ?? ""}`;
-  let suggestion = review.lastRevision?.key === key ? review.lastRevision.suggestion : undefined;
-  if (suggestion === undefined) {
-    suggestion = review.createReviewId();
-    review.suggestions.set(suggestion, readWordDate(date));
-  }
-  review.lastRevision = { key, suggestion };
-  review.revisions.push({ type, attrs: { suggestion, author: authorAttrs(review.authorOf(name)) } });
+  const isMove = isMoveName(element.name);
+  const key = `${isMove ? "move" : ""}\u0000${name ?? ""}\u0000${date ?? ""}`;
+  const move = isMoveName(element.name) ? (lastOf(review.openMoves[element.name]) ?? review.paragraphMoves[element.name]) : undefined;
+  const moveKey = move === undefined ? undefined : `${move}\u0000${name ?? ""}`;
+  let suggestion = (moveKey === undefined ? undefined : review.suggestionOfMove.get(moveKey)) ?? review.neighbors.get(key);
+  suggestion ??= newSuggestion(date, review);
+  if (moveKey !== undefined) review.suggestionOfMove.set(moveKey, suggestion);
+  review.neighbors.set(key, suggestion);
+  return { isInsertion: isInsertion(element), suggestion, author: review.authorOf(name), ...(move !== undefined ? { move } : {}) };
+}
+
+function newSuggestion(date: string | undefined, review: ReviewReading): string {
+  const suggestion = review.createReviewId();
+  review.suggestions.set(suggestion, readWordDate(date));
+  return suggestion;
+}
+
+/** The name of the range opened last that is still open. */
+function lastOf({ names, order }: OpenMoves): string | undefined {
+  while (order.length > 0 && !names.has(order.at(-1)!)) order.pop();
+  return order.length > 0 ? names.get(order.at(-1)!) : undefined;
+}
+
+/** Reads what a tracked change holds with its mark on. */
+function withRevision(element: XmlElement, review: ReviewReading, read: () => void): void {
+  const revision = revisionOf(element, review);
+  const mark: Mark = { type: revision.isInsertion ? INSERTION_MARK : DELETION_MARK, attrs: { suggestion: revision.suggestion, author: authorAttrs(revision.author) } };
+  review.revisions.push({ mark, revision });
   review.marks = null;
   try {
     read();
@@ -605,14 +890,34 @@ function withRevision(element: XmlElement, type: typeof INSERTION_MARK | typeof 
   }
 }
 
-/** Whether the reader is inside a tracked deletion (or a move away). */
-function isInsideDeletion(review: ReviewReading): boolean {
-  return review.revisions.some((mark) => mark.type === DELETION_MARK);
+/** Notes what is tracked for a picture read here. */
+function notePicture(block: MutableBlock, review: ReviewReading): void {
+  const innermost = (isInserted: boolean) => review.revisions.findLast(({ revision }) => revision.isInsertion === isInserted)?.revision;
+  if (review.revisions.length > 0) review.pictures.set(block, { insertion: innermost(true), deletion: innermost(false) });
 }
+
+function startParagraph({ openMoves, paragraphMoves }: ReviewReading): void {
+  for (const kind of ["w:moveFrom", "w:moveTo"] as const) paragraphMoves[kind] = lastOf(openMoves[kind]);
+}
+
+/** The changes tracked for a paragraph's mark: whether the break after it is new, or goes. */
+function readMarkRevisions(pPr: XmlElement | undefined, review: ReviewReading): Pick<TrackedParagraph, "insertion" | "deletion"> {
+  const found: { insertion?: Revision; deletion?: Revision } = {};
+  for (const element of childElements(firstChild(pPr, "w:rPr") ?? noElement)) {
+    if (!/^w:(ins|del|moveFrom|moveTo)$/.test(element.name)) continue;
+    const kind = isInsertion(element) ? "insertion" : "deletion";
+    const revision = revisionOf(element, review);
+    // What was moved here may have been split since; all of it goes back when the move is rejected.
+    if (!found[kind] || revision.move !== undefined) found[kind] = revision;
+  }
+  return found;
+}
+
+const noElement: XmlElement = { name: "", attrs: {}, children: [] };
 
 /** Text outside any tracked change was read: the next tracked change starts a new suggestion. */
 function afterUntrackedText(review: ReviewReading): void {
-  if (review.revisions.length === 0) review.lastRevision = null;
+  if (review.revisions.length === 0) review.neighbors.clear();
 }
 
 /** One body-level item before lists, quotes and code lines are grouped. */
@@ -626,6 +931,10 @@ interface Line {
   readonly indent?: number | undefined;
   /** Belongs to the list item opened by the line before it (an image in a list paragraph). */
   readonly followsItem?: boolean;
+  /** For a quote we wrote in a list item: the item's level. */
+  readonly itemLevel?: number;
+  /** For a list item: the kind of list it was in before a tracked change. */
+  readonly previousList?: { readonly type: string; readonly change: XmlElement } | undefined;
 }
 
 const isElement = (node: XmlElement | string): node is XmlElement => typeof node !== "string";
@@ -647,7 +956,7 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
           caption = element;
           break;
         }
-        lines.push(...readParagraph(element, ctx));
+        for (const line of readParagraph(element, ctx)) lines.push(line);
         break;
       case "w:sdt":
         collectContentControl(element, ctx, quoteDepth, lines);
@@ -657,8 +966,8 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
         caption = undefined;
         if (ctx.tableDepth >= maxTableDepth) {
           // Tables nested deeper than this are read as their content, cell by cell.
-          for (const row of childElements(element, "w:tr")) {
-            for (const cell of childElements(row, "w:tc")) {
+          for (const row of elementsThroughControls(element, "w:tr")) {
+            for (const cell of elementsThroughControls(row, "w:tc")) {
               for (const block of readBody(cell.children.filter(isElement), ctx, quoteDepth)) lines.push({ block, role: "block" });
             }
           }
@@ -667,6 +976,7 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
         // The caption is read before its table, in document order.
         const captionContent = own ? readInlines(own, ctx).inlines : undefined;
         const table = readTable(element, captionContent, ctx);
+        ctx.review.flow.paragraphs.push(null);
         if (table) lines.push({ block: table, role: "block" });
         // A table with nothing to read leaves its caption as the paragraph it was.
         else if (captionContent) lines.push({ block: textBlock(ctx, "paragraph", undefined, captionContent), role: "block" });
@@ -679,20 +989,21 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
       case "w:moveTo":
       case "w:del":
       case "w:moveFrom": {
-        const type = element.name === "w:ins" || element.name === "w:moveTo" ? INSERTION_MARK : DELETION_MARK;
-        withRevision(element, type, ctx.review, () => collectLines(element.children.filter(isElement), ctx, quoteDepth, lines));
+        withRevision(element, ctx.review, () => collectLines(element.children.filter(isElement), ctx, quoteDepth, lines));
         break;
       }
-      case "w:commentRangeStart":
-        openComment(element, ctx.review);
-        break;
-      case "w:commentRangeEnd":
-        closeComment(element, ctx.review);
-        break;
       case "mc:AlternateContent":
         collectLines(alternateContent(element), ctx, quoteDepth, lines);
         break;
+      case "m:oMathPara":
+      case "m:oMath":
+        lines.push({ block: textBlock(ctx, "paragraph", undefined, [{ text: equationText(element) }]), role: "block" });
+        break;
+      case "w:altChunk":
+        ctx.leftOut.add("embedded_document", "");
+        break;
       default:
+        readMarker(element, ctx.review);
         break;
     }
   });
@@ -743,6 +1054,25 @@ function nextBodyElement(elements: readonly XmlElement[], from: number): XmlElem
   return undefined;
 }
 
+/** Child elements of a name, also those that content controls or custom XML wrap: Word puts rows and cells in them. */
+function elementsThroughControls(parent: XmlElement, name: string): XmlElement[] {
+  const found: XmlElement[] = [];
+  const visit = (element: XmlElement): void => {
+    for (const child of element.children) {
+      if (typeof child === "string") continue;
+      if (child.name === name) found.push(child);
+      else if (child.name === "w:sdt" || child.name === "w:sdtContent" || child.name === "w:customXml") visit(child);
+    }
+  };
+  visit(parent);
+  return found;
+}
+
+const shownElements: ReadonlySet<string> = new Set(["w:t", "w:delText", "w:sym", "w:drawing", "w:pict", "w:object", "w:tbl", "w:footnoteReference", "w:endnoteReference", "m:t"]);
+
+/** Whether anything in a cell would show, such as text, a picture or a table. */
+const holdsContent = (element: XmlElement): boolean => element.children.some((child) => typeof child !== "string" && (shownElements.has(child.name) || holdsContent(child)));
+
 /** A positive whole number from an attribute, or `fallback`; never larger than `max`. */
 function boundedCount(value: string | undefined, fallback: number, max: number): number {
   const number = value === undefined ? NaN : Math.floor(Number(value));
@@ -764,7 +1094,7 @@ interface DraftCell {
  * short row leaves. Fails with `too_large` past maxTableColumns, maxTableRows and maxTableCells.
  */
 function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: ReadContext): MutableBlock | undefined {
-  const trs = childElements(tbl, "w:tr");
+  const trs = elementsThroughControls(tbl, "w:tr");
   if (trs.length > maxTableRows) throw tableTooLarge(`it has more than ${maxTableRows} rows`);
   const gridWidths = childElements(firstChild(tbl, "w:tblGrid") ?? { name: "", attrs: {}, children: [] }, "w:gridCol").map((gridCol) => {
     const twipsWide = Number(gridCol.attrs["w:w"]);
@@ -772,6 +1102,7 @@ function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: R
   });
   if (gridWidths.length > maxTableColumns) throw tableTooLarge(`it has more than ${maxTableColumns} columns`);
 
+  const rowChanges: (Revision | undefined)[] = [];
   let columnCount = gridWidths.length;
   const byRow: DraftCell[][] = [];
   const headerRows: boolean[] = [];
@@ -782,11 +1113,13 @@ function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: R
     for (const tr of trs) {
       const trPr = firstChild(tr, "w:trPr");
       headerRows.push(isOn(firstChild(trPr, "w:tblHeader")) === true);
+      const rowChange = firstChild(trPr, "w:ins") ?? firstChild(trPr, "w:del");
+      rowChanges.push(rowChange && revisionOf(rowChange, ctx.review));
       const cells: DraftCell[] = [];
       const nextOpen: (DraftCell | undefined)[] = [];
       // A row can start after some empty columns.
       let column = boundedCount(val(firstChild(trPr, "w:gridBefore")), 0, maxTableColumns);
-      for (const tc of childElements(tr, "w:tc")) {
+      for (const tc of elementsThroughControls(tr, "w:tc")) {
         if (++ctx.tableCellCount > maxTableCells) throw tableTooLarge(`the document has more than ${maxTableCells} table cells`);
         const tcPr = firstChild(tc, "w:tcPr");
         if (column >= maxTableColumns) throw tableTooLarge(`it has more than ${maxTableColumns} columns`);
@@ -795,11 +1128,12 @@ function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: R
         const merge = firstChild(tcPr, "w:vMerge");
         const above = open[column];
         if (merge && val(merge) !== "restart" && above && above.column === column && above.colspan === colspan) {
-          // The continuing cell's own content is empty by definition; it extends the cell above.
           above.rowspan++;
+          // Word leaves the cells it merges empty. What another program put in one goes to the merged cell.
+          if (holdsContent(tc)) for (const block of readCell(tc, ctx)) above.children.push(block);
           for (let covered = column; covered < column + colspan; covered++) nextOpen[covered] = above;
         } else {
-          const children = readBody(tc.children.filter(isElement), ctx, 0);
+          const children = readCell(tc, ctx);
           if (children.length === 0) children.push(textBlock(ctx, "paragraph", undefined, []));
           const cell: DraftCell = { column, colspan, rowspan: 1, children };
           cells.push(cell);
@@ -883,29 +1217,59 @@ function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: R
 
   const caption = captionContent ?? [];
   const parts: MutableBlock[] = caption.length > 0 ? [{ id: ctx.createId(), type: "table_caption", content: caption }] : [];
-  return { id: ctx.createId(), type: "table", children: [...parts, ...columns, ...rows] };
+  const table: MutableBlock = { id: ctx.createId(), type: "table", children: [...parts, ...columns, ...rows] };
+  const change = rowChanges[0];
+  if (change && rowChanges.every((other) => other?.isInsertion === change.isInsertion)) ctx.review.tables.set(table, change);
+  return table;
+}
+
+const readCell = (tc: XmlElement, ctx: ReadContext): MutableBlock[] => readStory(tc.children.filter(isElement), ctx);
+
+/** The blocks of a cell, a note or a text box. Its paragraphs are a sequence of their own: none of them joins one outside it. */
+function readStory(elements: readonly XmlElement[], ctx: ReadContext): MutableBlock[] {
+  const { review, fields } = ctx;
+  ctx.fields = [];
+  const around = review.flow;
+  review.flow = { paragraphs: [], isCell: true };
+  const children = readBody(elements, ctx, 0);
+  review.flows.push(review.flow);
+  review.flow = around;
+  ctx.fields = fields;
+  return children;
 }
 
 function collectContentControl(sdt: XmlElement, ctx: ReadContext, quoteDepth: number, lines: Line[]): void {
   const tag = val(firstChild(firstChild(sdt, "w:sdtPr"), "w:tag")) ?? "";
   const content = (firstChild(sdt, "w:sdtContent")?.children ?? []).filter(isElement);
-  if (tag === blockquoteTag) {
-    lines.push({ block: { id: ctx.createId(), type: "blockquote", children: readBody(content, ctx, quoteDepth + 1) }, role: "block" });
+  const itemLevel = new RegExp(`^${blockquoteTag}:([0-8])$`).exec(tag)?.[1];
+  if (tag === blockquoteTag || itemLevel !== undefined) {
+    // Word leaves the control empty when all in it goes.
+    if (content.length > 0) lines.push({ block: { id: ctx.createId(), type: "blockquote", children: readBody(content, ctx, quoteDepth + 1) }, role: "block", ...(itemLevel !== undefined ? { itemLevel: Number(itemLevel) } : {}) });
     return;
   }
   if (tag === codeBlockTag || tag.startsWith(`${codeBlockTag}:`)) {
     const language = tag.length > codeBlockTag.length + 1 ? tag.slice(codeBlockTag.length + 1) : null;
     const paragraphs = childElements({ name: "", attrs: {}, children: content }, "w:p");
-    const text = joinCodeLines(paragraphs.map((p) => codeContent(readInlines(p, ctx).inlines)));
-    const indent = twips(directIndent(firstChild(paragraphs[0], "w:pPr")));
-    lines.push({ block: codeBlock(ctx, text, language), role: "block", indent });
+    const linesOfCode = paragraphs.map((p): TrackedParagraph & { readonly text: Inline[] } => {
+      startParagraph(ctx.review);
+      const text = codeContent(readInlines(p, ctx).inlines);
+      return { blocks: [], text, ...readMarkRevisions(firstChild(p, "w:pPr"), ctx.review) };
+    });
+    const pPr = firstChild(paragraphs[0], "w:pPr");
+    const block = codeBlock(ctx, joinCodeLines(linesOfCode.map(({ text }) => text)), language);
+    // Several paragraphs are lines of one block, so what is tracked for their marks isn't about blocks.
+    const only = linesOfCode.length === 1 ? linesOfCode[0] : undefined;
+    const previous = ctx.review.flow.isJoining ? {} : previousOf(pPr, ctx);
+    addParagraph(ctx.review.flow, only ? { insertion: only.insertion, deletion: only.deletion, blocks: [block], ...previous } : { blocks: [block], isLineOfCode: true }, ctx.review.pictures);
+    lines.push({ block, role: "block", indent: twips(directIndent(pPr)) });
     return;
   }
   collectLines(content, ctx, quoteDepth, lines);
 }
 
 function alternateContent(element: XmlElement): XmlElement[] {
-  const choice = firstChild(element, "mc:Fallback") ?? firstChild(element, "mc:Choice");
+  const fallback = firstChild(element, "mc:Fallback");
+  const choice = fallback && fallback.children.length > 0 ? fallback : firstChild(element, "mc:Choice");
   return (choice?.children ?? []).filter(isElement);
 }
 
@@ -919,8 +1283,45 @@ function hasBorder(pPr: XmlElement | undefined, side: string): boolean {
   return border !== undefined && !/^(nil|none)$/.test(val(border) ?? "none");
 }
 
+/** The type a paragraph had before a tracked change to its properties, when it is one a block can have. */
+function previousOf(pPr: XmlElement | undefined, ctx: ReadContext): Pick<TrackedParagraph, "previous"> {
+  const change = firstChild(pPr, "w:pPrChange");
+  if (!change) return {};
+  const before = firstChild(change, "w:pPr");
+  const role = paragraphRole(ctx.styles, val(firstChild(before, "w:pStyle")), before);
+  const block: NonNullable<TrackedParagraph["previous"]>["block"] = role.kind === "heading" ? { blockType: "heading", attrs: { level: role.level } } : role.kind === "code" ? { blockType: "code_block", attrs: { language: null } } : { blockType: "paragraph" };
+  return { previous: { block, suggest: () => ({ suggestion: newSuggestion(change.attrs["w:date"], ctx.review), author: ctx.review.authorOf(change.attrs["w:author"]) }) } };
+}
+
+/** The kind of list the paragraph's number was from before a tracked change, when that is another one. */
+function previousListOf(pPr: XmlElement | undefined, type: string, ctx: ReadContext): { readonly type: string; readonly change: XmlElement } | undefined {
+  const change = firstChild(pPr, "w:pPrChange");
+  const before = readNumPr(firstChild(change, "w:pPr"));
+  if (!change || before?.numId === undefined || type === "task_list" || !ctx.numbering.nums.has(before.numId)) return undefined;
+  const format = levelDef(ctx, before.numId, before.ilvl ?? 0)?.format;
+  const was = format === "bullet" ? "bullet_list" : format === undefined || format === "none" ? undefined : "ordered_list";
+  return was !== undefined && was !== type ? { type: was, change } : undefined;
+}
+
 function readParagraph(p: XmlElement, ctx: ReadContext): Line[] {
-  const pPr = firstChild(p, "w:pPr");
+  const { flow } = ctx.review;
+  const own = firstChild(p, "w:pPr");
+  // A paragraph that is to join the one before it is written with that one's look; its own is the one before the change.
+  const before = flow.isJoining ? firstChild(firstChild(own, "w:pPrChange"), "w:pPr") : undefined;
+  startParagraph(ctx.review);
+  const lines = readParagraphLines(p, before ?? own, ctx);
+  // Lines of code are grouped into one block afterwards.
+  const paragraph: TrackedParagraph = {
+    blocks: lines.map((line) => line.block).filter((block) => !ctx.boxBlocks.has(block)),
+    ...readMarkRevisions(own, ctx.review),
+    ...(before ? {} : previousOf(own, ctx)),
+    ...(lines.some((line) => line.role === "code") ? { isLineOfCode: true } : {}),
+  };
+  addParagraph(flow, paragraph, ctx.review.pictures);
+  return lines;
+}
+
+function readParagraphLines(p: XmlElement, pPr: XmlElement | undefined, ctx: ReadContext): Line[] {
   const styleId = val(firstChild(pPr, "w:pStyle"));
   const role = paragraphRole(ctx.styles, styleId, pPr);
   const indent = twips(directIndent(pPr));
@@ -962,7 +1363,8 @@ function readParagraph(p: XmlElement, ctx: ReadContext): Line[] {
   const images = segments.filter((segment): segment is MutableBlock => !Array.isArray(segment));
 
   if (numbering) {
-    const item: Line = { block: makeText(content), role: "block", numbering, ...(taskState !== undefined ? { checked: taskState } : {}) };
+    const line: Line & { numbering: NumberingRef } = { block: makeText(content), role: "block", numbering, ...(taskState !== undefined ? { checked: taskState } : {}) };
+    const item: Line = { ...line, previousList: previousListOf(pPr, listTypeOf(ctx, line), ctx) };
     return withRule([item, ...images.map((block): Line => ({ block, role: "block", followsItem: true }))]);
   }
   if (segments.length === 0) return withRule([{ block: makeText(content), role: lineRole, indent }]);
@@ -1027,13 +1429,13 @@ interface ParagraphInlines {
 function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
   const result: ParagraphInlines = { inlines: [], segments: [], checked: undefined, isHorizontalRule: false };
   let current: Inline[] = [];
-  const sink = {
+  const sink: InlineSink = {
     push(inline: Inline) {
       result.inlines.push(inline);
       current.push(inline);
     },
     block(block: MutableBlock) {
-      if (block.type === "horizontal_rule") {
+      if (block.type === "horizontal_rule" && !ctx.boxBlocks.has(block)) {
         result.isHorizontalRule = true;
         return;
       }
@@ -1042,6 +1444,8 @@ function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
     },
     checkbox(checked: boolean) {
       if (result.checked === undefined && result.inlines.length === 0) result.checked = checked;
+      // Only the one a paragraph starts with makes it a task.
+      else pushMarked({ text: checked ? "☒" : "☐" }, sink, ctx);
     },
   };
   readParagraphChildren(p.children.filter(isElement), ctx, undefined, sink);
@@ -1086,22 +1490,22 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
           sink.checkbox(!/^(0|false|off)$/i.test(firstChild(checkbox, "w14:checked")?.attrs["w14:val"] ?? "0"));
           break;
         }
+        const tag = val(firstChild(firstChild(element, "w:sdtPr"), "w:tag")) ?? "";
+        if (tag.startsWith(`${mentionTag}:`) && readMention(element, tag.slice(mentionTag.length + 1), ctx, href, sink)) break;
         readParagraphChildren((firstChild(element, "w:sdtContent")?.children ?? []).filter(isElement), ctx, href, sink);
+        break;
+      }
+      case "m:oMath":
+      case "m:oMathPara": {
+        const text = equationText(element);
+        if (text) pushMarked({ text }, sink, ctx);
         break;
       }
       case "w:ins":
       case "w:moveTo":
-        withRevision(element, INSERTION_MARK, ctx.review, () => readParagraphChildren(element.children.filter(isElement), ctx, href, sink));
-        break;
       case "w:del":
       case "w:moveFrom":
-        withRevision(element, DELETION_MARK, ctx.review, () => readParagraphChildren(element.children.filter(isElement), ctx, href, sink));
-        break;
-      case "w:commentRangeStart":
-        openComment(element, ctx.review);
-        break;
-      case "w:commentRangeEnd":
-        closeComment(element, ctx.review);
+        withRevision(element, ctx.review, () => readParagraphChildren(element.children.filter(isElement), ctx, href, sink));
         break;
       case "w:smartTag":
       case "w:customXml":
@@ -1113,9 +1517,32 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
         readParagraphChildren(alternateContent(element), ctx, href, sink);
         break;
       default:
+        readMarker(element, ctx.review);
         break;
     }
   }
+}
+
+/** Pushes an inline with the comments and suggestions open here. */
+function pushMarked(inline: Inline, sink: InlineSink, ctx: ReadContext): void {
+  const review = reviewMarks(ctx.review);
+  const marks = [...(inline.marks ?? []), ...review];
+  sink.push(marks.length > 0 ? { ...inline, marks } : inline);
+  afterUntrackedText(ctx.review);
+}
+
+/** Reads a mention we wrote. False when its text was changed since: then it is only text. */
+function readMention(sdt: XmlElement, id: string, ctx: ReadContext, href: string | undefined, sink: InlineSink): boolean {
+  const content = (firstChild(sdt, "w:sdtContent")?.children ?? []).filter(isElement);
+  const run = content.length === 1 && content[0]!.name === "w:r" ? content[0]! : undefined;
+  if (!id || !run) return false;
+  const inlines: Inline[] = [];
+  readRun(run, ctx, href, { push: (inline) => inlines.push(inline), block: () => undefined, checkbox: () => undefined });
+  const [text] = normalizeInlines(inlines);
+  if (inlines.length !== 1 || !text || !isTextRun(text) || !/^@./su.test(text.text)) return false;
+  const label = text.text.slice(1);
+  sink.push({ type: "mention", attrs: { id, label: label === id ? null : label }, ...(text.marks ? { marks: text.marks } : {}) });
+  return true;
 }
 
 /** The link target if documents may link to it (see `isExportableHref`); otherwise the text stays, without a link. */
@@ -1177,6 +1604,7 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
       }
       case "w:fldChar": {
         const type = child.attrs["w:fldCharType"];
+        if (type === "begin") pushText(formFieldText(child));
         if (type === "begin") ctx.fields.push({ instruction: "", isShowingResult: false, href: undefined });
         else if (type === "separate") {
           const field = ctx.fields[ctx.fields.length - 1];
@@ -1194,17 +1622,27 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
         break;
       }
       case "w:drawing": {
-        // A picture deleted with Track Changes stays out: nothing can mark it as deleted yet (#598).
-        if (isInsideDeletion(ctx.review)) break;
-        const image = readDrawing(child, ctx);
-        if (image && !isInstruction()) sink.block(image);
+        if (!isInstruction()) pushPicture(child, readDrawing(child, ctx), ctx, sink);
         break;
       }
       case "w:pict":
       case "w:object": {
-        if (isInsideDeletion(ctx.review)) break;
-        const block = readVml(child, ctx);
-        if (block && !isInstruction()) sink.block(block);
+        if (!isInstruction()) pushPicture(child, readVml(child, ctx), ctx, sink);
+        break;
+      }
+      case "w:footnoteReference":
+      case "w:endnoteReference": {
+        const id = child.attrs["w:id"];
+        if (id === undefined || isInstruction()) break;
+        const label = noteLabel(child.name === "w:footnoteReference" ? "footnote" : "endnote", id, ctx.notes);
+        pushMarked({ text: label, marks: [{ type: "superscript" }] }, sink, ctx);
+        break;
+      }
+      case "w:ruby": {
+        // The reading above East Asian text follows it in brackets.
+        readParagraphChildren((firstChild(child, "w:rubyBase")?.children ?? []).filter(isElement), ctx, href, sink);
+        const reading = plainTextOf(firstChild(child, "w:rt") ?? noElement);
+        if (reading) pushText(`(${reading})`);
         break;
       }
       case "mc:AlternateContent":
@@ -1214,6 +1652,66 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
         break;
     }
   }
+}
+
+/** What a legacy form field shows that isn't text in the file: a checkbox, or the choice of a drop-down list. */
+function formFieldText(fldChar: XmlElement): string {
+  const data = firstChild(fldChar, "w:ffData");
+  const checkBox = firstChild(data, "w:checkBox");
+  if (checkBox) return isOn(firstChild(checkBox, "w:checked") ?? firstChild(checkBox, "w:default")) === true ? "☒" : "☐";
+  const list = firstChild(data, "w:ddList");
+  if (!list) return "";
+  const chosen = Number(val(firstChild(list, "w:result") ?? firstChild(list, "w:default")) ?? 0);
+  return val(childElements(list, "w:listEntry")[chosen]) ?? "";
+}
+
+/** Adds a picture and the text boxes of a drawing, or reports the drawing when it has neither. */
+function pushPicture(drawing: XmlElement, picture: MutableBlock | undefined, ctx: ReadContext, sink: InlineSink): void {
+  if (picture) {
+    notePicture(picture, ctx.review);
+    sink.block(picture);
+  }
+  const boxes = descendantsOutside(drawing, "w:txbxContent", "w:txbxContent");
+  for (const box of boxes) {
+    for (const block of readStory(box.children.filter(isElement), ctx)) {
+      ctx.boxBlocks.add(block);
+      sink.block(block);
+    }
+  }
+  if (!picture && boxes.length === 0) reportDrawing(drawing, ctx);
+  // Only the first picture of a group is read.
+  if (picture?.type === "image") for (const _ of descendantsOutside(drawing, "a:blip", "w:txbxContent").slice(1)) ctx.leftOut.add("picture", "");
+}
+
+function reportDrawing(drawing: XmlElement, ctx: ReadContext): void {
+  const docPr = findDescendant(drawing, "wp:docPr");
+  if (isChartPictureName(docPr?.attrs.name)) return;
+  const chart = findDescendant(drawing, "c:chart");
+  const diagram = chart ? undefined : findDescendant(drawing, "dgm:relIds");
+  if (chart || diagram) {
+    const rel = ctx.rels.get(chart?.attrs["r:id"] ?? diagram?.attrs["r:dm"] ?? "");
+    if (rel && !ctx.leftOut.isNewPart(rel.target)) return;
+    ctx.leftOut.add(chart ? "chart" : "diagram", rel && !rel.isExternal ? partText(rel.target, ctx) : "");
+    return;
+  }
+  const isPicture = findDescendant(drawing, "a:blip") ?? findDescendant(drawing, "v:imagedata");
+  // The words of old WordArt and watermarks are an attribute.
+  ctx.leftOut.add(isPicture ? "picture" : "drawing", docPr?.attrs.descr ?? findDescendant(drawing, "v:textpath")?.attrs.string ?? findDescendant(drawing, "v:shape")?.attrs.alt ?? "");
+}
+
+/** Every element of a name that isn't inside one named `limit`. */
+function descendantsOutside(root: XmlElement, name: string, limit: string): XmlElement[] {
+  const found: XmlElement[] = [];
+  const visit = (element: XmlElement): void => {
+    for (const child of element.children) {
+      if (typeof child === "string") continue;
+      if (child.name === name) found.push(child);
+      if (child.name === "mc:AlternateContent") alternateContent(child).forEach((inner) => (inner.name === name ? found.push(inner) : visit(inner)));
+      else if (child.name !== limit) visit(child);
+    }
+  };
+  visit(root);
+  return found;
 }
 
 const markOrder = ["link", "bold", "italic", "underline", "strike", "code", "highlight", "subscript", "superscript"];
@@ -1236,32 +1734,6 @@ function marksOf(look: RunLook, href: string | undefined): Mark[] {
   return marks.sort((a, b) => markOrder.indexOf(a.type) - markOrder.indexOf(b.type));
 }
 
-/** Mark by mark; review marks of neighbouring runs are usually the same objects, so most compare by reference. */
-function sameMarks(a: readonly Mark[] | undefined, b: readonly Mark[] | undefined): boolean {
-  if (a === b) return true;
-  const left = a ?? [];
-  const right = b ?? [];
-  if (left.length !== right.length) return false;
-  return left.every((mark, index) => mark === right[index] || JSON.stringify(mark) === JSON.stringify(right[index]));
-}
-
-/** Merges neighbouring runs with the same marks and drops empty ones. */
-function normalizeInlines(content: readonly Inline[]): Inline[] {
-  const result: Inline[] = [];
-  for (const inline of content) {
-    if (isTextRun(inline)) {
-      if (!inline.text) continue;
-      const last = result[result.length - 1];
-      if (last && isTextRun(last) && sameMarks(last.marks, inline.marks)) {
-        result[result.length - 1] = { ...last, text: last.text + inline.text } satisfies TextRun;
-        continue;
-      }
-    }
-    result.push(inline);
-  }
-  return result;
-}
-
 // ---- Images ----
 
 function imageFromRelationship(ctx: ReadContext, relId: string | undefined, isLinked: boolean, alt: string | null, width: number | null, height: number | null): MutableBlock | undefined {
@@ -1276,11 +1748,13 @@ function imageFromRelationship(ctx: ReadContext, relId: string | undefined, isLi
   } else if (!isExportableImageSrc(rel.target)) {
     return undefined;
   }
-  return { id: ctx.createId(), type: "image", attrs };
+  const image: MutableBlock = { id: ctx.createId(), type: "image", attrs };
+  ctx.review.pictureParts.set(image, isLinked || rel.isExternal ? rel : fileAt(ctx.files, rel.target)!);
+  return image;
 }
 
 function readDrawing(drawing: XmlElement, ctx: ReadContext): MutableBlock | undefined {
-  const blip = findDescendant(drawing, "a:blip");
+  const blip = descendantsOutside(drawing, "a:blip", "w:txbxContent")[0];
   if (!blip) return undefined;
   const frame = firstChild(drawing, "wp:inline") ?? firstChild(drawing, "wp:anchor");
   const extent = firstChild(frame, "wp:extent");
@@ -1295,9 +1769,9 @@ function readDrawing(drawing: XmlElement, ctx: ReadContext): MutableBlock | unde
 
 /** Legacy VML pictures (`v:imagedata`) and horizontal lines (`o:hr`). */
 function readVml(pict: XmlElement, ctx: ReadContext): MutableBlock | undefined {
-  const isRule = (element: XmlElement): boolean => element.attrs["o:hr"] === "t" || element.children.some((child) => typeof child !== "string" && isRule(child));
+  const isRule = (element: XmlElement): boolean => element.attrs["o:hr"] === "t" || element.children.some((child) => typeof child !== "string" && child.name !== "w:txbxContent" && isRule(child));
   if (isRule(pict)) return { id: ctx.createId(), type: "horizontal_rule" };
-  const imageData = findDescendant(pict, "v:imagedata");
+  const imageData = descendantsOutside(pict, "v:imagedata", "w:txbxContent")[0];
   if (!imageData) return undefined;
   const shape = findDescendant(pict, "v:shape");
   const style = shape?.attrs.style ?? "";
@@ -1389,10 +1863,19 @@ function assemble(lines: readonly Line[], ctx: ReadContext, quoteDepth: number):
         type === "task_list"
           ? { id: ctx.createId(), type: "task_item", attrs: { checked: line.checked === true }, children: [line.block] }
           : { id: ctx.createId(), type: "list_item", children: [line.block] };
-      lists[level]!.block.children.push(item);
+      const list = lists[level]!.block;
+      const { previousList } = line;
+      const known = ctx.review.lists.get(list);
+      ctx.review.lists.set(list, previousList && (list.children.length === 0 || known?.type === previousList.type) ? (known ?? previousList) : null);
+      list.children.push(item);
       continue;
     }
     if (lists.length > 0 && line.followsItem) {
+      lastItem(lists[lists.length - 1]!).children.push(line.block);
+      continue;
+    }
+    if (lists.length > 0 && line.itemLevel !== undefined) {
+      lists = lists.slice(0, line.itemLevel + 1);
       lastItem(lists[lists.length - 1]!).children.push(line.block);
       continue;
     }

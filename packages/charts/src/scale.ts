@@ -14,6 +14,8 @@ export interface Ticks {
 const MAX_TICKS = 50;
 /** Tick values stay within this, so rounding outward never overflows. */
 const LARGEST_TICK = 1e300;
+/** Values all closer to zero than this get the axis of zero: floats there hold too few digits for evenly spaced ticks. */
+const SMALLEST_TICK = 1e-300;
 
 /** 1, 2 or 5 times a power of ten, near span / count. */
 export function niceStep(span: number, count: number): number {
@@ -46,7 +48,9 @@ export function linearTicks(min: number, max: number, count: number, wholeNumber
   // Keep the span and the rounded outer ticks finite.
   min = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, min));
   max = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, max));
-  if (isFloatNoise(min, max)) {
+  if (Math.max(Math.abs(min), Math.abs(max)) < SMALLEST_TICK) {
+    max += 1;
+  } else if (isFloatNoise(min, max)) {
     const pad = min === 0 ? 1 : Math.abs(min) * 0.1;
     min -= min === 0 ? 0 : pad;
     max += pad;

@@ -6,7 +6,7 @@ import { type ChartDataFile, chartDataFileAttr, isChartDataFile, parseChartDataF
 import { ChartError } from "./error.ts";
 import { readCsv, writeCsv } from "./csv.ts";
 import { renderChart } from "./render.ts";
-import { chartSourceAttr, isChartSource, parseChartSource, parseChartSourceInput, readChartSource } from "./source.ts";
+import { chartSourceAttr, isChartSource, isChartUrlSource, parseChartSource, parseChartSourceInput, readChartSource } from "./source.ts";
 import type { ChartSource } from "./source.ts";
 import { parseChartSpec } from "./spec.ts";
 import { suggestChart } from "./suggest.ts";
@@ -60,7 +60,8 @@ function readChartInput(command: string, csv: unknown, given: unknown, hasHeader
 const chartAttrSpecs: Readonly<Record<string, AttrSpec>> = {
   spec: { validate: isChartSpec },
   csv: { validate: (value) => typeof value === "string" && value.length <= MAX_INLINE_CSV_LENGTH },
-  // Optional: a table block of the document the chart is drawn from. `csv` then holds the data as of the last edit of the chart.
+  // Optional: what the chart follows. For a table block of the document, `csv` holds the data as of the last edit of the
+  // chart; for a URL, the data the server read last.
   source: { default: null, validate: (value) => value === null || isChartSource(value) },
   // Optional: an uploaded CSV file that holds the data when it is above the inline cap. `csv` is then empty and the chart fetches the file.
   file: { default: null, validate: (value) => value === null || isChartDataFile(value) },
@@ -90,6 +91,8 @@ function readSourceInput(command: string, doc: Doc, given: unknown): { source: C
     if (error instanceof ChartError) return fail("invalid_arguments", `${command}: ${error.message}`, "Pass source: { tableId: the id of a table block, columns?: header names }.");
     throw error;
   }
+  // Reading an address takes a server; a command runs at once.
+  if (isChartUrlSource(source)) return fail("invalid_arguments", `${command}: a chart that follows a URL is made by the server.`, "Use the server's create_chart or update_chart tool, or pass a table: source: { tableId }.");
   const state = readChartSource(doc, source);
   if (state.status === "missing") return fail("block_not_found", `${command}: no table block "${source.tableId.slice(0, 100)}".`, "Pass source.tableId: the id of a table block.");
   if (state.status === "invalid") return fail("invalid_arguments", `${command}: ${state.message}`, "Pass a table whose first row names its columns, and columns that are in that row.");
@@ -173,7 +176,8 @@ export const chartBlock = defineBlock({
      * the data. Giving `csv` also unlinks the chart. A chart that stays linked takes the table's
      * current data when the table can be read, else keeps the data it has. `file` ({ url, name? })
      * makes the data an uploaded CSV file (see insertChart); a chart that has a file keeps it
-     * unless `csv`, `source` or `file: null` (with `csv`) replaces it.
+     * unless `csv`, `source` or `file: null` (with `csv`) replaces it. A chart that follows a URL keeps
+     * following it, with the data it has, unless `csv`, `source` or `file` replaces it.
      */
     updateChart: (context, args) => {
       const selection = context.selection;
@@ -205,8 +209,8 @@ export const chartBlock = defineBlock({
       } else if (args.source === undefined && args.csv === undefined && current?.source !== undefined && isChartSource(current.source)) {
         // A chart that stays linked takes what its table says now, when the table can be read.
         source = parseChartSource(current.source);
-        const state = readChartSource(context.doc, source);
-        if (state.status === "ok") {
+        const state = isChartUrlSource(source) ? undefined : readChartSource(context.doc, source);
+        if (state?.status === "ok") {
           data = writeCsv(state.table, { newline: "\n" });
           isStoredAsIs = false;
         }
