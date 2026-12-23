@@ -105,20 +105,16 @@ export interface InputRule {
   readonly apply: (rule: InputRuleMatch) => boolean;
 }
 
-/** An input rule that deletes the typed marker and runs a block command, if the controller can. */
+/** An input rule that deletes the typed marker and runs a block command, if the controller can. One undo brings the marker back as text. */
 export function blockCommandRule(match: RegExp, command: string, args: (m: RegExpExecArray) => Record<string, unknown>): InputRule {
   return {
     match,
-    apply: ({ controller, actor, blockId, from, to, match: m }) => {
+    apply: ({ controller, blockId, from, to, match: m }) => {
       const commandArgs = args(m);
       if (!controller.can(command, commandArgs)) return false;
-      const removed = controller.apply({
-        ops: [{ type: "remove_inline", blockId, offset: from, length: to - from }],
-        actor,
-        selectionAfter: { kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: from } },
-      });
-      if (!removed.ok) return false;
-      return controller.run(command, commandArgs).ok;
+      const caret = { blockId, offset: from };
+      const before = { ops: [{ type: "remove_inline" as const, blockId, offset: from, length: to - from }], selectionAfter: { kind: "text" as const, anchor: caret, head: caret } };
+      return controller.run(command, commandArgs, { before }).ok;
     },
   };
 }
