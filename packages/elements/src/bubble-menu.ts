@@ -128,7 +128,7 @@ export class MolatBubbleMenu extends EditorElement {
    * Returns whether it did.
    */
   focusFloatingMenu(): boolean {
-    if (!this.#popover().open) return false;
+    if (!this.#popover()?.open) return false;
     markInstant(this.#content, true);
     (this.#content.querySelector("ui-toolbar") as (HTMLElement & { api: { focus(): void } }) | null)?.api.focus();
     return true;
