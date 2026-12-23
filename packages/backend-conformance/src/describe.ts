@@ -1,11 +1,13 @@
 // Registers the rules as Vitest tests, one test per rule.
 import { describe, it } from "vitest";
+import { assetStoreRules } from "./asset-store-rules.ts";
 import { commentStoreRules } from "./comment-store-rules.ts";
 import { documentStoreRules } from "./document-store-rules.ts";
 import { presenceChannelRules } from "./presence-channel-rules.ts";
 import { suggestionDetailsStoreRules } from "./suggestion-details-rules.ts";
 import {
   defaultSettleMs,
+  type AssetStoreSubject,
   type CommentStoreSubject,
   type DocumentStoreSubject,
   type PresenceChannelSubject,
@@ -131,4 +133,9 @@ export function describeCommentStore(name: string, subject: CommentStoreSubject,
 /** Checks a SuggestionDetailsStore adapter against every SuggestionDetailsStore rule (experimental, like the store). */
 export function describeSuggestionDetailsStore(name: string, subject: SuggestionDetailsStoreSubject, options: KitOptions = {}): void {
   describeRules(`SuggestionDetailsStore: ${name}`, suggestionDetailsStoreRules, subject, options);
+}
+
+/** Checks an AssetStore adapter against every AssetStore rule. The rules about `remove` are skipped when the store has none. */
+export function describeAssetStore(name: string, subject: AssetStoreSubject, options: KitOptions = {}): void {
+  describeRules(`AssetStore: ${name}`, assetStoreRules, subject, options);
 }

@@ -156,7 +156,8 @@ describe("GET /unfurl", () => {
     await vi.waitFor(() => expect(fetchEmbed).toHaveBeenCalledTimes(2));
     const busy = await ask("https://example.com/4");
     expect(busy.status).toBe(503);
-    expect(busy.headers["retry-after"]).toBe("1");
+    // By then everything queued now has run or been refused.
+    expect(busy.headers["retry-after"]).toBe("10");
     let isDone = false;
     void Promise.all(answers).then(() => (isDone = true));
     while (!isDone) {
@@ -273,9 +274,9 @@ describe("GET /unfurl under load", () => {
     const fresh = ask("https://slow.example/slow/fresh", { authorization: as("fresh"), address: "198.51.100.9" });
     // Let it reach the queue while every slot is still taken and the queue is as full as the crowd can make it.
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // The fresh actor waits its turn among the actors with nothing running: within the first round of 25.
+    // The fresh actor waits its turn: each of the 25 others is served at most once before it.
     const isFreshRunning = () => held.some((fetch) => fetch.url.endsWith("/fresh"));
-    for (let released = 0; released < 25 && !isFreshRunning(); released++) {
+    for (let released = 0; released < 26 && !isFreshRunning(); released++) {
       held[released]!.release();
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
@@ -293,7 +294,8 @@ describe("GET /unfurl under load", () => {
     await vi.waitFor(() => expect(started).toHaveLength(1));
     const bob = ask("https://example.com/b/0", { authorization: as("bob"), address: "198.51.100.2" });
     // alice's newest waiting request makes way for bob, whose line was empty.
-    expect((await alice[3]!).status).toBe(503);
+    const displaced = await alice[3]!;
+    expect([displaced.status, displaced.headers["retry-after"]]).toEqual([503, "10"]);
     // Lines of two (alice) and one (bob): alice's own line is the longest, so her next request is refused.
     expect((await ask("https://example.com/a/4", { authorization: as("alice") })).status).toBe(503);
     let released = 0;
@@ -306,6 +308,54 @@ describe("GET /unfurl under load", () => {
     expect((await Promise.all(alice.slice(0, 3))).map((answer) => answer.status)).toEqual([200, 200, 200]);
     expect(started).toContain("https://example.com/b/0");
     expect(started).not.toContain("https://example.com/a/3");
+  });
+
+  it("makes room with a request nobody shares, before one several callers wait for", async () => {
+    const { fetchEmbed, held, started } = heldFetches(() => true);
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 1, maxQueued: 3 } });
+    const alice = [0, 1, 2, 3].map((n) => ask(`https://example.com/a/${n}`, { authorization: as("alice") }));
+    await vi.waitFor(() => expect(started).toHaveLength(1));
+    // carol waits for alice's newest request too.
+    const carol = ask("https://example.com/a/3", { authorization: as("carol"), address: "198.51.100.3" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const bob = ask("https://example.com/b/0", { authorization: as("bob"), address: "198.51.100.2" });
+    // alice's newest request that only she waits for makes way: one refusal, not two.
+    expect((await alice[2]!).status).toBe(503);
+    for (let released = 0; started.length < 4; released++) {
+      held[released]?.release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    for (const fetch of held) fetch.release();
+    expect((await Promise.all([alice[0]!, alice[1]!, alice[3]!, carol, bob])).map((answer) => answer.status)).toEqual([200, 200, 200, 200, 200]);
+  });
+
+  it("makes room with the request the fewest callers wait for when all of the longest line is shared, and leaves shorter lines alone", async () => {
+    const { fetchEmbed, held, started } = heldFetches(() => true);
+    const { ask, route } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 1, maxQueued: 4 } });
+    const alice = [0, 1, 2, 3].map((n) => ask(`https://example.com/a/${n}`, { authorization: as("alice") }));
+    await vi.waitFor(() => expect(started).toHaveLength(1));
+    const bob = ask("https://example.com/b/0", { authorization: as("bob"), address: "198.51.100.2" });
+    const sharing = [1, 1, 2, 3, 3].map((n) => ask(`https://example.com/a/${n}`, { authorization: as("carol"), address: "198.51.100.3" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const dave = ask("https://example.com/d/0", { authorization: as("dave"), address: "198.51.100.4" });
+    // a/2 has two callers, a/1 and a/3 three each. bob's unshared request is in a shorter line, so it stays.
+    expect([(await alice[2]!).status, (await sharing[2]!).status]).toEqual([503, 503]);
+    expect(route.results.get("busy")).toBe(2);
+    for (let released = 0; started.length < 5; released++) {
+      held[released]?.release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    for (const fetch of held) fetch.release();
+    expect((await Promise.all([alice[0]!, alice[1]!, alice[3]!, bob, dave])).map((answer) => answer.status)).toEqual([200, 200, 200, 200, 200]);
+    void sharing;
+  });
+
+  it("never asks a caller refused by a full queue to wait over a minute", async () => {
+    const { fetchEmbed } = heldFetches(() => true);
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 1, maxQueued: 0, queueTimeoutMs: 120_000 } });
+    void ask("https://example.com/1", { authorization: as("alice") });
+    const refused = await ask("https://example.com/2", { authorization: as("bob") });
+    expect([refused.status, refused.headers["retry-after"]]).toEqual([503, "60"]);
   });
 
   it("queues nothing with maxQueued 0, even while slots are free for other actors", async () => {

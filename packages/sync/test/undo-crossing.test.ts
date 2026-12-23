@@ -80,6 +80,10 @@ it("two changes at once never lose text that neither took out", () => {
       const left = new Set(linesOf(pair.sides[0].editor.doc).join("").replace(/[^0-9]/g, ""));
       expect([...left].sort().join("")).toBe("012345678");
     }),
-    { numRuns: propertyRuns() },
+    {
+      numRuns: propertyRuns(),
+      // One joins a line into the empty one above it while the other undoes the Enter that made that (#1138).
+      examples: [[false, [{ who: 1, what: "enter", line: 0, offset: 0 }, { who: 0, what: "undo", line: 0, offset: 0 }], [{ who: 0, what: "join", line: 1, offset: 0 }, { who: 0, what: "undo", line: 0, offset: 0 }]]],
+    },
   );
 }, 60_000);

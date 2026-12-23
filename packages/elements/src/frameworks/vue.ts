@@ -34,6 +34,7 @@ declare module "vue" {
     "molat-block-menu": ElementComponent<"molat-block-menu">;
     "molat-math-popover": ElementComponent<"molat-math-popover">;
     "molat-table-menu": ElementComponent<"molat-table-menu">;
+    "molat-stream-status": ElementComponent<"molat-stream-status">;
     "molat-presentation": ElementComponent<"molat-presentation">;
   }
 }

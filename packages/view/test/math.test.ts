@@ -2,7 +2,7 @@
 // Equations on screen: TeX drawn as MathML, built from known elements only, and kept as TeX when it can't be read.
 import type { Block, Doc, Inline } from "@molat/engine";
 import { mathAttributes, mathTags } from "@molat/engine/math";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { drawMath, mountView, renderReadOnly, type EditorView } from "../src/index.ts";
 import { createTestEditor } from "./editor.ts";
 
@@ -15,7 +15,28 @@ afterEach(() => {
   view?.destroy();
   view = undefined;
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.doUnmock("@molat/engine/math");
 });
+
+/** The view as a page has it that hasn't drawn a formula yet: with a way to say what comes near, and to let loading fail. */
+async function freshPage(load?: () => Promise<never>) {
+  let near = (_entries: { isIntersecting: boolean }[]): void => {};
+  vi.resetModules();
+  if (load) vi.doMock("@molat/engine/math", load);
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: (entries: { isIntersecting: boolean }[], self: { disconnect(): void }) => void) {
+      near = (entries) => callback(entries, this);
+    }
+    observe(): void {}
+    disconnect(): void {}
+  });
+  const fresh = await import("../src/index.ts");
+  const el = document.createElement("div");
+  document.body.append(el);
+  fresh.renderReadOnly(el).update([line({ text: "so " }, math("x^2")), equation("\\frac{a}{b}")]);
+  return { el, comeNear: (isIntersecting: boolean) => near([{ isIntersecting }]), drawMath: fresh.drawMath };
+}
 
 async function mount(...blocks: Block[]) {
   const el = document.createElement("div");
@@ -69,5 +90,32 @@ describe("equations", () => {
     const el = document.createElement("div");
     renderReadOnly(el).update([equation("x^2")]);
     expect(el.querySelector("math msup")).not.toBeNull();
+  });
+
+  it("are blanks of about their size, holding their TeX, until one comes near", async () => {
+    const { el, comeNear } = await freshPage();
+    const blanks = () => [...el.querySelectorAll<HTMLElement>(".molat-math-blank")];
+    expect(blanks().map((blank) => blank.textContent)).toEqual(["x^2", "\\frac{a}{b}"]);
+    expect(blanks()[0]!.style.width).toMatch(/em$/);
+    expect(blanks()[1]!.style.height).toMatch(/em$/);
+    comeNear(false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(el.querySelector("math")).toBeNull();
+    comeNear(true);
+    await vi.waitFor(() => expect(el.querySelectorAll("math")).toHaveLength(2));
+    expect(blanks()).toEqual([]);
+  });
+
+  it("are all drawn once the field has loaded what draws them", async () => {
+    const { el, drawMath: draw } = await freshPage();
+    await draw(document.createElement("div"), "y", true);
+    expect(el.querySelectorAll("math")).toHaveLength(2);
+  });
+
+  it("show their TeX when what draws them doesn't load", async () => {
+    const { el, comeNear } = await freshPage(() => Promise.reject(new Error("offline")));
+    comeNear(true);
+    await vi.waitFor(() => expect(el.querySelector(".molat-math-blank")).toBeNull());
+    expect([...el.querySelectorAll(".molat-math-source")].map((source) => source.textContent)).toEqual(["x^2", "\\frac{a}{b}"]);
   });
 });

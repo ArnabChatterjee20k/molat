@@ -23,6 +23,7 @@ declare module "svelte/elements" {
     "molat-block-menu": ElementProps<"molat-block-menu">;
     "molat-math-popover": ElementProps<"molat-math-popover">;
     "molat-table-menu": ElementProps<"molat-table-menu">;
+    "molat-stream-status": ElementProps<"molat-stream-status">;
     "molat-presentation": ElementProps<"molat-presentation">;
   }
 }

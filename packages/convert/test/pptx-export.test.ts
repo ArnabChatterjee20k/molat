@@ -205,6 +205,30 @@ describe("PPTX export", () => {
     expect(parts["[Content_Types].xml"]).toContain('Extension="png" ContentType="image/png"');
   });
 
+  it("puts a picture at its place on the slide, with its caption under it", async () => {
+    const placed = (attrs: Record<string, string>): Block => {
+      const block = image(pngDataUrl, "dot", 100, 50);
+      return { ...block, attrs: { ...block.attrs, ...attrs } };
+    };
+    const slideOf = async (attrs: Record<string, string>) => slidePart(unzipText(await exportPptx(doc(placed(attrs)))), 1);
+    const [left, none, center, right] = await Promise.all([{ align: "left" }, {}, { align: "center" }, { align: "right" }].map(async (attrs) => {
+      const picture = elements(parseXml(await slideOf(attrs as Record<string, string>))).find((e) => e.name === "p:pic")!;
+      const { cx, cy } = elements(picture).find((e) => e.name === "a:ext")!.attrs;
+      expect([Number(cx), Number(cy)]).toEqual([100 * 9525, 50 * 9525]);
+      return Number(elements(picture).find((e) => e.name === "a:off")!.attrs.x);
+    }));
+    expect(left).toBeLessThan(center!);
+    expect(center).toBeLessThan(right!);
+    expect(none).toBe(center);
+    expect(right! + 100 * 9525).toBeLessThanOrEqual(12192000);
+    const captioned = await slideOf({ caption: "1 < 2" });
+    expect(captioned).toContain("1 &lt; 2");
+    expect(captioned.indexOf("1 &lt; 2")).toBeGreaterThan(captioned.indexOf("<p:pic>"));
+    // A picture that can't be shown still leaves its caption.
+    const refused = slidePart(unzipText(await exportPptx(doc({ id: "r", type: "image", attrs: { src: "javascript:alert(1)", caption: "Kept" } }))), 1);
+    expect(refused).toContain("Kept");
+  });
+
   it("uses loadImage, keeps pictures inside the slide, and survives a loader that throws", async () => {
     const big = image("https://example.com/big.png", "big", 5000, 4000);
     const file = await exportPptx(doc(big, image("https://example.com/fail.png", null, 10, 10)), {

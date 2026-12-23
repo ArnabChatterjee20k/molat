@@ -66,7 +66,7 @@ services:
       MOLAT_UNFURL: ${MOLAT_UNFURL:-on}
       # GET /image serves provider and unfurled images from this origin; "off" removes the route.
       MOLAT_IMAGES: ${MOLAT_IMAGES:-on}
-      # Charts that follow a URL are fetched by the server while their document is open; "off" stops that.
+      # Charts that follow a URL are fetched by the server while their document is open, and charts' data files for a slides download; "off" stops both.
       MOLAT_CHART_URLS: ${MOLAT_CHART_URLS:-on}
       # POST /mcp/<documentId> lets agents read and edit a document; "off" removes the route.
       MOLAT_MCP: ${MOLAT_MCP:-on}

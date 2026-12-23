@@ -110,6 +110,34 @@ function reportedHeight(data: unknown): number | null {
   return Math.min(MAX_WIDGET_HEIGHT, Math.max(MIN_WIDGET_HEIGHT, Math.ceil(height)));
 }
 
+/** Longest Retry-After worth waiting for; past it the card stays as it is. */
+const MAX_RETRY_AFTER_MS = 60_000;
+/** Retries are spread over this long, so a page's embeds told the same delay don't all return at once. */
+const RETRY_SPREAD_MS = 2_000;
+
+/** The time in an HTTP date ("Wed, 21 Oct 2026 07:28:00 GMT"), or null for any other text. */
+function httpDate(text: string | null): number | null {
+  // Date.parse alone also reads "-1" and "1.5" as dates.
+  if (text === null || !/^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(text)) return null;
+  const time = Date.parse(text);
+  return Number.isNaN(time) ? null : time;
+}
+
+/** How long a 429 or 503 asks callers to wait, or null when it doesn't say, or says more than a minute. */
+function retryDelay(response: Response): number | null {
+  if (response.status !== 429 && response.status !== 503) return null;
+  const retryAfter = response.headers.get("retry-after")?.trim() ?? "";
+  let delay: number;
+  if (/^\d+$/.test(retryAfter)) delay = Number(retryAfter) * 1000;
+  else {
+    const time = httpDate(retryAfter);
+    if (time === null) return null;
+    // Measured on the server's clock when it sent one, so a wrong clock here doesn't matter.
+    delay = Math.max(0, time - (httpDate(response.headers.get("date")) ?? Date.now()));
+  }
+  return delay <= MAX_RETRY_AFTER_MS ? delay : null;
+}
+
 // Lets the package load in Node and workers, where only the URL matching is used.
 const ElementBase = (typeof HTMLElement === "undefined" ? class {} : HTMLElement) as typeof HTMLElement;
 
@@ -118,7 +146,8 @@ const ElementBase = (typeof HTMLElement === "undefined" ? class {} : HTMLElement
  *
  * - Set `embed` (EmbedAttrs or unfurled EmbedData) or the `src` attribute (a URL).
  * - Players show a click-to-load facade; posts and other pages show a static card.
- * - `unfurl="/api/unfurl"` fetches card data for `src` from your server.
+ * - `unfurl="/api/unfurl"` fetches card data for `src` from your server. A 429 or 503 with a
+ *   `Retry-After` of at most a minute is tried once more after that delay.
  * - `widgets` turns on official widgets for posts, in a sandboxed frame. The frame takes the height
  *   its content reports, with no animation, and starts at the last height known for that URL
  *   (`embed.height`, else one seen earlier on the page), so loading shifts nothing it has seen
@@ -145,6 +174,8 @@ export class MolatEmbed extends ElementBase {
   #embed: EmbedData | null = null;
   #isActive = false;
   #request = 0;
+  /** The timer of a refused unfurl's one retry. */
+  #retry: ReturnType<typeof setTimeout> | undefined;
   /** The last failure reported, so a value that keeps failing is reported once in a row. */
   #lastFailure: string | null = null;
   readonly #root: ShadowRoot;
@@ -195,6 +226,7 @@ export class MolatEmbed extends ElementBase {
     this.#embed = value === null ? null : readEmbedData(value);
     this.#isActive = false;
     this.#request++;
+    clearTimeout(this.#retry);
     this.#render();
   }
 
@@ -206,6 +238,7 @@ export class MolatEmbed extends ElementBase {
 
   disconnectedCallback(): void {
     window.removeEventListener("message", this.#onMessage);
+    clearTimeout(this.#retry);
   }
 
   attributeChangedCallback(name: string, previous: string | null, next: string | null): void {
@@ -238,23 +271,33 @@ export class MolatEmbed extends ElementBase {
     this.#root.querySelector("iframe")?.focus();
   }
 
-  async #unfurl(): Promise<void> {
+  async #unfurl(isRetry = false): Promise<void> {
+    clearTimeout(this.#retry);
     const endpoint = this.getAttribute("unfurl");
     const embed = this.#embed;
-    if (endpoint === null || embed === null || embed.title !== undefined || !this.isConnected) return;
+    // Counted even when nothing is sent, so an answer still on its way after `unfurl` was removed is dropped.
     const request = ++this.#request;
+    if (endpoint === null || embed === null || embed.title !== undefined || !this.isConnected) return;
     // Fragments never reach a server; some hold secrets (Excalidraw keeps the scene key there).
     const target = embed.url.split("#")[0]!;
     try {
       const extra = this.unfurlHeaders();
       // Awaited only when it is a promise, so a plain object adds no tick before the request.
       const headers = { ...(extra instanceof Promise ? await extra : extra), accept: "application/json" };
+      if (request !== this.#request || !this.isConnected) return;
       const response = await fetch(`${endpoint}${endpoint.includes("?") ? "&" : "?"}url=${encodeURIComponent(target)}`, { credentials: "same-origin", headers });
-      if (!response.ok) return;
+      if (!response.ok) {
+        const delay = isRetry || request !== this.#request || !this.isConnected ? null : retryDelay(response);
+        if (delay !== null) this.#retry = setTimeout(() => void this.#unfurl(true), delay + Math.random() * RETRY_SPREAD_MS);
+        return;
+      }
       const data = readEmbedData(await response.json());
       if (data === null || request !== this.#request) return;
       this.#embed = data.url === target ? { ...data, url: embed.url } : data;
+      const hadFocus = this.#root.activeElement !== null;
       this.#render();
+      // Drawing replaced the focused link or button; focus goes to the new one.
+      if (hadFocus && this.#root.activeElement === null) this.#root.querySelector<HTMLElement>("a, button, iframe")?.focus({ preventScroll: true });
     } catch {
       // The link card stays; unfurl is an enhancement.
     }

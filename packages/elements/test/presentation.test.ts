@@ -56,6 +56,18 @@ describe("<molat-presentation>", () => {
     expect(part(".molat-slide-counter").textContent).toBe("1 / 3");
   });
 
+  test("a table of contents lists every slide's headings, and a click goes to the slide that has one", async () => {
+    const { element } = await present({ blocks: [h("agenda", "Agenda"), { id: "toc", type: "table_of_contents" }, h("plan", "Plan"), { id: "q", type: "blockquote", children: [h("deep", "Deep", 2)] }] });
+    element.open();
+    await settle();
+    const links = [...part(".molat-slide-body").querySelectorAll("a")];
+    expect(links.map((link) => link.textContent)).toEqual(["Agenda", "Plan", "Deep"]);
+    links[2]!.click();
+    await settle();
+    expect(slideLabel(element)).toBe("Slide 2 of 2: Plan");
+    expect(location.hash).toBe("");
+  });
+
   test("splits at H2 too with heading-level=2", async () => {
     const { element } = await present(deck, 'heading-level="2"');
     expect(element.slides.map((s) => s.id)).toEqual(["intro", "plan", "plan-detail", "q"]);

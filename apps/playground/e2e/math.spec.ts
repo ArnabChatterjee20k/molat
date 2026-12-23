@@ -150,3 +150,59 @@ test("copied, an equation is its TeX in plain text and an equation where it is p
   await page.keyboard.press("ControlOrMeta+v");
   await expect.poll(() => written(page)).toEqual(["too: <E = mc^2>."]);
 });
+
+test.describe("in the built page", () => {
+  // The dev server gives every module of a package at once; only the build shows what loads when.
+  const preview = `http://localhost:${process.env.MOLAT_E2E_PREVIEW_PORT ?? 5197}`;
+  test.use({ serviceWorkers: "block" });
+
+  test("what reads TeX loads when an equation comes near, with no TeX flashing up and hardly any movement", async ({ page, inputMode }) => {
+    await page.setViewportSize({ width: 1280, height: 400 });
+    const asked: string[] = [];
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    await page.route(/\/_app\/math-[^/]*\.js$/, async (route) => {
+      asked.push(route.request().url());
+      await released;
+      await route.continue();
+    });
+    await page.goto(`${preview}/?input=${inputMode}`);
+    await page.waitForFunction(() => !!window.molatDemo);
+    const equation = page.locator("#pane-a [data-block-id=equation]");
+    const after = page.locator("#pane-a [data-block-id=equation-text]");
+    await expect(equation.locator(".molat-math-blank")).toHaveCSS("opacity", "0");
+    await page.waitForLoadState("networkidle");
+    expect(asked).toEqual([]);
+
+    await equation.scrollIntoViewIfNeeded();
+    await expect.poll(() => asked.length).toBeGreaterThan(0);
+    expect(await equation.locator("math").count()).toBe(0);
+    await expect(equation.locator(".molat-math-blank")).toHaveCSS("opacity", "0");
+    const top = (await after.boundingBox())!.y;
+    release();
+    await expect(equation.locator("math")).toBeVisible();
+    await expect(after.locator("math")).toBeVisible();
+    expect(Math.abs((await after.boundingBox())!.y - top)).toBeLessThan(4);
+  });
+
+  test("the slash menu loads it for a new equation, wherever the demo's own are", async ({ page, inputMode }) => {
+    await page.setViewportSize({ width: 1280, height: 400 });
+    await page.goto(`${preview}/?input=${inputMode}`);
+    await page.waitForFunction(() => !!window.molatDemo);
+    await page.evaluate(() => {
+      const editor = window.molatDemo.a;
+      (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
+      const end = { blockId: "start", offset: 20 };
+      editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: end, head: end } });
+    });
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("/inline");
+    await page.keyboard.press("Enter");
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type("x^2");
+    await expect(page.locator(".molat-math-preview:visible msup")).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => written(page)).toEqual(["<x^2>"]);
+    await expect(page.locator("#pane-a .molat-math-blank")).toHaveCount(0);
+  });
+});

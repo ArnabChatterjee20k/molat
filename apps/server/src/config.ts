@@ -32,7 +32,7 @@ export interface Config {
   metricsToken: string | undefined;
   /** POST /mcp/<documentId>. Off removes the route, so agents cannot connect. */
   mcp: { isEnabled: boolean };
-  /** Charts that follow a URL. Off keeps the server from fetching them; they show the data they have. */
+  /** Chart data on other hosts. Off keeps the server from fetching it: charts that follow a URL show the data they have, and charts with a data file are their title in a slides download. */
   chartUrls: { isEnabled: boolean };
   /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
   unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };

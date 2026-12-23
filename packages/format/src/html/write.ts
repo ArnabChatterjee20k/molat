@@ -1,10 +1,10 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { blockHref, contentsDepth, contentsReader, imageAlign, imageCaption, isTextRun, maxWrittenContentsEntries, TABLE_OF_CONTENTS, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, SuggestionsMode } from "@molat/engine";
 import { writtenSuggestion } from "../block-suggestion.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
-import { mathHtml } from "./math.ts";
+import { mathHtml } from "./written-math.ts";
 import { checkedRendition } from "./rendition.ts";
 import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, jsonAttribute, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
@@ -28,7 +28,47 @@ export function toHTML(doc: Doc, options: HtmlWriteOptions = {}): string {
   const customBlocks = new Map((options.blocks ?? []).filter((definition) => definition.toHTML !== undefined && definition.spec.kind === "atom").map((definition) => [definition.type, definition]));
   const suggestions = options.suggestions ?? "original";
   const settled = suggestions === "markup" ? doc : withSuggestionsResolved(doc, suggestions);
-  return withSafeUrls(resolveChartSources(settled).blocks).map((block) => writeBlock(block, undefined, undefined, { customBlocks, writesSuggestions: suggestions === "markup" })).join("");
+  const { blocks } = resolveChartSources(settled);
+  const contents = new ContentsLists(blocks);
+  return withSafeUrls(blocks).map((block) => writeBlock(block, undefined, undefined, { customBlocks, writesSuggestions: suggestions === "markup", contents })).join("");
+}
+
+/** The lists of the document's tables of contents. */
+class ContentsLists {
+  readonly #entriesOf: ReturnType<typeof contentsReader>;
+  #left = maxWrittenContentsEntries;
+  readonly #listed = new Set<BlockId>();
+
+  constructor(blocks: readonly Block[]) {
+    this.#entriesOf = contentsReader(blocks);
+    const depths = new Set<number>();
+    const stack = [...blocks];
+    while (stack.length > 0) {
+      const block = stack.pop()!;
+      if (block.type === TABLE_OF_CONTENTS) depths.add(contentsDepth(block.attrs));
+      if (block.children) for (const child of block.children) stack.push(child);
+    }
+    for (const depth of depths) for (const { id } of this.#entriesOf({ depth })) this.#listed.add(id);
+  }
+
+  /** Whether a table of contents leads to this heading, so it needs an `id`. */
+  has(id: BlockId): boolean {
+    return this.#listed.has(id);
+  }
+
+  listFor(block: Block): string {
+    const entries = this.#entriesOf(block.attrs).slice(0, this.#left);
+    this.#left -= entries.length;
+    let html = "";
+    let open = 0;
+    for (const { id, text, indent } of entries) {
+      if (indent >= open) html += "<ul>";
+      else html += `${"</li></ul>".repeat(open - indent - 1)}</li>`;
+      open = indent + 1;
+      html += `<li><a href="${escapeHtmlAttr(blockHref(id))}">${escapeHtmlText(text)}</a>`;
+    }
+    return html + "</li></ul>".repeat(open);
+  }
 }
 
 /** What a custom block's `toHTML` gives for the block, or null when it gives nothing the writer may keep. */
@@ -66,6 +106,7 @@ interface WriteContext {
   readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
   /** Whether pending suggestions on blocks are written. */
   readonly writesSuggestions: boolean;
+  readonly contents: ContentsLists;
 }
 
 function suggestionAttribute(block: Block, { writesSuggestions }: WriteContext): string {
@@ -191,10 +232,25 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
       return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}><code${codeClass}>${body}</code></pre>`;
     }
   }
+  if (block.type === "image") {
+    const { caption, align, ...rest } = block.attrs ?? {};
+    const place = imageAlign(block.attrs);
+    const isCaptioned = imageCaption(block.attrs) !== "";
+    if (place || isCaptioned) {
+      // What the figure can't say stays with the image, whose attrs it doesn't give.
+      const kept = { ...rest, ...(place || align === undefined ? {} : { align }), ...(isCaptioned || caption === undefined ? {} : { caption }) };
+      const style = place ? ` style="text-align:${place}"` : "";
+      return `<figure${style}>${writeBlock({ ...block, attrs: kept }, parentType, table, context)}${isCaptioned ? `<figcaption>${escapeHtmlText(caption as string)}</figcaption>` : ""}</figure>`;
+    }
+  }
+  if (block.type === TABLE_OF_CONTENTS && !block.content && !block.children) {
+    return `<nav data-block-id="${escapeHtmlAttr(block.id)}" data-type="${TABLE_OF_CONTENTS}" data-rendition${dataAttrs(block.attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>${context.contents.listFor(block)}</nav>`;
+  }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
   const isMath = block.type === "math_block" && !block.content && !block.children && typeof block.attrs?.tex === "string";
   const rendition = isMath ? mathHtml(block.attrs!.tex as string, true) : renditionOf(context.customBlocks.get(block.type), block);
-  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>`;
+  const anchor = context.contents.has(block.id) ? ` id="${escapeHtmlAttr(block.id)}"` : "";
+  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${anchor}${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>`;
   if (tag === "img" || tag === "hr" || tag === "col") return open;
   let inner = rendition ?? "";
   if (block.content) inner = writeInlineHtml(block.content);

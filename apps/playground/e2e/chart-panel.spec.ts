@@ -114,3 +114,67 @@ test("attaching and removing a data file from the keyboard keeps the panel open 
   await expect(panel.locator("textarea")).toBeFocused();
   await expect(panel).toBeVisible();
 });
+
+test("shows the file row only on a chart with a file, and deletes an upload that is cancelled but not one that is applied", async ({ page, inputMode }) => {
+  const csv = `Month,Sales\n${Array.from({ length: 30_000 }, (_, i) => `Month ${i},${i}`).join("\n")}\n`;
+  await page.route("https://files.example/**", (route) => route.fulfill({ status: 200, contentType: "text/csv", headers: { "access-control-allow-origin": "*" }, body: csv }));
+  await page.goto(`/?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  const removed: string[] = [];
+  await page.exposeFunction("fileRemoved", (url: string) => removed.push(url));
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const caret = { blockId: "start", offset: 0 };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+    editor.run("insertChart", { sample: true });
+    let uploads = 0;
+    const chartPanel = document.querySelector('molat-chart-panel[surface="pane-a"]') as unknown as { assets: unknown };
+    chartPanel.assets = {
+      upload: async () => ({ url: `https://files.example/${++uploads}.csv` }),
+      remove: (url: string) => (window as unknown as { fileRemoved(url: string): Promise<void> }).fileRemoved(url),
+    };
+  });
+  const chart = page.locator("#pane-a molat-chart");
+  const panel = page.locator(".molat-chart-panel-content:visible");
+  const detach = panel.locator('[data-action="detach"]');
+  const box = panel.locator("textarea");
+  const open = async () => {
+    await chart.locator("button.edit").click();
+    await expect(panel).toBeVisible();
+  };
+  const upload = async () => {
+    const chooser = page.waitForEvent("filechooser");
+    await panel.locator('[data-action="attach"]').click();
+    await (await chooser).setFiles({ name: "big.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+    await expect(detach).toBeVisible();
+    await expect(panel.locator(".molat-chart-file-name")).toHaveText("big.csv");
+    await expect(box).toBeHidden();
+  };
+  const fileUrl = () => page.evaluate(() => (window.molatDemo.a.doc.blocks.find((block) => block.type === "chart")!.attrs!.file as { url: string } | undefined)?.url);
+
+  await open();
+  await expect(box).toBeVisible();
+  await expect(detach).toBeHidden();
+
+  await upload();
+  await panel.locator('[data-action="cancel"]').click();
+  await expect(panel).toBeHidden();
+  await expect.poll(() => removed).toEqual(["https://files.example/1.csv"]);
+  expect(await fileUrl()).toBeUndefined();
+
+  await open();
+  await expect(box).toBeVisible();
+  await expect(detach).toBeHidden();
+
+  await upload();
+  await panel.locator('[data-action="apply"]').click();
+  await expect(panel).toBeHidden();
+  expect(await fileUrl()).toBe("https://files.example/2.csv");
+
+  await open();
+  await expect(detach).toBeVisible();
+  await expect(box).toBeHidden();
+  await panel.locator('[data-action="cancel"]').click();
+  await expect(panel).toBeHidden();
+  expect(removed).toEqual(["https://files.example/1.csv"]);
+});

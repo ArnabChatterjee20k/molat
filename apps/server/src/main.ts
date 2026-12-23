@@ -52,7 +52,7 @@ const server = createCollabServer({
   ...(config.chartUrls.isEnabled ? { chartUrls: {} } : {}),
   ...(config.mcp.isEnabled ? { mcp: {} } : {}),
   // Read access is enough to read the document over the WebSocket, so a download of it needs no switch of its own.
-  slidesExport: {},
+  slidesExport: { hasChartFiles: config.chartUrls.isEnabled },
   ...(config.assets.isEnabled ? { assets: { storage: createS3AssetStorage(s3, config.s3.bucket), maxBytes: config.assets.maxBytes } } : {}),
   acceptQueryToken: config.acceptQueryToken,
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,

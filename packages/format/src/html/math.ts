@@ -1,13 +1,6 @@
-// Formulas in HTML: written as MathML with their TeX beside it, and read from the TeX that MathML from elsewhere carries.
-import { mathMarkup, readTex } from "@molat/engine/math";
+// The TeX that MathML from elsewhere carries. Apart from what writes MathML (written-math.ts): an editor's page reads HTML
+// pasted into it, and must not load the whole TeX reader for that.
 import { isTag, type Element } from "domhandler";
-import { escapeHtmlText } from "../tags.ts";
-
-/** `tex` drawn as MathML, or as its source when it can't be drawn. Readers of ours take it from the attrs instead. */
-export function mathHtml(tex: string, isBlock: boolean): string {
-  const reading = readTex(tex);
-  return reading.ok ? mathMarkup(reading.math, tex, isBlock) : `<code>${escapeHtmlText(tex)}</code>`;
-}
 
 /** The TeX a `<math>` element says it was made from (KaTeX, MathJax, Wikipedia and Pandoc write it), or null. One pass over the element. */
 export function texOfMath(math: Element): string | null {
