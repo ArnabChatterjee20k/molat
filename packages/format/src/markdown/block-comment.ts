@@ -58,13 +58,13 @@ export function suggestionTokens(path: readonly Block[]): string {
 
 /**
  * JSON that reads back the same wherever a comment can stand: with nothing in it that ends the comment, a table cell
- * or a code fence's line, and nothing that is an escape or a character reference there.
+ * or a code fence's line, and nothing that is an escape, a character reference or a dollar sign that could close TeX there.
  */
 function commentJson(value: unknown): string {
   const escaped = (char: string): string => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
   return JSON.stringify(value)
     .replace(/\\(["\\])/g, (_, char: string) => escaped(char))
-    .replace(/[<>&|`]/g, escaped);
+    .replace(/[<>&|`$]/g, escaped);
 }
 
 /**

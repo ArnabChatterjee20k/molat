@@ -10,6 +10,7 @@ import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
 import { MarksAhead } from "./marks-ahead.ts";
+import { hasText, texOfMath } from "./math.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { append } from "../append.ts";
 
@@ -177,7 +178,9 @@ function isBlockElement(node: ChildNode): boolean {
   return blockTags.has(node.name) || node.attribs["data-type"] !== undefined;
 }
 
-/** A block among text. `asText` is what it reads as beside other text: a link to a file is a block only when it stands alone. */
+const hasClass = (element: Element, name: string): boolean => (element.attribs.class ?? "").split(/\s+/).includes(name);
+
+/** A block among text (an image, a player, a formula of its own), which splits the line. `asText` is what it reads as beside other text: a link to a file is a block only when it stands alone. */
 type Piece = Inline | { block: Draft; asText?: readonly Piece[] };
 
 interface WordListParagraph {
@@ -206,6 +209,8 @@ class HtmlReader {
   private readonly isNamed: boolean;
   /** Whether the reader is in the text of a block of unknown type, which is kept as written. */
   private isUnknownText = false;
+  /** Whether the reader is inside a `<math>` element that doesn't say its TeX, so one inside it isn't searched again. */
+  private isInMath = false;
 
   constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, work: WorkBudget, schema?: SchemaSpec, readsUnknownByTag = false, isNamed = false) {
     this.keepsWhitespace = keepsWhitespace;
@@ -497,6 +502,17 @@ class HtmlReader {
       }
       const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
       pieces.push(withMarks(atom, marks));
+    } else if (name === "math" && !this.isInMath) {
+      const tex = texOfMath(node);
+      if (tex !== null) {
+        pieces.push(this.math(tex, attribs.display === "block", marks));
+        return;
+      }
+      this.isInMath = true;
+      node.children.forEach((child) => this.inline(child, marks, pieces));
+      this.isInMath = false;
+    } else if (hasClass(node, "katex-html") && node.prev && isTag(node.prev) && hasClass(node.prev, "katex-mathml") && hasText(node.prev)) {
+      // KaTeX draws a formula a second time, for the eye only.
     } else {
       const isDownload = name === "a" && attribs.download !== undefined && this.readsMedia("file_download", node);
       const target: Piece[] = isDownload ? [] : pieces;
@@ -513,6 +529,12 @@ class HtmlReader {
         else append(pieces, asText);
       }
     }
+  }
+
+  /** A formula from elsewhere: as a formula where the schema has one, else its TeX as text. */
+  private math(tex: string, isBlock: boolean, marks: readonly Mark[]): Piece {
+    if (isBlock && (!this.schema || own(this.schema.blocks, "math_block")?.kind === "atom")) return { block: { type: "math_block", attrs: { tex } } };
+    return withMarks(!this.schema || own(this.schema.atoms, "math") ? { type: "math", attrs: { tex } } : { text: tex }, marks);
   }
 
   /** The marks inside an element: its tag's mark, then what its style adds or turns off. */
