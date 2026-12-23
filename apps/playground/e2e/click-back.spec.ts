@@ -1,10 +1,9 @@
 // Selecting something whole, clicking outside the editor and clicking back into the text: the click decides where typing goes.
-import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { expect, openPlain, test } from "./fixtures.ts";
 
-/** A workspace package as the playground's Vite server serves it. */
-const moduleOf = (name: string): string => `/@fs${fileURLToPath(new URL(`../../../packages/${name}/src/index.ts`, import.meta.url))}`;
+/** A workspace package in the build the tests run on (see vite.config.ts). */
+const moduleOf = (name: string): string => `/_app/package-${name}.js`;
 
 const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 

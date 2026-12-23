@@ -3,7 +3,7 @@
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { Block, Inline } from "@molat/engine";
-import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync, timeFastestComputing } from "../../../test-support/time-budget.ts";
 import { exportPdf, maxImages, type SkippedImage } from "../src/index.ts";
 import { parseFont } from "../src/fonts/opentype.ts";
 import { decodeImage, fromDataUrl, imageWork, imageWorkPerImage, maxPngChunks, readImageHeader } from "../src/image.ts";
@@ -162,12 +162,13 @@ describe("worst-case input", () => {
     await expect(exportPdf(doc(image("https://img.example/a.png", "a".repeat(2_000_001))))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
   });
 
-  it("lays out empty blocks in time linear in their number", async () => {
-    const time = async (count: number) => (await timed(() => exportPdf(doc(...Array.from({ length: count }, () => p()))))).ms;
-    const small = await time(2_000);
-    const large = await time(8_000);
-    // Four times the blocks: linear work takes about four times as long, quadratic sixteen.
-    expect(large / small).toBeLessThan(8);
+  // empty-blocks-growth.test.ts checks that the steps grow linearly. They don't show the work inside
+  // built-ins, such as copying the list of blocks for each block, which this does.
+  it("lays out 32,000 empty blocks within the time budget", async () => {
+    const large = doc(...Array.from({ length: 32_000 }, () => p()));
+    await exportPdf(large);
+    const { ms } = await timeFastestComputing(() => exportPdf(large));
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("refuses a document with too much text", async () => {
