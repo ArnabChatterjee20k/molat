@@ -8,22 +8,23 @@ import { invertOperation } from "./apply-operation.ts";
 import { followTogether, insertionsAddedTo, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, blockOps, spendWork, stated, subtreeIds, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, inlineLength, markEqual, sliceContent } from "./inline.ts";
-import { attrsEqual, ownValue } from "./json.ts";
+import { attrsEqual, isPlainObject, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
-import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point, Selection } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point, Selection, TextRun } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, reviewSpans, withoutSuggestionMarks } from "./review.ts";
-import type { ReviewSpan, SuggestedBlock } from "./review.ts";
+import type { ReviewSpan, SuggestedBlock, TextRange } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
-import { insertContentAt, readSlice } from "./insert-content.ts";
+import { insertContentAt, MAX_INSERT_TEXT, readSlice } from "./insert-content.ts";
 import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
+import { outermostUnknownBlock } from "./unknown.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState, SuggestionMode } from "./state.ts";
 import { TextOrigin } from "./text-origin.ts";
@@ -31,6 +32,11 @@ import { TextOrigin } from "./text-origin.ts";
 /** Arguments of every built-in command. */
 export interface CommandArgs {
   insertText: { readonly text: string };
+  /**
+   * Puts `text` (one line; empty deletes) in place of each range, with the marks the range starts with. For find and
+   * replace: ranges that can't be edited are left as they are, and it fails only when none can.
+   */
+  replaceText: { readonly ranges: readonly TextRange[]; readonly text: string };
   deleteBackward: undefined;
   deleteForward: undefined;
   deleteSelection: undefined;
@@ -1192,6 +1198,90 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   setCaret(d, point);
 }
 
+/** Most ranges one `replaceText` takes. */
+export const MAX_REPLACED_RANGES = 10_000;
+
+/** Most inline visits a `replaceText` may cost where each edit goes over its whole block (about a second). */
+const MAX_SUGGESTED_REPLACE_WORK = 10_000_000;
+
+/** The ranges of each block, last first, so that replacing one leaves the places of those still to come. */
+function rangesByBlock(value: unknown): Map<BlockId, TextRange[]> {
+  const fix = "Pass ranges as [{ blockId, from, to }], such as the matches of a text search.";
+  if (!Array.isArray(value) || value.length === 0) return badArgs("replaceText", "ranges must be a non-empty list.", fix);
+  if (value.length > MAX_REPLACED_RANGES) return abort("too_large", `replaceText takes at most ${MAX_REPLACED_RANGES} ranges.`, "Replace them in several goes.", { max: MAX_REPLACED_RANGES });
+  const byBlock = new Map<BlockId, TextRange[]>();
+  for (const range of value as readonly unknown[]) {
+    if (!isPlainObject(range)) return badArgs("replaceText", "a range must be an object.", fix);
+    const { blockId, from, to } = range;
+    if (typeof blockId !== "string" || !Number.isInteger(from) || !Number.isInteger(to) || (from as number) < 0 || (from as number) >= (to as number)) return badArgs("replaceText", "a range needs a blockId and whole numbers with 0 <= from < to.", fix);
+    const known = byBlock.get(blockId);
+    if (known) known.push(range as unknown as TextRange);
+    else byBlock.set(blockId, [range as unknown as TextRange]);
+  }
+  for (const ranges of byBlock.values()) {
+    ranges.sort((a, b) => b.from - a.from);
+    for (let i = 1; i < ranges.length; i++) if (ranges[i]!.to > ranges[i - 1]!.from) return badArgs("replaceText", "ranges must not overlap.", fix);
+  }
+  return byBlock;
+}
+
+function replaceTextCommand(d: Draft, args: Record<string, unknown>): void {
+  const { text } = args;
+  if (typeof text !== "string" || /[\r\n]/.test(text)) return badArgs("replaceText", "text must be one line of text.", 'Pass { ranges, text: "..." }, with an empty text to delete.');
+  const byBlock = rangesByBlock(args.ranges);
+  if (text.length * (args.ranges as readonly unknown[]).length > MAX_INSERT_TEXT) return abort("too_large", `replaceText puts in at most ${MAX_INSERT_TEXT} characters.`, "Use a shorter text, or replace fewer ranges at once.", { max: MAX_INSERT_TEXT });
+  let isAnyEditable = false;
+  let work = 0;
+  for (const [blockId, ranges] of byBlock) {
+    const content = blockOf(view(d), blockId)?.content;
+    if (!content || outermostUnknownBlock(view(d), d.state.schema, blockId) !== null) continue;
+    // Nothing new goes into a block suggested for removal.
+    if (d.suggest && removedAround(view(d), blockId)) continue;
+    // Each edit that makes or splits a suggestion goes over the whole block.
+    if (d.suggest || insertedAround(d, blockId)) work += ranges.length * (content.length + ranges.length);
+    if (work > MAX_SUGGESTED_REPLACE_WORK) return abort("too_large", "This is too much text to replace as suggestions at once.", "Replace fewer ranges at once, or turn suggestion mode off.");
+    for (const { range, inline } of replacementsIn(content, ranges, text)) {
+      if (inline) {
+        const editsBefore = d.run.applied.length;
+        const removed = addEdit(d, { type: "remove_inline", blockId, offset: range.from, length: range.to - range.from });
+        if (!removed.ok && d.run.applied.length === editsBefore) continue;
+        if (!removed.ok) throw new Abort(removed.error);
+        const offset = d.suggest ? range.to - d.suggest.removedCount : range.from;
+        if (text !== "") step(d, { type: "insert_inline", blockId, offset, inlines: [inline] });
+      }
+      isAnyEditable = true;
+    }
+  }
+  if (!isAnyEditable) return notApplicable("None of this text can be changed here.");
+}
+
+/**
+ * What goes in place of each of `ranges` (last first) of a block's content: text like the first character it replaces,
+ * or null where the text is there already. Leaves out ranges the content no longer has, and those that hold an atom.
+ */
+function replacementsIn(content: readonly Inline[], ranges: readonly TextRange[], text: string): { readonly range: TextRange; readonly inline: Inline | null }[] {
+  const whole = contentText(content);
+  const atoms: number[] = [];
+  const starts: number[] = [];
+  let pos = 0;
+  for (const inline of content) {
+    starts.push(pos);
+    if (!isTextRun(inline)) atoms.push(pos);
+    pos += inlineLength(inline);
+  }
+  const replacements: { range: TextRange; inline: Inline | null }[] = [];
+  let run = content.length - 1;
+  let atom = atoms.length - 1;
+  for (const range of ranges) {
+    if (range.to > whole.length) continue;
+    while (atom >= 0 && atoms[atom]! >= range.to) atom--;
+    if (atom >= 0 && atoms[atom]! >= range.from) continue;
+    while (starts[run]! > range.from) run--;
+    replacements.push({ range, inline: whole.slice(range.from, range.to) === text ? null : { ...(content[run] as TextRun), text } });
+  }
+  return replacements;
+}
+
 function refuseWhileSuggesting(what: string): never {
   throw new Abort(suggestionUnsupported(what).error);
 }
@@ -2312,6 +2402,7 @@ type CommandBody = (d: Draft, args: Record<string, unknown>) => void;
 
 const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, CommandBody> = {
   insertText: insertTextCommand,
+  replaceText: replaceTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
   deleteSelection: (d: Draft) => deleteSelectionCommand(d),

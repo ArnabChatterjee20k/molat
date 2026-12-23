@@ -15,6 +15,7 @@ import { quotedId } from "./quoted-id.ts";
 import { pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
 import { applyTransaction, checkExpectedBlocks } from "./state.ts";
 import type { EditorState } from "./state.ts";
+import { textPattern } from "./text-search.ts";
 import { isInsidePair, wellFormed } from "./well-formed.ts";
 
 /** Caps on one agent request. Larger requests fail with `too_large` before any work is done. */
@@ -331,31 +332,6 @@ export function readDoc(doc: Doc, request: AgentRead | Readonly<Record<string, u
   return ok({ blocks, rootHash: topLevelHash(doc), ...(next !== undefined ? { next } : {}) });
 }
 
-/**
- * Lower-cases each code point on its own, keeping the length in UTF-16 units, so offsets in the result
- * match the input. A letter whose lower case has another length stays as it is.
- */
-function foldCase(text: string): string {
-  let out = "";
-  for (const codePoint of text) {
-    const lower = codePoint.toLowerCase();
-    out += lower.length === codePoint.length ? lower : codePoint;
-  }
-  return out;
-}
-
-/** For each prefix of `pattern`, the length of its longest proper prefix that is also a suffix (KMP). */
-function prefixTable(pattern: string): Int32Array {
-  const table = new Int32Array(pattern.length);
-  let k = 0;
-  for (let i = 1; i < pattern.length; i++) {
-    while (k > 0 && pattern[i] !== pattern[k]) k = table[k - 1]!;
-    if (pattern[i] === pattern[k]) k++;
-    table[i] = k;
-  }
-  return table;
-}
-
 const SNIPPET_CONTEXT = 40;
 
 /** The text around a hit, widened by one unit where an edge would split a surrogate pair. */
@@ -381,26 +357,17 @@ export function searchDoc(doc: Doc, request: AgentSearch | Readonly<Record<strin
   const wanted = limit ?? 50;
   // The document holds no half of a surrogate pair, so a match would be a part of a character.
   if (wellFormed(query) !== query) return ok({ hits: [], truncated: false });
-  const pattern = caseSensitive ? query : foldCase(query);
-  const table = prefixTable(pattern);
+  const startsIn = textPattern(query, caseSensitive === true);
   const hits: SearchHit[] = [];
   for (const { block } of blocksInOrder(doc)) {
     if (!block.content) continue;
     const text = contentText(block.content);
-    const haystack = caseSensitive ? text : foldCase(text);
     let hash: string | undefined;
-    let k = 0;
-    for (let i = 0; i < haystack.length; i++) {
-      while (k > 0 && haystack[i] !== pattern[k]) k = table[k - 1]!;
-      if (haystack[i] === pattern[k]) k++;
-      if (k < pattern.length) continue;
+    for (const from of startsIn(text)) {
       if (hits.length === wanted) return ok({ hits, truncated: true });
-      const from = i + 1 - pattern.length;
-      const to = i + 1;
+      const to = from + query.length;
       hash ??= blockHash(block);
       hits.push({ blockId: block.id, from, to, hash, snippet: snippetOf(text, from, to) });
-      // Hits do not overlap: start matching again after this one.
-      k = 0;
     }
   }
   return ok({ hits, truncated: false });

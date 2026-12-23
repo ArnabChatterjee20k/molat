@@ -33,6 +33,7 @@ export type { History, HistoryStep } from "./history.ts";
 
 // Commands and the headless editor.
 export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
+export { MAX_REPLACED_RANGES } from "./commands.ts";
 export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
@@ -50,6 +51,9 @@ export type { BlockCommand, BlockCommandContext, BlockMenuEntry, BlockMenuInput,
 export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, nestingProblem } from "./json.ts";
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
+// Finding text.
+export { createTextSearch, firstMatchFrom, MAX_SEARCHED_TEXT } from "./text-search.ts";
+export type { TextQuery, TextSearch } from "./text-search.ts";
 // Agent operations.
 export { agentLimits, planAgentEdit, readDoc, runAgentEdit, searchDoc } from "./agent.ts";
 export type { AgentBlock, AgentEdit, AgentEditResult, AgentRead, AgentReadResult, AgentSearch, AgentSearchResult, BlockInput, InsertPlace, SearchHit } from "./agent.ts";
