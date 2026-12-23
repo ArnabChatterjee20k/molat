@@ -44,6 +44,8 @@ export interface CommandArgs {
   setBlockType: { readonly type: string; readonly attrs?: Attrs };
   toggleList: { readonly type: string };
   toggleContainer: { readonly type: string };
+  /** Ticks or unticks the to-do items of the selection, or `blockId`. Ticks all of them unless all are ticked. */
+  toggleChecked: { readonly blockId?: BlockId } | undefined;
   indent: undefined;
   outdent: undefined;
   insertHardBreak: undefined;
@@ -1545,6 +1547,43 @@ function wrapInList(d: Draft, ids: readonly BlockId[], type: string, itemType: s
   });
 }
 
+/** Whether blocks of this type can be ticked: the schema gives them a `checked` attr, as it does to-do items. */
+function isCheckable(d: Draft, type: string): boolean {
+  return ownValue(specOf(d, type)?.attrs, "checked") !== undefined;
+}
+
+function isChecked(target: Block): boolean {
+  return ownValue(target.attrs, "checked") === true;
+}
+
+/** The nearest block around `id`, or itself, that can be ticked. Text in a table cell has none outside its cell. */
+function checkableAround(d: Draft, id: BlockId): BlockId | null {
+  for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
+    const { type } = shellOf(view(d), current)!;
+    if (isCheckable(d, type)) return current;
+    if (isTextRegion(type)) return null;
+  }
+  return null;
+}
+
+function toggleCheckedCommand(d: Draft, args: Record<string, unknown>): void {
+  const { blockId } = args;
+  if (blockId !== undefined && typeof blockId !== "string") return badArgs("toggleChecked", "blockId must be a block id.", "Pass { blockId }, or nothing for the selection's items.");
+  if (blockId !== undefined && !isCheckable(d, block(d, blockId).type)) return badArgs("toggleChecked", `block "${blockId}" is not a to-do item.`, "Pass the id of a to-do item.");
+  const ids = blockId !== undefined ? [blockId] : [...new Set(selectedTextBlocks(d).map((id) => checkableAround(d, id)))].filter((id) => id !== null);
+  const items = ids.filter((id) => isKept(d, id)).map((id) => block(d, id));
+  if (items.length === 0) return notApplicable("No to-do item is selected.", "Put the caret in a to-do item, or pass blockId.");
+  const willBeChecked = !items.every(isChecked);
+  for (const item of items) {
+    if (isChecked(item) === willBeChecked) continue;
+    const before = item.suggestion?.previous;
+    // Back to exactly what it was, so that suggestion mode takes its suggestion back.
+    const isBack = before?.blockType === item.type && (ownValue(before.attrs, "checked") === true) === willBeChecked;
+    const { checked: _checked, ...others } = item.attrs ?? {};
+    step(d, { type: "set_block", blockId: item.id, attrs: isBack ? before.attrs ?? {} : willBeChecked ? { ...others, checked: true } : others });
+  }
+}
+
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
 function wrapperTypes(d: Draft): string[] {
   const schema = d.state.schema;
@@ -2400,6 +2439,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   setBlockType: setBlockTypeCommand,
   toggleList: toggleListCommand,
   toggleContainer: toggleContainerCommand,
+  toggleChecked: toggleCheckedCommand,
   indent: indentCommand,
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,
