@@ -117,6 +117,16 @@ test.describe("REST + SSE", () => {
     await type(ada, " here");
     await expect(blocks(reader)).toHaveText(["Start here"]);
     await expect(blocks(ada)).toHaveText(["Start here"]);
+
+    // Back while the server is away: the text is in this browser, and still not theirs to change.
+    await reader.evaluate(() => window.closeDocument());
+    site.setDown(true);
+    await reader.reload();
+    await expect(blocks(reader)).toHaveText(["Start here"]);
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
+    site.setDown(false);
+    await expect(status(reader)).toHaveText("synced", { timeout: 15_000 });
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
     for (const page of [ada, reader]) await page.context().close();
   });
 });
@@ -195,6 +205,25 @@ test.describe("plain REST, save and load only", () => {
     await type(reader, "nothing");
     await expect(blocks(reader)).toHaveText(["Start saved twice"]);
     await reader.context().close();
+  });
+
+  test("leaving a document that can't be saved keeps the text here, and saves it on the next visit", async ({ page, inputMode }) => {
+    await page.goto(url("ada", inputMode));
+    await type(page, " saved");
+    await expect(status(page)).toHaveText("saved");
+    site.setDown(true);
+    await type(page, " kept");
+    const failure = await page.evaluate(() => window.closeDocument().then(() => null, (error: { code: string; isKeptInBrowser: boolean }) => [error.code, error.isKeptInBrowser]));
+    expect(failure).toEqual(["offline", true]);
+    await expect(blocks(page)).toHaveCount(0);
+
+    site.setDown(false);
+    page.on("dialog", (dialog) => void dialog.accept());
+    await page.reload();
+    await expect(blocks(page)).toHaveText(["Start saved kept"]);
+    await expect(status(page)).toHaveText("saved");
+    await page.reload();
+    await expect(blocks(page)).toHaveText(["Start saved kept"]);
   });
 
   test("of two people's versions neither is lost, and the second chooses", async ({ browser, inputMode }) => {
