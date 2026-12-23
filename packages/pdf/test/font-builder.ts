@@ -17,6 +17,8 @@ export interface TestFontSpec {
   readonly unitsPerEm?: number;
   /** Replaces the format 12 subtable's groups: [first code point, last code point, first glyph]. */
   readonly cmapGroups?: readonly (readonly [number, number, number])[];
+  /** A 'CFF ' table to use for the outlines instead of the boxes; `glyphs` then only gives characters and widths. */
+  readonly cff?: Uint8Array;
 }
 
 /** Printable ASCII, one glyph each, 500 units wide (space 250). */
@@ -98,16 +100,15 @@ export function buildTestFont(spec: TestFontSpec): Uint8Array {
   const tables: Record<string, Uint8Array> = {
     "OS/2": bytesOf(os2),
     cmap: cmapTable(mapping, spec.cmapGroups),
-    glyf,
+    ...(spec.cff ? { "CFF ": spec.cff } : { glyf, loca: bytesOf(loca) }),
     head: bytesOf(head),
     hhea: bytesOf(hhea),
     hmtx: bytesOf(hmtx),
-    loca: bytesOf(loca),
     maxp: bytesOf(maxp),
     name: nameTable(spec.name),
     post: bytesOf(post),
   };
-  return sfnt(tables);
+  return sfnt(tables, spec.cff ? 0x4f54544f : 0x00010000);
 }
 
 const pad = (n: number) => (n + 3) & ~3;
@@ -201,10 +202,10 @@ function nameTable(postScriptName: string): Uint8Array {
   return concat([bytesOf(header), value]);
 }
 
-function sfnt(tables: Record<string, Uint8Array>): Uint8Array {
+function sfnt(tables: Record<string, Uint8Array>, version: number): Uint8Array {
   const names = Object.keys(tables).sort();
   const header = new DataView(new ArrayBuffer(12 + names.length * 16));
-  header.setUint32(0, 0x00010000);
+  header.setUint32(0, version);
   header.setUint16(4, names.length);
   let offset = header.byteLength;
   const parts: Uint8Array[] = [bytesOf(header)];
@@ -221,7 +222,7 @@ function sfnt(tables: Record<string, Uint8Array>): Uint8Array {
   return concat(parts);
 }
 
-function concat(parts: readonly Uint8Array[]): Uint8Array {
+export function concat(parts: readonly Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let at = 0;
   for (const part of parts) {
