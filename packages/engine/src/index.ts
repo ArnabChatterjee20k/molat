@@ -88,6 +88,8 @@ export type { CalloutTone } from "./callout.ts";
 // Images.
 export { imageAlign, imageAligns, imageCaption } from "./image.ts";
 export type { ImageAlign } from "./image.ts";
+// Columns.
+export { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./columns.ts";
 // Custom blocks.
 export {
   ATTRS_CHANGE_EVENT,
