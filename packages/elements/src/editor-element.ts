@@ -110,7 +110,7 @@ export const LINK_POPOVER_CHANGE_EVENT = "molat-link-popover-change";
 type LinkPopover = Element & { edit(): void; controller?: unknown };
 
 /** The comment popover as the editor's chrome sees it: whether comments are set up, how to start one, and how to get back to a reply that wasn't sent. */
-type CommentPopover = Element & { isAvailable: boolean; start(): boolean; openUnsentReply(thread: string): boolean; controller?: unknown };
+type CommentPopover = Element & { isAvailable: boolean; start(): boolean; openThread(thread: string): boolean; controller?: unknown };
 
 /**
  * The popover of `tag` for an element: the one it names with the attribute `attribute="id"`, else the page's
