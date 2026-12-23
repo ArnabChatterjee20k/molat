@@ -305,7 +305,8 @@ with `white-space: pre-wrap` are kept, as browsers copy part of a line. With the
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
-shading, so it is dropped), monospace font → code), Word list
+shading, so it is dropped), monospace font → code; of two marks that can't share text, the inner one
+stays, so code in bold text is code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
 the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
 document each must become, is in `test/fixtures/clipboard/`.

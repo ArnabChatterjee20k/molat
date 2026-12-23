@@ -69,7 +69,7 @@ declare global {
   const keyB: CryptoKey;
 
   // What the app shows.
-  function drawCursors(peers: readonly unknown[]): void;
+  const editorElement: elementsModule.MolatEditor;
   function showPeople(peers: readonly unknown[]): void;
   function showStatus(status: string): void;
   function showError(error: unknown): void;

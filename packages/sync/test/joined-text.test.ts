@@ -95,6 +95,53 @@ describe("text joined into a block that is gone", () => {
 });
 
 // Known gaps while someone types in the block being joined (#1067).
+it("a block that shows again keeps its place when someone presses Enter at its start", () => {
+  const session = new Session(2, four);
+  session.remove(0, "b");
+  session.people[0]!.editor.run("undo");
+  session.join(1, "c");
+  session.sync();
+  expect(shown(session.blocks(0))).toEqual(["a:one", "b:two", "c:three", "d:four"]);
+  session.edit(0, { type: "split_block", blockId: "c", offset: 0, newBlockId: "n" });
+  session.sync();
+  expect(shown(session.blocks(0))).toEqual(["a:one", "b:two", "c:", "n:three", "d:four"]);
+});
+
+it("stays when it ended up in a block someone added in between, and the one it was joined into is removed", () => {
+  const session = new Session(2, four);
+  session.join(0, "c");
+  session.insertAfter(1, "b", paragraph("n", "new"));
+  session.deliver(0);
+  expect(shown(session.blocks(0))).toEqual(["a:one", "b:two", "n:newthree", "d:four"]);
+  session.remove(0, "b");
+  session.people[1]!.editor.run("undo");
+  session.sync();
+  expect(shown(session.blocks(0))).toEqual(["a:one", "c:three", "d:four"]);
+});
+
+it("three people joining and undoing around one block see what is stored", () => {
+  const quote: Block = { id: "q", type: "blockquote", children: [paragraph("q1", "quote"), paragraph("q2", "last")] };
+  const session = new Session(3, [paragraph("a", "one"), quote, paragraph("b", "two"), paragraph("c", "three"), paragraph("d", "four")]);
+  const merge = (person: number, blockId: string, intoBlockId: string) => expect(session.edit(person, { type: "merge_block", blockId, intoBlockId })).toBe(true);
+  const run = (person: number, command: "undo" | "redo") => session.people[person]!.editor.run(command);
+  const receive = (to: number, from: number) => {
+    const { ydoc, inbox } = session.people[to]!;
+    Y.applyUpdate(ydoc, inbox.get(from)!.shift()!, "peer");
+  };
+  merge(1, "d", "b");
+  session.insertAfter(0, "a", paragraph("n3", "new"));
+  merge(0, "b", "n3");
+  merge(2, "b", "q2");
+  receive(0, 2);
+  run(0, "undo");
+  run(2, "undo");
+  run(0, "undo");
+  receive(0, 2);
+  run(0, "redo");
+  run(0, "redo");
+  session.sync();
+});
+
 describe("typing in a block while someone else joins it", () => {
   const typeIn = (session: Session, person: number, blockId: string) => session.edit(person, { type: "insert_inline", blockId, offset: 0, inlines: [{ text: "typed" }] });
 
@@ -109,7 +156,7 @@ describe("typing in a block while someone else joins it", () => {
     expect(shown(session.blocks(0))).toEqual(["a:one", "c:typedthree"]);
   });
 
-  it.fails("keeps text typed at its start when the join is undone and the block before it removed", () => {
+  it("keeps text typed at its start when the join is undone and the block before it removed", () => {
     const session = new Session(2, four);
     typeIn(session, 0, "c");
     session.join(1, "c");
@@ -285,4 +332,76 @@ describe("what is stored", () => {
     ydoc.transact(() => entry.delete("joined"), "peer");
     expect(shown(editor.doc.blocks)).toEqual(["a:one", "b:two", "c:", "d:four"]);
   });
+});
+
+describe("text typed at the start of a block while someone joins that block", () => {
+  // The client id decides where Yjs puts two inserts at one spot, so each case runs with either person typing.
+  describe.each([[0, 1], [1, 0]])("typed by person %i", (typist, joiner) => {
+    const typed = (session: Session, text = "typed", offset = 0) => session.edit(typist, { type: "insert_inline", blockId: "c", offset, inlines: [{ text }] });
+
+    it.each([
+      ["undoes that", (session: Session) => session.people[joiner]!.editor.run("undo"), ["a:one", "b:two", "c:typedthree", "d:four"]],
+      ["presses Enter there", (session: Session) => session.edit(joiner, { type: "split_block", blockId: "b", offset: 3, newBlockId: "n" }), ["a:one", "b:two", "n:typedthree", "d:four"]],
+      [
+        "undoes that and removes the block before",
+        (session: Session) => {
+          session.people[joiner]!.editor.run("undo");
+          session.remove(joiner, "b");
+        },
+        ["a:one", "c:typedthree", "d:four"],
+      ],
+      [
+        "undoes that, joins again and undoes again",
+        (session: Session) => {
+          session.people[joiner]!.editor.run("undo");
+          session.join(joiner, "c");
+          session.people[joiner]!.editor.run("undo");
+        },
+        ["a:one", "b:two", "c:typedthree", "d:four"],
+      ],
+    ])("stays at its start when the other person %s", (_, then, expected) => {
+      const session = new Session(2, four);
+      typed(session);
+      session.join(joiner, "c");
+      then(session);
+      session.sync();
+      expect(shown(session.blocks(0))).toEqual(expected);
+    });
+
+    it("stays in one block when the undo arrives between two letters", () => {
+      const session = new Session(2, four);
+      typed(session, "x");
+      session.join(joiner, "c");
+      session.people[joiner]!.editor.run("undo");
+      while ([...session.people[typist]!.inbox.values()].some((updates) => updates.length > 0)) session.deliver(typist);
+      typed(session, "y", 1);
+      session.sync();
+      expect(shown(session.blocks(0))).toEqual(["a:one", "b:two", "c:xythree", "d:four"]);
+    });
+
+    it("stays in front of it when it was joined, undone, and joined again in turn", () => {
+      const session = new Session(2, four);
+      session.join(joiner, "c");
+      session.people[joiner]!.editor.run("undo");
+      session.sync();
+      typed(session);
+      session.join(joiner, "c");
+      session.people[joiner]!.editor.run("undo");
+      session.sync();
+      expect(shown(session.blocks(0))).toEqual(["a:one", "b:two", "c:typedthree", "d:four"]);
+    });
+  });
+});
+
+it.each([[0, 1], [1, 0]])("two people joining around the same empty paragraph keep both new texts (#1092), first person %i", (one, other) => {
+  const session = new Session(2, [paragraph("a", "one"), paragraph("e", ""), paragraph("d", "four")]);
+  session.insertAfter(one, "e", paragraph("newA", "newA"));
+  session.join(one, "newA");
+  session.insertAfter(one, "a", paragraph("topA", "topA"));
+  session.join(one, "e");
+  session.insertAfter(other, "a", paragraph("newB", "newB"));
+  session.edit(other, { type: "merge_block", blockId: "newB", intoBlockId: "e" });
+  session.sync();
+  const text = session.blocks(0).map(textOf).join(" ");
+  for (const word of ["one", "topA", "newA", "newB", "four"]) expect(text.split(word)).toHaveLength(2);
 });

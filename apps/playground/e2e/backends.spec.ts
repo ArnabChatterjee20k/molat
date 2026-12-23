@@ -1,5 +1,5 @@
 // <molat-editor> on the example backends in examples/backends, as someone following their READMEs would run it.
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Page, Route } from "@playwright/test";
 import { createRestServer } from "@molat/example-backend-rest/server";
 import { createSyncServer } from "@molat/example-backend-rest-sse/server";
 import { startProject } from "../../../examples/backends/appwrite/test/project.ts";
@@ -14,6 +14,20 @@ const userOf = (token: string): string | undefined => /^token:(\w+)$/.exec(token
 const blocks = (page: Page) => page.locator("molat-editor [data-block-id]");
 const textbox = (page: Page) => page.locator("molat-editor [role=textbox]");
 const status = (page: Page) => page.locator("#status");
+
+/** Whether this browser keeps `text` for user ada. Runs in the page. */
+async function isKept(text: string): Promise<boolean> {
+  const db = await new Promise<IDBDatabase>((resolve) => {
+    const request = indexedDB.open("molat-user-ada");
+    request.onsuccess = () => resolve(request.result);
+  });
+  const records = await new Promise<{ bytes: Uint8Array }[]>((resolve) => {
+    const request = db.transaction("updates").objectStore("updates").getAll();
+    request.onsuccess = () => resolve(request.result);
+  });
+  db.close();
+  return records.some(({ bytes }) => new TextDecoder().decode(bytes).includes(text));
+}
 
 /** Types at the end of the first block, or in front of it. */
 async function type(page: Page, text: string, at: "End" | "Home" = "End"): Promise<void> {
@@ -51,6 +65,8 @@ async function editTogether(ada: Page, grace: Page): Promise<void> {
   // Each sees where the other's caret is.
   await expect(ada.locator("#peers")).toHaveText("grace at start:10");
   await expect(grace.locator("#peers")).toHaveText("ada at start:25");
+  await expect(ada.locator(".molat-peer:not([data-away]) .molat-peer-name")).toHaveAttribute("data-name", "grace");
+  await expect(grace.locator(".molat-peer:not([data-away]) .molat-peer-name")).toHaveAttribute("data-name", "ada");
 
   // Undo takes back only one's own typing. Ada's keys can land between Grace's and split hers into up to three steps.
   let steps = 0;
@@ -224,6 +240,76 @@ test.describe("plain REST, save and load only", () => {
     await expect(status(page)).toHaveText("saved");
     await page.reload();
     await expect(blocks(page)).toHaveText(["Start saved kept"]);
+  });
+
+  for (const [name, save] of [
+    ["offline", (route) => route.abort()],
+    ["slow", () => {}],
+    ["refusing", (route) => route.fulfill({ status: 413, body: "" })],
+  ] satisfies [string, (route: Route) => unknown][]) {
+    test(`a reload right after typing loses nothing while the store is ${name}`, async ({ page, inputMode }) => {
+      page.on("dialog", (dialog) => void dialog.accept());
+      await page.goto(url("ada", inputMode));
+      await type(page, " saved");
+      await expect(status(page)).toHaveText("saved");
+      const answerSave = (route: Route) => (route.request().method() === "GET" ? route.continue() : save(route));
+      await page.route("**/molat/**", answerSave);
+      await type(page, " one");
+      await page.reload();
+      await expect(blocks(page)).toHaveText(["Start saved one"]);
+      await type(page, " two");
+      await page.reload();
+      await expect(blocks(page)).toHaveText(["Start saved one two"]);
+
+      await page.unroute("**/molat/**", answerSave);
+      await page.reload();
+      await expect(blocks(page)).toHaveText(["Start saved one two"]);
+      await expect(status(page)).toHaveText("saved");
+      await expect(page.locator("#conflict")).toBeHidden();
+    });
+  }
+
+  test("a crashed tab's text comes back in a new tab, and an open tab's text stays its own", async ({ page, context, inputMode }) => {
+    await page.goto(url("ada", inputMode));
+    await page.route("**/molat/**", (route) => (route.request().method() === "GET" ? route.continue() : route.abort()));
+    await type(page, " crashed");
+    await expect(status(page)).toHaveText("waiting");
+    // Typed on, so the text is kept again after the failed save.
+    await type(page, " here");
+    await expect.poll(() => page.evaluate(isKept, "crashed here")).toBe(true);
+
+    const other = await context.newPage();
+    await other.goto(url("ada", inputMode));
+    await expect(blocks(other)).toHaveText(["Start"]);
+
+    const crash = page.waitForEvent("crash");
+    void page.goto("chrome://crash").catch(() => {});
+    await crash;
+    await other.reload();
+    await expect(blocks(other)).toHaveText(["Start crashed here"]);
+    await expect(status(other)).toHaveText("saved");
+  });
+
+  test("words typed after a conflict come back with the document they were typed in", async ({ page, browser, inputMode }) => {
+    page.on("dialog", (dialog) => void dialog.accept());
+    await page.goto(url("ada", inputMode));
+    const grace = await openAs(browser, url("grace", inputMode));
+    await type(grace, " Grace's");
+    await expect(status(grace)).toHaveText("saved");
+    await type(page, " Ada's");
+    await expect(page.locator("#conflict")).toBeVisible();
+    site.setDown(true);
+    await type(page, " last");
+    expect(await page.evaluate(() => window.closeDocument().then(() => null, (error: { isKeptInBrowser: boolean }) => error.isKeptInBrowser))).toBe(true);
+
+    site.setDown(false);
+    await page.reload();
+    await expect(blocks(page)).toHaveText(["Start Ada's last"]);
+    await expect(page.locator("#conflict-text")).toContainText("Your version is kept as");
+    await expect(status(page)).toHaveText("saved");
+    await page.locator("#open-theirs").click();
+    await expect(blocks(page)).toHaveText(["Start Grace's"]);
+    await grace.context().close();
   });
 
   test("of two people's versions neither is lost, and the second chooses", async ({ browser, inputMode }) => {

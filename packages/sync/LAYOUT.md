@@ -71,9 +71,9 @@ no text moves, so concurrent typing ends up where its author put it.
 
 | Operation | What it writes in the shared text |
 |---|---|
-| `split_block` in the middle | `{end}` and the new block's boundary at the split offset, after the end markers there but before one that names the new block (an undone join). When it undoes a join that copied text, the text goes back to the block's former segment instead, under a new boundary |
+| `split_block` in the middle | `{end}` and the new block's boundary at the split offset, after the end markers there but before those that name the blocks whose text it takes (in an undone join: before the new block's own name). When it undoes a join that copied text, the text goes back to the block's former segment instead, under a new boundary |
 | `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
-| `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary, and puts `{end, block}` where its text starts; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
+| `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary, and puts `{end, block}` on both sides of where that was; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
 | `merge_block` of blocks in different texts, or with a shown block between their segments | copies `{end, block}` and the text (as before) and clears the merged block's content |
 | `remove_block` | deletes the content and the markers that name joined blocks, **keeps the boundary and the other end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
@@ -85,6 +85,10 @@ that block at the same time, or joined it elsewhere, or undid adding it, no entr
 the text would show nowhere (#848). So a join keeps the joined block's entry, marked `joined: true`, and
 the end marker where its text starts names it (`joined-text.ts`):
 
+- **The name is on both sides of the deleted boundary.** Someone can type at the start of the block, or add a block
+  before it, at the same time as the join. Yjs puts the typed text after the old boundary and the added block before it.
+  The first name is where an undo, or Enter at the same spot, puts its new boundary: before the old one, so before
+  the typed text, whoever's client id is lower. The second is where the text still starts when a block was added in between.
 - A joined block shows nowhere while an entry names the boundary its text is under. That block shows the text.
 - **Loose text** is a segment with text that no entry names. It goes whole to one block: the first one
   named in it, with text after the name, that is joined and shows no other text. Shared texts are gone
@@ -102,14 +106,22 @@ the end marker where its text starts names it (`joined-text.ts`):
   So an entry's boundary is valid when the embed names the block **or an end marker in the segment does**.
   If several entries name one segment that way, the first of them in the segment has it.
 - Removing the block that shows a joined block's text also deletes the end marker that names it and its
-  entry. A join that copies the text copies the names with it. Until then a join keeps about 240 bytes,
+  entry, unless there is a single name with no text after it: a block added in between has the text. A join that copies
+  the text copies the names with it. Until then a join keeps about 260 bytes,
   also when the joined block has no text or its text is deleted: someone can be typing in it at the same
   time and remove the block it is joined into.
-- Known gap: text typed in a block at the same time as a join of it can stay hidden in two rare histories (#1067).
+- Known gap: text typed in a block at the same time as a join of it can stay hidden in a rare history (#1067).
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.
 - Documents from before this have neither, and read as they did. A version from before this ignores both, so
   it shows an empty block for each joined one: deploy server and clients together.
+
+**A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
+between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind
+the boundary of a block that was removed with the rest, where nothing shows it (#787). A binding that
+hears of such a change notes it, and `returnStrayText` deletes that boundary and what else lies between, as
+the join would have. The text is then where the join put it, and nothing is copied. `bindEditor`
+calls it when `canWrite` is set; replicas that do so at once delete the same items, and agree.
 
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text

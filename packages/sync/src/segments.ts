@@ -314,17 +314,25 @@ export class SegmentedText {
 
   /**
    * Y.Text index where a boundary for `block` goes to take the text from a content offset on: after the end
-   * markers there, but before one that names `block`, whose text it is (see joined-text.ts).
+   * markers there, but before the names of the blocks whose text it takes. If one of them is `block` (an undone
+   * join), right before that. There is a name on each side of a joined block's old boundary (see joined-text.ts),
+   * so the new one comes before the old, and text someone types right after the old one at the same time after it.
+   * The name of `owner`, the block that has the segment, stays with it: it can be what makes the segment its own.
    */
-  indexBefore(segment: Segment, offset: number, block: BlockId): number {
+  indexBefore(segment: Segment, offset: number, block: BlockId, owner: BlockId): number {
     let at = this.indexIn(segment, offset);
     let before = 0;
+    let firstName: number | undefined;
     for (const unit of segment.units) {
-      if (before > offset || (before === offset && unit.kind === "end" && unit.block === block)) break;
+      if (before > offset) break;
       if (unit.kind !== "end") before += sizeOf(unit);
-      else if (before === offset) at++;
+      else if (before === offset) {
+        if (unit.block === block) return at;
+        firstName = unit.block === undefined || unit.block === owner ? undefined : (firstName ?? at);
+        at++;
+      }
     }
-    return at;
+    return firstName ?? at;
   }
 
   /** Which segment a Y.Text index (a place between items) falls in, and the content offset there. An index right before a boundary belongs to the segment before it. */
