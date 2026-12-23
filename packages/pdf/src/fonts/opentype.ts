@@ -1,6 +1,7 @@
-// TrueType fonts (glyf outlines): reading metrics and the character map, and writing a subset.
+// Font files: reading metrics and the character map, and writing a subset of TrueType (glyf) outlines. CFF outlines are in cff.ts.
+import { readCff } from "./cff.ts";
 
-/** Thrown when font bytes can't be used: not a TrueType font, cut short, or the font forbids embedding. */
+/** Thrown when font bytes can't be used: not a font this package reads, cut short, or the font forbids embedding. */
 export class PdfFontError extends Error {
   override readonly name = "PdfFontError";
 }
@@ -10,8 +11,10 @@ interface TableEntry {
   readonly length: number;
 }
 
-/** A parsed TrueType font: what layout needs to measure text and what the writer needs to embed a subset. */
-export interface TrueTypeFont {
+/** A parsed font file: what layout needs to measure text and what the writer needs to embed a subset. */
+export interface OpenTypeFont {
+  /** What `subset` returns: a TrueType font, or a bare CID-keyed CFF font. */
+  readonly outlines: "truetype" | "cff";
   readonly postScriptName: string;
   readonly unitsPerEm: number;
   readonly ascent: number;
@@ -25,31 +28,28 @@ export interface TrueTypeFont {
   glyphOf(codePoint: number): number;
   /** Advance width of a glyph in font units. */
   advanceOf(glyph: number): number;
-  /** A standalone font holding only `glyphs` (and the composite parts they use); other glyph ids keep their numbers but are empty. */
+  /** A standalone font holding only `glyphs` and what they are built from. Glyphs keep their ids: as glyph ids in TrueType, as CIDs in CFF. */
   subset(glyphs: Iterable<number>): Uint8Array;
 }
 
 const tag = (bytes: Uint8Array, at: number) => String.fromCharCode(bytes[at]!, bytes[at + 1]!, bytes[at + 2]!, bytes[at + 3]!);
 
-/** Reads a TrueType font, an OpenType font with TrueType outlines, or the first font of a collection (.ttc). */
-export function parseTrueType(bytes: Uint8Array, label: string): TrueTypeFont {
+/** Reads a TrueType or OpenType font (.ttf, .otf), or the first font of a collection (.ttc, .otc). */
+export function parseFont(bytes: Uint8Array, label: string): OpenTypeFont {
   try {
     return readFont(bytes, label);
   } catch (error) {
     if (error instanceof PdfFontError) throw error;
-    throw new PdfFontError(`${label}: not a readable TrueType font (${(error as Error).message})`);
+    throw new PdfFontError(`${label}: not a readable font (${(error as Error).message})`);
   }
 }
 
-function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
+function readFont(bytes: Uint8Array, label: string): OpenTypeFont {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let start = 0;
   if (tag(bytes, 0) === "ttcf") start = view.getUint32(12);
   const version = view.getUint32(start);
-  if (version === 0x4f54544f) {
-    throw new PdfFontError(`${label}: OpenType fonts with PostScript (CFF) outlines aren't supported yet; use a font with TrueType outlines`);
-  }
-  if (version !== 0x00010000 && version !== 0x74727565) throw new PdfFontError(`${label}: not a TrueType font`);
+  if (version !== 0x00010000 && version !== 0x74727565 && version !== 0x4f54544f) throw new PdfFontError(`${label}: not a TrueType or OpenType font`);
   const tables = new Map<string, TableEntry>();
   const count = view.getUint16(start + 4);
   if (start + 12 + count * 16 > bytes.length) throw new PdfFontError(`${label}: the table directory runs past the end of the file`);
@@ -65,12 +65,14 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
     if (!entry) throw new PdfFontError(`${label}: missing the '${name}' table`);
     return entry;
   };
+  if (tables.has("CFF2")) {
+    throw new PdfFontError(`${label}: variable fonts with PostScript (CFF2) outlines aren't supported; use a static version of the font`);
+  }
+  const cffEntry = tables.has("glyf") ? undefined : tables.get("CFF ");
   const head = need("head");
   const hhea = need("hhea");
   const maxp = need("maxp");
   const hmtx = need("hmtx");
-  const loca = need("loca");
-  const glyf = need("glyf");
   const cmap = need("cmap");
   // Every fixed-size read below stays inside its table.
   const minimumLengths: [string, TableEntry, number][] = [["head", head, 54], ["hhea", hhea, 36], ["maxp", maxp, 6], ["cmap", cmap, 4]];
@@ -85,6 +87,7 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
     if ((fsType & 0x000f) === 0x0002) throw new PdfFontError(`${label}: the font's license does not allow embedding`);
   }
 
+  const postScriptName = readPostScriptName(view, tables.get("name")) ?? "Font";
   const unitsPerEm = view.getUint16(head.offset + 18);
   if (unitsPerEm < 16 || unitsPerEm > 16384) throw new PdfFontError(`${label}: unitsPerEm ${unitsPerEm} is out of range`);
   const bbox = [
@@ -93,8 +96,8 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
     view.getInt16(head.offset + 40),
     view.getInt16(head.offset + 42),
   ] as const;
-  const isLongLoca = view.getInt16(head.offset + 50) === 1;
-  const numGlyphs = view.getUint16(maxp.offset + 4);
+  const cff = cffEntry && readCff(bytes.subarray(cffEntry.offset, cffEntry.offset + cffEntry.length), postScriptName);
+  const numGlyphs = Math.min(view.getUint16(maxp.offset + 4), cff?.numGlyphs ?? 0xffff);
   const numberOfHMetrics = Math.min(view.getUint16(hhea.offset + 34), numGlyphs);
   if (numberOfHMetrics < 1 || numberOfHMetrics * 4 > hmtx.length) throw new PdfFontError(`${label}: the 'hmtx' table is too short`);
 
@@ -111,15 +114,7 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
   const italicAngle = post ? view.getInt32(post.offset + 4) / 65536 : 0;
   const isFixedPitch = post ? view.getUint32(post.offset + 12) !== 0 : false;
 
-  const glyphOffset = (glyph: number): number =>
-    isLongLoca ? view.getUint32(loca.offset + glyph * 4) : view.getUint16(loca.offset + glyph * 2) * 2;
-  if ((numGlyphs + 1) * (isLongLoca ? 4 : 2) > loca.length) throw new PdfFontError(`${label}: the 'loca' table is too short`);
-  // Glyph offsets must rise and stay inside 'glyf', so subsetting never reads or allocates past it.
-  for (let glyph = 0, previous = 0; glyph <= numGlyphs; glyph++) {
-    const offset = glyphOffset(glyph);
-    if (offset < previous || offset > glyf.length) throw new PdfFontError(`${label}: the 'loca' table points outside 'glyf'`);
-    previous = offset;
-  }
+  const subset = cff ? cff.subset : readGlyf();
 
   const glyphOf = readCmap(view, cmap, label);
   const lastAdvance = view.getUint16(hmtx.offset + (numberOfHMetrics - 1) * 4);
@@ -127,7 +122,8 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
     glyph < numberOfHMetrics ? view.getUint16(hmtx.offset + glyph * 4) : lastAdvance;
 
   return {
-    postScriptName: readPostScriptName(view, tables.get("name")) ?? "Font",
+    outlines: cff ? "cff" : "truetype",
+    postScriptName,
     unitsPerEm,
     ascent,
     descent,
@@ -143,12 +139,29 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
     advanceOf,
     subset: (glyphs) => {
       try {
-        return writeSubset(bytes, view, tables, { numGlyphs, glyphOffset, glyf, head, wanted: glyphs });
+        return subset(glyphs);
       } catch (error) {
         throw new PdfFontError(`${label}: couldn't write a subset (${(error as Error).message})`);
       }
     },
   };
+
+  /** Checks the 'glyf' outlines and returns the function that writes a subset of them. */
+  function readGlyf(): (glyphs: Iterable<number>) => Uint8Array {
+    const loca = need("loca");
+    const glyf = need("glyf");
+    const isLongLoca = view.getInt16(head.offset + 50) === 1;
+    const glyphOffset = (glyph: number): number =>
+      isLongLoca ? view.getUint32(loca.offset + glyph * 4) : view.getUint16(loca.offset + glyph * 2) * 2;
+    if ((numGlyphs + 1) * (isLongLoca ? 4 : 2) > loca.length) throw new PdfFontError(`${label}: the 'loca' table is too short`);
+    // Glyph offsets must rise and stay inside 'glyf', so subsetting never reads or allocates past it.
+    for (let glyph = 0, previous = 0; glyph <= numGlyphs; glyph++) {
+      const offset = glyphOffset(glyph);
+      if (offset < previous || offset > glyf.length) throw new PdfFontError(`${label}: the 'loca' table points outside 'glyf'`);
+      previous = offset;
+    }
+    return (glyphs) => writeSubset(bytes, view, tables, { numGlyphs, glyphOffset, glyf, head, wanted: glyphs });
+  }
 }
 
 /** Builds code point → glyph lookup from the best Unicode subtable: format 12 if present, else format 4. */
