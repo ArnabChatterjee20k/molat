@@ -22,7 +22,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, formerPlaceOf, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
@@ -505,6 +505,7 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
       removeEmptyAncestors(d, targetParent);
       return { blockId: sourceId, offset: 0 };
     }
+    if (!joinsAlready && takesNewItemBack(d, sourceId, targetId)) return { blockId: sourceId, offset: 0 };
     // A suggested join moves nothing yet: accepting it fits the content to the block it joins.
     const joinOffset = lengthOf(d, targetId);
     step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
@@ -516,6 +517,54 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   removeEmptyAncestors(d, parentId);
   if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, targetId);
   return { blockId: targetId, offset: joinOffset };
+}
+
+/**
+ * Backspace pressed again after Enter at the start of an item: takes back the actor's own new item, which holds
+ * only the empty line `targetId`, when `sourceId` starts the item after it, or did before it was suggested to
+ * move out. That move is taken back too. False, with nothing changed, for any other join.
+ */
+function takesNewItemBack(d: Draft, sourceId: BlockId, targetId: BlockId): boolean {
+  const source = block(d, sourceId);
+  const newItem = insertedAround(d, targetId);
+  if (lengthOf(d, targetId) > 0 || !newItem || !isOwnSuggestion(newItem.suggestion!, d.suggest!.actor) || !isItem(d, newItem.id)) return false;
+  for (let id = newItem.id; id !== targetId; ) {
+    const children = childIdsOf(view(d), id) ?? [];
+    if (children.length !== 1) return false;
+    id = children[0]!;
+  }
+  const isMoved = source.suggestion?.kind === "move" && isOwnSuggestion(source.suggestion, d.suggest!.actor);
+  const home = isMoved ? formerPlaceOf(view(d), source) : source;
+  const item = home && itemStartingWith(d, home.id);
+  if (!item) return false;
+  const from = placeOf(view(d), newItem.id)!;
+  const to = placeOf(view(d), item)!;
+  if (from.parentId !== to.parentId || from.index > to.index || siblingsOf(view(d), from.parentId).slice(from.index + 1, to.index).some((between) => !isGone(between))) return false;
+  if (isMoved) {
+    // What else the item held was moved out with the text, so it goes back with it.
+    for (const { suggestion } of block(d, item).children!) {
+      const moved = suggestion?.kind === "remove" && suggestion.moved !== undefined ? blockOf(view(d), suggestion.moved) : undefined;
+      if (moved?.suggestion?.kind !== "move" || moved.suggestion.suggestion !== source.suggestion!.suggestion) continue;
+      const back = putBack(d, moved);
+      if (!back.ok) throw new Abort(back.error);
+    }
+  }
+  step(d, { type: "remove_block", blockId: newItem.id });
+  return true;
+}
+
+/**
+ * Backspace right after Enter at the start of an item that can't be suggested to leave its list, as that would move
+ * other items or put it in another list: takes the new item above it back at once (see `takesNewItemBack`).
+ */
+function takesNewItemBackInstead(d: Draft, textId: BlockId, itemId: BlockId): boolean {
+  const { parentId: listId, index } = placeOf(view(d), itemId)!;
+  const items = siblingsOf(view(d), listId);
+  const canLeave = !isItem(d, parentOf(d, listId!)) && items.slice(index + 1).every(isGone);
+  if (canLeave) return false;
+  const above = items.slice(0, index).findLast((item) => !isGone(item));
+  const line = above && edgeOf(d, above, "last");
+  return line?.content !== undefined && takesNewItemBack(d, textId, line.id);
 }
 
 /** The list item whose first block holds `id` at its start (each block on the way up is its parent's first child), or null. */
@@ -1299,7 +1348,10 @@ function joinBackwardCommand(d: Draft): void {
   if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
     return notApplicable("The caret is at the start of a table cell.");
   }
-  if (isFirst && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
+  if (isFirst && isItem(d, place.parentId)) {
+    if (d.suggest && takesNewItemBackInstead(d, id, place.parentId!)) return setCaret(d, { blockId: id, offset: 0 });
+    return liftItem(d, place.parentId!);
+  }
   if (before >= 0) {
     const previous = siblingsOf(view(d), place.parentId)[before]!;
     if (specOf(d, previous.type)?.kind === "atom") {

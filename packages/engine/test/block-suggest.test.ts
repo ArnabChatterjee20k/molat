@@ -690,6 +690,43 @@ describe("resolving block suggestions one at a time", () => {
 });
 
 describe("text joined into a suggested new block is never removed with it", () => {
+  for (const [name, before] of [
+    ["an item", "<ul><li><p>ef</p></li><li><p>|ab</p></li></ul>"],
+    ["the first item", "<tl><ti checked=true><p>|ab</p></ti></tl>"],
+    ["an item with a nested list", "<ul><li><p>ef</p></li><li><p>|ab</p><ul><li><p>cd</p></li></ul></li></ul>"],
+  ] as const) {
+    it(`Backspace twice after Enter at the start of ${name} gives the list back, with nothing suggested (#850)`, () => {
+      const editor = editorOn(before);
+      const original = editor.doc;
+      for (const key of ["splitBlock", "deleteBackward", "deleteBackward"]) expectOk(editor.run(key));
+      expect(editor.doc).toEqual(original);
+      expect(editor.selection).toMatchObject({ head: { offset: 0 } });
+    });
+  }
+
+  // These can't be suggested to leave their list, so one Backspace takes the new item back.
+  for (const [name, before] of [
+    ["an item between others", "<ul><li><p>ef</p></li><li><p>|ab</p></li><li><p>gh</p></li></ul>"],
+    ["a nested item", "<ul><li><p>ef</p><ul><li><p>|ab</p></li></ul></li></ul>"],
+  ] as const) {
+    it(`Backspace after Enter at the start of ${name} gives the list back at once (#850)`, () => {
+      const editor = editorOn(before);
+      const original = editor.doc;
+      for (const key of ["splitBlock", "deleteBackward"]) expectOk(editor.run(key));
+      expect(editor.doc).toEqual(original);
+    });
+  }
+
+  it("Delete in the actor's own new empty item takes the item back (#850)", () => {
+    const editor = editorOn("<ul><li><p>ef</p></li><li><p>|ab</p></li></ul>");
+    const original = editor.doc;
+    expectOk(editor.run("splitBlock"));
+    const empty = editor.doc.blocks[0]!.children![1]!.children![0]!.id;
+    expectOk(editor.apply({ ops: [], actor: user, selectionAfter: caretAt(empty, 0) }));
+    expectOk(editor.run("deleteForward"));
+    expect(editor.doc).toEqual(original);
+  });
+
   it("Backspace after the actor's own suggested empty line takes the line back", () => {
     const editor = editorOn("<p>|ab</p>");
     const original = editor.doc;

@@ -171,16 +171,34 @@ describe("<molat-editor> with content its schema doesn't know", () => {
 });
 
 describe("<molat-editor> when something can't be suggested", () => {
-  it("says why below the text for a while, then shows what was there before", () => {
-    vi.useFakeTimers();
+  /** An editor in suggestion mode whose one to-do item, "a", already has someone else's suggested tick. */
+  function refusing() {
     const element = editorWith({ blocks: [{ id: "list", type: "task_list", children: [{ id: "a", type: "task_item", attrs: { checked: true }, suggestion: { kind: "set", suggestion: "s1", author: { kind: "user", id: "ann" }, previous: { blockType: "task_item" } }, children: [{ id: "text", type: "paragraph", content: [{ text: "alpha" }] }] }] }] });
     vi.advanceTimersByTime(NOTICE_FILL_DELAY);
-    const before = element.doc;
     element.controller!.run("setSuggesting", { on: true });
+    return element;
+  }
+
+  it("says why below the text for a while, then shows what was there before", () => {
+    vi.useFakeTimers();
+    const element = refusing();
+    const before = element.doc;
     element.querySelector<HTMLInputElement>('[data-block-id="a"] > input')!.click();
     expect(element.doc).toEqual(before);
     expect(notice(element)!.textContent).toContain("accept or reject");
+    expect(notice(element)!.hasAttribute("data-pinned")).toBe(true);
     vi.advanceTimersByTime(8000);
+    expect(notice(element)!.textContent).toBe("");
+    expect(notice(element)!.hasAttribute("data-pinned")).toBe(false);
+  });
+
+  it("stops saying it at the next edit, not only when the typing pauses", () => {
+    vi.useFakeTimers();
+    const element = refusing();
+    element.querySelector<HTMLInputElement>('[data-block-id="a"] > input')!.click();
+    expect(notice(element)!.textContent).toContain("accept or reject");
+    const result = element.controller!.apply({ ops: [{ type: "insert_inline", blockId: "text", offset: 0, inlines: [{ text: "x" }] }], actor: { kind: "user", id: "me" } });
+    expect(result.ok).toBe(true);
     expect(notice(element)!.textContent).toBe("");
   });
 });

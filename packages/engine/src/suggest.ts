@@ -803,7 +803,7 @@ function emptyStandIn(d: Draft, block: Block, parentId: BlockId | null): Block {
 }
 
 /** The block that keeps the former place of `block`, a block suggested to move, when it is still there. */
-function formerPlaceOf(view: DocView, block: BlockWithSuggestion): Block | undefined {
+export function formerPlaceOf(view: DocView, block: BlockWithSuggestion): Block | undefined {
   const from = block.suggestion?.kind === "move" ? block.suggestion.from : undefined;
   const spot = from === undefined ? undefined : blockOf(view, from);
   return spot?.suggestion?.kind === "remove" && spot.suggestion.moved === block.id ? spot : undefined;

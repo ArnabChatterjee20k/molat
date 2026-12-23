@@ -1794,6 +1794,14 @@ molat-editor {
   font: 13px/1.4 var(--molat-font);
 }
 
+/* Why an edit was refused: in sight wherever in the document that happened. */
+.molat-unknown-notice[data-pinned] {
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
+  background: var(--molat-surface);
+}
+
 .molat-unknown-notice:empty {
   margin: 0;
   padding: 0;

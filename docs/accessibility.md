@@ -9,7 +9,7 @@ we check both. Tracking issue: #93.
 | --- | --- | --- | --- |
 | Editing surface (`@molat/view`) | `textbox`, `aria-multiline="true"`; name it with `aria-label` or `aria-labelledby` on the element you mount into | Focusable (`contenteditable`, or `tabindex="0"` with EditContext). The role is taken off again when the view is destroyed. Read-only, it is a `textbox` with `aria-readonly="true"` and `tabindex="0"`, and not `contenteditable`; see [Read-only](#read-only). | `mountView` |
 | `<molat-editor>` text box | Named by `aria-label` or `aria-labelledby` set on `<molat-editor>`; `aria-describedby` is copied too. With no name from the page (an empty or blank `aria-label` or `aria-labelledby` counts as none) it is named "Editor". | Kept in step when the attributes change. | `<molat-editor>` |
-| Unknown-content notice | `status` paragraph (`.molat-unknown-notice`) below the text box | Says once that the document holds content this editor can't display and keeps unchanged; written only when that changes. For 8 seconds, or until the next edit, it says instead that a shortcut or a click on a to-do box asked for something that can't be suggested there. | `<molat-editor>` |
+| Unknown-content notice | `status` paragraph (`.molat-unknown-notice`) below the text box | Says once that the document holds content this editor can't display and keeps unchanged; written only when that changes. For 8 seconds, or until the next edit, it says instead that a shortcut or a click on a to-do box asked for something that can't be suggested there, and stays in sight while the page is scrolled. | `<molat-editor>` |
 | Formatting announcements | `status` region (`.molat-format-announcements`) after the text box (`aria-live="polite"`, `aria-atomic="true"`), visually hidden | See [Announcements](#announcements). | `<molat-editor>` |
 | `<molat-toolbar>` | `toolbar`, named "Formatting" (or the element's `aria-label`) | One tab stop with roving focus. Mark and list toggles report `aria-pressed`; unavailable buttons report `aria-disabled` and stay reachable. Icons are `aria-hidden`; every icon-only button has an `aria-label`. | ui-sdk `ui-toolbar`, `ui-toggle` |
 | Block type select | `combobox` named "Block type", controlling a `listbox` | Selected option, `aria-expanded`. | ui-sdk `ui-select` |
@@ -73,7 +73,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Shift+9 | To-do list |
 | Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. Outside a to-do list: Enter |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
-| Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
+| Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual. In suggestion mode, a list item that can't be suggested to move stays where it is, the focus stays in the text, and the notice below it says why |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | ```` ``` ```` | Code block |

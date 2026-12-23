@@ -541,6 +541,8 @@ export class MolatEditor extends ElementBase {
   #showRefusedSuggestion(): void {
     if (!this.#notice) return;
     this.#notice.textContent = REFUSED_SUGGESTION_NOTICE;
+    // In a long document the end of the text may be out of sight.
+    this.#notice.dataset.pinned = "";
     // What the notice said before comes back.
     this.#scheduleNotice(REFUSED_SUGGESTION_NOTICE_TIME);
   }
@@ -549,6 +551,7 @@ export class MolatEditor extends ElementBase {
     const controller = this.#controller;
     if (!this.#notice || !controller) return;
     const schema = this.#viewSchema;
+    delete this.#notice.dataset.pinned;
     const text = schema && findUnknownContent(controller.doc, schema).length > 0 ? UNKNOWN_CONTENT_NOTICE : "";
     // Written only when it changes, so it is announced once.
     if (this.#notice.textContent !== text) this.#notice.textContent = text;
@@ -585,6 +588,11 @@ export class MolatEditor extends ElementBase {
       this.#chartSources?.update(change);
       // Checked once the document settles, not on every keystroke: it reads the whole document.
       this.#scheduleNotice(this.docChangeDelay);
+      // An edit went through, so why the last one didn't is old news.
+      if (this.#notice?.dataset.pinned !== undefined) {
+        delete this.#notice.dataset.pinned;
+        this.#notice.textContent = "";
+      }
       clearTimeout(this.#docChangeTimer);
       this.#docChangeTimer = setTimeout(() => {
         this.#docChangeTimer = undefined;
