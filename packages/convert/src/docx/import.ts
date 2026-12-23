@@ -985,8 +985,8 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
           break;
         }
         const read = readParagraph(element, ctx);
-        // One that is kept with the next paragraph is the caption of that, and so is one that follows a picture with its caption above.
-        const isOfNext = isCaption && (keepsNext(element, ctx.styles) === true || lines.at(-2)?.isCaption === true);
+        // One that is kept with the next paragraph is the caption of that. So is one that follows a picture with its caption above, unless it is kept with that picture.
+        const isOfNext = isCaption && (keepsNext(element, ctx.styles) === true || (lines.at(-2)?.isCaption === true && !isKeptWithPicture(element, previous, ctx.styles)));
         if (isCaption && !isOfNext && takeCaption(read, lines.at(-1)?.block, ctx.review)) break;
         for (const line of read) lines.push(isCaption ? { ...line, isCaption } : line);
         break;
@@ -1068,7 +1068,7 @@ function isCaptionParagraph(p: XmlElement, ctx: ReadContext): boolean {
 }
 
 /**
- * Whether a caption between a picture and a table is the picture's. A picture is kept on one page with a caption under
+ * Whether the file says that a caption right after a picture is the picture's. A picture is kept on one page with a caption under
  * it, and a caption over a table with that table: Word sets this when it puts one in, and so does our export.
  */
 function isKeptWithPicture(caption: XmlElement, before: XmlElement | undefined, styles: Styles): boolean {

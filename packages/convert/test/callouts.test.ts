@@ -80,6 +80,24 @@ describe("callouts in Word", () => {
     expect(back.map((block) => [block.attrs!.tone, block.suggestion?.kind, block.children!.some((child) => child.suggestion)])).toEqual([["tip", "insert", false], ["note", "remove", false], ["warning", "move", false]]);
   });
 
+  it("leaves no tone line behind when all that is in a callout goes", async () => {
+    const suggested = (kind: string, more = {}) => ({ suggestion: { kind, suggestion: "s", author, ...more } }) as Partial<Block>;
+    const place = { id: "place", type: "paragraph", content: [], ...suggested("remove", { moved: "b" }) } as Block;
+    const moved: Block = { ...p(text("b")), id: "b", ...suggested("move", { from: "place" }) };
+    const linesIn = async (blocks: Block[]) => {
+      const file = await exportDocx(doc(p(text("a")), ...blocks, p(text("c"))), { suggestionsAs: "markup" });
+      expect(trackedChangeProblems(file)).toEqual([]);
+      return Promise.all([true, false].map(async (isAccepting) => outline((await importDocx(resolvedInWord(file, isAccepting))).blocks)));
+    };
+    const [kept, plain] = [["a", ["callout", "b"], "c"], ["a", "b", "c"]];
+    expect(await linesIn([place, { ...callout("note", moved), ...suggested("insert", { holdsKept: true }) }])).toEqual([kept, plain]);
+    expect(await linesIn([callout("tip", place), moved])).toEqual([plain, kept]);
+    expect(await linesIn([callout("tip", { ...p(text("b")), ...suggested("remove") })])).toEqual([["a", "c"], kept]);
+    expect(await linesIn([callout("tip", ul(li({ ...p(text("b")), ...suggested("insert") })))])).toEqual([["a", ["callout", ["bullet_list", ["list_item", "b"]]], "c"], ["a", "c"]]);
+    // Something in it stays, so its tone does.
+    expect(await linesIn([callout("tip", p(text("b")), { ...p(text("x")), ...suggested("insert") })])).toEqual([["a", ["callout", "b", "x"], "c"], kept]);
+  });
+
   it("joins no text with the line that names the tone", async () => {
     const joining: Block = { ...p(text("first")), suggestion: { kind: "join", suggestion: "s", author } };
     const file = await exportDocx(doc(p(text("start")), callout("tip", joining, p(text("second")))), { suggestionsAs: "markup" });
@@ -136,6 +154,9 @@ describe("where a picture stands and its caption in Word", () => {
     const plain = caption("");
     expect(outline(await read(plain + paragraph("") + plain + paragraph("") + plain + paragraph("")))).toEqual(["Figure 1", "image: ", "Figure 1", "image: ", "Figure 1", "image: "]);
     expect(outline(await read(paragraph("") + plain + paragraph("") + plain))).toEqual(["image: Figure 1", "image: Figure 1"]);
+    // One that stays a paragraph doesn't keep the next pictures from their captions.
+    const below = (words: string) => paragraph("<w:keepNext/>") + caption(run(words));
+    expect(outline(await read(below(": one") + caption(" ") + below(": two") + below(": three")))).toEqual(["image: Figure 1: one", "Figure 1", "image: Figure 1: two", "image: Figure 1: three"]);
     // Said by the caption's style.
     const styled = one.replace("<w:keepNext/>", "").replace('"Beschriftung"', '"Tabellentitel"');
     expect(outline(await read(paragraph("<w:keepNext/>") + styled + paragraph("")))).toEqual(["image: ", "Figure 1: one", "image: "]);
