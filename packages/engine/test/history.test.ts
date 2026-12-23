@@ -855,20 +855,37 @@ describe("undo of text whose pieces changed order in one block (#697)", () => {
 // Undoing a step elsewhere puts the caret back where it was, around the changes made since. A step
 // undone and redone in between must not move it past the text it was next to (#1100).
 describe("the caret after undoing a step elsewhere (#1100)", () => {
-  it.each(["auto", "mapped"] as const)("stays after the letter it was after, which another actor removed and put back (%s)", (path) => {
+  type Change = "undo" | "redo" | "agent undoes" | "agent removes the first letter" | "add a block" | readonly [text: string, offset: number, actor: Actor];
+
+  /** ann's caret is after "z" when she adds a block; then these changes, then ann undoes until the block is gone. */
+  function afterUndoing(changes: readonly Change[], path: "auto" | "mapped"): string {
     let state = stateOf("<p>z|</p>");
-    const agentDoes = (op: Operation, time: number) => (state = must(applyTransaction(state, { ops: [op], actor: agent }, { time })).state);
-    const added = { id: "u1", type: "paragraph", content: [{ text: "u" }] };
-    state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: 1, block: added }], actor: ann, selectionAfter: state.selection! }, { time: 0 })).state;
-    agentDoes({ type: "remove_inline", blockId: "b1", offset: 0, length: 1 }, 1000);
-    state = type(state, "c", 2000);
-    state = must(replay(state, ann, "undo", { time: 3000 }, path)).state;
-    state = must(undo(state, agent, { time: 4000 })).state;
-    agentDoes({ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "F" }] }, 5000);
-    state = must(replay(state, ann, "redo", { time: 6000 }, path)).state;
-    state = must(replay(state, ann, "undo", { time: 7000 }, path)).state;
-    expect(show(state)).toContain("Fz");
-    state = must(replay(state, ann, "undo", { time: 8000 }, path)).state;
-    expect(show(state)).toBe("<p>Fz|</p>");
+    let time = 0;
+    const does = (op: Operation, actor: Actor, selectionAfter = state.selection!) => {
+      state = must(applyTransaction(state, { ops: [op], actor, ...(actor === ann ? { selectionAfter } : {}) }, { time: (time += 1000) })).state;
+    };
+    const addBlock = (id: string) => does({ type: "insert_block", parentId: null, index: state.doc.blocks.length, block: { id, type: "paragraph", content: [{ text: id }] } }, ann);
+    addBlock("first");
+    for (const change of changes) {
+      if (change === "undo" || change === "redo") state = must(replay(state, ann, change, { time: (time += 1000) }, path)).state;
+      else if (change === "agent undoes") state = must(undo(state, agent, { time: (time += 1000) })).state;
+      else if (change === "agent removes the first letter") does({ type: "remove_inline", blockId: "b1", offset: 0, length: 1 }, agent);
+      else if (change === "add a block") addBlock("second");
+      else {
+        const caret = { blockId: "b1", offset: change[1] + change[0].length };
+        does({ type: "insert_inline", blockId: "b1", offset: change[1], inlines: [{ text: change[0] }] }, change[2], { kind: "text", anchor: caret, head: caret });
+      }
+    }
+    while (state.doc.blocks.some((block) => block.id === "first")) state = must(replay(state, ann, "undo", { time: (time += 1000) }, path)).state;
+    return show(state);
+  }
+
+  const sessions: readonly (readonly [Change[], string])[] = [
+    [["agent removes the first letter", ["c", 0, ann], "undo", "agent undoes", ["F", 0, agent], "redo"], "<p>Fz|</p>"],
+    [[["b", 0, ann], "undo", "agent removes the first letter", "redo", "agent undoes", ["G", 0, agent]], "<p>Gz|</p>"],
+    [[["b", 0, ann], "undo", ["e", 0, ann], "undo", "agent removes the first letter", "redo", "agent undoes", ["j", 2, ann], ["K", 3, agent], "add a block"], "<p>z|K</p>"],
+  ];
+  it.each(sessions.flatMap(([changes, expected]) => (["auto", "mapped"] as const).map((path) => ({ changes, expected, path }))))("stays after the letter it was after: $expected ($path)", ({ changes, expected, path }) => {
+    expect(afterUndoing(changes, path)).toBe(expected);
   });
 });
