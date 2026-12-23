@@ -281,7 +281,7 @@ function writeToggle(toggle: Block, context: WriteContext): string {
   const { title, body } = partsOfToggle(toggle);
   const identity = (block: Block): string => ` data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(block.attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}`;
   let summary = "";
-  if (title?.type === "paragraph" && title.content) summary = `<summary${identity(title)}>${writeInlineHtml(title.content)}</summary>`;
+  if (title?.type === "paragraph" && title.content) summary = `<summary${identity(title)}>${writeInlineHtml(title.content, context.drawnMath)}</summary>`;
   else if (title) summary = `<summary>${writeBlock(title, TOGGLE, undefined, context)}</summary>`;
   return `<details${identity(toggle)}>${summary}${body.map((child) => writeBlock(child, TOGGLE, undefined, context)).join("")}</details>`;
 }
@@ -318,8 +318,11 @@ function writeTableChildren(children: readonly Block[], context: WriteContext): 
   return out;
 }
 
-/** Inline content as HTML: marks as nested tags, opening the longest-running marks first. */
-export function writeInlineHtml(inlines: readonly Inline[], drawnMath = new DrawnMath()): string {
+/**
+ * Inline content as HTML: marks as nested tags, opening the longest-running marks first. Without `drawnMath` a formula shows
+ * its TeX: Markdown is written that way, so that an app that writes Markdown doesn't load what draws formulas.
+ */
+export function writeInlineHtml(inlines: readonly Inline[], drawnMath: DrawnMath | null): string {
   const content = normalizeInlines(inlines);
   let out = "";
   const stack: { key: string; close: string }[] = [];
