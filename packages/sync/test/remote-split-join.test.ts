@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
-import { createEditor, findBlock, textBlocks, type Actor, type Block, type Doc, type Editor, type Point, type Selection, type Transaction } from "@molat/engine";
+import { createEditor, findBlock, findBlockSuggestions, textBlocks, type Actor, type Block, type Doc, type Editor, type Point, type Selection, type Transaction } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { bindEditor, bindYDoc, createPresence, readDoc, type YDocBinding } from "../src/index.ts";
@@ -321,6 +321,67 @@ describe("someone else's join", () => {
     expect(shown(ana)[0]).toBe("onetXY|wo");
     expect(ben.editor.doc).toEqual(ana.editor.doc);
   });
+});
+
+describe("someone else's join around a block suggested to move (#543)", () => {
+  /** Each block by its id (`+` for one made since), with its pending suggestion and its text or blocks. */
+  const outline = (blocks: readonly Block[]): string =>
+    blocks
+      .map(({ id, suggestion, children, content }) => {
+        const name = `${id.length === 1 ? id : "+"}${suggestion ? `<${suggestion.kind}>` : ""}`;
+        return children ? `${name}(${outline(children)})` : `${name}:${(content ?? []).map((inline) => ("text" in inline ? inline.text : "*")).join("")}`;
+      })
+      .join(" ");
+  const containers = [
+    { name: "quote", command: "toggleContainer", args: { type: "blockquote" }, within: (text: string) => `+(${text})`, pending: (text: string) => `+<insert>(${text})` },
+    { name: "list", command: "toggleList", args: { type: "bullet_list" }, within: (text: string) => `+(+(${text}))`, pending: (text: string) => `+<insert>(+(${text}))` },
+  ] as const;
+  // Ben joins the line to the one before it, as he sees them before he hears of the move of "b".
+  const joins = [
+    { joined: "the moved block to the line above", line: "b", shown: () => "a:aabb +<remove>: c:cc d:dd", accepted: () => "a:aabb c:cc d:dd", rejected: "a:aabb c:cc d:dd" },
+    { joined: "the line below to the moved block", line: "c", shown: (pending: (text: string) => string) => `a:aa ${pending("b<move>:bbcc")} +<remove>: d:dd`, accepted: (within: (text: string) => string) => `a:aa ${within("b:bbcc")} d:dd`, rejected: "a:aa b:bbcc d:dd" },
+    { joined: "two lines below it", line: "d", shown: (pending: (text: string) => string) => `a:aa ${pending("b<move>:bb")} +<remove>: c:ccdd`, accepted: (within: (text: string) => string) => `a:aa ${within("b:bb")} c:ccdd`, rejected: "a:aa b:bb c:ccdd" },
+  ];
+
+  for (const { name, command, args, within, pending } of containers) {
+    for (const { joined, line, shown: shownAs, accepted, rejected } of joins) {
+      it(`${joined}, moved into a ${name}: both parts of the move stay, accept, reject and undo work, for someone who hears of both at once too`, () => {
+        for (const ending of ["accept", "reject", "undo"] as const) {
+          const { people, deliver } = together([paragraph("a", "aa"), paragraph("b", "bb"), paragraph("c", "cc"), paragraph("d", "dd")], "ana", "ben", "cy");
+          const [ana, ben, cy] = people as [Person, Person, Person];
+          expect(ana.editor.command("setSuggesting", { on: true }).ok).toBe(true);
+          select(ana, caret("b", 0));
+          expect((ana.editor.command as (name: string, args: unknown) => { ok: boolean })(command, args).ok).toBe(true);
+          select(ben, caret(line, 0));
+          expect(ben.editor.command("joinBackward").ok).toBe(true);
+          // Cy gets both changes as one update.
+          Y.applyUpdate(ben.ydoc, Y.encodeStateAsUpdate(ana.ydoc));
+          Y.applyUpdate(cy.ydoc, Y.encodeStateAsUpdate(ben.ydoc));
+          deliver();
+          const isEqual = (expected: string) => {
+            for (const { editor, ydoc } of people) {
+              expect(outline(editor.doc.blocks)).toBe(expected);
+              expect(editor.doc).toEqual(readDoc(ydoc));
+            }
+          };
+          for (const { heard } of [ana, cy]) expect(heard.flatMap(({ ops }) => ops)).toContainEqual(expect.objectContaining({ type: "merge_block", blockId: line }));
+          isEqual(shownAs(pending));
+
+          expect(ana.editor.command("setSuggesting", { on: false }).ok).toBe(true);
+          if (ending === "undo") expect(ana.editor.command("undo").ok).toBe(true);
+          else {
+            const suggestions = [...new Set(findBlockSuggestions(cy.editor.doc).map(({ suggestion }) => suggestion))];
+            expect(cy.editor.command(ending === "accept" ? "acceptSuggestions" : "rejectSuggestions", { suggestions }).ok).toBe(true);
+          }
+          deliver();
+          isEqual(ending === "accept" ? accepted(within) : rejected);
+          expect(ben.editor.command("undo").ok).toBe(true);
+          deliver();
+          isEqual(ending === "accept" && line !== "b" ? `a:aa ${within("b:bb")} c:cc d:dd` : "a:aa b:bb c:cc d:dd");
+        }
+      });
+    }
+  }
 });
 
 describe("undo around a join someone else made and took back (#741)", () => {
