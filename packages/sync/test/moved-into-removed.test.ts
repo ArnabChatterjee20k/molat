@@ -143,6 +143,24 @@ describe("a block moved into a container someone else removes at the same time",
 });
 
 describe("a block moved into a list item that someone else no longer sees", () => {
+  it.each([0, 1, 2])("is still in the document when they themselves undo before they have all changes (change %i first)", (first) => {
+    const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+    const [ann, ben] = open(2, [p("x", "X"), quote("q", quote("i", p("a", "A")), quote("j", p("b", "B"), p("c", "C"))), p("z", "Z")]) as [Person, Person];
+    apply(ann, { type: "remove_block", blockId: "b" });
+    apply(ann, { type: "remove_block", blockId: "i" });
+    apply(ben, { type: "remove_block", blockId: "c" });
+    settle([ann]);
+    expect(apply(ben, { type: "move_block", blockId: "x", parentId: "j", index: 0 })).toBe(true);
+    ann.editor.run("undo");
+    receive(ben, ben.inbox.splice(first, 1)[0]!);
+    ben.editor.run("undo");
+    if (ben.editor.can("undo")) ben.editor.run("undo");
+    settle([ann, ben]);
+    expect(ann.editor.doc).toEqual(ben.editor.doc);
+    expect(ann.editor.doc).toEqual(readDoc(ann.ydoc, schema));
+    expect([...charactersIn(ann.editor.doc).keys()]).toContain("X");
+  });
+
   it("is still in the document after they undo another removal in that list", () => {
     const [ann, ben] = open(2, [p("x", "X"), { id: "L", type: "bullet_list", children: [item("i", p("a", "A")), item("j", p("b", "B"), p("c", "C"))] }, p("z", "Z")]) as [Person, Person];
     apply(ann, { type: "remove_block", blockId: "b" });
@@ -204,7 +222,7 @@ const mixedDocument = (): Block[] => [
 ];
 
 /** Why a character nobody removed is not shown. */
-type Cause = "put into a removed container" | "new block in a removed container" | "put into a container whose insertion was undone" | "typed into a block removed and brought back" | "typed into a removed block" | "undo or redo removed others' text" | "deleted from storage" | "hidden otherwise";
+type Cause = "put into a removed container" | "new block in a removed container" | "put into a container whose insertion was undone" | "typed into a block removed and brought back" | "typed into a removed block" | "in a block that went though nobody removed it" | "undo or redo removed others' text" | "deleted from storage" | "hidden otherwise";
 
 interface Outcome {
   readonly people: readonly Person[];
@@ -344,6 +362,7 @@ function play(count: number, steps: readonly Step[]): Outcome {
     }
     const block = stored.get(text);
     if (block === undefined) missing.set(text, "deleted from storage");
+    else if (!authors.has(text) && !isKept(block)) missing.set(text, "in a block that went though nobody removed it");
     else if (strays.has(text)) missing.set(text, "typed into a block removed and brought back");
     else if (!isKept(block)) missing.set(text, "typed into a removed block");
     else {

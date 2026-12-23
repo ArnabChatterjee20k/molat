@@ -420,6 +420,7 @@ is about 120 bytes for each removed container (#775).
   block of its own that someone else removed at the same time and put back: the undo moves it in as it is by then.
 - An undo that puts a container back removes what is still stored in it but shown to nobody, such as an item two people
   emptied together. The containers among that stay in the same way: someone else can be moving a block into one.
+  Blocks with text or other content stay too, and show there or in the nearest place that takes them: nobody removed them.
 - Blocks that were in the container when it was removed are deleted. Text someone types into one of those at the same
   time stays hidden: the removal wins.
 
