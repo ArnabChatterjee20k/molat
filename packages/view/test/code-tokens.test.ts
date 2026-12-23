@@ -1,6 +1,7 @@
 // Code split into colored parts, for each language, and in bounded time whatever the code holds.
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { codeLanguageOf, codeLanguages, type CodeLanguageId } from "../src/code-language.ts";
 import { codeTokens } from "../src/code-tokens.ts";
 
@@ -73,7 +74,7 @@ describe("codeTokens", () => {
   it("gives parts in order, without overlap and inside the code, for any mix of pieces", () => {
     let seed = 7;
     const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
-    for (let run = 0; run < 100; run++) {
+    for (let run = 0; run < propertyRuns(); run++) {
       const code = Array.from({ length: 60 }, () => hostile[random(hostile.length)]).join(random(2) ? " " : "");
       for (const { id } of codeLanguages) {
         let at = 0;
