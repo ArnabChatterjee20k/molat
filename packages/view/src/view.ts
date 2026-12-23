@@ -2,6 +2,7 @@ import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task
 import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
 import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
+import { keepInSight } from "./caret-in-sight.ts";
 import { CodeColors } from "./code-colors.ts";
 import { columnToward, type ShownColumn } from "./columns.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
@@ -264,6 +265,8 @@ export interface InputHost {
   render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void;
   /** Puts the DOM selection where the model's is; `isExact` as in `SelectionMapping.setDOMSelection`. */
   syncDOMSelection(isExact?: boolean): void;
+  /** Scrolls to the caret when it is out of sight. Only for what this person typed or did with a key. */
+  showCaret(): void;
   readDOMSelection(): void;
   handleShortcut(event: KeyboardEvent): boolean;
   hasFocus(): boolean;
@@ -346,6 +349,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
   #selectedBlockEls: HTMLElement[] = [];
+  /** An arrow, Home, End or a page key was pressed, and what it does to the browser's selection isn't read yet. */
+  #isKeyMovingCaret = false;
+  /** What is being typed or pressed selected everything: the page stays where it is, as in any text. */
+  #isSelectingAll = false;
   /** The text being dragged from here, kept in place through others' edits, and the value the drag carries as `DRAG_TYPE`. */
   #dragged: { readonly selection: Selection; readonly key: string } | null = null;
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
@@ -402,9 +409,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.#deferOffscreenBlocks(win);
     this.render();
 
-    this.#listen(element, "keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
-    this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
-    this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
+    this.#listenForInput("keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
+    this.#listenForInput("paste", (e) => this.#onPaste(e as ClipboardEvent));
+    this.#listenForInput("cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
     // Chrome can send these to the page instead when the selected block has no text, such as a video.
     const { body } = element.ownerDocument;
@@ -434,7 +441,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.#cleanup.push(() => this.#editContext?.detach());
     this.#applyReadOnly();
     if (this.inputMode === "contenteditable") {
-      this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
+      this.#listenForInput("beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
       this.#listen(element, "input", (e) => this.#onInput(e as InputEvent));
       this.#listen(element, "compositionstart", (e) => {
         if (!this.#isFromCustomElement(e)) this.#onCompositionStart();
@@ -445,6 +452,17 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     }
     const unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#cleanup.push(unsubscribe);
+  }
+
+  /** Listens for something the person does to edit: what they changed with it, and the caret, is then in sight. */
+  #listenForInput(type: string, handler: (e: Event) => void): void {
+    this.#listen(this.root, type, (event) => {
+      const { doc, selection } = this.controller;
+      this.#isSelectingAll = false;
+      handler(event);
+      if (this.#isSelectingAll) return;
+      if (this.controller.doc !== doc || !sameSelection(this.controller.selection, selection)) this.showCaret();
+    });
   }
 
   #listen(target: EventTarget, type: string, handler: (e: Event) => void, options?: { capture: boolean }): void {
@@ -711,13 +729,40 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
   #onSelectionChange(): void {
     if (this.isComposing || this.#compositionBlock) return;
+    const isMovedByKey = this.#isKeyMovingCaret;
+    this.#isKeyMovingCaret = false;
     const sel = this.root.ownerDocument.getSelection();
     if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) return;
     // Focus is on a control elsewhere (a menu's button): the text isn't being edited, and a browser
     // moving its hidden selection while the text re-renders is not the person selecting.
     const active = this.root.ownerDocument.activeElement;
     if (active && active !== this.root.ownerDocument.body && !this.hasFocus()) return;
+    const { selection } = this.controller;
     this.readDOMSelection();
+    if (isMovedByKey && !sameSelection(this.controller.selection, selection)) this.showCaret();
+  }
+
+  showCaret(): void {
+    if (!this.hasFocus()) return;
+    const { selection } = this.controller;
+    const inside = this.tree.get(selection.kind === "text" ? selection.head.blockId : (selection.blockIds.at(-1) ?? ""))?.dom;
+    if (inside) keepInSight(inside, () => this.#caretBox());
+  }
+
+  /** Where the caret is, or the end of the selection that moves; the last of selected blocks. */
+  #caretBox(): DOMRect | null {
+    const { selection } = this.controller;
+    // What is being composed isn't in the document yet; the browser's caret is after it.
+    const drawn = this.isComposing ? this.root.ownerDocument.getSelection() : null;
+    if (drawn?.focusNode && this.root.contains(drawn.focusNode)) {
+      const caret = this.root.ownerDocument.createRange();
+      caret.setStart(drawn.focusNode, drawn.focusOffset);
+      const box = caret.getBoundingClientRect();
+      if (box.height > 0) return box;
+    }
+    const last = selection.kind === "text" ? { ...selection, anchor: selection.head } : selection.blockIds.at(-1);
+    const rect = last === undefined ? null : this.rectOf(last);
+    return rect && new DOMRect(rect.x, rect.y, rect.width, rect.height);
   }
 
   #onFocus(): void {
@@ -746,6 +791,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   #onMouseDown(event: MouseEvent): void {
     clearTimeout(this.#pressTimer);
     this.#pressTimer = undefined;
+    this.#isKeyMovingCaret = false;
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
     // With Shift held, the press extends the selection that was there, so that one has to be back first.
     if (!event.shiftKey) {
@@ -1527,6 +1573,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   #onKeyDown(event: KeyboardEvent): void {
     // Later, it would take what this key selects for what the press left.
     this.#finishPress();
+    this.#isKeyMovingCaret = event.key in LEAVING_KEYS;
     // Before the browser acts on this key: from a caret it left on a divider, it would type nothing.
     if (this.#finishLeaving) this.readDOMSelection();
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
@@ -1559,7 +1606,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.#finishLeaving = finish;
     // The browser moves the selection for a key before it runs a timer. A quick next key can still come before the timer.
     setTimeout(() => {
-      if (this.#finishLeaving === finish) this.readDOMSelection();
+      if (this.#finishLeaving !== finish) return;
+      this.readDOMSelection();
+      this.showCaret();
     });
   }
 
@@ -1572,6 +1621,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
     if (!this.run("selectAll")) return false;
     event.preventDefault();
+    this.#isSelectingAll = true;
     return true;
   }
 
