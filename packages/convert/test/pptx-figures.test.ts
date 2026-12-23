@@ -166,6 +166,43 @@ describe("a slide with several things (#893)", () => {
     expectNoOverlap(slide);
   });
 
+  it("keeps a chart clear of a table with line breaks in a cell, or much text in a cell over two rows", async () => {
+    const lines = ["one", "two", "three", "four"].flatMap((word, i) => [...(i > 0 ? [{ type: "hard_break" }] : []), { text: word }]) as Block["content"];
+    const broken = table("broken", [["A", "B"], ["1", "x"], ["2", "y"]]);
+    const cell = broken.children![4]!.children![1]!;
+    const withBreaks: Block = { ...broken, children: broken.children!.map((row) => ({ ...row, ...(row.children ? { children: row.children.map((each) => (each.id === cell.id ? { ...each, children: [{ id: "breaks", type: "paragraph", content: lines! }] } : each)) } : {}) })) };
+    const heightOf = async (block: Block) => {
+      const slide = await slideOf([h(1, text("Title")), block, chart()]);
+      expectNoOverlap(slide);
+      const frame = all(slide, "p:graphicFrame")[0]!;
+      const size = Number(all(frame, "a:rPr")[0]!.attrs.sz);
+      return { height: Number(all(frame, "a:ext")[0]!.attrs.cy), size };
+    };
+    const plain = await heightOf(broken);
+    const breaks = await heightOf(withBreaks);
+    expect(breaks.height).toBeGreaterThan((plain.height * breaks.size) / plain.size + 2 * breaks.size * 127 * 1.2);
+    const words = "word ".repeat(120);
+    const tall = table("tall", [["A", "B"], [{ text: words, rowspan: 2 }, "1"], [{ text: "2", column: 1 }]], 2);
+    const spanning = await heightOf(tall);
+    // 600 characters in half the slide's width take at least this many rows.
+    expect(spanning.height).toBeGreaterThan(((600 * spanning.size * 127 * 0.5) / (10515600 / 2)) * spanning.size * 127);
+  });
+
+  it("draws the dots of a scatter as arcs, each where the chart has it", async () => {
+    const slide = await slideOf([chart({ type: "scatter", x: "Sales", y: ["Sales"] })]);
+    const dots = all(slide, "a:path").filter((path) => all(path, "a:arcTo").length > 0);
+    expect(dots).toHaveLength(2);
+    for (const dot of dots) {
+      const [first, second] = all(dot, "a:arcTo").map((arc) => arc.attrs);
+      expect([first!.stAng, first!.swAng, second!.stAng, second!.swAng]).toEqual(["0", "10800000", "10800000", "10800000"]);
+      const start = all(dot, "a:pt")[0]!.attrs;
+      // An arc starts at the dot's right, so the whole dot is inside the shape.
+      expect(Number(start.x) - 2 * Number(first!.wR)).toBeGreaterThanOrEqual(-2);
+      expect(Number(start.y) - Number(first!.hR)).toBeGreaterThanOrEqual(-2);
+      expect(Number(start.x)).toBeLessThanOrEqual(Number(dot.attrs.w));
+    }
+  });
+
   it("sets text after code in the slide's own font", async () => {
     const slide = await slideOf([p(text("a", code)), p(text("b"))]);
     expect(all(slide, "a:r").map((run) => all(run, "a:latin")[0]!.attrs.typeface)).toEqual(["Consolas", "+mn-lt"]);
@@ -273,28 +310,6 @@ describe("crowded PowerPoint slides (the review of #933)", () => {
       expect(shown.length % 3).toBe(0);
       shown.forEach((row, i) => expect(all(row, "a:tc")[0]!.attrs.vMerge).toBe(i % 3 === 0 ? undefined : "1"));
     }
-  });
-
-  it("keeps a chart clear of a table with line breaks in a cell, or much text in a cell over two rows", async () => {
-    const lines = ["one", "two", "three", "four"].flatMap((word, i) => [...(i > 0 ? [{ type: "hard_break" }] : []), { text: word }]) as Block["content"];
-    const broken = table("broken", [["A", "B"], ["1", "x"], ["2", "y"]]);
-    const cell = broken.children![4]!.children![1]!;
-    const withBreaks: Block = { ...broken, children: broken.children!.map((row) => ({ ...row, ...(row.children ? { children: row.children.map((each) => (each.id === cell.id ? { ...each, children: [{ id: "breaks", type: "paragraph", content: lines! }] } : each)) } : {}) })) };
-    const heightOf = async (block: Block) => {
-      const slide = await slideOf([h(1, text("Title")), block, chart()]);
-      expectNoOverlap(slide);
-      const frame = all(slide, "p:graphicFrame")[0]!;
-      const size = Number(all(frame, "a:rPr")[0]!.attrs.sz);
-      return { height: Number(all(frame, "a:ext")[0]!.attrs.cy), size };
-    };
-    const plain = await heightOf(broken);
-    const breaks = await heightOf(withBreaks);
-    expect(breaks.height).toBeGreaterThan((plain.height * breaks.size) / plain.size + 2 * breaks.size * 127 * 1.2);
-    const words = "word ".repeat(120);
-    const tall = table("tall", [["A", "B"], [{ text: words, rowspan: 2 }, "1"], [{ text: "2", column: 1 }]], 2);
-    const spanning = await heightOf(tall);
-    // 600 characters in half the slide's width take at least this many rows.
-    expect(spanning.height).toBeGreaterThan(((600 * spanning.size * 127 * 0.5) / (10515600 / 2)) * spanning.size * 127);
   });
 
   it("writes many headings in a row on a few slides", async () => {

@@ -23,6 +23,7 @@ const COMPACT = [
 /** A number with thousands separators and at most `decimals` fraction digits, trailing zeros trimmed. */
 export function plainNumber(value: number, decimals?: number, keepZeros = false): string {
   if (!Number.isFinite(value)) return "";
+  if (!keepZeros && Number.isInteger(value) && Math.abs(value) < 1000) return String(value);
   const places = decimals ?? autoDecimals(value);
   const abs = Math.abs(value);
   if (abs >= 1e21) return `${value < 0 ? "-" : ""}${abs.toExponential(2)}`;
