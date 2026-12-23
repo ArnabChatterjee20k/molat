@@ -276,6 +276,10 @@ describe("ODT import: the worst files, in time", () => {
     "spans nested as deep as XML may": { body: many(300, () => `<text:p>${nested(240, '<text:span text:style-name="Strong_20_Emphasis">', "x", "</text:span>")}</text:p>`) },
     "a long run of continued lists": { body: many(6_000, () => `<text:list text:continue-numbering="true" text:style-name="Molat_20_numbers"><text:list-header>${para("a")}</text:list-header>${item(para("b"))}</text:list>${table(`<table:table-row><table:table-cell/></table:table-row>`)}`), styles: ownNumbers },
     "one item that goes on many times": { body: `<text:list text:continue-numbering="true" text:style-name="Molat_20_numbers">${item(para("a"))}${"<text:list-header><text:p>b</text:p></text:list-header>".repeat(20_000)}</text:list>`, styles: ownNumbers },
+    "one item whose list goes on around a table many times": {
+      body: `<text:list text:style-name="Molat_20_numbers">${item(para("a"))}${`<text:list-header><text:list text:continue-numbering="true" text:style-name="Molat_20_numbers">${item(para("b"))}</text:list>${table("<table:table-row><table:table-cell/></table:table-row>")}</text:list-header>`.repeat(6_000)}</text:list>`,
+      styles: ownNumbers,
+    },
     "lists that would go on around blocks too deep for them": {
       body: `<text:list text:style-name="Molat_20_numbers">${item(para("a"))}</text:list>${table(`<table:table-row><table:table-cell/></table:table-row>`)}${nested(99, '<text:section text:name="Blockquote 1">', para("x"), "</text:section>")}${many(25_000, () => `${para("y")}<text:list text:continue-numbering="true" text:style-name="Molat_20_numbers"/>`)}`,
       styles: ownNumbers,

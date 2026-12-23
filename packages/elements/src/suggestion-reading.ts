@@ -23,7 +23,7 @@ import {
   type Suggestion,
   type TextRange,
 } from "@molat/engine";
-import { blockTypeName, previousTypeName, textPreview } from "@molat/view";
+import { authorName, blockTypeName, previousTypeName, textPreview, type AuthorNames } from "@molat/view";
 import { blockText } from "./doc-reading.ts";
 
 /** The most characters of a change or a block shown in a card or the panel; longer text ends in an ellipsis. */
@@ -142,11 +142,9 @@ export function shortened(text: string, limit = MAX_SHOWN_CHARACTERS): string {
   return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
 }
 
-/** A short name for an author: the id, with the model of an agent. Never empty. */
-export function authorLabel(author: Actor | null): string {
-  if (!author) return "Unknown author";
-  const name = author.kind === "agent" && author.model ? `${author.id} (${author.model})` : author.id;
-  return shortened(name.replace(/\s+/g, " ").trim(), 80) || "Unknown author";
+/** A short name for an author: what `names` calls them, else the id, with the model of an agent. Never empty. */
+export function authorLabel(author: Actor | null, names?: AuthorNames | null): string {
+  return authorName(author, names) ?? "Unknown author";
 }
 
 /** Whether two authors are the same person or agent: kind and id decide, a model or run does not. */
