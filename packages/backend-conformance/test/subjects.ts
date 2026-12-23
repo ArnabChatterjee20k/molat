@@ -2,7 +2,7 @@
 import type { Actor } from "@molat/engine";
 import { createManualClock } from "../src/clock.ts";
 import { createFlawedMemoryBackend, type Access, type Flaw, type MemoryBackendOptions } from "../src/memory-backend.ts";
-import type { CommentStoreSubject, DocumentStoreSubject, PresenceChannelSubject, Role, SuggestionDetailsStoreSubject, UpdateChannelSubject } from "../src/subject.ts";
+import type { AssetStoreSubject, CommentStoreSubject, DocumentStoreSubject, PresenceChannelSubject, Role, SuggestionDetailsStoreSubject, UpdateChannelSubject } from "../src/subject.ts";
 
 export const maxUpdateBytes = 16 * 1024;
 
@@ -53,5 +53,10 @@ export function memorySubjects(flaw?: Flaw, options: MemoryBackendOptions = {}) 
     open: (role) => memory.backend({ actor: actorFor(role) }).suggestionDetails!,
     roles,
   };
-  return { updates, presence, documents, comments, suggestions };
+  const assets: AssetStoreSubject = {
+    open: (role) => memory.assets({ actor: actorFor(role) }),
+    roles,
+    read: async (url) => memory.readAsset(url),
+  };
+  return { updates, presence, documents, comments, suggestions, assets };
 }

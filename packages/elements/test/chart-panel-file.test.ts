@@ -21,6 +21,7 @@ afterEach(() => {
 
 interface Uploader {
   upload: ReturnType<typeof vi.fn>;
+  remove?: ReturnType<typeof vi.fn>;
 }
 
 async function setup(attrs: Attrs, uploader: Uploader | null) {
@@ -204,5 +205,90 @@ describe("<molat-chart-panel> attaching a data file", () => {
     await wait();
     expect(detachButton().closest<HTMLElement>(".molat-chart-file")!.hidden).toBe(false);
     expect(document.activeElement).toBe(cancel);
+  });
+});
+
+describe("<molat-chart-panel> dropping an uploaded file", () => {
+  const url = "https://files.example/big.csv";
+  const bigFile = () => new File([bigCsv()], "big.csv");
+  const cancelButton = () => content().querySelector<HTMLButtonElement>('[data-action="cancel"]')!;
+  async function open(uploader: Uploader) {
+    vi.stubGlobal("fetch", vi.fn(async () => csvResponse(bigCsv())));
+    const made = await setup({ spec, csv: small }, uploader);
+    made.panel.edit("c");
+    await settle();
+    return made;
+  }
+  const storeOf = (upload = vi.fn(async () => ({ url }))) => ({ upload, remove: vi.fn(async () => {}) });
+
+  it("removes it from the store on Cancel, on Remove file, and when the panel closes with its chart", async () => {
+    const drops: ((made: Awaited<ReturnType<typeof open>>) => void)[] = [
+      () => cancelButton().click(),
+      () => detachButton().click(),
+      ({ editor }) => void editor.apply({ ops: [{ type: "remove_block", blockId: "c" }], actor: user }),
+      ({ panel }) => panel.remove(),
+    ];
+    for (const drop of drops) {
+      const store = storeOf();
+      const made = await open(store);
+      await choose(bigFile());
+      expect(store.remove).not.toHaveBeenCalled();
+      drop(made);
+      await wait();
+      expect(store.remove.mock.calls).toEqual([[url, { documentId: "doc-1" }]]);
+      made.panel.remove();
+      await wait();
+      expect(store.remove).toHaveBeenCalledTimes(1);
+      cleanup();
+    }
+  });
+
+  it("keeps it once Apply put it in the document, also after Remove file and Apply", async () => {
+    const store = storeOf();
+    const { panel, editor } = await open(store);
+    await choose(bigFile());
+    submit();
+    await wait();
+    expect(attrsOf(editor).file).toEqual({ url, name: "big.csv" });
+    panel.edit("c");
+    await wait();
+    detachButton().click();
+    csvField().value = small;
+    csvField().dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    submit();
+    await wait();
+    expect(attrsOf(editor).file).toBeUndefined();
+    expect(store.remove).not.toHaveBeenCalled();
+  });
+
+  it("removes a file whose upload finishes after the panel closed, and doesn't attach it when the same chart is open again", async () => {
+    let finish!: (value: { url: string }) => void;
+    const store = storeOf(vi.fn(() => new Promise<{ url: string }>((resolve) => (finish = resolve))));
+    const { panel } = await open(store);
+    await choose(bigFile());
+    cancelButton().click();
+    await wait();
+    panel.edit("c");
+    await wait();
+    finish({ url });
+    await wait();
+    expect(store.remove.mock.calls).toEqual([[url, { documentId: "doc-1" }]]);
+    expect(csvField().hidden).toBe(false);
+    expect(csvField().value).toBe(small);
+  });
+
+  it("does without a store that can't remove, and ignores a removal that fails", async () => {
+    await open({ upload: vi.fn(async () => ({ url })) });
+    await choose(bigFile());
+    cancelButton().click();
+    await wait();
+    cleanup();
+    const store = { ...storeOf(), remove: vi.fn(async () => Promise.reject(new Error("no"))) };
+    await open(store);
+    await choose(bigFile());
+    cancelButton().click();
+    await wait();
+    expect(store.remove).toHaveBeenCalledTimes(1);
   });
 });

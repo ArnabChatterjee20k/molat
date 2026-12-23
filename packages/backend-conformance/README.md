@@ -35,6 +35,19 @@ describeCommentStore("my backend", { open: (role) => backendFor(role).comments!,
 describeSuggestionDetailsStore("my backend", { open: (role) => backendFor(role).suggestionDetails!, roles: ["reader", "outsider", "signed-out"] });
 ```
 
+Uploads (`AssetStore`) are checked with `describeAssetStore`. It needs one more function, which reads an address back (`null` when there is no file). Pass `file` when your backend takes only certain types:
+
+```ts
+describeAssetStore("my backend", {
+  open: (role) => backendFor(role).assets!,
+  roles: ["reader", "outsider", "signed-out"],
+  read: async (url) => {
+    const response = await fetch(url);
+    return response.status === 404 ? null : new Uint8Array(await response.arrayBuffer());
+  },
+});
+```
+
 Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vitest 3.
 
 ## Roles

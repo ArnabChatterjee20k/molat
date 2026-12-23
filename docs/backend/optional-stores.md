@@ -78,6 +78,7 @@ Rules:
 ```ts
 interface AssetStore {
   upload(file: Blob, context: { documentId: string; name: string }): Promise<{ url: string }>;
+  remove?(url: string, context: { documentId: string }): Promise<void>;
 }
 ```
 
@@ -87,6 +88,9 @@ Rules:
 - The editor uses the URL only if it passes `isSafeImageUrl` (images) or `isSafeLinkUrl` (files) from `@molat/engine`.
 - Over your size limit, reject with `too-large`.
 - On your backend, the file's bytes, type and name are untrusted. Check the type from the bytes, cap the size, and don't serve uploads from your app's own origin.
+- `remove` is optional. The editor calls it only for a file it has just uploaded and never put in the document: the person cancelled, chose Remove file, or closed the panel. It deletes the file, and resolves too when the file is already gone. It needs the access `upload` needs.
+- `remove` never deletes a file a saved document may use. Refuse an address that `upload` didn't return for this document (`forbidden`, `invalid` or `not-found`), and a file you can tell is in use. If two uploads of the same bytes get one address in your store, leave `remove` out.
+- Without `remove`, and when the page is closed during an upload, a dropped file stays in the store. To clean those up, delete files older than your longest-kept version that no document, restore point or draft names. Never delete by age alone.
 
 ### In the editor
 
@@ -105,6 +109,7 @@ Both are plain properties (set again, or `null`, at any time). Setting `assets` 
 
 - `POST /assets/<documentId>` with `Authorization: Bearer <token>` and the image bytes as the body. The token needs `edit` access to the document. Answers `201 {"url": "/assets/<documentId>/<name>"}`; the store returns that address made absolute on the server's origin.
 - `GET /assets/<documentId>/<name>` serves it back. An `<img>` can't send a token, so the 128-bit random `<name>` is what grants reading: treat the address as a secret link. The response carries `Content-Type` from the bytes sniffed at upload, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline; filename="<name>"` and a sandboxing `Content-Security-Policy`.
+- `DELETE /assets/<documentId>/<name>` takes back an upload (`204`). Only the person who uploaded it can, with `edit` access, within an hour, and only while the document doesn't contain it; otherwise `403` and the file stays. The server remembers uploads in memory, so after a restart it keeps every file.
 - Only PNG, JPEG, GIF, WebP and AVIF are taken, checked by their first bytes (`415` otherwise; SVG is refused). The name and content type the client gives are ignored.
 - The size the file's header claims must be readable (`415` for a damaged or cut-short file) and stay within 16,384 pixels a side and 40 million pixels in all (`413`).
 - The size cap is `MOLAT_ASSETS_MAX_BYTES` (default 10 MiB). A declared length over it is refused with `413` before any of the body is read, and a body that grows past it is cut off. A body that takes longer than 30 s is refused with `408`.

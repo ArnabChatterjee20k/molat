@@ -136,9 +136,16 @@ export function isAnchorId(value: unknown): value is string {
  * - The editor uses the URL only if it passes `isSafeImageUrl` (images) or `isSafeLinkUrl` (files) from
  *   `@molat/engine`; a backend returns http(s) URLs.
  * - Over the backend's size limit: `too-large`. The file's bytes and its name are untrusted on the backend.
+ * - `remove` is optional. The editor calls it only for a file it has just uploaded and never put in a document. It
+ *   deletes the file, and resolves too when the file is already gone. It needs the access `upload` needs.
+ * - `remove` never deletes a file a saved document may use. An address `upload` didn't return for this document is
+ *   refused (`forbidden`, `invalid` or `not-found`), and so is a file the backend can tell is in use. A store that gives
+ *   two uploads of the same bytes one address must leave `remove` out.
  */
 export interface AssetStore {
   upload(file: Blob, context: { readonly documentId: string; readonly name: string }): Promise<{ readonly url: string }>;
+  /** Deletes a file that was uploaded but never put in a document. Without it, such a file stays in the store. */
+  remove?(url: string, context: { readonly documentId: string }): Promise<void>;
 }
 
 /**

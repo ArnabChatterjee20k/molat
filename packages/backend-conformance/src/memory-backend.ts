@@ -18,6 +18,7 @@ import {
   type PresenceChannel,
   type PresencePeer,
   type PresenceState,
+  type AssetStore,
   type SuggestionDetails,
   type SuggestionDetailsInput,
   type SuggestionDetailsStore,
@@ -59,6 +60,13 @@ export interface MemoryBackendOptions {
 export interface MemoryBackend {
   /** The contracts, as `identity` sees them. */
   backend(identity: Identity): Backend;
+  /**
+   * Uploads, as `identity` sees them. Not part of `backend()`: the addresses it returns name no real host, so a page can't
+   * load them; `readAsset` gives what is there.
+   */
+  assets(identity: Identity): AssetStore;
+  /** The bytes uploaded to an address, or null when there is no file. */
+  readAsset(url: string): Uint8Array | null;
   /**
    * Crashes and starts again: stored documents and updates stay, anything acknowledged but not yet written is lost,
    * connections drop and come back, presence resets.
@@ -151,7 +159,12 @@ export type Flaw =
   | "details-bad-id-accepted"
   | "details-stored-before-checks"
   | "details-reader-may-write"
-  | "details-skill-dropped";
+  | "details-skill-dropped"
+  | "asset-not-stored"
+  | "asset-same-bytes-one-address"
+  | "asset-remove-ignored"
+  | "asset-remove-unchecked"
+  | "asset-reader-may-write";
 
 export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryBackend {
   return createFlawedMemoryBackend(options, undefined);
@@ -813,7 +826,36 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     };
   }
 
+  /** Uploads by address. */
+  const assets = new Map<string, { readonly documentId: string; readonly bytes: Uint8Array }>();
+  const removedAssets = new Map<string, string>();
+  let assetCount = 0;
+
+  function assetStoreFor(actor: Actor): AssetStore {
+    const refused = (documentId: string) => (has("asset-reader-may-write") && accessFor(actor, documentId) === "read" ? undefined : refusal(actor, documentId, "edit"));
+    return {
+      async upload(file, { documentId }) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const error = refused(documentId);
+        if (error) throw error;
+        const url = `https://memory.invalid/assets/${has("asset-same-bytes-one-address") ? `${documentId}-${bytes.join("-")}` : ++assetCount}`;
+        if (!has("asset-not-stored")) assets.set(url, { documentId, bytes });
+        return { url };
+      },
+      async remove(url, { documentId }) {
+        await tick();
+        const error = refused(documentId);
+        if (error) throw error;
+        if (has("asset-remove-ignored")) return;
+        if (!has("asset-remove-unchecked") && (assets.get(url)?.documentId ?? removedAssets.get(url)) !== documentId) throw new BackendError("not-found", "no upload of this document has that address");
+        if (assets.delete(url)) removedAssets.set(url, documentId);
+      },
+    };
+  }
+
   return {
+    assets: (identity) => assetStoreFor(identity.actor),
+    readAsset: (url) => assets.get(url)?.bytes ?? null,
     backend(identity) {
       return {
         identity,

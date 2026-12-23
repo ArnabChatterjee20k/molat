@@ -1,5 +1,5 @@
 // A real molat-server, in process, for the adapter's tests. Its store is in memory unless one is passed in.
-import { createCollabServer, createTokenAuthorizer, signToken, type Access, type CollabServer, type DocumentStore, type StoredDocument } from "@molat/server";
+import { createCollabServer, createMemoryAssetStorage, createTokenAuthorizer, signToken, type Access, type CollabServer, type DocumentStore, type StoredDocument } from "@molat/server";
 import type { Actor } from "@molat/engine";
 
 export const secret = "backend-molat-test-secret-0123456789";
@@ -69,6 +69,7 @@ function storeOfOneProcess(store: DocumentStore): DocumentStore & { crash(): voi
 
 export async function startServer(options: TestServerOptions = {}): Promise<TestServer> {
   const store = options.store ?? createMemoryStore();
+  const assetStorage = createMemoryAssetStorage();
   let port = 0;
   let current: { server: CollabServer; store: ReturnType<typeof storeOfOneProcess> };
 
@@ -83,6 +84,7 @@ export async function startServer(options: TestServerOptions = {}): Promise<Test
       acceptQueryToken: false,
       reauthorizeIntervalMs: 0,
       heartbeatIntervalMs: 60_000,
+      assets: { storage: assetStorage },
     });
     current = { server, store: processStore };
     port = (await server.listen(port, "127.0.0.1")).port;
