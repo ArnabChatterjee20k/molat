@@ -51,4 +51,23 @@ describe("toggleChecked", () => {
     expect(checked(editor, "a")).toBe(before);
     expect(findBlock(editor.doc, "a")!.suggestion).toBeUndefined();
   });
+
+  it.each([["ticked", false], ["unticked", true]] as const)("someone who ticks it back directly takes the suggestion back (suggested as %s)", (_name, checkedBefore) => {
+    const ann = createEditor({ doc: doc(item("a", { checked: checkedBefore })), selection: caretIn("a-text") });
+    ann.run("setSuggesting", { on: true });
+    ann.run("toggleChecked");
+    const ben = createEditor({ doc: ann.doc, actor: { kind: "user", id: "ben" } });
+    ben.run("toggleChecked", { blockId: "a" });
+    expect(checked(ben, "a")).toBe(checkedBefore);
+    expect(findBlock(ben.doc, "a")!.suggestion).toBeUndefined();
+    ben.run("undo");
+    expect(findBlock(ben.doc, "a")).toEqual(findBlock(ann.doc, "a"));
+  });
+
+  it("ticked back directly, an item suggested to move is still suggested to move", () => {
+    const moved: Block = { ...item("a", { checked: true }), suggestion: { kind: "move", suggestion: "s1", author: { kind: "user", id: "ann" }, from: "spot", previous: { blockType: "task_item" } } };
+    const editor = createEditor({ doc: doc(moved) });
+    editor.run("toggleChecked", { blockId: "a" });
+    expect(findBlock(editor.doc, "a")!.suggestion).toEqual({ kind: "move", suggestion: "s1", author: { kind: "user", id: "ann" }, from: "spot" });
+  });
 });

@@ -180,6 +180,22 @@ describe("pasting tab-separated plain text", () => {
     }
   });
 
+  it("takes the look of the block a selection starts in, whichever way it was made", () => {
+    const text: Block = { id: "p", type: "paragraph", content: [{ text: "abc" }] };
+    const heading: Block = { id: "h", type: "heading", attrs: { level: 2 }, content: [] };
+    for (const blocks of [[text, heading], [heading, text]]) {
+      const [start, end] = [{ blockId: blocks[0]!.id, offset: 0 }, { blockId: blocks[1]!.id, offset: blocks[1] === text ? 3 : 0 }];
+      for (const [anchor, head] of [[start, end], [end, start]] as const) {
+        const { element, controller } = mount({ doc: { blocks }, selection: { kind: "text", anchor, head } });
+        paste(element, { "text/plain": `Totals\n${tabbed}` });
+        expect(controller.doc.blocks[0]).toEqual({ ...blocks[0], content: [{ text: "Totals" }] });
+        expect(controller.doc.blocks[1]!.type).toBe("table");
+        expect(controller.run("undo").ok).toBe(true);
+        expect(controller.doc).toEqual({ blocks });
+      }
+    }
+  });
+
   it("goes into an empty caption as one line", () => {
     const table = anchoredTable([["x", "y"]]);
     const doc: Doc = { blocks: [{ ...table, children: [{ id: "cap", type: "table_caption", content: [] }, ...table.children!] }] };

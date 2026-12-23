@@ -88,6 +88,11 @@ table("splitBlock", [
   ["<ul><li><p>a</p></li><li><p>|</p></li></ul>", "<ul><li><p>a</p></li></ul><p>|</p>"],
   ["<ul><li><p>a</p><ul><li><p>|</p></li></ul></li></ul>", "<ul><li><p>a</p></li><li><p>|</p></li></ul>"],
   ["<tl><ti checked=true><p>a|</p></ti></tl>", "<tl><ti checked=true><p>a</p></ti><ti><p>|</p></ti></tl>"],
+  // Enter at the start opens an empty item above; the item keeps its tick and what is nested in it.
+  ["<tl><ti checked=true><p>|a</p></ti></tl>", "<tl><ti><p></p></ti><ti checked=true><p>|a</p></ti></tl>"],
+  ["<ul><li><p>|a</p><ul><li><p>b</p></li></ul></li></ul>", "<ul><li><p></p></li><li><p>|a</p><ul><li><p>b</p></li></ul></li></ul>"],
+  ["<ul><li><p>a</p><p>|b</p></li></ul>", "<ul><li><p>a</p><p></p></li><li><p>|b</p></li></ul>"],
+  ["<tl><ti checked=true><p>|</p><tl><ti><p>b</p></ti></tl></ti></tl>", "<tl><ti checked=true><p></p></ti><ti><p>|</p><tl><ti><p>b</p></ti></tl></ti></tl>"],
   ["<pre>a|</pre>", "<pre>a\n|</pre>"],
   ["<pre>a\n|</pre>", "<pre>a</pre><p>|</p>"],
 ]);

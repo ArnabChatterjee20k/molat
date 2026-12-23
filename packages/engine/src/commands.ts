@@ -610,6 +610,15 @@ function fitsType(d: Draft, content: readonly Inline[], spec: BlockSpec): boolea
 
 /** Appends a text block's content to another text block, then removes containers left empty. Returns where the two texts meet. */
 function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
+  const ticked = itemToTick(d, sourceId, targetId);
+  const joined = joinTextOnly(d, sourceId, targetId);
+  // A suggested join moves nothing yet, so the tick stays too.
+  if (ticked === null || blockOf(view(d), sourceId)) return joined;
+  setTicked(d, block(d, ticked), true);
+  return joined;
+}
+
+function joinTextOnly(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   const parentId = parentOf(d, sourceId);
   if (d.suggest) {
     const target = block(d, targetId);
@@ -643,6 +652,48 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   removeEmptyAncestors(d, parentId);
   if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, targetId);
   return { blockId: targetId, offset: joinOffset };
+}
+
+/**
+ * The unticked item that holds only the empty line `targetId`, when the text of the ticked item right after it, `sourceId`,
+ * is about to join that line: Enter at the start of a ticked item leaves the two like that, and the tick goes with the text.
+ */
+function itemToTick(d: Draft, sourceId: BlockId, targetId: BlockId): BlockId | null {
+  const from = itemStartingWith(d, sourceId);
+  const to = itemStartingWith(d, targetId);
+  if (from === null || to === null || from === to || parentOf(d, sourceId) !== from || parentOf(d, targetId) !== to || parentOf(d, from) !== parentOf(d, to)) return null;
+  const item = block(d, to);
+  const isEmptyLine = d.suggest ? skipDeletedText(block(d, targetId).content!, 0, 1) >= lengthOf(d, targetId) : lengthOf(d, targetId) === 0;
+  return isChecked(block(d, from)) && !isChecked(item) && isEmptyLine && keptChildren(d, item).length === 1 ? to : null;
+}
+
+/** Ticks or unticks an item. Back to exactly what it was, so that suggestion mode takes its suggestion back. */
+function setTicked(d: Draft, item: Block, isNowTicked: boolean): void {
+  const before = item.suggestion?.previous;
+  const isBack = before?.blockType === item.type && (ownValue(before.attrs, "checked") === true) === isNowTicked;
+  const { checked: _checked, ...others } = item.attrs ?? {};
+  step(d, {
+    type: "set_block",
+    blockId: item.id,
+    attrs: isBack ? before.attrs ?? {} : isNowTicked ? { ...others, checked: true } : others,
+    // Taken back directly, by anyone, the suggested change is gone too.
+    ...(isBack && !d.suggest ? { suggestion: withoutChange(item.suggestion!) } : {}),
+  });
+}
+
+/**
+ * Backspace at the start of a ticked item below an empty one: takes Enter back at once. Moving the text out of the list first, as
+ * for any other item, would lose the tick. While suggesting only for the actor's own Enter, which can be taken back for real.
+ */
+function joinsWithTick(d: Draft, textId: BlockId, itemId: BlockId): BlockId | null {
+  const items = siblingsOf(view(d), parentOf(d, itemId));
+  const above = items.slice(0, placeOf(view(d), itemId)!.index).findLast((item) => !(d.suggest ? isGone : isFormerPlace)(item));
+  const line = above && isItem(d, above.id) ? keptChildren(d, above)[0] : undefined;
+  if (!line?.content || itemToTick(d, textId, line.id) === null) return null;
+  if (!d.suggest) return line.id;
+  const { suggestion } = block(d, textId);
+  const isOwnEnter = suggestion !== undefined && isOwnSuggestion(suggestion, d.suggest.actor) && (suggestion.kind === "insert" || (suggestion.kind === "split" && suggestion.from === line.id));
+  return isOwnEnter ? line.id : null;
 }
 
 /**
@@ -1596,7 +1647,11 @@ function joinBackwardCommand(d: Draft): void {
   if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
     return notApplicable("The caret is at the start of a table cell.");
   }
-  if (isFirst && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
+  if (isFirst && isItem(d, place.parentId)) {
+    const above = joinsWithTick(d, id, place.parentId!);
+    if (above !== null) return setCaret(d, joinText(d, id, above));
+    return liftItem(d, place.parentId!);
+  }
   if (before >= 0) {
     const previous = siblingsOf(view(d), place.parentId)[before]!;
     if (specOf(d, previous.type)?.kind === "atom") {
@@ -1684,14 +1739,21 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
-    const itemType = shellOf(view(d), itemId)!.type;
+    // Without its children: reading those here would copy the whole list again for each line of inserted text.
+    const item = shellOf(view(d), itemId)!;
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
     if (exitsEmptyItem && isEmptyLine && keptChildren(d, peekBlock(view(d), itemId)!).every((child) => child.id === target.id || isJoinedOut(d, child, itemId))) return liftItem(d, itemId);
+    const listId = parentOf(d, itemId)!;
+    const isAtStart = d.suggest ? skipDeletedText(target.content!, offset, -1) === 0 && target.suggestion?.kind !== "join" : offset === 0;
+    // At the start of a ticked item the tick goes with the text: the item left above is a new, empty one to the reader.
+    // Where someone else suggested a change to the item, no other can be suggested, so it stays.
+    const isOthers = d.suggest && item.suggestion && !isOwnSuggestion(item.suggestion, d.suggest.actor);
+    const movesTick = isAtStart && !isEmptyLine && place.index === 0 && isChecked(item) && !isOthers;
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
-    const listId = parentOf(d, itemId)!;
     const newItemId = newBlockId(d);
-    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, children: [] } });
+    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
+    if (movesTick) setTicked(d, item, false);
     const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
     setCaret(d, { blockId: newTextId, offset: 0 });
@@ -1829,13 +1891,13 @@ function toggleCheckedCommand(d: Draft, args: Record<string, unknown>): void {
   if (items.length === 0) return notApplicable("No to-do item is selected.", "Put the caret in a to-do item, or pass blockId.");
   const willBeChecked = !items.every(isChecked);
   for (const item of items) {
-    if (isChecked(item) === willBeChecked) continue;
-    const before = item.suggestion?.previous;
-    // Back to exactly what it was, so that suggestion mode takes its suggestion back.
-    const isBack = before?.blockType === item.type && (ownValue(before.attrs, "checked") === true) === willBeChecked;
-    const { checked: _checked, ...others } = item.attrs ?? {};
-    step(d, { type: "set_block", blockId: item.id, attrs: isBack ? before.attrs ?? {} : willBeChecked ? { ...others, checked: true } : others });
+    if (isChecked(item) !== willBeChecked) setTicked(d, item, willBeChecked);
   }
+}
+
+/** What is left of a block's suggestion once its suggested type and attrs are taken back: a move, or nothing. */
+function withoutChange({ previous: _previous, ...others }: BlockSuggestion): BlockSuggestion | null {
+  return others.kind === "move" ? others : null;
 }
 
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */

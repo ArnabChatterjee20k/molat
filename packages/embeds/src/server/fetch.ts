@@ -21,11 +21,14 @@ export type UnfurlErrorCode =
 /** Why an unfurl failed. The message is neutral and safe to log. */
 export class UnfurlError extends Error {
   readonly code: UnfurlErrorCode;
+  /** The HTTP status the upstream answered, for "upstream-status". */
+  readonly status?: number;
 
   // No parameter properties: Node runs this file by stripping types, which can't rewrite them.
-  constructor(code: UnfurlErrorCode, message: string = code) {
+  constructor(code: UnfurlErrorCode, message: string = code, status?: number) {
     super(message);
     this.code = code;
+    if (status !== undefined) this.status = status;
     this.name = "UnfurlError";
   }
 }
@@ -192,7 +195,7 @@ export async function fetchPublic(url: URL, request: PublicRequest, policy: Fetc
     if (status >= 300 && status < 400 && status !== 304) {
       response.destroy();
       const location = response.headers.location;
-      if (location === undefined) throw new UnfurlError("upstream-status", `Redirect ${status} without a location`);
+      if (location === undefined) throw new UnfurlError("upstream-status", `Redirect ${status} without a location`, status);
       try {
         current = new URL(location, current);
       } catch {
@@ -204,7 +207,7 @@ export async function fetchPublic(url: URL, request: PublicRequest, policy: Fetc
     }
     if (status < 200 || status >= 300) {
       response.destroy();
-      throw new UnfurlError("upstream-status", `Upstream answered ${status}`);
+      throw new UnfurlError("upstream-status", `Upstream answered ${status}`, status);
     }
     const contentType = String(response.headers["content-type"] ?? "").toLowerCase();
     const mediaType = contentType.split(";")[0]!.trim();

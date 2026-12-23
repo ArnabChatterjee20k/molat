@@ -53,6 +53,8 @@ export const peertube: EmbedProvider = {
 
 `frame` must re-check `embed.id`: stored attrs are untrusted.
 
+A built-in provider (one in `defaultProviders`) also needs a public sample link in `test-support/embed-providers/samples.ts`; a unit test fails without one. See [Checking that providers still work](#checking-that-providers-still-work).
+
 If `match`, `frame`, a widget or `imageSource` throws, `<molat-embed>` shows the link card instead. After the call that failed has returned, it reports the error through `reportError` (or `console.error` where that is missing) and dispatches a bubbling `molat-embed-error` event with `detail: { error, src }`. A value that keeps failing is reported once in a row, so a listener can set `embed` again without looping.
 
 ## Privacy and safety defaults
@@ -195,6 +197,36 @@ An `<img>` can't send a token, so the route limits *what* it fetches rather than
 | `MOLAT_IMAGE_MAX_PIXELS` | Most pixels an image may declare | 40000000 |
 | `MOLAT_IMAGE_CACHE_BYTES` | Memory the image cache may hold | 67108864 (64 MiB) |
 | `MOLAT_IMAGE_CACHE_SECONDS` | How long images stay cached, and images from `/unfurl` stay allowed | 86400 |
+
+## Checking that providers still work
+
+Providers move their endpoints, players and script hosts. From the repo root, `npm run check:embeds` asks each built-in provider about one public item and compares the answers with its definition. It uses the network, so it is not part of `npm test`.
+
+| Check | Runs for providers with | Passes when |
+| --- | --- | --- |
+| `oembed` | `oembed` | The endpoint answers JSON with fields unfurl reads; its thumbnail is on a `csp.img` host; its frames and scripts are on hosts the definition allows |
+| `script` | `widget` | Each script in the widget's markup answers as JavaScript, still on a `widget.scriptSrc` host after redirects |
+| `frame` | `frame` | The frame URL answers with a page, still on a `csp.frame` host after redirects |
+| `page` | none of these | The item's own page answers |
+
+Each line of the table has one status:
+
+- `matches`: as the definition says.
+- `changed`: the provider answered, but not as the definition says. Look before editing the definition: a 404 can mean that the sample was deleted, and a web page instead of JSON can be a bot check.
+- `refused`: the provider turned the check away (403, 429, 451 or LinkedIn's 999), as many do for automated clients. This says nothing about the embed.
+- `unreachable`: no usable answer: a network error, a timeout or a 5xx, twice in a row. A retired host looks the same, so look into one that stays unreachable while others answer.
+- `no-sample`: the provider has no sample link, or its sample no longer fits its definition.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Nothing changed and everything was reached. Providers that refused are listed but don't fail the check |
+| 1 | At least one provider is `changed` or `no-sample` |
+| 2 | Nothing is known to have changed, but something was unreachable, or no provider matched at all (a blocked network, for example) |
+| 3 | The check itself failed |
+
+`npm run check:embeds -- --json report.json` also writes the results as JSON.
+
+It can't see what a browser would: a player that answers 200 with an error message, or headers that forbid framing, still count as `matches`.
 
 ## Content-Security-Policy
 
