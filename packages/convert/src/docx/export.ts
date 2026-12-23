@@ -40,7 +40,7 @@ import {
   type WrittenComment,
 } from "./review.ts";
 import { trackedBreaks, trackedDoc, withoutSuggestions, type Change, type TrackedBlock, type TrackedBreaks, type TrackedMove } from "./tracked-writing.ts";
-import { blockquoteTag, chartPictureName, commentKey, commentStretchName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
+import { blockquoteTag, chartPictureName, commentKey, commentStretchName, maxTagLength, mentionTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
   /**
@@ -450,6 +450,13 @@ function blocksXml(blocks: readonly Block[], place: Placement, ctx: ExportContex
   return xml;
 }
 
+/** A blockquote. In a list item, `itemLevel` is the item's level. */
+function quoteXml(block: Block, place: Placement, ctx: ExportContext, itemLevel?: number): string {
+  const inside = { ...place, quoteDepth: place.quoteDepth + 1 };
+  const inner = blocksXml(block.children ?? [], inside, ctx);
+  return sdtXml(itemLevel === undefined ? blockquoteTag : `${blockquoteTag}:${itemLevel}`, inner || paragraphXml([], { style: styleIds.quote, place: inside }, ctx, block));
+}
+
 function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
   switch (block.type) {
     case "paragraph": {
@@ -472,10 +479,8 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
       // A table too large to read as a grid keeps its text, cell by cell.
       return blocksXml(allCellBlocks(block), place, ctx);
     }
-    case "blockquote": {
-      const inner = blocksXml(block.children ?? [], { ...place, quoteDepth: place.quoteDepth + 1 }, ctx);
-      return sdtXml(blockquoteTag, inner || paragraphXml([], { style: styleIds.quote, place: { ...place, quoteDepth: place.quoteDepth + 1 } }, ctx, block));
-    }
+    case "blockquote":
+      return quoteXml(block, place, ctx);
     case "bullet_list":
     case "ordered_list":
     case "task_list":
@@ -600,8 +605,7 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
     xml += paragraphXml(firstIsText ? (first.content ?? []) : [], { style, place, numbering: { numId, ilvl }, checked, previousNumbering }, ctx, firstIsText ? first : item);
     for (const child of firstIsText ? children.slice(1) : children) {
       if (isList(child)) xml += listXml(child, level + 1, place, ctx);
-      // A blockquote inside a list item is written as its content.
-      else if (child.type === "blockquote") xml += blocksXml(child.children ?? [], continuation, ctx);
+      else if (child.type === "blockquote") xml += quoteXml(child, continuation, ctx, ilvl);
       else xml += blockXml(child, continuation, ctx);
     }
   }
@@ -631,7 +635,7 @@ function paragraphProps(shape: ParagraphShape): string {
   const quoteIndent = indentStep * place.quoteDepth;
   if (numbering) {
     // Inside a quote the list moves right with it; elsewhere the numbering definition sets the indent.
-    if (quoteIndent > 0) props += el("w:ind", { "w:left": quoteIndent + indentStep * (numbering.ilvl + 1), "w:hanging": listHanging });
+    if (quoteIndent > 0) props += el("w:ind", { "w:left": quoteIndent + place.listIndent + indentStep * (numbering.ilvl + 1), "w:hanging": listHanging });
   } else if (quoteIndent + place.listIndent > 0) {
     props += el("w:ind", { "w:left": quoteIndent + place.listIndent });
   }
@@ -829,8 +833,13 @@ function runXml(inline: Inline, isDeleted: boolean): string {
   if (inline.type === "hard_break") return el("w:r", undefined, runPropsXml(inline.marks ?? []) + el("w:br"));
   const attrs = inline.attrs ?? {};
   const label = typeof attrs.text === "string" ? attrs.text : typeof attrs.label === "string" ? attrs.label : "";
-  if (!label) return "";
-  return textRunXml(inline.type === "mention" ? `@${label}` : label, inline.marks ?? [], isDeleted);
+  if (inline.type !== "mention") return label ? textRunXml(label, inline.marks ?? [], isDeleted) : "";
+  // Someone without a name is written by id, and a content control around the text keeps the id.
+  const id = typeof attrs.id === "string" ? attrs.id : "";
+  if (!label && !id) return "";
+  const run = textRunXml(`@${label || id}`, inline.marks ?? [], isDeleted);
+  const tag = `${mentionTag}:${id}`;
+  return id && tag.length <= maxTagLength ? el("w:sdt", undefined, el("w:sdtPr", undefined, el("w:alias", { "w:val": "Mention" }) + el("w:tag", { "w:val": tag })) + el("w:sdtContent", undefined, run)) : run;
 }
 
 /** A run of text; deleted text is `w:delText`, as Word requires inside `w:del`. */
