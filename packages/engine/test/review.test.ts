@@ -370,10 +370,61 @@ describe("bounded work on many review marks", () => {
     });
   }
 
-  it("accepts the most one command allows within the time budget", () => {
+  it("accepts 250 suggestions in one paragraph within the time budget", () => {
     const { state, ids } = crowded(250);
     const { value, ms } = timed(() => runCommand(state, "acceptSuggestions", { suggestions: ids }, user));
     expect(value.ok).toBe(true);
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  // 2,500 replaced words are 5,000 edits, the most one command makes in a block.
+  for (const [name, left] of [["acceptSuggestions", "ab "], ["rejectSuggestions", "cd "]] as const) {
+    it(`${name} takes 2,500 replaced words in one paragraph within the time budget (#792)`, () => {
+      const { state, ids } = crowded(2500);
+      const { value, ms } = timed(() => runCommand(state, name, { suggestions: ids }, user));
+      if (!value.ok) throw new Error(value.error.message);
+      expect(texts(value.value.state.doc)).toEqual([left.repeat(2500)]);
+      expect(findSuggestions(value.value.state.doc)).toEqual([]);
+      expect(ms).toBeLessThan(timeBudgetMs());
+      const undone = undo(value.value.state, user);
+      if (!undone.ok) throw new Error(undone.error.message);
+      expect(undone.value.state.doc).toEqual(state.doc);
+    });
+  }
+
+  it("accepts 5,000 separate spans that become one run within the time budget (#792)", () => {
+    const { value, ms } = timed(() => runCommand(fragmented(5000), "acceptSuggestion", { suggestion: "s1" }, user));
+    if (!value.ok) throw new Error(value.error.message);
+    expect(value.value.state.doc.blocks[0]!.content).toEqual([t("a".repeat(5000))]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses one edit more than a command makes in a block, and accepts them in two goes (#792)", () => {
+    const { state, ids } = crowded(2501);
+    expect(errorOf(state, "acceptSuggestions", { suggestions: ids }).code).toBe("too_complex");
+    const half = run(state, "acceptSuggestions", { suggestions: ids.slice(0, 1300) }).state;
+    expect(texts(run(half, "acceptSuggestions", { suggestions: ids.slice(1300) }).state.doc)).toEqual(["ab ".repeat(2501)]);
+  });
+
+  it("accepts 100 replaced words in each of 100 paragraphs at once (#792)", () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 100; i++) blocks.push(p(`b${i}`, ...Array.from({ length: 100 }, () => [t("ab", ins("s1")), t("cd", del("s1")), t(" ")]).flat()));
+    const { state } = run(stateOf(blocks), "acceptSuggestion", { suggestion: "s1" });
+    expect(new Set(texts(state.doc))).toEqual(new Set(["ab ".repeat(100)]));
+  });
+
+  it("refuses 4,000 edits in a paragraph of 100,000 runs quickly", () => {
+    const content = fragmented(4000).doc.blocks[0]!.content!.slice();
+    for (let i = 0; i < 100_000; i++) content.push(i % 2 ? t("x", bold) : t("x"));
+    const state = stateOf([{ ...p("b1"), content }]);
+    const { value, ms } = timed(() => runCommand(state, "acceptSuggestion", { suggestion: "s1" }, user));
+    expect(value.ok ? "ok" : value.error.code).toBe("too_complex");
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses more than 200,000 edits in the whole document", () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 41; i++) blocks.push({ ...fragmented(5000).doc.blocks[0]!, id: `b${i}` });
+    expect(errorOf(stateOf(blocks), "acceptSuggestion", { suggestion: "s1" }).code).toBe("too_complex");
   });
 });

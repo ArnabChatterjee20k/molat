@@ -12,6 +12,7 @@ import type * as syncModule from "@molat/sync";
 import type * as syncBackend from "@molat/sync/backend";
 import type * as react from "react";
 import type { Awareness } from "y-protocols/awareness";
+import type * as Y from "yjs";
 
 declare global {
   // The document and the editor.
@@ -62,6 +63,7 @@ declare global {
   const documentId: string;
 
   // Collaboration.
+  const ydoc: Y.Doc;
   const awareness: Awareness;
   const binding: syncModule.YDocBinding;
   const provider: OfflineProvider;
@@ -70,6 +72,7 @@ declare global {
   const keyB: CryptoKey;
 
   // What the app does.
+  const editorElement: elementsModule.MolatEditor;
   function save(doc: engine.Doc): void;
   function drawCursors(peers: readonly unknown[]): void;
   function showPeople(peers: readonly unknown[]): void;

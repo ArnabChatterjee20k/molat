@@ -41,17 +41,17 @@ function markdownFiles(): string[] {
   return ["README.md", "site/setup.md", ...filesUnder(join(repoRoot, "docs")).map((path) => `docs/${path}`), ...readmes].filter((path) => path.endsWith(".md") && existsSync(join(repoRoot, path)));
 }
 
-/** The code in the `<script>` of an HTML example, on the lines it has there. */
-function scriptOf(html: string): string {
+/** The code in the `<script>`s of an HTML example, on the lines it has there. */
+function scriptOf(html: string, place: string): string {
+  let code = "";
   let isScript = false;
-  return html
-    .split("\n")
-    .map((line) => {
-      if (/^\s*<\/?script\b/.test(line)) isScript = !line.includes("</script");
-      else if (isScript) return line;
-      return "";
-    })
-    .join("\n");
+  // Odd parts are the script tags. Line breaks stay everywhere, so an error points at the right line.
+  for (const [i, part] of html.split(/(<\/?script\b[^>]*>)/).entries()) {
+    if (i % 2 === 1) isScript = !part.startsWith("</");
+    code += i % 2 === 0 && isScript ? part : part.replace(/[^\n]/g, "");
+  }
+  if (code.trim() === "") throw new Error(`${place} is HTML without a script, so there is nothing to check: add it to otherText in examples.ts`);
+  return code;
 }
 
 /** The blocks of the site's pages: the examples, and where the ones are that hold something else. */
@@ -69,7 +69,7 @@ function readSiteBlocks(): { examples: Example[]; others: string[] } {
       const code = id === undefined ? undefined : textOf(page, id)?.trim();
       if (id === undefined || code === undefined) throw new Error(`${file}: a <pre> has no id, so its example can't be checked`);
       if (otherText.test(code)) others.push(`${file}#${id}`);
-      else if (code.startsWith("<")) examples.push({ file, at: id, language: "js", code: scriptOf(code) });
+      else if (code.startsWith("<")) examples.push({ file, at: id, language: "js", code: scriptOf(code, `${file}#${id}`) });
       else examples.push({ file, at: id, language: /return <|=> <|^\s*</m.test(code) ? "tsx" : "ts", code });
     }
   }

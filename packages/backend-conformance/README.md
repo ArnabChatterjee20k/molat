@@ -35,7 +35,7 @@ describeCommentStore("my backend", { open: (role) => backendFor(role).comments!,
 describeSuggestionDetailsStore("my backend", { open: (role) => backendFor(role).suggestionDetails!, roles: ["reader", "outsider", "signed-out"] });
 ```
 
-Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vitest 3.
+Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vitest 5.
 
 ## Roles
 
