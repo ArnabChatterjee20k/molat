@@ -25,15 +25,16 @@ function moved(isSuggesting: boolean): Doc {
 }
 
 describe("a document with suggested moves", () => {
-  test("is written as if they were made", () => {
+  test("is written as if they were made, unless they are left out", () => {
     const doc = moved(true);
     expect(doc.blocks.map((block) => block.id)).toContain("q");
     const direct = moved(false);
     expect(direct.blocks.map((block) => block.id)).toEqual(["d", "b", "c", "a", "e"]);
-    expect(toMarkdown(doc)).toBe("d\n\nb\n\nc\n\na\n\ne\n");
-    for (const suggestions of ["original", "accepted", "markup"] as const) {
+    expect(toMarkdown(doc)).toBe("a\n\n> b\n>\n> c\n\nd\n\ne\n");
+    expect(toMarkdown(doc, { suggestions: "accepted" })).toBe("d\n\nb\n\nc\n\na\n\ne\n");
+    for (const suggestions of ["accepted", "markup"] as const) {
       for (const ids of [true, false]) expect(toMarkdown(doc, { ids, suggestions })).toBe(toMarkdown(direct, { ids, suggestions }));
     }
-    expect(toHTML(doc)).toBe(toHTML(direct));
+    for (const suggestions of ["accepted", "markup"] as const) expect(toHTML(doc, { suggestions })).toBe(toHTML(direct));
   });
 });

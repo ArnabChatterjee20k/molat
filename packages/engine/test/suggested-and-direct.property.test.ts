@@ -3,7 +3,7 @@
 // accepted), and rejecting everything leaves nothing that was only suggested.
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { contentText, createEditor, findBlockSuggestions, findSuggestions, textBlocks, validateDoc } from "../src/index.ts";
+import { contentText, createEditor, findBlockSuggestions, findSuggestions, textBlocks, validateDoc, withSuggestionsResolved } from "../src/index.ts";
 import type { Actor, Block, Doc, Editor, Operation, Result } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 
@@ -59,6 +59,13 @@ function build(shapes: readonly Shape[], characters: Characters): Doc {
 const textOf = (doc: Doc): string => [...textBlocks(doc)].map((block) => contentText(block.content!)).join("");
 const idsOf = (doc: Doc): string[] => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
 const all = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...all(block.children ?? [])]);
+
+/** `doc` with the ids of blocks that aren't in `before` (a line made for a cell or document left empty) all the same. */
+function withoutNewIds(doc: Doc, before: Doc): Block[] {
+  const known = new Set(all(before.blocks).map((block) => block.id));
+  const renamed = (block: Block): Block => ({ ...block, id: known.has(block.id) ? block.id : "new", ...(block.children ? { children: block.children.map(renamed) } : {}) });
+  return doc.blocks.map(renamed);
+}
 
 function succeed(result: Result): void {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
@@ -153,6 +160,8 @@ function check(shapes: readonly Shape[], edits: readonly Edit[], picks: readonly
     const suggestions = idsOf(doc);
     if (suggestions.length > 0) succeed(editor.run(accepts ? "acceptSuggestions" : "rejectSuggestions", { suggestions }));
     expect(idsOf(editor.doc)).toEqual([]);
+    // An export writes the document exactly as the editor would leave it.
+    expect(withoutNewIds(withSuggestionsResolved(doc, accepts ? "accepted" : "original"), doc)).toEqual(withoutNewIds(editor.doc, doc));
     expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
     if (!accepts) expect(all(editor.doc.blocks).filter((block) => block.type === "table")).toEqual([]);
     return textOf(editor.doc);
