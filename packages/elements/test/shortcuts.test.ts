@@ -135,10 +135,10 @@ describe("toolbar hints", () => {
     }),
   );
 
-  test("every shortcut a tooltip shows is bound: in the view's keymap, or Mod+K and Mod+Alt+M by <molat-editor>", () => {
+  test("every shortcut a tooltip shows is bound: in the view's keymap, or Mod+K, Mod+Alt+M and Mod+F by <molat-editor>", () => {
     for (const [name, hint] of Object.entries(toolbarHints)) {
       for (const shortcut of (hint.shortcut ?? "").split(" ").filter(Boolean)) {
-        if (shortcut === "mod+k" || shortcut === "mod+alt+m") continue; // bound by <molat-editor>: the Mod+K and comment tests
+        if (["mod+k", "mod+alt+m", "mod+f"].includes(shortcut)) continue; // bound by <molat-editor>: the Mod+K, comment and find bar tests
         expect(bound.has(asKeymapName(shortcut)), `${name}: ${shortcut}`).toBe(true);
       }
     }

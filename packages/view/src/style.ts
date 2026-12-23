@@ -5,6 +5,7 @@ const CSS = `
 .molat-view { white-space: pre-wrap; overflow-wrap: break-word; outline: none; }
 .molat-view > .molat-top { content-visibility: auto; contain-intrinsic-size: auto 1.5em; }
 .molat-view [data-atom] { user-select: all; }
+.molat-view [data-atom="mention"] { padding: 0.05em 0.3em; border-radius: 0.35em; -webkit-box-decoration-break: clone; box-decoration-break: clone; unicode-bidi: isolate; color: var(--molat-mention-color, light-dark(#1b4bb8, #a9c4ff)); background-color: var(--molat-mention-background, light-dark(rgb(47 111 237 / 0.1), rgb(107 155 255 / 0.18))); }
 .molat-view .molat-selected { outline: 2px solid Highlight; }
 .molat-view .molat-composition { text-decoration: underline; }
 .molat-view ul[data-task-list] { list-style: none; }
@@ -24,7 +25,7 @@ const CSS = `
 .molat-view .molat-unknown-text { display: block; }
 .molat-view .molat-unknown-atom { padding: 0 0.25em; font-size: 0.85em; }
 .molat-view .molat-table { overflow-x: auto; }
-:where(.molat-view) blockquote { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 3px solid color-mix(in srgb, currentColor 25%, transparent); }
+:where(.molat-view blockquote) { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 3px solid color-mix(in srgb, currentColor 25%, transparent); }
 .molat-view .molat-table > table { border-collapse: collapse; }
 .molat-view .molat-table :is(td, th) { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); padding: 0.25em 0.5em; min-width: 2em; vertical-align: top; }
 .molat-view .molat-table th { font-weight: 600; text-align: start; background-color: color-mix(in srgb, currentColor 7%, transparent); }
@@ -54,6 +55,8 @@ const CSS = `
 .molat-view [data-suggested-change="set"]:has(> [data-molat-filler], > code > [data-molat-filler])::after { position: absolute; inset-inline-start: 0; top: 50%; transform: translateY(-50%); }
 .molat-view [data-suggested-change="moved"] { min-height: 1.4em; outline: 1px dashed color-mix(in srgb, currentColor 35%, transparent); outline-offset: 2px; border-radius: 4px; }
 .molat-view [data-suggested-change="moved"]:is(:empty, :has(> [data-molat-filler], > :only-child > [data-molat-filler]))::after { content: "Moved from here"; position: absolute; inset-inline-start: 0.5em; top: 50%; transform: translateY(-50%); color: color-mix(in srgb, currentColor 65%, transparent); font: 500 12px/1.4 var(--molat-font, system-ui, sans-serif); white-space: nowrap; pointer-events: none; }
+::highlight(molat-found) { background-color: #ffdf6b; color: #1c1c1e; }
+::highlight(molat-found-current) { background-color: #ff9a3d; color: #1c1c1e; }
 .molat-view.molat-cells-selected { caret-color: transparent; }
 .molat-view.molat-cells-selected *::selection { background-color: transparent; }
 `;

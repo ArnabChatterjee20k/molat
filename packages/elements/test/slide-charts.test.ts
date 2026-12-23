@@ -74,4 +74,46 @@ describe("charts on slides (#864)", () => {
     chartIn(".molat-slide-body")!.dispatchEvent(press);
     expect(press.defaultPrevented).toBe(true);
   });
+
+  test.each(["molat-presentation", "molat-presenter"])("a chart in <%s> has no Edit chart button, and Enter on it asks for no edit", async (tag) => {
+    const { element } = await mount<MolatPresentation | MolatPresenter>(tag);
+    if ("open" in element) element.open("two");
+    else element.goTo("two");
+    await settle();
+    const shown = chartIn(tag === "molat-presenter" ? ".molat-presenter-current-slide" : ".molat-slide-body")!;
+    let edits = 0;
+    const count = () => edits++;
+    document.addEventListener("molat-chart-edit", count);
+    expect(shown.hasAttribute("data-editable")).toBe(false);
+    shown.shadowRoot!.querySelector(".stage")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
+    document.removeEventListener("molat-chart-edit", count);
+    expect(edits).toBe(0);
+  });
+
+  test("a control in an app's own block keeps its clicks and keys, also in a shadow root", async () => {
+    const { element } = await mount<MolatPresentation>("molat-presentation");
+    element.customBlocks = [badge];
+    element.open("three");
+    await settle();
+    const host = document.querySelector(".molat-slide-body test-badge")!;
+    const root = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+    root.innerHTML = "<button>Load</button><input /><p>Text</p>";
+    const click = (target: Element) => {
+      for (const type of ["pointerdown", "pointerup"]) target.dispatchEvent(new PointerEvent(type, { button: 0, clientX: 5, clientY: 5, bubbles: true, composed: true }));
+    };
+    const press = (target: Element, key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, composed: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const at = element.index;
+    click(root.querySelector("button")!);
+    expect(element.index).toBe(at);
+    expect(press(root.querySelector("button")!, "Enter")).toBe(false);
+    for (const key of ["1", " ", "ArrowLeft", "o"]) expect(press(root.querySelector("input")!, key), key).toBe(false);
+    expect(element.index).toBe(at);
+    // Elsewhere on the block, keys are the deck's as before.
+    expect(press(root.querySelector("p")!, "ArrowLeft")).toBe(true);
+    expect(element.index).toBe(at - 1);
+  });
 });

@@ -6,8 +6,10 @@ import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCel
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
 import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, type ImageBytes } from "../image.ts";
+import { checkExportSize } from "../export-size.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
+import { headingLevel, inlineText, isHardBreak } from "../writing.ts";
 import { escapeText } from "../xml.ts";
 import { bookImage } from "./image.ts";
 import {
@@ -83,6 +85,7 @@ const maxNavLevel = 3;
 
 /** Writes a Molat document as an .epub file, an e-book for Apple Books, Kobo, Kindle (through Send to Kindle) and others. */
 export async function exportEpub(input: Doc, options: EpubExportOptions = {}): Promise<Uint8Array> {
+  checkExportSize(input.blocks);
   // A chart that follows a table is written with the table's data as it is now.
   const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"));
   const blocks = withNestingCapped(doc.blocks);
@@ -311,11 +314,6 @@ function takeIdOf(block: Block, ctx: ExportContext): string | undefined {
   return id;
 }
 
-function headingLevel(block: Block): number {
-  const level = block.attrs?.level;
-  return typeof level === "number" && level >= 1 && level <= 6 ? Math.floor(level) : 1;
-}
-
 function blocksXml(blocks: readonly Block[], ctx: ExportContext): string {
   return blocks.map((block) => blockXml(block, ctx)).join("");
 }
@@ -517,16 +515,6 @@ function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {
     xml += href === undefined || runs === "" ? runs : element("a", { href }, runs);
   }
   return xml;
-}
-
-const isHardBreak = (inline: Inline): boolean => !isTextRun(inline) && inline.type === "hard_break";
-
-/** The text an inline shows: a run's text, a mention's "@label", another atom's label. */
-function inlineText(inline: Inline): string {
-  if (isTextRun(inline)) return inline.text;
-  const { text, label } = inline.attrs ?? {};
-  const shown = typeof text === "string" ? text : typeof label === "string" ? label : "";
-  return shown && inline.type === "mention" ? `@${shown}` : shown;
 }
 
 /** The element for each mark, outermost first. */

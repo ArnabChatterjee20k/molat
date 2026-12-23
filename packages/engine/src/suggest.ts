@@ -37,6 +37,7 @@ import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
 import type { BlockPlace, Operation, Result } from "./operation.ts";
+import type { TextRange } from "./kept-since.ts";
 import { matchesRemovalHash, removalHash } from "./removal-changes.ts";
 import { fail, ok } from "./result.ts";
 import {
@@ -252,32 +253,33 @@ function standsAlone(d: Draft, block: BlockWithSuggestion): boolean {
  * Before something that was there already, or is put there directly, goes into `parentId`, for each pending
  * inserted block that is or holds it: from here on, only the blocks in it that carry its suggestion are new, so the ones in it now
  * get that suggestion. What carries none (also when a concurrent edit took it away) is kept when that block is rejected.
+ * `isKept` tells of blocks in it now that aren't new either.
  */
-export function holdKept(d: Draft, parentId: BlockId | null): Result {
+export function holdKept(d: Draft, parentId: BlockId | null, isKept?: (id: BlockId) => boolean): Result {
   if (parentId === null) return ok();
   // Marking what is new in one gives the containers in it that suggestion too, down to the innermost.
   for (let around = insertedAround(d, parentId); around && !around.suggestion!.holdsKept; around = insertedAround(d, parentId)) {
-    const held = holdKeptIn(d, around);
+    const held = holdKeptIn(d, around, isKept);
     if (!held.ok) return held;
   }
   return ok();
 }
 
-function holdKeptIn(d: Draft, around: BlockWithSuggestion): Result {
+function holdKeptIn(d: Draft, around: BlockWithSuggestion, isKept?: (id: BlockId) => boolean): Result {
   const insert = around.suggestion!;
-  const marked = markAsNew(d, peekBlock(d.run.view, around.id)!.children ?? [], insert);
+  const marked = markAsNew(d, peekBlock(d.run.view, around.id)!.children ?? [], insert, isKept);
   if (!marked.ok) return marked;
   return plain(d, { type: "set_block", blockId: around.id, suggestion: { ...insert, holdsKept: true } });
 }
 
-/** Gives `blocks`, and what is in those of them that can't stand alone, the suggestion `insert` where they have none. */
-function markAsNew(d: Draft, blocks: readonly Block[], insert: BlockSuggestion): Result {
+/** Gives `blocks`, and what is in those of them that can't stand alone, the suggestion `insert` where they have none and aren't kept. */
+export function markAsNew(d: Draft, blocks: readonly Block[], insert: BlockSuggestion, isKept?: (id: BlockId) => boolean): Result {
   // All found before the first change: the blocks are only here to look at.
   const ids: BlockId[] = [];
   const stack: Block[] = [...blocks];
   while (stack.length > 0) {
     const block = stack.pop()!;
-    if (block.suggestion !== undefined) continue;
+    if (block.suggestion !== undefined || isKept?.(block.id)) continue;
     if (standsAlone(d, block)) ids.push(block.id);
     else for (const child of block.children ?? []) stack.push(child);
   }
@@ -288,24 +290,28 @@ function markAsNew(d: Draft, blocks: readonly Block[], insert: BlockSuggestion):
   return ok();
 }
 
-/** The text at [from, to) of a block that is new with `inserted` isn't part of that suggestion: the rest becomes inserted text of that suggestion, and the block itself is kept. */
-export function keepText(d: Draft, id: BlockId, inserted: BlockWithSuggestion, from: number, to: number): Result {
+/** The text at `kept` (in order) of a block that is new with `inserted` isn't part of that suggestion: the rest becomes inserted text of that suggestion, and the block itself is kept. */
+export function keepText(d: Draft, id: BlockId, inserted: BlockWithSuggestion, kept: readonly TextRange[]): Result {
   const { suggestion, author } = inserted.suggestion!;
   const mark = { type: INSERTION_MARK, attrs: { suggestion, author: author as unknown as Attrs } };
   // The stretches around it that no insertion covers yet.
   const stretches: { from: number; to: number }[] = [];
   let at = 0;
+  let next = 0;
   for (const inline of blockOf(d.run.view, id)!.content!) {
     const end = at + inlineLength(inline);
-    if (!inline.marks?.some((own) => own.type === INSERTION_MARK)) {
-      for (const [start, stop] of [[at, Math.min(end, from)], [Math.max(at, to), end]] as const) {
+    const isInserted = inline.marks?.some((own) => own.type === INSERTION_MARK);
+    while (at < end) {
+      while (next < kept.length && kept[next]!.to <= at) next++;
+      const range = kept[next];
+      const stop = Math.min(end, range ? (range.from > at ? range.from : range.to) : end);
+      if (!isInserted && !(range && range.from <= at)) {
         const last = stretches[stretches.length - 1];
-        if (start >= stop) continue;
-        if (last?.to === start) last.to = stop;
-        else stretches.push({ from: start, to: stop });
+        if (last?.to === at) last.to = stop;
+        else stretches.push({ from: at, to: stop });
       }
+      at = stop;
     }
-    at = end;
   }
   // A schema without the mark can't tell the two apart: all of it is kept.
   if (d.state.schema.marks.has(INSERTION_MARK)) {
@@ -485,7 +491,7 @@ function joinForReal(d: Draft, op: Extract<Operation, { type: "merge_block" }>):
   const result = plain(d, op);
   if (!result.ok) return result;
   const end = contentLength(blockOf(d.run.view, op.intoBlockId)!.content!);
-  const kept = inserted && end > start ? keepText(d, op.intoBlockId, inserted, start, end) : ok();
+  const kept = inserted && end > start ? keepText(d, op.intoBlockId, inserted, [{ from: start, to: end }]) : ok();
   return kept.ok ? repointSplits(d, op.blockId, op.intoBlockId) : kept;
 }
 
@@ -684,7 +690,7 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
 function removeSplit(d: Draft, mode: SuggestionMode, split: Block, origin: Block): Result {
   if (origin.suggestion?.kind === "remove" && !isOwnSuggestion(origin.suggestion, mode.actor)) return pendingChange(origin);
   mode.splitsTakenBack = (mode.splitsTakenBack ?? 0) + 1;
-  if (mode.splitsTakenBack > MAX_REMOVAL_PIECES) return fail("suggestion_unsupported", `The range holds more than ${MAX_REMOVAL_PIECES} blocks of your own suggested splits, more than one removal can take back.`, "Remove fewer blocks at once, or resolve some suggestions first.");
+  if (mode.splitsTakenBack > MAX_SPLITS_TAKEN_BACK) return fail("suggestion_unsupported", `The range holds more than ${MAX_SPLITS_TAKEN_BACK} blocks of your own suggested splits, more than one removal can take back.`, "Remove fewer blocks at once, or resolve some suggestions first.");
   mode.blockSuggestion ??= newSuggestionId();
   const struck = strikeAll(d, mode, split, mode.blockSuggestion);
   if (!struck.ok) return struck;
@@ -1142,14 +1148,17 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
   return pieces;
 }
 
-/** Most separate stretches (own insertions, struck text, plain text) one removal handles: each is its own edit. */
-export const MAX_REMOVAL_PIECES = 1000;
+/** Most separate stretches (own insertions, struck text, plain text) one removal handles in a block: each is its own edit. */
+const MAX_REMOVAL_PIECES = 5000;
 
 /**
- * Most inline visits one removal may cost: each stretch it marks or removes is an edit that rewrites
- * the whole block, so a long block allows fewer stretches.
+ * Most edits times runs that one removal, accept or reject may cost in a block. An edit costs a little for
+ * every run in its block, which only shows in a block of many thousand runs.
  */
-export const MAX_REMOVAL_WORK = 500_000;
+export const MAX_BLOCK_WORK = 50_000_000;
+
+/** Most blocks of the actor's own suggested splits one removal takes back. */
+const MAX_SPLITS_TAKEN_BACK = 1000;
 
 function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "remove_inline" }>): Result {
   const target = typeof op.blockId === "string" ? blockOf(d.run.view, op.blockId) : undefined;
@@ -1163,7 +1172,7 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
   }
   const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor, (type) => d.state.schema.atoms.has(type), ownInsertedAround(d, op.blockId, mode.actor) !== undefined);
   const edits = pieces.filter((piece) => piece.kind !== "skip").length;
-  if (pieces.length > MAX_REMOVAL_PIECES || edits * content.length > MAX_REMOVAL_WORK) {
+  if (pieces.length > MAX_REMOVAL_PIECES || edits * content.length > MAX_BLOCK_WORK) {
     return fail("suggestion_unsupported", "The range holds too many separate stretches of suggested and plain text for a block this long to suggest removing at once.", "Delete a smaller range, or resolve some suggestions first.", { pieces: pieces.length, inlines: content.length });
   }
   let deletion: string | undefined;

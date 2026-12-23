@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { applyTransaction, canRunCommand, commandNames, createState, runCommand, tableGrid, validateDoc } from "../src/index.ts";
+import { applyTransaction, canRunCommand, commandNames, createState, findText, runCommand, tableGrid, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc, Selection } from "../src/index.ts";
 import { randomFrom, randomTable } from "./table-doc.ts";
 import type { Random } from "./table-doc.ts";
@@ -38,6 +38,7 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   toggleContainer: () => ({ type: "blockquote" }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
+  replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),
   moveContent: (r, doc) => {
     const point = () => {
       const block = r.pick(allBlocks(doc).filter((candidate) => candidate.content));
@@ -114,6 +115,7 @@ describe("text commands around tables (property)", () => {
           state = moved.value.state;
           const name = r.pick(names);
           const args = argsFor[name]?.(r, state.doc);
+          if (Array.isArray(args?.ranges) && args.ranges.length === 0) continue;
           const possible = canRunCommand(state, name, args, user);
           const result = runCommand(state, name, args, user, { time: i * 1000 });
           const detail = `${name} ${JSON.stringify(args)} on ${JSON.stringify(state.selection)}`;

@@ -1,10 +1,10 @@
 // Suggestions: the toggle, the card and the panel on one editor, with the memory backend's suggestion details.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatBlockMenu, MolatEditor, MolatLinkPopover, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
+import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { createEditor, type Actor, type Block, type BlockSuggestion, type Doc, type Editor, type Mark } from "@molat/engine";
 import type { InputMode } from "@molat/view";
-import { createMemoryBackend } from "@molat/backend-conformance/memory";
+import { createMemoryBackend } from "@molat/backend/memory";
 
 declare global {
   interface Window {
@@ -93,19 +93,20 @@ element.controller = editor;
 // An app would look its people up; suggestions carry only their ids.
 const names = new Map([[you.id, "You"], [writer.id, "Molat Writer"]]);
 element.authorNames = (author) => names.get(author.id);
-for (const control of document.querySelectorAll<MolatToolbar | MolatLinkPopover | MolatTableMenu | MolatBlockMenu>("molat-toolbar, molat-link-popover, molat-table-menu, molat-block-menu")) control.controller = editor;
+for (const control of document.querySelectorAll<MolatToolbar | MolatFindBar | MolatLinkPopover | MolatTableMenu | MolatBlockMenu>("molat-toolbar, molat-find-bar, molat-link-popover, molat-table-menu, molat-block-menu")) control.controller = editor;
 const panel = document.getElementById("panel") as MolatSuggestionsPanel;
 panel.controller = editor;
 
 // The memory backend keeps what a suggestion carries beside the document.
 const store = createMemoryBackend().backend({ actor: you }).suggestionDetails!;
-await store.put(documentId, "s-leap", { reason: "\"Leaps\" is more vivid than \"jumps\" and matches the next paragraph.", alternatives: ["bounds", "springs"], skill: "polish" });
-await store.put(documentId, "s-tone", { reason: "Shorter and more direct.", alternatives: ["must", "will"], skill: "tighten" });
-await store.put(documentId, "s-filler", { reason: "\"Which is really\" adds nothing.", alternatives: [], skill: "tighten" });
+await store.put(documentId, "s-leap", { kind: "Word choice", reason: "\"Leaps\" is more vivid than \"jumps\" and matches the next paragraph.", alternatives: ["bounds", "springs"], skill: "polish" });
+await store.put(documentId, "s-tone", { kind: "Shorter", reason: "Shorter and more direct.", alternatives: ["must", "will"], skill: "tighten" });
+await store.put(documentId, "s-filler", { kind: "Shorter", reason: "\"Which is really\" adds nothing.", alternatives: [], skill: "tighten" });
 
 const card = document.getElementById("card") as MolatSuggestionCard;
 card.controller = editor;
 card.details = (id) => store.get(documentId, id);
+panel.kinds = new Map((await store.list(documentId)).flatMap(({ suggestion, kind }) => (kind === undefined ? [] : [[suggestion, kind] as const])));
 
 window.molatSuggestions = { controller: editor };
 document.getElementById("mode")!.textContent = element.view?.inputMode ?? input;
