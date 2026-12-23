@@ -4,6 +4,7 @@ import { readColumnsComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, withSetAsideText, type SetAside } from "./dense.ts";
 import type { ReviewToken } from "./review-markup.ts";
+import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
@@ -23,6 +24,11 @@ import { canReadLine, offeredLine, readBlockLine } from "./custom-block.ts";
  */
 export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
   return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options));
+}
+
+/** Reads one piece of a longer Markdown text, as `fromMarkdown` does, with no blocks when it holds none. */
+export function readMarkdownPart(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
+  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options, true));
 }
 
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
@@ -323,8 +329,8 @@ class MarkdownReader {
       if (node.type !== "text") return node;
       const source = node.raw;
       let value = node.value;
-      if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - (/[ \t]*$/.exec(source)?.[0].length ?? 0));
-      if (isSeparated(nodes[i - 1], withTags)) value = value.slice(/^[ \t]*/.exec(source)?.[0].length ?? 0);
+      if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - trailingBlanks(source));
+      if (isSeparated(nodes[i - 1], withTags)) value = value.slice(leadingBlanks(source));
       return value === node.value ? node : { ...node, value };
     });
   }
@@ -460,7 +466,7 @@ class MarkdownReader {
       switch (node.type) {
         case "text": {
           // A soft line break reads as a space.
-          const text = node.value.replace(/[ \t]*\n[ \t]*/g, " ");
+          const text = joinLines(node.value);
           if (this.tags.size === 0 || !text.includes(tagMark)) return pushText(text, marks);
           // Text with set-aside review markup reads as the text and markup it stands for, in order.
           let from = 0;
