@@ -169,6 +169,17 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe("01234567");
   });
 
+  it("puts the rest of a line back once when someone pasted into it (#811)", () => {
+    const session = start(paragraph("a", "0123"));
+    session.run(ann, "insertContent", { blocks: [paragraph("x", "A"), paragraph("y", "A")] }, [0, 1]);
+    session.run(ben, "insertContent", { blocks: [paragraph("x", "B"), paragraph("y", "B")] }, [1, 2]);
+    expect(session.shown).toBe("0A A1B B23");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("01B B23");
+    expect(session.undo(ben)).toBe("done");
+    expect(session.shown).toBe("0123");
+  });
+
   it("keeps the rest of a line when someone deleted the line it came from", () => {
     const session = start(paragraph("a", "0123"), paragraph("b", "4567"));
     session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), paragraph("y", "BB")] }, [1, 2]);
@@ -395,8 +406,6 @@ describe.each(ways)("undoing one command after someone else's (property) (%s, %s
         if (!hasStep) return;
         if (session.undo(ann) === "refused") return void expect(session.shown).toBe(before);
         // The digits were there from the start, and the Bs are what Ben put in.
-        // Two pastes into one line move the rest of it twice, which undo can't follow yet (#811).
-        if (first.command === "insertContent" && second.command === "insertContent" && !isTakenBack) return;
         expect(digits()).toHaveLength(new Set(digits()).size);
         // A line it joined to a quote or list can still come back on the wrong side of a neighbouring change (#771).
         if (keepsText.has(first.command)) expect(digits()).toBe([...digits()].sort().join(""));

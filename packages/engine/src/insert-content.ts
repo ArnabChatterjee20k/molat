@@ -195,14 +195,14 @@ function copiedTail(d: Draft, tail: readonly Inline[]): Inline[] {
 }
 
 /**
- * While suggesting: whether the text after the caret can be split off, as Enter does, and joined by
+ * Whether the text after the caret can be split off, as Enter does, and joined by
  * `last`, the last pasted block when it is a text block. The split-off block takes that block's type,
- * so the type must allow everything in the text, and be the actor's to set.
+ * so the type must allow everything in the text and, while suggesting, be the actor's to set.
  */
 function canSplitTail(d: Draft, target: Block, tail: readonly Inline[], last: Block | null): boolean {
   if (last === null || (last.type === target.type && attrsEqual(last.attrs, target.attrs) && !last.extra)) return true;
   const inserted = insertedAround(d, target.id);
-  if (last.extra || (inserted && !isOwnSuggestion(inserted.suggestion!, d.suggest!.actor))) return false;
+  if (last.extra || (d.suggest && inserted && !isOwnSuggestion(inserted.suggestion!, d.suggest.actor))) return false;
   // What fits is kept one to one, so anything left out shows as a missing inline or fewer marks.
   const fitted = fitContent(d, tail, d.state.schema.blocks.get(last.type), false);
   return fitted.length === tail.length && fitted.every((inline, i) => (inline.marks?.length ?? 0) === (tail[i]!.marks?.length ?? 0));
@@ -274,15 +274,13 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
   let tail = sliceContent(target.content, point.offset, targetLength);
   let tailStart: Block | null = null;
   let splitsTail = false;
-  if (d.suggest) {
-    const copied = copiedTail(d, tail);
-    const lastPasted = pieces[pieces.length - 1]!;
-    if (!isListMode && copied.length > 0) {
-      if (kindOf(lastPasted) === "text") tailStart = cloneBlock(d, used, lastPasted);
-      splitsTail = canSplitTail(d, target, tail, tailStart);
-    }
-    if (!splitsTail) tail = copied;
+  const copied = d.suggest ? copiedTail(d, tail) : tail;
+  const lastPasted = pieces[pieces.length - 1]!;
+  if (!isListMode && copied.length > 0) {
+    if (kindOf(lastPasted) === "text") tailStart = cloneBlock(d, used, lastPasted);
+    splitsTail = canSplitTail(d, target, tail, tailStart);
   }
+  if (!splitsTail) tail = copied;
   if (targetLength > point.offset && !splitsTail) step(d, { type: "remove_inline", blockId: target.id, offset: point.offset, length: targetLength - point.offset });
 
   let caretPoint: Point = { blockId: target.id, offset: point.offset };

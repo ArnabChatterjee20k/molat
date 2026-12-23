@@ -2488,13 +2488,15 @@ function replayThrough(
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
+  const joined = joinsIntoOwnLines(own, later);
+  for (const { id } of joined) willReturn.add(id);
   // A line that turns out to stay must not be moved back either, so the replay starts over
   // knowing it. That can part more lines, but a few rounds settle it.
   const found: Found = { staying: new Set(), isGuess: false };
   let replayed: Result<AppliedTransaction> | null = null;
   for (let round = 0; round < 3; round++) {
     const known = found.staying.size;
-    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later, found, false, conflict), loggedIn(history));
+    replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later, joined, found, false, conflict), loggedIn(history));
     if (found.staying.size === known) break;
   }
   if (!replayed || later.length === 0) return replayed ?? tooComplex(conflict);
@@ -2505,7 +2507,7 @@ function replayThrough(
   const first = replayed;
   // When only empty lines changed places, that is still better than refusing.
   const orRefused = first.ok && keepsOrder(first.value, false) ? first : conflict({ code: "target_moved", message: "Taking the step back would swap lines that others moved since." });
-  replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later.map(stated), found, true, conflict), (id) => {
+  replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, later.map(stated), joined, found, true, conflict), (id) => {
     const link = loggedIn(history)(id);
     return link && stated(link);
   });
@@ -3162,6 +3164,28 @@ function matchItemTypes(draft: Draft, undone: readonly Operation[]): Result<Appl
 /** How many texts of a step that weren't found are looked for in the document. */
 const LOST_TEXT_LIMIT = 8;
 
+/**
+ * The joins that brought a line the step split off into a line the step put in. That line goes with
+ * the step, so the join is taken back first: then the text it brought is a line again, and can go
+ * back where the step split it off (#811).
+ */
+function joinsIntoOwnLines(own: readonly ChainLink[], later: readonly ChainLink[]): readonly ChainLink[] {
+  const splitOff = new Set<BlockId>();
+  const putIn = new Set<BlockId>();
+  for (const { applied: { op } } of own) {
+    if (op.type === "split_block") splitOff.add(op.newBlockId);
+    else if (op.type === "insert_block") subtreeIds(op.block, putIn);
+  }
+  if (splitOff.size === 0 || putIn.size === 0) return [];
+  const joins = new Map<BlockId, ChainLink>();
+  for (const link of later) {
+    const { op } = link.applied;
+    if (op.type === "merge_block" && splitOff.has(op.blockId) && putIn.has(op.intoBlockId)) joins.set(op.blockId, link);
+    else if (op.type === "split_block") joins.delete(op.newBlockId);
+  }
+  return [...joins.values()].reverse();
+}
+
 /** What replaying a step finds out on the way. */
 interface Found {
   readonly staying: Set<BlockId>;
@@ -3174,7 +3198,7 @@ interface Found {
  * others put something in: they are left with what the step moved there, and the ones found on the
  * way are added. With `isPlain`, every block goes by its mapped place alone.
  */
-function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, later: readonly ChainLink[], found: Found, isPlain: boolean, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
+function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, later: readonly ChainLink[], joined: readonly ChainLink[], found: Found, isPlain: boolean, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
   const { staying } = found;
   const history = state.history;
   const own = logRange(history, step.start, step.end);
@@ -3242,6 +3266,17 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     return removed.some((line) => line.includes(text));
   });
   const mirrors: (number | undefined)[] = [];
+  for (const join of joined) {
+    const inverse = invertOperation(join.applied.op);
+    if (!inverse.ok) return conflict(inverse.error);
+    for (const op of new Rebase(inverse.value, join).through(later.slice(later.findIndex(({ id }) => id === join.id) + 1)).through(undone).result()) {
+      // A line that is gone by now has nothing to part.
+      const applied = addOperation(draft, op);
+      if (!applied.ok) break;
+      undone.push({ id: history.length + undone.length, applied: applied.value, mirror: join.id });
+      mirrors.push(join.id);
+    }
+  }
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
     const text = ownText.get(k)?.through(undone).result();
