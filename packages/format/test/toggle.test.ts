@@ -66,6 +66,8 @@ describe("toggles in Markdown", () => {
 
   test("a title written as Markdown", () => {
     expect(outline(read("<details>\n<summary>\n\n## T\n\n</summary>\n\nbody\n\n</details>\n"))).toBe('toggle(heading"T" paragraph"body")');
+    expect(outline(read("<details><summary>a</summary><summary>\n\nT\n\n</summary>\n\nbody\n\n</details>\n"))).toBe('toggle(paragraph"a" paragraph"T" paragraph"body")');
+    expect(outline(read("<details><p>a <summary>\n\nT\n\nbody\n\n</details>\n"))).toContain('"a"');
     expect(outline(read("<details>\nlead\n<summary>\n\nT\n\n</summary>\n\nbody\n\n</details>\n"))).toBe('toggle(paragraph"T" paragraph"lead" paragraph"body")');
   });
 
