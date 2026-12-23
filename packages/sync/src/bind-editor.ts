@@ -1,5 +1,5 @@
 import type * as Y from "yjs";
-import type { Editor, MolatError, Operation, Transaction } from "@molat/engine";
+import type { Actor, Editor, MolatError, Operation, Transaction } from "@molat/engine";
 import { bindYDoc, type BindingOptions, type YDocBinding } from "./binding.ts";
 import { tableRepair } from "./table-repair.ts";
 
@@ -18,6 +18,13 @@ export interface EditorBindingOptions extends Omit<BindingOptions, "onRemoteTran
    * disconnect a reader that sends a change. Change it later with `setCanWrite`.
    */
   readonly canWrite?: boolean;
+  /**
+   * Who writes under a Yjs client id, or undefined when that isn't known. A remote transaction gets this actor when
+   * everything it inserted is by one actor; otherwise, and when it only deletes, it gets `remoteActor`: a Yjs update
+   * doesn't say who deleted something. So an update that inserts one person's text and also deletes, as after being
+   * offline, has the actor of the text, whoever deleted.
+   */
+  readonly actorOf?: (clientId: number) => Actor | undefined;
 }
 
 export interface EditorBinding extends YDocBinding {
@@ -42,7 +49,7 @@ const textOnlyOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "r
  * replicas repairing the same doc at once write the same blocks and agree.
  */
 export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "doc" | "repairTables">>, options: EditorBindingOptions = {}): EditorBinding {
-  const { onRemoteRefused, canWrite = false, ...bindingOptions } = options;
+  const { onRemoteRefused, canWrite = false, actorOf, ...bindingOptions } = options;
   let isDestroyed = false;
   // The listener below writes the repair to the Y.Doc. A table that can't be repaired stays as it is.
   const repair = tableRepair(ydoc, editor, canWrite);
@@ -53,9 +60,15 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
   let isAwaitingRemoteChange = false;
   // Remote changes heard after applyRemote returned: when applyRemote runs inside a listener, its change is queued.
   const remoteTransactions = new WeakSet<Transaction>();
+  let yTransaction: Y.Transaction | undefined;
+  const noteTransaction = (transaction: Y.Transaction): void => void (yTransaction = transaction);
+  // Before the binding's own listener, which reports the remote transaction.
+  if (actorOf) ydoc.on("afterTransaction", noteTransaction);
   const binding = bindYDoc(ydoc, {
     ...bindingOptions,
-    onRemoteTransaction: (transaction) => {
+    onRemoteTransaction: (reported) => {
+      const author = actorOf && yTransaction && authorOf(yTransaction, actorOf);
+      const transaction = author ? { ...reported, actor: author } : reported;
       isAwaitingRemoteChange = true;
       let result;
       try {
@@ -87,6 +100,7 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
     isDestroyed = true;
     repair.destroy();
     unsubscribe();
+    ydoc.off("afterTransaction", noteTransaction);
     binding.destroy();
   }
   try {
@@ -103,4 +117,20 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
     },
     destroy,
   };
+}
+
+/** The one actor who wrote everything a Yjs transaction inserted, or undefined. */
+function authorOf(transaction: Y.Transaction, actorOf: (clientId: number) => Actor | undefined): Actor | undefined {
+  let author: Actor | undefined;
+  for (const [clientId, clock] of transaction.afterState) {
+    if ((transaction.beforeState.get(clientId) ?? 0) >= clock) continue;
+    const actor = actorOf(clientId);
+    if (!actor || (author && !isSameAuthor(author, actor))) return undefined;
+    author = actor;
+  }
+  return author;
+}
+
+function isSameAuthor(a: Actor, b: Actor): boolean {
+  return a.kind === b.kind && a.id === b.id && a.model === b.model && a.runId === b.runId;
 }
