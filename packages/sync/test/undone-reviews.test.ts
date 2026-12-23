@@ -1,5 +1,5 @@
 // Undoing an accept makes a block a suggestion again. Rejecting it then leaves what someone else wrote in it
-// meanwhile, and what was there before (#1026). Two people, through real sync.
+// meanwhile, and what was there before (#1026, #786). Two people, through real sync.
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { contentText, findBlockSuggestions, findSuggestions, textBlocks, validateDoc } from "@molat/engine";
@@ -332,7 +332,19 @@ function check(acts: readonly Act[]): void {
 
 describe("suggestions accepted, rejected and undone while someone else types (property)", () => {
   it("text that was there or was typed directly stays", () => {
-    fc.assert(fc.property(fc.oneof({ weight: 5, arbitrary: fc.tuple(roundArb) }, { weight: 1, arbitrary: fc.tuple(roundArb, roundArb) }), (rounds) => check(rounds.flat())), { numRuns: propertyRuns() });
+    fc.assert(fc.property(fc.oneof({ weight: 5, arbitrary: fc.tuple(roundArb) }, { weight: 1, arbitrary: fc.tuple(roundArb, roundArb) }), (rounds) => check(rounds.flat())), {
+      numRuns: propertyRuns(),
+      // Text typed in an accepted table, in a line then suggested to move out of a list that goes, stays when the table is a suggestion again.
+      examples: [[[[
+        { side: 0, isSuggesting: true, at: 0, offset: 0, command: "insertTable" },
+        { side: 0, isSuggesting: true, at: 0, offset: 0, command: "accept" },
+        { side: 1, isSuggesting: false, at: 2, offset: 0, command: "insertText" },
+        { side: 0, isSuggesting: false, at: 2, offset: 0, command: "toggleList" },
+        { side: 1, isSuggesting: true, at: 14, offset: 0, command: "toggleList" },
+        { side: 0, isSuggesting: true, at: 0, offset: 0, command: "undo" },
+        { side: 0, isSuggesting: true, at: 0, offset: 0, command: "undo" },
+      ]]]],
+    });
   });
 
   it("undoing an accept gives every block and suggestion back when all edits since were undone", () => {

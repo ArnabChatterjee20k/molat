@@ -26,9 +26,11 @@ Connected editors receive each edit with that actor, and see the agent among the
 | Tool | Needs access |
 |---|---|
 | `read_document`, `search_document`, `slides_outline`, `slides_read` | `read` (or any higher level) |
-| `insert_blocks`, `replace_text`, `slides_update`, `patch_document`, `create_chart`, `update_chart`, and each block command | `edit` |
+| `add_comment` (when the server has a comment store) | `comment`, `suggest` or `edit` |
+| `insert_blocks`, `replace_text`, `patch_document` with `suggest: true` | `suggest` or `edit` |
+| The same tools without it, `resolve_suggestions`, `slides_update`, `create_chart`, `update_chart`, and each block command | `edit` |
 
-`tools/list` shows only the tools the token may call. Comment and suggestion tools are not part of this endpoint yet.
+`tools/list` shows only the tools the token may call. Give an agent a `suggest` token when a person should have the last word: everything it writes then waits to be accepted or rejected.
 
 ## Tools
 
@@ -38,6 +40,8 @@ Inputs are JSON Schemas in `tools/list`; the rules are those of the engine's age
 - `search_document`: finds plain text, with a block id, an offset range and the block's hash for each hit.
 - `insert_blocks`: inserts blocks `after` or `before` a block, or at an `index` of a parent.
 - `replace_text`: replaces a range of one text block.
+- `resolve_suggestions`: accepts (`accept: true`) or rejects the pending `suggestions`, by id, in one step. It needs the hash of every block they change.
+- `add_comment`: starts a comment thread on a range of one text block, with `body` as its first comment. See "Suggestions and comments".
 - `slides_outline`, `slides_read`: the document as a deck (a heading at `headingLevel`, default 1, or a horizontal rule starts a slide): each slide's index, title, block ids and whether it has speaker notes, and one slide's blocks with the `expectedBlocks` an update needs. The deck is the document without its pending suggestions; `hasSuggestions: true` marks each slide that has some on its text or blocks. An outline page lists at most 500 block ids in all; a slide with more has its ids cut, with `idsTruncated: true`.
 - `slides_update`: replaces one slide's `title` text, its `body` blocks, or both, in one undoable step. Notes and rules stay; a body block that would start a new slide is refused, and so is clearing the body of a slide without a title (it would join the slide before). A title update works on a slide of any size; a body too large to replace in one update is refused with `too_large` and `field: "body"`, and a title or body with pending suggestions with `suggestions_pending`: they would be lost.
 - `patch_document`: applies a list of engine operations in one step.
@@ -46,6 +50,22 @@ Inputs are JSON Schemas in `tools/list`; the rules are those of the engine's age
 - One `block_<command>` tool for each command of each custom block the server was given (`mcp.blocks`). Its `args` go to the command; the edit it returns is applied like a patch. A command must not change `context.doc`, which is frozen because other calls read it too: one that does fails with `command_failed`.
 
 The chart tools read the CSV, check the spec and draw the chart once before they edit. A chart that does not draw fails with the chart error's own `code` and `message`: `input_too_large`, `too_many_rows`, `too_many_columns`, `too_many_cells`, `cell_too_large`, `unclosed_quote`, `empty_table`, `invalid_spec`, `unsupported_version`, `unknown_column`, `wrong_column_type` or `value_out_of_range`. The CSV is stored in a normal form (comma-separated, line feeds with a closing one, quoted where needed), not as sent. A chart whose data is an attached file (a person attaches one in the chart panel when the data is over the 262,144-character inline limit; the chart keeps its address and fetches it, at most 5 MB, 100,000 rows and 200 columns, served as CSV, tab-separated or plain text, as `application/vnd.ms-excel` (how Windows labels `.csv` files), as `application/octet-stream` (the default of object stores) or with no content type) cannot be read by these tools: `update_chart` with only a `spec` is refused, and `csv`, `tableId` or `source` replaces the file. Exporters (HTML, DOCX, PDF) do not fetch it and show the chart as its title. A chart made from `csv` or `tableId` holds a copy of its data and does not follow the table afterwards; a chart made from `source` follows its table or its address.
+
+### Suggestions and comments
+
+With `suggest: true`, `insert_blocks`, `replace_text` and `patch_document` make their edit a suggestion, as an editor in suggestion mode does. People see it as the agent's, and accept or reject it. The result's `suggestions` lists the ids of the suggestions the edit made or added to.
+
+- Text suggested for removal stays in its block until the suggestion is accepted, and new text goes after it. The later operations of a patch count both, and so do the offsets of the next read.
+- Removing a block needs the hash of every block inside it too, as a direct removal does.
+- What the same agent suggested before and removes again goes for good. What someone else wrote in it does not: it is suggested for removal, and a block with words someone else suggested can't be removed until those are accepted or rejected (`suggestion_unsupported`).
+- Formatting, and changes to the rows, columns and cells of a table, can't be suggested: they fail with `suggestion_unsupported`.
+- `read_document` shows pending suggestions with their ids: the `suggestion` field of a block, and `insertion` and `deletion` marks (`attrs.suggestion`, `attrs.author`) on text. A `comment` mark (`attrs.thread`) shows where a thread is anchored.
+
+`add_comment` keeps the thread in the comment store you give the server, with the agent as its author, and anchors it in the document. It returns the `thread` id. molat-server keeps no threads of its own, so without a store the tool is not listed. Besides the errors of an edit, it can fail with:
+
+- `empty_range`: the range holds no text.
+- `comment_not_stored`: the store refused the comment or did not answer; `details.kind` says why when the store does. Without a `kind` it may have stored the comment all the same, so sending it again can make a second thread. The document did not change.
+- `comment_not_anchored`: the thread `details.thread` is stored, but the text changed in the meantime, so it is not attached to it. Do not repeat it: editors list it with the words it was about.
 
 ### Charts that follow a URL
 
@@ -95,3 +115,5 @@ The shipped `molat-server` serves the endpoint unless it is started with `MOLAT_
 ```ts
 createCollabServer({ ...options, mcp: { blocks: [pollBlock] } }); // `mcp: {}` for the built-in tools only
 ```
+
+`mcp.comments` turns on `add_comment`: a function that gives your `CommentStore` (`@molat/backend`) as one actor sees it, `(actor) => store`. The store sets that actor as the author.

@@ -6,6 +6,7 @@ import { renderImage } from "./image.ts";
 import { renderColumn, renderColumns } from "./columns.ts";
 import { renderToggle } from "./toggle.ts";
 import type { AuthorNames } from "./author-names.ts";
+import { renderFile, renderPlayer } from "./media.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
 import { markSuggestedBlock } from "./suggested-blocks.ts";
@@ -178,6 +179,9 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   table_cell: (_b, d) => ({ dom: element(d, "td") }),
   table_header: (_b, d) => ({ dom: element(d, "th") }),
   image: renderImage,
+  video_player: renderPlayer,
+  audio_player: renderPlayer,
+  file_download: renderFile,
 };
 
 export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {

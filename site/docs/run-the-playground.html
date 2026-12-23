@@ -110,6 +110,7 @@
 <tr><td data-label="Page"><code>editing.html</code></td><td data-label="What it shows">The bare view on the engine, with the document state printed under it. <code>?input=contenteditable</code> or <code>?input=editcontext</code> picks the input mode; the browser tests use this page.</td></tr>
 <tr><td data-label="Page"><code>suggestions.html</code></td><td data-label="What it shows">Suggestion mode. Turn on <em>Suggest changes</em> (<kbd>Ctrl/⌘ Alt S</kbd>) and what you type or delete becomes a suggestion; <kbd>Ctrl/⌘ Alt Enter</kbd> accepts and <kbd>Ctrl/⌘ Alt Backspace</kbd> rejects the one at the caret.</td></tr>
 <tr><td data-label="Page"><code>embeds.html</code></td><td data-label="What it shows">Embeds and link cards. Images load through <code>/image</code> and link cards through <code>/unfurl</code> on molat-server; without the server, or with its images turned off, the page says so and leaves them out.</td></tr>
+<tr><td data-label="Page"><code>?media</code></td><td data-label="What it shows">The demo page with a video, a sound and a file to download in its document. Nothing plays until someone presses play.</td></tr>
 <tr><td data-label="Page"><code>present.html</code></td><td data-label="What it shows">Presentation mode on a demo deck, with a PDF download and a link to the presenter view (<code>presenter.html</code>).</td></tr>
 <tr><td data-label="Page"><code>offline.html</code></td><td data-label="What it shows">A document kept in the browser by <code>@molat/offline</code>. The page itself opens without a network only in a production build, because the service worker is registered there.</td></tr>
 </tbody>
@@ -126,7 +127,7 @@
   npm run token -w @molat/server -- ana playground-welcome edit 3600</pre>
 </div>
 <ul>
-<li>On the demo page, add <code>#token=&lt;token&gt;</code> to the address: an image chosen from the Image popover or pasted is uploaded to the server and inserted.</li>
+<li>On the demo page, add <code>#token=&lt;token&gt;</code> to the address: an image, a video, a sound or a file chosen from the slash menu, or an image pasted, is uploaded to the server and inserted.</li>
 <li>On <code>embeds.html</code>, a token for <code>doc-1</code> in <code>#token=</code> lets link cards unfurl.</li>
 </ul>
 <p class="note">The token stays in the address fragment, so it never reaches a server log.</p>
