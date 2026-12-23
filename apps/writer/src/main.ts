@@ -1,7 +1,7 @@
 // Molat Writer: an agent drafts with you, rewrites on request, and checks the document with suggestions.
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatEditor, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatToolbar } from "@molat/elements";
+import type { MolatEditor, MolatLinkPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, findSuggestions, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
@@ -57,6 +57,8 @@ element.controller = editor;
 
 const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 byId<MolatToolbar>("toolbar").controller = editor;
+byId<MolatLinkPopover>("links").controller = editor;
+byId<MolatTableMenu>("table-menu").controller = editor;
 byId<MolatSuggestionsPanel>("panel").controller = editor;
 const streamStatus = byId<MolatStreamStatus>("stream-status");
 streamStatus.controller = editor;

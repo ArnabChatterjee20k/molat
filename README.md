@@ -21,7 +21,7 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 - **Web components.** The editor UI (`<molat-toolbar>`, `<molat-slash-menu>`, `<molat-bubble-menu>`, `<molat-link-popover>`, `<molat-table-menu>`) is built on [ui-sdk](https://ui-sdk.dev). Custom elements work in plain HTML and inside any framework, so there are no per-framework wrapper packages.
 - **Built for agents.** Every block has a stable ID, every change is a transaction attributed to an actor, and undo is per actor: undoing your own edits leaves what an agent wrote in place.
 - **Collaboration and offline.** Documents sync through Yjs. Edits made offline are kept in IndexedDB and sent when the connection comes back, with one connection shared across tabs.
-- **Your backend or ours.** The editor states what it needs from a backend as a few small contracts in `@molat/backend`. The goal is that you can use `molat-server` (Postgres and any S3-compatible store) or connect your own: Appwrite, a REST API, a server in Go, or nothing at all. The contracts are written; the adapters are in progress. See [docs/backend](docs/backend/README.md).
+- **Your backend or ours.** The editor states what it needs from a backend as a few small contracts in `@molat/backend`. The goal is that you can use `molat-server` (Postgres and any S3-compatible store) or connect your own: Appwrite, a REST API, a server in Go, or nothing at all. `connectBackend` puts any of them behind the editor: see [Connect a backend](#connect-a-backend).
 
 ### Packages
 
@@ -30,7 +30,7 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 | [`@molat/engine`](packages/engine) | Document model, operations, commands and undo. No DOM. |
 | [`@molat/view`](packages/view) | Renders a document to the DOM, maps the selection and handles input, including IME composition. |
 | [`@molat/elements`](packages/elements) | The toolbar, menus and popovers as custom elements. |
-| [`@molat/sync`](packages/sync) | Keeps a Molat document and a Yjs document in step, with presence and remote cursors. |
+| [`@molat/sync`](packages/sync) | Keeps a Molat document and a Yjs document in step, with presence and remote cursors, and connects a backend to the editor. |
 | [`@molat/offline`](packages/offline) | Offline-first sync: IndexedDB storage and a reconnecting connection shared by every tab. |
 | [`@molat/backend`](packages/backend) | Types for the backend contracts: documents, updates, presence, identity. |
 | [`@molat/embeds`](packages/embeds) | Paste a link, get an embed: YouTube, tweets and more, with a server-side link preview handler. |
@@ -60,6 +60,22 @@ docker compose -f deploy/compose/docker-compose.yml up
 ```
 
 Every port binds to `127.0.0.1` by default. Set `MOLAT_AUTH_SECRET` before you expose the server.
+
+## Connect a backend
+
+One call puts your backend behind `<molat-editor>`: it opens the document, sends or saves every edit, and makes the editor read-only for people who may not edit.
+
+```ts
+import "@molat/elements";
+import { createMolatBackend } from "@molat/backend-molat"; // or a Backend of your own
+import { connectBackend } from "@molat/sync/backend";
+
+const backend = createMolatBackend({ url: "wss://collab.example.com", identity: { actor: { kind: "user", id: user.id }, token: fetchMolatToken } });
+const opened = await connectBackend(backend, "my-document", document.querySelector("molat-editor")!);
+document.querySelector("molat-toolbar")!.controller = opened.editor;
+```
+
+With no server, `const backend: Backend = { identity: { actor: { kind: "user", id: "me" } } }` keeps the document in the browser. [Connect a backend to the editor](docs/backend/connect.md) covers sync status, conflicts and closing, and [docs/backend](docs/backend/README.md) how to write a backend of your own.
 
 ## Give it to your coding agent
 
