@@ -49,6 +49,7 @@ molat-server has an MCP endpoint for each document, so you can edit while people
 
 - `tools/list` shows the tools your token may use.
 - Read before you edit. `read_document` and `search_document` return each block's `hash`. Pass those hashes in `expectedBlocks` with every edit; on `version_conflict`, read again and retry.
+- Pass `suggest: true` to propose an edit that a person accepts or rejects. With a `suggest` token it is the only way to edit.
 - `not_saved` means the edit was made and the server will store it later. Do not repeat it.
 - `document_unavailable` means part of your edit may be in the document. Read it again before you retry.
 
