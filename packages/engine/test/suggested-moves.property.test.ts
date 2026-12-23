@@ -270,10 +270,11 @@ function check(original: Doc, edits: readonly Edit[], picks: readonly number[], 
 }
 
 describe("suggested moves (property)", () => {
-  it("accepting everything gives the edits made directly, and rejecting everything the original, at once or one by one, in any order", () => {
+  // The parts share the runs, so each has a time limit of its own.
+  it.each([1, 2])("accepting everything gives the edits made directly, and rejecting everything the original, at once or one by one, in any order, part %s", () => {
     fc.assert(
       fc.property(docArb, fc.array(editArb, { maxLength: 8 }), fc.array(fc.nat(), { maxLength: 20 }), fc.array(fc.boolean(), { minLength: 1, maxLength: 20 }), check),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 2) },
     );
   });
 

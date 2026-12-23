@@ -178,10 +178,13 @@ function makeEdit(editor: Editor, { kind, at, size, target }: { kind: (typeof ki
 }
 
 describe("two editors in suggestion mode", () => {
+  // The two parts of each share the runs, so each has a time limit of its own.
   it.each([
-    ["with no schema", undefined],
-    ["with the default schema", defaultSchemaSpec],
-  ])("%s: each editor equals its Y.Doc after every edit and delivery, and both end the same", (_, schema) => {
+    ["with no schema", 1, undefined],
+    ["with no schema", 2, undefined],
+    ["with the default schema", 1, defaultSchemaSpec],
+    ["with the default schema", 2, defaultSchemaSpec],
+  ])("%s: each editor equals its Y.Doc after every edit and delivery, and both end the same, part %s", (_, _part, schema) => {
     fc.assert(
       fc.property(fc.array(edit, { maxLength: 30 }), (edits) => {
         const pair = new Pair([p("a", "hello a"), p("b", "hello b"), { id: "q", type: "blockquote", children: [p("q1", "quote")] }], schema);
@@ -199,7 +202,7 @@ describe("two editors in suggestion mode", () => {
         pair.expectEditorsMatch();
         expect(pair.sides[1].editor.doc).toEqual(pair.sides[0].editor.doc);
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 2) },
     );
   });
 });
