@@ -202,8 +202,9 @@ describe("suggestion typing at length", () => {
     // Then a suggested deletion of the seed text, which comes after all of them in the text.
     run(a.editor, "deleteSelection", undefined, at("p", typed, typed + 4));
     expect(reviewMarksOf(a.ydoc).length).toBeGreaterThan(typed);
-    // Delivered as one update: one read of the text on Ben's side.
-    Y.applyUpdate(b.ydoc, Y.mergeUpdates(a.outbox.splice(0)), network);
+    // Delivered as one update: one read of the text on Ben's side. (Yjs takes seconds to merge this many updates.)
+    a.outbox.length = 0;
+    Y.applyUpdate(b.ydoc, Y.encodeStateAsUpdate(a.ydoc, Y.encodeStateVector(b.ydoc)), network);
     const doc = inStep(a, b);
     const [suggestion] = findSuggestions(doc);
     const marks = reviewMarksByChar(doc, "p");
