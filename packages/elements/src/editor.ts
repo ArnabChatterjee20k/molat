@@ -1,5 +1,21 @@
-import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
-import { mountView, type AuthorNames, type EditorView, type PasteLoss, type ViewOptions } from "@molat/view";
+import {
+  createEditor,
+  createSchema,
+  findUnknownContent,
+  type Doc,
+  type Editor,
+  type EditorChange,
+  type EditorController,
+  type Schema,
+  type SchemaSpec,
+} from "@molat/engine";
+import {
+  mountView,
+  type AuthorNames,
+  type EditorView,
+  type PasteLoss,
+  type ViewOptions,
+} from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
 import { pasteSchema, readPastedHtml, readPastedText } from "./paste-html.ts";
