@@ -38,6 +38,7 @@ import {
   spendWork,
   stated,
   subtreeIds,
+  replayBothWays,
   withReplayLimits,
 } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
@@ -3270,6 +3271,58 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   // The caret goes around the same changes on every path, or it could end up beside different text (#1100).
   const later = withoutCancelled(logged, false);
   if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+  return replayBothWays(REPLAY_WORK_LIMIT, () => replayAffected(state, actor, mode, options, step, own, later, conflict, path), (plain, kept) => kept.ok && (!plain.ok || takesMoreOfOwnText(state.doc, plain.value.state.doc, kept.value.state.doc, own)));
+}
+
+/**
+ * Whether one result of taking a step back is the other with more of the step's own text gone,
+ * and nothing else changed: the same lines in the same order, and in each the same letters in the
+ * same order, except for letters that the step put in and that the first result hadn't taken yet.
+ */
+function takesMoreOfOwnText(before: Doc, plain: Doc, kept: Doc, own: readonly ChainLink[]): boolean {
+  const lines = [...textBlocks(plain)];
+  const keptLines = [...textBlocks(kept)];
+  if (lines.length !== keptLines.length) return false;
+  const letters = lettersOf(own);
+  const count = (doc: Doc, sign: 1 | -1) => {
+    for (const { content } of textBlocks(doc)) for (const letter of contentText(content ?? [])) if (letters.has(letter)) letters.set(letter, letters.get(letter)! + sign);
+  };
+  // What the first result took out already can't be taken out again.
+  count(before, -1);
+  count(plain, 1);
+  let isLess = false;
+  for (const [i, line] of lines.entries()) {
+    if (line.id !== keptLines[i]!.id) return false;
+    const text = contentText(line.content ?? []);
+    const left = contentText(keptLines[i]!.content ?? []);
+    if (text === left) continue;
+    let at = 0;
+    for (const letter of text) {
+      if (left.startsWith(letter, at)) at += letter.length;
+      else {
+        const own = letters.get(letter) ?? 0;
+        if (own <= 0) return false;
+        letters.set(letter, own - 1);
+        isLess = true;
+      }
+    }
+    if (at !== left.length) return false;
+  }
+  return isLess;
+}
+
+/** Undoes or redoes a step that later changes touched. */
+function replayAffected(
+  state: EditorState,
+  actor: Actor,
+  mode: "undo" | "redo",
+  options: ApplyOptions,
+  step: HistoryStep,
+  own: readonly ChainLink[],
+  later: readonly ChainLink[],
+  conflict: (cause: MolatError) => Result<never>,
+  path: "auto" | "mapped" | "shortened",
+): Result<AppliedTransaction> {
   if (path === "mapped") return replayThrough(state, actor, mode, options, step, own, later, conflict, path);
   if (path === "shortened") return replayThrough(state, actor, mode, options, step, own, withoutCancelled(later, true), conflict, "auto");
   const isLong = later.reduce((count, link) => count + (link.mirror === undefined ? 0 : 1), 0) > MAPPED_RETURNS_LIMIT;

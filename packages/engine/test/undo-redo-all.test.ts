@@ -99,6 +99,12 @@ function runEdit(session: Session, who: Actor, { command, line, from, to, isRang
   session.run(who, command[0], command[1], 1000);
 }
 
+/** Reads a step like "Ann types 'xy' at 3", "Ben deletes 0-4" or "Ann undoes". */
+function stepOf(text: string): { who: string; type?: string; from: number; to: number; isUndo: boolean } {
+  const [, who, , typed, at, until, from, to] = /^(Ann|Ben) (undoes|types '(.*)' (?:at|over) (\d+)(?:-(\d+))?|deletes (\d+)-(\d+))$/.exec(text)!;
+  return { who: who!, ...(typed === undefined ? {} : { type: typed }), from: Number(at ?? from ?? 0), to: Number(until ?? at ?? to ?? 0), isUndo: text.endsWith("undoes") };
+}
+
 describe("undoing everything and redoing it", () => {
   it("gives back 300 short lines in time", () => {
     const session = new Session();
@@ -451,6 +457,36 @@ describe("changes that were taken back", () => {
         session.state = result.value.state;
       }
       expect(linesOf(session.state).map(textOf), path).toEqual([start]);
+    }
+  });
+
+  // Someone types inside or beside text that came back, or deletes more around it, before the rest is undone.
+  it.each([
+    { name: "Ben typed inside text of Ann's that came back", start: "Buy milk today", steps: ["Ann types 'Please ' at 0", "Ben deletes 0-7", "Ann deletes 0-9", "Ben undoes", "Ben types 'xx' at 4", "Ann undoes", "Ben undoes", "Ann undoes"], end: "Buy milk today" },
+    { name: "Ben typed right after text of Ann's that came back", start: "Buy milk", steps: ["Ann types 'Please ' at 0", "Ben deletes 0-7", "Ann deletes 0-4", "Ben undoes", "Ben types '!' at 6", "Ann undoes", "Ann undoes"], end: "!Buy milk" },
+    { name: "Ben took back what he typed there", start: "Buy milk", steps: ["Ann types 'Please ' at 0", "Ben deletes 0-7", "Ann deletes 0-4", "Ben undoes", "Ben types '!' at 6", "Ann undoes", "Ben undoes", "Ann undoes"], end: "Buy milk" },
+    { name: "Ann typed inside her own text that came back", start: "Buy milk", steps: ["Ann types 'Please ' at 0", "Ann deletes 0-7", "Ben deletes 0-4", "Ann undoes", "Ann types '!' at 3", "Ben undoes", "Ann undoes", "Ann undoes"], end: "Buy milk" },
+    { name: "Ann typed inside Ben's text that came back", start: "ABCD", steps: ["Ben types 'cd' at 3", "Ann deletes 3-5", "Ben deletes 0-1", "Ben deletes 2-3", "Ann undoes", "Ann types 'ef' at 3", "Ben undoes", "Ben undoes", "Ben undoes"], end: "ABCefD" },
+    { name: "nobody typed in between", start: "ABCD", steps: ["Ben deletes 1-2", "Ben deletes 2-3", "Ann types 'ab' at 1", "Ann deletes 0-3", "Ann deletes 0-1", "Ben undoes", "Ben undoes", "Ann undoes", "Ann undoes", "Ann undoes"], end: "ABCD" },
+    { name: "Ann typed over what she typed", start: "ABCD", steps: ["Ben deletes 1-3", "Ann types 'a' over 1-2", "Ann types 'b' over 0-2", "Ben undoes", "Ben deletes 1-3", "Ann undoes", "Ben undoes", "Ann undoes"], end: "AaBCDb", shortened: "ABCDb" },
+  ])("undoes every step where $name", ({ start, steps, end, shortened = end }) => {
+    for (const path of ["auto", "mapped", "shortened"] as const) {
+      const session = new Session([paragraph("p", start)]);
+      for (const text of steps) {
+        const { who, type, from, to, isUndo } = stepOf(text);
+        const actor = who === "Ann" ? ann : ben;
+        session.time += 5000;
+        if (isUndo) {
+          const result = replay(session.state, actor, "undo", { time: session.time }, path);
+          if (!result.ok) throw new Error(`${path}, ${text}: ${result.error.message}`);
+          session.state = result.value.state;
+          continue;
+        }
+        session.caret(actor, "p", from, to);
+        if (type === undefined) session.run(actor, "deleteBackward", undefined, 1000);
+        else session.run(actor, "insertText", { text: type }, 1000);
+      }
+      expect(linesOf(session.state).map(textOf), path).toEqual([path === "shortened" ? shortened : end]);
     }
   });
 
