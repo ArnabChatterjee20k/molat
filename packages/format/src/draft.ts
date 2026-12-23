@@ -335,14 +335,17 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
   const result: Draft[] = [];
   for (const read of drafts) {
     const draft = read.asText && !fitsSchema(read, allowed, schema) ? { ...read.asText, ...(read.id !== undefined ? { id: read.id } : {}), ...(read.suggestion ? { suggestion: read.suggestion } : {}) } : read;
-    for (const fitted of fitBlock(draft, schema)) {
+    for (const fitted of fitBlock(draft, allowed, schema)) {
       if (allowed === null || allowed.includes(fitted.type) || !own(schema.blocks, fitted.type)) {
         result.push(fitted);
         continue;
       }
       // A column outside its layout, as in a copy of part of one, is just its blocks.
-      const wrapper = fitted.type === COLUMN ? undefined : allowed.find((type) => own(schema.blocks, type)?.kind === "container" && own(schema.blocks, type)?.children?.includes(fitted.type));
-      if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, schema));
+      const wrappers = fitted.type === COLUMN ? [] : wrappersOf(fitted.type, allowed, schema);
+      const wrapper = wrappers.find((type) => !lacksAttr(undefined, own(schema.blocks, type)?.attrs));
+      if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, allowed, schema));
+      // Only a container that itself lacks an attr can hold it: used, so the text stays and loading the document names the block.
+      else if (wrappers[0] && !hasPlace(fitted, allowed, schema)) result.push({ type: wrappers[0], children: [fitted] });
       else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
       else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {
         result.push({ ...fitted, type: schema.defaultBlock, attrs: {}, content: fitInlines(fitted.content, own(schema.blocks, schema.defaultBlock)!, schema) });
@@ -350,6 +353,19 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
     }
   }
   return result;
+}
+
+/** The containers among `allowed` that can hold a block of `type`. */
+function wrappersOf(type: string, allowed: readonly string[], schema: SchemaSpec): string[] {
+  return allowed.filter((name) => own(schema.blocks, name)?.kind === "container" && own(schema.blocks, name)?.children?.includes(type));
+}
+
+/** Whether a fitted draft can go where `allowed` are the types accepted, as it is, wrapped or as a default block, with nothing it says lost. */
+function hasPlace(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): boolean {
+  if (allowed === null || allowed.includes(draft.type) || !own(schema.blocks, draft.type)) return true;
+  if (wrappersOf(draft.type, allowed, schema).some((type) => !lacksAttr(undefined, own(schema.blocks, type)?.attrs))) return true;
+  if (!draft.content) return false;
+  return draft.content.length === 0 || (allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text");
 }
 
 /**
@@ -366,8 +382,8 @@ function fitsSchema(draft: Draft, allowed: readonly string[] | null, schema: Sch
   return Object.entries(draft.attrs ?? {}).every(([name, value]) => isJson(value) && (own(spec.attrs, name)?.validate?.(value) ?? true));
 }
 
-/** One draft made to fit the schema; zero or several drafts when its type had to be dropped or unwrapped. */
-function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
+/** One draft made to fit the schema, in a parent that accepts `allowed` (null: anything); zero or several drafts when its type had to be dropped or unwrapped. */
+function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
   if (hasUnsafeUrl(draft.attrs)) return [];
   const spec = own(schema.blocks, draft.type);
@@ -377,6 +393,14 @@ function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
   if (draft.suggestion) fitted.suggestion = draft.suggestion;
   const attrs = fitAttrs(draft.attrs, spec?.attrs);
   if (attrs) fitted.attrs = attrs;
+  if (spec && !attrs && !fitted.extra && lacksAttr(attrs, spec.attrs)) {
+    // The engine refuses such a block, and it says nothing: what it holds takes its place. One with other attrs or
+    // `extra`, or whose content the parent can't take, is kept, so nothing is lost unseen: loading the document says what is wrong.
+    const held = draft.children
+      ? draft.children.flatMap((child) => fitBlock(child, allowed, schema))
+      : draft.content && draft.type !== schema.defaultBlock ? fitBlock({ type: schema.defaultBlock, content: draft.content }, allowed, schema) : [];
+    if (held.every((child) => hasPlace(child, allowed, schema))) return held;
+  }
   if (!spec) {
     // A type the schema doesn't know is kept as it is, in the shape it was read in.
     if (draft.content) fitted.content = fitInlines(draft.content, anyContent, schema);
@@ -411,6 +435,15 @@ function textOf(drafts: readonly Draft[], spec: BlockSpec, schema: SchemaSpec): 
   return parts.flatMap((part, i) => (i === 0 ? part : [canBreak ? { type: "hard_break" } : { text: " " }, ...part]));
 }
 
+/** Whether an attr that `specs` requires (it has no default) is missing or not valid: the engine refuses what lacks one. */
+export function lacksAttr(attrs: Readonly<Record<string, JsonValue>> | undefined, specs: Readonly<Record<string, AttrSpec>> = {}): boolean {
+  return Object.entries(specs).some(([name, spec]) => {
+    if (spec.default !== undefined) return false;
+    const value = own(attrs, name);
+    return value === undefined || spec.validate?.(value) === false;
+  });
+}
+
 /** The attrs that fit: known ones with a valid value that is not the default, and the ones the schema doesn't know, kept as they are. */
 function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attrs"] | undefined {
   if (!attrs) return undefined;
@@ -428,10 +461,12 @@ function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attr
 
 /**
  * Inline content that fits a block of `spec` (anyContent inside a block of unknown type). Atoms
- * and marks the schema doesn't know are kept as they are; known ones the block doesn't allow are dropped.
+ * and marks the schema doesn't know are kept as they are; known ones the block doesn't allow are dropped. In a
+ * block of unknown type the engine checks no attrs, so all but unsafe URLs stay as written.
  */
 function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaSpec): Inline[] {
   const fitted: Inline[] = [];
+  const isUnknownBlock = spec === anyContent;
   for (const inline of withRunExtras(inlines)) {
     const marks = fitMarks(inline.marks ?? [], spec, schema);
     if (isTextRun(inline)) {
@@ -440,7 +475,11 @@ function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaS
     }
     const atomSpec = own(schema.atoms, inline.type);
     if (hasUnsafeUrl(inline.attrs) || (atomSpec && spec.atoms && !spec.atoms.includes(inline.type))) continue;
-    const attrs = fitAttrs(inline.attrs as Draft["attrs"], atomSpec?.attrs);
+    const attrs = fitAttrs(inline.attrs as Draft["attrs"], isUnknownBlock ? undefined : atomSpec?.attrs);
+    if (!isUnknownBlock && lacksAttr(attrs, atomSpec?.attrs)) {
+      if (typeof attrs?.label === "string" && attrs.label) fitted.push(withMarks({ text: attrs.label }, marks));
+      continue;
+    }
     fitted.push(withExtra(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks), inline.extra));
   }
   return normalizeInlines(fitted);
@@ -470,7 +509,8 @@ function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): 
   for (const m of marks) {
     const markSpec = own(schema.marks, m.type);
     if (hasUnsafeUrl(m.attrs) || (markSpec && spec.marks && !spec.marks.includes(m.type))) continue;
-    const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec?.attrs);
+    const attrs = fitAttrs(m.attrs as Draft["attrs"], spec === anyContent ? undefined : markSpec?.attrs);
+    if (spec !== anyContent && lacksAttr(attrs, markSpec?.attrs)) continue;
     const fitted = withExtra<Mark>(attrs ? { type: m.type, attrs } : { type: m.type }, m.extra);
     const sameType = byType.get(m.type) ?? [];
     byType.set(m.type, !markSpec || markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);
