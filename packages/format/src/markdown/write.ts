@@ -176,8 +176,7 @@ class MarkdownWriter {
       }
       case "code_block": {
         const code = block.content!.map((inline) => (isTextRun(inline) ? inline.text : "")).join("");
-        const longestRun = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
-        const fence = "`".repeat(Math.max(3, longestRun + 1));
+        const fence = fenceAround(code);
         const language = typeof block.attrs?.language === "string" ? escapeReferences(block.attrs.language.replace(/\\/g, "\\\\")) : "";
         return [joinSpace(`${fence}${language}`, id), ...(code === "" ? [] : code.split("\n")), fence];
       }
@@ -297,8 +296,7 @@ class MarkdownWriter {
       const isPlainText = block.content.every((inline) => isTextRun(inline) && !inline.marks?.length && !hasAttrs(inline.extra));
       const text = isPlainText ? block.content.map((inline) => (inline as { text: string }).text).join("") : "";
       if (text.includes("\n")) {
-        const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-        const fence = "`".repeat(Math.max(3, longestRun + 1));
+        const fence = fenceAround(text);
         return [`${head} -->`, fence, ...text.split("\n"), fence, close];
       }
       const body = block.content.length ? asParagraph(writeInline(block.content, "block", false, this.writesReviewMarkup).split("\n")) : [];
@@ -626,6 +624,13 @@ function keepEdgeSpaces(text: string): string {
       return result;
     })
     .join("\n");
+}
+
+/** The fence of a code block that holds `text`: longer than any run of backticks in it. */
+function fenceAround(text: string): string {
+  let longestRun = 0;
+  for (const [run] of text.matchAll(/`+/g)) longestRun = Math.max(longestRun, run.length);
+  return "`".repeat(Math.max(3, longestRun + 1));
 }
 
 /** A `\` right before a `|`, which no code span in a table cell can hold: the cell would end there. */

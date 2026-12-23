@@ -136,6 +136,14 @@ test("200 KB of spaced `#` as code in a table cell is written within the time bu
   expect(timeFastest(() => toMarkdown(doc(table))).ms).toBeLessThan(timeBudgetMs());
 });
 
+test("code with 200,000 runs of backticks is written, as a code block and in the fallback syntax", () => {
+  const text = "`a".repeat(200_000);
+  for (const attrs of [undefined, { other: 1 }]) {
+    const d: Doc = { blocks: [{ id: "c1", type: "code_block", ...(attrs ? { attrs } : {}), content: [{ text: `${text}\n` }] }] };
+    expect(toMarkdown(d)).toContain(`\`\`\`\n${text}\n`);
+  }
+});
+
 // Characters and short texts that make or end Markdown, in runs that meet each other.
 const pieces = ["*", "_", "~", "`", "[", "]", "(", ")", "!", "|", ":", "-", "+", "=", "#", ">", "<", "\\", "{", "}", "&", " ", " ", "a", "b1", "1.", "2)", "[ ]", "[x]", "---", "===", "```", "~~~", "](u)", "[a]:", "http://a.b", "&amp;", "{++", "++}", "<b>", "/", '"', "\t", "é", "😀", "."];
 const marks: Mark[] = [
