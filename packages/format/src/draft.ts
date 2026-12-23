@@ -386,7 +386,13 @@ function fitsSchema(draft: Draft, allowed: readonly string[] | null, schema: Sch
 /** One draft made to fit the schema, in a parent that accepts `allowed` (null: anything); zero or several drafts when its type had to be dropped or unwrapped. */
 function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
-  if (hasUnsafeUrl(draft.attrs)) return [];
+  if (hasUnsafeUrl(draft.attrs)) {
+    const caption = draft.type === "image" ? own(draft.attrs, "caption") : undefined;
+    if (typeof caption !== "string" || !caption.trim()) return [];
+    // An image we refuse still leaves its caption.
+    const held = fitBlock({ type: schema.defaultBlock, content: [{ text: caption }] }, allowed, schema);
+    return held.every((child) => hasPlace(child, allowed, schema)) ? held : [];
+  }
   const spec = own(schema.blocks, draft.type);
   const fitted: Draft = { type: draft.type };
   if (draft.id !== undefined) fitted.id = draft.id;

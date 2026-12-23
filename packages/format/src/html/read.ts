@@ -233,8 +233,8 @@ class HtmlReader {
   }
 
   /**
-   * What a `<figure>` holds: one image with its caption and place, else its blocks in order. A caption that is
-   * more than lines of text follows the image as blocks. Each child is read once, however deep figures nest.
+   * What a `<figure>` holds: one image with its caption and place, else its blocks in order. A caption the attr can't
+   * hold (a list, a link, a mention), or a second one, follows the image as blocks. Each child is read once, however deep figures nest.
    */
   private figure(element: Element, marks: readonly Mark[]): Draft[] {
     const at = element.children.findIndex((node) => isTag(node) && node.name === "figcaption");
@@ -245,9 +245,10 @@ class HtmlReader {
     if (before.length + after.length !== 1 || image?.type !== "image") return at < 0 ? before : before.concat(caption, after);
     const align = alignOf(parseStyle(element.attribs.style)["text-align"]) ?? /(?:^|[\s-])align-?(left|center|right)(?!\S)/.exec(element.attribs.class ?? "")?.[1];
     if (align) image.attrs = { ...image.attrs, align };
-    if (!caption.every((draft) => draft.type === "paragraph")) return before.concat(caption, after);
-    const text = caption.map((draft) => textOf(draft.content ?? [])).join(" ");
-    if (text.trim()) image.attrs = { ...image.attrs, caption: text };
+    const text = caption.map((draft) => (draft.content ?? []).map((inline) => ("text" in inline ? inline.text : " ")).join("")).join(" ");
+    if (!text.trim() && caption.every(isPlainLine)) return [image];
+    if (!caption.every(isPlainLine) || image.attrs?.caption !== undefined) return [image, ...caption];
+    image.attrs = { ...image.attrs, caption: text };
     return [image];
   }
 
@@ -644,8 +645,9 @@ function attrsFromTag(type: string, element: Element): { attrs?: Record<string, 
 }
 
 /** Inlines as the text of a caption, which has no formatting. */
-function textOf(inlines: readonly Inline[]): string {
-  return inlines.map((inline) => ("text" in inline ? inline.text : inline.type === "hard_break" ? " " : typeof inline.attrs?.label === "string" ? inline.attrs.label : "")).join("");
+/** Whether a block is a paragraph that plain text can stand for: no links, and nothing inline but line breaks. */
+function isPlainLine({ type, content = [] }: Draft): boolean {
+  return type === "paragraph" && content.every((inline) => ("text" in inline || inline.type === "hard_break") && !inline.marks?.some((mark) => mark.type === "link"));
 }
 
 /** Whether a `<br>` is one a browser adds to what it copies, which is no line break of the text. */

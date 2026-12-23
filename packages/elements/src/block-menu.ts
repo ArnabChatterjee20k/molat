@@ -82,6 +82,8 @@ export function blockWithOptions(doc: Doc, selection: Selection): { readonly blo
 const BUTTON_SIZE = 28;
 /** How far the button sits from the block's top and end edges. */
 const INSET = 6;
+/** A picture smaller than this has the button beside it, where it doesn't cover the picture's handles. */
+const ROOM_FOR_BUTTON = 88;
 /** Frames the menu waits for a block it can't measure before it stays hidden until the next change. */
 const MAX_UNMEASURED_FRAMES = 3;
 
@@ -226,6 +228,18 @@ export class MolatBlockMenu extends EditorElement {
     return true;
   }
 
+  /** Whether the selection is nearer to this menu's block than to a table: an image in a cell, not a callout around the table. */
+  get isWithinTable(): boolean {
+    if (!this.controller || !this.#current) return false;
+    const { doc, selection } = this.controller;
+    let id: BlockId | null | undefined = selection.kind === "text" ? selection.head.blockId : selection.blockIds[0];
+    for (; id != null; id = findPlace(doc, id)?.parentId) {
+      if (id === this.#current.block.id) return true;
+      if (findBlock(doc, id)?.type === "table") return false;
+    }
+    return false;
+  }
+
   #menu(): MenuElement {
     return this.querySelector("ui-menu") as MenuElement;
   }
@@ -304,7 +318,8 @@ export class MolatBlockMenu extends EditorElement {
     this.#anchorBox.hidden = false;
     const end = Math.min(rect.x + rect.width, window.innerWidth);
     this.#anchorBox.dataset.block = block.type;
-    this.#anchorBox.style.left = `${Math.max(0, end - BUTTON_SIZE - INSET)}px`;
+    const isBeside = options.drawnIn !== undefined && Math.min(rect.width, rect.height) < ROOM_FOR_BUTTON && end + INSET + BUTTON_SIZE <= window.innerWidth;
+    this.#anchorBox.style.left = `${isBeside ? end + INSET : Math.max(0, end - BUTTON_SIZE - INSET)}px`;
     this.#anchorBox.style.top = `${rect.y + INSET}px`;
   }
 }

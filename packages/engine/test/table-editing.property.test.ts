@@ -47,6 +47,7 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   },
   insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
+  setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: { note: r.pick(["kept", null]) } }),
   acceptSuggestion: () => ({ suggestion: "s1" }),
   rejectSuggestion: () => ({ suggestion: "s1" }),
   acceptSuggestions: () => ({ suggestions: ["s1"] }),
