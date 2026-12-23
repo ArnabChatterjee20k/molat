@@ -69,7 +69,7 @@
 <p class="breadcrumb">Guides <span aria-hidden="true">/</span> <span>Presentation mode</span></p>
 <div class="page-head">
 <h1>Presentation mode</h1>
-<p class="lede">A document becomes a deck: each top-level heading or horizontal rule starts a slide. The deck follows edits live, so a document and its slides never drift apart.</p>
+<p class="lede">A document becomes a deck: each section heading or horizontal rule starts a slide. The deck follows edits live, so a document and its slides never drift apart.</p>
 </div>
 
 <section id="slides" class="prose">
@@ -78,11 +78,11 @@
 <div class="code-head"><span class="code-label">slides.ts</span><button type="button" class="copy-button" data-copy-target="code-27" data-js-only hidden>Copy</button></div>
 <pre id="code-27">import { toSlides } from &quot;@molat/present&quot;;
 
-const slides = toSlides(doc, { headingLevel: 1, splitOnRule: true, notesType: &quot;notes&quot; });
+const slides = toSlides(doc, { headingLevel: 2, splitOnRule: true, notesType: &quot;notes&quot; });
 <span class="c">// each slide: { index, id, title, body, notes }</span></pre>
 </div>
 <ul>
-<li><code>headingLevel</code> (default 1): headings at this level or above start a slide; deeper ones stay in the body.</li>
+<li><code>headingLevel</code> (1 to 6): headings at this level or above start a slide; deeper ones stay in the body. Left out, it is the highest level that the document has more than once. So a document with one title and several level 2 sections gives a title slide and a slide for each section, and one with several level 1 headings gives a slide for each of those. Set it to 1 to split only at level 1.</li>
 <li><code>splitOnRule</code> (default true): a horizontal rule starts a slide too.</li>
 <li><code>notesType</code> (default <code>"notes"</code>): top-level blocks of this type are speaker notes, never shown on the slide. <code>withSpeakerNotes()</code> adds such a block to a schema.</li>
 <li>Only top-level blocks split, and the audience never gets a blank slide.</li>

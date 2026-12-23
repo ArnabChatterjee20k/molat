@@ -52,6 +52,15 @@ describe("slidesOutline", () => {
     expect(value(slidesOutline(doc, { headingLevel: 2 })).slides.map((slide) => slide.title)).toEqual(["a", "", "c"]);
   });
 
+  it("splits a document with one title at its sections, and says at which level", () => {
+    const { doc } = stateOf(h("t", 1), h("a", 2), p("a1"), h("b", 2));
+    const outline = value(slidesOutline(doc));
+    expect(outline.headingLevel).toBe(2);
+    expect(outline.slides.map((slide) => slide.id)).toEqual(["t", "a", "b"]);
+    expect(value(slidesOutline(doc, { headingLevel: 1 }))).toMatchObject({ headingLevel: 1, total: 1 });
+    expect(value(readSlide(doc, { index: 1 })).body.map((block) => block.id)).toEqual(["a1"]);
+  });
+
   it("pages with from and limit, and refuses bad requests with invalid_request", () => {
     const { doc } = stateOf(h("a", 1), h("b", 1), h("c", 1));
     const first = value(slidesOutline(doc, { limit: 2 }));
@@ -436,5 +445,28 @@ describe("a deck with pending suggestions", () => {
       expect(call().ok).toBe(true);
       expect(timeFastest(call).ms).toBeLessThan(timeBudgetMs());
     }
+  });
+});
+
+describe("planSlideUpdate without a headingLevel", () => {
+  const heading = (level: number, text: string) => ({ type: "heading", attrs: { level }, content: [{ text }] });
+  const one = () => stateOf(h("t", 1), p("x"));
+  const plan = (state: EditorState, index: number, change: Record<string, unknown>) =>
+    planSlideUpdate(state.doc, { index, ...change, expectedBlocks: value(readSlide(state.doc, { index })).expectedBlocks });
+
+  it("refuses body headings that would make the document split at them, unless the level is given", () => {
+    const body = [heading(2, "Pros"), heading(2, "Cons")];
+    const refused = plan(one(), 0, { body });
+    expect(refused.ok ? null : refused.error).toMatchObject({ code: "invalid_request", fix: expect.stringContaining("headingLevel: 1") });
+    expect(value(slidesOutline(update(one(), 0, { body, headingLevel: 1 }).doc, { headingLevel: 1 })).total).toBe(1);
+  });
+
+  it("takes headings below the level, and gives a slide without a title one at the level", () => {
+    const state = stateOf(h("t", 1), h("a", 2), p("a1"), h("b", 2), hr("r"), p("x"));
+    const headings = update(state, 1, { body: [heading(3, "Pros"), heading(3, "Cons")] });
+    expect(value(slidesOutline(headings.doc)).slides.map((slide) => slide.title)).toEqual(["t", "a", "b", ""]);
+    const titled = update(state, 3, { title: "Questions" });
+    expect(value(slidesOutline(titled.doc)).slides.map((slide) => slide.title)).toEqual(["t", "a", "b", "Questions"]);
+    expect(titled.doc.blocks.find((block) => block.content?.[0] && (block.content[0] as { text?: string }).text === "Questions")?.attrs?.level).toBe(2);
   });
 });

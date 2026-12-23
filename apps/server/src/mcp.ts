@@ -339,7 +339,7 @@ const chartSpecSchema = {
 } as const;
 
 const slideOptionsSchema = {
-  headingLevel: { type: "integer", minimum: 1, maximum: 6, description: "Headings at this level or above start a slide. Default 1." },
+  headingLevel: { type: "integer", minimum: 1, maximum: 6, description: "Headings at this level or above start a slide. Default: the highest level the document has more than once, or 1." },
   splitOnRule: { type: "boolean", description: "Whether a horizontal rule starts a slide. Default true." },
   notesType: { type: "string", minLength: 1, maxLength: 100, description: 'Top-level blocks of this type are speaker notes. Default "notes".' },
 } as const;
@@ -602,7 +602,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     {
       name: "slides_outline",
       description:
-        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes. The deck is the document without its pending suggestions; hasSuggestions marks the slides that have some. A page lists at most 500 block ids in all: it ends early (see next), and a slide with more has its ids cut (idsTruncated).",
+        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel or above (by default the highest level the document has more than once; the answer says which) or a horizontal rule starts a slide; blocks of type notes are speaker notes. The deck is the document without its pending suggestions; hasSuggestions marks the slides that have some. A page lists at most 500 block ids in all: it ends early (see next), and a slide with more has its ids cut (idsTruncated).",
       access: "read",
       inputSchema: { type: "object", properties: { ...slideOptionsSchema, from: { type: "integer", minimum: 0, description: "Page: first slide index (the next of the previous page)." }, limit: { type: "integer", minimum: 1, maximum: 500 } } },
       call: (context, args) => {
