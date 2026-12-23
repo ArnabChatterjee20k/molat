@@ -24,6 +24,7 @@ export {
   type MolatHistoryPanelEventMap,
 } from "./history-panel.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
+export type { EditorPeer } from "./peer-carets.ts";
 export {
   MolatPresentation,
   type MolatPresentationEventMap,

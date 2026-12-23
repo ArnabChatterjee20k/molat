@@ -105,9 +105,14 @@ const binding = bindEditor(ydoc, editor, { canWrite: true }); <span class="c">//
 
 const presence = createPresence(awareness, { actor: editor.actor, binding });
 editor.subscribe(() =&gt; presence.setSelection(editor.selection));
-presence.onChange(() =&gt; drawCursors(presence.peers()));</pre>
+presence.onChange(() =&gt; {
+  editorElement.peers = presence.peers().map(({ clientId, actor, color, selection }) =&gt; ({
+    peerId: String(clientId), name: actor.id, color, selection,
+    caret: selection?.kind === &quot;text&quot; ? selection.head : null,
+  }));
+});</pre>
 </div>
-<p><code>createPresence</code> shares this participant's selection over a Yjs awareness. Text points are tied to the text, so cursors move with edits. Each participant gets a colour picked from its actor id unless you pass <code>color</code>.</p>
+<p><code>createPresence</code> shares this participant's selection over a Yjs awareness. Text points are tied to the text, so cursors move with edits. <code>peers</code> of <code>&lt;molat-editor&gt;</code> draws each person's caret, name and selection; <code>connectBackend</code> sets it for you. Each participant gets a colour picked from its actor id unless you pass <code>color</code>.</p>
 </section>
 
 <section id="who" class="prose">
