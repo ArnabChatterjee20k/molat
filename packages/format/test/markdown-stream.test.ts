@@ -251,6 +251,19 @@ describe("createMarkdownStreamReader on hostile input", () => {
     expect(ms).toBeLessThan(budget);
   });
 
+  test.each([
+    ["unclosed fallback openers", "<!-- block:callout -->\n".repeat(22_000)],
+    ["an unclosed comment", "<!--\n" + "a line\n".repeat(72_000)],
+    ["openers and whole comments in turn", "<!-- block:callout -->\n<!--x-->\n".repeat(16_000)],
+    ["a list that code opens and closes in", "- ```\n  x\n  ```\n\n".repeat(28_000)],
+    ["indented code with blank lines", "    a\n\n".repeat(72_000)],
+    ["lines under 95 nested list items", "- ".repeat(95) + "a\n\n" + (" ".repeat(190) + "b\n\n").repeat(2_600)],
+  ])("%s, 500 KB, fails with stream_too_large within budget", (_name, text) => {
+    const { code, ms } = timedFailure(text, 1024);
+    expect(code).toBe("stream_too_large");
+    expect(ms).toBeLessThan(budget);
+  });
+
   test("one 500 KB line of unmatched delimiters, sent one character at a time, fails within budget", () => {
     const { code, ms } = timedFailure("*_[<!--`~".repeat(55_000), 1);
     expect(code).toBe("stream_too_large");
