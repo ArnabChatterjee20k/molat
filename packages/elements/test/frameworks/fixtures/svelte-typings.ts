@@ -3,11 +3,13 @@
 import type {} from "@molat/elements/svelte";
 import type { SvelteHTMLElements } from "svelte/elements";
 import type { Doc, EditorController } from "@molat/engine";
+import type { StreamSession } from "@molat/format";
 
 type EditorProps = SvelteHTMLElements["molat-editor"];
 type PresentationProps = SvelteHTMLElements["molat-presentation"];
 declare const controller: EditorController;
 declare const doc: Doc;
+declare const session: StreamSession;
 
 export const accepted: EditorProps = { controller, docChangeDelay: 200, "onmolat-change": (event) => event.detail.docChanged };
 export const acceptedDoc: EditorProps = { doc, value: "", "onmolat-error": (event) => event.detail.code };
@@ -46,3 +48,8 @@ export const wrongSlideDetail: PresentationProps = {
 };
 // @ts-expect-error a presentation's controller is an EditorController, not a string
 export const wrongPresentationController: PresentationProps = { controller: "nope" };
+
+type StreamStatusProps = SvelteHTMLElements["molat-stream-status"];
+export const acceptedStreamStatus: StreamStatusProps = { controller, session };
+// @ts-expect-error a session comes from startStreamSession, not a string
+export const wrongSession: StreamStatusProps = { session: "nope" };

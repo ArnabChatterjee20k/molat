@@ -51,6 +51,24 @@ async function kindOf(promise: Promise<unknown>): Promise<string> {
 }
 
 describe("createMolatAssetStore", () => {
+  it("removes an upload by its address, and sends the token nowhere else", async () => {
+    let status = 204;
+    const { received, url } = await fakeServer((_request, response) => response.writeHead(status).end());
+    const store = createMolatAssetStore({ url, identity: identity() });
+    const address = `${url}/assets/doc-1/0123456789abcdef0123456789abcdef.png`;
+    await store.remove!(address, context);
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ method: "DELETE", url: "/assets/doc-1/0123456789abcdef0123456789abcdef.png", authorization: "Bearer tok-1" });
+    for (const other of ["https://elsewhere.example/assets/doc-1/a.png", `${url}/assets/doc-2/a.png`, `${url}/assets/doc-1/../doc-2/a.png`, `${url}/collab/doc-1`, "http://", ""]) {
+      expect(await kindOf(store.remove!(other, context)), other).toBe("invalid");
+    }
+    expect(received).toHaveLength(1);
+    for (const [answer, kind] of [[403, "forbidden"], [401, "unauthorized"], [429, "rate-limited"], [503, "unavailable"]] as const) {
+      status = answer;
+      expect(await kindOf(store.remove!(address, context))).toBe(kind);
+    }
+  });
+
   it("posts the bytes with the bearer token and resolves with an absolute address on the server's origin", async () => {
     const { received, url } = await fakeServer((_request, response) => created(response));
     const store = createMolatAssetStore({ url, identity: identity() });

@@ -1,9 +1,10 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
-import { calloutTone, calloutTones, type GridCell, tableGrid, type TableGrid } from "@molat/engine";
+import { calloutTone, calloutTones, type GridCell, imageAlign, imageCaption, tableGrid, type TableGrid } from "@molat/engine";
 import { PdfExportError } from "../errors.ts";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
+import type { LoadedChartFiles } from "@molat/charts";
 import { colors, shifted, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
 import { chartFallbackText, chartPaints, chartPicture, maxChartSvgLength, maxCharts } from "./chart.ts";
 import { rowGroupPieces, type CellContent, type RowGroup } from "./row-group.ts";
@@ -97,6 +98,8 @@ export interface BlockLayoutInput {
   readonly pictureScale?: number;
   /** On a slide, a chart is drawn as wide as the column and this high, in points, with labels to match. By default it keeps its own size. */
   readonly chartHeight?: number;
+  /** The data of charts that keep it in a file. */
+  readonly chartFiles?: LoadedChartFiles;
 }
 
 /** Where blocks go: their left edge, width, the quote bars beside them, and how they are set. */
@@ -158,6 +161,7 @@ const spacing = {
   ruleAround: 0.9,
   imageBefore: 0.4,
   imageAfter: 0.75,
+  captionBefore: 0.4,
   listAfter: 0.65,
   listIndent: 1.7,
   quoteIndent: 1.3,
@@ -234,6 +238,7 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
     }
     case "image":
       layoutImage(block, place, flow, parent);
+      layoutCaption(block, place, flow, parent);
       return;
     case "chart":
       layoutChart(block, place, flow, parent);
@@ -306,8 +311,11 @@ function headingLevel(block: Block): number {
   return typeof level === "number" && level >= 1 && level <= 6 ? Math.floor(level) : 1;
 }
 
+/** Line height of body text, as a multiple of its size. */
+const bodyLineHeight = 1.45;
+
 function bodyStyle(place: Place, size: number): TextBlockStyle {
-  return { size, lineHeight: 1.45, bold: place.isBold, italic: false, mono: false, color: place.color, wrap: "words" };
+  return { size, lineHeight: bodyLineHeight, bold: place.isBold, italic: false, mono: false, color: place.color, wrap: "words" };
 }
 
 function lines(content: readonly Inline[], style: TextBlockStyle, place: Place, flow: Flow): TextLine[] {
@@ -420,7 +428,7 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
         ? { width: givenWidth, height: givenHeight }
         : undefined;
   if (!natural) {
-    layoutPlaceholder(source.kind === "skipped" ? source.reason : "unreadable", alt, undefined, place, flow, parent);
+    layoutPlaceholder(source.kind === "skipped" ? source.reason : "unreadable", alt, undefined, block, place, flow, parent);
     return;
   }
   let width: number;
@@ -433,11 +441,13 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
   width *= pointsPerPixel * share;
   height *= pointsPerPixel * share;
   // Scale down to fit the column, keeping the aspect ratio.
-  const fit = Math.min(1, place.width / width, flow.input.height / height);
+  // The first line of the caption gets room on the same page.
+  const captionRoom = imageCaption(attrs) ? flow.input.fontSize * (spacing.captionBefore + captionScale * bodyLineHeight) : 0;
+  const fit = Math.min(1, place.width / width, (flow.input.height - captionRoom) / height);
   width *= fit;
   height *= fit;
   if (source.kind === "skipped") {
-    layoutPlaceholder(source.reason, alt, { width, height }, place, flow, parent);
+    layoutPlaceholder(source.reason, alt, { width, height }, block, place, flow, parent);
     return;
   }
   const node = child(parent, "Figure", alt);
@@ -445,9 +455,33 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
   pushFragment(flow, place, {
     height,
     before: spacing.imageBefore * size,
-    layers: [{ node, paints: [{ kind: "image", x: place.x, y: 0, width, height, image: source.index, isArtifact: false }] }],
+    layers: [{ node, paints: [{ kind: "image", x: place.x + alignedBy(block, place.width - width), y: 0, width, height, image: source.index, isArtifact: false }] }],
   });
   flow.gap = spacing.imageAfter * size;
+}
+
+/** How far from the left of the column an image's part goes, with `room` to spare beside it. */
+function alignedBy(block: Block, room: number): number {
+  const align = imageAlign(block.attrs);
+  return align === "right" ? room : align === "center" ? room / 2 : 0;
+}
+
+/** Size of a caption's text, as a part of the body text's. */
+const captionScale = 0.88;
+
+/** An image's caption: small lines under it, placed as it is. The first line stays on the image's page. */
+function layoutCaption(block: Block, place: Place, flow: Flow, parent: StructNode): void {
+  const caption = imageCaption(block.attrs);
+  if (!caption) return;
+  const size = flow.input.fontSize;
+  const text = lines([{ text: caption }], { ...bodyStyle(place, size * captionScale), color: colors.muted }, place, flow);
+  const placed = text.map((line) => {
+    const by = alignedBy(block, place.width - line.width);
+    return { ...line, paints: line.paints.map((paint) => (paint.kind === "text" ? { ...paint, x: paint.x + by } : paint)) };
+  });
+  flow.gap = spacing.captionBefore * size;
+  flow.keepNext = true;
+  pushLines(flow, place, placed, child(parent, "P"), { before: 0, after: spacing.imageAfter * size });
 }
 
 /**
@@ -458,7 +492,7 @@ function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode)
   const share = flow.input.pictureScale ?? 1;
   const { chartHeight } = flow.input;
   const space = chartHeight === undefined ? undefined : { width: place.width, height: chartHeight * share };
-  let picture = flow.chartCount < maxCharts ? chartPicture(block, space) : null;
+  let picture = flow.chartCount < maxCharts ? chartPicture(block, space, flow.input.chartFiles) : null;
   if (picture && flow.chartSvgLength + picture.svg.length > maxChartSvgLength) picture = null;
   if (!picture) {
     const text = chartFallbackText(block);
@@ -495,14 +529,15 @@ const placeholderLabels: Readonly<Record<ImageSkipReason, string>> = {
  * A box where an image would be, with its alt text (or why it's missing) inside, tagged as the Figure.
  * It takes the image's size when known, growing to fit its text, and a text-sized box otherwise.
  */
-function layoutPlaceholder(reason: ImageSkipReason, alt: string | undefined, box: { width: number; height: number } | undefined, place: Place, flow: Flow, parent: StructNode): void {
+function layoutPlaceholder(reason: ImageSkipReason, alt: string | undefined, box: { width: number; height: number } | undefined, block: Block, place: Place, flow: Flow, parent: StructNode): void {
   const size = flow.input.fontSize;
   const label = alt ?? placeholderLabels[reason];
   const node = child(parent, "Figure", label);
   const padding = size * 0.75;
   const width = Math.min(place.width, Math.max(box?.width ?? place.width, size * 12));
+  const x = place.x + alignedBy(block, place.width - width);
   const style: TextBlockStyle = { size: size * 0.9, lineHeight: 1.3, bold: false, italic: true, mono: false, color: colors.muted, wrap: "words" };
-  const textLines = layoutLines([{ text: label }], style, place.x + padding, Math.max(width - padding * 2, size * 4), flow.input.fonts);
+  const textLines = layoutLines([{ text: label }], style, x + padding, Math.max(width - padding * 2, size * 4), flow.input.fonts);
   // A long alt text is cut to what fits on one page.
   const room = Math.max(1, Math.floor((flow.input.height - padding * 2) / (style.size * style.lineHeight)));
   const shown = textLines.slice(0, room);
@@ -521,8 +556,8 @@ function layoutPlaceholder(reason: ImageSkipReason, alt: string | undefined, box
       {
         node: null,
         paints: [
-          { kind: "rect", x: place.x, y: 0, width, height, color: colors.codeBackground, isArtifact: true },
-          { kind: "box", x: place.x, y: 0, width, height, lineWidth: 0.75, color: colors.rule, isArtifact: true },
+          { kind: "rect", x, y: 0, width, height, color: colors.codeBackground, isArtifact: true },
+          { kind: "box", x, y: 0, width, height, lineWidth: 0.75, color: colors.rule, isArtifact: true },
         ],
       },
       { node, paints },
