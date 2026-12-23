@@ -3,6 +3,7 @@ import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import type { Actor } from "@molat/engine";
 import { canEdit, type Authorization } from "./auth.ts";
 import { applicableTo, isConflicting } from "./conflicting-update.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
@@ -149,6 +150,9 @@ export class Room {
   private readonly presenceActors = new Map<number, string>();
   /** Each actor's remembered presence ids, oldest first; an actor can only push out its own ids. */
   private readonly actorPresenceIds = new Map<string, Set<number>>();
+  /** The Yjs client id each actor's edits through `edit` are written under, by kind and id. Only the room writes under these. */
+  private readonly writerIds = new Map<string, number>();
+  private readonly ownIds = new Set<number>();
   /** The connection currently sending each presence client id. */
   private readonly presencePeers = new Map<number, Peer>();
   /** Updates not yet stored, each with the lowest sequence number it holds. */
@@ -386,8 +390,10 @@ export class Room {
    * false when the edit is in the room but not stored yet: it is kept and written later. Throws `RoomFailedError` when the
    * room fails on the edit.
    * `change` runs at once, with nothing awaited between the caller reading the document and writing it.
+   * With `actor`, it is written under a Yjs client id of that actor's own, and the actor is present under that id for a
+   * while, so connected editors can tell whose edit it is.
    */
-  async edit(origin: unknown, growth: number, change: (doc: Y.Doc) => void): Promise<{ isApplied: boolean; isSaved: boolean }> {
+  async edit(origin: unknown, growth: number, change: (doc: Y.Doc) => void, actor?: Actor): Promise<{ isApplied: boolean; isSaved: boolean }> {
     if (this.hasFailed) throw new RoomFailedError(this.documentId);
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     const max = this.options.maxDocumentBytes;
@@ -398,7 +404,8 @@ export class Room {
         return { isApplied: false, isSaved: false };
       }
     }
-    this.change(() => change(this.doc));
+    if (actor) this.changeAs(actor, change);
+    else this.change(() => change(this.doc));
     this.applyReady();
     const seq = this.updateSeq;
     try {
@@ -504,7 +511,7 @@ export class Room {
       this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
       return;
     }
-    if (isConflicting(this.doc, decoded.structs)) {
+    if (isConflicting(this.doc, decoded.structs) || this.isWrittenAsRoom(decoded.structs)) {
       logEvent("warn", "update.conflicting", { documentId: this.documentId, actor: peer.authorization.actor });
       this.refuse(peer, "conflicting-update", closeCode.malformedMessage, "change conflicts with the document");
       return;
@@ -553,6 +560,50 @@ export class Room {
         this.applyUpdate(applicableTo(this.doc, update, structs), fromHeld, undefined, row);
       }
     }
+  }
+
+  private changeAs(actor: Actor, change: (doc: Y.Doc) => void): void {
+    const writerId = this.writerIdOf(actor);
+    // Before the edit, so editors know the id when the update arrives.
+    this.showWriter(writerId, actor);
+    const roomId = this.doc.clientID;
+    this.change(() => {
+      this.doc.clientID = writerId;
+      try {
+        change(this.doc);
+      } finally {
+        this.doc.clientID = roomId;
+      }
+    });
+  }
+
+  private writerIdOf({ kind, id }: Actor): number {
+    const key = `${kind}:${id}`;
+    let writerId = this.writerIds.get(key);
+    if (writerId === undefined) {
+      do writerId = new Y.Doc().clientID;
+      while (this.doc.store.clients.has(writerId) || this.awareness.meta.has(writerId) || this.ownIds.has(writerId));
+      this.writerIds.set(key, writerId);
+      this.ownIds.add(writerId);
+    }
+    return writerId;
+  }
+
+  /** Awareness drops the entry by itself about 30 s after the actor's last edit. */
+  private showWriter(writerId: number, actor: Actor): void {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 1);
+    encoding.writeVarUint(encoder, writerId);
+    encoding.writeVarUint(encoder, (this.awareness.meta.get(writerId)?.clock ?? 0) + 1);
+    // The same places a client's state has the actor; `state` is what the editor's presence channel reads.
+    encoding.writeVarString(encoder, JSON.stringify({ actor, molat: { actor }, state: { clientId: writerId } }));
+    awarenessProtocol.applyAwarenessUpdate(this.awareness, encoding.toUint8Array(encoder), this);
+  }
+
+  /** True when `structs` hold something new under an id only this room writes under. */
+  private isWrittenAsRoom(structs: DecodedUpdate["structs"]): boolean {
+    if (this.ownIds.size === 0) return false;
+    return structs.some((struct) => !(struct instanceof Y.Skip) && this.ownIds.has(struct.id.client) && struct.id.clock + struct.length > Y.getState(this.doc.store, struct.id.client));
   }
 
   /** Runs `change` on the document, and stops the room when Yjs could not finish it or its result can't be stored. */
@@ -605,7 +656,7 @@ export class Room {
   private receiveAwareness(peer: Peer, update: Uint8Array): void {
     // Each connection holds at most a few ids, so an honest message (even one echoing every entry the client
     // received) lists at most that many per connection in the room.
-    const entries = awarenessEntries(update, maxPresenceIdsPerConnection * (this.peers.size + 1));
+    const entries = awarenessEntries(update, maxPresenceIdsPerConnection * (this.peers.size + 1) + this.ownIds.size);
     const { actor } = peer.authorization;
     const owned = this.peers.get(peer)!;
     const kept: AwarenessEntry[] = [];
@@ -623,7 +674,7 @@ export class Room {
       const holder = this.presencePeers.get(id);
       const owner = holder?.authorization.actor ?? this.presenceActors.get(id);
       const isNewer = entry.clock > (this.awareness.meta.get(id)?.clock ?? 0);
-      if ((owner !== undefined && owner !== actor) || (holder !== undefined && !isNewer) || entry.state === null) {
+      if (this.ownIds.has(id) || (owner !== undefined && owner !== actor) || (holder !== undefined && !isNewer) || entry.state === null) {
         skipped += 1;
         continue;
       }

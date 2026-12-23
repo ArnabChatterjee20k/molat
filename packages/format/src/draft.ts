@@ -6,6 +6,7 @@ import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
 import { own } from "./own.ts";
+import { append } from "./append.ts";
 
 export interface Draft {
   type: string;
@@ -30,10 +31,11 @@ export interface ReadOptions {
   /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 256 KiB: larger documents should be read in parts, or off the main thread with a larger limit. */
   readonly maxLength?: number;
   /**
-   * Markdown only: the most parsing work to accept, as estimated by one pass over the text (lines, line starts that
-   * are not plain text, and emphasis, link, table and tag delimiters). More is a `too_large` error. Default 120000, about
-   * 150 ms of parsing on a development machine; a 70 KB document with a link or emphasis every few words is under it.
-   * Raise it for input you read off the main thread.
+   * The most parsing work to accept. More is a `too_large` error. For Markdown it is estimated by one pass over the
+   * text (lines, line starts that are not plain text, and emphasis, link, table and tag delimiters); default 120000,
+   * about 150 ms of parsing on a development machine; a 70 KB document with a link or emphasis every few words is
+   * under it. For HTML it is the number of elements (each with the marks around it), attributes, comments and pieces of
+   * text, and there is no default: set it along with a larger `maxLength`. Raise it for input you read off the main thread.
    */
   readonly maxWork?: number;
   /**
@@ -285,7 +287,7 @@ function withReviewMarksChecked(drafts: readonly Draft[], keep: boolean): void {
         return marks.length ? ({ ...rest, marks } as Inline) : (rest as Inline);
       });
     }
-    if (draft.children) stack.push(...draft.children);
+    if (draft.children) append(stack, draft.children);
   }
 }
 
@@ -342,10 +344,10 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
       }
       const wrappers = wrappersOf(fitted.type, allowed, schema);
       const wrapper = wrappers.find((type) => !lacksAttr(undefined, own(schema.blocks, type)?.attrs));
-      if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, allowed, schema));
+      if (wrapper) append(result, fitBlock({ type: wrapper, children: [fitted] }, allowed, schema));
       // Only a container that itself lacks an attr can hold it: used, so the text stays and loading the document names the block.
       else if (wrappers[0] && !hasPlace(fitted, allowed, schema)) result.push({ type: wrappers[0], children: [fitted] });
-      else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
+      else if (fitted.children) append(result, fitBlocks(fitted.children, allowed, schema));
       else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {
         result.push({ ...fitted, type: schema.defaultBlock, attrs: {}, content: fitInlines(fitted.content, own(schema.blocks, schema.defaultBlock)!, schema) });
       }
@@ -384,7 +386,13 @@ function fitsSchema(draft: Draft, allowed: readonly string[] | null, schema: Sch
 /** One draft made to fit the schema, in a parent that accepts `allowed` (null: anything); zero or several drafts when its type had to be dropped or unwrapped. */
 function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
-  if (hasUnsafeUrl(draft.attrs)) return [];
+  if (hasUnsafeUrl(draft.attrs)) {
+    const caption = draft.type === "image" ? own(draft.attrs, "caption") : undefined;
+    if (typeof caption !== "string" || !caption.trim()) return [];
+    // An image we refuse still leaves its caption.
+    const held = fitBlock({ type: schema.defaultBlock, content: [{ text: caption }] }, allowed, schema);
+    return held.every((child) => hasPlace(child, allowed, schema)) ? held : [];
+  }
   const spec = own(schema.blocks, draft.type);
   const fitted: Draft = { type: draft.type };
   if (draft.id !== undefined) fitted.id = draft.id;

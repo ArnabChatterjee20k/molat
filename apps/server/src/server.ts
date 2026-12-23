@@ -8,6 +8,7 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
+import { createChartUrls, type ChartUrlOptions } from "./chart-urls.ts";
 import { createMcpRoute, type McpOptions } from "./mcp.ts";
 import { readBody } from "./read-body.ts";
 import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
@@ -59,6 +60,11 @@ export interface CollabServerOptions extends RoomOptions {
    * the engine's agent operations. Callers authenticate like WebSocket clients. See docs/connect-an-agent.md.
    */
   mcp?: McpOptions;
+  /**
+   * Charts may follow CSV at a public address when set: the MCP chart tools take `source: { url }`, and one timer fetches
+   * the addresses again while their document is open. Without it, the server makes no such requests and those charts keep their data.
+   */
+  chartUrls?: ChartUrlOptions;
   /**
    * Serves `POST /assets/<documentId>` (an image upload, for callers with edit access) and
    * `GET /assets/<documentId>/<name>` (the stored image) when set. See docs/backend/optional-stores.md.
@@ -132,6 +138,8 @@ interface Session {
 interface RoomEntry {
   readonly documentId: string;
   readonly room: Promise<Room>;
+  /** `room`, once it is loaded. */
+  loaded?: Room;
   holders: number;
   /** Set while the room has no connection: it closes when this fires, unless a connection comes back first. */
   idleTimer?: NodeJS.Timeout;
@@ -211,6 +219,18 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
             options.unfurl?.onAnswer?.(data);
           },
         });
+  const isOpen = (entry: RoomEntry | undefined): entry is RoomEntry & { loaded: Room } => entry?.loaded !== undefined && entry.holders > 0;
+  const chartUrls =
+    options.chartUrls === undefined
+      ? null
+      : createChartUrls({
+          ...options.chartUrls,
+          openRooms: () => [...rooms.values()].filter(isOpen).map(({ loaded }) => loaded),
+          isOpen: (room) => {
+            const entry = rooms.get(room.documentId);
+            return isOpen(entry) && entry.loaded === room;
+          },
+        });
   const mcp =
     options.mcp === undefined
       ? null
@@ -223,6 +243,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
             const entry = enterRoom(documentId);
             return { room: entry.room, release: () => releaseRoom(entry) };
           },
+          ...(chartUrls === null ? {} : { chartUrls }),
           onRateLimited: () => countLimitHit(metrics, "mcp-requests"),
           onDocumentRead: () => (metrics.documentReads += 1),
         });
@@ -578,6 +599,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     };
     entry.room.then(
       (room) => {
+        entry.loaded = room;
         // The next connection waits for this close, which writes what is still pending, then loads what is stored.
         room.onFailed = () => {
           if (rooms.get(documentId) !== entry) return;
@@ -714,6 +736,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     async close() {
       if (isShuttingDown) return;
       isShuttingDown = true;
+      chartUrls?.close();
       const downloadsAnswered = slidesExport?.close();
       clearInterval(heartbeat);
       for (const ws of connections) ws.close(serverRestartCode, "server restarting");

@@ -22,7 +22,7 @@ interface PresenceChannel {
 }
 ```
 
-What goes inside the state is the editor's business: the selection, encoded so it follows edits. Your backend relays it without reading it. **Everything in `state` is unverified**, including any name or actor in it.
+What goes inside the state is the editor's business: the selection, encoded so it follows edits, and the Yjs client id it writes under, which tells the others who made a change (only for verified peers). Your backend relays it without reading it. **Everything in `state` is unverified**, including any name or actor in it.
 
 ## Rules
 

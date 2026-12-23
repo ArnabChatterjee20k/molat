@@ -475,7 +475,7 @@ export class MolatSlashMenu extends EditorElement {
       const insertedImage = choice.value === "image" ? watchInsertedImage(controller) : null;
       const replaced = this.#replacedImage;
       const width = replaced ? findBlock(controller.doc, replaced)?.attrs?.width : undefined;
-      const result = replaced ? runEdit(controller, "setBlockAttrs", { blockId: replaced, attrs: { src: value, width: null, height: null } }) : runEdit(controller, choice.command, args, removing(query));
+      const result = replaced ? runEdit(controller, "setBlockAttrs", { blockId: replaced, attrs: { src: value, height: null } }) : runEdit(controller, choice.command, args, removing(query));
       const imageId = insertedImage?.stop() ?? replaced;
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);

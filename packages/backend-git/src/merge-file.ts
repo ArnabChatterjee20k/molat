@@ -13,10 +13,20 @@ export function mergeIntoFile(baseText: string, ours: Doc, currentText: string, 
   try {
     // The editor's document is put in the form a file gives, so a block that only differs in detail (an empty `attrs`, split text runs) isn't a change.
     const normalisedOurs = writeMarkdownFile(ours, "", readOptions).doc;
-    return mergeByBlock(readMarkdownFile(baseText, readOptions).doc, normalisedOurs, readMarkdownFile(currentText, readOptions).doc);
+    const theirs = readMarkdownFile(currentText, readOptions).doc;
+    const merge = mergeByBlock(readMarkdownFile(baseText, readOptions).doc, normalisedOurs, theirs);
+    return merge && withoutStandIn(merge, theirs, currentText);
   } catch (error) {
     // A file that can't be read is no base for a merge.
     if (isBackendError(error) && (error.kind === "invalid" || error.kind === "too-large")) return null;
     throw error;
   }
+}
+
+/** The merge without the empty block that reading a file with nothing in it gives, when other blocks are left. */
+function withoutStandIn(merge: BlockMerge, theirs: Doc, currentText: string): BlockMerge {
+  const [only] = theirs.blocks;
+  const isStandIn = theirs.blocks.length === 1 && only!.type === "paragraph" && only!.content?.length === 0 && !only!.attrs && !currentText.includes(only!.id);
+  if (!isStandIn || merge.doc.blocks.length < 2) return merge;
+  return { ...merge, doc: { ...merge.doc, blocks: merge.doc.blocks.filter((block) => block.id !== only!.id) } };
 }

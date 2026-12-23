@@ -63,7 +63,7 @@ const CSS = `
 .molat-view li[data-suggested-from] > [data-task-box] + div { margin-inline-end: 8.5em; }
 .molat-view [data-suggested-change="set"]:has(> [data-molat-filler], > code > [data-molat-filler])::after { position: absolute; inset-inline-start: 0; top: 50%; transform: translateY(-50%); }
 .molat-view [data-suggested-change="moved"] { min-height: 1.4em; outline: 1px dashed color-mix(in srgb, currentColor 35%, transparent); outline-offset: 2px; border-radius: 4px; }
-.molat-view [data-suggested-change="moved"]:is(:empty, :has(> [data-molat-filler]))::after { content: "Moved from here"; position: absolute; inset-inline-start: 0.5em; top: 50%; transform: translateY(-50%); color: color-mix(in srgb, currentColor 65%, transparent); font: 500 12px/1.4 var(--molat-font, system-ui, sans-serif); white-space: nowrap; pointer-events: none; }
+.molat-view [data-suggested-change="moved"]:is(:empty, :has(> [data-molat-filler], > :only-child > [data-molat-filler]))::after { content: "Moved from here"; position: absolute; inset-inline-start: 0.5em; top: 50%; transform: translateY(-50%); color: color-mix(in srgb, currentColor 65%, transparent); font: 500 12px/1.4 var(--molat-font, system-ui, sans-serif); white-space: nowrap; pointer-events: none; }
 .molat-view.molat-cells-selected { caret-color: transparent; }
 .molat-view.molat-cells-selected *::selection { background-color: transparent; }
 `;

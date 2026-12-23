@@ -13,6 +13,9 @@ const MIN_WIDTH = 48;
 const STEP = 10;
 const LARGE_STEP = 50;
 
+/** The widest an image can be made: its column, or its whole table, as a cell is only as wide as what is in it. */
+const widest = (element: HTMLElement): number => element.closest(".molat-table")?.clientWidth ?? element.clientWidth;
+
 type Popover = HTMLElement & { open: boolean; api: { open(options: { anchor: Element }): unknown; close(): unknown } };
 
 export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): BlockTools {
@@ -67,9 +70,12 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       if (!before) return;
       sizing = { id: at.block.id, img, before, shape: height / before, width: before };
     }
-    const most = at.element.clientWidth;
+    const most = widest(at.element);
     sizing.width = Math.round(Math.max(Math.min(MIN_WIDTH, most), Math.min(width, most)));
     sizing.img.style.width = `${sizing.width}px`;
+    // A table cell gives it what it can.
+    const { width: drawn } = sizing.img.getBoundingClientRect();
+    if (drawn > 0) sizing.width = Math.min(sizing.width, Math.round(drawn));
     menu.relayout();
   };
   const endResize = (saves: boolean) => {
@@ -197,7 +203,7 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       if (!shown) return;
       const { left, top, width, height } = shown.element.querySelector("img")!.getBoundingClientRect();
       Object.assign(frame.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-      const most = shown.element.clientWidth;
+      const most = widest(shown.element);
       for (const [name, value] of [["min", Math.min(MIN_WIDTH, most)], ["max", most], ["now", Math.round(width)]] as const) slider.setAttribute(`aria-value${name}`, String(value));
       slider.setAttribute("aria-valuetext", `${Math.round(width)} pixels`);
       drawCaption();

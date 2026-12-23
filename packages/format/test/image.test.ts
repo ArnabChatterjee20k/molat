@@ -46,7 +46,11 @@ describe("how an image is written", () => {
 
 describe("figures from elsewhere", () => {
   test.each<[string, string, unknown[]]>([
-    ["a caption with formatting, a link and lines", `<figure><img src="a.png"><figcaption>By <a href="https://a.b">Ana</a><br><em>2026</em></figcaption></figure>`, [{ src: "a.png", caption: "By Ana 2026" }]],
+    ["a caption with formatting and lines", `<figure><img src="a.png"><figcaption>By <b>Ana</b><br><em>2026</em></figcaption></figure>`, [{ src: "a.png", caption: "By Ana 2026" }]],
+    ["a caption with a link", `<figure style="text-align:right"><img src="a.png"><figcaption>By <a href="https://a.b">Ana</a></figcaption></figure>`, [{ src: "a.png", align: "right" }, ["paragraph", "By Ana"]]],
+    ["a caption with something other than text in it", `<figure><img src="a.png"><figcaption>By <span data-atom="stamp">x</span></figcaption></figure>`, [{ src: "a.png" }, ["paragraph", "By ?"]]],
+    ["a gallery of one picture", `<figure><figure><img src="a.png"><figcaption>Inner</figcaption></figure><figcaption>Gallery</figcaption></figure>`, [{ src: "a.png", caption: "Inner" }, ["paragraph", "Gallery"]]],
+    ["an address we refuse in our own attrs", `<figure data-type="image" data-attrs='{"src":"javascript:alert(1)"}'><img src="a.png"><figcaption>Kept</figcaption></figure>`, [["paragraph", "Kept"]]],
     ["a caption above the picture", `<figure><figcaption>Above</figcaption><img src="a.png"></figure>`, [{ src: "a.png", caption: "Above" }]],
     ["a class that aligns it", `<figure class="wp-block-image aligncenter size-large"><img src="a.png"></figure>`, [{ src: "a.png", align: "center" }]],
     ["another app's class", `<figure class="image image-style-align-right"><img src="a.png" width="50"><figcaption>C</figcaption></figure>`, [{ src: "a.png", width: 50, align: "right", caption: "C" }]],

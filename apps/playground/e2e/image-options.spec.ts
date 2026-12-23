@@ -1,5 +1,6 @@
 // The options of an image in the demo, in a real browser: size, place, caption, alt text, another picture, and the same for both people.
 import type { Page } from "@playwright/test";
+import type { Block } from "@molat/engine";
 import { expect, test } from "./fixtures.ts";
 
 /** The attrs of the demo's picture in one person's document, or null once it is gone. */
@@ -165,6 +166,70 @@ test("another picture by link keeps the width, the caption and the alt text; Rem
   await expect.poll(() => attrsIn(page)).toEqual({});
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(() => attrsIn(page)).toMatchObject({ src: "./hills.svg" });
+});
+
+test("a link to something that never loads keeps the width too", async ({ page }) => {
+  await picture(page).click();
+  await options(page).click();
+  await page.getByRole("menuitem", { name: "Replace" }).click();
+  await page.getByLabel("Paste an image link").fill("/gone.png");
+  await page.route("**/gone.png", (route) => route.fulfill({ status: 404 }));
+  await page.keyboard.press("Enter");
+  await expect.poll(() => attrsIn(page)).toMatchObject({ src: "/gone.png", width: 320 });
+});
+
+/** The demo's picture at a width, moved into a table of one cell. */
+const inTable = (page: Page, width: number) =>
+  page.evaluate((width) => {
+    const editor = window.molatDemo.a;
+    const { blocks } = editor.doc;
+    const at = blocks.findIndex((block) => block.id === "photo");
+    const photo = blocks[at]!;
+    const cell = { id: "cell", type: "table_cell", children: [{ ...photo, attrs: { ...photo.attrs, width, height: Math.round((width * 9) / 16) } }] };
+    const ops = [
+      { type: "remove_block" as const, blockId: "photo" },
+      { type: "insert_block" as const, parentId: null, index: at, block: { id: "grid", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] } },
+    ];
+    editor.apply({ ops, actor: editor.actor });
+  }, width);
+const widthInTable = (page: Page) =>
+  page.evaluate(() => {
+    const widthIn = (blocks: readonly Block[]): unknown => blocks.map((block) => (block.id === "photo" ? block.attrs?.width : widthIn(block.children ?? []))).flat(9).find((width) => width !== undefined);
+    return widthIn(window.molatDemo.b.doc.blocks);
+  });
+
+test("in a table a picture grows again, and Alt+F10 opens its own options", async ({ page }) => {
+  await inTable(page, 150);
+  await picture(page).click();
+  await expect(slider(page)).toBeVisible();
+  const handle = (await slider(page).boundingBox())!;
+  const [x, y] = [handle.x + handle.width / 2, handle.y + handle.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 25, y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(() => widthInTable(page)).toBe(200);
+  expect(await widthOf(page)).toBe(200);
+  await page.keyboard.press("Alt+F10");
+  await expect(page.getByRole("menuitem", { name: "Resize" })).toBeVisible();
+});
+
+test("the smallest picture can be made larger from the middle of its handle", async ({ page }) => {
+  await arrowToPicture(page);
+  await pick(page, "Resize");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => attrsIn(page)).toMatchObject({ width: 48 });
+  await picture(page).scrollIntoViewIfNeeded();
+  // The handles follow a scroll in the next frame.
+  await expect.poll(async () => Math.abs((await slider(page).boundingBox())!.y + 20 - (await picture(page).boundingBox())!.y - 13.5)).toBeLessThan(2);
+  const handle = (await slider(page).boundingBox())!;
+  const [x, y] = [handle.x + handle.width / 2, handle.y + handle.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 20, y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(() => attrsIn(page)).toMatchObject({ width: 88 });
 });
 
 test("nothing is offered while read-only, and the caption stays text", async ({ page }) => {

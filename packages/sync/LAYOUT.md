@@ -75,6 +75,13 @@ no text moves, so concurrent typing ends up where its author put it.
 | `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
 
+**A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
+between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind
+the boundary of a block that was removed with the rest, where nothing shows it (#787). A binding that
+hears of such a change notes it, and `returnStrayText` deletes that boundary and what else lies between, as
+the join would have. The text is then where the join put it, and nothing is copied. `bindEditor`
+calls it when `canWrite` is set; replicas that do so at once delete the same items, and agree.
+
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text
 block goes into its neighbour's shared text while that has fewer than `textCapacity` segments
@@ -274,8 +281,10 @@ change that changes a derived key comes out as a `move_block`.
 Keys are base-62 strings with a length-prefixed integer part and an optional fraction
 (`src/order-key.ts`, our own, ~100 lines): appending or prepending only bumps the integer (4
 characters cover millions of appends), and there is always a key between two different keys.
-Repeated inserts at the same spot grow a key by about one character per five inserts, the known
-worst case of fractional keys.
+Inserts one after another before the same block (typed lines, a paste) count up in the fraction, so
+their keys stay short too. Inserts that keep landing inside the last gap grow the key, the known
+worst case of fractional keys: about one character per five or six inserts when each goes before the
+last one, and up to about one per two when they alternate between going forward and back.
 
 **Collisions.** Two replicas inserting at the same place at the same time pick the same key. Both
 blocks are kept, ordered by id. When a later insert has to land between two blocks with the same
