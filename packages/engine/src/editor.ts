@@ -59,9 +59,9 @@ export interface Editor extends EditorController {
   command<N extends CommandName>(name: N, ...args: undefined extends CommandArgs[N] ? [CommandArgs[N]?] : [CommandArgs[N]]): Result;
 }
 
-/** The result of a command, with its transaction marked when it keeps text that is still on its way: rejecting a suggestion says nothing about what someone else typed in it. */
-function withLateText(applied: AppliedTransaction, options: RunOptions | undefined, name?: string): AppliedTransaction {
-  return options?.keepsLateText === true || name === "rejectSuggestion" || name === "rejectSuggestions" ? { ...applied, transaction: { ...applied.transaction, keepsLateText: true } } : applied;
+/** The result of a command, with its transaction marked when the options ask to keep text that is still on its way. */
+function withLateText(applied: AppliedTransaction, options: RunOptions | undefined): AppliedTransaction {
+  return options?.keepsLateText === true ? { ...applied, transaction: { ...applied.transaction, keepsLateText: true } } : applied;
 }
 
 const localUser: Actor = { kind: "user", id: "local" };
@@ -221,7 +221,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
       return result;
     }
     keepTypingRun(mode, result.value.state.doc);
-    commit(previous, withLateText(result.value, options, name));
+    commit(previous, withLateText(result.value, options));
     return ok();
   }
 

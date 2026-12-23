@@ -123,7 +123,7 @@ the end marker where its text starts names it (`joined-text.ts`):
   former place was. If the line is put back while it is still empty (undo), its new entry has the same `text` and `boundary`, so the
   text shows there. Each resolved move leaves one such entry per empty line, with its boundary and end marker.
 - **A cancelled answer's paragraphs are kept the same way (#1270).** Cancel removes only what nobody has changed, as far as this
-  copy knows. Someone who is offline can have typed there. So its transaction has `keepsLateText`, as has rejecting a suggestion, and `remove_block` then
+  copy knows. Someone who is offline can have typed there. So its transaction has `keepsLateText`, and `remove_block` then
   leaves the entry of each text block with `joined: true`, without its suggestion, and its boundary. Text that arrives under that
   boundary is loose text, and shows as a line of its own where the paragraph was. One from a list, quote or table shows in the
   place of that (see "Removed containers"). If the block is put back (undo, redo) before any text arrived, its new

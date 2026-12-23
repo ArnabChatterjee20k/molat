@@ -183,25 +183,6 @@ it("shows a line from a nested list in the same place to everyone, in whatever o
   }
 });
 
-it("keeps words typed in a suggested answer when someone rejects it, also when they did so offline and it was cancelled too", () => {
-  for (const isCancelled of [true, false]) {
-    const { copies, ana, ben, session } = drafted("suggested", "One\n\n- Two\n- Three\n\nFour\n\n", 3);
-    const cy = copies.editors[2]!;
-    const { suggestion } = findBlock(cy.doc, session.blockIds[0]!)!.suggestion!;
-    expect(cy.run("rejectSuggestion", { suggestion }).ok).toBe(true);
-    expect(linesOf(cy)).toEqual(["Title", "Notes"]);
-    type(ben, "mine", lineWith(ben, "Two").id, 3);
-    if (isCancelled) {
-      expect(session.cancel().ok).toBe(true);
-      copies.sync([0, 1]);
-      type(ana, " and more", lineWith(ana, "mine").id, 4);
-      copies.sync([0, 1]);
-    }
-    expect(copies.lines()).toEqual(["Title", isCancelled ? "mine and more" : "mine", "Notes"]);
-    expect(findSuggestions(ana.doc)).toEqual([]);
-  }
-});
-
 it("undo of a cancelled answer of one's own still takes in what someone typed meanwhile", () => {
   for (const isKnown of [false, true]) {
     const { copies, ana, ben, session } = drafted("the person's own", "One\n\nTwo\n\n");
