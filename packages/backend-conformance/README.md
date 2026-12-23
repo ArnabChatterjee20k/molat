@@ -60,7 +60,7 @@ Each hook is optional. When one is missing, the rules that need it are **skipped
 |---|---|---|
 | `maxUpdateBytes` | the largest update your backend accepts | `stated-limit`, `too-big-is-too-large` |
 | `restart()` | **crash** the backend and start it again: SIGKILL, or a container kill with no shutdown hooks. Anything held in memory and not yet written is lost. A graceful restart, one that flushes first, proves nothing about "saved". | `survives-restart` (both contracts) |
-| `backup(documentId)` | take a backup; its `restore()` follows the restore procedure in `docs/backend/update-channel.md` (a new incarnation) | `restore-recovery`; part of `cursors-checked` and `compaction-checked` |
+| `backup(documentId)` | take a backup; its `restore()` follows the restore procedure in [the update channel page](https://github.com/ArnabChatterjee20k/molat/blob/main/docs/backend/update-channel.md) (a new incarnation) | `restore-recovery`; part of `cursors-checked` and `compaction-checked` |
 | `cursorBeyond(cursor)` | from a cursor `loadSince` returned, build one for the same document that is beyond the backend's current position. Only possible if your cursors have a format a test can build. | part of `cursors-checked` and `compaction-checked` |
 | `drop(channel)` | end a presence client the way a crash would: no leave, no more republishing | `stale-dropped` |
 | `advanceTime(ms)` | move the clocks of your channels and your backend forward | `stale-dropped`, `republishes` |
