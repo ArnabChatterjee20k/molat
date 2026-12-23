@@ -1,5 +1,5 @@
 export type { Backend } from "./backend.ts";
-export type { DocumentStore, LoadedDocument } from "./document-store.ts";
+export type { DocumentStore, LoadedDocument, SavedVersion } from "./document-store.ts";
 export {
   BackendError,
   backendErrorKinds,

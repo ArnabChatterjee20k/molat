@@ -1,6 +1,7 @@
 import { createEditor, defaultSchema, findBlockSuggestions, findSuggestions, validateDoc } from "@molat/engine";
 import type { Actor, Block, Doc, Editor, Selection } from "@molat/engine";
 import { describe, expect, test } from "vitest";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { fromMarkdown, startStreamSession } from "../src/index.ts";
 import type { StreamSession } from "../src/index.ts";
 import { sampleAnswer } from "./stream-sample.ts";
@@ -13,7 +14,7 @@ function setup(blocks: Block[] = [paragraph("p1", "Before"), paragraph("p2", "Af
   return { editor, original: editor.doc };
 }
 
-function start(editor: Editor, options: { at?: "caret" | { after: string }; maxPendingLength?: number; asSuggestion?: { author: Actor }; actor?: Actor } = {}): StreamSession {
+function start(editor: Editor, options: { at?: "caret" | { after: string }; maxPendingLength?: number; maxBlocks?: number; asSuggestion?: { author: Actor }; actor?: Actor } = {}): StreamSession {
   const started = startStreamSession({ controller: editor, schema: editor.schema.spec, ...options });
   if (!started.ok) throw new Error(started.error.message);
   return started.value;
@@ -208,6 +209,120 @@ describe("a stream session", () => {
 
 const agent: Actor = { kind: "agent", id: "writer", model: "test-model" };
 
+describe("a stream session writing a list", () => {
+  const itemsOf = (editor: Editor, at = 1) => editor.doc.blocks[at]!.children!.map((item) => (item.children![0]!.content ?? []).map((part) => ("text" in part ? part.text : "")).join(""));
+
+  test("each item is inserted once the next one starts, in one undo step, and cancel takes the list out", () => {
+    for (const end of ["undo", "cancel"]) {
+      const { editor, original } = setup();
+      const session = start(editor);
+      session.push("- one\n");
+      expect(editor.doc).toEqual(original);
+      const seen: string[][] = [];
+      for (const piece of ["- two\n", "  - inner\n", "\n- three", "\n\n", "after\n\n"]) {
+        expect(session.push(piece).ok).toBe(true);
+        assertValid(editor);
+        seen.push(itemsOf(editor));
+      }
+      expect(seen).toEqual([["one"], ["one"], ["one"], ["one", "two"], ["one", "two", "three"]]);
+      expect(session.blockIds).toEqual(editor.doc.blocks.slice(1, 3).map((block) => block.id));
+      expect((end === "undo" ? editor.run("undo") : session.cancel()).ok).toBe(true);
+      expect(editor.doc).toEqual(original);
+    }
+  });
+
+  test("a check box in a later item makes the whole list a task list, as in the whole text", () => {
+    const text = "1. one\n2. two\n3. [x] three\n4. four\n\nend\n";
+    for (const size of [1, 7, text.length]) {
+      const { editor } = setup();
+      const session = start(editor);
+      for (let from = 0; from < text.length; from += size) expect(session.push(text.slice(from, from + size)).ok).toBe(true);
+      expect(session.finish().ok).toBe(true);
+      assertValid(editor);
+      const list = editor.doc.blocks[1]!;
+      expect(list.type).toBe("task_list");
+      expect(list.attrs ?? {}).toEqual({});
+      expect(list.children!.map((item) => item.attrs?.checked === true)).toEqual([false, false, true, false]);
+      expect(itemsOf(editor)).toEqual(["one", "two", "three", "four"]);
+    }
+  });
+
+  test("items someone adds stay where they are, and a list whose type someone changes keeps it", () => {
+    const { editor } = setup();
+    const session = start(editor);
+    session.push("- one\n- two\n- ");
+    const list = editor.doc.blocks[1]!;
+    const own: Block = { id: "own", type: "list_item", children: [paragraph("ownp", "mine")] };
+    expect(editor.apply({ ops: [{ type: "insert_block", parentId: list.id, index: 1, block: own }], actor: editor.actor }).ok).toBe(true);
+    session.push("three\n- four\n");
+    expect(itemsOf(editor)).toEqual(["one", "two", "three", "mine"]);
+    expect(editor.apply({ ops: [{ type: "set_block", blockId: list.id, blockType: "ordered_list", attrs: {} }], actor: editor.actor }).ok).toBe(true);
+    session.push("- [x] five\n\nend");
+    session.finish();
+    assertValid(editor);
+    expect(editor.doc.blocks[1]!.type).toBe("ordered_list");
+    expect(itemsOf(editor)).toEqual(["one", "two", "three", "four", "five", "mine"]);
+  });
+
+  test("suggested, later items are accepted and rejected with the rest, also when suggesting is turned on half way", () => {
+    for (const command of ["acceptSuggestion", "rejectSuggestion"] as const) {
+      for (const isLate of [false, true]) {
+        const { editor, original } = setup();
+        if (!isLate) editor.run("setSuggesting", { on: true });
+        const session = start(editor);
+        session.push("- one\n- two\n");
+        if (isLate) editor.run("setSuggesting", { on: true });
+        for (const piece of ["- three\n", "- four\n", "\nend"]) session.push(piece);
+        session.finish();
+        assertValid(editor);
+        expect(editor.run(command, { suggestion: findBlockSuggestions(editor.doc)[0]!.suggestion }).ok).toBe(true);
+        expect(findBlockSuggestions(editor.doc)).toEqual([]);
+        if (command === "acceptSuggestion") expect(itemsOf(editor)).toEqual(["one", "two", "three", "four"]);
+        else if (isLate) expect(itemsOf(editor)).toEqual(["one"]);
+        else expect(editor.doc).toEqual(original);
+      }
+    }
+  });
+});
+
+describe("a stream session whose text can't be read to the end", () => {
+  const deep = "> ".repeat(2_000) + "x\n\n";
+  test.each([
+    ["an unfinished block that is too large", { maxPendingLength: 200 }, "One\n\n- two\n- three\n- " + "x".repeat(300) + "\n", "stream_too_large", ["paragraph", "bullet_list"]],
+    ["a block nested too deep", {}, `One\n\nTwo\n\n${deep}Three\n\n`, "too_deep", ["paragraph", "paragraph"]],
+    ["more blocks than allowed", { maxBlocks: 2 }, "One\n\nTwo\n\nThree\n\n", "stream_too_long", ["paragraph", "paragraph"]],
+  ])("keeps what the failing piece had finished before: %s", (_name, limits, text, code, types) => {
+    const { editor, original } = setup();
+    const session = start(editor, limits);
+    const result = session.push(text);
+    expect(!result.ok && result.error.code).toBe(code);
+    expect(session.state).toBe("failed");
+    assertValid(editor);
+    expect(typesOf(editor.doc.blocks.slice(1, -1))).toEqual(types);
+    expect(session.cancel().ok).toBe(true);
+    expect(editor.doc).toEqual(original);
+  });
+});
+
+describe("a stream session on hostile text", () => {
+  test.each([
+    ["a list that never ends", "- item\n".repeat(70_000), 64, "stream_too_long"],
+    ["a list whose late check box makes it a task list", "- item\n".repeat(2_000) + "- [ ] a\n".repeat(60_000), 1024, "stream_too_long"],
+    ["many small blocks before one nested too deep", "a\n\n".repeat(4_500) + "> ".repeat(150_000) + "x\n\nend\n\n", 1_000_000, "too_deep"],
+  ])("%s ends with an error within budget", (_name, text, size, code) => {
+    const run = (): string | undefined => {
+      const { editor } = setup();
+      const session = start(editor, { maxPendingLength: 1_000_000 });
+      for (let from = 0; from < text.length && session.state === "streaming"; from += size) session.push(text.slice(from, from + size));
+      return session.error?.code;
+    };
+    run();
+    const { ms, value } = timeFastest(run);
+    expect(value).toBe(code);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
 describe("a stream session in suggestion mode", () => {
   const textOf = (block: Block): string => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
 
@@ -220,7 +335,10 @@ describe("a stream session in suggestion mode", () => {
     assertValid(editor);
     expect(session.state).toBe("finished");
     const suggestions = findBlockSuggestions(editor.doc);
-    expect(suggestions.map(({ kind, blockId }) => [kind, blockId])).toEqual(session.blockIds.map((id) => ["insert", id]));
+    // The list grew by its second item, so what is in it is suggested too.
+    const isTopLevel = ({ blockId }: { blockId: string }) => editor.doc.blocks.some((block) => block.id === blockId);
+    expect(suggestions.filter(isTopLevel).map(({ blockId }) => blockId)).toEqual(session.blockIds);
+    expect(new Set(suggestions.map(({ kind }) => kind))).toEqual(new Set(["insert"]));
     expect(new Set(suggestions.map(({ suggestion }) => suggestion)).size).toBe(1);
     expect(suggestions[0]!.author).toEqual(editor.actor);
     // The text is new with its block, so it has no marks of its own.

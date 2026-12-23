@@ -56,8 +56,12 @@ molat-table-picker {
   display: contents;
 }
 
+/* Kept in sight at the bottom of a long document, wherever in it the answer is written. */
 molat-stream-status {
   display: block;
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
 }
 
 .molat-visually-hidden {
@@ -2461,6 +2465,7 @@ molat-editor {
 
 /* The answer still arriving: the unfinished text and a Cancel button, under the editor. No motion. */
 .molat-stream-status-body {
+  box-shadow: var(--molat-shadow);
   display: flex;
   flex-wrap: wrap;
   align-items: center;

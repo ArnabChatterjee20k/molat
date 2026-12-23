@@ -3,22 +3,20 @@ import { findCommentThreads, mapPoint, textBlocks, type Doc, type EditorChange, 
 import "@ui-sdk/web/popover";
 import { commentAuthorName, type AuthorNames } from "@molat/view";
 import { textElement, timeElement } from "./comment-view.ts";
-import { commentThreadsAt, quoteSelection, threadSelection } from "./comment-text.ts";
+import { commentedText, commentThreadsAt, quoteSelection, threadSelection } from "./comment-text.ts";
 import { describeStoreError, documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
 import { isRangeSelection } from "./doc-reading.ts";
 import { COMMENTS_CHANGE_EVENT, define, EditorElement, setMarkup } from "./editor-element.ts";
 import { isPointerDown, markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { authorNamesOf, focusText, shownView, textBoxOf } from "./shown-views.ts";
-import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
+import { canComment } from "./formatting.ts";
+import { isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
   api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
 };
-
-/** A thread id the engine accepts, for asking whether the selection could be commented on before a thread exists. */
-const PLACEHOLDER_THREAD = "new-thread";
 
 /** What the popover is open for, from when it opens until it closes or shows something else: a new thread being written, or the threads at the caret. */
 type Visit = Draft | { readonly kind: "threads"; readonly caretKey: string };
@@ -191,7 +189,7 @@ export class MolatCommentPopover extends EditorElement {
   start(): boolean {
     const controller = this.controller;
     if (!controller || !this.#parts || !this.isAvailable) return false;
-    if (this.#canCompose(controller)) return this.compose();
+    if (canComment(controller)) return this.compose();
     const ids = this.#threadsAtCaret(controller);
     if (ids.length === 0) return false;
     this.#dismissedFor = null;
@@ -202,9 +200,9 @@ export class MolatCommentPopover extends EditorElement {
   /** Opens a form for a new thread on the selected words. Returns false when the selection can't be commented on. */
   compose(): boolean {
     const controller = this.controller;
-    if (!controller || !this.#parts || !this.isAvailable || !this.#canCompose(controller)) return false;
-    const selection = controller.selection;
-    const anchor = quoteSelection(controller.doc, selection);
+    if (!controller || !this.#parts || !this.isAvailable || !canComment(controller)) return false;
+    const selection = commentedText(controller.doc, controller.selection);
+    const anchor = selection && quoteSelection(controller.doc, selection);
     if (!anchor) return false;
     // Asking again for the same words keeps what was typed; other words start a new comment.
     let draft = [...this.#drafts].find((kept) => kept.controller === controller && kept.selection !== null && isSameWords(kept.selection, selection));
@@ -464,10 +462,6 @@ export class MolatCommentPopover extends EditorElement {
     const selection = controller.selection;
     if (selection.kind !== "text" || isRangeSelection(selection)) return [];
     return commentThreadsAt(controller.doc, selection.head);
-  }
-
-  #canCompose(controller: EditorController): boolean {
-    return canEdit(controller, "addComment", { thread: PLACEHOLDER_THREAD });
   }
 
   /**

@@ -227,7 +227,8 @@ function createReplicas(count: number, blocks: readonly Block[]): Replica[] {
  * The editor refused nothing, holds a valid doc, and holds what `readDoc` reads. The differences allowed
  * are by design (see LAYOUT.md, "Out-of-order updates"): while the new value of a block's type or attrs
  * waits for an earlier update, `readDoc` reads none and the editor may still show the last value it saw.
- * That goes for the blocks inside it too, as their form follows its type. The same goes for its place, so then only the doc's validity is checked. Returns whether the docs were compared.
+ * That goes for the blocks inside it too, as their form follows its type. The same goes for its place, so then only the doc's validity is checked.
+ * And for the place of a block in a removed container, which depends on the types of the blocks around that. Returns whether the docs were compared.
  */
 function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
   expect(refused).toEqual([]);
@@ -240,6 +241,8 @@ function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
   }
   const entries = ydoc.getMap<Y.Map<unknown>>("blocks");
   for (const entry of entries.values()) if (entry instanceof Y.Map && (!entry.has("parent") || !entry.has("order"))) return false;
+  const isWaitingForType = [...entries.values()].some((entry) => entry instanceof Y.Map && !entry.has("type"));
+  if (isWaitingForType && [...entries.values()].some((entry) => entry instanceof Y.Map && entries.get(entry.get("parent") as string)?.get("removed") === true)) return false;
   // What a block is shown as follows from the type shown for its parent, so it can differ below one that waits too.
   const withoutWaiting = (blocks: readonly Block[], parentWaits = false): unknown[] =>
     blocks.map(({ type, attrs, children, ...rest }) => {
