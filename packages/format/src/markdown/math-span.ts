@@ -35,6 +35,35 @@ function mathSpanEnd(text: string, at: number): number {
   return close + 1;
 }
 
+/**
+ * Whether the TeX in a line of `text` is read at `starts` and nowhere else, for text whose every `<` opens a tag of the
+ * writer's and that has no link, code, bare address or review markup. Null when only reading it can tell: a `$$` at its
+ * start can open a block. Costs far less than reading it.
+ */
+export function hasMathOnlyAt(starts: readonly number[], text: string): boolean | null {
+  if (/^[ \t]*\$\$/.test(text)) return null;
+  const endOf = mathSpansIn(text, () => Array.from(text.matchAll(/<[^>]*>/g), ({ 0: tag, index }) => ({ start: index, end: index + tag.length })));
+  let found = 0;
+  for (let at = nextDollar(text, 0); at !== -1; ) {
+    let end = endOf(at);
+    if (end !== -1) {
+      if (starts[found++] !== at) return false;
+    } else for (end = at + 1; text[end] === "$"; ) end++;
+    at = nextDollar(text, end);
+  }
+  return found === starts.length;
+}
+
+/** The first `$` from `from` that no backslash escapes, or -1. */
+function nextDollar(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 36) return i;
+    if (code === 92) i++;
+  }
+  return -1;
+}
+
 /** What could join text far after it, such as the block's id comment, into a comment, a tag, a link or a review mark. */
 const opensMarkup = /<(?:[!?]|[A-Za-z][^<>]*=\s*["'])|\]\(|\{(?:\+\+|--|==|>>)|(?:\+\+|--|==|<<)\}/;
 
