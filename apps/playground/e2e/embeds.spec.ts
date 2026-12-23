@@ -59,7 +59,7 @@ test("without molat-server the page says so and asks it for no images", async ({
 test("a molat-server with images turned off is not reported as missing, and still unfurls links", async ({ page }) => {
   const asked: string[] = [];
   // As molat-server answers with MOLAT_IMAGES=off: a bare 404 for the route it doesn't have.
-  await page.route("**/image*", (route) => {
+  await page.route(/\/image(\?|$)/, (route) => {
     asked.push(new URL(route.request().url()).search);
     return route.fulfill({ status: 404 });
   });

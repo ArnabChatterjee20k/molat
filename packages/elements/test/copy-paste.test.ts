@@ -183,7 +183,8 @@ describe("copying from the editor and pasting back", () => {
     const html = `<figure data-type="image"><img src="https://example.com/a.png"><figcaption>Cap</figcaption></figure><div data-type="image"><p>no image</p></div><div data-type="embed"><p>no address</p></div><div data-type="poll" data-attrs='{"question":"Q"}'>with it</div><div data-block-id="u" data-type="unheard" data-rendition=""><p>shown</p></div><p>by <span data-atom="unheard">@ana</span></p>`;
     paste(element, { "text/html": html, "text/plain": "plain" });
     const read = controller.doc.blocks.map((block) => (block.content ? block.content.map((inline) => (isTextRun(inline) ? inline.text : "?")).join("") : block.type));
-    expect(read).toEqual(["image", "Cap", "no image", "no address", "poll", "with it", "shown", "by @ana"]);
+    expect(read).toEqual(["image", "no image", "no address", "poll", "with it", "shown", "by @ana"]);
+    expect(controller.doc.blocks[0]!.attrs).toEqual({ src: "https://example.com/a.png", caption: "Cap" });
   });
 
   it("reads custom blocks when one is listed twice", () => {

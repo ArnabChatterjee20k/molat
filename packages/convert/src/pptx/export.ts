@@ -2,9 +2,11 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
-import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { withCaptionParagraphs } from "../captions.ts";
 import { checkExportSize } from "../export-size.ts";
+import { withNestingCapped } from "../nesting.ts";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -69,6 +71,7 @@ const maxIndent = listStep * (maxLevel + 1);
 const bodySize = 2400;
 const codeSize = 2000;
 const notesSize = 1200;
+const captionSize = 1400;
 const headingSizes = [3600, 3200, 2800, 2400, 2400, 2400];
 /** EMU in a hundredth of a point. */
 const emuPerSizeUnit = 127;
@@ -119,6 +122,7 @@ interface TextLine {
   readonly isBold: boolean;
   readonly isCode: boolean;
   readonly isQuote: boolean;
+  readonly align?: ImageAlign;
 }
 
 /** A picture, a chart or a table on a slide, in document order. */
@@ -153,7 +157,8 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
   const budget: DrawingBudget = { chartFiles, charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
-  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(slide.notes, notesSize, null) }));
+  // Notes hold no pictures, so a caption there is text.
+  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null) }));
   const ctx: PackageContext = { chartFiles, images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
     contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),
@@ -411,7 +416,12 @@ function bodyAreaOf(slide: Slide | null): Box {
 }
 
 function visibleFigures(content: SlideContent, ctx: PackageContext): SlideFigure[] {
-  return content.figures.filter((figure) => figure.kind !== "image" || (typeof figure.block.attrs?.src === "string" && ctx.images.has(figure.block.attrs.src)));
+  return content.figures.filter((figure) => figure.kind !== "image" || isPictured(figure.block, ctx));
+}
+
+/** Whether the file has the picture of an image block. */
+function isPictured(block: Block, ctx: PackageContext): boolean {
+  return typeof block.attrs?.src === "string" && ctx.images.has(block.attrs.src);
 }
 
 interface DeckSlide {
@@ -427,10 +437,13 @@ const smallestTableSize = 1000;
 const maxRepeatedTitle = 120;
 
 /** The slide, or several when its text or a table doesn't fit: pictures, charts and notes stay on the first, and the later ones repeat the title with "(2/3)". */
-function slidesThatFit(content: DeckSlide, ctx: PackageContext): DeckSlide[] {
-  const { slide, notes } = content;
+function slidesThatFit(given: DeckSlide, ctx: PackageContext): DeckSlide[] {
+  const { slide, notes } = given;
+  // The caption of a picture that can't be put in the file still says something.
+  const captions = given.body.figures.flatMap((figure) => (figure.kind === "image" && !isPictured(figure.block, ctx) && imageCaption(figure.block.attrs) ? [captionLine(imageCaption(figure.block.attrs), figure.block)] : []));
+  const withCaptions = captions.length > 0 ? { ...given.body, lines: [...given.body.lines, ...captions] } : given.body;
   const area = bodyAreaOf(slide);
-  const { body, more } = withoutLongTables(content.body, area, ctx);
+  const { body, more } = withoutLongTables(withCaptions, area, ctx);
   // Text this long goes beside the figures.
   const first = visibleFigures(body, ctx).length > 0 ? halves(area)[0] : area;
   const texts = textHeight(body.lines, first.cx, smallestTextScale) <= first.cy ? null : splitLines(body.lines, first, area);
@@ -620,7 +633,7 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
     figures.forEach((figure, i) => {
       const slotHeight = Math.floor((pictureArea.cy - gap * (figures.length - 1)) / figures.length);
       const slot: Box = { x: pictureArea.x, y: pictureArea.y + i * (slotHeight + gap), cx: pictureArea.cx, cy: slotHeight };
-      if (figure.kind === "image") shapes += pictureXml(++shapeId, figure.block, slot, rels, ctx);
+      if (figure.kind === "image") shapes += captionedPictureXml(figure.block, slot, rels, ctx, () => ++shapeId);
     });
   } else {
     const placed = placeOnSlide(area, hasText ? textHeight(content.lines, area.cx) : 0, figures);
@@ -632,7 +645,7 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
         const chart = renderedChart(figure.block, box, ctx.chartFiles);
         if (chart) shapes += chartXml(chart, box, () => ++shapeId);
       } else {
-        shapes += pictureXml(++shapeId, figure.block, box, rels, ctx);
+        shapes += captionedPictureXml(figure.block, box, rels, ctx, () => ++shapeId);
       }
     }
   }
@@ -732,7 +745,7 @@ function paragraphXml(line: TextLine, rels: PartRelationships, before = spaceBef
   const hanging = line.bullet ? Math.min(listStep, line.left) : 0;
   const props = el(
     "a:pPr",
-    { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined },
+    { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined, algn: line.align === "center" ? "ctr" : line.align === "right" ? "r" : undefined },
     el("a:spcBef", undefined, el("a:spcPts", { val: before })) + bullet,
   );
   const base: RunBase = { size: line.size, isBold: line.isBold, isItalic: line.isQuote, isCode: line.isCode, isAfterCode };
@@ -838,7 +851,23 @@ function pixelSize(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(value, maxPixelSize) : undefined;
 }
 
-function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext): string {
+/** Height of an image's caption on a slide: a line or two; longer text shrinks to fit. */
+const captionBoxHeight = 500000;
+
+function captionLine(caption: string, block: Block): TextLine {
+  return { content: [{ text: caption }], left: 0, level: 0, bullet: null, size: captionSize, isBold: false, isCode: false, isQuote: false, align: imageAlign(block.attrs) ?? "center" };
+}
+
+/** A picture with its caption right under it, as wide as the space the two have. */
+function captionedPictureXml(block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext, nextId: () => number): string {
+  const caption = imageCaption(block.attrs);
+  const captionHeight = caption ? Math.min(captionBoxHeight, Math.floor(slot.cy / 3)) : 0;
+  const { xml, bottom } = pictureXml(nextId(), block, { ...slot, cy: slot.cy - captionHeight }, rels, ctx);
+  if (!caption) return xml;
+  return xml + textShapeXml(nextId(), "Caption", { ...slot, y: bottom, cy: captionHeight }, [captionLine(caption, block)], 1, rels);
+}
+
+function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext): { readonly xml: string; readonly bottom: number } {
   const attrs = block.attrs ?? {};
   const src = attrs.src as string;
   const part = ctx.images.get(src)!;
@@ -857,15 +886,18 @@ function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships
   const scale = Math.min(1, slot.cx / (width * emuPerPixel), slot.cy / (height * emuPerPixel));
   const cx = Math.max(1, Math.round(width * emuPerPixel * scale));
   const cy = Math.max(1, Math.round(height * emuPerPixel * scale));
-  const box: Box = { x: slot.x + Math.round((slot.cx - cx) / 2), y: slot.y + Math.round((slot.cy - cy) / 2), cx, cy };
+  const room = slot.cx - cx;
+  const align = imageAlign(attrs) ?? "center";
+  const box: Box = { x: slot.x + (align === "left" ? 0 : align === "right" ? room : Math.round(room / 2)), y: slot.y + Math.round((slot.cy - cy) / 2), cx, cy };
   const relId = part.kind === "embedded" ? rels.add(relTypes.image, part.target) : rels.add(relTypes.image, part.target, true);
   const blip = part.kind === "embedded" ? el("a:blip", { "r:embed": relId }) : el("a:blip", { "r:link": relId });
   const alt = typeof attrs.alt === "string" ? attrs.alt : undefined;
-  return el(
+  const xml = el(
     "p:pic",
     undefined,
     el("p:nvPicPr", undefined, el("p:cNvPr", { id, name: `Picture ${id - 1}`, descr: alt }) + el("p:cNvPicPr", undefined, el("a:picLocks", { noChangeAspect: 1 })) + el("p:nvPr")) +
       el("p:blipFill", undefined, blip + el("a:stretch", undefined, el("a:fillRect"))) +
       el("p:spPr", undefined, transformXml(box) + el("a:prstGeom", { prst: "rect" }, el("a:avLst"))),
   );
+  return { xml, bottom: box.y + cy };
 }

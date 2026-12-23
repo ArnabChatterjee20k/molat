@@ -7,6 +7,7 @@ import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
 import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, type ImageBytes } from "../image.ts";
 import { checkExportSize } from "../export-size.ts";
+import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
 import { headingLevel, inlineText, isHardBreak } from "../writing.ts";
@@ -96,7 +97,7 @@ export async function exportEpub(input: Doc, options: EpubExportOptions = {}): P
   checkExportSize(input.blocks);
   // A chart that follows a table is written with the table's data as it is now.
   const doc = resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original"));
-  const blocks = withNestingCapped(doc.blocks);
+  const blocks = withCaptionParagraphs(withNestingCapped(doc.blocks));
   const chapters = chaptersOf(blocks, headingLevelOption(options.headingLevel));
   const images = await loadImages(blocks, options.loadImage ?? fromDataUrl);
   const chartFiles = await loadChartFiles(blocks, options.loadChartFile);

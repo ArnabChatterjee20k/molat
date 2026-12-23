@@ -185,6 +185,7 @@ export function checkExportSize(doc: Doc): void {
       length += lineCost;
       // An image's alt text is drawn in its placeholder and written as its /Alt.
       if (block.type === "image" && typeof block.attrs?.alt === "string") length += block.attrs.alt.length;
+      if (block.type === "image" && typeof block.attrs?.caption === "string") length += block.attrs.caption.length;
       // A chart's data is read and drawn, so its CSV counts like text.
       if (block.type === "chart" && typeof block.attrs?.csv === "string") length += block.attrs.csv.length;
       for (const inline of block.content ?? []) {

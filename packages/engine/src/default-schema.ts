@@ -4,6 +4,7 @@ import type { AttrSpec, SchemaSpec } from "./schema.ts";
 
 const isString = (value: unknown): boolean => typeof value === "string";
 const isStringOrNull = (value: unknown): boolean => value === null || typeof value === "string";
+const isWord = (value: unknown): boolean => typeof value === "string" && /^[a-z][a-z_-]{0,31}$/.test(value);
 const isSizeOrNull = (value: unknown): boolean => value === null || (typeof value === "number" && Number.isFinite(value) && value > 0);
 
 const requiredString: AttrSpec = { validate: isString };
@@ -34,7 +35,7 @@ export const defaultSchemaSpec: SchemaSpec = {
     },
     blockquote: { kind: "container", children: flowBlocks },
     // A tone this version doesn't know (from a newer one) is kept, and shows as a note: see calloutTone.
-    callout: { kind: "container", children: flowBlocks, attrs: { tone: { default: "note", validate: (value) => typeof value === "string" && /^[a-z][a-z_-]{0,31}$/.test(value) } } },
+    callout: { kind: "container", children: flowBlocks, attrs: { tone: { default: "note", validate: isWord } } },
     bullet_list: { kind: "container", children: ["list_item"], list: true },
     ordered_list: {
       kind: "container",
@@ -50,7 +51,15 @@ export const defaultSchemaSpec: SchemaSpec = {
     horizontal_rule: { kind: "atom" },
     image: {
       kind: "atom",
-      attrs: { src: requiredString, alt: optionalString, width: { default: null, validate: isSizeOrNull }, height: { default: null, validate: isSizeOrNull } },
+      attrs: {
+        src: requiredString,
+        alt: optionalString,
+        width: { default: null, validate: isSizeOrNull },
+        height: { default: null, validate: isSizeOrNull },
+        // One this version doesn't know (from a newer one) is kept, and shows as none: see imageAlign.
+        align: { default: null, validate: (value) => value === null || isWord(value) },
+        caption: optionalString,
+      },
     },
     table: { kind: "container", children: ["table_caption", "table_column", "table_row"] },
     table_caption: { kind: "text" },

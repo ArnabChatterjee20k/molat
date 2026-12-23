@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
-import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { CodeColors } from "./code-colors.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
@@ -1239,9 +1239,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const edgeBlock = isUp ? text.first : text.last;
     if (edgeBlock.id !== head.blockId) return false;
     const caretRect = this.rectOf(sel);
-    const edgePoint = { blockId: edgeBlock.id, offset: isUp ? 0 : blockText(edgeBlock).length };
-    const edgeRect = this.rectOf({ kind: "text", anchor: edgePoint, head: edgePoint });
-    if (caretRect && edgeRect && Math.abs(caretRect.y - edgeRect.y) > Math.max(1, edgeRect.height / 2)) return false;
+    if (!this.#isOnLineOf(caretRect, { blockId: edgeBlock.id, offset: isUp ? 0 : blockText(edgeBlock).length })) return false;
     // The cell in the next row under the caret: a merged cell spans several columns.
     let target: Block | null = null;
     const row = isUp ? at.place.row - 1 : at.place.row + at.place.rowspan;
@@ -1255,6 +1253,47 @@ class View implements EditorView, InputHost, TaskBoxHost {
     }
     if (!target && isUp) target = at.grid.caption;
     return this.#arrowToCellOrOut(!isUp, target, at.table.id);
+  }
+
+  /** Whether the caret at `caretRect` is on the same line as `point`. True when nothing can be measured. */
+  #isOnLineOf(caretRect: Rect | null, point: Point): boolean {
+    const rect = this.rectOf({ kind: "text", anchor: point, head: point });
+    return !caretRect || !rect || Math.abs(caretRect.y - rect.y) <= Math.max(1, rect.height / 2);
+  }
+
+  /**
+   * An arrow at the edge of the text beside an image selects the image, which the browser's caret would pass over.
+   * From an image, it goes on to the image or text beside it.
+   */
+  #arrowToImage(event: KeyboardEvent): boolean {
+    const arrow = ARROWS[event.key];
+    if (!arrow || this.#isReadOnly || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+    this.readDOMSelection();
+    const sel = this.controller.selection;
+    const id = sel.kind === "text" ? sel.head.blockId : sel.blockIds[0];
+    const from = id === undefined ? undefined : this.tree.get(id);
+    if (!from) return false;
+    const isAcross = arrow === "left" || arrow === "right";
+    const isRtl = isAcross && this.root.ownerDocument.defaultView?.getComputedStyle(from.dom).direction === "rtl";
+    const isForward = arrow === "down" || (isAcross && (arrow === "right") !== isRtl);
+    if (sel.kind === "blocks") {
+      if (sel.blockIds.length > 1 || from.block.type !== "image") return false;
+    } else {
+      const edge = { blockId: from.block.id, offset: isForward ? blockText(from.block).length : 0 };
+      if (sel.anchor.blockId !== edge.blockId || sel.anchor.offset !== sel.head.offset) return false;
+      if (isAcross ? sel.head.offset !== edge.offset : !this.#isOnLineOf(this.rectOf(sel), edge)) return false;
+    }
+    const next = blockBeside(this.controller.doc, from.block.id, isForward);
+    if (next?.type === "image") {
+      const selection: Selection = { kind: "blocks", blockIds: [next.id] };
+      this.setSelection(selection);
+      this.mapping.setDOMSelection(selection);
+    } else if (next?.content && sel.kind === "blocks") {
+      const point = { blockId: next.id, offset: isForward ? 0 : blockText(next).length };
+      this.setSelection({ kind: "text", anchor: point, head: point });
+    } else return false;
+    event.preventDefault();
+    return true;
   }
 
   /**
@@ -1302,7 +1341,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // Something else on the page used the key, as a menu does Tab to choose.
     if (event.defaultPrevented) return;
     this.#commitComposition();
-    if (this.#handleTableKey(event)) return;
+    if (this.#handleTableKey(event) || this.#arrowToImage(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
@@ -1807,4 +1846,18 @@ function hasControlBefore(path: readonly EventTarget[], host: Element): boolean 
     if (target.matches(CONTROLS) && !target.hasAttribute(SELECTS_BLOCK)) return true;
   }
   return false;
+}
+
+/** The innermost block right after `id` in reading order, or right before it. */
+function blockBeside(doc: Doc, id: BlockId, isForward: boolean): Block | undefined {
+  for (let current: BlockId | null = id; current !== null; ) {
+    const place = findPlace(doc, current);
+    if (!place) return undefined;
+    const siblings = place.parentId === null ? doc.blocks : findBlock(doc, place.parentId)?.children;
+    let beside = siblings?.[place.index + (isForward ? 1 : -1)];
+    while (beside?.children?.length) beside = beside.children.at(isForward ? 0 : -1);
+    if (beside) return beside;
+    current = place.parentId;
+  }
+  return undefined;
 }

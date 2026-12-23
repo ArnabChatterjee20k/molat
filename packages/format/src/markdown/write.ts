@@ -72,7 +72,7 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   task_item: ["checked"],
   code_block: ["language"],
   horizontal_rule: noAttrs,
-  image: ["src", "alt", "title", "width", "height"],
+  image: ["src", "alt", "title", "width", "height", "align", "caption"],
   table: noAttrs,
 };
 

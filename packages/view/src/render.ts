@@ -1,6 +1,7 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
-import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { renderCallout } from "./callout.ts";
+import { renderImage } from "./image.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
@@ -169,20 +170,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   },
   table_cell: (_b, d) => ({ dom: element(d, "td") }),
   table_header: (_b, d) => ({ dom: element(d, "th") }),
-  image: (b, d) => {
-    const figure = nonEditable(element(d, "figure"));
-    const img = element(d, "img");
-    // Same rule as every other reader and renderer: no script or SVG data URLs.
-    if (typeof b.attrs?.src === "string" && isSafeImageUrl(b.attrs.src)) img.setAttribute("src", b.attrs.src);
-    img.alt = typeof b.attrs?.alt === "string" ? b.attrs.alt : "";
-    if (typeof b.attrs?.width === "number") img.width = b.attrs.width;
-    if (typeof b.attrs?.height === "number") img.height = b.attrs.height;
-    // With its size known, the image's space is held before it loads, so nothing below it moves.
-    const { width, height } = b.attrs ?? {};
-    if (typeof width === "number" && typeof height === "number" && width > 0 && height > 0) img.style.setProperty("aspect-ratio", `auto ${width} / ${height}`);
-    figure.append(img);
-    return { dom: figure };
-  },
+  image: renderImage,
 };
 
 export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {

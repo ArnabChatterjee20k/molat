@@ -104,7 +104,7 @@ function coversAllOf(range: Range, item: Element): boolean {
 
 /**
  * The plain text of copied blocks: the text of each innermost block on its own line, line breaks as
- * newlines, images as their description. A table row is one line with a tab between its cells, which
+ * newlines, images as their description, then their caption. A table row is one line with a tab between its cells, which
  * spreadsheets paste as cells. Reads the DOM only (no layout), so it works on elements outside the document.
  */
 export function plainTextOf(holder: HTMLElement): string {
@@ -131,7 +131,8 @@ function textOfLine(block: Element): string {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
     else if ((node as Element).tagName === "IMG") line += (node as Element).getAttribute("alt") ?? "";
-    else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
+    else if ((node as Element).tagName === "FIGCAPTION" && line) line += "\n";
+      else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
   }
   return line;
 }
