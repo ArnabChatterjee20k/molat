@@ -1871,10 +1871,15 @@ function moveContentCommand(d: Draft, args: Record<string, unknown>): void {
     for (const applied of d.run.applied.slice(start)) place = mapPoint(place, applied) ?? notApplicable("The place to move the text to went with it.");
   }
   const before = d.run.applied.length;
-  insertContentAt(d, { ...readSlice({ blocks }), isMoved: !isCopy }, place);
+  const inserted = insertContentAt(d, { ...readSlice({ blocks }), isMoved: !isCopy }, place);
   const head = caretOf(d);
   let anchor: Point | null = place;
   for (const applied of d.run.applied.slice(before)) anchor = anchor && mapPoint(anchor, applied, -1);
+  // The empty block the content went to is gone: the selection starts in the content, not in the text before it.
+  if (!blockOf(view(d), place.blockId)) {
+    const first = inserted.map(firstTextIn).find((text) => text !== undefined);
+    anchor = first ? { blockId: first.id, offset: 0 } : null;
+  }
   if (head && anchor && isAtOrBefore(d, anchor, head)) d.selection = { kind: "text", anchor, head };
 }
 

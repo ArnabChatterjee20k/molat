@@ -6,7 +6,7 @@ import { contentLength, sliceContent, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Block, BlockId, Inline, Point } from "./model.ts";
-import { DELETION_MARK, isReviewMark, withoutSuggestionMarks } from "./review.ts";
+import { DELETION_MARK, isReviewMark, isSuggestionMark, withoutSuggestionMarks } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import { caret } from "./selection.ts";
 import { isIdTaken } from "./state.ts";
@@ -96,7 +96,8 @@ function freshId(d: Draft, used: Set<BlockId>): BlockId {
  * Content as it can sit in a block of `spec`: marks and atoms the schema knows but the block doesn't allow
  * are left out (the text stays), like typing there. Pasted content also loses review marks: comment
  * threads and suggestions belong to the document they were made in, and their authors can't be vouched for.
- * Content moved within the document (`isMoved`) keeps them.
+ * Content moved within the document (`isMoved`) keeps them, and is refused where an atom, comment or suggestion would be left out:
+ * it leaves its old place, so it would be gone.
  */
 function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean, isMoved = false): Inline[] {
   const schema = d.state.schema;
@@ -104,8 +105,13 @@ function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | unde
   const allowedAtoms = spec?.atoms ? new Set(spec.atoms) : null;
   const out: Inline[] = [];
   for (const inline of content) {
-    if (!isTextRun(inline) && allowedAtoms && !allowedAtoms.has(inline.type) && schema.atoms.has(inline.type)) continue;
+    if (!isTextRun(inline) && allowedAtoms && !allowedAtoms.has(inline.type) && schema.atoms.has(inline.type)) {
+      if (isMoved && inline.type !== "hard_break") return wouldLose(inline.type);
+      continue;
+    }
     const kept = (inline.marks ?? []).filter((mark) => !(isPasted && !isMoved && isReviewMark(mark.type)) && !(allowedMarks && !allowedMarks.has(mark.type) && schema.marks.has(mark.type)));
+    const lost = isMoved ? inline.marks?.find((mark) => isReviewMark(mark.type) && !kept.includes(mark)) : undefined;
+    if (lost) return wouldLose(lost.type);
     const marks = kept.length > 0 ? { marks: kept } : {};
     const extra = inline.extra ? { extra: inline.extra } : {};
     if (isTextRun(inline)) {
@@ -217,6 +223,27 @@ function setCaret(d: Draft, point: Point): void {
   d.selection = caret(point);
 }
 
+function wouldLose(type: string): never {
+  return doesNotFit(`The place this moves to can't hold its "${type}".`, "Move it to a block that can, or move only the text around it.", { type });
+}
+
+/** What moving `blocks` into code or a caption, as plain text, would lose besides formatting: the type of an atom, leaf block or review mark. */
+function lostAsPlainText(d: Draft, blocks: readonly Block[]): string | null {
+  const pending = [...blocks];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    if (!current.content && !current.children?.length) return current.type;
+    for (const inline of current.content ?? []) {
+      if (!isTextRun(inline) && inline.type !== "hard_break") return inline.type;
+      // While suggesting, someone else's suggestions stay with the text, which is only struck.
+      const mark = inline.marks?.find(({ type }) => isReviewMark(type) && !(d.suggest && isSuggestionMark(type)));
+      if (mark) return mark.type;
+    }
+    for (const child of current.children ?? []) pending.push(child);
+  }
+  return null;
+}
+
 /**
  * Puts a slice of blocks at a caret (the selection has already been replaced).
  * - Into a code block or a caption: the slice's text only, joined by line breaks (a caption: spaces).
@@ -226,8 +253,9 @@ function setCaret(d: Draft, point: Point): void {
  *   block the first block's type is taken.
  * - Into a list item, a pasted list's items join the list as items of its type; other blocks become items.
  * Content that doesn't fit where it lands fails with `schema_violation` and nothing changes.
+ * Returns the blocks it put after the caret's block, as they were inserted.
  */
-export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
+export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly Block[] {
   const schema = d.state.schema;
   const pieces = slice.blocks;
   const target = block(d, point.blockId);
@@ -241,11 +269,13 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
   }
 
   if (targetSpec?.code || target.type === "table_caption") {
+    const lost = slice.isMoved ? lostAsPlainText(d, pieces) : null;
+    if (lost !== null) return wouldLose(lost);
     const lines = plainLines(pieces);
     const text = targetSpec?.code ? lines.join("\n") : lines.join(" ").replace(/\r\n|\r|\n/g, " ");
     if (text.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines: [{ text }] });
     setCaret(d, { blockId: target.id, offset: point.offset + text.length });
-    return;
+    return [];
   }
 
   const kindOf = (piece: Block) => schema.blocks.get(piece.type)?.kind;
@@ -254,7 +284,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     const inlines = fitContent(d, only.content ?? [], targetSpec, true, slice.isMoved);
     if (inlines.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines });
     setCaret(d, { blockId: target.id, offset: point.offset + contentLength(inlines) });
-    return;
+    return [];
   }
 
   const place = placeOf(view(d), target.id)!;
@@ -346,7 +376,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
       if (tailStart.content!.length > 0) step(d, { type: "insert_inline", blockId: tailId, offset: 0, inlines: tailStart.content! });
     }
     setCaret(d, { blockId: tailId, offset: contentLength(tailStart?.content ?? []) });
-    return;
+    return inserted;
   }
 
   const laterSiblings = isListMode ? block(d, itemId!).children!.slice(placeOf(view(d), target.id)!.index + 1) : [];
@@ -355,7 +385,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     const back = fitContent(d, tail, targetSpec, false);
     if (back.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: caretPoint.offset, inlines: back });
     setCaret(d, caretPoint);
-    return;
+    return inserted;
   }
 
   const last = inserted[inserted.length - 1]!;
@@ -394,4 +424,5 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
     step(d, { type: "remove_block", blockId: holder });
   }
   setCaret(d, after);
+  return inserted;
 }

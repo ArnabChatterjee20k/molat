@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { createEditor, findSuggestions } from "../src/index.ts";
+import { createEditor, createSchema, defaultSchemaSpec, findSuggestions } from "../src/index.ts";
 import type { Block, Doc, Inline, Point, Selection } from "../src/index.ts";
 import { parse, render } from "./doc-text.ts";
 import { positionalTable } from "./table-doc.ts";
@@ -59,6 +59,39 @@ describe("moveContent", () => {
     const { editor, move } = editorOf("<ul><li><p>one</p></li><li><p>[two</p></li><li><p>three]</p></li></ul><p>x*</p>");
     expect(move().ok).toBe(true);
     expect(shown(editor)).toBe("<ul><li><p>one</p></li><li><p></p></li></ul><p>x[</p><ul><li><p>two</p></li><li><p>three]</p></li></ul>");
+  });
+
+  it("selects only what moved when the empty line it went to is gone", () => {
+    const { editor, move } = editorOf("<p>Intro</p><p>between</p><p>*</p><ul><li><p>[one</p></li><li><p>two]</p></li></ul>");
+    expect(move().ok).toBe(true);
+    expect(shown(editor)).toContain("<p>Intro</p><p>between</p><ul><li><p>[one</p></li><li><p>two]</p></li></ul>");
+  });
+
+  describe("into code or a block that can't hold it all, changes nothing", () => {
+    const author = { kind: "user", id: "ben" };
+    const text = (id: string, ...content: Inline[]): Block => ({ id, type: "paragraph", content });
+    const cases: [name: string, blocks: Block[]][] = [
+      ["a mention", [text("a", { text: "hi " }, { type: "mention", attrs: { id: "ana", label: "Ana" } }), text("z", { text: "z" })]],
+      ["an image between paragraphs", [text("a", { text: "a" }), { id: "i", type: "image", attrs: { src: "https://example.com/a.png" } }, text("z", { text: "z" })]],
+      ["a comment", [text("a", { text: "a", marks: [{ type: "comment", attrs: { thread: "t1" } }] }), text("z", { text: "z" })]],
+      ["text suggested for removal", [text("a", { text: "a", marks: [{ type: "deletion", attrs: { suggestion: "s1", author } }] }), text("z", { text: "z" })]],
+    ];
+    for (const [name, blocks] of cases) {
+      it(name, () => {
+        const editor = createEditor({ doc: { blocks: [...blocks, { id: "code", type: "code_block", content: [{ text: "x" }] }] } });
+        const before = editor.doc;
+        const args = { anchor: { blockId: "a", offset: 0 }, head: { blockId: "z", offset: 1 }, to: { blockId: "code", offset: 1 } };
+        expect(editor.run("moveContent", args)).toMatchObject({ ok: false, error: { code: "schema_violation" } });
+        expect(editor.doc).toBe(before);
+        expect(editor.run("moveContent", { ...args, isCopy: true }).ok).toBe(true);
+      });
+    }
+
+    it("a mention, in a block type that takes no mentions", () => {
+      const schema = createSchema({ ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, heading: { ...defaultSchemaSpec.blocks["heading"]!, atoms: ["hard_break"] } } });
+      const editor = createEditor({ schema, doc: { blocks: [cases[0]![1][0]!, { id: "h", type: "heading", attrs: { level: 1 }, content: [{ text: "x" }] }] } });
+      expect(editor.run("moveContent", { anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 4 }, to: { blockId: "h", offset: 1 } })).toMatchObject({ ok: false, error: { code: "schema_violation" } });
+    });
   });
 
   it("copies with isCopy, also right beside the text", () => {
