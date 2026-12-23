@@ -9,6 +9,7 @@ import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
+import { MarksAhead } from "./marks-ahead.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { append } from "../append.ts";
 
@@ -34,6 +35,7 @@ export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableB
 /** What one read may still cost (see ReadOptions.maxWork). */
 class WorkBudget {
   private used = 0;
+  private expected = 0;
   private readonly slack: number;
   readonly max: number;
 
@@ -46,7 +48,17 @@ class WorkBudget {
   /** Counts `amount` more work, failing with `too_large` past the most accepted. */
   spend(amount: number): void {
     this.used += amount;
-    if (this.used <= this.max + this.slack) return;
+    this.check(this.used);
+  }
+
+  /** Counts work that is sure to be spent later, failing now when there won't be enough for it. */
+  expect(amount: number): void {
+    this.expected += amount;
+    this.check(this.used + this.expected);
+  }
+
+  private check(needed: number): void {
+    if (needed <= this.max + this.slack) return;
     throw new ReadFailure({ code: "too_large", message: `The HTML takes more than ${this.max} steps to read, counting its elements, attributes, comments and pieces of text.`, fix: "Read it in smaller parts, or raise the maxWork read option.", details: { maxWork: this.max } });
   }
 }
@@ -103,13 +115,16 @@ function parseShallow(source: string, work: WorkBudget): Document {
   const closeTag = handler.onclosetag.bind(handler);
   const text = handler.ontext.bind(handler);
   const comment = handler.oncomment.bind(handler);
+  const marks = work.max === Number.POSITIVE_INFINITY ? undefined : new MarksAhead(ignored);
   handler.onopentag = (name, attribs) => {
     spendOne();
     if (++open > maxDepth) throw tooDeep("The HTML");
+    if (marks) work.expect(marks.openElement(name, attribs));
     openTag(name, attribs);
   };
   handler.onclosetag = () => {
     open--;
+    marks?.closeElement();
     closeTag();
   };
   handler.ontext = (data) => {
@@ -118,6 +133,7 @@ function parseShallow(source: string, work: WorkBudget): Document {
   };
   handler.oncomment = (data) => {
     spendOne();
+    marks?.comment(data);
     comment(data);
   };
   // Attributes are counted as they are read: one tag can hold as many as the whole input.
