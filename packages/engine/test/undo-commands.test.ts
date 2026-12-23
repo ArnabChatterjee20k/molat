@@ -398,8 +398,7 @@ describe.each(ways)("undoing one command after someone else's (property) (%s, %s
         // Two pastes into one line move the rest of it twice, which undo can't follow yet (#811).
         if (first.command === "insertContent" && second.command === "insertContent" && !isTakenBack) return;
         expect(digits()).toHaveLength(new Set(digits()).size);
-        // Text a step took out, and a line it joined to a quote or list, can still come back on the
-        // wrong side of a neighbouring change (#682, #771).
+        // A line it joined to a quote or list can still come back on the wrong side of a neighbouring change (#771).
         if (keepsText.has(first.command)) expect(digits()).toBe([...digits()].sort().join(""));
         for (const letter of before.replace(/\D/g, "")) expect(digits()).toContain(letter);
         expect(session.shown.replace(/[^B]/g, "")).toBe(before.replace(/[^B]/g, ""));
