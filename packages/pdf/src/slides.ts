@@ -4,6 +4,7 @@ import { loadChartFiles, resolveChartSources } from "@molat/charts";
 import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
+import { loadEmojiPictures } from "./emoji.ts";
 import { createFontSet } from "./fonts/faces.ts";
 import { checkExportSize, imageAlts, loadImages, marginsOf, maxTextLength, pageText, type PdfExportOptions } from "./export.ts";
 import { fromDataUrl } from "./image.ts";
@@ -12,7 +13,7 @@ import { paginate } from "./layout/pages.ts";
 import { writeDocument, type PageItem } from "./pdf/document.ts";
 
 export interface SlidesPdfOptions extends Omit<PdfExportOptions, "pageSize"> {
-  /** Headings at this level (1 to 6, default 1) start slides, as in the presentation element. */
+  /** Headings at this level (1 to 6) or above start slides. Default: the highest level the document has more than once, as in the presentation element. */
   readonly headingLevel?: number;
   /** Top-level blocks of this type are speaker notes, and are left out of the slides. Default "notes". */
   readonly notesType?: string;
@@ -55,7 +56,7 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
   checkExportSize(doc);
   const level = options.headingLevel;
   const slides = toSlides(doc, {
-    headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
+    ...(typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? { headingLevel: level } : {}),
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
   const page = slidePageSize;
@@ -75,6 +76,7 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
   }
   const { sources, decoders, embedded } = await loadImages(pageContent.flatMap((content) => content.blocks), options.loadImage ?? fromDataUrl, reportSkipped);
   const chartFiles = await loadChartFiles(doc.blocks, options.loadChartFile);
+  await loadEmojiPictures(fonts, doc, chartFiles, [options.header, options.footer], options.loadEmoji);
 
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
   const root: StructNode = { role: "Document", children: [] };

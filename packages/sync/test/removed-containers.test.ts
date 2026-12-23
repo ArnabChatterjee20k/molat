@@ -149,6 +149,48 @@ function removedQuotes(count: number, strays: number): Y.Doc {
   return session.people[0]!.ydoc;
 }
 
+describe("moving a list item that someone else's removed list was in (#991)", () => {
+  const item = (id: string, ...nested: Block[]): Block => ({ id, type: "list_item", children: [paragraph(`${id}1`, id), ...nested] });
+  const task = (id: string): Block => ({ id, type: "task_item", attrs: { checked: false }, children: [paragraph(`${id}1`, id)] });
+  /** Each block with its type, lists and quotes with what is in them. */
+  const typed = ({ blocks }: Doc): unknown => blocks.map(({ id, type, children }) => (children ? { [`${id} ${type}`]: children.map((child) => `${child.id} ${child.type}`) } : `${id} ${type}`));
+
+  it.each([[0, 1], [1, 0]] as const)("leaves the item beside it in its list (person %i moves)", (mover, remover) => {
+    const pair = new Pair([
+      { id: "list", type: "bullet_list", children: [item("a", { id: "nested", type: "bullet_list", children: [item("n")] }), item("b")] },
+      { id: "tasks", type: "task_list", children: [task("c")] },
+    ]);
+    const [ann, ben] = [pair.sides[mover].editor, pair.sides[remover].editor];
+    // Ann puts b in the list below a, while Ben removes that list: b shows beside a.
+    ann.apply({ ops: [{ type: "move_block", blockId: "b", parentId: "nested", index: 1 }], actor: ann.actor });
+    ben.apply({ ops: [{ type: "remove_block", blockId: "nested" }], actor: ben.actor });
+    pair.settle();
+    expect(typed(ann.doc)).toEqual([{ "list bullet_list": ["a list_item", "b list_item"] }, { "tasks task_list": ["c task_item"] }]);
+    ann.apply({ ops: [{ type: "move_block", blockId: "a", parentId: "tasks", index: 0 }, { type: "set_block", blockId: "a", blockType: "task_item", attrs: { checked: false } }], actor: ann.actor });
+    const expected = [{ "list bullet_list": ["b list_item"] }, { "tasks task_list": ["a task_item", "c task_item"] }];
+    expect(typed(ann.doc)).toEqual(expected);
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(typed(ben.doc)).toEqual(expected);
+    expect(ann.run("undo")).toMatchObject({ ok: true });
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(typed(ben.doc)).toEqual([{ "list bullet_list": ["a list_item", "b list_item"] }, { "tasks task_list": ["c task_item"] }]);
+  });
+
+  it("leaves it where it is when the other item is moved within the list", () => {
+    const pair = new Pair([{ id: "list", type: "bullet_list", children: [item("a", { id: "nested", type: "bullet_list", children: [item("n")] }), item("b"), item("d")] }]);
+    const [ann, ben] = [pair.sides[0].editor, pair.sides[1].editor];
+    ann.apply({ ops: [{ type: "move_block", blockId: "b", parentId: "nested", index: 1 }], actor: ann.actor });
+    ben.apply({ ops: [{ type: "remove_block", blockId: "nested" }], actor: ben.actor });
+    pair.settle();
+    ann.apply({ ops: [{ type: "move_block", blockId: "a", parentId: "list", index: 2 }], actor: ann.actor });
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(typed(ben.doc)).toEqual([{ "list bullet_list": ["b list_item", "d list_item", "a list_item"] }]);
+  });
+});
+
 describe("many removed containers", () => {
   it("take about 120 bytes each", () => {
     const sizeOf = (blockOf: (i: number) => Block) => {
@@ -309,4 +351,104 @@ it("brings all of a list back when one removed a line and the other a selection 
   };
   ann.doc.blocks.forEach(visit);
   expect(texts.sort()).toEqual(["cd", "ef", "gh", "ij", "kl", "mn"]);
+});
+
+describe("someone removes a line that someone else joins into the one before it", () => {
+  const open = (blocks: Block[]) => {
+    const pair = new Pair(blocks);
+    const [ann, ben] = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+    return {
+      ann,
+      ben,
+      edit: (editor: Editor, ...ops: Operation[]): void => expect(editor.apply({ ops, actor: editor.actor })).toMatchObject({ ok: true }),
+      undo: (editor: Editor): void => expect(editor.run("undo")).toMatchObject({ ok: true }),
+      settle: (): void => {
+        pair.settle();
+        pair.expectEditorsMatch();
+      },
+    };
+  };
+  const milk = [paragraph("b", "Milk"), paragraph("c", "Bread and butter")];
+
+  it.each([true, false])("its text comes back with the undo of the removal after someone typed in the empty line, typed before the other has it %s", (isTypedFirst) => {
+    const { ann, ben, edit, undo, settle } = open(milk);
+    edit(ann, { type: "merge_block", blockId: "c", intoBlockId: "b" });
+    edit(ben, { type: "remove_block", blockId: "c" });
+    settle();
+    undo(ann);
+    if (!isTypedFirst) settle();
+    edit(ann, { type: "insert_inline", blockId: "c", offset: 0, inlines: [{ text: "x" }] });
+    settle();
+    undo(ben);
+    settle();
+    expect(shown(ann.doc.blocks)).toEqual(["b:Milk", "c:xBread and butter"]);
+    undo(ann);
+    settle();
+    expect(shown(ben.doc.blocks)).toEqual(["b:Milk", "c:Bread and butter"]);
+  });
+
+  it("its text comes back when the line came back with what the remover typed before it", () => {
+    const { ann, ben, edit, undo, settle } = open(milk);
+    edit(ann, { type: "merge_block", blockId: "c", intoBlockId: "b" });
+    edit(ben, { type: "insert_inline", blockId: "b", offset: 4, inlines: [{ text: "!" }] });
+    edit(ben, { type: "remove_block", blockId: "c" });
+    settle();
+    undo(ann);
+    settle();
+    undo(ben);
+    settle();
+    const text = ann.doc.blocks.map(textOf).join("|");
+    for (const part of ["Milk", "!", "Bread and butter"]) expect(text.split(part)).toHaveLength(2);
+  });
+
+  it.each([["ann", "ben"], ["ben", "ann"]] as const)("a selection that ends in the line is back once both undo, %s before %s", (...order) => {
+    const { ann, ben, edit, undo, settle } = open([paragraph("a", "one"), quote("q", paragraph("b", "two"), paragraph("c", "three")), paragraph("z", "last")]);
+    const start = ann.doc;
+    const selectionAfter = { kind: "text", anchor: { blockId: "a", offset: 1 }, head: { blockId: "c", offset: 2 } } as const;
+    expect(ann.run("deleteSelection", undefined, { before: { ops: [], selectionAfter } })).toMatchObject({ ok: true });
+    edit(ben, { type: "remove_block", blockId: "c" });
+    settle();
+    undo({ ann, ben }[order[0]]);
+    settle();
+    // The first undo can have brought all of it back: then this one is refused.
+    ({ ann, ben })[order[1]].run("undo");
+    settle();
+    expect(ben.doc).toEqual(start);
+  });
+});
+
+describe("two people delete overlapping text at the same time, and both undo", () => {
+  const milk = "Milk and honey";
+  const bread = "Bread and butter";
+  const eggs = "Eggs and flour";
+  const list = (...texts: string[]): Block => ({ id: "l", type: "bullet_list", children: texts.map((text, i) => ({ id: `i${i}`, type: "list_item", children: [paragraph(`p${i}`, text)] })) });
+  const three = list(milk, bread, eggs);
+  type Place = readonly [string, number];
+  const type = (blockId: string, offset: number, text = "!") => (editor: Editor) => void editor.apply({ ops: [{ type: "insert_inline", blockId, offset, inlines: [{ text }] }], actor: editor.actor });
+  const run = (command: "deleteSelection" | "joinBackward", from: Place, to: Place) => (editor: Editor) =>
+    void editor.run(command, undefined, { before: { ops: [], selectionAfter: { kind: "text", anchor: { blockId: from[0], offset: from[1] }, head: { blockId: to[0], offset: to[1] } } } });
+  const remove = (from: Place, to: Place) => run("deleteSelection", from, to);
+  const join = (id: string) => run("joinBackward", [id, 0], [id, 0]);
+  type Gesture = (editor: Editor) => void;
+
+  it.each<[string, Block[], Gesture[], Gesture[], string[]]>([
+    ["the same text, after typing before it", [three], [remove(["p0", 0], ["p1", 3])], [type("p0", 0), remove(["p0", 1], ["p1", 3])], [milk, bread, eggs]],
+    ["one joins the lines that the other's selection ends between", [paragraph("a", "alpha"), quote("q", paragraph("b", "Milk"), paragraph("c", bread))], [remove(["a", 2], ["c", 0])], [type("b", 4), join("c")], ["alpha", "Milk", bread]],
+    ["one from inside the line that the other deletes whole", [three], [remove(["p0", 14], ["p2", 8])], [remove(["p1", 5], ["p2", 4])], [milk, bread, eggs]],
+    ["one to inside the line that the other deletes whole", [three], [remove(["p0", 14], ["p1", 5])], [remove(["p0", 14], ["p1", 16])], [milk, bread, eggs]],
+    ["the same, after typing at the end of the line", [three], [remove(["p0", 14], ["p1", 5])], [type("p1", 16), remove(["p0", 14], ["p1", 16])], [milk, bread, eggs]],
+  ])("each line has its text once: %s", (_, blocks, first, second, expected) => {
+    const pair = new Pair(blocks);
+    const editors = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+    first.forEach((gesture) => gesture(editors[0]));
+    second.forEach((gesture) => gesture(editors[1]));
+    pair.settle();
+    for (const editor of editors) {
+      while (editor.can("undo")) editor.run("undo");
+      pair.settle();
+      pair.expectEditorsMatch();
+    }
+    const texts = (block: Block): string[] => block.children?.flatMap(texts) ?? [textOf(block)];
+    expect(editors[0].doc.blocks.flatMap(texts)).toEqual(expected);
+  });
 });

@@ -1,7 +1,7 @@
 import type { Block } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
-import { exportPptx } from "../src/index.ts";
+import { exportPptx, type PptxExportOptions } from "../src/index.ts";
 import { slideTable, splitTable, tableHeight } from "../src/pptx/table.ts";
 import { parseXml, type XmlElement } from "../src/xml.ts";
 import { bold, code, doc, h, image, p, pngDataUrl, text, unzipText } from "./kit.ts";
@@ -276,11 +276,12 @@ describe("a slide with more text than fits (#958)", () => {
 });
 
 describe("crowded PowerPoint slides (the review of #933)", () => {
-  const slidesOf = async (...blocks: Block[]) => {
-    const files = unzipText(await exportPptx(doc(...blocks)));
+  const slidesWith = async (options: PptxExportOptions, ...blocks: Block[]) => {
+    const files = unzipText(await exportPptx(doc(...blocks), options));
     const count = Object.keys(files).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).length;
     return Array.from({ length: count }, (_, i) => parseXml(files[`ppt/slides/slide${i + 1}.xml`]!));
   };
+  const slidesOf = (...blocks: Block[]) => slidesWith({}, ...blocks);
   const rows = (count: number) => Array.from({ length: count }, (_, i) => [`Region ${i + 1}`, `${i}`, "Yes"]);
   const long = (count: number) => table("long", [["Region", "Sales", "Open"], ...rows(count)]);
 
@@ -338,7 +339,8 @@ describe("crowded PowerPoint slides (the review of #933)", () => {
 
   it("writes many headings in a row on a few slides", async () => {
     const headings = Array.from({ length: 30 }, (_, i) => h(2, text(`Heading ${i}`)));
-    const slides = await slidesOf(h(1, text("Contents")), ...headings);
+    // Left to the document, the level would be 2, with a slide for each heading.
+    const slides = await slidesWith({ headingLevel: 1 }, h(1, text("Contents")), ...headings);
     expect(slides.length).toBeLessThanOrEqual(5);
     const found = slides.map(textOf).join(" ").match(/Heading \d+/g)!;
     expect(new Set(found).size).toBe(30);

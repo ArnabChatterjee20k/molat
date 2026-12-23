@@ -1,4 +1,4 @@
-import { calloutTone, calloutTones, COLUMNS, contentsDepth, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, COLUMNS, contentsDepth, findBlock, findPlace, imageCaption, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
 import { codeLanguageOf, codeLanguages } from "@molat/view";
 import "@ui-sdk/web/combobox";
 import "@ui-sdk/web/menu";
@@ -69,7 +69,8 @@ export interface ShownBlock {
 export interface BlockTools {
   /** Puts the tools on the block, or away. Called after every change, scroll and resize. */
   show(shown: ShownBlock | null): void;
-  start(edit: string): void;
+  /** Starts an edit. A caption goes on from what was `typed` before the tools were there. */
+  start(edit: string, typed?: HTMLTextAreaElement): void;
 }
 
 const calloutOptions: BlockOptions = {
@@ -190,6 +191,8 @@ export class MolatBlockMenu extends EditorElement {
   readonly #tools = new Map<BlockOptions, BlockTools>();
   /** The edit chosen in the menu, started once the menu has closed. */
   #chosenEdit: string | null = null;
+  /** Takes what is typed in a caption until the tools with its own field have loaded: it must not reach the document. */
+  #earlyCaption: HTMLTextAreaElement | null = null;
   /** The current block's element, kept while it is in the page. */
   #element: HTMLElement | null = null;
 
@@ -283,6 +286,7 @@ export class MolatBlockMenu extends EditorElement {
     if (before !== this.#current?.block.id) {
       closeForReading(controller, this.#menu, this.#menuContent);
       closeForReading(controller, this.#search, this.#searchContent);
+      if (this.#dropEarlyCaption()) focusText(controller);
     }
     for (const [options, tools] of this.#tools) if (options !== this.#current?.options) tools.show(null);
     if (!this.#current) {
@@ -299,6 +303,7 @@ export class MolatBlockMenu extends EditorElement {
   protected override release(): void {
     this.#listening?.abort();
     this.#listening = null;
+    this.#dropEarlyCaption();
     for (const tools of this.#tools.values()) tools.show(null);
     if (this.#frame) cancelAnimationFrame(this.#frame);
     this.#frame = 0;
@@ -321,10 +326,66 @@ export class MolatBlockMenu extends EditorElement {
 
   async #start(edit: string): Promise<void> {
     const at = this.#current;
+    const early = at && edit === "caption" && !this.#tools.has(at.options) ? this.#openEarlyCaption(at.block) : null;
     const tools = at && (await this.#toolsOf(at.options));
     if (at?.block.id !== this.#current?.block.id) return;
-    this.relayout();
-    tools?.start(edit);
+    if (!early) {
+      this.relayout();
+      tools?.start(edit);
+      return;
+    }
+    // Without the tools it stays, and saves the caption when it is left.
+    if (!tools) return;
+    const handOver = () => {
+      // Left, or let go, meanwhile.
+      if (this.#earlyCaption !== early) return;
+      this.relayout();
+      this.#earlyCaption = null;
+      tools.start(edit, early);
+      early.remove();
+    };
+    // Taking the focus would cut short a word an input method is still composing.
+    if (early.dataset.isComposing) early.addEventListener("compositionend", () => setTimeout(handOver), { once: true });
+    else handOver();
+  }
+
+  /** Opens an unseen field over the caption, with its text, and moves the focus there. */
+  #openEarlyCaption({ id, attrs }: Block): HTMLTextAreaElement {
+    this.#dropEarlyCaption();
+    const field = this.ownerDocument.createElement("textarea");
+    const before = imageCaption(attrs);
+    field.value = before;
+    field.setAttribute("aria-label", "Caption");
+    const line = this.controller && blockElement(this.controller, id)?.querySelector("figcaption");
+    const { left, top, width, height } = (line ?? this.#anchorBox).getBoundingClientRect();
+    Object.assign(field.style, { position: "fixed", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, margin: "0", border: "0", padding: "0", opacity: "0", pointerEvents: "none" });
+    const save = () => {
+      if (!this.#dropEarlyCaption()) return;
+      const caption = field.value.replace(/\s+/g, " ").trim();
+      if (caption !== before && this.controller) runEdit(this.controller, "setBlockAttrs", { blockId: id, attrs: { caption: caption || null } });
+    };
+    field.addEventListener("compositionstart", () => (field.dataset.isComposing = "true"));
+    field.addEventListener("compositionend", () => delete field.dataset.isComposing);
+    field.addEventListener("blur", save);
+    field.addEventListener("keydown", (event) => {
+      if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+      event.preventDefault();
+      save();
+      if (this.controller) focusText(this.controller);
+    });
+    this.append(field);
+    this.#earlyCaption = field;
+    field.focus({ preventScroll: true });
+    return field;
+  }
+
+  /** Takes the field away without saving. Returns whether there was one. */
+  #dropEarlyCaption(): boolean {
+    const field = this.#earlyCaption;
+    // First: taking away a field with the focus blurs it, which saves.
+    this.#earlyCaption = null;
+    field?.remove();
+    return !!field;
   }
 
   /** Opens the menu and moves focus into it, when the selection is in a block with options. Returns whether it did. */

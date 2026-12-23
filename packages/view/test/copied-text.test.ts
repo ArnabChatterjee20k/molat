@@ -235,7 +235,7 @@ describe("copying blocks the selection only touches", () => {
 
   it.each([
     ["the paragraph before", ["a", 5], ["b", 6], ["b"]],
-    ["the list before", ["i2-text", 3], ["q", 4], ["quote", "q"]],
+    ["the list before", ["i2-text", 3], ["q", 4], ["q"]],
     ["the list item before", ["i1-text", 3], ["i2-text", 3], ["i2", "i2-text"]],
     ["the paragraph before and the list after", ["a", 5], ["i1-text", 0], ["b"]],
   ] as [string, [string, number], [string, number], string[]][])("leaves out %s when the selection starts at its end", (_what, from, to, expected) => {
@@ -248,10 +248,10 @@ describe("copying blocks the selection only touches", () => {
     expect(kept(select, ["a", 5], ["b", 0])).toEqual(["a", "b"]);
   });
 
-  it("keeps the text of an item before the list inside it", () => {
+  it("leaves out the text of an item whose end the selection starts at, and keeps the list inside it", () => {
     const nested: Block = { id: "outer", type: "bullet_list", children: [{ ...item("i1", "one"), children: [paragraph("i1-text", "one"), { id: "inner", type: "bullet_list", children: [item("i2", "two")] }] }] };
     const { select } = mount([nested, paragraph("end", "end")]);
-    expect(kept(select, ["i1-text", 3], ["end", 3])).toEqual(["outer", "i1", "i1-text", "inner", "i2", "i2-text", "end"]);
+    expect(kept(select, ["i1-text", 3], ["end", 3])).toEqual(["outer", "i1", "inner", "i2", "i2-text", "end"]);
   });
 
   it("leaves the same blocks out of the blocks on the clipboard, and a cut carries them there too", () => {
@@ -267,6 +267,9 @@ describe("copying blocks the selection only touches", () => {
     expect(idsOn("copy", ["a", 0], ["b", 0])).toEqual(["a"]);
     expect(idsOn("copy", ["a", 5], ["i1-text", 0])).toEqual(["b"]);
     expect(idsOn("copy", ["b", 0], ["i2-text", 0])).toEqual(["b", "list", "i1", "i1-text"]);
+    // Only the break: a copy has two empty lines, a cut what it removes.
+    expect(idsOn("copy", ["b", 6], ["i1-text", 0])).toEqual(["b", "i1-text"]);
+    expect(idsOn("cut", ["b", 6], ["i1-text", 0])).toEqual(["b", "list", "i1", "i1-text"]);
     expect(idsOn("cut", ["a", 0], ["b", 0])).toEqual(["a", "b"]);
   });
 

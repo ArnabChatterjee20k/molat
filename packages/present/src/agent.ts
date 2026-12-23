@@ -25,7 +25,7 @@ import {
   type Operation,
   type Result,
 } from "@molat/engine";
-import { isSplitHeading, slideTitleText, toSlides, type Slide, type SlideOptions } from "./slides.ts";
+import { isSplitHeading, slideTitleText, splitLevelOf, toSlides, type Slide, type SlideOptions } from "./slides.ts";
 
 /** The most characters a slide title set by an agent may have. */
 export const maxSlideTitleLength = 1000;
@@ -55,6 +55,8 @@ export interface SlideOutline {
   readonly slides: readonly SlideOutlineEntry[];
   /** Slides in the whole deck. */
   readonly total: number;
+  /** Headings at this level or above start these slides: the one asked for, or the one chosen for the document. */
+  readonly headingLevel: number;
   /** Pass as `from` to read the next page. Absent on the last page. */
   readonly next?: number;
   /** The hash of the top level, to compare between reads. */
@@ -76,9 +78,9 @@ const outlinePageSize = 500;
 /** The most top-level block ids one outline page, or one slide read, lists in `blockIds` (the same as a `readDoc` page). */
 export const maxSlideIds = agentLimits.readBlocks;
 
-/** Reads the deck options from a request, or says what is wrong with them. */
-function readOptions(request: Readonly<Record<string, unknown>>): Result<Required<SlideOptions>> {
-  const { headingLevel = 1, splitOnRule = true, notesType = "notes" } = request;
+/** Reads the deck options from a request about `original`, a document without suggestions, or says what is wrong with them. */
+function readOptions(request: Readonly<Record<string, unknown>>, original: Doc): Result<Required<SlideOptions>> {
+  const { headingLevel = splitLevelOf(original.blocks), splitOnRule = true, notesType = "notes" } = request;
   if (typeof headingLevel !== "number" || !Number.isInteger(headingLevel) || headingLevel < 1 || headingLevel > 6) {
     return fail("invalid_request", "headingLevel must be an integer from 1 to 6.", "Pass a level from 1 to 6, or leave it out.");
   }
@@ -169,14 +171,14 @@ function isRequest(value: unknown): value is Readonly<Record<string, unknown>> {
  */
 export function slidesOutline(doc: Doc, request: Readonly<Record<string, unknown>> = {}): Result<SlideOutline> {
   if (!isRequest(request)) return fail("invalid_request", "A slides outline request must be a JSON object.", "Pass an object, or nothing.");
-  const options = readOptions(request);
+  const original = withSuggestionsResolved(doc, "original");
+  const options = readOptions(request, original);
   if (!options.ok) return options;
   const { from = 0, limit = outlinePageSize } = request;
   if (typeof from !== "number" || !Number.isInteger(from) || from < 0) return fail("invalid_request", "from must be a slide index of 0 or more.", "Pass the next value of the previous page.");
   if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > outlinePageSize) {
     return fail("invalid_request", `limit must be an integer from 1 to ${outlinePageSize}.`, `Pass a limit from 1 to ${outlinePageSize}, or leave it out.`);
   }
-  const original = withSuggestionsResolved(doc, "original");
   const slides = toSlides(original, options.value);
   const suggested = slidesWithSuggestions(doc, original, slides);
   const page: SlideOutlineEntry[] = [];
@@ -189,15 +191,15 @@ export function slidesOutline(doc: Doc, request: Readonly<Record<string, unknown
     page.push(entry);
   }
   const next = from + page.length < slides.length ? from + page.length : undefined;
-  return ok({ slides: page, total: slides.length, ...(next !== undefined ? { next } : {}), rootHash: topLevelHash(doc) });
+  return ok({ slides: page, total: slides.length, headingLevel: options.value.headingLevel, ...(next !== undefined ? { next } : {}), rootHash: topLevelHash(doc) });
 }
 
 function slideAt(doc: Doc, request: Readonly<Record<string, unknown>>): Result<{ slide: Slide; slides: readonly Slide[]; original: Doc; options: Required<SlideOptions> }> {
-  const options = readOptions(request);
+  const original = withSuggestionsResolved(doc, "original");
+  const options = readOptions(request, original);
   if (!options.ok) return options;
   const { index } = request;
   if (typeof index !== "number" || !Number.isInteger(index) || index < 0) return fail("invalid_request", "index must be a slide index of 0 or more.", "Take an index from slides_outline.");
-  const original = withSuggestionsResolved(doc, "original");
   const slides = toSlides(original, options.value);
   const slide = slides[index];
   if (!slide) return fail("slide_not_found", `The deck has ${slides.length} slides; there is no slide ${index}.`, "Take an index from slides_outline.", { index, total: slides.length });
@@ -332,6 +334,11 @@ export function planSlideUpdate(doc: Doc, request: Readonly<Record<string, unkno
         return fail("invalid_request", `A ${made.value.type} block would start a new slide or hold speaker notes.`, "Leave it out of the body; change the title with title.", { type: made.value.type });
       }
       newBody.push(made.value);
+    }
+    // Without a level in the request the document decides it, and new headings can change what it decides.
+    const replaced = new Set(slide.body);
+    if (request.headingLevel === undefined && splitLevelOf([...original.blocks.filter((block) => !replaced.has(block)), ...newBody]) !== options.headingLevel) {
+      return fail("invalid_request", "The body's headings would start new slides, as the document would then have several at one level.", `Pass headingLevel: ${options.headingLevel} to keep them on this slide where a deck is made with that level, or use other blocks.`, { type: "heading" });
     }
   }
 

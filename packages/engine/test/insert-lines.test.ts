@@ -110,6 +110,26 @@ describe("insertText with several lines", () => {
     }
   });
 
+  it("while suggesting, makes as many edits for each line however many there are, and the text after the caret follows the last", () => {
+    for (const [before, most] of [["<p>a|b</p>", 3], ["<ul><li><p>a|b</p></li></ul>", 6]] as const) {
+      const editor = editorOn(before);
+      editor.run("setSuggesting", { on: true });
+      const editsOf = (lines: number): number => {
+        let edits = 0;
+        const stop = editor.subscribe(({ transaction }) => void (edits += transaction?.ops.length ?? 0));
+        expect(editor.run("insertText", { text: "x\n".repeat(lines) }).ok).toBe(true);
+        stop();
+        return edits;
+      };
+      const added = editsOf(120) - editsOf(20);
+      expect(added / 100, before).toBeLessThanOrEqual(most);
+    }
+    const editor = editorOn("<p>a|b</p>");
+    editor.run("setSuggesting", { on: true });
+    editor.run("insertText", { text: "one\ntwo\nthree\n" });
+    expect(editor.doc.blocks.map(({ suggestion }) => suggestion?.from)).toEqual([undefined, ...editor.doc.blocks.slice(0, -1).map(({ id }) => id)]);
+  });
+
   for (const [name, before, isSuggesting, lines] of [
     ["in a paragraph", "<p>a|b</p>", false, 10_000],
     ["in a list", "<ul><li><p>a|b</p></li></ul>", false, 10_000],
