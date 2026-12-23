@@ -195,6 +195,9 @@ accepted (#540). `null` means none; so does no key on a block that never had one
   reads as none, in the binding and in `readDoc`. Keys whose value is `undefined` count as absent
   (in the suggestion, its author, its `previous` and the attrs there), as they do in attrs.
   `isSafePeerUpdate` lets every value this budget accepts through (block entry values: one budget).
+- **Fields it doesn't check are kept.** A field from a newer client on a known kind is stored and passed on as it
+  is. So is a `contentHash` (a removal's hash of what the block held when it was marked, #722) that is no hash: it
+  reads as "not known", and the removal can still be accepted or rejected.
 - **Local values are stored the same way.** One that is not valid is stored as none (`null`,
   or no key on a new entry); one that normalizes differently is stored normalized. Either way, after the batch the
   writer's editor gets a `set_block` with the stored suggestion (or `null`), as it gets the stored
@@ -376,10 +379,15 @@ gets `set_block` plus a full text replace for that block.
   `remove_block` and `set_block` (with `previous`); text changes as `insert_inline`,
   `remove_inline`, `add_mark` and `remove_mark`. A new block that takes over text of a
   shown block comes out as a `split_block` (then a `move_block` when it belongs somewhere else, as
-  after Enter in a list item), so carets, selections and undo steps follow the text (at most 100 splits of one block per change; past that, new blocks arrive with their text).
-  A remote `merge_block` arrives as the equivalent remove plus text ops. Each shared text's delta
-  is mapped onto its segments; other text that a boundary change hands from one block to another
-  comes out as a removal from one and an insertion into the other. A shown text block whose segment itself changed (its
+  after Enter in a list item), and a block whose text went to another block comes out as a
+  `merge_block`, so carets, selections and undo steps follow the text. One change has at most 100
+  splits of one block and 100 joins into one block (text a deletion took from both sides of a join is removed for
+  each block on its own, as an undo of it puts it back); past that, new blocks arrive with their text
+  and joined text is removed and inserted. A merge that copied the text (see the table above) also
+  arrives as a removal and an insertion, and so does one of blocks that can't have the same things in their text,
+  when either shows it in another form than stored (see "Blocks the schema doesn't allow"). Each shared text's delta is mapped onto its segments;
+  other text that a boundary change hands from one block to another comes out as a removal from one
+  and an insertion into the other. A shown text block whose segment itself changed (its
   entry names a new boundary, after two replicas re-inserted the same id) is removed and
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
@@ -564,6 +572,9 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   place, an ordinary empty paragraph in its former place, and a new quote or list as an ordinary one.
   They can't reject such a quote or list, so they can't remove the original text in it that way. If
   someone there removes the empty paragraph, rejecting the move later leaves the block where it is.
+- Replicas running a version from before `contentHash` (#722) read a removal that has one as no suggestion: the
+  block shows as an ordinary one there, and they can neither accept nor reject its removal. Opening such a
+  document as JSON is refused there. Deploy server and clients together.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.

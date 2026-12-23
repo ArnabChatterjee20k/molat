@@ -191,6 +191,85 @@ describe("undo after someone else's command", () => {
     expect(session.shown).toBe("012345 89");
   });
 
+  describe("a paste whose lines someone joins", () => {
+    const pastes = [
+      { what: "letters of its own", words: ["AA", "BB"], next: "dd" },
+      { what: "the letters of the lines around it", words: ["89", "45"], next: "45" },
+    ];
+    const cases: readonly { what: string; change: (session: Session) => void; left: (next: string) => string }[] = [
+      {
+        what: "its last line joined to the one above, then two other lines",
+        change: (session) => {
+          session.run(ben, "deleteBackward", undefined, [3, 0]);
+          session.run(ben, "deleteBackward", undefined, [1, 0]);
+        },
+        left: (next) => `012345 89 ${next}`,
+      },
+      {
+        what: "the line below joined to its last line, then two other lines",
+        change: (session) => {
+          session.run(ben, "deleteBackward", undefined, [4, 0]);
+          session.run(ben, "deleteBackward", undefined, [1, 0]);
+        },
+        left: (next) => `012345 89 ${next}`,
+      },
+      {
+        what: "the line below joined to its last line and parted again further on",
+        change: (session) => {
+          session.run(ben, "deleteBackward", undefined, [4, 0]);
+          session.run(ben, "splitBlock", undefined, [3, 3]);
+        },
+        left: (next) => `0123 45 89 ${next[0]} ${next[1]}`,
+      },
+      {
+        what: "its last line joined to the one above and parted again further back",
+        change: (session) => {
+          session.run(ben, "deleteBackward", undefined, [3, 0]);
+          session.run(ben, "splitBlock", undefined, [2, 3]);
+        },
+        // The line someone made with Enter is theirs, so it stays.
+        left: (next) => `0123 45 89 _ ${next}`,
+      },
+      {
+        what: "a deletion across two of its lines, taken back",
+        change: (session) => {
+          session.run(ben, "deleteBackward", undefined, [2, 1], [3, 1]);
+          session.undo(ben);
+        },
+        left: (next) => `0123 45 89 ${next}`,
+      },
+    ];
+    it.each(pastes.flatMap((paste) => cases.map((each) => ({ ...each, ...paste, what: `${each.what} (${paste.what})` }))))("goes completely, and nothing else does: $what", ({ words, next, change, left }) => {
+      const session = new Session(paragraph("a", "0123"), paragraph("b", "45"), paragraph("c", "89"), paragraph("d", next));
+      session.run(ann, "insertContent", lines(...words), [2, 2]);
+      change(session);
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe(left(next));
+    });
+
+    it("leaves the same letters that someone typed where the lines met", () => {
+      const session = new Session(paragraph("a", "0123"), paragraph("b", "45"), paragraph("c", "89"), paragraph("d", "45"));
+      session.run(ann, "insertContent", lines("89", "45"), [2, 2]);
+      session.run(ben, "deleteBackward", undefined, [4, 0]);
+      session.run(ben, "insertText", { text: "45" }, [3, 2]);
+      session.run(ben, "deleteBackward", undefined, [1, 0]);
+      expect(session.shown).toBe("012345 8989 454545");
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe("012345 89 4545");
+    });
+  });
+
+  it("removes all of a paste after someone typed over parts of two of its lines and took that back", () => {
+    const session = new Session(paragraph("a", "0123"), paragraph("b", "4567"));
+    session.run(ann, "insertContent", { blocks: [list("l", "milk and tea", "the bank")] }, [0, 4]);
+    // "note" and "the" end in the same letter.
+    session.run(ben, "insertText", { text: "note" }, [1, 0], [2, 3]);
+    session.undo(ben);
+    expect(session.shown).toBe("0123 list(item(milk and tea) item(the bank)) 4567");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("0123 4567");
+  });
+
   it("removes a pasted list after someone joined two of its items and took that back", () => {
     const session = new Session(paragraph("a", "one"));
     session.run(ann, "insertContent", { blocks: [list("l", "AA", "BC")] }, [0, 3]);

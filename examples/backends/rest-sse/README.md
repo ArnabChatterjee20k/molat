@@ -86,6 +86,8 @@ createSyncServer({
 }).listen(8080);
 ```
 
+Then open a document in `<molat-editor>` with `openCollaborative(backend, documentId, { starter })` from the [editor example](../editor/README.md).
+
 ## Run the kit
 
 ```bash

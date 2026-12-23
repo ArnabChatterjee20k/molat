@@ -87,6 +87,45 @@ describe("the panel", () => {
     await settle();
     expect(root.querySelector('[data-suggestion="s1"] del')!.textContent).toBe("Old words");
   });
+
+  /** A document whose blocks `ids` were suggested for removal in the editor. */
+  function markedForRemoval(blocks: Block[], ids: string[]): Doc {
+    const controller = createTestEditor({ doc: { blocks }, selection: caret("z", 0) });
+    controller.run("setSuggesting", { on: true });
+    expect(controller.apply({ ops: ids.map((blockId) => ({ type: "remove_block", blockId })), actor: controller.actor }).ok).toBe(true);
+    return controller.doc;
+  }
+
+  test("the panel and the card say when a block changed after it was suggested for removal, and stop saying it once it is back (#722)", async () => {
+    const quoted: Block = { id: "q", type: "blockquote", children: [para("q1", "Old")] };
+    const controller = createTestEditor({ doc: markedForRemoval([quoted, para("e", ""), para("z", "Plain.")], ["q", "e"]), selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const element = document.createElement("molat-editor") as MolatEditor;
+    const card = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(element, card);
+    element.controller = card.controller = controller;
+    const lines = (within: string) => [...document.querySelectorAll(`${within} .molat-suggestion-block-change`)].map((line) => line.textContent);
+    expect(lines("molat-suggestions-panel")).toEqual(["Remove block: Quote Old", "Remove block: Text"]);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "q1", offset: 3, inlines: [{ text: " words" }] }, { type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "Mine" }] }], actor: controller.actor });
+    await settle();
+    const expected = ["Remove block: Quote Old words Changed since it was marked", "Remove empty line Has content now, so accepting keeps it"];
+    expect(lines("molat-suggestions-panel")).toEqual(expected);
+    controller.select(caret("q1", 1));
+    await settle();
+    expect(lines(".molat-suggestion-card-content")).toEqual(expected);
+    controller.run("undo");
+    await settle();
+    expect(lines("molat-suggestions-panel")).toEqual(["Remove block: Quote Old", "Remove block: Text"]);
+  });
+
+  test("changes in the blocks it only counts are counted too", async () => {
+    const ids = Array.from({ length: 6 }, (_, i) => `g${i}`);
+    const controller = createTestEditor({ doc: markedForRemoval([...ids.map((id) => para(id, id)), para("z", "Plain.")], ids), selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "g5", offset: 0, inlines: [{ text: "x" }] }], actor: bo });
+    await settle();
+    expect([...root.querySelectorAll(".molat-suggestion-block-change")].at(-1)!.textContent).toBe("and 3 more blocks, 1 changed since marked");
+  });
 });
 
 describe("a suggested move (#543)", () => {

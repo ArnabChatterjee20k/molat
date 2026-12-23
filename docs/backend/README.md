@@ -2,7 +2,7 @@
 
 The editor defines what it needs from a backend as a few small contracts, in the types-only package `@molat/backend`. You pick how to provide them:
 
-- **Use Molat's server** (`molat-server`, over WebSocket) through the `@molat/backend-molat` adapter. *(Adapter: coming in a later PR of #104.)*
+- **Use Molat's server** (`molat-server`, over WebSocket) through the `@molat/backend-molat` adapter.
 - **Keep documents as Markdown in Git** (a working tree, an Obsidian vault, or a GitHub repository) with `@molat/backend-git`: see [Use a Git repo or an Obsidian vault](../git-repo-or-obsidian-vault.md).
 - **Bring your own:** Appwrite, Supabase, Firebase, Pusher or Ably, a plain JSON REST API, your own service in any language, or nothing at all.
 
@@ -30,6 +30,8 @@ const backend: Backend = {
 | Comments, suggestion details, uploads, link previews, AI | `comments`, `suggestionDetails`, `assets`, `unfurl`, `ai` | Each is its own small contract; add the ones you need. |
 
 When `updates` is present, the editor loads and saves content through it, and `documents` is not used for content.
+
+Then connect it to `<molat-editor>`: the [editor example](../../examples/backends/editor/README.md) has the code for each of the first three rows.
 
 ## The contracts
 

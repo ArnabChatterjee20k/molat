@@ -1,0 +1,248 @@
+// <molat-editor> on the example backends in examples/backends, as someone following their READMEs would run it.
+import type { Browser, Page } from "@playwright/test";
+import { createRestServer } from "@molat/example-backend-rest/server";
+import { createSyncServer } from "@molat/example-backend-rest-sse/server";
+import { startProject } from "../../../examples/backends/appwrite/test/project.ts";
+import { startServer } from "../../../packages/backend-molat/test/molat-server.ts";
+import { serveSameOrigin, type SameOrigin } from "./backend-servers.ts";
+import { expect, test } from "./fixtures.ts";
+
+const userOf = (token: string): string | undefined => /^token:(\w+)$/.exec(token)?.[1];
+
+/** The text of the document's blocks, as this page shows them. */
+const blocks = (page: Page) => page.locator("molat-editor [data-block-id]");
+const status = (page: Page) => page.locator("#status");
+
+/** Types at the end of the first block, or in front of it. */
+async function type(page: Page, text: string, at: "End" | "Home" = "End"): Promise<void> {
+  await blocks(page).first().click();
+  await page.keyboard.press(at);
+  await page.keyboard.type(text);
+}
+
+/** A page of its own browser profile, as another person's. */
+async function openAs(browser: Browser, url: string, credential?: string): Promise<Page> {
+  const context = await browser.newContext();
+  if (credential !== undefined) await context.addInitScript((secret) => sessionStorage.setItem("credential", secret), credential);
+  const page = await context.newPage();
+  await page.goto(url);
+  return page;
+}
+
+/** What both realtime examples must do with two people in one document. */
+async function editTogether(ada: Page, grace: Page): Promise<void> {
+  await expect(status(ada)).toHaveText("synced");
+  await expect(status(grace)).toHaveText("synced");
+  await expect(blocks(ada)).toHaveText(["Start"]);
+  await expect(blocks(grace)).toHaveText(["Start"]);
+
+  await type(ada, " by Ada");
+  await expect(blocks(grace)).toHaveText(["Start by Ada"]);
+  await type(grace, "Grace: ", "Home");
+  await expect(blocks(ada)).toHaveText(["Grace: Start by Ada"]);
+
+  // Both at once, in one paragraph.
+  await Promise.all([ada.keyboard.type("!!!"), grace.keyboard.type("???")]);
+  await expect(blocks(ada)).toHaveText(["Grace: ???Start by Ada!!!"]);
+  await expect(blocks(grace)).toHaveText(["Grace: ???Start by Ada!!!"]);
+
+  // Each sees where the other's caret is.
+  await expect(ada.locator("#peers")).toHaveText("grace at start:10");
+  await expect(grace.locator("#peers")).toHaveText("ada at start:25");
+
+  // Undo takes back only one's own typing. Ada's keys can land between Grace's and split hers into up to three steps.
+  let steps = 0;
+  for (let shown = await blocks(grace).innerText(); shown.includes("?"); shown = await blocks(grace).innerText()) {
+    await grace.keyboard.press("ControlOrMeta+z");
+    steps++;
+    await expect(blocks(grace)).not.toHaveText([shown]);
+  }
+  expect(steps).toBeLessThanOrEqual(3);
+  await expect(blocks(ada)).toHaveText([/^(Grace: )?Start by Ada!!!$/]);
+  for (; steps > 0; steps--) await grace.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(blocks(ada)).toHaveText(["Grace: ???Start by Ada!!!"]);
+}
+
+test.describe("REST + SSE", () => {
+  let site: SameOrigin;
+  test.beforeEach(async ({ baseURL }) => {
+    site = await serveSameOrigin(baseURL!, (databasePath) =>
+      createSyncServer({
+        databasePath,
+        userFor: (token) => (userOf(token) ? { id: userOf(token)!, name: userOf(token)! } : undefined),
+        accessFor: ({ id }) => (id === "reader" ? "read" : "edit"),
+      }),
+    );
+  });
+  test.afterEach(() => site.close());
+  const url = (user: string, inputMode: string) => `${site.origin}/backends.html?backend=rest-sse&user=${user}&input=${inputMode}`;
+
+  test("two editors edit one document, and catch up after one was cut off", async ({ browser, inputMode }) => {
+    // Opened at the same moment: the starting content is there once.
+    const [ada, grace] = await Promise.all([openAs(browser, url("ada", inputMode)), openAs(browser, url("grace", inputMode))]);
+    await editTogether(ada, grace);
+
+    site.setDown(true);
+    await expect(status(ada)).toHaveText("offline");
+    await expect(status(grace)).toHaveText("offline");
+    await expect(ada.locator("#peers")).toBeEmpty();
+    await type(ada, " Ada offline");
+    await type(grace, "Grace offline ", "Home");
+    // Her edits are kept in her browser, whatever happens to the page.
+    await ada.evaluate(() => window.closeDocument());
+    await ada.reload();
+    await expect(blocks(ada)).toHaveText(["Grace: ???Start by Ada!!! Ada offline"]);
+
+    site.setDown(false);
+    const both = "Grace offline Grace: ???Start by Ada!!! Ada offline";
+    await expect(blocks(ada)).toHaveText([both], { timeout: 15_000 });
+    await expect(blocks(grace)).toHaveText([both], { timeout: 15_000 });
+    await expect(status(ada)).toHaveText("synced");
+    await expect(ada.locator("#peers")).toContainText("grace");
+
+    await grace.context().close();
+    await expect(ada.locator("#peers")).toBeEmpty();
+    await ada.context().close();
+  });
+
+  test("a reader sees the edits as they are made, and can't make any", async ({ browser, inputMode }) => {
+    const ada = await openAs(browser, url("ada", inputMode));
+    await expect(status(ada)).toHaveText("synced");
+    const reader = await openAs(browser, url("reader", inputMode));
+    const shown = reader.locator("#read-only [data-block-id]");
+    await expect(shown).toHaveText(["Start"]);
+    await expect(reader.locator("molat-editor")).toBeHidden();
+    await expect(reader.locator("#read-only [contenteditable=true]")).toHaveCount(0);
+    await type(ada, " here");
+    await expect(shown).toHaveText(["Start here"]);
+    for (const page of [ada, reader]) await page.context().close();
+  });
+});
+
+test("Appwrite: two editors edit one document, and catch up after an outage", async ({ browser, baseURL, inputMode }) => {
+  const appwrite = await startProject();
+  try {
+    const url = (user: string) => `${baseURL}/backends.html?${new URLSearchParams({ backend: "appwrite", user, input: inputMode, endpoint: appwrite.endpoint, project: appwrite.project })}`;
+    const sessionOf = (id: string) => appwrite.signIn({ id, name: id, labels: ["molat-member", "molat-editor"] });
+    const [ada, grace] = await Promise.all([openAs(browser, url("ada"), sessionOf("ada")), openAs(browser, url("grace"), sessionOf("grace"))]);
+    await editTogether(ada, grace);
+
+    appwrite.setUnavailable(true);
+    await type(ada, " later");
+    await expect(status(ada)).toHaveText("offline");
+    await expect(blocks(grace)).toHaveText(["Grace: ???Start by Ada!!!"]);
+    appwrite.setUnavailable(false);
+    await expect(blocks(grace)).toHaveText(["Grace: ???Start by Ada!!! later"], { timeout: 15_000 });
+    await expect(status(ada)).toHaveText("synced", { timeout: 15_000 });
+
+    // Someone who opens the document afterwards gets all of it.
+    await ada.reload();
+    await expect(blocks(ada)).toHaveText(["Grace: ???Start by Ada!!! later"]);
+    for (const page of [ada, grace]) await page.context().close();
+  } finally {
+    await appwrite.close();
+  }
+});
+
+test("molat-server: two editors edit one document, and lose nothing when the server restarts without what it hadn't written", async ({ browser, baseURL, inputMode }) => {
+  const server = await startServer();
+  try {
+    const url = (user: string) => `${baseURL}/backends.html?${new URLSearchParams({ backend: "molat", user, input: inputMode, endpoint: server.url })}`;
+    const tokenOf = (id: string) => server.token({ kind: "user", id }, "edit");
+    const [ada, grace] = await Promise.all([openAs(browser, url("ada"), tokenOf("ada")), openAs(browser, url("grace"), tokenOf("grace"))]);
+    await editTogether(ada, grace);
+
+    await server.crash();
+    await type(ada, " later");
+    await expect(blocks(grace)).toHaveText(["Grace: ???Start by Ada!!! later"], { timeout: 15_000 });
+    await expect(status(ada)).toHaveText("synced", { timeout: 15_000 });
+
+    // Someone who opens the document afterwards gets all of it.
+    const alan = await openAs(browser, url("alan"), tokenOf("alan"));
+    await expect(blocks(alan)).toHaveText(["Grace: ???Start by Ada!!! later"]);
+    for (const page of [ada, grace, alan]) await page.context().close();
+  } finally {
+    await server.close();
+  }
+});
+
+test.describe("plain REST, save and load only", () => {
+  let site: SameOrigin;
+  test.beforeEach(async ({ baseURL }) => {
+    site = await serveSameOrigin(baseURL!, (databasePath) => createRestServer({ databasePath, userFor: userOf, accessFor: (user) => (user === "reader" ? "read" : "edit") }));
+  });
+  test.afterEach(() => site.close());
+  const url = (user: string, inputMode: string, doc = "plan") => `${site.origin}/backends.html?backend=rest&user=${user}&doc=${doc}&input=${inputMode}`;
+
+  test("saves as you type, also after the server was away, and loads it again", async ({ page, browser, inputMode }) => {
+    await page.goto(url("ada", inputMode));
+    await expect(blocks(page)).toHaveText(["Start"]);
+    await type(page, " saved");
+    await expect(status(page)).toHaveText("saved");
+    await page.reload();
+    await expect(blocks(page)).toHaveText(["Start saved"]);
+
+    site.setDown(true);
+    await type(page, " twice");
+    await expect(status(page)).toHaveText("waiting");
+    site.setDown(false);
+    await expect(status(page)).toHaveText("saved", { timeout: 15_000 });
+
+    const reader = await openAs(browser, url("reader", inputMode));
+    await expect(reader.locator("#read-only [data-block-id]")).toHaveText(["Start saved twice"]);
+    await expect(reader.locator("molat-editor")).toBeHidden();
+    await reader.context().close();
+  });
+
+  test("of two people's versions neither is lost, and the second chooses", async ({ browser, inputMode }) => {
+    const ada = await openAs(browser, url("ada", inputMode));
+    await type(ada, " together");
+    await expect(status(ada)).toHaveText("saved");
+    const grace = await openAs(browser, url("grace", inputMode));
+    await expect(blocks(grace)).toHaveText(["Start together"]);
+
+    await type(ada, " Ada's");
+    await expect(status(ada)).toHaveText("saved");
+    await type(grace, " Grace's");
+    await expect(grace.locator("#conflict")).toBeVisible();
+    const draftId = /kept as (\S+)\./.exec((await grace.locator("#conflict-text").textContent())!)![1]!;
+
+    const draft = await openAs(browser, url("grace", inputMode, draftId));
+    await expect(blocks(draft)).toHaveText(["Start together Grace's"]);
+    await ada.reload();
+    await expect(blocks(ada)).toHaveText(["Start together Ada's"]);
+
+    await grace.locator("#replace-theirs").click();
+    await expect(grace.locator("#conflict")).toBeHidden();
+    await expect(status(grace)).toHaveText("saved");
+    await ada.reload();
+    await expect(blocks(ada)).toHaveText(["Start together Grace's"]);
+    for (const page of [ada, grace, draft]) await page.context().close();
+  });
+});
+
+test("local only: two tabs share the document and it is there again later, with no server asked", async ({ context, inputMode }) => {
+  const asked: string[] = [];
+  context.on("request", (request) => {
+    if (["fetch", "xhr", "eventsource"].includes(request.resourceType())) asked.push(request.url());
+  });
+  const url = `/backends.html?backend=local&input=${inputMode}`;
+  const [first, second] = await Promise.all([context.newPage(), context.newPage()]);
+  await Promise.all([first.goto(url), second.goto(url)]);
+  await expect(blocks(first)).toHaveText(["Start"]);
+  await expect(blocks(second)).toHaveText(["Start"]);
+
+  await context.setOffline(true);
+  await type(first, " here");
+  await expect(blocks(second)).toHaveText(["Start here"]);
+  await type(second, "Both ", "Home");
+  await expect(blocks(first)).toHaveText(["Both Start here"]);
+  await context.setOffline(false);
+
+  await first.close();
+  await second.evaluate(() => window.closeDocument());
+  await second.reload();
+  await expect(blocks(second)).toHaveText(["Both Start here"]);
+  await expect(status(second)).toHaveText("kept in this browser");
+  expect(asked).toEqual([]);
+});

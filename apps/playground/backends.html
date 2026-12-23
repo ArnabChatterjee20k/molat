@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Molat playground: your own backend</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: #1a1a1a; }
+      header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: #666; }
+      molat-editor { display: block; border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; min-height: 240px; }
+      molat-editor:focus-within { border-color: #888; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Molat playground</strong>
+      <span>backend: <span id="backend"></span></span>
+      <molat-sync-status id="sync-status" hidden></molat-sync-status>
+      <span id="status" role="status"></span>
+      <span id="peers"></span>
+    </header>
+    <p id="conflict" role="alert" hidden>
+      <span id="conflict-text"></span>
+      <button type="button" id="open-theirs">Open theirs</button>
+      <button type="button" id="replace-theirs">Replace theirs with mine</button>
+    </p>
+    <molat-toolbar></molat-toolbar>
+    <molat-editor></molat-editor>
+    <div id="read-only" hidden></div>
+    <script type="module" src="/src/backends.ts"></script>
+  </body>
+</html>
