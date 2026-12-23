@@ -9,11 +9,15 @@ import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatCommentPanel } from "../comment-panel.ts";
 import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
+import type { MolatFindBar } from "../find-bar.ts";
 import type { EditorPeer } from "../peer-carets.ts";
+import type { MolatEmojiMenu } from "../emoji-menu.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
+import type { MolatMentionMenu, PeopleSource } from "../mention-menu.ts";
 import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
 import type { MolatStreamStatus } from "../stream-status.ts";
+import type { MolatBlockMenu } from "../block-menu.ts";
 import type { MolatTableMenu } from "../table-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
 
@@ -51,11 +55,13 @@ export interface ChromeProps {
 
 /**
  * The toolbar and bubble menu: `link-popover` is the id of the `<molat-link-popover>` their link button opens,
- * and `comment-popover` the id of the `<molat-comment-popover>` their comment button opens.
+ * `comment-popover` the id of the `<molat-comment-popover>` their comment button opens, and `find-bar` the id of the
+ * `<molat-find-bar>` the toolbar's Find button opens.
  */
 export interface LinkingChromeProps extends ChromeProps {
   "link-popover"?: string;
   "comment-popover"?: string;
+  "find-bar"?: string;
 }
 
 /** The comment popover and panel: where the document's comment threads are read and written. */
@@ -76,6 +82,18 @@ export interface SlashMenuProps extends ChromeProps {
 export interface StreamStatusProps extends ChromeProps {
   /** From `startStreamSession`; null when nothing is being written. */
   session?: StreamSession | null;
+}
+
+export interface EmojiMenuProps extends ChromeProps {
+  /** The element people type in, or its id. */
+  surface?: HTMLElement | string | null;
+}
+
+export interface MentionMenuProps extends ChromeProps {
+  /** The element people type in, or its id. */
+  surface?: HTMLElement | string | null;
+  /** Who can be mentioned: an array, or a function that looks them up. Without it the menu never opens. */
+  people?: PeopleSource | null;
 }
 
 /** The presentation: its editor, and the attributes that split and show the deck. */
@@ -99,10 +117,14 @@ export interface MolatElements {
   "molat-editor": { element: MolatEditor; props: MolatEditorProps; events: MolatEditorEventMap };
   "molat-toolbar": { element: MolatToolbar; props: LinkingChromeProps; events: {} };
   "molat-bubble-menu": { element: MolatBubbleMenu; props: LinkingChromeProps; events: {} };
+  "molat-find-bar": { element: MolatFindBar; props: ChromeProps; events: {} };
   "molat-link-popover": { element: MolatLinkPopover; props: ChromeProps; events: {} };
   "molat-comment-popover": { element: MolatCommentPopover; props: CommentsProps; events: {} };
   "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
+  "molat-emoji-menu": { element: MolatEmojiMenu; props: EmojiMenuProps; events: {} };
+  "molat-mention-menu": { element: MolatMentionMenu; props: MentionMenuProps; events: {} };
+  "molat-block-menu": { element: MolatBlockMenu; props: ChromeProps; events: {} };
   "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
   "molat-stream-status": { element: MolatStreamStatus; props: StreamStatusProps; events: {} };
   "molat-presentation": { element: MolatPresentation; props: PresentationProps; events: MolatPresentationEventMap };

@@ -151,7 +151,7 @@ describe("Bedrock adapter", () => {
       converseEvent("metadata", { usage: { inputTokens: 10, outputTokens: "x", cacheReadInputTokens: 100, cacheWriteInputTokens: 5 } }),
     );
     const events = await collect(provider(stream).provider.stream(prompt));
-    expect(events[0]).toEqual({ type: "usage", inputTokens: 115, outputTokens: 0 });
+    expect(events[0]).toEqual({ type: "usage", inputTokens: 115, outputTokens: 0, cacheReadTokens: 100, cacheWriteTokens: 5 });
   });
 
   it("maps stop reasons, and keeps an unknown or built-in-looking one as other", async () => {

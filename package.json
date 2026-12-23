@@ -7,14 +7,15 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/convert/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit && tsc -p packages/embeds/tsconfig.json --noEmit && tsc -p packages/backend/tsconfig.json --noEmit && tsc -p packages/backend-conformance/tsconfig.json --noEmit && tsc -p packages/backend-git/tsconfig.json --noEmit && tsc -p packages/backend-molat/tsconfig.json --noEmit && tsc -p packages/pdf/tsconfig.json --noEmit && tsc -p packages/charts/tsconfig.json --noEmit && svelte-check --workspace packages/elements --tsconfig ./tsconfig.frameworks.json --fail-on-warnings && vue-tsc -p packages/elements/tsconfig.frameworks.json --noEmit && node test-support/doc-examples/check-types.ts",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "check:embeds": "node test-support/embed-providers/run.ts"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
     "@vitejs/plugin-vue": "^6.0.0",
     "@types/node": "^24.0.0",
-    "happy-dom": "^20.0.0",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.0"
+    "vitest": "^5.1.2"
   }
 }
