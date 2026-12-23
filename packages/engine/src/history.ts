@@ -30,6 +30,8 @@ export interface HistoryStep {
   readonly time: number;
   /** Set while the step is a run of typing (or deleting) that the next keystroke can join. */
   readonly typing?: Typing;
+  /** The history's length when taking it back was refused only for being too much work: it waits for the other steps, and for something to change. */
+  readonly setAsideAt?: number;
 }
 
 export interface ActorHistory {
@@ -65,6 +67,17 @@ export function actorKey(actor: Actor): string {
 
 export function historyOf(history: History, actor: Actor): ActorHistory {
   return history.actors.get(actorKey(actor)) ?? { undo: [], redo: [] };
+}
+
+/**
+ * The step an actor's undo or redo takes next: the newest that isn't set aside. When all are, the
+ * newest refused before the latest change, as it may work now. None if they would all be refused again.
+ */
+export function nextStep(history: History, actor: Actor, stack: "undo" | "redo"): HistoryStep | undefined {
+  const steps = historyOf(history, actor)[stack];
+  for (let i = steps.length - 1; i >= 0; i--) if (steps[i]!.setAsideAt === undefined) return steps[i];
+  for (let i = steps.length - 1; i >= 0; i--) if (steps[i]!.setAsideAt! < history.length) return steps[i];
+  return undefined;
 }
 
 /** The log entry with an id. */
@@ -258,10 +271,12 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
     }
     redo = [];
   } else if (mode === "undo") {
-    undo = undo.slice(0, -1);
+    const next = nextStep(history, actor, "undo");
+    undo = undo.filter((each) => each !== next);
     if (applied.length > 0) redo = [...redo, step];
   } else {
-    redo = redo.slice(0, -1);
+    const next = nextStep(history, actor, "redo");
+    redo = redo.filter((each) => each !== next);
     if (applied.length > 0) undo = [...undo, step];
   }
   const actors = new Map(history.actors);
@@ -269,12 +284,22 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   return { ...trim(log, actors, length), length };
 }
 
-/** The history with an actor's top undo (or redo) step dropped, e.g. after it no longer applies. */
-export function dropTop(history: History, actor: Actor, stack: "undo" | "redo"): History {
-  const key = actorKey(actor);
-  const own = history.actors.get(key);
-  if (!own) return history;
+/** The history with the step an actor's undo (or redo) takes next changed, or taken out. */
+function withNext(history: History, actor: Actor, stack: "undo" | "redo", change: (step: HistoryStep) => readonly HistoryStep[]): History {
+  const next = nextStep(history, actor, stack);
+  if (!next) return history;
+  const own = historyOf(history, actor);
   const actors = new Map(history.actors);
-  actors.set(key, stack === "undo" ? { undo: own.undo.slice(0, -1), redo: own.redo } : { undo: own.undo, redo: own.redo.slice(0, -1) });
+  actors.set(actorKey(actor), { ...own, [stack]: own[stack].flatMap((step) => (step === next ? change(step) : [step])) });
   return { ...history, actors };
+}
+
+/** The history without the step an actor's undo (or redo) takes next, e.g. after it no longer applies. */
+export function dropNext(history: History, actor: Actor, stack: "undo" | "redo"): History {
+  return withNext(history, actor, stack, () => []);
+}
+
+/** The history with the step an actor's undo (or redo) takes next set aside, so that the steps before it come first. */
+export function setNextAside(history: History, actor: Actor, stack: "undo" | "redo"): History {
+  return withNext(history, actor, stack, (step) => [{ ...step, setAsideAt: history.length }]);
 }
