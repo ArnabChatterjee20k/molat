@@ -127,6 +127,28 @@ export function cellsBetween(grid: TableGrid, anchor: GridCell, head: GridCell):
   return grid.cells.filter(meets).map((cell) => cell.block.id);
 }
 
+/** A place in a table's grid. */
+export interface GridSlot {
+  readonly row: number;
+  readonly column: number;
+}
+
+/** The next empty slot from a cell in reading order, when it comes before the next cell; else null. */
+export function gapBeside(grid: TableGrid, from: GridCell, isForward: boolean): GridSlot | null {
+  const step = isForward ? 1 : -1;
+  let [row, column] = [from.row, from.column + step];
+  while (row >= 0 && row < grid.rows.length) {
+    for (; column >= 0 && column < grid.columnCount; column += step) {
+      const cell = grid.cellAt(row, column);
+      if (!cell) return { row, column };
+      if (cell !== from && cell.row === row && cell.column === column) return null;
+    }
+    row += step;
+    column = isForward ? 0 : grid.columnCount - 1;
+  }
+  return null;
+}
+
 export type Direction = "up" | "down" | "left" | "right";
 
 /** The next cell from `from` in a direction, stepping over gaps; null at the table's edge. */

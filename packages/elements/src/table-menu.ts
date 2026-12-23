@@ -29,6 +29,7 @@ export const tableMenuItems: readonly (TableMenuItem & { readonly startsGroup?: 
   { command: "splitCell", label: "Split cell" },
   { command: "toggleHeaderRow", label: "Header row", startsGroup: true },
   { command: "toggleHeaderColumn", label: "Header column" },
+  { command: "toggleCaption", label: "Add caption" },
   { command: "deleteTable", label: "Delete table", startsGroup: true, isDanger: true },
 ];
 
@@ -64,7 +65,7 @@ interface Drag {
 /**
  * `<molat-table-menu>`: while the selection is in a table, a button above the table opens a menu
  * of what can be done to it (insert and delete rows and columns, merge and split cells, header
- * row and column, delete the table), and each column's right edge gets a handle to drag its width.
+ * row and column, the caption, delete the table), and each column's right edge gets a handle to drag its width.
  * Each menu entry is enabled by `canEdit()` and is one undo step. A drag only changes the
  * column on screen until it ends, then sets the width in one step; a double-click resets it.
  * Alt+F10 in the editor moves focus into the menu, as for the bubble menu. All of it hides while the table is
@@ -181,8 +182,11 @@ export class MolatTableMenu extends EditorElement {
 
   /** Enables each entry the controller says can run now. */
   #syncItems(controller: EditorController): void {
+    const hasCaption = this.#current?.table.children?.some((child) => child.type === "table_caption") === true;
     for (const item of this.#content.querySelectorAll<HTMLElement>("ui-menu-item")) {
-      item.toggleAttribute("disabled", !canEdit(controller, item.getAttribute("value")!));
+      const command = item.getAttribute("value")!;
+      item.toggleAttribute("disabled", !canEdit(controller, command));
+      if (command === "toggleCaption") item.textContent = hasCaption ? "Remove caption" : "Add caption";
     }
   }
 

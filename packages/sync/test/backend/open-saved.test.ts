@@ -5,7 +5,7 @@ import { createMemoryBackend } from "@molat/backend-conformance";
 import { clearLocalCopy } from "@molat/offline";
 import type { Doc, Editor } from "@molat/engine";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openSaved } from "../../src/backend/open-saved.ts";
+import { openSaved, type MergeHook, type SavedOptions } from "../../src/backend/open-saved.ts";
 
 const ada: Identity = { actor: { kind: "user", id: "ada" } };
 const grace: Identity = { actor: { kind: "user", id: "grace" } };
@@ -28,7 +28,7 @@ function setUp(change: (store: DocumentStore) => Partial<DocumentStore> = () => 
   const memory = createMemoryBackend();
   const store = memory.backend(ada).documents!;
   const documents: DocumentStore = { load: store.load.bind(store), save: store.save.bind(store), create: store.create!.bind(store), ...change(store) };
-  return { open: () => openSaved({ identity: ada, documents }, "doc", { starter: docOf("!") }), others: memory.backend(grace).documents!, store };
+  return { open: (options: SavedOptions = {}) => openSaved({ identity: ada, documents }, "doc", { starter: docOf("!"), ...options }), others: memory.backend(grace).documents!, store };
 }
 
 it("saves once after a burst of edits, and only after an edit", async () => {
@@ -275,4 +275,198 @@ it("tries a save refused for lack of access again by itself, and can be edited o
   isRefused = false;
   await vi.advanceTimersByTimeAsync(31_000);
   expect([opened.isReadOnly, opened.status]).toEqual([false, "saved"]);
+});
+
+// Two people in different blocks: ada types in "p", grace changes "q".
+const twoBlocks = (p: string, q: string): Doc => ({ blocks: [...docOf(p).blocks, { id: "q", type: "paragraph", content: [{ text: q }] }] });
+const textsIn = (doc: Doc | undefined): unknown[] => doc!.blocks.map((block) => (block.content![0] as { text: string }).text);
+/** Block by block, as `mergeByBlock` does. */
+const mergeBlocks: MergeHook = (base, ours, theirs) => {
+  const textIn = (doc: Doc, id: string): string => JSON.stringify(doc.blocks.find((block) => block.id === id));
+  const conflicts = base.blocks.filter(({ id }) => new Set([base, ours, theirs].map((doc) => textIn(doc, id))).size === 3);
+  return { doc: { blocks: base.blocks.map(({ id }) => (textIn(ours, id) === textIn(base, id) ? theirs : ours).blocks.find((block) => block.id === id)!) }, conflicts };
+};
+
+/** A store that merges by itself. With `isAnswerLost` it stores, but its answer never arrives. */
+function mergingStore(state: { isAnswerLost?: boolean; saveMs?: number } = {}) {
+  const versions = new Map<string, Doc>();
+  return setUp((inner) => ({
+    async load(id) {
+      const loaded = await inner.load(id);
+      if (loaded) versions.set(loaded.version, loaded.doc);
+      return loaded;
+    },
+    async save(id, doc, version) {
+      if (state.saveMs) await new Promise((resolve) => setTimeout(resolve, state.saveMs));
+      const current = await inner.load(id);
+      const isStale = current && version !== null && current.version !== version;
+      const merge = isStale ? await mergeBlocks(versions.get(version)!, doc, current.doc) : null;
+      if (merge?.conflicts.length) throw new BackendError("conflict", "both changed a block");
+      const saved = await inner.save(id, merge?.doc ?? doc, merge ? current!.version : version);
+      versions.set(saved.version, merge?.doc ?? doc);
+      if (state.isAnswerLost) throw new BackendError("offline", "no answer");
+      return merge ? { version: saved.version, merge } : saved;
+    },
+  }));
+}
+
+for (const [name, start, options] of [
+  ["a store that merges", () => mergingStore(), {}],
+  ["a merge hook", () => setUp(), { merge: mergeBlocks }],
+] as const) {
+  it(`with ${name}, shows what someone else changed, and the next saves keep it`, async () => {
+    const { open, others, store } = start();
+    await others.save("doc", twoBlocks("one", "two"), null);
+    const opened = await open(options);
+    await others.save("doc", twoBlocks("one", "theirs"), (await others.load("doc"))!.version);
+
+    type(opened.editor, "mine ");
+    await opened.save();
+    expect([textsIn(opened.editor.doc), opened.status, opened.conflict]).toEqual([["mine one", "theirs"], "saved", null]);
+    type(opened.editor, "still ");
+    await opened.save();
+    expect(textsIn((await store.load("doc"))!.doc)).toEqual(["still mine one", "theirs"]);
+
+    // Again, from the version the merge made.
+    await others.save("doc", twoBlocks("still mine one", "theirs again"), (await others.load("doc"))!.version);
+    type(opened.editor, "and ");
+    await opened.save();
+    expect(textsIn((await store.load("doc"))!.doc)).toEqual(["and still mine one", "theirs again"]);
+
+    // Undo takes back this person's typing only.
+    while (opened.editor.can("undo")) opened.editor.run("undo");
+    expect(textsIn(opened.editor.doc)).toEqual(["one", "theirs again"]);
+  });
+
+  it(`with ${name}, a block both changed ends in a draft`, async () => {
+    const { open, others, store } = start();
+    await others.save("doc", twoBlocks("one", "two"), null);
+    const opened = await open(options);
+    await others.save("doc", twoBlocks("theirs", "two"), (await others.load("doc"))!.version);
+    type(opened.editor, "mine ");
+    await opened.save();
+    expect(textsIn((await store.load("doc"))!.doc)).toEqual(["theirs", "two"]);
+    expect(textsIn((await store.load(opened.conflict!.draftId!))!.doc)).toEqual(["mine one", "two"]);
+  });
+}
+
+it("keeps what is typed while a save that merges is on its way", async () => {
+  const state = { saveMs: 0 };
+  const { open, others, store } = mergingStore(state);
+  await others.save("doc", twoBlocks("one", "two"), null);
+  const opened = await open();
+  await others.save("doc", twoBlocks("one", "theirs"), (await others.load("doc"))!.version);
+  type(opened.editor, "first ");
+  state.saveMs = 500;
+  const saving = opened.save();
+  await vi.advanceTimersByTimeAsync(100);
+  type(opened.editor, "then ");
+  await vi.advanceTimersByTimeAsync(500);
+  await saving;
+  expect([textsIn(opened.editor.doc), opened.status]).toEqual([["then first one", "theirs"], "unsaved"]);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(opened.status).toBe("saved");
+  expect(textsIn((await store.load("doc"))!.doc)).toEqual(["then first one", "theirs"]);
+});
+
+it("what was typed in a block the merge changed becomes a draft, and the merge stays", async () => {
+  const state = { saveMs: 0 };
+  const { open, others, store } = mergingStore(state);
+  await others.save("doc", twoBlocks("one", "two"), null);
+  const opened = await open();
+  await others.save("doc", twoBlocks("one", "theirs"), (await others.load("doc"))!.version);
+  type(opened.editor, "first ");
+  state.saveMs = 500;
+  const saving = opened.save();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(opened.editor.apply({ ops: [{ type: "insert_inline", blockId: "q", offset: 3, inlines: [{ text: " typed" }] }], actor: ada.actor }).ok).toBe(true);
+  await vi.advanceTimersByTimeAsync(500);
+  await saving;
+  expect(textsIn((await store.load("doc"))!.doc)).toEqual(["first one", "theirs"]);
+  expect(textsIn((await store.load(opened.conflict!.draftId!))!.doc)).toEqual(["first one", "two typed"]);
+  expect(opened.status).toBe("saved");
+});
+
+it("a merge whose answer got lost is shown after the retry, also when the page was closed in between", async () => {
+  for (const isClosed of [false, true]) {
+    const state = { isAnswerLost: false };
+    const { open, others, store } = mergingStore(state);
+    await others.save("doc", twoBlocks("one", "two"), null);
+    let opened = await open();
+    await others.save("doc", twoBlocks("one", "theirs"), (await others.load("doc"))!.version);
+    type(opened.editor, "mine ");
+    state.isAnswerLost = true;
+    await opened.save();
+    expect([textsIn(opened.editor.doc), opened.status]).toEqual([["mine one", "two"], "waiting"]);
+    type(opened.editor, "more ");
+    if (isClosed) await failureOf(opened.close());
+    state.isAnswerLost = false;
+    if (isClosed) opened = await open();
+    await opened.save();
+    await opened.save();
+    expect(textsIn(opened.editor.doc)).toEqual(["more mine one", "theirs"]);
+    expect(textsIn((await store.load("doc"))!.doc)).toEqual(["more mine one", "theirs"]);
+    await opened.close();
+  }
+});
+
+it("merges again when yet another version was saved meanwhile, and gives up after a few times", async () => {
+  let pushes = 0;
+  const { open, others, store } = setUp((inner) => ({
+    async save(id, doc, version) {
+      if (pushes-- > 0) await inner.save(id, twoBlocks("one", `push ${pushes}`), (await inner.load(id))!.version);
+      return inner.save(id, doc, version);
+    },
+  }));
+  await others.save("doc", twoBlocks("one", "two"), null);
+  const opened = await open({ merge: mergeBlocks });
+  pushes = 3;
+  type(opened.editor, "mine ");
+  await opened.save();
+  expect([textsIn((await store.load("doc"))!.doc), opened.conflict]).toEqual([["mine one", "push 0"], null]);
+  pushes = 100;
+  type(opened.editor, "more ");
+  await opened.save();
+  expect(textsIn((await store.load(opened.conflict!.draftId!))!.doc)).toEqual(["more mine one", "push 0"]);
+});
+
+it("goes on from a merge the hook made when the answer to its save got lost", async () => {
+  let isAnswerLost = false;
+  const { open, others, store } = setUp((inner) => ({
+    async save(id, doc, version) {
+      const saved = await inner.save(id, doc, version);
+      if (isAnswerLost) throw new BackendError("offline", "no answer");
+      return saved;
+    },
+  }));
+  await others.save("doc", twoBlocks("one", "two"), null);
+  const opened = await open({ merge: mergeBlocks });
+  await others.save("doc", twoBlocks("one", "theirs"), (await others.load("doc"))!.version);
+  type(opened.editor, "mine ");
+  isAnswerLost = true;
+  await opened.save();
+  expect(opened.status).toBe("waiting");
+  isAnswerLost = false;
+  type(opened.editor, "more ");
+  await opened.save();
+  expect([textsIn(opened.editor.doc), opened.status, opened.conflict]).toEqual([["more mine one", "theirs"], "saved", null]);
+  expect(textsIn((await store.load("doc"))!.doc)).toEqual(["more mine one", "theirs"]);
+});
+
+it("a merge hook that fails, or gives no document, ends in a draft", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const hooks: MergeHook[] = [() => null, () => { throw new Error("broken"); }, () => Promise.reject(new Error("broken"))];
+  for (const merge of hooks) {
+    const { open, others, store } = setUp();
+    await others.save("doc", twoBlocks("one", "two"), null);
+    const opened = await open({ merge });
+    await others.save("doc", twoBlocks("one", "theirs"), (await others.load("doc"))!.version);
+    type(opened.editor, "mine ");
+    await opened.save();
+    expect(textsIn((await store.load("doc"))!.doc)).toEqual(["one", "theirs"]);
+    expect(textsIn((await store.load(opened.conflict!.draftId!))!.doc)).toEqual(["mine one", "two"]);
+    await opened.close();
+  }
+  expect(warn).toHaveBeenCalledTimes(2);
+  warn.mockRestore();
 });

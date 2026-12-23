@@ -214,7 +214,40 @@ describe("insertAtom in an empty list item", () => {
   });
 });
 
-table("selectAll", [["<p>a|</p><ul><li><p>b</p></li></ul>", "<p>[a</p><ul><li><p>b]</p></li></ul>"]]);
+table("selectAll", [
+  ["<p>a|</p><ul><li><p>b</p></li></ul>", "<p>[a</p><ul><li><p>b]</p></li></ul>"],
+  ["<p>a|</p><hr/><p>b</p>", "<p>[a</p><hr/><p>b]</p>"],
+]);
+
+describe("selectAll with something that has no text at an end of the document", () => {
+  const text = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+  const image: Block = { id: "image", type: "image", attrs: { src: "https://example.com/a.png", alt: "" } };
+  const table: Block = {
+    id: "table",
+    type: "table",
+    children: [
+      { id: "column", type: "table_column" },
+      { id: "row", type: "table_row", children: [{ id: "cell", type: "table_cell", children: [text("inCell")] }] },
+    ],
+  };
+  const selected = (blocks: Block[]): Selection => {
+    const editor = createEditor({ doc: { blocks }, selection: { kind: "text", anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 0 } } });
+    expect(editor.run("selectAll")).toMatchObject({ ok: true });
+    return editor.selection;
+  };
+
+  it.each<[string, Block[]]>([
+    ["at the end", [text("a"), image]],
+    ["at the start", [image, text("a")]],
+    ["inside the last block", [text("a"), { id: "callout", type: "callout", children: [text("b"), image] }]],
+  ])("selects every block: %s", (_, blocks) => {
+    expect(selected(blocks)).toEqual({ kind: "blocks", blockIds: blocks.map((block) => block.id) });
+  });
+
+  it("still selects text when the document starts with a table, whose columns show nothing", () => {
+    expect(selected([table, text("a")])).toEqual({ kind: "text", anchor: { blockId: "inCell", offset: 0 }, head: { blockId: "a", offset: 1 } });
+  });
+});
 
 describe("setBlockType with a blockId", () => {
   const blocks: Block[] = [

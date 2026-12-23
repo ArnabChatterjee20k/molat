@@ -1,10 +1,10 @@
 // A streamed text reads as the same blocks as the whole text, whatever its lines are (#479, #805).
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { defaultSchemaSpec, defineBlock } from "@molat/engine";
+import { createEditor, defaultSchemaSpec, defineBlock } from "@molat/engine";
 import type { Block, SchemaSpec } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { createMarkdownStreamReader, fromMarkdown, type MarkdownStreamOptions } from "../src/index.ts";
+import { createMarkdownStreamReader, fromMarkdown, startStreamSession, type MarkdownStreamOptions } from "../src/index.ts";
 
 /** Blocks without what each read makes anew: ids, and the column ids of cells. */
 function withoutIds(blocks: readonly Block[]): unknown[] {
@@ -67,6 +67,29 @@ describe("a streamed text reads as the whole text does", () => {
         // The first line keeps the text from holding no block at all.
         const text = `first\n\n${lines.join("\n")}${end}`;
         expect(withoutIds(streamed(linesOf(text)).flat())).toEqual(whole(text));
+      }),
+      { numRuns: propertyRuns() * 5 },
+    );
+  });
+});
+
+describe("a session that writes lists item by item ends with the blocks of the whole text", () => {
+  const listLine = fc.constantFrom(
+    ...["- a", "- b", "* c", "+", "-", "1. a", "2. b", "7) c", "- [ ] t", "- [x] u", "1. [ ] v", "", "   ", "a", "  b", "   c", "    d", "\te"],
+    ...["  - n", "   1. n", "- - m", "- > q", "> q", "# h", "- # h", "---", "- ---", "- ```", "  ```", "```", "- <!-- block:callout -->", "<!-- block:callout -->", "<!-- /block:callout -->", "| a |", "| - |"],
+  );
+  /** An item without `checked` is not checked. */
+  const withCheckBoxes = (blocks: unknown): unknown => JSON.parse(JSON.stringify(blocks), (_key, value) => (value?.type === "task_item" ? { ...value, attrs: { checked: false, ...value.attrs } } : value));
+  test("any mix of list lines, in any pieces", () => {
+    fc.assert(
+      fc.property(fc.array(listLine, { minLength: 1, maxLength: 14 }), fc.integer({ min: 1, max: 40 }), fc.constantFrom("", "\n", "\n\n"), (lines, size, end) => {
+        const text = `first\n\n${lines.join("\n")}${end}`;
+        const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "before" }] }] } });
+        const started = startStreamSession({ controller: editor, schema: editor.schema.spec, at: { after: "p" } });
+        if (!started.ok) throw new Error(started.error.message);
+        for (let from = 0; from < text.length; from += size) expect(started.value.push(text.slice(from, from + size)).ok).toBe(true);
+        expect(started.value.finish().ok).toBe(true);
+        expect(withCheckBoxes(withoutIds(editor.doc.blocks.slice(1)))).toEqual(withCheckBoxes(whole(text)));
       }),
       { numRuns: propertyRuns() * 5 },
     );

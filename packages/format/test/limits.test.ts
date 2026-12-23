@@ -91,6 +91,29 @@ describe("readers stay linear and never throw on hostile input", () => {
 describe("maxWork for HTML", () => {
   const read = (html: string, maxWork: number) => fromHTML(html, schema, { maxWork, maxLength: 20_000_000 });
 
+  test.each([
+    ["", 21],
+    ["<p", 22],
+    ["<p a b", 22],
+    ["<p a='1' b/>", 24],
+    ["</b", 21],
+    ["</br>", 22],
+    ["<!-- a b", 22],
+    ["<br><hr/>", 23],
+    ["<p>a<p>b", 25],
+    ["<script>a < b</script>", 23],
+    ["<b a b c d>".repeat(3), 39],
+  ])("takes no more than it counts, also when the parsing is counted before the tree is made: %j", (tail, needed) => {
+    // Twenty empty elements hold twice as many tags as they are work, which is what makes a read count first.
+    const html = "<b></b>".repeat(20) + "x" + tail;
+    expect(read(html, needed).ok).toBe(true);
+    expect(read(html, needed - 1)).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+
+  test("says too deep, not too large, when the nesting comes first", () => {
+    expect(read("<div>".repeat(5000), 1000)).toMatchObject({ ok: false, error: { code: "too_deep" } });
+  });
+
   test("counts elements, attributes, comments and pieces of text", () => {
     // One element, three attributes, one comment, one text.
     const html = '<p a="1" b c>x<!-- y --></p>';
