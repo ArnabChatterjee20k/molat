@@ -4,6 +4,7 @@ import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { FakeGitHub } from "../../../packages/backend-git/test/github-fake.ts";
 
 export interface SameOrigin {
   /** The address to open: the playground, with the example's server at `/molat`. */
@@ -55,4 +56,16 @@ export async function serveSameOrigin(playgroundUrl: string, createBackend: (dat
       rmSync(directory, { recursive: true, force: true });
     },
   };
+}
+
+/** An in-memory GitHub as an HTTP server, for `serveSameOrigin`. */
+export function createGitHubServer(github: FakeGitHub): Server {
+  return createServer(async (incoming, outgoing) => {
+    let body = "";
+    for await (const chunk of incoming.setEncoding("utf8")) body += chunk as string;
+    const headers = { authorization: incoming.headers.authorization ?? "" };
+    const answer = await github.fetch(`https://api.github.com${incoming.url!}`, { method: incoming.method!, headers, ...(body === "" ? {} : { body }) });
+    outgoing.writeHead(answer.status, Object.fromEntries(answer.headers));
+    outgoing.end(await answer.text());
+  });
 }

@@ -1,4 +1,4 @@
-// Font objects: a standard font by name, or an embedded TrueType subset with widths and a ToUnicode map.
+// Font objects: a standard font by name, or an embedded subset with widths and a ToUnicode map.
 import type { EmbeddedFace, Face } from "../fonts/faces.ts";
 import { deflate } from "../flate.ts";
 import { latin1, name, num, ref, type PdfFile } from "./syntax.ts";
@@ -23,9 +23,11 @@ async function writeEmbedded(file: PdfFile, face: EmbeddedFace): Promise<number>
   const baseFont = `${subsetTag(font.postScriptName, glyphs)}+${font.postScriptName}`;
   const scale = 1000 / font.unitsPerEm;
 
+  const isCff = font.outlines === "cff";
   const program = font.subset(glyphs);
   const fontFile = file.allocate();
-  file.setStream(fontFile, ` /Length1 ${program.length} /Filter /FlateDecode`, await deflate(program));
+  // A bare CFF font is the smallest form and, since PDF 1.3, the one readers have handled longest.
+  file.setStream(fontFile, `${isCff ? " /Subtype /CIDFontType0C" : ` /Length1 ${program.length}`} /Filter /FlateDecode`, await deflate(program));
 
   let flags = 4; // symbolic: glyphs are chosen by id, not by a standard encoding
   if (font.isFixedPitch) flags |= 1;
@@ -34,7 +36,7 @@ async function writeEmbedded(file: PdfFile, face: EmbeddedFace): Promise<number>
     `<</Type /FontDescriptor /FontName ${name(baseFont)} /Flags ${flags}` +
       ` /FontBBox [${font.bbox.map((v) => num(v * scale)).join(" ")}] /ItalicAngle ${num(font.italicAngle)}` +
       ` /Ascent ${num(font.ascent * scale)} /Descent ${num(font.descent * scale)} /CapHeight ${num(font.capHeight * scale)}` +
-      ` /StemV 80 /FontFile2 ${ref(fontFile)}>>`,
+      ` /StemV 80 /${isCff ? "FontFile3" : "FontFile2"} ${ref(fontFile)}>>`,
   );
 
   // Widths of consecutive glyph ids share one array: [first [w w w] first [w] …].
@@ -47,16 +49,17 @@ async function writeEmbedded(file: PdfFile, face: EmbeddedFace): Promise<number>
     i = j;
   }
   const cidFont = file.add(
-    `<</Type /Font /Subtype /CIDFontType2 /BaseFont ${name(baseFont)}` +
+    `<</Type /Font /Subtype /${isCff ? "CIDFontType0" : "CIDFontType2"} /BaseFont ${name(baseFont)}` +
       ` /CIDSystemInfo <</Registry (Adobe) /Ordering (Identity) /Supplement 0>> /FontDescriptor ${ref(descriptor)}` +
-      ` /DW ${num(font.advanceOf(0) * scale)} /W [${widths.trim()}] /CIDToGIDMap /Identity>>`,
+      ` /DW ${num(font.advanceOf(0) * scale)} /W [${widths.trim()}]${isCff ? "" : " /CIDToGIDMap /Identity"}>>`,
   );
 
   const toUnicode = file.allocate();
   file.setStream(toUnicode, " /Filter /FlateDecode", await deflate(latin1(toUnicodeCMap(usedGlyphs))));
 
+  // The PDF standard names a Type 0 font over CFF outlines after its character map too.
   return file.add(
-    `<</Type /Font /Subtype /Type0 /BaseFont ${name(baseFont)} /Encoding /Identity-H` +
+    `<</Type /Font /Subtype /Type0 /BaseFont ${name(isCff ? `${baseFont}-Identity-H` : baseFont)} /Encoding /Identity-H` +
       ` /DescendantFonts [${ref(cidFont)}] /ToUnicode ${ref(toUnicode)}>>`,
   );
 }

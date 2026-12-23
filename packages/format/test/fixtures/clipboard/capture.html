@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Capture a paste</title>
+<style>
+  body { font: 16px/1.5 system-ui; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  textarea { box-sizing: border-box; width: 100%; height: 12rem; font: 13px/1.4 monospace; }
+  label { display: block; margin: 1rem 0; }
+</style>
+<h1>Capture a paste</h1>
+<p>Open this file in Chrome. Name the capture after the app and what you copied, then paste here. Nothing leaves this page.</p>
+<label>Name <input id="name" placeholder="word-desktop-text" pattern="[a-z0-9\-]+"></label>
+<label>HTML <textarea id="html" readonly></textarea></label>
+<label>Plain text <textarea id="txt" readonly></textarea></label>
+<button id="save" disabled>Save both files</button>
+<script>
+  const field = (id) => document.getElementById(id);
+  const copied = { html: "", txt: "" };
+  document.addEventListener("paste", (event) => {
+    if (event.target === field("name")) return;
+    event.preventDefault();
+    // Shown as text, never as a page: what was copied can hold anything.
+    copied.html = field("html").value = event.clipboardData.getData("text/html");
+    copied.txt = field("txt").value = event.clipboardData.getData("text/plain");
+    field("save").disabled = !copied.html;
+  });
+  field("save").addEventListener("click", () => {
+    if (!field("name").value || !field("name").reportValidity()) return field("name").focus();
+    for (const ending of ["html", "txt"]) {
+      const link = document.createElement("a");
+      // From `copied`, not from the boxes: a textarea changes line breaks.
+      link.href = URL.createObjectURL(new Blob([copied[ending]], { type: "text/plain" }));
+      link.download = `${field("name").value}.${ending}`;
+      link.click();
+    }
+  });
+</script>
+</html>
