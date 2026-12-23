@@ -302,11 +302,21 @@ export function lastTextIn(block: Block): Block | undefined {
 
 /** The nearest text block after `id` in document order, not inside it. */
 export function nextTextBlock(view: DocView, id: BlockId): Block | undefined {
-  let block = nextBlock(view, id, true);
-  while (block) {
-    const text = firstTextIn(block);
-    if (text) return text;
-    block = nextBlock(view, block.id, true);
+  return keepable(view, peekNextTextBlock(view, id));
+}
+
+/** The next text block, as `nextTextBlock` finds it, to look at before the next operation only. */
+export function peekNextTextBlock(view: DocView, id: BlockId): Block | undefined {
+  let current: BlockId | null = id;
+  while (current !== null) {
+    const place: BlockPlace | undefined = placeOf(view, current);
+    if (!place) return undefined;
+    const siblings = peekSiblings(view, place.parentId);
+    for (let i = place.index + 1; i < siblings.length; i++) {
+      const text = firstTextIn(siblings[i]!);
+      if (text) return text;
+    }
+    current = place.parentId;
   }
   return undefined;
 }
