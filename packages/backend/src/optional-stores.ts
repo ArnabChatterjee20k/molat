@@ -1,5 +1,5 @@
 import type { EmbedData } from "@molat/embeds";
-import type { Actor, BlockId } from "@molat/engine";
+import { isReviewId, type Actor, type BlockId } from "@molat/engine";
 import type { Unsubscribe } from "./update-channel.ts";
 
 /**
@@ -10,7 +10,7 @@ import type { Unsubscribe } from "./update-channel.ts";
 export interface CommentAnchor {
   /** The words the thread was started on, as they were then. Plain text, at most `commentLimits.maxQuoteChars`. */
   readonly quote: string;
-  /** The block the thread started in. */
+  /** The block the thread started in. At most `commentLimits.maxBlockIdChars`. */
   readonly blockId: BlockId;
 }
 
@@ -66,6 +66,8 @@ export const commentLimits = {
   maxBodyChars: 10_000,
   /** Largest `CommentAnchor.quote`. The editor cuts a longer selection down to this before it creates a thread. */
   maxQuoteChars: 1_000,
+  /** Largest `CommentAnchor.blockId`. The ids the editor makes are far shorter. */
+  maxBlockIdChars: 128,
 } as const;
 
 /**
@@ -76,18 +78,21 @@ export const commentLimits = {
 export interface SuggestionDetails {
   /** The suggestion id the marks in the document carry. */
   readonly suggestion: string;
+  /** What sort of change it is (for example "Grammar"), to show as a label and to group by. Plain text that passes `isSuggestionKind`. */
+  readonly kind?: string;
   /** Why the change was suggested. Plain text. */
   readonly reason?: string;
   /** Other wordings the suggester considered, best first. Plain text. */
   readonly alternatives: readonly string[];
   /** The agent skill that produced the suggestion, when one did (for example "tighten"). */
   readonly skill?: string;
-  /** Epoch milliseconds, from the backend's clock, when these details were last written. */
+  /** When these details were last written: `put` sets it each time. Epoch milliseconds, from the backend's clock. */
   readonly createdAt: number;
 }
 
 /** What a client sends: every field is optional. @experimental See `CommentAnchor`. */
 export interface SuggestionDetailsInput {
+  readonly kind?: string;
   readonly reason?: string;
   readonly alternatives?: readonly string[];
   readonly skill?: string;
@@ -102,8 +107,9 @@ export interface SuggestionDetailsInput {
  * - `put` replaces any earlier details for the id (fields left out are cleared) and sets `createdAt` from the
  *   backend's clock. It needs the same access as editing comments.
  * - `get` returns null when there are no details for the id: a suggestion in the document may have none.
- * - A suggestion id that doesn't match `isAnchorId` is `invalid`. Strings and the list are capped
+ * - `put` with a suggestion id that doesn't match `isAnchorId` is `invalid`. Strings and the list are capped
  *   (`suggestionDetailsLimits`, in UTF-16 code units); over a cap is `too-large`, and nothing is stored.
+ * - `put` with a `kind` within its cap that `isSuggestionKind` refuses (blank, or not one line) is `invalid`.
  * - Other errors are `BackendError`s (`forbidden`, `unauthorized`).
  * @experimental See `CommentAnchor`.
  */
@@ -115,17 +121,21 @@ export interface SuggestionDetailsStore {
 
 /** The largest strings and lists a suggestion details store accepts. Agents write them. @experimental */
 export const suggestionDetailsLimits = {
+  maxKindChars: 64,
   maxReasonChars: 2_000,
   maxAlternatives: 8,
   maxAlternativeChars: 1_000,
   maxSkillChars: 128,
 } as const;
 
-const anchorIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+/** True for an id a mark can carry (a comment thread or a suggestion): the engine's own rule, 1 to 64 of `A-Z a-z 0-9 _ -`. */
+export const isAnchorId: (value: unknown) => value is string = isReviewId;
 
-/** True for an id a mark can carry (a comment thread or a suggestion): 1 to 64 of `A-Z a-z 0-9 _ -`. */
-export function isAnchorId(value: unknown): value is string {
-  return typeof value === "string" && anchorIdPattern.test(value);
+const controlOrLineBreak = /[\p{Cc}\u2028\u2029]/u;
+
+/** True for a `SuggestionDetails.kind` a backend stores: not blank, one line without control characters, at most `suggestionDetailsLimits.maxKindChars`. @experimental */
+export function isSuggestionKind(value: unknown): value is string {
+  return typeof value === "string" && value.length <= suggestionDetailsLimits.maxKindChars && value.trim() !== "" && !controlOrLineBreak.test(value);
 }
 
 /**

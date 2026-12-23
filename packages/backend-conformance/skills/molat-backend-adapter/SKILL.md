@@ -78,6 +78,7 @@ describeUpdateChannel("my backend", {
 }, { timeoutMs: 5000 });                        // kit options: timeoutMs, seed, knownGaps
 ```
 
+- **Optional stores.** If the adapter has the comment or suggestion details store (both experimental, rules in `optional-stores.md`), check them the same way with `describeCommentStore` and `describeSuggestionDetailsStore`. Their subject needs only `open: (role) => store` and `roles`.
 - **Roles.** Make one test account each for `reader` (read only) and `outsider` (signed in, no access). `signed-out` is a client with no or invalid credentials. A role you don't list is skipped, so list every role you can make.
 - **Hooks are real or absent.**
   - `restart` must crash the backend: SIGKILL a process, or kill a container with no shutdown hooks. A graceful restart proves nothing about "saved", so pass none rather than a fake one.

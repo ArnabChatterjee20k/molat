@@ -28,3 +28,30 @@ test("someone who can't read the document hears nothing", async () => {
   await backend.backend({ actor: user("ben") }).comments!.create("doc-1", anchor, "First");
   expect(heard).toEqual([]);
 });
+
+test("a missing thread is missing for whoever is signed in, whatever each document allows", async () => {
+  const access = { ana: "edit", eve: "none", ghost: "signed-out" } as const;
+  const backend = createMemoryBackend({
+    accessFor: (actor, documentId) => (actor.id === "ghost" ? "signed-out" : documentId === "doc-1" ? access[actor.id as keyof typeof access] : "none"),
+  });
+  for (const id of ["ana", "eve"]) {
+    const comments = backend.backend({ actor: user(id) }).comments!;
+    expect(await comments.get("gone")).toBeNull();
+    await expect(comments.reply("gone", "Hello")).rejects.toMatchObject({ kind: "not-found" });
+    await expect(comments.resolve("gone", true)).rejects.toMatchObject({ kind: "not-found" });
+  }
+  const signedOut = backend.backend({ actor: user("ghost") }).comments!;
+  await expect(signedOut.get("gone")).rejects.toMatchObject({ kind: "unauthorized" });
+  await expect(signedOut.reply("gone", "Hello")).rejects.toMatchObject({ kind: "unauthorized" });
+  await expect(signedOut.resolve("gone", true)).rejects.toMatchObject({ kind: "unauthorized" });
+  // A thread that exists is still checked on its own document.
+  const { id } = await backend.backend({ actor: user("ana") }).comments!.create("doc-1", anchor, "First");
+  await expect(backend.backend({ actor: user("eve") }).comments!.get(id)).rejects.toMatchObject({ kind: "forbidden" });
+});
+
+test("a block id over the cap is refused and nothing is stored, and one at the cap is kept whole", async () => {
+  const comments = createMemoryBackend().backend({ actor: user("ana") }).comments!;
+  await expect(comments.create("doc-1", { quote: "brave", blockId: "b".repeat(129) }, "First")).rejects.toMatchObject({ kind: "too-large" });
+  expect(await comments.list("doc-1")).toEqual([]);
+  expect((await comments.create("doc-1", { quote: "brave", blockId: "b".repeat(128) }, "First")).anchor.blockId).toHaveLength(128);
+});

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isReviewId } from "@molat/engine";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   BackendError,
@@ -9,6 +10,7 @@ import {
   defaultTimeoutMs,
   isAnchorId,
   isBackendError,
+  isSuggestionKind,
   maxPresenceStateBytes,
   presenceTiming,
   recoveryFor,
@@ -103,14 +105,25 @@ describe("the optional stores", () => {
     for (const id of ["", "a".repeat(65), "has space", "a/b", "a\n", "é", 5, null, undefined]) expect(isAnchorId(id), String(id)).toBe(false);
   });
 
+  it("takes ids by the engine's own rule for marks", () => {
+    expect(isAnchorId).toBe(isReviewId);
+  });
+
+  it("accepts a suggestion's kind that fits a label: one line of plain text, not blank, within its cap", () => {
+    for (const kind of ["Grammar", "Stronger verb", "Größe", "文法", "constructor", "<b>x</b>", "k".repeat(64)]) expect(isSuggestionKind(kind), kind).toBe(true);
+    for (const kind of ["", "  ", "\u00a0", "two\nlines", "two\r", "tab\there", "nul\0", "next\u0085line", "line\u2028break", "line\u2029break", "k".repeat(65), 5, null, undefined, ["Grammar"]]) {
+      expect(isSuggestionKind(kind), JSON.stringify(kind)).toBe(false);
+    }
+  });
+
   it("anchors a comment thread by its quoted text and starting block, not by editor positions", () => {
     expectTypeOf<keyof CommentAnchor>().toEqualTypeOf<"quote" | "blockId">();
     expectTypeOf<CommentStore["get"]>().toEqualTypeOf<(threadId: string) => Promise<import("../src/index.ts").CommentThread | null>>();
   });
 
   it("keeps suggestion details beside the document, by suggestion id", () => {
-    expectTypeOf<keyof SuggestionDetails>().toEqualTypeOf<"suggestion" | "reason" | "alternatives" | "skill" | "createdAt">();
-    expectTypeOf<keyof SuggestionDetailsInput>().toEqualTypeOf<"reason" | "alternatives" | "skill">();
+    expectTypeOf<keyof SuggestionDetails>().toEqualTypeOf<"suggestion" | "kind" | "reason" | "alternatives" | "skill" | "createdAt">();
+    expectTypeOf<keyof SuggestionDetailsInput>().toEqualTypeOf<"kind" | "reason" | "alternatives" | "skill">();
     expectTypeOf<SuggestionDetailsStore["get"]>().toEqualTypeOf<(documentId: string, suggestionId: string) => Promise<SuggestionDetails | null>>();
     expectTypeOf<Backend["suggestionDetails"]>().toEqualTypeOf<SuggestionDetailsStore | undefined>();
   });

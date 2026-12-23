@@ -3,6 +3,7 @@ import {
   BackendError,
   commentLimits,
   isAnchorId,
+  isSuggestionKind,
   maxPresenceStateBytes,
   presenceTiming,
   suggestionDetailsLimits,
@@ -135,6 +136,7 @@ export type Flaw =
   | "thread-replies-newest-first"
   | "thread-body-cap-ignored"
   | "thread-quote-cap-ignored"
+  | "thread-block-id-cap-ignored"
   | "thread-empty-body-accepted"
   | "thread-stored-before-checks"
   | "reply-to-missing-creates"
@@ -144,6 +146,9 @@ export type Flaw =
   | "details-ids-in-plain-object"
   | "details-put-merges"
   | "details-shared-across-documents"
+  | "details-kind-cap-ignored"
+  | "details-kind-unchecked"
+  | "details-kind-dropped"
   | "details-reason-cap-ignored"
   | "details-skill-cap-ignored"
   | "details-alternatives-count-ignored"
@@ -242,9 +247,11 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     return log;
   }
 
-  function refusal(actor: Actor, documentId: string, needs: "read" | "edit"): BackendError | undefined {
+  /** The error when the actor lacks what the call needs, else undefined. "credentials" is only a valid sign-in, whatever the document allows. */
+  function refusal(actor: Actor, documentId: string, needs: "credentials" | "read" | "edit"): BackendError | undefined {
     const access = accessFor(actor, documentId);
     if (access === "signed-out") return new BackendError(has("signed-out-as-forbidden") ? "forbidden" : "unauthorized", "no valid credentials");
+    if (needs === "credentials") return undefined;
     if (access === "none") return new BackendError(has("no-access-as-unauthorized") ? "unauthorized" : "forbidden", "no access to this document");
     if (needs === "edit" && access === "read") return new BackendError("forbidden", "read access only");
     return undefined;
@@ -656,7 +663,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     };
   }
 
-  /** The unknown thread's "document": enough to check credentials, which come before anything else. */
+  /** The unknown thread's "document": only credentials are checked on it, since no document's access applies. */
   const noDocument = "";
 
   function snapshot(thread: StoredThread): CommentThread {
@@ -693,7 +700,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       async get(threadId) {
         await tick();
         const thread = find(threadId);
-        const refused = refusal(actor, thread?.documentId ?? noDocument, "read");
+        const refused = thread === undefined ? refusal(actor, noDocument, "credentials") : refusal(actor, thread.documentId, "read");
         if (refused) throw refused;
         if (thread === undefined && has("thread-missing-is-error")) throw new BackendError("not-found", "no such thread");
         // With the plain-object flaw, what the lookup found is returned as it is: it may not be a thread at all.
@@ -713,6 +720,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         };
         if (has("thread-stored-before-checks")) threads.set(id, stored);
         if (!has("thread-quote-cap-ignored")) checkLength(anchor.quote, commentLimits.maxQuoteChars, "quote");
+        if (!has("thread-block-id-cap-ignored")) checkLength(anchor.blockId, commentLimits.maxBlockIdChars, "block id");
         checkBody(body);
         stored.comments.push(newComment(body));
         threads.set(id, stored);
@@ -722,7 +730,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       async reply(threadId, body) {
         await tick();
         let thread = find(threadId);
-        const refused = mayWrite(thread?.documentId ?? noDocument);
+        const refused = thread === undefined ? refusal(actor, noDocument, "credentials") : mayWrite(thread.documentId);
         if (refused) throw refused;
         if (thread === undefined && has("reply-to-missing-creates")) {
           thread = { id: threadId, documentId: noDocument, anchor: { quote: "", blockId: "" }, comments: [], isResolved: false };
@@ -739,7 +747,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       async resolve(threadId, isResolved) {
         await tick();
         const thread = find(threadId);
-        const refused = mayWrite(thread?.documentId ?? noDocument);
+        const refused = thread === undefined ? refusal(actor, noDocument, "credentials") : mayWrite(thread.documentId);
         if (refused) throw refused;
         if (thread === undefined) {
           if (has("resolve-missing-ignored")) return;
@@ -771,6 +779,10 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     };
     function check(suggestionId: string, input: SuggestionDetailsInput): void {
       if (!isAnchorId(suggestionId) && !has("details-bad-id-accepted")) throw new BackendError("invalid", "not a suggestion id");
+      if (input.kind !== undefined) {
+        if (!has("details-kind-cap-ignored")) checkLength(input.kind, limits.maxKindChars, "kind");
+        if (!isSuggestionKind(input.kind) && !has("details-kind-unchecked")) throw new BackendError("invalid", "a kind is one line of text");
+      }
       if (input.reason !== undefined && !has("details-reason-cap-ignored")) checkLength(input.reason, limits.maxReasonChars, "reason");
       if (input.skill !== undefined && !has("details-skill-cap-ignored")) checkLength(input.skill, limits.maxSkillChars, "skill");
       const alternatives = input.alternatives ?? [];
@@ -786,6 +798,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         const before = details.get(suggestionId);
         const stored: SuggestionDetails = {
           suggestion: suggestionId,
+          ...(input.kind === undefined || has("details-kind-dropped") ? (has("details-put-merges") && before?.kind !== undefined ? { kind: before.kind } : {}) : { kind: input.kind }),
           ...(input.reason === undefined ? (has("details-put-merges") && before?.reason !== undefined ? { reason: before.reason } : {}) : { reason: input.reason }),
           alternatives: [...(input.alternatives ?? (has("details-put-merges") ? before?.alternatives : undefined) ?? [])],
           ...(input.skill === undefined || has("details-skill-dropped") ? (has("details-put-merges") && before?.skill !== undefined ? { skill: before.skill } : {}) : { skill: input.skill }),
