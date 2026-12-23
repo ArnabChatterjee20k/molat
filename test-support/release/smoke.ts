@@ -2,13 +2,14 @@
 //   npm run check:release                 all four apps
 //   npm run check:release -- node vite    only these
 // MOLAT_RELEASE_KEEP=1 keeps the apps, to look at one that failed.
-// Node and Bun edit a document and import every entry point. Vite and Next.js build a page, and Chromium types in it.
+// Node and Bun edit a document and import every entry point; Node's app also type-checks them all, as NodeNext and as a
+// bundler resolve them, with the packages' own types checked too. Vite and Next.js build a page, which Chromium uses.
 import { type ChildProcess, spawn } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "@playwright/test";
+import { chromium, type Page } from "@playwright/test";
 import { readPackages, repoRoot } from "./manifests.ts";
 import { packAll, run } from "./pack.ts";
 
@@ -38,7 +39,7 @@ async function install(name: AppName, tarballs: ReadonlyMap<string, string>): Pr
   cpSync(join(repoRoot, "test-support/release/apps", name === "bun" ? "node" : name), app, { recursive: true });
   const files = Object.fromEntries([...tarballs].map(([packed, path]) => [packed, `file:${path}`]));
   const isServerApp = name === "node" || name === "bun";
-  const wanted = isServerApp ? Object.keys(files) : ["@molat/elements", "@molat/engine", "@molat/format"];
+  const wanted = isServerApp ? Object.keys(files) : ["@molat/elements", "@molat/engine", "@molat/format", ...(name === "vite" ? ["@molat/charts", "@molat/pdf"] : [])];
   const dependencies = { ...installs[name], ...(isServerApp && { yjs: "^13.6.9" }), ...Object.fromEntries(wanted.map((asked) => [asked, files[asked]])) };
   // Overrides, because the packages aren't on npm: `@molat/engine` asked for by `@molat/view` is a tarball too.
   writeFileSync(join(app, "package.json"), JSON.stringify({ name: `molat-in-${name}`, private: true, type: "module", dependencies, overrides: files }, null, 2));
@@ -55,8 +56,21 @@ const freePort = (): Promise<number> =>
     });
   });
 
-/** Starts the built app, types in its editor in Chromium, and checks the Markdown the page shows. */
-async function typeInEditor(app: string, command: string, args: (port: string) => string[]): Promise<void> {
+/** Uses what the Vite app has beside text: a chart, a picture's caption, whose tools load when asked for, and a PDF. */
+async function useBlocksAndPdf(page: Page): Promise<void> {
+  await page.locator("molat-chart svg").first().waitFor();
+  await page.getByRole("img", { name: "Stripes" }).click();
+  await page.keyboard.press("Alt+F10");
+  await page.getByRole("menuitem", { name: "Add caption" }).click();
+  await page.keyboard.type("Small");
+  await page.keyboard.press("Enter");
+  await page.locator("figcaption", { hasText: "Small" }).waitFor();
+  await page.getByRole("button", { name: "Export PDF" }).click();
+  await page.locator("output", { hasText: "%PDF-" }).waitFor();
+}
+
+/** Starts the built app and uses its editor in Chromium: typing, bold, colored code and the emoji menu, then `more`. */
+async function typeInEditor(app: string, command: string, args: (port: string) => string[], more?: (page: Page) => Promise<void>): Promise<void> {
   const port = String(await freePort());
   const server: ChildProcess = spawn(process.execPath, [join(app, "node_modules", command), ...args(port)], { cwd: app, stdio: "ignore" });
   // The machine's own Chromium when it has one Playwright didn't download, else Chrome.
@@ -69,6 +83,7 @@ async function typeInEditor(app: string, command: string, args: (port: string) =
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     const page = await browser.newPage();
+    page.setDefaultTimeout(10_000);
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(error.message));
     page.on("console", (message) => ["error", "warning"].includes(message.type()) && problems.push(message.text()));
@@ -78,9 +93,19 @@ async function typeInEditor(app: string, command: string, args: (port: string) =
     await page.keyboard.type(" world");
     await page.keyboard.press("Shift+Control+ArrowLeft");
     await page.getByRole("button", { name: "Bold" }).click();
-    await page.waitForFunction(() => document.querySelector("#markdown")!.textContent!.trim() === "# Notes\n\nHello **world**", undefined, { timeout: 10_000 }).catch(async () => {
-      throw new Error(`The document isn't what was typed:\n${await page.locator("#markdown").textContent()}\n${problems.join("\n")}`);
-    });
+    try {
+      const markdownStarts = (text: string) => page.waitForFunction((start) => document.querySelector("#markdown")!.textContent!.startsWith(start), text);
+      await markdownStarts("# Notes\n\nHello **world**\n");
+      await page.waitForFunction(() => [...CSS.highlights.keys()].some((name) => name.startsWith("molat-code")));
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.type(" :smil");
+      await page.getByRole("option", { name: "smile" }).first().waitFor();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => /^# Notes\n\nHello \*\*world.*\p{Emoji_Presentation}/u.test(document.querySelector("#markdown")!.textContent!));
+      await more?.(page);
+    } catch (error) {
+      throw new Error(`${error}\nThe document:\n${await page.locator("#markdown").textContent()}\nThe page reported:\n${problems.join("\n")}`);
+    }
     if (problems.length > 0) throw new Error(`The page reported:\n${problems.join("\n")}`);
   } finally {
     await browser.close();
@@ -90,14 +115,14 @@ async function typeInEditor(app: string, command: string, args: (port: string) =
 
 const smokes: Readonly<Record<AppName, (app: string) => Promise<unknown>>> = {
   node: async (app) => {
-    await Promise.all([run("node", ["index.ts"], app), run("node", ["entries.ts"], app), run("npx", ["tsc"], app)]);
+    await Promise.all([run("node", ["index.ts"], app), run("node", ["entries.ts"], app), run("npx", ["tsc"], app), run("npx", ["tsc", "--module", "ESNext", "--moduleResolution", "Bundler"], app)]);
   },
   bun: async (app) => {
     await Promise.all([run("npx", ["bun", "index.ts"], app), run("npx", ["bun", "entries.ts"], app)]);
   },
   vite: async (app) => {
     await Promise.all([run("npx", ["tsc"], app), run("npx", ["vite", "build"], app)]);
-    await typeInEditor(app, "vite/bin/vite.js", (port) => ["preview", "--host", "127.0.0.1", "--port", port, "--strictPort"]);
+    await typeInEditor(app, "vite/bin/vite.js", (port) => ["preview", "--host", "127.0.0.1", "--port", port, "--strictPort"], useBlocksAndPdf);
   },
   next: async (app) => {
     await run("npx", ["next", "build"], app);

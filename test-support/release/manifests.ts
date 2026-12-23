@@ -74,3 +74,8 @@ export function undeclaredImports({ dependencies = {}, peerDependencies = {} }: 
   }
   return [...missing];
 }
+
+/** The packed files an app has no use for: anything beside the built code, its types, styles, notes and skills. */
+export function unexpectedFiles(paths: readonly string[]): string[] {
+  return paths.filter((path) => !/^(?:package\.json|LICENSE|[A-Z]+\.md|styles\.css|skills\/.+\.md|dist\/(?!.*\.(?:test|bench)\.).+\.(?:js|d\.ts))$/.test(path));
+}

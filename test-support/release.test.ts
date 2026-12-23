@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type Manifest, readPackages, undeclaredImports, versionProblems } from "./release/manifests.ts";
+import { type Manifest, readPackages, undeclaredImports, unexpectedFiles, versionProblems } from "./release/manifests.ts";
 import { publishedManifest } from "./release/pack.ts";
 
 const packageOf = (name: string, more: Partial<Manifest> = {}): Manifest => ({ name, version: "1.2.0", exports: { ".": "./src/index.ts" }, ...more });
@@ -48,4 +48,10 @@ test("a package that code imports without asking for it is found, also in types"
   const code = `import { a } from "@molat/engine";\nimport "./near.js";\nimport fs from "node:fs";\nconst lazy = import("fflate/node");\nconst text = 'import x from "nothing"';`;
   const types = `import type { Ref } from "react";\nexport declare const doc: import("yjs").Doc;`;
   expect(undeclaredImports(manifest, [code, types])).toEqual(["fflate", "yjs"]);
+});
+
+test("tests, sources, benches and source maps are found among the packed files", () => {
+  const wanted = ["package.json", "README.md", "styles.css", "skills/adapter/SKILL.md", "dist/index.js", "dist/index.d.ts", "dist/server/index.js"];
+  const unwanted = ["src/index.ts", "test/view.test.ts", "tsconfig.json", "dist/index.js.map", "dist/view.test.js", "dist/paint.bench.js", "demo/index.html"];
+  expect(unexpectedFiles([...wanted, ...unwanted])).toEqual(unwanted);
 });

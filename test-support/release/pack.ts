@@ -6,7 +6,7 @@ import { cpSync, globSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmS
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { type Manifest, readPackages, repoRoot, undeclaredImports, versionProblems } from "./manifests.ts";
+import { type Manifest, readPackages, repoRoot, undeclaredImports, unexpectedFiles, versionProblems } from "./manifests.ts";
 
 /** Runs a command and returns what it printed. Throws with its output when it fails. */
 export async function run(command: string, args: readonly string[], cwd: string): Promise<string> {
@@ -51,13 +51,17 @@ export async function packAll(folder: string): Promise<Map<string, string>> {
       for (const path of beside) cpSync(join(source, path), join(copy, path), { recursive: true });
       renameSync(join(build, "out", short, "src"), join(copy, "dist"));
       const sources = globSync("dist/**/*.{js,ts}", { cwd: copy }).map((path) => readFileSync(join(copy, path), "utf8"));
+      if (sources.some((source) => /^\/\/# sourceMappingURL=/m.test(source))) problems.push(`${manifest.name} points at source maps, which aren't packed`);
       problems.push(...undeclaredImports(manifest, sources).map((name) => `${manifest.name} imports ${name}, which its package.json doesn't ask for`));
       writeFileSync(join(copy, "package.json"), `${JSON.stringify({ ...publishedManifest(manifest), files: ["dist", ...beside] }, null, 2)}\n`);
       staged.set(manifest.name, copy);
     }
     if (problems.length > 0) throw new Error(`The packages can't be released:\n${problems.join("\n")}`);
     const packed = await run("npm", ["pack", "--json", "--pack-destination", resolve(folder), ...staged.values()], build);
-    return new Map((JSON.parse(packed) as { name: string; filename: string }[]).map(({ name, filename }) => [name, join(resolve(folder), filename)]));
+    const tarballs = JSON.parse(packed) as { name: string; filename: string; files: { path: string }[] }[];
+    const unexpected = tarballs.flatMap(({ name, files }) => unexpectedFiles(files.map(({ path }) => path)).map((path) => `${name}: ${path}`));
+    if (unexpected.length > 0) throw new Error(`These files don't belong in a package:\n${unexpected.join("\n")}`);
+    return new Map(tarballs.map(({ name, filename }) => [name, join(resolve(folder), filename)]));
   } finally {
     rmSync(build, { recursive: true, force: true });
   }

@@ -13,10 +13,12 @@ const drawsItself = { dangerouslySetInnerHTML: { __html: "" }, suppressHydration
 export function Notes({ doc }: { doc: Doc }) {
   const [markdown, setMarkdown] = useState(() => toMarkdown(doc));
   const [controller, setController] = useState<MolatEditor["controller"]>(null);
+  const [surface, setSurface] = useState<MolatEditor | null>(null);
   const connect = useCallback((editor: MolatEditor | null) => {
     if (!editor) return;
     editor.doc = doc;
     setController(editor.controller);
+    setSurface(editor);
     const listener = (event: CustomEvent<{ readonly doc: Doc }>) => setMarkdown(toMarkdown(event.detail.doc));
     editor.addEventListener("molat-doc-change", listener);
     return () => editor.removeEventListener("molat-doc-change", listener);
@@ -25,6 +27,7 @@ export function Notes({ doc }: { doc: Doc }) {
     <main>
       <molat-toolbar controller={controller} {...drawsItself} />
       <molat-editor aria-label="Notes" ref={connect} />
+      {surface && <molat-emoji-menu controller={controller} surface={surface} />}
       <pre id="markdown">{markdown}</pre>
     </main>
   );
