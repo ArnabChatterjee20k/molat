@@ -220,6 +220,8 @@ describe("undo per actor (property)", () => {
     [333353557, 53], // user text left behind: text removed after a split took it out of the block merged into counted as before the join point (#594)
     [-1682063123, 42], // undo_conflict: text removed from a block that was split before the merge counted as before the join point (#594)
     [1583786309, 38], // user text left behind: text put back at a join point an undone later merge had cleared (#594)
+    [-1925165494, 39], // a removal that had nothing left to remove came back with text put in there since (#863)
+    [-1630942273, 45], // the same (#863)
     [-637314756, 66], // user text left behind: text from a merged block went before text put back from the block it joined, after a split moved both (#594)
     [-1282794740, 62], // undo_conflict: text put back where a later merge joined at the same point stayed before an undone merge's split (#610)
     [-1122019253, 60], // undo_conflict: the same, with the later merge undoing an agent's split (#610)

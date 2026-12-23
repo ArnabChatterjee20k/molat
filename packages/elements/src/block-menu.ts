@@ -1,4 +1,4 @@
-import { calloutTone, calloutTones, COLUMNS, contentsDepth, findBlock, findPlace, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
+import { calloutTone, calloutTones, COLUMNS, contentsDepth, findBlock, findPlace, type Attrs, type Block, type BlockId, type Doc, type EditorController, type Rect, type Selection } from "@molat/engine";
 import { codeLanguageOf, codeLanguages } from "@molat/view";
 import "@ui-sdk/web/combobox";
 import "@ui-sdk/web/menu";
@@ -57,6 +57,18 @@ interface BlockEdit {
   label(block: Block): string;
   /** Whether the page has what the edit needs. Without it, the edit is always offered. */
   isOffered?(menu: MolatBlockMenu): boolean;
+  /** The field in the block's tools that the edit moves the focus to. */
+  readonly field?: EditField;
+  /** Does the edit, when that doesn't take the block's tools. */
+  start?(menu: MolatBlockMenu, block: Block): void;
+}
+
+interface EditField {
+  readonly label: string;
+  /** The text it starts with. It sets the attr named by the edit's value. Left out when nothing is typed in it. */
+  text?(attrs: Attrs | undefined): string;
+  /** Whether leaving it saves what is typed, not only Enter. */
+  readonly savesWhenLeft?: boolean;
 }
 
 /** The block a menu is for, and its element in the text. */
@@ -69,7 +81,8 @@ export interface ShownBlock {
 export interface BlockTools {
   /** Puts the tools on the block, or away. Called after every change, scroll and resize. */
   show(shown: ShownBlock | null): void;
-  start(edit: string): void;
+  /** Starts an edit. Its field goes on from what was `typed` before the tools were there. */
+  start(edit: string, typed?: HTMLTextAreaElement): void;
 }
 
 const calloutOptions: BlockOptions = {
@@ -190,6 +203,8 @@ export class MolatBlockMenu extends EditorElement {
   readonly #tools = new Map<BlockOptions, BlockTools>();
   /** The edit chosen in the menu, started once the menu has closed. */
   #chosenEdit: string | null = null;
+  /** Takes what is typed for an edit until the tools with its own field have loaded: it must not reach the document. */
+  #earlyField: HTMLTextAreaElement | null = null;
   /** The current block's element, kept while it is in the page. */
   #element: HTMLElement | null = null;
 
@@ -283,6 +298,7 @@ export class MolatBlockMenu extends EditorElement {
     if (before !== this.#current?.block.id) {
       closeForReading(controller, this.#menu, this.#menuContent);
       closeForReading(controller, this.#search, this.#searchContent);
+      if (this.#dropEarlyField()) focusText(controller);
     }
     for (const [options, tools] of this.#tools) if (options !== this.#current?.options) tools.show(null);
     if (!this.#current) {
@@ -299,6 +315,7 @@ export class MolatBlockMenu extends EditorElement {
   protected override release(): void {
     this.#listening?.abort();
     this.#listening = null;
+    this.#dropEarlyField();
     for (const tools of this.#tools.values()) tools.show(null);
     if (this.#frame) cancelAnimationFrame(this.#frame);
     this.#frame = 0;
@@ -319,12 +336,78 @@ export class MolatBlockMenu extends EditorElement {
     return this.#tools.get(options);
   }
 
-  async #start(edit: string): Promise<void> {
+  async #start(value: string): Promise<void> {
     const at = this.#current;
+    const edit = at?.options.edits?.find((edit) => edit.value === value);
+    if (at && edit?.start) return edit.start(this, at.block);
+    const early = at && edit?.field && !this.#tools.has(at.options) ? this.#openEarlyField(at.block, value, edit.field) : null;
     const tools = at && (await this.#toolsOf(at.options));
     if (at?.block.id !== this.#current?.block.id) return;
-    this.relayout();
-    tools?.start(edit);
+    if (!early) {
+      this.relayout();
+      tools?.start(value);
+      return;
+    }
+    if (!tools) {
+      // What is typed can still be saved with Enter. With nothing to type there is nothing to wait for.
+      if (early.readOnly && this.#dropEarlyField() && this.controller) focusText(this.controller);
+      return;
+    }
+    const handOver = () => {
+      // Left, or let go, meanwhile.
+      if (this.#earlyField !== early) return;
+      this.relayout();
+      this.#earlyField = null;
+      // A popover takes the focus a moment later; until then the keys still go here.
+      early.addEventListener("blur", () => early.remove());
+      tools.start(value, early);
+      if (!early.matches(":focus")) early.remove();
+    };
+    // Taking the focus would cut short a word an input method is still composing.
+    if (early.dataset.isComposing) early.addEventListener("compositionend", () => setTimeout(handOver), { once: true });
+    else handOver();
+  }
+
+  /** Opens an unseen field in place of the edit's own, with the same text, and moves the focus there. */
+  #openEarlyField({ id, attrs }: Block, attr: string, { label, text, savesWhenLeft }: EditField): HTMLTextAreaElement {
+    this.#dropEarlyField();
+    const field = this.ownerDocument.createElement("textarea");
+    const before = text?.(attrs) ?? "";
+    field.value = before;
+    field.readOnly = !text;
+    field.setAttribute("aria-label", label);
+    const line = this.controller && attr === "caption" && blockElement(this.controller, id)?.querySelector("figcaption");
+    const { left, top, width, height } = (line || this.#anchorBox).getBoundingClientRect();
+    Object.assign(field.style, { position: "fixed", left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, margin: "0", border: "0", padding: "0", opacity: "0", pointerEvents: "none" });
+    const end = (saves: boolean) => {
+      if (this.#earlyField !== field) return;
+      this.#dropEarlyField();
+      const typed = field.value.replace(/\s+/g, " ").trim();
+      if (saves && typed !== before && this.controller) runEdit(this.controller, "setBlockAttrs", { blockId: id, attrs: { [attr]: typed || null } });
+    };
+    field.addEventListener("compositionstart", () => (field.dataset.isComposing = "true"));
+    field.addEventListener("compositionend", () => delete field.dataset.isComposing);
+    field.addEventListener("blur", () => end(!!savesWhenLeft));
+    field.addEventListener("keydown", (event) => {
+      if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+      event.preventDefault();
+      if (this.#earlyField !== field) return;
+      end(event.key === "Enter" || !!savesWhenLeft);
+      if (this.controller) focusText(this.controller);
+    });
+    this.append(field);
+    this.#earlyField = field;
+    field.focus({ preventScroll: true });
+    return field;
+  }
+
+  /** Takes the field away without saving. Returns whether there was one. */
+  #dropEarlyField(): boolean {
+    const field = this.#earlyField;
+    // First: taking away a field with the focus blurs it, which can save.
+    this.#earlyField = null;
+    field?.remove();
+    return !!field;
   }
 
   /** Opens the menu and moves focus into it, when the selection is in a block with options. Returns whether it did. */

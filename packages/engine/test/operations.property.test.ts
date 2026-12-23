@@ -356,7 +356,8 @@ describe("commands (property)", () => {
       {
         numRuns: propertyRuns(),
         // Taking back an outdent that moved a line below text after its list, once later steps there were undone (#828).
-        examples: [[1900546605, 30]],
+        // Taking a comment away in columns of which one was left.
+        examples: [[1900546605, 30], [175330419, 22]],
       },
     );
   }, 120_000);

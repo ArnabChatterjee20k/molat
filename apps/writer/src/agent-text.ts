@@ -35,6 +35,8 @@ interface Cut {
   readonly offset: number;
   readonly text: string;
   readonly ranges: readonly WordRange[];
+  /** The part of `text` that is back in its place: undo can bring it back in steps. */
+  readonly returned: WordRange | null;
 }
 
 export function createAgentText(): AgentText {
@@ -66,28 +68,37 @@ export function createAgentText(): AgentText {
     if (earlier && (isBefore || earlier.offset === offset)) {
       const [first, second] = isBefore ? [{ text, ranges }, earlier] : [earlier, { text, ranges }];
       taken.delete(earlier.text);
-      lastCut = { blockId, offset, text: first.text + second.text, ranges: joined([...first.ranges, ...moved(second.ranges, first.text.length)]) };
-    } else lastCut = { blockId, offset, text, ranges };
+      lastCut = { blockId, offset, text: first.text + second.text, ranges: joined([...first.ranges, ...moved(second.ranges, first.text.length)]), returned: null };
+    } else lastCut = { blockId, offset, text, ranges, returned: null };
     isCutOpen = true;
     remember(lastCut.text, lastCut.ranges);
   }
 
-  /** What was the agent's in text that comes back: the whole of something taken out, or, as undo can go in steps, a part of the last cut. */
-  function rangesOfReturned(text: string): readonly WordRange[] | undefined {
+  /**
+   * What was the agent's in text that comes back: the whole of something taken out, or a part of the last cut that comes
+   * back to its place, beside the parts that are back already.
+   */
+  function rangesOfReturned(text: string, blockId: BlockId, offset: number): readonly WordRange[] | undefined {
     const whole = taken.get(text);
-    if (whole || !lastCut || text.length < minReturnedChars) return whole;
-    const at = lastCut.text.indexOf(text);
-    if (at === -1) return undefined;
-    const [part] = cutAt(cutAt(lastCut.ranges, at)[1], text.length);
+    if (whole || lastCut?.blockId !== blockId || text.length < minReturnedChars) return whole;
+    const { text: cut, returned, offset: start, ranges } = lastCut;
+    // The last letters deleted are at one end of the cut, and they are the first to come back.
+    const places = returned
+      ? [...(offset === start ? [returned.from - text.length] : []), ...(offset === start + returned.to - returned.from ? [returned.to] : [])]
+      : offset === start ? [0, cut.length - text.length] : [];
+    const at = places.find((place) => place >= 0 && cut.startsWith(text, place));
+    if (at === undefined) return undefined;
+    lastCut = { ...lastCut, returned: { from: Math.min(at, returned?.from ?? at), to: Math.max(at + text.length, returned?.to ?? 0) } };
+    const [part] = cutAt(cutAt(ranges, at)[1], text.length);
     return part.length > 0 ? part : undefined;
   }
 
   /** The agent's words in text that comes in. */
-  function rangesOfNew(content: readonly Inline[], isByAgent: boolean): readonly WordRange[] {
+  function rangesOfNew(content: readonly Inline[], isByAgent: boolean, blockId: BlockId, offset: number): readonly WordRange[] {
     const text = contentText(content);
     if (text === "") return [];
     if (isByAgent) return [{ from: 0, to: text.length }];
-    return rangesOfReturned(text) ?? suggestedByAgent(content);
+    return rangesOfReturned(text, blockId, offset) ?? suggestedByAgent(content);
   }
 
   /** What was known of each block the edit being followed touches. */
@@ -101,7 +112,7 @@ export function createAgentText(): AgentText {
     switch (op.type) {
       case "insert_inline": {
         touch(op.blockId);
-        const inserted = rangesOfNew(op.inlines, isByAgent);
+        const inserted = rangesOfNew(op.inlines, isByAgent, op.blockId, op.offset);
         const [before, after] = cutAt(rangesIn(op.blockId), op.offset);
         put(op.blockId, joined([...before, ...moved(inserted, op.offset), ...moved(after, op.offset + contentText(op.inlines).length)]));
         return;
@@ -129,7 +140,7 @@ export function createAgentText(): AgentText {
       case "insert_block":
         for (const block of textBlocksIn(op.block)) {
           touch(block.id);
-          put(block.id, rangesOfNew(block.content!, isByAgent));
+          put(block.id, rangesOfNew(block.content!, isByAgent, block.id, 0));
         }
         return;
       case "remove_block":
@@ -153,6 +164,44 @@ export function createAgentText(): AgentText {
     },
     set: put,
   };
+}
+
+const wordPattern = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
+
+/**
+ * Whose the words are in blocks an agent made from others, such as a list from a paragraph: a word that was there before
+ * is whose it was, each as often as it was there, and only new ones are the agent's.
+ */
+export function agentWordsAfterConversion(from: readonly Block[], to: readonly Block[], agentWordsIn: AgentText["in"]): Map<BlockId, readonly WordRange[]> {
+  /** For each word, whether the agent wrote it, one entry for each time it is there, the last one first. */
+  const earlier = new Map<string, boolean[]>();
+  for (const block of from.flatMap(textBlocksIn)) {
+    const ranges = agentWordsIn(block.id);
+    let next = 0;
+    for (const { 0: word, index } of contentText(block.content!).matchAll(wordPattern)) {
+      while (next < ranges.length && ranges[next]!.to <= index) next++;
+      const isAgents = next < ranges.length && ranges[next]!.from <= index && index + word.length <= ranges[next]!.to;
+      const key = word.toLowerCase();
+      const times = earlier.get(key);
+      if (times) times.push(isAgents);
+      else earlier.set(key, [isAgents]);
+    }
+  }
+  for (const times of earlier.values()) times.reverse();
+  const credited = new Map<BlockId, readonly WordRange[]>();
+  for (const block of to.flatMap(textBlocksIn)) {
+    const ranges: WordRange[] = [];
+    let isAfterAgents = false;
+    for (const { 0: word, index } of contentText(block.content!).matchAll(wordPattern)) {
+      const isAgents = earlier.get(word.toLowerCase())?.pop() ?? true;
+      // What is between two of the agent's words is the agent's too.
+      if (isAgents && isAfterAgents) ranges.push({ from: ranges.pop()!.from, to: index + word.length });
+      else if (isAgents) ranges.push({ from: index, to: index + word.length });
+      isAfterAgents = isAgents;
+    }
+    credited.set(block.id, ranges);
+  }
+  return credited;
 }
 
 /** Reads kept ranges back: pairs of offsets in order, inside a text of `length`. Anything else ends the list. */
@@ -206,13 +255,15 @@ function suggestedByAgent(content: readonly Inline[]): WordRange[] {
   return joined(ranges);
 }
 
+/** The text blocks in a block, in reading order. */
 function textBlocksIn(top: Block): Block[] {
   const found: Block[] = [];
   const stack = [top];
   while (stack.length > 0) {
     const block = stack.pop()!;
     if (block.content) found.push(block);
-    for (const child of block.children ?? []) stack.push(child);
+    const children = block.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
   }
   return found;
 }

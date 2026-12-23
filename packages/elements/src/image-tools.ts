@@ -26,7 +26,7 @@ const widest = (element: HTMLElement): number => element.closest(".molat-table")
 type Popover = HTMLElement & { open: boolean; api: { open(options: { anchor: Element }): unknown; close(): unknown } };
 
 export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): BlockTools {
-  const { closeForReading, focusText, icons, imageAlign, imageCaption, markInstant, mediaName, runEdit, setMarkup, slashMenuFor } = parts;
+  const { closeForReading, focusText, icons, imageAlign, imageCaption, markInstant, mediaName, runEdit, setMarkup } = parts;
   const box = menu.ownerDocument.createElement("div");
   box.className = "molat-image-tools";
   setMarkup(box, `
@@ -217,11 +217,10 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       slider.setAttribute("aria-valuetext", `${Math.round(width)} pixels`);
       drawCaption();
     },
-    start(edit) {
+    start(edit, typed) {
       if (!at) return;
       const { block, element } = at;
       if (edit === "size") slider.focus({ preventScroll: true });
-      else if (edit === "replace") slashMenuFor(menu, menu.controller)?.replaceSource(block);
       else if (edit === "play") {
         const player = element.querySelector<HTMLMediaElement>("video, audio");
         // One that can't be played says so itself.
@@ -231,10 +230,11 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       else if (edit === "caption") {
         endCaption(true);
         captioning = { id: block.id, before: imageCaption(block.attrs) };
-        field.value = captioning.before;
+        field.value = typed?.value ?? captioning.before;
         field.hidden = false;
         drawCaption();
         field.focus();
+        if (typed) field.setSelectionRange(typed.selectionStart, typed.selectionEnd);
       } else {
         const { label, placeholder, hint } = fields[edit]!;
         writing = { id: block.id, attr: edit };
@@ -244,6 +244,11 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
         for (const named of [popup, textInput]) named.setAttribute("aria-label", label);
         box.querySelector(".molat-image-hint")!.textContent = hint;
         markInstant(popup);
+        typed?.addEventListener("blur", () => {
+          textInput.value = typed.value;
+          // The popover selects all of the text as it moves the focus: put the caret back after that.
+          textInput.addEventListener("focus", () => queueMicrotask(() => textInput.setSelectionRange(typed.selectionStart, typed.selectionEnd)), { once: true });
+        });
         void popover.api.open({ anchor: element.querySelector(".molat-file") ?? frame });
       }
     },

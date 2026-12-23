@@ -115,6 +115,31 @@ export function findAttrsProblem(attrs: Readonly<Record<string, unknown>>): Attr
  */
 export const MAX_NESTING = 1 + 2 * MAX_BLOCK_DEPTH + 5 + MAX_ATTR_NESTING;
 
+/** How many objects and arrays a value may hold to be checked without keeping track of which were seen. */
+const SMALL_VALUE = 64;
+
+/**
+ * What is left of `budget` after one for each object and array in `value`, or less than 0 when that is too
+ * little, they nest deeper than `levels`, or a list has a hole. Goes no deeper than the budget.
+ */
+function fitsWithin(value: unknown, levels: number, budget: number): number {
+  if (value === null || typeof value !== "object") return budget;
+  if (levels <= 0 || budget <= 0) return -1;
+  let left = budget - 1;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length && left >= 0; i++) {
+      if (value[i] === undefined && !(i in value)) return -1;
+      left = fitsWithin(value[i], levels - 1, left);
+    }
+    return left;
+  }
+  for (const key of Object.keys(value)) {
+    left = fitsWithin((value as Record<string, unknown>)[key], levels - 1, left);
+    if (left < 0) return left;
+  }
+  return left;
+}
+
 /**
  * What makes a value unfit to read: objects and arrays nested deeper than `limit` (default
  * MAX_NESTING), or a list with a hole, which neither JSON nor any valid document or operation has.
@@ -122,6 +147,8 @@ export const MAX_NESTING = 1 + 2 * MAX_BLOCK_DEPTH + 5 + MAX_ATTR_NESTING;
  * with a huge length and few items costs no more than its items.
  */
 export function nestingProblem(value: unknown, limit: number = MAX_NESTING): "too_deep" | "hole" | null {
+  // Almost every operation is small, and this is asked for each.
+  if (fitsWithin(value, limit, SMALL_VALUE) >= 0) return null;
   const stack: [unknown, number][] = [[value, 1]];
   // An object reached again (only possible for in-process callers: JSON has no shared
   // references) is walked again only when reached deeper, so each is walked at most

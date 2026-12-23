@@ -3,6 +3,7 @@
 // inserted mark goes when the change is rejected, a deleted one when it is accepted, and the paragraph joins the next.
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, findBlockSuggestions, isBlockSuggestion, isFormerPlace, withSuggestionsResolved } from "@molat/engine";
 import type { Block, BlockId, BlockSuggestion, Doc, Inline } from "@molat/engine";
+import { calloutLabelType } from "../callouts.ts";
 
 /** Who suggested a change, and in which suggestion. */
 export type Change = Pick<BlockSuggestion, "suggestion" | "author">;
@@ -46,7 +47,7 @@ export function trackedDoc(blocks: readonly Block[], original: (doc: Doc) => rea
   const changes = new Map<Block, TrackedBlock>();
   const textBlocks = new Map<BlockId, Block>();
   if (findBlockSuggestions({ blocks }).length === 0) return { blocks, changes, textBlocks };
-  const { moves, rootOf } = plannedMoves(blocks, original);
+  const { moves, isWrittenBefore } = plannedMoves(blocks, original);
 
   const noted = (block: Block, change: TrackedBlock): Block => {
     if (change === nothing) return block;
@@ -72,7 +73,7 @@ export function trackedDoc(blocks: readonly Block[], original: (doc: Doc) => rea
     if (own?.kind === "insert" && own.holdsKept !== true) change = { ...around, insertion: own };
     else if (own?.kind === "remove" && own.moved === undefined) change = { ...around, deletion: own };
     // What was moved into a new block, or split off into it, was there before and stays when that is rejected.
-    else if (own?.kind === "split") change = moves.has(rootOf(own.from!)) ? { ...around, insertion: own } : withoutInsertion(around);
+    else if (own?.kind === "split") change = isWrittenBefore(block) ? { ...around, insertion: own } : withoutInsertion(around);
     else if (own?.kind === "move") {
       const move = moves.get(block.id);
       if (move && move.placeId === own.from) change = move.former === "move" ? { ...withoutInsertion(around), move: { element: "w:moveTo", name: move.name, change: own } } : { ...around, insertion: own };
@@ -100,10 +101,11 @@ interface PlannedMove {
 }
 
 /**
- * The moves that have both their places, by the id of the moved block. What was split off a moved block since goes back
- * with it, so its former place holds that text too; `rootOf` gives the block that a line of splits started from.
+ * The moves that have both their places, by the id of the moved block. What was split off a moved block, or off a block
+ * in one, goes back with it, so the former place holds that text too. `isWrittenBefore` says so of a block split off
+ * that isn't in the moved block now.
  */
-function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly Block[]): { readonly moves: ReadonlyMap<BlockId, PlannedMove>; readonly rootOf: (from: BlockId) => BlockId } {
+function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly Block[]): { readonly moves: ReadonlyMap<BlockId, PlannedMove>; readonly isWrittenBefore: (split: Block) => boolean } {
   const roots = new Map<BlockId, BlockId>();
   const splitFrom = new Map<BlockId, BlockId>();
   const rootOf = (from: BlockId): BlockId => {
@@ -121,12 +123,17 @@ function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly
   const planned = new Map<BlockId, PlannedMove>();
   const places = new Map<BlockId, { readonly moved: BlockId; readonly isInMove: boolean }>();
   const moved: { readonly block: Block; readonly from: BlockId; readonly isInMove: boolean }[] = [];
-  /** Moved blocks that something was moved out of since. */
+  /** For each block split off: the outermost moved block it is in now. */
+  const moveAround = new Map<BlockId, BlockId | undefined>();
+  /** Moved blocks that something was moved out of since, or split off in and left behind. */
   const left = new Set<BlockId>();
   eachBlock<BlockId | undefined>(blocks, undefined, (block, around) => {
     if (!isBlockSuggestion(block.suggestion)) return around;
     const { kind, from, moved: id } = block.suggestion;
-    if (kind === "split") splitFrom.set(block.id, from!);
+    if (kind === "split") {
+      splitFrom.set(block.id, from!);
+      moveAround.set(block.id, around);
+    }
     if (id !== undefined && isFormerPlace(block)) {
       places.set(block.id, { moved: id, isInMove: around !== undefined });
       if (around !== undefined) left.add(around);
@@ -135,7 +142,7 @@ function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly
     moved.push({ block, from: from!, isInMove: around !== undefined });
     return around ?? block.id;
   });
-  if (moved.length === 0) return { moves: planned, rootOf };
+  if (moved.length === 0) return { moves: planned, isWrittenBefore: () => false };
   const divided = new Set([...splitFrom.values()].map(rootOf));
   const wanted = new Set(moved.map(({ block }) => block.id));
   const before = new Map<BlockId, Block>();
@@ -143,6 +150,21 @@ function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly
     if (wanted.has(block.id)) before.set(block.id, block);
     return undefined;
   });
+  /** For each block written at a former place: the moved block it is written with. */
+  const writtenWith = new Map<BlockId, BlockId>();
+  for (const { block, from } of moved) {
+    const place = places.get(from);
+    const was = before.get(block.id);
+    if (!was || place?.moved !== block.id || place.isInMove || writtenWith.has(block.id)) continue;
+    eachBlock([was], undefined, ({ id }) => void writtenWith.set(id, block.id));
+  }
+  const leftBehind = new Set<BlockId>();
+  for (const [id, around] of moveAround) {
+    const move = writtenWith.get(rootOf(id));
+    if (move === undefined || move === around) continue;
+    leftBehind.add(id);
+    left.add(move);
+  }
   for (const { block, from, isInMove } of moved) {
     const place = places.get(from);
     if (place?.moved !== block.id || planned.has(block.id)) continue;
@@ -151,7 +173,34 @@ function plannedMoves(blocks: readonly Block[], original: (doc: Doc) => readonly
     const former = !was || place.isInMove ? "nothing" : isInMove || divided.has(block.id) || left.has(block.id) || holdsTable(was) || holdsTable(block) ? "deletion" : "move";
     planned.set(block.id, { block: was ?? block, placeId: from, name: `move${planned.size + 1}`, former });
   }
-  return { moves: planned, rootOf };
+  return { moves: planned, isWrittenBefore: ({ id }) => leftBehind.has(id) || planned.has(rootOf(id)) };
+}
+
+/**
+ * What takes everything in a block away: `insertion` when that is rejected, `deletion` when it is accepted. Remembers the
+ * blocks it was asked about, so asking for blocks inside each other stays linear.
+ */
+export function goneWithContent(changes: ReadonlyMap<Block, TrackedBlock>): (block: Block) => TrackedBlock {
+  const known = new Map<Block, TrackedBlock>();
+  const goneWith = (block: Block): TrackedBlock => {
+    const found = known.get(block);
+    if (found) return found;
+    const own = changes.get(block);
+    const { suggestion } = block;
+    const isNew = isBlockSuggestion(suggestion) && suggestion.kind === "insert";
+    let insertion = own?.insertion ?? (own?.move?.element === "w:moveTo" ? own.move.change : undefined) ?? (isNew ? suggestion : undefined);
+    let deletion = own?.deletion ?? (own?.move?.element === "w:moveFrom" ? own.move.change : undefined);
+    // A table stays when all in its cells goes.
+    if (block.children?.length && block.type !== "table") {
+      const inside = block.children.map(goneWith);
+      if (inside.every((child) => child.insertion)) insertion ??= inside[0]!.insertion;
+      if (inside.every((child) => child.deletion)) deletion ??= inside[0]!.deletion;
+    }
+    const gone: TrackedBlock = { ...(insertion ? { insertion } : {}), ...(deletion ? { deletion } : {}) };
+    known.set(block, gone);
+    return gone;
+  };
+  return goneWith;
 }
 
 /** Visits every block in document order; what `visit` returns is passed on to the block's children. */
@@ -235,7 +284,8 @@ export function trackedBreaks(stories: readonly (readonly (Block | null)[])[], {
         breaks.takenFrom.set(origin, taken);
         return;
       }
-      if (!partner?.content) return;
+      // The line that names a callout's tone is no text of the document, so nothing joins it.
+      if (!partner?.content || partner.type === calloutLabelType) return;
       for (const paragraph of [partner, ...numbers]) (isSplit ? breaks.inserted : breaks.deleted).set(paragraph, own);
       if (isSplit || !partner.content.every((inline) => inline.marks?.some(({ type }) => type === DELETION_MARK))) breaks.partnerOf.set(block, { block: partner, kind: own.kind, change: own });
     });

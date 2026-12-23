@@ -63,7 +63,7 @@ import { ComposedEdit } from "./composed-edit.ts";
 import { claimantOf, homesOf, isLoose, type LooseText, type StoredText } from "./joined-text.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, joinEmbed, isPlainRetain, joinedRetains, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
-import { deltaOf, isShownContent } from "./text-delta.ts";
+import { deltaOf, inYjsIndexes, isShownContent } from "./text-delta.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -1269,7 +1269,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const { formatting, writes } = splitReviewMarks(ops);
     const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
     // Yjs cuts its string wherever a retain ends. Without the review marks, that can be between the halves of an emoji.
-    const changes = joinedRetains(formatting);
+    const changes = joinedRetains(inYjsIndexes(text, formatting));
     const plainAt = plainInsertAt(changes, !text._hasFormatting);
     if (plainAt !== undefined) {
       // Only boundaries and end markers at one place (a split), or typing without marks: Yjs finds the place through its
@@ -1299,7 +1299,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
     }
     if (mayMoveFormatEnds(text, changes, Y.getState(ydoc.store, ydoc.clientID) - clockBefore)) ydoc.transact((transaction) => ownFormatEnds(transaction, text, changes, clockBefore));
-    writeReviewMarks(text, writes, clockBefore, firstInsertAt(changes));
+    writeReviewMarks(text, writes, clockBefore, firstInsertAt(formatting));
     const change = segments.apply(ops);
     let runs = editedRuns.get(key);
     if (runs === undefined) editedRuns.set(key, (runs = []));
@@ -1470,7 +1470,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    */
   const keptHidden = new Set<BlockId>();
 
-  /** Deletes a stored block the editor does not show, and every stored block below it. */
+  /**
+   * Removes a stored block the editor does not show, and every stored block below it. As in `removeBlock`, the
+   * containers stay as removed ones: someone else can be putting blocks in them at the same time. Blocks below it
+   * with text or other content stay as they are, as nobody removed them.
+   */
   const dropHidden = (id: BlockId): void => {
     // A set: blocks can be stored under each other, or under themselves.
     const ids = new Set([id]);
@@ -1478,8 +1482,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       for (const child of storedChildren.get(each) ?? []) if (!shownParent.has(child)) ids.add(child);
     }
     for (const hidden of ids) {
-      entries.delete(hidden);
+      if (hidden !== id && removedContainers.hasContent(hidden)) {
+        storedOtherwise.add(hidden);
+        continue;
+      }
+      const entry = storedEntries.get(hidden);
+      const isContainer = entry instanceof Y.Map && entry.has(field.parent) && readKind(entry) === "container" && kindNow(hidden) === "container";
+      if (isContainer) markRemoved(entry);
+      else entries.delete(hidden);
       setStored(hidden, undefined);
+      if (isContainer) setRemovedPlace(hidden, { parent: readParent(entry), order: readOrder(entry) });
       keptHidden.delete(hidden);
     }
   };
@@ -1535,6 +1547,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (shownParent.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
+      setRemovedPlace(block.id, undefined);
     }
     const waiting = storesType ? typeToStore(block, parent) : undefined;
     const entry = createEntry(waiting === undefined ? block : { ...block, type: waiting.type, attrs: waiting.attrs ?? {} }, parent, order, textPlace, storesType);
@@ -1555,14 +1568,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const children = block.children ?? [];
     const keys = keysBetween(null, null, children.length);
     children.forEach((child, i) => writeBlock(child, block.id, i, keys[i]!));
-    // Blocks a peer put under this id while it was removed would now show on other replicas
-    // only; the inserted block replaces them, so delete them. Stored children that placement
-    // hides (past MAX_BLOCK_DEPTH) stay, and so do those that were hidden when the block was
+    // Blocks stored under this id that the editor doesn't have would now show on other replicas only. Those with
+    // content are someone's, so they show here too (see `storedOtherwise`); empty ones go. Stored children that
+    // placement hides (past MAX_BLOCK_DEPTH) stay, and so do those that were hidden when the block was
     // removed (see keptHidden); revealBelow shows them here if placement now does.
     const leftovers = [...(storedChildren.get(block.id) ?? [])].filter((stored) => !shownParent.has(stored) && !keptHidden.has(stored));
     if (leftovers.length === 0 || isBack) return;
     const placer = placerOfStored();
-    for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) dropHidden(stored);
+    for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) {
+      if (removedContainers.hasContent(stored)) storedOtherwise.add(stored);
+      else dropHidden(stored);
+    }
   };
 
   /** The shared text this client last wrote former places in. */
@@ -1902,9 +1918,33 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
+  /** The blocks shown in a removed container's place, by each block between that place and the one they are shown in. Worked out once for a batch. */
+  let straysInside: Map<BlockId, BlockId[]> | undefined;
+  /** Before a local move: a removed container in the block goes along, and what is shown beside the block in its place stays (#991). */
+  const settleStraysInside = (id: BlockId): void => {
+    if (straysInside === undefined) {
+      straysInside = new Map();
+      for (const stray of strays()) {
+        if (!shownParent.has(stray) || !isStray(stray)) continue;
+        const holder = shownParent.get(stray)!;
+        let at = positions.get(stray)!.parent;
+        for (let level = 0; at !== null && at !== holder && level < MAX_BLOCK_DEPTH; level++) {
+          const beside = straysInside.get(at);
+          if (beside) beside.push(stray);
+          else straysInside.set(at, [stray]);
+          at = positionOf(at)?.parent ?? null;
+        }
+      }
+    }
+    for (const stray of straysInside.get(id) ?? []) if (shownParent.has(stray) && isStray(stray)) storeWhereShown(stray);
+  };
+
   const applyOne = (op: Operation): void => {
     entriesChange();
-    if (occupied.size > 0) for (const id of blockIdsNamedBy(op)) settleStray(id);
+    if (occupied.size > 0) {
+      for (const id of blockIdsNamedBy(op)) settleStray(id);
+      if (op.type === "move_block") settleStraysInside(op.blockId);
+    }
     switch (op.type) {
       case "insert_inline": {
         const { shared, segment } = textSegment(op.blockId);
@@ -2613,6 +2653,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     heldBack = undefined;
     fitting = new WeakMap();
     storedOtherwise.clear();
+    straysInside = undefined;
     const renamed = new Set<BlockId>();
     const changed = noChanges();
     let hasHeldUpdates = false;
@@ -3755,12 +3796,13 @@ function markChanges(blockId: BlockId, from: number, to: number, before: Attribu
   const now = attributesToMarks(after as Record<string, unknown>, encoding);
   const oldIds = new Set(old.map(identity));
   const nowIds = new Set(now.map(identity));
+  const typesNow = new Set(now.map((mark) => mark.type));
   const ops: MarkOperation[] = [];
   for (const mark of old) {
     if (nowIds.has(identity(mark))) continue;
     if (encoding.overlapping.has(mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type, attrs: mark.attrs ?? {} });
     // Otherwise a mark of the same type that is still shown replaces it through add_mark.
-    else if (!now.some((other) => other.type === mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type });
+    else if (!typesNow.has(mark.type)) ops.push({ type: "remove_mark", blockId, from, to, markType: mark.type });
   }
   for (const mark of now) if (!oldIds.has(identity(mark))) ops.push({ type: "add_mark", blockId, from, to, mark });
   return ops;

@@ -60,9 +60,9 @@ it("tracks the caption with its image in Word: new, removed and moved", async ()
   );
   const file = await exportDocx(input, { suggestionsAs: "markup" });
   expect(trackedChangeProblems(file)).toEqual([]);
-  const linesIn = async (isAccepting: boolean) => (await importDocx(resolvedInWord(file, isAccepting))).blocks.map((block) => (block.type === "image" ? "[image]" : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")));
-  expect(await linesIn(true)).toEqual(["start", "[image]", "NEW", "one", "two", "[image]", "MOVED", "end"]);
-  expect(await linesIn(false)).toEqual(["start", "one", "[image]", "GONE", "[image]", "MOVED", "two", "end"]);
+  const linesIn = async (isAccepting: boolean) => (await importDocx(resolvedInWord(file, isAccepting))).blocks.map((block) => (block.type === "image" ? `[image] ${String(block.attrs?.caption)}` : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")));
+  expect(await linesIn(true)).toEqual(["start", "[image] NEW", "one", "two", "[image] MOVED", "end"]);
+  expect(await linesIn(false)).toEqual(["start", "one", "[image] GONE", "[image] MOVED", "two", "end"]);
 });
 
 describe.each(["docx", "epub", "odt", "pptx"] as const)("videos, sounds and files in %s", (format) => {

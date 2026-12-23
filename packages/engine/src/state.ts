@@ -1,5 +1,5 @@
 import { quotedId } from "./quoted-id.ts";
-import { checkOffsets, commitRun, invertOperation, runOperation, startRun } from "./apply-operation.ts";
+import { checkOffsets, commitRun, invertOperation, runMarkOperations, runOperation, startRun } from "./apply-operation.ts";
 import type { AppliedOperation, OperationRun } from "./apply-operation.ts";
 import { blockHash, topLevelHash } from "./block-hash.ts";
 import { createBlockId } from "./block-id.ts";
@@ -86,6 +86,8 @@ export interface SuggestionMode {
   mayHoldJoins?: boolean;
   /** Set while the text after the caret moves on with all that follows it in its item: what joins it still joins the same text then. */
   isMovingLineEnd?: boolean;
+  /** While lines are added one after another: splits made off the block before are pointed at the last one afterwards. */
+  isAddingLines?: boolean;
   /** Lines removed because all their text was struck: they held nothing then. */
   emptied?: Set<BlockId>;
   /** The blocks this transaction suggested removing. */
@@ -420,6 +422,8 @@ export function applyWithMode(state: EditorState, transaction: Transaction, mode
   if (options.origin === "remote" && mode === undefined) draft.origin = "remote";
   else if (options.suggesting && mode === undefined) draft.suggest = options.suggesting;
   for (let i = 0; i < transaction.ops.length; i++) {
+    if (draft.origin === "remote") i += runMarkOperations(draft.run, transaction.ops, i);
+    if (i === transaction.ops.length) break;
     const result = addEdit(draft, transaction.ops[i]!);
     if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, opIndex: i } } };
   }

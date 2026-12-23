@@ -13,7 +13,7 @@ import { paginate } from "./layout/pages.ts";
 import { writeDocument, type PageItem } from "./pdf/document.ts";
 
 export interface SlidesPdfOptions extends Omit<PdfExportOptions, "pageSize"> {
-  /** Headings at this level (1 to 6, default 1) start slides, as in the presentation element. */
+  /** Headings at this level (1 to 6) or above start slides. Default: the highest level the document has more than once, as in the presentation element. */
   readonly headingLevel?: number;
   /** Top-level blocks of this type are speaker notes, and are left out of the slides. Default "notes". */
   readonly notesType?: string;
@@ -56,7 +56,7 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
   checkExportSize(doc);
   const level = options.headingLevel;
   const slides = toSlides(doc, {
-    headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
+    ...(typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? { headingLevel: level } : {}),
     ...(options.notesType ? { notesType: options.notesType } : {}),
   });
   const page = slidePageSize;

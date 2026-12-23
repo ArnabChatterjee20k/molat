@@ -35,6 +35,7 @@ npm install          # once
 npm run typecheck    # tsc over every package
 npm test             # vitest, all packages
 npx vitest run packages/engine   # one package
+npm run check:release   # packs every package and uses it in new Node, Bun, Vite and Next.js apps (about 30 s)
 ```
 
 ### Machine limits (many agents share one 8-thread, 16 GB machine)
@@ -48,7 +49,7 @@ npx vitest run packages/engine   # one package
 - Never use `git stash`: every worktree shares one stash list, so another agent's `pop` can take your work. Commit work in progress to your own branch instead.
 - Worktrees and scratch clones often link `node_modules` to the main checkout's with a junction, and that install links `@molat/*` back into the main checkout's `packages/`. Deleting through the link (a glob like `node_modules/*`, or a tool that follows junctions) wipes both, which has happened here. Before deleting such a folder, remove the link itself: `unlink <link>` in Git Bash, `cmd /c rmdir "<backslash path>"` in PowerShell (not `Remove-Item`, which prompts in PowerShell 5.1). Check with `ls` that it's gone, then delete the folder, then confirm `git -C <main checkout> status --short` shows no deletions.
 
-TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development.
+TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development. Published packages are built: `test-support/release/pack.ts` compiles them and packs copies that point at `dist/`. All packages share one version, ask for each other as `"*"`, and take `yjs` as a peer dependency (`test-support/release.test.ts` checks this).
 
 ## Untrusted input
 

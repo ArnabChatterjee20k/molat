@@ -91,7 +91,8 @@ the end marker where its text starts names it (`joined-text.ts`):
   the typed text, whoever's client id is lower. The second is where the text still starts when a block was added in between.
 - A joined block shows nowhere while an entry names the boundary its text is under. That block shows the text.
 - **Loose text** is a segment with text that no entry names. It goes whole to one block: the first one
-  named in it, with text after the name, that is joined and shows no other text. Shared texts are gone
+  named in it, with text after the name, that is joined and shows no other text. One with text between its name and
+  the next name comes before one with only its name there, whose own text can be elsewhere. Shared texts are gone
   through by key, segments in text order, so every replica and every fresh load picks the same block.
   Showing it writes nothing.
   - A segment whose own block was joined, and that holds text before any name (typed there while a join
@@ -113,11 +114,30 @@ the end marker where its text starts names it (`joined-text.ts`):
   the text copies the names with it. Until then a join keeps about 260 bytes,
   also when the joined block has no text or its text is deleted: someone can be typing in it at the same
   time and remove the block it is joined into.
-- Known gap: text typed in a block at the same time as a join of it can stay hidden in a rare history (#1067).
+- Known gaps when a join copies the text (#1067). A block shows one segment, so text typed in the joined block at the
+  same time hides the copy once the block it went into is removed. And when someone else splits the joined block and
+  removes its first part, the copy names a block that is gone, and the split-off part is left empty.
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.
 - Documents from before this have neither, and read as they did. A version from before this ignores both, so
   it shows an empty block for each joined one: deploy server and clients together.
+
+### Text held by another line
+
+**Not in use yet (#1067):** nothing writes this, and `readDoc` follows it only with an internal option, until the
+editors do so too. It is for joins of blocks whose texts aren't next to each other, which copy the text for now.
+
+Both texts stay where they are (`line-places.ts`). An end marker in the first one's text holds the second,
+`{ end: true, holds: "p2", at: <token> }`, and the entry of `p2` has the same token as `joinedAt`.
+
+- The text of `p2` is shown at that marker, and `p2` has no line of its own. It can hold others in turn.
+- The entry decides which marker counts, so after two joins at the same time one of them does, the same for
+  everyone. If two markers have its token, the first counts (shared texts by key, then in text order).
+- `p2` shows itself when no shown text has its marker: the other line was removed, or the join undone. So does the
+  one with the smallest id of blocks that hold each other in a ring.
+- A `joinedAt` on a block that isn't text, or that also has `joined`, counts as absent. So does a marker with values
+  that aren't strings.
+- A version from before this takes the marker for a plain end marker and shows both lines.
 
 **A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
 between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind
@@ -165,9 +185,9 @@ block always stays in its text. Moving a block never touches its text.
   they see at that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
   A client that only watches can still write, rarely: after a remote change, Yjs's own cleanup deletes
   markers it finds redundant, and that deletion is sent to everyone.
-- **Only strings, embeds and shared types are content.** A peer can store other kinds of item in a
-  shared text. Nothing shows them, but Yjs counts them in its indexes, so typing in such a text can
-  land in the wrong place (#808).
+- **Only strings, embedded objects and shared types are content.** A peer can store other kinds of item in
+  a shared text, or an embed that holds a string or number. Nothing shows them, and edits leave them where
+  they are. Yjs counts them in its indexes, so the binding counts them in when it writes to such a text.
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
   types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
   text at once, and both are stored. The text then shows only one, the same on every replica: the
@@ -418,9 +438,13 @@ is about 120 bytes for each removed container (#775).
 - It shows only when it has text, or a block such as an image or a line, in it or below it. An empty paragraph
   someone added, or the cells a new table column puts in a removed row, bring nothing back.
 - Opening and watching write nothing. The first local edit that names the block, or one inside it, stores it where it is shown,
-  so deleting its text later doesn't hide it.
+  so deleting its text later doesn't hide it. So does a local move of a block that the removed container is in:
+  otherwise what shows beside that block would go along with it, or out of its list (#991).
 - Undoing the removal writes the container anew, without the mark, and what others put in it is in it again. So is a
   block of its own that someone else removed at the same time and put back: the undo moves it in as it is by then.
+- An undo that puts a container back removes what is still stored in it but shown to nobody, such as an item two people
+  emptied together. The containers among that stay in the same way: someone else can be moving a block into one.
+  Blocks with text or other content stay too, and show there or in the nearest place that takes them: nobody removed them.
 - Blocks that were in the container when it was removed are deleted. Text someone types into one of those at the same
   time stays hidden: the removal wins.
 

@@ -2,6 +2,8 @@
 
 /** Tag of the content control that wraps a blockquote's blocks. In a list item the item's level follows after a colon. */
 export const blockquoteTag = "molat:blockquote";
+/** Tag of the content control that wraps a callout's blocks; its tone follows after a colon, and the item's level in a list item. */
+export const calloutTag = "molat:callout";
 /** Tag of the content control around a mention; the id follows after a colon. */
 export const mentionTag = "molat:mention";
 /** Word's limit on the length of a tag. */

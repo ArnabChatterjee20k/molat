@@ -125,6 +125,30 @@ test("the arrow keys reach each one, and its menu captions, renames and removes 
   await expect.poll(() => attrsOf(page, "sound")).toEqual({ src: "./chime.mp3", name: "Chime" });
 });
 
+test("a new file name typed before its field has loaded goes on in the field, never in the document", async ({ page, inputMode }) => {
+  let load!: () => void;
+  const loads = new Promise<void>((resolve) => (load = resolve));
+  await page.route(/image-tools/, async (route) => {
+    await loads;
+    await route.continue();
+  });
+  await page.goto(`/?media&input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  const count = () => page.evaluate(() => window.molatDemo.a.doc.blocks.length);
+  const before = await count();
+  await caretAtEnd(page);
+  await page.keyboard.press("ArrowLeft");
+  await pick(page, "Rename");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("What to");
+  load();
+  await expect(page.locator(".molat-image-alt input")).toBeFocused();
+  await page.keyboard.type(" bring.txt");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pane-b .molat-file-name")).toHaveText("What to bring.txt");
+  expect(await count()).toBe(before);
+});
+
 test("a file is saved under its name from its arrow and from its menu; a click elsewhere on it only selects it", async ({ page }) => {
   await shown(page, "list").locator(".molat-file-name").click();
   await expect.poll(() => selection(page)).toEqual({ kind: "blocks", blockIds: ["list"] });

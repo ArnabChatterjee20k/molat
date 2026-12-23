@@ -82,16 +82,48 @@ describe("copied blocks", () => {
     expect(taken[0]).toEqual(p("a", { text: "one", marks: [{ type: "bold" }] }));
   });
 
-  it("are null for a caret, part of a table, and text inside an unknown block", () => {
+  it("are null for a caret, text that starts or ends in a table, and text inside an unknown block", () => {
     const table = anchoredTable([["a", "b"], ["c", "d"]], "t");
     const editor = editorWith([line("x"), table, { ...callout, id: "box" }], range("x", 1, "x", 1));
     const at = (selection: Selection) => copiedBlocks(editor.doc, selection, editor.schema);
     expect(at(editor.selection)).toBeNull();
     expect(at(range("x", 0, "pa", 1))).toBeNull();
     expect(at(range("cp", 0, "cp", 2))).toBeNull();
-    expect(at({ kind: "blocks", blockIds: [table.children!.at(-1)!.children![0]!.id] })).toBeNull();
+    expect(at({ kind: "blocks", blockIds: ["a", "d"] })).toBeNull();
     expect(at({ kind: "blocks", blockIds: ["t"] })).toEqual([table]);
     expect(at(range("nowhere", 0, "x", 1))).toBeNull();
+  });
+});
+
+describe("copied cells", () => {
+  /** The labels of the cells in each row, with what they span. */
+  const rowsOf = (table: Block) =>
+    table.children!.filter((child) => child.type === "table_row").map((row) => row.children!.map(({ id, attrs }) => `${id}${attrs?.colspan ? `/c${attrs.colspan}` : ""}${attrs?.rowspan ? `/r${attrs.rowspan}` : ""}`));
+
+  it.each([
+    ["one cell", ["c"], [["c"]], 1],
+    ["a row", ["c", "d", "e"], [["c", "d", "e"]], 3],
+    ["a column", ["a", "c", "f"], [["a"], ["c"], ["f"]], 1],
+    ["cells with a merged one", ["b", "d", "e"], [["b/c2"], ["d", "e"]], 2],
+    ["cells with one over two rows", ["f", "g", "i"], [["f", "g/r2"], ["i"]], 2],
+  ])("are a table of %s, with their columns only, which another document takes", (_, ids, rows, columns) => {
+    const table = anchoredTable([["a", "b/c2"], ["c", "d", "e"], ["f", "g/r2", "h"], ["i", "j"]], "t");
+    const [copy, ...others] = copied(editorWith([table], { kind: "blocks", blockIds: ids }))!;
+    expect(others).toEqual([]);
+    expect(rowsOf(copy!)).toEqual(rows);
+    expect(copy!.children!.filter((child) => child.type === "table_column")).toHaveLength(columns);
+    const { editor, result } = pasteInNew([copy!]);
+    expect(result).toEqual({ ok: true });
+    expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+    const pasted = editor.doc.blocks.find((block) => block.type === "table")!;
+    expect(rowsOf(pasted).map((row) => row.length)).toEqual(rows.map((row) => row.length));
+    expect(JSON.stringify(pasted).match(/"text":"."/g)).toEqual(ids.map((id) => `"text":"${id}"`));
+  });
+
+  it("keep what the schema doesn't know in them", () => {
+    const table: Block = { id: "t", type: "table", children: [{ id: "k", type: "table_column" }, { id: "r", type: "table_row", children: [{ id: "cell", type: "table_cell", attrs: { column: "k" }, children: [callout, line("own")] }] }] };
+    const blocks = copied(createEditor({ doc: { blocks: [table] }, selection: { kind: "blocks", blockIds: ["cell"] } }))!;
+    expect(blocks[0]!.children![1]!.children![0]!.children!.map(withoutIds)).toEqual([callout, line("own")].map(withoutIds));
   });
 });
 
@@ -127,6 +159,31 @@ it("copied blocks are null for more than can be pasted", () => {
   expect(copied(editorWith(many, range("m0", 0, "m30000", 6)))).toBeNull();
   const long = [p("a", { text: "x".repeat(1_000_001) }), p("b", { text: "x".repeat(1_000_001) })];
   expect(copied(editorWith(long, range("a", 0, "b", 1_000_001)))).toBeNull();
+});
+
+describe("copied blocks without those the selection only touches", () => {
+  const itemOf = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children: [line(`${id}t`), ...children] });
+  const listOf = (id: string, ...children: Block[]): Block => ({ id, type: "bullet_list", children });
+  const quote: Block = { id: "q", type: "blockquote", children: [line("said")] };
+  const without = (blocks: Block[], selection: Selection, ...leftOut: string[]) => copiedBlocks({ blocks }, selection, defaultSchema, leftOut);
+
+  it("are only the text of the one item or quote a selection goes into from outside it", () => {
+    expect(without([line("a"), listOf("l", itemOf("i"))], range("a", 1, "it", 2), "a")).toEqual([line("it")]);
+    expect(without([line("a"), quote], range("a", 1, "said", 4), "a")).toEqual([line("said")]);
+    expect(without([line("a"), listOf("l", itemOf("i"), itemOf("j"))], range("a", 1, "jt", 2), "a")).toEqual([listOf("l", itemOf("i"), itemOf("j"))]);
+  });
+
+  it("keep an item, or a quote, that is selected up to the start of the next block", () => {
+    expect(without([listOf("l", itemOf("i")), line("b")], range("it", 0, "b", 0), "b")).toEqual([listOf("l", itemOf("i"))]);
+    expect(without([line("a"), quote, line("b")], range("a", 1, "b", 0), "a", "b")).toEqual([quote]);
+  });
+
+  it("are empty lines for only the break, whatever is on its sides", () => {
+    const empty = (id: string) => p(id);
+    expect(without([quote, { id: "x", type: "code_block", content: [{ text: "x" }] }], range("said", 4, "x", 0), "q", "x")).toEqual([empty("said"), empty("x")]);
+    expect(without([line("a"), listOf("l", itemOf("i"))], range("a", 1, "it", 0), "a", "l")).toEqual([empty("a"), empty("it")]);
+    expect(without([line("a"), empty("m"), line("b")], range("a", 1, "b", 0), "a", "b")).toEqual([empty("a"), empty("m"), empty("b")]);
+  });
 });
 
 describe("a cut that has the unknown content on the clipboard", () => {

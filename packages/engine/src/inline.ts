@@ -160,10 +160,42 @@ export function sliceContent(content: readonly Inline[], from: number, to: numbe
   return out;
 }
 
+const compareSpans = (a: MarkSpan, b: MarkSpan): number => a.from - b.from || compareMarks(a.mark, b.mark);
+
+/** Collects where marks are, from stretches of text in order: each mark's are joined where they touch. */
+export class MarkSpans {
+  readonly #spans: { from: number; to: number; readonly mark: Mark }[] = [];
+  /** The last span of each mark. */
+  readonly #last = new Map<string, { from: number; to: number; readonly mark: Mark }>();
+
+  add(from: number, to: number, mark: Mark): void {
+    const key = markKey(mark);
+    const last = this.#last.get(key);
+    if (last?.to === from) return void (last.to = to);
+    const span = { from, to, mark };
+    this.#spans.push(span);
+    this.#last.set(key, span);
+  }
+
+  sorted(): MarkSpan[] {
+    return this.#spans.sort(compareSpans);
+  }
+}
+
+/** Sorted spans with one more, which none of them is equal to. */
+export function withSpan(spans: readonly MarkSpan[], span: MarkSpan): readonly MarkSpan[] {
+  let [low, high] = [0, spans.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (compareSpans(spans[middle]!, span) < 0) low = middle + 1;
+    else high = middle;
+  }
+  return [...spans.slice(0, low), span, ...spans.slice(low)];
+}
+
 /** Every span in [from, to) where a mark matching `matches` is present, merged where contiguous. */
 export function markSpans(content: readonly Inline[], from: number, to: number, matches: (mark: Mark) => boolean): MarkSpan[] {
-  const spans: MarkSpan[] = [];
-  const open = new Map<string, { from: number; to: number; mark: Mark }>();
+  const spans = new MarkSpans();
   let pos = 0;
   for (const inline of content) {
     const start = pos;
@@ -171,29 +203,9 @@ export function markSpans(content: readonly Inline[], from: number, to: number, 
     pos = end;
     if (end <= from) continue;
     if (start >= to) break;
-    const spanStart = Math.max(from, start);
-    const spanEnd = Math.min(to, end);
-    const seen = new Set<string>();
-    for (const mark of inline.marks ?? []) {
-      if (!matches(mark)) continue;
-      const key = markKey(mark);
-      seen.add(key);
-      const current = open.get(key);
-      if (current && current.to === spanStart) current.to = spanEnd;
-      else {
-        if (current) spans.push(current);
-        open.set(key, { from: spanStart, to: spanEnd, mark });
-      }
-    }
-    for (const [key, span] of open) {
-      if (!seen.has(key)) {
-        spans.push(span);
-        open.delete(key);
-      }
-    }
+    for (const mark of inline.marks ?? []) if (matches(mark)) spans.add(Math.max(from, start), Math.min(to, end), mark);
   }
-  spans.push(...open.values());
-  return spans.sort((a, b) => a.from - b.from || compareMarks(a.mark, b.mark));
+  return spans.sorted();
 }
 
 /** The inline that covers [offset, offset + 1), if any. */

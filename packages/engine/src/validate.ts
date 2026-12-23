@@ -109,6 +109,8 @@ function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | u
 
 function checkMarks(schema: Schema, blockType: string, allowed: ReadonlySet<string> | null, marks: readonly Mark[] | undefined, details: Record<string, unknown>): MolatError | null {
   if (!marks) return null;
+  /** The schema's types that came before: only when one is in conflict are the marks compared one by one. */
+  const before = new Set<string>();
   for (let i = 0; i < marks.length; i++) {
     const mark = marks[i]!;
     const extraError = checkExtra(`Mark "${mark.type}"`, mark.extra, { ...details, mark: mark.type });
@@ -125,7 +127,9 @@ function checkMarks(schema: Schema, blockType: string, allowed: ReadonlySet<stri
     const error = checkAttrs(`Mark "${mark.type}"`, spec.attrs, mark.attrs, { ...details, mark: mark.type });
     if (error) return error;
     const conflicts = schema.exclusions.get(mark.type);
-    for (let j = 0; j < i; j++) {
+    const isAlone = (spec.allowsOverlap || !before.has(mark.type)) && ![...(conflicts ?? [])].some((type) => before.has(type));
+    before.add(mark.type);
+    for (let j = 0; j < i && !isAlone; j++) {
       const other = marks[j]!;
       if (conflicts?.has(other.type)) return violation(`Marks "${other.type}" and "${mark.type}" cannot be on the same text.`, `Remove one of them.`, { ...details, marks: [other.type, mark.type] });
       if (other.type === mark.type && !spec.allowsOverlap) return violation(`Text has two "${mark.type}" marks.`, `Keep one; "${mark.type}" does not allow overlap.`, { ...details, mark: mark.type });
