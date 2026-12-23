@@ -141,6 +141,16 @@ export const slashChoices: readonly BlockChoice[] = [
   codeBlockChoice,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
+  // Chosen in the slash menu, it opens the table size grid; the args are the grid's starting size.
+  // Before the table of contents, which "/table" also finds.
+  {
+    value: "table",
+    label: "Table",
+    keywords: ["grid", "rows", "columns", "spreadsheet"],
+    glyph: "▦",
+    command: "insertTable",
+    args: { rows: 3, columns: 3, headerRow: true },
+  },
   inserted("table_of_contents", "Table of contents", "≡", ["toc", "contents", "outline", "headings", "index"]),
   {
     ...inserted("image", "Image", "▣", ["picture", "photo", "img"]),
@@ -154,15 +164,6 @@ export const slashChoices: readonly BlockChoice[] = [
   linkedFile("file_download", "File", "⇩", ["attachment", "download", "document", "pdf", "upload"], "Paste a link to a file", "Enter a link to a file, like example.com/report.pdf."),
   columnsChoice(2),
   columnsChoice(3),
-  // Chosen in the slash menu, it opens the table size grid; the args are the grid's starting size.
-  {
-    value: "table",
-    label: "Table",
-    keywords: ["grid", "rows", "columns", "spreadsheet"],
-    glyph: "▦",
-    command: "insertTable",
-    args: { rows: 3, columns: 3, headerRow: true },
-  },
 ];
 
 /** A block that shows the file at a link, asked for in a field. */

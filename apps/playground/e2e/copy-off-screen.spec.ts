@@ -154,7 +154,8 @@ for (const [how, selectLine] of Object.entries(wholeLine)) {
     await page.keyboard.press("Enter");
     await page.keyboard.type("leftright");
     await selectLine(page, "p1");
-    expect(await page.evaluate(() => window.molat.view.selectionFromDOM())).toMatchObject({ head: { blockId: "p2", offset: 0 } });
+    // The browser's selection reaches the next paragraph.
+    expect(await page.evaluate(() => document.querySelector('[data-block-id="p2"]')!.contains(getSelection()!.focusNode))).toBe(true);
     await page.keyboard.press("ControlOrMeta+c");
     expect(paragraphsIn((await clipboard(page)).html)).toBe(1);
     await page.locator("#editor p").last().click();

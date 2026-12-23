@@ -66,7 +66,7 @@ describe("properties set before the element is defined", () => {
     expect(menu.blocks).toBe(blocks);
     expect(Object.hasOwn(menu, "blocks")).toBe(false);
     const values = [...menu.querySelectorAll("ui-trigger-menu-item")].map((item) => item.getAttribute("value"));
-    expect(values.slice(-2)).toEqual(["table", "block:poll"]);
+    expect(values.slice(-2)).toEqual(["columns-3", "block:poll"]);
     expect(new Set(values).size).toBe(values.length);
   });
 });

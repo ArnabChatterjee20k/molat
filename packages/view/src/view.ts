@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
-import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, createBlockId, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { isPartlyInSight, keepInSight } from "./caret-in-sight.ts";
 import { CodeColors } from "./code-colors.ts";
@@ -314,6 +314,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   readonly #customBlocks: readonly BlockDefinition[];
   /** Set from a mouse press until the browser has moved the focus and the caret for it. */
   #pressTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Whether the last press was a triple click, which selects whole lines. */
+  #hasPressedLines = false;
   /** Set from a key that leaves a selection of blocks until the selection is next read: puts the caret where the browser didn't. */
   #finishLeaving: (() => void) | null = null;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
@@ -395,7 +397,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       options.schema,
     );
     this.#codeColors = new CodeColors(win, this.tree);
-    this.mapping = new SelectionMapping(element, this.tree, (selection) => this.#openToggles.asSelected(this.controller.doc, selection));
+    this.mapping = new SelectionMapping(element, this.tree, (selection) => this.#withoutNextLine(this.#openToggles.asSelected(this.controller.doc, selection)));
     this.#contents = new ContentsLists(element, this);
     this.#foundText = new FoundText(element.ownerDocument, this.tree);
 
@@ -412,13 +414,13 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
     this.#listenForInput("keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
     this.#listenForInput("paste", (e) => this.#onPaste(e as ClipboardEvent));
-    this.#listenForInput("cut", (e) => this.#onCut(e as ClipboardEvent));
-    this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
+    this.#listenForInput("cut", (e) => this.#withLineBreak(() => this.#onCut(e as ClipboardEvent)));
+    this.#listen(element, "copy", (e) => this.#withLineBreak(() => this.#onCopy(e as ClipboardEvent)));
     // Chrome can send these to the page instead when the selected block has no text, such as a video.
     const { body } = element.ownerDocument;
     this.#listen(element.ownerDocument, "cut", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCut(e as ClipboardEvent));
     this.#listen(element.ownerDocument, "copy", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCopy(e as ClipboardEvent));
-    this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
+    this.#listen(element, "dragstart", (e) => this.#withLineBreak(() => this.#onDragStart(e as DragEvent)));
     this.#listen(element, "dragend", () => (this.#dragged = null));
     this.#listen(element, "drop", (e) => this.#onDrop(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
@@ -728,6 +730,28 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!sameSelection(sel, this.controller.selection)) this.setSelection(sel);
   }
 
+  /**
+   * After a triple click, `selection` without the line below: the browser selects to its start, so typing would join it
+   * on, and a heading or list would take it along. Not where something without text is between the two.
+   */
+  #withoutNextLine(selection: Selection & { kind: "text" }): Selection & { kind: "text" } {
+    const { anchor, head } = selection;
+    if (!this.#hasPressedLines || head.offset !== 0 || head.blockId === anchor.blockId) return selection;
+    const { doc } = this.controller;
+    const last = blockBeside(doc, head.blockId, false);
+    if (!last?.content || this.#openToggles.hiding(doc, last.id) || !isBefore(this.tree.get(anchor.blockId)?.dom, this.tree.get(head.blockId)?.dom)) return selection;
+    return { ...selection, head: { blockId: last.id, offset: blockText(last).length } };
+  }
+
+  /** Runs `take`, a copy or cut, on all the browser selected: after a triple click, with the break after the line. */
+  #withLineBreak(take: () => void): void {
+    const hadPressedLines = this.#hasPressedLines;
+    this.#hasPressedLines = false;
+    take();
+    this.#hasPressedLines = hadPressedLines;
+    if (hadPressedLines) this.readDOMSelection();
+  }
+
   setSelection(selection: Selection): void {
     this.controller.apply({ ops: [], actor: this.#actor, selectionAfter: selection, addToHistory: false });
   }
@@ -806,6 +830,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     clearTimeout(this.#pressTimer);
     this.#pressTimer = undefined;
     this.#isKeyMovingCaret = false;
+    this.#hasPressedLines = event.detail > 2;
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
     // With Shift held, the press extends the selection that was there, so that one has to be back first.
     if (!event.shiftKey) {
@@ -818,6 +843,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
     const gap = event.target instanceof Element ? event.target.closest<HTMLElement>(`[${GAP_ATTR}]`) : null;
     if (gap && this.root.contains(gap)) return this.#pressEmptySlot(event, gap);
+    if (event.target === this.root && event.detail === 1 && !event.shiftKey && this.#pressBelow(event)) return;
     if (block?.kind !== "atom") {
       // Chromium takes a press at the end of the line above a selected image for one on that selection, and keeps it.
       // Without it, the press places a caret; if it places none, #finishPress puts the selection back.
@@ -845,6 +871,30 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     clearTimeout(this.#pressTimer);
     this.#pressTimer = undefined;
     select();
+  }
+
+  /** A press below a table or columns that end the document: a line to write on. The browser would put the caret back inside. */
+  #pressBelow(event: MouseEvent): boolean {
+    const last = this.controller.doc.blocks.at(-1);
+    const box = last && this.tree.get(last.id)?.dom.getBoundingClientRect();
+    if (!last || !box || (last.type !== "table" && last.type !== COLUMNS) || event.clientY <= box.bottom) return false;
+    if (this.#isReadOnly || this.isComposing || !this.#addLineAfter(last.id)) return false;
+    event.preventDefault();
+    clearTimeout(this.#pressTimer);
+    this.#pressTimer = undefined;
+    this.root.focus({ preventScroll: true });
+    this.syncDOMSelection();
+    return true;
+  }
+
+  /** Puts the caret on a new empty line after a block. Not while suggesting, where a line can't be added on its own. Returns whether it did. */
+  #addLineAfter(id: BlockId): boolean {
+    const { doc } = this.controller;
+    const place = findPlace(doc, id);
+    if (!place || this.controller.isActive("suggesting")) return false;
+    const line: Block = { id: createBlockId((taken) => !!findBlock(doc, taken)), type: this.#schema?.defaultBlock ?? "paragraph", content: [] };
+    const point = { blockId: line.id, offset: 0 };
+    return this.controller.apply({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: line }], actor: this.#actor, selectionAfter: { kind: "text", anchor: point, head: point } }).ok;
   }
 
   /** A press on an empty slot of a table makes its cell and puts the caret there. */
@@ -1423,7 +1473,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     return this.#arrowToCellOrOut(isForward, target, at.table.id);
   }
 
-  /** Into `target` (at its start going forward, its end going back), else out of the table to the text after or before it. */
+  /** Into `target` (at its start going forward, its end going back), else out of the table to the text after or before it: a new line when it ends the document. */
   #arrowToCellOrOut(isForward: boolean, target: Block | null, tableId: BlockId | null): boolean {
     if (target) return this.#enterCell(target, isForward ? "start" : "end");
     if (!tableId) return false;
@@ -1432,7 +1482,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     // What a closed toggle hides is passed over, to its title.
     const title = id ? this.#openToggles.hiding(this.controller.doc, id)?.children?.[0] : undefined;
     const outside = (title && this.#openToggles.shownEnds(title)?.last) ?? (id ? this.tree.get(id)?.block : undefined);
-    if (!outside) return false;
+    if (!outside) return isForward && !blockBeside(this.controller.doc, tableId, true) && this.#addLineAfter(tableId);
     const point = { blockId: outside.id, offset: isForward ? 0 : blockText(outside).length };
     this.setSelection({ kind: "text", anchor: point, head: point });
     return true;
@@ -2204,6 +2254,8 @@ function hasControlBefore(path: readonly EventTarget[], host: Element): boolean 
 
 /** Blocks without text of their own that arrows stop at. */
 const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents", ...Object.keys(mediaTypes)]);
+
+const isBefore = (a: Node | undefined, b: Node | undefined): boolean => !!a && !!b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
 /** The innermost block right after `id` in reading order, or right before it. */
 function blockBeside(doc: Doc, id: BlockId, isForward: boolean): Block | undefined {
