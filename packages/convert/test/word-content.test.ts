@@ -1,0 +1,168 @@
+// What Word documents hold that Molat has no block for: it is kept as text where it was, or reported (#61, #478).
+import { strToU8 } from "fflate";
+import { describe, expect, it } from "vitest";
+import type { Block, Doc } from "@molat/engine";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
+import { exportDocx, importDocx, importDocxWithReview } from "../src/index.ts";
+import { bold, buildDocx, codeBlock, doc, li, p, pngBytes, quote, text, ul, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
+
+const run = (value: string) => `<w:r><w:t xml:space="preserve">${value}</w:t></w:r>`;
+const para = (value: string) => `<w:p>${run(value)}</w:p>`;
+const part = (name: string, inner: string) => strToU8(`<?xml version="1.0" encoding="UTF-8"?><w:${name} ${wordNamespaces}>${inner}</w:${name}>`);
+/** Each block with text, as `type text`, in document order. */
+const linesOf = ({ blocks }: Doc): string[] =>
+  blocks.flatMap(function lines(block: Block): string[] {
+    const own = (block.content ?? []).map((inline) => ("text" in inline ? inline.text : `<${inline.type}>`)).join("");
+    return [...(own || !block.children ? [`${block.type}${own ? ` ${own}` : ""}`] : []), ...(block.children ?? []).flatMap(lines)];
+  });
+
+describe("notes", () => {
+  it("numbers footnotes and endnotes in the text and puts them after it, with their links", async () => {
+    const reference = (kind: string, id: number) => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:${kind}Reference w:id="${id}"/></w:r>`;
+    const file = buildDocx({
+      body: `<w:p>${run("First")}${reference("footnote", 2)}${run(" and second")}${reference("endnote", 1)}${run(", first again")}${reference("footnote", 2)}</w:p>`,
+      rels: { rIdF: ["footnotes", "footnotes.xml"], rIdE: ["endnotes", "endnotes.xml"] },
+      media: {
+        "word/footnotes.xml": part("footnotes", `<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r>${run(" See ")}<w:hyperlink r:id="rId1">${run("the site")}</w:hyperlink></w:p>${para("More of it")}</w:footnote><w:footnote w:id="3">${para("Nobody refers to this")}</w:footnote>`),
+        "word/_rels/footnotes.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/a" TargetMode="External"/></Relationships>`),
+        "word/endnotes.xml": part("endnotes", `<w:endnote w:id="1"><w:p><w:r><w:endnoteRef/><w:tab/></w:r>${run("The end")}</w:p></w:endnote>`),
+      },
+    });
+    const sup = { type: "superscript" };
+    expect(withoutIds(await importDocx(file))).toEqual([
+      { type: "paragraph", content: [text("First"), text("[1]", sup), text(" and second"), text("[2]", sup), text(", first again"), text("[1]", sup)] },
+      { type: "horizontal_rule" },
+      { type: "paragraph", content: [text("[1] See "), text("the site", { type: "link", attrs: { href: "https://example.com/a" } })] },
+      { type: "paragraph", content: [text("More of it")] },
+      { type: "paragraph", content: [text("[2] The end")] },
+    ]);
+  });
+
+  it("keeps the number of a note the file doesn't have", async () => {
+    expect(linesOf(await importDocx(buildDocx({ body: `<w:p>${run("a")}<w:r><w:footnoteReference w:id="9"/></w:r></w:p>` })))).toEqual(["paragraph a[1]", "horizontal_rule", "paragraph [1]"]);
+  });
+});
+
+describe("text that stands beside a paragraph", () => {
+  const box = (inner: string) => `<w:txbxContent>${inner}</w:txbxContent>`;
+  const shape = `<w:drawing><wp:anchor><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${box(para("In the box"))}</a:graphicData></a:graphic></wp:anchor></w:drawing>`;
+
+  it("reads text boxes once, also when the file has them in two forms, and pictures in them", async () => {
+    const both = `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox>${box(para("In the box"))}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>`;
+    for (const drawing of [shape, both, `<mc:AlternateContent><mc:Choice Requires="wps">${shape}</mc:Choice><mc:Fallback/></mc:AlternateContent>`]) {
+      const { doc: result, leftOut } = await importDocxWithReview(buildDocx({ body: `<w:p>${run("Before ")}<w:r>${drawing}</w:r>${run("after")}</w:p>` }));
+      expect(linesOf(result)).toEqual(["paragraph Before ", "paragraph In the box", "paragraph after"]);
+      expect(leftOut).toEqual([]);
+    }
+    const picture = `<w:p><w:r><w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r></w:p>`;
+    const withPicture = buildDocx({ body: `<w:p><w:r><w:pict><v:shape><v:textbox>${box(picture + para("Below"))}</v:textbox></v:shape></w:pict></w:r></w:p>`, rels: { rIdImg: ["image", "media/image1.png"] }, media: { "word/media/image1.png": pngBytes } });
+    expect(linesOf(await importDocx(withPicture))).toEqual(["image", "paragraph Below"]);
+  });
+
+  it("doesn't take the text of a box for that of its paragraph when a tracked change is read", async () => {
+    const by = `w:id="1" w:author="Jane"`;
+    const body = `<w:p><w:pPr><w:rPr><w:ins ${by}/></w:rPr></w:pPr>${run("One")}<w:r>${shape}</w:r></w:p>${para("Two")}`;
+    const { blocks } = await importDocx(buildDocx({ body }));
+    expect(blocks.map((block) => [block.suggestion?.kind, block.suggestion?.from])).toEqual([[undefined, undefined], [undefined, undefined], ["split", blocks[0]!.id]]);
+  });
+});
+
+it("reads equations, form fields and readings above text as text", async () => {
+  const m = (name: string, inner: string) => `<m:${name}>${inner}</m:${name}>`;
+  const t = (value: string) => m("r", m("t", value));
+  const equation = m("oMath", m("sSup", m("e", t("x")) + m("sup", t("2"))) + t("=") + m("f", m("num", t("a+b")) + m("den", t("c"))) + t("+") + m("rad", m("deg", "") + m("e", t("y"))));
+  const field = (data: string) => `<w:r><w:fldChar w:fldCharType="begin"><w:ffData>${data}</w:ffData></w:fldChar></w:r><w:r><w:instrText> FORM </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+  const body =
+    `<w:p>${run("So ")}${equation}</w:p>${m("oMathPara", equation)}` +
+    `<w:p>${field(`<w:checkBox><w:default w:val="1"/></w:checkBox>`)}${run(" yes ")}${field(`<w:checkBox><w:default w:val="0"/></w:checkBox>`)}${run(" no ")}${field(`<w:ddList><w:result w:val="1"/><w:listEntry w:val="Red"/><w:listEntry w:val="Blue"/></w:ddList>`)}</w:p>` +
+    `<w:p><w:r><w:ruby><w:rt>${run("かんじ")}</w:rt><w:rubyBase>${run("漢字")}</w:rubyBase></w:ruby></w:r></w:p>`;
+  const namespaces = `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
+  expect(linesOf(await importDocx(buildDocx({ body, namespaces })))).toEqual(["paragraph So x^2=(a+b)/c+√(y)", "paragraph x^2=(a+b)/c+√(y)", "paragraph ☒ yes ☐ no Blue", "paragraph 漢字(かんじ)"]);
+});
+
+describe("tables", () => {
+  it("reads rows and cells that content controls wrap", async () => {
+    const sdt = (inner: string) => `<w:sdt><w:sdtPr><w:tag w:val="form"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const cell = (value: string) => `<w:tc>${para(value)}</w:tc>`;
+    const body = `<w:tbl><w:tr>${cell("Name")}${sdt(cell("Ann"))}</w:tr>${sdt(sdt(`<w:tr>${cell("City")}${cell("Rome")}</w:tr>`))}</w:tbl>`;
+    const [table] = (await importDocx(buildDocx({ body }))).blocks;
+    const rows = table!.children!.filter((child) => child.type === "table_row");
+    expect(rows.map((row) => linesOf({ blocks: row.children! }))).toEqual([["paragraph Name", "paragraph Ann"], ["paragraph City", "paragraph Rome"]]);
+  });
+
+  it("keeps what is in a cell that a merge covers", async () => {
+    const cell = (merge: string, inner: string) => `<w:tc><w:tcPr><w:vMerge${merge}/></w:tcPr>${inner}</w:tc>`;
+    const body = `<w:tbl><w:tr>${cell(` w:val="restart"`, para("Top"))}<w:tc>${para("1")}</w:tc></w:tr><w:tr>${cell("", para("Covered"))}<w:tc>${para("2")}</w:tc></w:tr><w:tr>${cell("", "<w:p/>")}<w:tc>${para("3")}</w:tc></w:tr></w:tbl>`;
+    const [table] = (await importDocx(buildDocx({ body }))).blocks;
+    const first = table!.children!.find((child) => child.type === "table_row")!.children![0]!;
+    expect(first.attrs!.rowspan).toBe(3);
+    expect(linesOf({ blocks: [first] })).toEqual(["paragraph Top", "paragraph Covered"]);
+  });
+});
+
+it("reports headers, footers, charts, diagrams and drawings, each part once", async () => {
+  const a = (value: string) => `<a:p><a:r><a:t>${value}</a:t></a:r></a:p>`;
+  const root = (name: string, inner: string) => strToU8(`<x:${name} xmlns:x="urn:x" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${inner}</x:${name}>`);
+  const graphic = (inner: string, descr = "") => `<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="G"${descr}/><a:graphic><a:graphicData>${inner}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+  const chart = graphic(`<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rIdChart"/>`);
+  const diagram = graphic(`<dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rIdData"/>`);
+  const file = buildDocx({
+    body: `${para("Text")}${chart}${chart}${diagram}${graphic("", ` descr="An arrow"`)}<w:altChunk r:id="rIdChunk"/>`,
+    rels: { rIdH: ["header", "header1.xml"], rIdH2: ["header", "header1.xml"], rIdEmpty: ["header", "header2.xml"], rIdF: ["footer", "footer1.xml"], rIdChart: ["chart", "charts/chart1.xml"], rIdData: ["diagramData", "diagrams/data1.xml"] },
+    media: {
+      "word/header1.xml": part("hdr", para("Acme Ltd") + para("Confidential")),
+      "word/header2.xml": part("hdr", "<w:p/>"),
+      "word/footer1.xml": part("ftr", `<w:p>${run("Page ")}${run("1")}</w:p>`),
+      "word/charts/chart1.xml": root("chart", a("Sales")),
+      "word/diagrams/data1.xml": root("data", a("Plan") + a("Do")),
+    },
+  });
+  const { leftOut } = await importDocxWithReview(file);
+  expect(leftOut).toEqual([
+    { kind: "chart", text: "Sales" },
+    { kind: "diagram", text: "Plan\nDo" },
+    { kind: "drawing", text: "An arrow" },
+    { kind: "embedded_document", text: "" },
+    { kind: "header", text: "Acme Ltd\nConfidential" },
+    { kind: "footer", text: "Page 1" },
+  ]);
+});
+
+describe("round trip", () => {
+  const roundTrip = async (input: Doc) => withoutIds(await importDocx(await exportDocx(input)));
+
+  it("keeps quotes in list items, between other content and in nested lists", async () => {
+    const input = doc(
+      ul(
+        li(p(text("one")), quote(p(text("quoted")), p(text("twice"))), p(text("after"))),
+        li(p(text("two")), ul(li(p(text("inner")), quote(p(text("deep")), ul(li(p(text("list in quote"))))))), quote(p(text("outer again")))),
+        li(p(text("three")), quote(quote(p(text("quote in quote"))), codeBlock("x = 1"))),
+      ),
+      quote(p(text("not in the list"))),
+    );
+    expect(await roundTrip(input)).toEqual(withoutIds(input));
+  });
+
+  it("keeps mentions, and reads one whose text was changed as text", async () => {
+    const mention = (id: string, label: string | null) => ({ type: "mention", attrs: { id, label } });
+    const long = "u".repeat(80);
+    const input = doc(p(text("Hi "), mention("u1", "Ann Lee"), text(" and "), { ...mention("u:2", null), marks: [bold] }, text("!")));
+    expect(await roundTrip(input)).toEqual(withoutIds(input));
+    const body = unzipText(await exportDocx(input))["word/document.xml"]!;
+    expect(withoutIds(await importDocx(buildDocx({ body: /<w:body>(.*)<w:sectPr>/s.exec(body)![1]!.replace("@Ann Lee", "nobody") })))).toEqual([{ type: "paragraph", content: [text("Hi nobody and "), { ...mention("u:2", null), marks: [bold] }, text("!")] }]);
+    // Word allows 64 characters in a tag.
+    expect(await roundTrip(doc(p(mention(long, "Zoe"))))).toEqual([{ type: "paragraph", content: [text("@Zoe")] }]);
+  });
+});
+
+it.each<[string, () => Uint8Array]>([
+  ["references to notes that refer to each other", () => buildDocx({ body: `<w:p>${Array.from({ length: 4_000 }, (_, i) => `<w:r><w:footnoteReference w:id="${i % 2_000}"/></w:r>`).join("")}</w:p>`, rels: { rIdF: ["footnotes", "footnotes.xml"] }, media: { "word/footnotes.xml": part("footnotes", Array.from({ length: 2_000 }, (_, i) => `<w:footnote w:id="${i}"><w:p><w:r><w:t>x</w:t><w:footnoteReference w:id="${(i + 1) % 2_000}"/></w:r></w:p></w:footnote>`).join("")) } })],
+  ["many references to one header", () => buildDocx({ body: para("x"), rels: Object.fromEntries(Array.from({ length: 3_000 }, (_, i) => [`h${i}`, ["header", "header1.xml"] as const])), media: { "word/header1.xml": part("hdr", para("x").repeat(5_000)) } })],
+  ["text boxes in text boxes", () => buildDocx({ body: `<w:p>${`<w:r><w:pict><w:txbxContent><w:p>`.repeat(45)}${run("deep")}${`</w:p></w:txbxContent></w:pict></w:r>`.repeat(45)}</w:p>`.repeat(150) })],
+  ["deep equations", () => buildDocx({ namespaces: `${wordNamespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`, body: `<w:p>${`<m:oMath>${"<m:f><m:num>".repeat(100)}<m:t>x+y</m:t>${"</m:num></m:f>".repeat(100)}</m:oMath>`.repeat(100)}</w:p>` })],
+])("reads %s in bounded time", async (_name, build) => {
+  const file = build();
+  await importDocxWithReview(file);
+  const { ms } = await timeFastestAsync(() => importDocxWithReview(file));
+  expect(ms).toBeLessThan(timeBudgetMs());
+});
