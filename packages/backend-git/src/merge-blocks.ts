@@ -122,7 +122,8 @@ function sameSequence(left: readonly string[], right: readonly string[]): boolea
  * sides changed the block's own fields (type, attrs) differently, both sides changed which children it has or their
  * order (in a list both may add and delete items; elsewhere only one side may, or a table could come out wrong), or a child
  * is changed differently on both sides or changed on one and deleted on the other. A table is also a conflict when one
- * side changed a cell's span and the other its rows or columns, or when the merged grid has a problem neither side had.
+ * side changed a cell's span and the other its rows or columns, or when the merged grid has a problem neither side had;
+ * a list, when one side turned it into another kind and the other added an item of the old kind.
  */
 function mergeInside(base: Block, ours: Block, theirs: Block, merge: InsideMerge): Block | null {
   if (base.children === undefined || ours.children === undefined || theirs.children === undefined) return null;
@@ -143,6 +144,11 @@ function mergeInside(base: Block, ours: Block, theirs: Block, merge: InsideMerge
   const children = mergeChildren(base.children, ours.children, theirs.children, isList, merge);
   if (children === null) return null;
   const merged: Block = { ...shell, children };
+  // One side made it another kind of list, whose items are of another type: an item only the other side has would be out of place.
+  if (isList && ours.type !== theirs.type) {
+    const itemTypes = new Set((shell === ours ? ours : theirs).children!.map(({ type }) => type));
+    if (children.some(({ type }) => !itemTypes.has(type))) return null;
+  }
   return isTable && !hasOnlyKnownGridProblems(merged, [ours, theirs], merge) ? null : merged;
 }
 

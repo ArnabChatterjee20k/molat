@@ -204,6 +204,65 @@ describe("a save after the file changed outside the editor, inside lists and tab
     expect(repo.git("log", "--format=%s", "-n", "1")).toBe("Merge outside changes into list\n");
   });
 
+  describe("an item typed into the file, which has no id yet", () => {
+    const texts = (doc: Doc): string[] => doc.blocks.flatMap((block) => (block.children ? block.children.map((entry) => textsOf({ blocks: entry.children as Block[] })[0]!) : textsOf({ blocks: [block] })));
+    const tasks: Doc = {
+      blocks: [para("a", "alpha"), { id: "l", type: "task_list", children: ["one", "two"].map((text) => ({ id: text, type: "task_item", attrs: { checked: false }, children: [para(`${text}p`, text)] })) }],
+    };
+    /** A list with "milk" typed into the file, as the editor loaded it. */
+    async function withMilk() {
+      const repo = newRepo();
+      const store = storeFor(repo);
+      await store.save("note", tasks, null);
+      const append = (line: string) => writeFileSync(join(repo.root, "note.md"), `${readFileSync(join(repo.root, "note.md"), "utf8").trimEnd()}\n${line}\n`);
+      append("- [ ] milk");
+      const loaded = (await store.load("note"))!;
+      expect(texts(loaded.doc)).toEqual(["alpha", "one", "two", "milk"]);
+      return { repo, store, append, loaded };
+    }
+    const editList = (doc: Doc, edit: (items: readonly Block[]) => Block[]): Doc => ({ blocks: [doc.blocks[0]!, { ...doc.blocks[1]!, children: edit(doc.blocks[1]!.children!) }] });
+
+    test("has the same id each time the file is read", async () => {
+      const { store, append, loaded } = await withMilk();
+      expect((await store.load("note"))!.doc).toEqual(loaded.doc);
+      append("- [ ] milk\n- [ ] eggs");
+      const again = (await store.load("note"))!.doc;
+      expect(again.blocks[1]!.children!.slice(0, 3)).toEqual(loaded.doc.blocks[1]!.children);
+      expect(new Set(again.blocks[1]!.children!.map(({ id }) => id)).size).toBe(5);
+    });
+
+    test("is there once after a merge with an edit elsewhere", async () => {
+      const { store, append, loaded } = await withMilk();
+      append("- [ ] eggs");
+      const saved = await store.save("note", { blocks: [para("a", "alpha edited"), loaded.doc.blocks[1]!] }, loaded.version);
+      expect(saved.merge?.conflicts).toEqual([]);
+      expect(texts((await store.load("note"))!.doc)).toEqual(["alpha edited", "one", "two", "milk", "eggs"]);
+    });
+
+    test("is there once, ticked, after it was ticked in the editor", async () => {
+      const { repo, store, append, loaded } = await withMilk();
+      append("- [ ] eggs");
+      const ticked = editList(loaded.doc, (items) => [...items.slice(0, 2), { ...items[2]!, attrs: { checked: true } }]);
+      await store.save("note", ticked, loaded.version);
+      expect(texts((await store.load("note"))!.doc)).toEqual(["alpha", "one", "two", "milk", "eggs"]);
+      expect(readFileSync(join(repo.root, "note.md"), "utf8")).toMatch(/\[x\] milk/);
+    });
+
+    test("stays deleted when the editor deleted it", async () => {
+      const { repo, store, loaded } = await withMilk();
+      editOutside(repo, "note.md", "alpha", "alpha outside", { commit: false });
+      await store.save("note", editList(loaded.doc, (items) => items.slice(0, 2)), loaded.version);
+      expect(texts((await store.load("note"))!.doc)).toEqual(["alpha outside", "one", "two"]);
+    });
+
+    test("is a conflict when it was reworded in the file and ticked in the editor", async () => {
+      const { repo, store, loaded } = await withMilk();
+      editOutside(repo, "note.md", "milk", "oat milk", { commit: false });
+      const ticked = editList(loaded.doc, (items) => [...items.slice(0, 2), { ...items[2]!, attrs: { checked: true } }]);
+      expect((await failure(store.save("note", ticked, loaded.version))).kind).toBe("conflict");
+    });
+  });
+
   test("the same item changed on both sides is a conflict by default, and nothing is written", async () => {
     const repo = newRepo();
     const store = storeFor(repo);

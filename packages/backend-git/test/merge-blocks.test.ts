@@ -266,6 +266,16 @@ describe("inside lists and tables", () => {
     }
   });
 
+  test("a list one side made another kind doesn't take in items of the old kind", () => {
+    const listOf = (type: string, itemType: string, ...ids: string[]): Block => ({ id: "l", type, children: ids.map((id) => ({ id, type: itemType, children: [para(`${id}p`, id)] })) });
+    const [base, theirs] = [doc(listOf("bullet_list", "list_item", "a", "b")), doc(listOf("bullet_list", "list_item", "a", "b", "theirs"))];
+    for (const ids of [["a", "b", "ours"], ["a", "b"]]) {
+      const merged = mergeByBlock(base, doc(listOf("task_list", "task_item", ...ids)), theirs)!;
+      expect(merged.conflicts).toMatchObject([{ blockId: "l", kind: "edited-on-both-sides" }]);
+      for (const block of merged.doc.blocks) expect(new Set(block.children!.map(({ type }) => type)).size).toBe(1);
+    }
+  });
+
   test("only blocks the schema calls lists take additions from both sides", () => {
     const quote = (...children: Block[]): Doc => doc({ id: "q", type: "blockquote", children });
     const [p, x, y] = [para("p", "said"), para("x", "ours"), para("y", "theirs")];
