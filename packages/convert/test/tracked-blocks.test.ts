@@ -169,7 +169,7 @@ describe("any combination", () => {
   it.each(
     (["ins", "del", undefined] as const).flatMap((row) => (["ins", "del"] as const).flatMap((mark) => (["ins", "del", undefined] as const).map((run) => [row, mark, run] as const))),
   )("joins lines in a row that is %s, whose marks are %s and whose first text is %s, as Word does", async (row, mark, run) => {
-    const line = (runs: (typeof run)[], own: typeof run) => ({ style: "", list: false, runs, mark: own });
+    const line = (runs: (typeof run)[], own: typeof run) => ({ style: "" as const, list: false, runs, mark: own });
     const [back, file] = await expectAsInWord([{ row, cells: [[line([run, run], mark), line([], mark), line([undefined], undefined)]] }], 1);
     // Empty lines too, which the property leaves out.
     const lineCount = ({ blocks }: Doc) => everyBlock(blocks).filter((block) => block.content).length;
