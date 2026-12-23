@@ -146,3 +146,68 @@ test("a click back into the text types there and keeps the embed that was select
   await expect(words).toHaveText(/X/);
   await expect(embed).toHaveCount(1);
 });
+
+/** Opens the editor on "alpha beta gamma", a block with a link, a button and a dropdown of its own, and "last words". */
+async function openWithControls(page: Page, inputMode: string): Promise<void> {
+  await openDemo(page, inputMode);
+  await page.evaluate(
+    async ([engineModule, input]) => {
+      const { createEditor, defineBlock } = await import(/* @vite-ignore */ engineModule!);
+      class ControlsBlock extends HTMLElement {
+        connectedCallback(): void {
+          this.innerHTML = '<a href="#opened">Open</a> <button type="button">Press</button> <select><option>One</option><option>Two</option></select>';
+          this.querySelector("button")!.addEventListener("click", () => (this.dataset.presses = String(Number(this.dataset.presses ?? 0) + 1)));
+        }
+      }
+      customElements.define("test-controls", ControlsBlock);
+      const controls = defineBlock({ type: "controls", spec: { kind: "atom" }, element: "test-controls" });
+      const element = document.createElement("molat-editor");
+      element.id = "with-controls";
+      element.viewOptions = { input: input as "auto", customBlocks: [controls] };
+      const paragraph = (id: string, text: string) => ({ id, type: "paragraph", content: [{ text }] });
+      element.controller = createEditor({ blocks: [controls], doc: { blocks: [paragraph("first", "alpha beta gamma"), { id: "own", type: "controls" }, paragraph("last", "last words")] } });
+      document.querySelector("header")!.after(element);
+    },
+    [moduleOf("engine"), inputMode] as const,
+  );
+  await expect(page.locator("#with-controls test-controls button")).toBeVisible();
+}
+
+for (const [name, control] of [["link", "a"], ["button", "button"], ["dropdown", "select"]] as const) {
+  test(`a press on a ${name} inside a block keeps the focus there, and the next key leaves the text alone`, async ({ page, inputMode }) => {
+    await openWithControls(page, inputMode);
+    const first = page.locator('#with-controls [data-block-id="first"]');
+    const pressed = page.locator(`#with-controls test-controls ${control}`);
+    await first.dblclick({ position: { x: 8, y: 8 } });
+    await clickOutside(page);
+    await pressed.click();
+    // The view looks at the focus again just after the press.
+    await page.waitForTimeout(100);
+    await expect(pressed).toBeFocused();
+    if (control === "select") await page.keyboard.press("Escape");
+    await page.keyboard.press("Space");
+    if (control === "button") await expect(page.locator("#with-controls test-controls")).toHaveAttribute("data-presses", "2");
+    await expect(first).toHaveText("alpha beta gamma");
+    await expect(page.locator('#with-controls [data-block-id="last"]')).toHaveText("last words");
+  });
+}
+
+for (const start of ["a caret", "a selected word"] as const) {
+  test(`a shift-click after a click outside selects from ${start} to the click`, async ({ page, inputMode }) => {
+    await openPlain(page, inputMode);
+    const from = start === "a caret" ? 2 : 0;
+    await page.evaluate((from) => {
+      const { controller } = window.molat;
+      controller.apply({ ops: [], actor: controller.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: { blockId: "p1", offset: from }, head: { blockId: "p1", offset: from === 0 ? 3 : from } } });
+      window.molat.view.focus();
+    }, from);
+    await clickOutside(page);
+    const last = (await page.locator('[data-block-id="p2"]').boundingBox())!;
+    await page.keyboard.down("Shift");
+    await page.mouse.click(last.x + last.width - 4, last.y + last.height / 2);
+    await page.keyboard.up("Shift");
+    await expect.poll(() => page.evaluate(() => window.molat.controller.selection)).toEqual({ kind: "text", anchor: { blockId: "p1", offset: from }, head: { blockId: "p2", offset: 3 } });
+    await page.keyboard.type("X");
+    expect(await page.evaluate(() => window.molat.text())).toBe(`${"one".slice(0, from)}X`);
+  });
+}

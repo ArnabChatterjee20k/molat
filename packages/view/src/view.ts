@@ -572,11 +572,16 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   #onMouseDown(event: MouseEvent): void {
     clearTimeout(this.#pressTimer);
+    this.#pressTimer = undefined;
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
-    this.#pressTimer = setTimeout(() => {
-      this.#pressTimer = undefined;
-      if (this.hasFocus()) this.#restoreSelection();
-    });
+    // With Shift held, the press extends the selection that was there, so that one has to be back first.
+    if (!event.shiftKey) {
+      this.#pressTimer = setTimeout(() => {
+        this.#pressTimer = undefined;
+        // Not when a control inside a block has the focus: putting the selection back would take it away.
+        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement === this.root) this.#restoreSelection();
+      });
+    }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
     // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
     let block = this.mapping.blockAt(event.target);
