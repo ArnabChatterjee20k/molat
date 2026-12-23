@@ -240,6 +240,10 @@ function firstProblem(start: readonly Block[], seed: number, count: number, path
 }
 
 describe("three people typing, pressing Enter and undoing (property)", () => {
+  it.each(paths)("leaves a new line where it is when text since would be passed, joining it back (#771) (%s)", (path) => {
+    expect(firstProblem([listOf(paragraph("p", "012"), paragraph("q", "34"))], 1720802276, 10, path)).toBeNull();
+  });
+
   it.each(paths)("no one's text is lost or changes order (%s)", (path) => {
     fc.assert(
       fc.property(fc.integer(), fc.integer({ min: 1, max: 20 }), (seed, count) => {

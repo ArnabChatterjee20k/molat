@@ -2876,6 +2876,11 @@ class LineOrder {
     return (this.between("added", first, second) ?? 0) > 0;
   }
 
+  /** Whether `first` comes before `second` with text between them, so that joining it to that one would take it past that text. */
+  isAhead(first: BlockId, second: BlockId): boolean {
+    return (this.between("all", first, second) ?? 0) > 0;
+  }
+
   /** How many filled blocks are between two lines; null when the second doesn't come after the first. */
   private between(which: keyof Filled, first: BlockId, second: BlockId): number | null {
     const from = this.places.get(first);
@@ -2892,7 +2897,7 @@ class LineOrder {
 function joinInOrder(doc: DocView, lines: LineOrder, op: Extract<Operation, { type: "merge_block" }>, origin: BlockId): readonly Operation[] {
   // Without text, the line can go from anywhere.
   if (lines.isEmpty(op.blockId)) return [op];
-  if (op.intoBlockId === origin) return lines.isParted(origin, op.blockId) ? [] : [op];
+  if (op.intoBlockId === origin) return lines.isParted(origin, op.blockId) || lines.isAhead(op.blockId, origin) ? [] : [op];
   // An Enter in a list can have put the line above in an item of its own: the line goes back into the item it came from.
   if (lines.isNext(op.intoBlockId, op.blockId)) return [placeOf(doc, op.intoBlockId)?.parentId !== placeOf(doc, origin)?.parentId && lines.isNext(origin, op.blockId) ? { ...op, intoBlockId: origin } : op];
   // The line that followed the split went elsewhere, but the one it was split from may still be next to it.
