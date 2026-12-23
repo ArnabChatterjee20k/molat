@@ -6,7 +6,7 @@ import { accents, delimiters, functions, identifiers, integrals, largeOperators,
 /** The longest TeX that is drawn, in UTF-16 code units. Longer TeX is kept, and shown as its source. */
 export const maxTexLength = 10_000;
 /** The deepest a formula may nest, both as TeX and as MathML. */
-export const maxMathDepth = 32;
+export const maxMathDepth = 30;
 
 export type TexReading = { readonly ok: true; readonly math: MathNode } | { readonly ok: false; /** Why it can't be drawn, for the person who wrote it. */ readonly problem: string };
 
@@ -503,6 +503,8 @@ class TexReader {
     }
     if (primes > 0) {
       const marks = leaf("mo", primes <= 3 ? "′″‴"[primes - 1]! : "′".repeat(primes), { lspace: "0", rspace: "0" });
+      // Fonts draw ′ raised already: on its own it goes beside the base, not above it as well.
+      if (!above && !below) return branch("mrow", [base, marks]);
       above = above ? branch("mrow", [marks, above]) : marks;
     }
     if (below && above) return branch(limits ? "munderover" : "msubsup", [base, below, above]);

@@ -83,6 +83,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | code_block (language) | fenced with backticks, info string = language |
 | horizontal_rule | `---` |
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
+| math_block (tex) | the TeX between two lines of `$$`; see "Math" below |
 | image (src, alt, title, width, height) | `![alt](src "title")`; `<img …>` when it has width/height |
 | table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
 
@@ -98,6 +99,35 @@ only when the schema has a `callout` container:
 > Mind the **gap**.
 >
 > - Twice
+```
+
+**Math.** An inline equation is its TeX between dollar signs, `$E = mc^2$`, by the rule Pandoc uses, so
+prices stay text:
+
+- the opening `$` has a character other than white space right after it;
+- the closing `$` has a character other than white space right before it, and no digit right after it;
+- `\$` doesn't open or close one, and inside one it is part of the TeX;
+- neither `$` is part of `$$`, and the TeX holds no backtick (these two are ours). The TeX is not read as
+  Markdown: `$a_1 * b_2$` holds no emphasis.
+
+`$5 and $10` is text: the second `$` has a space before it and a digit after it. The TeX ends within its
+paragraph; a line break in it is written as a space. The writer puts `\` before a `$` in text only where
+that text would read as an equation. TeX that this can't hold (empty, white space at either end, a line
+break, a `$` without `\`, a backtick), or an equation with a digit or `$` after it, is written as
+`<span data-atom="math">` (see §4).
+
+An equation on its own is written with `$$` alone on the line before and after its TeX. It is also read from
+one line, `$$x^2$$`. It ends at the first line that ends with `$$`; without one before the next blank line it
+is a paragraph. Its TeX is kept as written. The id comment goes on the line before. TeX with a blank line, or
+with `$$` in it, uses the fallback syntax. Both are read only when the schema has the `math` atom and the
+`math_block` block:
+
+```md
+Prices from $5 to $10, and $a^2 + b^2 = c^2$.
+
+$$
+\int_0^1 x^2 \, dx = \frac{1}{3}
+$$
 ```
 
 **Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is
@@ -315,6 +345,11 @@ A block without children that lacks a required attr is read by its tag, so its t
 beside the image in a `<figure>`, such as a caption, follows the image. The spaces of inline elements
 with `white-space: pre-wrap` are kept, as browsers copy part of a line. With the read option
 `readsUnknownByTag`, used for pastes, types the schema doesn't know are read by tag too.
+
+Equations are written as MathML inside their element, with the TeX in an `annotation`: `<span data-atom="math">`
+in text and `<div data-type="math_block" data-rendition>` on their own. TeX Molat can't draw is `<code>` there.
+A `<math>` element from elsewhere is read as an equation when it names its TeX in such an annotation (KaTeX,
+Wikipedia and Pandoc write one), and as its characters when it doesn't.
 
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,

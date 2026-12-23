@@ -14,7 +14,8 @@ export function seeded(seed: number): () => number {
   };
 }
 
-const pieces = ["a", "b", "word", " ", "  ", "*", "**", "_", "__", "`", "``", "\\", "[", "]", "(", ")", "<", ">", "<b>", "&", "&amp;", "#", "# ", "-", "- ", "+", "1.", "2)", "!", "~", "|", "\t", ":", "/", '"', "'", "=", "é", "😀", "<!--", "-->", "{#x}", "http://x.y", "www.a.b", "[!NOTE]"];
+const pieces = ["a", "b", "word", " ", "  ", "*", "**", "_", "__", "`", "``", "\\", "[", "]", "(", ")", "<", ">", "<b>", "&", "&amp;", "#", "# ", "-", "- ", "+", "1.", "2)", "!", "~", "|", "\t", ":", "/", '"', "'", "=", "é", "😀", "<!--", "-->", "{#x}", "http://x.y", "www.a.b", "[!NOTE]", "$", "$$", "$5"];
+const formulas = ["x", "x_1^2", "\\frac{a}{b}", "|x|", "a \\\\ b", "a\nb", "a\n\nb", "\\$5", "\\|", "a$$", "- a", " x ", "", "# a\n> b", "`", "\\"];
 const markChoices: Mark[] = [
   { type: "bold" },
   { type: "italic" },
@@ -37,6 +38,7 @@ export function randomDoc(random: () => number): Doc {
   const id = (): string => `r${++n}`;
   const text = (): string => Array.from({ length: 1 + Math.floor(random() * 4) }, () => pick(pieces)).join("");
   const order = Object.keys(schema.marks);
+  const tex = (): string => (random() < 0.5 ? pick(formulas) : text());
 
   const inlines = (): Inline[] => {
     const result: Inline[] = [];
@@ -48,7 +50,7 @@ export function randomDoc(random: () => number): Doc {
       const fitted = marks.filter((m, j) => m.type === "note" || marks.findIndex((other) => other.type === m.type) === j);
       fitted.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || JSON.stringify(a.attrs ?? {}).localeCompare(JSON.stringify(b.attrs ?? {})));
       const roll = random();
-      const base: Inline = roll < 0.08 ? { type: "hard_break" } : roll < 0.14 ? { type: "mention", attrs: { id: "u1", label: "Ann <&>" } } : { text: text() };
+      const base: Inline = roll < 0.08 ? { type: "hard_break" } : roll < 0.14 ? { type: "mention", attrs: { id: "u1", label: "Ann <&>" } } : roll < 0.22 ? { type: "math", attrs: { tex: tex() } } : { text: text() };
       result.push(fitted.length ? { ...base, marks: fitted } : base);
     }
     return normalizeInlines(result);
@@ -84,6 +86,7 @@ export function randomDoc(random: () => number): Doc {
         return { id: id(), type, ...(type === "ordered_list" && random() < 0.3 ? { attrs: { start: 7 } } : {}), children: items };
       }
       if (roll < 0.4) return { id: id(), type: "horizontal_rule" };
+      if (roll < 0.47) return { id: id(), type: "math_block", attrs: { tex: tex() } };
       return textBlock();
     });
 

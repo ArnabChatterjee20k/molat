@@ -4,6 +4,7 @@ import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, SuggestionsMo
 import { writtenSuggestion } from "../block-suggestion.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
+import { mathHtml } from "./math.ts";
 import { checkedRendition } from "./rendition.ts";
 import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, jsonAttribute, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
@@ -191,7 +192,8 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
     }
   }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
-  const rendition = renditionOf(context.customBlocks.get(block.type), block);
+  const isMath = block.type === "math_block" && !block.content && !block.children && typeof block.attrs?.tex === "string";
+  const rendition = isMath ? mathHtml(block.attrs!.tex as string, true) : renditionOf(context.customBlocks.get(block.type), block);
   const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>`;
   if (tag === "img" || tag === "hr" || tag === "col") return open;
   let inner = rendition ?? "";
@@ -264,7 +266,7 @@ export function writeInlineHtml(inlines: readonly Inline[]): string {
       const text = escapeHtmlText(inline.text);
       out += hasAttrs(inline.extra) ? `${runExtraHtml(inline.extra).open}${text}${runExtraHtml(inline.extra).close}` : text;
     } else if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) out += "<br>";
-    else out += atomHtml(inline.type, inline.attrs, inline.extra);
+    else out += atomHtml(inline.type, inline.attrs, inline.extra, inline.type === "math" && typeof inline.attrs?.tex === "string" ? mathHtml(inline.attrs.tex, false) : undefined);
   });
   while (stack.length) out += stack.pop()!.close;
   return out;

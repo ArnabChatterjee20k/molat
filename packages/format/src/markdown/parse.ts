@@ -19,6 +19,10 @@ export interface MarkdownParseOptions {
   readonly prepareInline?: (text: string) => string;
   /** Reads a quote that opens with a line like `[!NOTE]` as a callout. Off by default. */
   readonly hasCallouts?: boolean;
+  /** Reads `$…$` in text as TeX. Off by default. */
+  readonly hasInlineMath?: boolean;
+  /** Reads lines between `$$` and `$$` as a block of TeX. Off by default. */
+  readonly hasMathBlocks?: boolean;
   /** Undoes what `prepareInline` did to a piece of text, so a reference link's label still finds its definition. */
   readonly restoreInline?: (text: string) => string;
 }
@@ -26,7 +30,7 @@ export interface MarkdownParseOptions {
 /** Reads `markdown`. Throws `too_deep` (a ReadFailure) when blocks nest more than maxDepth levels. */
 export function parseMarkdown(markdown: string, options: MarkdownParseOptions = {}): RootNode {
   const builder = new TreeBuilder(options);
-  const { document, definitions } = parseBlocks(markdown, (block) => builder.node(block));
+  const { document, definitions } = parseBlocks(markdown, (block) => builder.node(block), options.hasMathBlocks);
   builder.readInlines(definitions);
   return { type: "root", children: document.nodes as FlowNode[] };
 }
@@ -70,31 +74,31 @@ class TreeBuilder {
 
   /** The inlines of the text of a paragraph or heading. */
   private inline(text: string): PhrasingNode[] {
-    const { prepareInline, restoreInline: labelAsWritten, hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
+    const { prepareInline, restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, maxDelimiters = Infinity } = this.options;
     const prepared = prepareInline ? prepareInline(text) : text;
     try {
-      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, maxDelimiters }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, maxDelimiters }).nodes;
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, isEmphasisOff: true }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, hasMath, isEmphasisOff: true }).nodes;
     }
   }
 
   /** The inlines of the texts of a table row's cells: the delimiter cap counts the whole row. */
   private inlines(texts: readonly string[]): PhrasingNode[][] {
     const prepared = this.options.prepareInline ? texts.map(this.options.prepareInline) : texts;
-    const { restoreInline: labelAsWritten, hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
+    const { restoreInline: labelAsWritten, hasAutolinkLiterals, hasInlineMath: hasMath, maxDelimiters = Infinity } = this.options;
     const definitions = this.definitions;
     let count = 0;
     try {
       return prepared.map((text) => {
-        const result = parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, maxDelimiters: maxDelimiters - count });
+        const result = parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, maxDelimiters: maxDelimiters - count });
         count += result.delimiterCount;
         return result.nodes;
       });
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return prepared.map((text) => parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, isEmphasisOff: true }).nodes);
+      return prepared.map((text) => parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, hasMath, isEmphasisOff: true }).nodes);
     }
   }
 
@@ -130,6 +134,13 @@ class TreeBuilder {
       case "fencedCode":
       case "indentedCode":
         return { type: "code", info: block.info, value: block.lines.map((line) => `${line}\n`).join("") };
+      case "math": {
+        if (block.isClosedMath) return { type: "math", value: block.lines.join("\n").trim() };
+        // Never closed: the lines are a paragraph.
+        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: null };
+        this.units.push({ texts: [block.lines.map((line) => line.trim()).join("\n")], targets: [node], isTaskText: false });
+        return node;
+      }
       case "html":
         return { type: "html", value: block.lines.join("\n") };
       case "list": {

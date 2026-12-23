@@ -1,8 +1,8 @@
 // The engine's default schema names (issue 2), plus tables and two extension types, for tests.
 import type { BlockSpec, SchemaSpec } from "@molat/engine";
 
-const flow = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout", "embed"];
-const itemChildren = ["paragraph", "heading", "bullet_list", "ordered_list", "task_list", "code_block", "blockquote", "horizontal_rule", "image", "callout"];
+const flow = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout", "embed", "math_block"];
+const itemChildren = ["paragraph", "heading", "bullet_list", "ordered_list", "task_list", "code_block", "blockquote", "horizontal_rule", "image", "callout", "math_block"];
 const cell: BlockSpec = { kind: "container", children: ["paragraph"], attrs: { column: { default: null }, colspan: { default: 1 }, rowspan: { default: 1 } } };
 
 export const schema: SchemaSpec = {
@@ -26,6 +26,7 @@ export const schema: SchemaSpec = {
     table_cell: cell,
     callout: { kind: "container", children: flow, attrs: { tone: { default: "note" } } },
     embed: { kind: "atom", attrs: { url: {} } },
+    math_block: { kind: "atom", attrs: { tex: {} } },
   },
   marks: {
     link: { attrs: { href: {}, title: { default: null } }, inclusive: false },
@@ -42,6 +43,7 @@ export const schema: SchemaSpec = {
   atoms: {
     hard_break: {},
     mention: { attrs: { id: {}, label: { default: null } } },
+    math: { attrs: { tex: {} } },
   },
   topLevel: flow,
   defaultBlock: "paragraph",

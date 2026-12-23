@@ -33,9 +33,12 @@ export function readMarkdownPart(text: string, schema: SchemaSpec, options: Read
 
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
 function parse(text: string, schema: SchemaSpec | undefined): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
-  const { prepareInline, tags } = reviewSetAside(text);
+  // The writer's own check has no schema: it reads all the writer can write.
+  const hasInlineMath = !schema || own(schema.atoms, "math") !== undefined;
+  const hasMathBlocks = !schema || own(schema.blocks, "math_block")?.kind === "atom";
+  const { prepareInline, tags } = reviewSetAside(text, hasInlineMath);
   const hasCallouts = own(schema?.blocks, "callout")?.kind === "container";
-  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), hasCallouts }), tags };
+  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), hasCallouts, hasInlineMath, hasMathBlocks }), tags };
 }
 
 export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
@@ -220,6 +223,8 @@ class MarkdownReader {
         return this.paragraph("heading", { level: node.depth }, node.children);
       case "thematicBreak":
         return [{ type: "horizontal_rule" }];
+      case "math":
+        return [{ type: "math_block", attrs: { tex: node.value } }];
       case "blockquote":
         return [node.callout ? { type: "callout", attrs: { tone: node.callout }, children: this.flow(node.children) } : { type: "blockquote", children: this.flow(node.children) }];
       case "code": {
@@ -485,6 +490,11 @@ class MarkdownReader {
           }
           return pushText(text.slice(from), marks);
         }
+        case "inlineMath":
+          if (atomDepth > 0) return;
+          endRun();
+          content.push(withMarks({ type: "math", attrs: { tex: node.value } }, [...marks, ...tagMarks()]));
+          return;
         case "inlineCode":
           return pushText(node.value, [...marks, mark("code")]);
         case "strong":

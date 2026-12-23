@@ -104,8 +104,8 @@ test("text that only a block without its required attr can hold stays in that bl
 
 describe("random text", () => {
   const types = [...Object.keys(defaultSchemaSpec.blocks), "nope"];
-  // An image with other attrs but no address stays as it is, and doesn't load.
-  const attrsOf = (type: string) => (type === "image" ? ["", ' {"src":"x"}', ' {"src":7}'] : ["", ' {"id":1}', ' {"level":9}', ' {"checked":7}']);
+  // An image with other attrs but no address, or an equation without its TeX, stays as it is and doesn't load.
+  const attrsOf = (type: string) => (type === "image" ? ["", ' {"src":"x"}', ' {"src":7}'] : type === "math_block" ? ["", ' {"tex":"x"}', ' {"tex":7}'] : ["", ' {"id":1}', ' {"level":9}', ' {"checked":7}']);
   const inlines = [...Object.keys(defaultSchemaSpec.marks).map((type) => `<span data-mark="${type}">`), ...Object.keys(defaultSchemaSpec.atoms).map((type) => `<span data-atom="${type}">`), "</span>", "a", "**b**", "![x](y)", "[l](m)"];
   const markdown = [
     ...types.flatMap((type) => [...attrsOf(type).map((attr) => `<!-- block:${type}${attr} -->`), `<!-- /block:${type} -->`, `<!-- block:${type} /-->`]),

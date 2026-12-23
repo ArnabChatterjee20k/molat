@@ -8,6 +8,7 @@ import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
+import { texOfMath } from "./math.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 
 /**
@@ -85,7 +86,8 @@ function isBlockElement(node: ChildNode): boolean {
   return transparentBlocks.has(node.name) || textBlocks.has(node.name) || otherBlocks.has(node.name) || node.attribs["data-type"] !== undefined;
 }
 
-type Piece = Inline | { image: Draft };
+/** Part of a line, or a block that stood in it (an image, a formula of its own), which splits the line. */
+type Piece = Inline | { block: Draft };
 
 interface WordListParagraph {
   readonly listId: string;
@@ -109,6 +111,8 @@ class HtmlReader {
   private readonly readsUnknownByTag: boolean;
   /** Whether the reader is in the text of a block of unknown type, which is kept as written. */
   private isUnknownText = false;
+  /** Whether the reader is inside a `<math>` element that doesn't say its TeX, so one inside it isn't searched again. */
+  private isInMath = false;
 
   constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
     this.keepsWhitespace = keepsWhitespace;
@@ -255,9 +259,9 @@ class HtmlReader {
       run = [];
     };
     for (const piece of pieces) {
-      if ("image" in piece) {
+      if ("block" in piece) {
         flush();
-        drafts.push(piece.image);
+        drafts.push(piece.block);
       } else {
         run.push(piece);
       }
@@ -272,7 +276,7 @@ class HtmlReader {
     const pieces: Piece[] = [];
     this.listMarker = "";
     for (const node of nodes) this.inline(node, marks, pieces);
-    const inlines = pieces.filter((piece): piece is Inline => !("image" in piece));
+    const inlines = pieces.filter((piece): piece is Inline => !("block" in piece));
     return { pieces, inlines: this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines, this.exactRuns), marker: this.listMarker };
   }
 
@@ -303,7 +307,7 @@ class HtmlReader {
       if (!isCopyArtifact(node)) pieces.push(withMarks({ type: "hard_break" }, marks));
     } else if (name === "img") {
       const image = imageDraft(node);
-      if (image) pieces.push({ image });
+      if (image) pieces.push({ block: image });
     } else if (attribs["data-atom"]) {
       const attrs = readJsonObject(attribs["data-attrs"]);
       const spec = own(this.schema?.atoms, attribs["data-atom"]);
@@ -314,6 +318,17 @@ class HtmlReader {
       }
       const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
       pieces.push(withMarks(atom, marks));
+    } else if (name === "math" && !this.isInMath) {
+      const tex = texOfMath(node);
+      if (tex !== null) {
+        pieces.push(this.math(tex, attribs.display === "block", marks));
+        return;
+      }
+      this.isInMath = true;
+      node.children.forEach((child) => this.inline(child, marks, pieces));
+      this.isInMath = false;
+    } else if (/(?:^|\s)katex-html(?:\s|$)/.test(attribs.class ?? "")) {
+      // KaTeX draws each formula a second time, for the eye only.
     } else {
       const inner = this.marksOf(node, marks);
       const wasExact = this.isExact;
@@ -322,6 +337,12 @@ class HtmlReader {
       node.children.forEach((child) => this.inline(child, inner, pieces));
       this.isExact = wasExact;
     }
+  }
+
+  /** A formula from elsewhere: as a formula where the schema has one, else its TeX as text. */
+  private math(tex: string, isBlock: boolean, marks: readonly Mark[]): Piece {
+    if (isBlock && (!this.schema || own(this.schema.blocks, "math_block")?.kind === "atom")) return { block: { type: "math_block", attrs: { tex } } };
+    return withMarks(!this.schema || own(this.schema.atoms, "math") ? { type: "math", attrs: { tex } } : { text: tex }, marks);
   }
 
   /** The marks inside an element: its tag's mark, then what its style adds or turns off. */

@@ -19,7 +19,7 @@ describe("readTex", () => {
     ["x", "x"],
     ["E = mc^2", "mrow(E = m msup(c 2))"],
     ["a_1^2 + a^{10}_n", "mrow(msubsup(a 1 2) + msubsup(a n 10))"],
-    ["f'(x) = f''", "mrow(msup(f ′) ( x ) = msup(f ″))"],
+    ["f'(x) = f''", "mrow(mrow(f ′) ( x ) = mrow(f ″))"],
     ["\\frac12 + \\frac{a+b}{c}", "mrow(mfrac(1 2) + mfrac(mrow(a + b) c))"],
     ["\\sqrt{x} \\sqrt[3]{y}", "mrow(msqrt(x) mroot(y 3))"],
     ["\\sum_{i=1}^n i", "mrow(munderover(∑ mrow(i = 1) n) i)"],

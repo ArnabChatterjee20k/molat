@@ -3,6 +3,7 @@ import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } 
 import { ReadFailure } from "../draft.ts";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { BlockParser, type Block as ParsedBlock } from "./block-parser.ts";
+import { own } from "../own.ts";
 import { readMarkdownPart } from "./read.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
@@ -76,7 +77,8 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     } else if (readBlockCloser(comment) !== null && openBlocks > 0) openBlocks--;
     return null;
   };
-  let parser = new BlockParser(noteClosed);
+  const hasMath = own(schema.blocks, "math_block")?.kind === "atom";
+  let parser = new BlockParser(noteClosed, hasMath);
 
   const stop = (error: MolatError): Result<readonly Block[]> => {
     failure = error;
@@ -106,7 +108,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     isAfterBlank = false;
     openBlocks = 0;
     isTooDeep = false;
-    parser = new BlockParser(noteClosed);
+    parser = new BlockParser(noteClosed, hasMath);
   };
 
   /** Lets the block parser read the line. */

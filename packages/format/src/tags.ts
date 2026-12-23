@@ -149,9 +149,9 @@ export function reviewMarkHtml(m: Mark): { open: string; close: string } | null 
   return null;
 }
 
-/** Atom written as `<span data-atom>`: the text inside is its label, for readers only. */
-export function atomHtml(type: string, attrs: Attrs | undefined, extra: Extra | undefined): string {
-  const label = typeof attrs?.label === "string" ? escapeHtmlText(attrs.label) : "";
+/** Atom written as `<span data-atom>`: what is inside (its label, unless `shown` is given) is for readers only. */
+export function atomHtml(type: string, attrs: Attrs | undefined, extra: Extra | undefined, shown?: string): string {
+  const label = shown ?? (typeof attrs?.label === "string" ? escapeHtmlText(attrs.label) : "");
   return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}${dataExtra(extra)}>${label}</span>`;
 }
 

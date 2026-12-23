@@ -9,9 +9,10 @@
 import type { CalloutTone } from "@molat/engine";
 import { maxDepth, tooDeep } from "../draft.ts";
 import { isAsciiPunctuation, unescapeString } from "./character-references.ts";
+import { opensMathBlock } from "./math-span.ts";
 import type { ColumnAlignment } from "./syntax.ts";
 
-type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "heading" | "thematicBreak" | "fencedCode" | "indentedCode" | "html" | "table";
+type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "heading" | "thematicBreak" | "fencedCode" | "indentedCode" | "html" | "table" | "math";
 
 /** A link reference definition: its normalized label, destination and title, escapes read. */
 export interface Definition {
@@ -76,6 +77,8 @@ export class Block {
   /** A fenced code block's fence. */
   fence?: { char: number; length: number; offset: number };
   info = "";
+  /** Whether the `$$` that ends a block of TeX was found. */
+  isClosedMath = false;
   isTight = true;
   /** A table's column alignments and rows of cell text, header first. */
   table?: { align: ColumnAlignment[]; rows: string[][] };
@@ -84,7 +87,7 @@ export class Block {
   constructor(kind: BlockKind, parent: Block | null, line: number) {
     this.kind = kind;
     this.parent = parent;
-    this.lines = kind === "paragraph" || kind === "fencedCode" || kind === "indentedCode" || kind === "html" ? [] : (none as unknown as string[]);
+    this.lines = kind === "paragraph" || kind === "fencedCode" || kind === "indentedCode" || kind === "html" || kind === "math" ? [] : (none as unknown as string[]);
     this.startLine = line;
     this.lastContentLine = line;
   }
@@ -93,8 +96,8 @@ export class Block {
 const isSpaceOrTab = (code: number): boolean => code === 32 || code === 9;
 const isLineEnd = (code: number): boolean => code === 10 || code === 13 || Number.isNaN(code);
 
-/** What can be the last block that receives a line as it is: code and HTML. */
-const acceptsLines = (kind: BlockKind): boolean => kind === "fencedCode" || kind === "indentedCode" || kind === "html";
+/** What can be the last block that receives a line as it is: code, HTML and TeX. */
+const acceptsLines = (kind: BlockKind): boolean => kind === "fencedCode" || kind === "indentedCode" || kind === "html" || kind === "math";
 
 function canContain(parent: BlockKind, child: BlockKind): boolean {
   if (parent === "document" || parent === "blockquote" || parent === "item") return child !== "item";
@@ -342,8 +345,8 @@ type Start = (typeof Start)[keyof typeof Start];
  * Reads the block structure of `text`, handing each block to `onClose` as it closes (its children
  * first) and keeping what that returns in its parent's `nodes`. Throws `too_deep` past maxDepth levels.
  */
-export function parseBlocks(text: string, onClose: (block: Block) => unknown): BlockTree {
-  const parser = new BlockParser(onClose);
+export function parseBlocks(text: string, onClose: (block: Block) => unknown, hasMath = false): BlockTree {
+  const parser = new BlockParser(onClose, hasMath);
   let from = 0;
   while (from < text.length) {
     let to = from;
@@ -387,8 +390,12 @@ export class BlockParser {
   /** How many levels deep the tip is, the document being level 0. */
   private tipDepth = 0;
 
-  constructor(onClose: (block: Block) => unknown) {
+  /** Whether `$$` opens a block of TeX. */
+  private readonly hasMath: boolean;
+
+  constructor(onClose: (block: Block) => unknown, hasMath = false) {
     this.onClose = onClose;
+    this.hasMath = hasMath;
   }
 
   /** The top-level block that later lines may still go into; null when the last one has closed. */
@@ -534,6 +541,7 @@ export class BlockParser {
         return !(this.isBlank && (block.level === 6 || block.level === 7));
       case "paragraph":
       case "table":
+      case "math":
         return !this.isBlank;
       case "list":
         return true;
@@ -598,6 +606,7 @@ export class BlockParser {
       this.addLiteralLine(tip);
       if (!isWholeLineBlank || tip.kind !== "indentedCode") this.markContent(tip);
       if (tip.kind === "html" && tip.level <= 5 && this.endsHtmlBlock(tip.level)) this.close(tip);
+      if (tip.kind === "math") this.endMath(tip);
       return;
     }
     if (!this.isLineConsumed && !this.isBlank && this.offset < this.line.length) {
@@ -624,6 +633,18 @@ export class BlockParser {
       prefix = " ".repeat(4 - (this.column % 4));
     }
     block.lines.push(prefix + this.line.slice(from));
+  }
+
+  /** Closes a block of TeX whose last line ends in `$$`, and takes the dollar signs off. */
+  private endMath(block: Block): void {
+    const last = block.lines.length - 1;
+    const line = block.lines[last]!.trimEnd();
+    // The opening line closes only with a second `$$`.
+    if (!line.endsWith("$$") || (last === 0 && line.trimStart().length < 4)) return;
+    block.lines[last] = line.slice(0, -2);
+    block.lines[0] = block.lines[0]!.trimStart().slice(2);
+    block.isClosedMath = true;
+    this.close(block);
   }
 
   private endsHtmlBlock(type: number): boolean {
@@ -694,6 +715,11 @@ export class BlockParser {
           return Start.Leaf;
         }
       }
+    }
+    if (code === 36 && this.hasMath && opensMathBlock(line, at, container.kind === "paragraph" || (!this.allClosed && this.tip.kind === "paragraph"))) {
+      this.closeUnmatchedBlocks();
+      this.addChild("math");
+      return Start.Leaf;
     }
     if (code === 60) {
       const isLazyParagraph = !this.allClosed && !this.isBlank && this.tip.kind === "paragraph";

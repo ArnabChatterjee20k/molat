@@ -9,6 +9,7 @@
 // Copyright (c) 2014 John MacFarlane); see packages/format/NOTICE.md.
 import { isAsciiLetter, isAttributeNameChar, isAttributeNameStart, isTagNameChar, isUnquotedValueStop, normalizeLabel, readDestination, scanTitle, titleCloser, type Definition } from "./block-parser.ts";
 import { isAsciiPunctuation, readCharacterReference } from "./character-references.ts";
+import { mathSpanEnd } from "./math-span.ts";
 import type { ImageNode, LinkNode, PhrasingNode, TextNode } from "./syntax.ts";
 
 export interface InlineOptions {
@@ -19,6 +20,8 @@ export interface InlineOptions {
   readonly isEmphasisOff?: boolean;
   /** Turns bare `www.`, `http://`, `https://`, `ftp://` and email addresses into links (GFM). */
   readonly hasAutolinkLiterals?: boolean;
+  /** Reads `$…$` as TeX. */
+  readonly hasMath?: boolean;
   /**
    * With emphasis on, the read stops with `TooManyDelimiters` as soon as the text holds more `*`,
    * `_` and `~` than this, so a caller that then reads it with emphasis off pays for both reads
@@ -85,7 +88,7 @@ const isSpaceOrTab = (code: number): boolean => code === 32 || code === 9;
 
 /** Characters the pass stops at; everything else is copied as text. */
 const special = new Uint8Array(128);
-for (const char of "\\`*_~[]!<&\n") special[char.charCodeAt(0)] = 1;
+for (const char of "\\`*_~[]!<&$\n") special[char.charCodeAt(0)] = 1;
 
 const unicodeWhitespace = /[\p{Zs}\t\n\f\r]/u;
 const unicodePunctuation = /[\p{P}\p{S}]/u;
@@ -229,6 +232,8 @@ class InlineParser {
       }
       case 96:
         return this.codeSpan(at);
+      case 36 /* $ */:
+        return this.dollars(at);
       case 42:
       case 95:
       case 126:
@@ -390,6 +395,23 @@ class InlineParser {
     this.buffer += "\n";
     this.bufferEnd = next;
     return next;
+  }
+
+  // --- TeX ---
+
+  private dollars(at: number): number {
+    const text = this.text;
+    let end = this.options.hasMath ? mathSpanEnd(text, at) : -1;
+    if (end !== -1) {
+      this.flush();
+      this.append({ type: "inlineMath", value: text.slice(at + 1, end - 1).replace(/\n/g, " ") });
+      return end;
+    }
+    // None of the dollar signs in a row can open.
+    end = at + 1;
+    while (text.charCodeAt(end) === 36) end++;
+    this.appendLiteral(at, end);
+    return end;
   }
 
   // --- Code spans ---
@@ -913,6 +935,7 @@ export function plainText(nodes: readonly PhrasingNode[]): string {
   while (stack.length) {
     const node = stack.pop()!;
     if (node.type === "text" || node.type === "inlineCode" || node.type === "html") out += node.value;
+    else if (node.type === "inlineMath") out += `$${node.value}$`;
     else if (node.type === "image") out += node.alt;
     else if ("children" in node) for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]!);
   }
