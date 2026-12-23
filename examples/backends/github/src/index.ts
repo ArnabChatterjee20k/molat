@@ -39,21 +39,31 @@ export async function openGitHubPage(repository: GitHubStoreOptions, documentId:
 /**
  * `documents` for a page with one open document, and the version of it that the page shows: the one it opened, then the
  * one each save made. A version someone else pushed since is not it, and a save or restore on the shown version is refused.
+ * A save whose answer got lost can have been made all the same: a load that finds its text is that version.
  */
 export function followingVersion(documents: GitHubDocumentStore): { readonly documents: DocumentStore; version(documentId: string): string | null } {
   const versions = new Map<string, string>();
+  const unanswered = new Map<string, string>();
   return {
     documents: {
       async load(documentId) {
         const loaded = await documents.load(documentId);
-        // Only the load that opened the document put it on the page.
-        if (loaded && !versions.has(documentId)) versions.set(documentId, loaded.version);
+        // Otherwise only the load that opened the document put it on the page.
+        const isOurSave = loaded !== null && unanswered.get(documentId) === JSON.stringify(loaded.doc);
+        if (loaded && (isOurSave || !versions.has(documentId))) versions.set(documentId, loaded.version);
+        if (isOurSave) unanswered.delete(documentId);
         return loaded;
       },
       async save(documentId, doc, baseVersion) {
-        const saved = await documents.save(documentId, doc, baseVersion);
-        versions.set(documentId, saved.version);
-        return saved;
+        try {
+          const saved = await documents.save(documentId, doc, baseVersion);
+          versions.set(documentId, saved.version);
+          unanswered.delete(documentId);
+          return saved;
+        } catch (error) {
+          if (isBackendError(error) && (error.kind === "offline" || error.kind === "unavailable")) unanswered.set(documentId, JSON.stringify(doc));
+          throw error;
+        }
       },
       create: (doc) => documents.create!(doc),
     },

@@ -85,6 +85,30 @@ it("a restore is refused when someone pushed a version this page hasn't shown", 
   expect(fileText("vault/Welcome.md")).toBe("# Changed elsewhere\n");
 });
 
+it("a restore works after a save whose answer got lost", async () => {
+  const { github, documents, backend, restore } = setup();
+  const [original] = await documents.listHistory("Welcome");
+  // The vault's file has no ids yet: with them, what is loaded after the save is what was sent.
+  const first = await openSaved(backend, "Welcome");
+  type(first.editor, "Typed ");
+  await first.close();
+
+  const opened = await openSaved(backend, "Welcome");
+  type(opened.editor, "Again ");
+  github.override = (request) => {
+    if (request.method !== "PUT") return undefined;
+    github.override = undefined;
+    // GitHub makes the commit, and the connection drops.
+    return github.fetch(request.url, { method: "PUT", headers: request.headers, body: JSON.stringify(request.body) }).then(() => Promise.reject(new TypeError("connection lost")));
+  };
+  await opened.save();
+  expect(opened.status).toBe("waiting");
+  await opened.save();
+  expect(opened.status).toBe("saved");
+  await restore(opened, "Welcome", original!.commit);
+  expect(firstText((await documents.load("Welcome"))!.doc)).toBe("Welcome");
+});
+
 it("someone who can only read gets the history without a restore", async () => {
   const { github, documents, backend } = setup();
   github.access = { permissions: { pull: true, push: false } };
