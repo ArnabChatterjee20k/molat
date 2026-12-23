@@ -152,7 +152,7 @@ describe("exportEpub", () => {
 
   it("keeps the text of a link whose block is not written", async () => {
     const orphan: Block = { id: "row", type: "table_row", children: [cell("shown"), { ...cell("hidden", { column: "gone" }), id: "hidden" }] };
-    const { page } = await book(doc(p(text("to cell", link("#hidden")), text(" to image", link("#pic"))), { id: "t", type: "table", children: [orphan] }, { id: "pic", type: "image", attrs: { src: "blob:x" } }));
+    const { page } = await book(doc(p(text("to cell", link("#hidden")), text(" to image", link("#pic"))), { id: "t", type: "table", children: [orphan] }, { id: "pic", type: "image", attrs: { src: "" } }));
     expect(body(page("chapter-1.xhtml"))).toContain("<p>to cell to image</p>");
   });
 
@@ -209,7 +209,7 @@ describe("exportEpub", () => {
     const xhtml = body(page("chapter-1.xhtml"));
     expect(xhtml).toContain('<img src="image-1.png" alt="Data" width="10" height="20"/>');
     for (const name of ["photo.tiff", "script.svg", "handler.svg", "remote.svg", "style.svg", "broken.svg"]) expect(xhtml).toContain(`<p><a href="https://example.com/${name}">alt of ${name}</a></p>`);
-    expect(xhtml).toContain('<a href="https://example.com/fails.png">Image</a></p><p>Just alt</p><p>Never linked</p><p>Never linked either</p>');
+    expect(xhtml).toContain('<a href="https://example.com/fails.png">Image</a></p><p>Just alt</p><p>Image</p><p>Never linked</p><p>Never linked either</p>');
   });
 
   it("writes lists, tasks and code", async () => {
@@ -309,8 +309,15 @@ describe("exportEpub", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
-  it("checks a hostile SVG in linear time", async () => {
-    const bytes = new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg"><style>${"url(  ".repeat(50_000)}</style><g fill="${"url( ".repeat(50_000)}"/>`);
+  it.each([
+    ["unfinished addresses", `<style>${"url(  ".repeat(50_000)}</style><g fill="${"url( ".repeat(50_000)}"/>`],
+    ["CSS comments that never end", `<style>a{}${"/*".repeat(150_000)}</style><script/>`],
+    ["comments that never end", `${"<!-- &a; -->".repeat(20_000)}${"<!--".repeat(60_000)}`],
+    ["CDATA that never ends", `<text>${"<![CDATA[".repeat(30_000)}`],
+    ["bare ampersands", `<text>${"&a".repeat(150_000)}</text><script/>`],
+    ["many attributes with CSS", `${'<g style="a:/**/b"/>'.repeat(15_000)}<script/>`],
+  ])("checks an SVG with %s in linear time", async (_name, inner) => {
+    const bytes = new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`);
     const run = () => exportEpub(doc(image("https://example.com/a.svg", null, 1, 1)), { modified, loadImage: () => ({ bytes, mime: "image/svg+xml" }) });
     await run();
     const { ms, value } = await timeFastestAsync(run);
