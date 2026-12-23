@@ -166,6 +166,7 @@ const syncSource: SyncStatusSource & { lastSyncedAt: number } = {
 const readOnlyToggle = document.getElementById("read-only-toggle") as HTMLInputElement;
 const showReadOnly = () => {
   document.querySelector<MolatEditor>("#pane-a")!.readOnly = readOnlyToggle.checked;
+  (document.getElementById("open-odt") as HTMLButtonElement).disabled = readOnlyToggle.checked;
 };
 readOnlyToggle.addEventListener("change", showReadOnly);
 // A browser can bring the box back checked after a reload.
@@ -233,3 +234,32 @@ document.getElementById("stream-sample")!.addEventListener("click", () => {
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
 offerFile("download-epub", "document.epub", "application/epub+zip", async () => (await import("@molat/convert")).exportEpub(window.molatDemo.a.doc));
+offerFile("download-odt", "document.odt", "application/vnd.oasis.opendocument.text", async () => (await import("@molat/convert")).exportOdt(window.molatDemo.a.doc, { blocks: [chartBlock] }));
+
+// "Open ODT": the file's document takes the place of this one, as one edit of Ana's: Ben sees it, and one undo brings the old one back.
+const odtFile = document.getElementById("odt-file") as HTMLInputElement;
+const fileStatus = document.getElementById("file-status")!;
+document.getElementById("open-odt")!.addEventListener("click", () => odtFile.click());
+odtFile.addEventListener("change", async () => {
+  const file = odtFile.files?.[0];
+  // Emptied, so choosing the same file again opens it again.
+  odtFile.value = "";
+  if (!file) return;
+  fileStatus.textContent = `Opening ${file.name}…`;
+  try {
+    const { importOdt } = await import("@molat/convert");
+    const { blocks } = await importOdt(await file.arrayBuffer());
+    if (readOnlyToggle.checked) {
+      fileStatus.textContent = "";
+      return;
+    }
+    const editor = window.molatDemo.a;
+    const result = editor.apply({
+      ops: [...editor.doc.blocks.map((block) => ({ type: "remove_block" as const, blockId: block.id })), ...blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))],
+      actor: editor.actor,
+    });
+    fileStatus.textContent = result.ok ? `Opened ${file.name}` : `${result.error.message} ${result.error.fix}`;
+  } catch (error) {
+    fileStatus.textContent = error instanceof Error && "fix" in error ? `${error.message} ${error.fix}` : `${file.name} could not be opened.`;
+  }
+});

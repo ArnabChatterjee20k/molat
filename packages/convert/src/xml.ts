@@ -1,4 +1,4 @@
-// A small XML reader and writer for OOXML parts. No DOM, so it runs in Node and in workers.
+// A small XML reader and writer for OOXML and ODF parts. No DOM, so it runs in Node and in workers.
 // Element names are rewritten to a canonical prefix per namespace ("w:p" whatever prefix the file used).
 // DOCTYPE declarations are skipped and custom entities are never expanded.
 
@@ -37,6 +37,14 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
   "http://www.w3.org/2000/svg": "svg",
   "http://www.w3.org/1999/xlink": "xlink",
   "http://schemas.openxmlformats.org/package/2006/content-types": "ct",
+  "urn:oasis:names:tc:opendocument:xmlns:office:1.0": "office",
+  "urn:oasis:names:tc:opendocument:xmlns:text:1.0": "text",
+  "urn:oasis:names:tc:opendocument:xmlns:table:1.0": "table",
+  "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0": "draw",
+  "urn:oasis:names:tc:opendocument:xmlns:style:1.0": "style",
+  "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0": "fo",
+  "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0": "svg",
+  "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0": "manifest",
 };
 
 /** Deeper nesting than any real document part; the walkers that read the tree recurse once per level. */
@@ -59,6 +67,13 @@ interface OpenElement {
   rawAttrs: [string, string][];
   scope: Scope;
   children: XmlNode[];
+}
+
+/** The text of an XML file: UTF-8, or UTF-16 with a byte order mark. */
+export function decodeXmlBytes(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
+  return new TextDecoder("utf-8").decode(bytes);
 }
 
 /** Parses an XML document and returns its root element. */

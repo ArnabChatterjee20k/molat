@@ -7,6 +7,7 @@ import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
+import { columnTwips, headingLevel, pictureExtent, pictureSize } from "../writing.ts";
 import {
   contentTypesXml,
   indentStep,
@@ -362,26 +363,6 @@ function endsInTable(xml: string): boolean {
   return end >= 8 && xml.startsWith("</w:tbl>", end - 8);
 }
 
-/**
- * A picture's size in EMUs, finite and at least 1: scaled down, keeping its shape, to the page's text width and height.
- * Sizes are divided before they are multiplied, so huge ones never overflow to Infinity.
- */
-function pictureExtent(width: number, height: number): { cx: number; cy: number } {
-  let w = Math.min(width, Number.MAX_VALUE);
-  let h = Math.min(height, Number.MAX_VALUE);
-  if (w > maxImageWidth) {
-    h *= maxImageWidth / w;
-    w = maxImageWidth;
-  }
-  if (h > maxImageHeight) {
-    w *= maxImageHeight / h;
-    h = maxImageHeight;
-  }
-  return { cx: Math.max(1, Math.round(w * emuPerPixel)), cy: Math.max(1, Math.round(h * emuPerPixel)) };
-}
-
-const isPositiveSize = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
-
 function nextRelId(ctx: ExportContext): string {
   return `rId${ctx.relationships.length + 1}`;
 }
@@ -513,28 +494,10 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
   }
 }
 
-/** Width of the text area of the pages we write, in twips. Columns without a width share what the others leave. */
-const textWidthTwips = 9360;
-const twipsPerPixel = 15;
-/** Narrowest a column without a width may be made, in twips. */
-const minColumnTwips = 720;
-
 function allCellBlocks(table: Block): Block[] {
   const blocks: Block[] = [];
   for (const row of table.children ?? []) for (const cell of row.children ?? []) blocks.push(...(cell.children ?? []));
   return blocks;
-}
-
-/** Column widths in twips: a column's own width, or an equal share of what the text area has left. */
-function columnTwips(grid: TableGrid): number[] {
-  const own = Array.from({ length: grid.columnCount }, (_, index): number | null => {
-    const width = grid.columns[index]?.attrs?.width;
-    return typeof width === "number" && width > 0 ? Math.max(1, Math.round(width * twipsPerPixel)) : null;
-  });
-  const fixed = own.reduce<number>((sum, width) => sum + (width ?? 0), 0);
-  const autoCount = own.filter((width) => width === null).length;
-  const share = autoCount > 0 ? Math.max(minColumnTwips, Math.floor((textWidthTwips - fixed) / autoCount)) : 0;
-  return own.map((width) => width ?? share);
 }
 
 const tableBorder = { "w:val": "single", "w:sz": 4, "w:space": 0, "w:color": "auto" } as const;
@@ -603,11 +566,6 @@ function tableXml(table: Block, ctx: ExportContext): string | null {
 function customBlockInlines(block: Block, ctx: ExportContext): readonly Inline[] | null {
   const definition = ctx.customBlocks.get(block.type);
   return definition ? textFormOf(definition, block) : null;
-}
-
-function headingLevel(block: Pick<Block, "attrs">): number {
-  const level = block.attrs?.level;
-  return typeof level === "number" && level >= 1 && level <= 6 ? Math.floor(level) : 1;
 }
 
 function listKindOf(type: string): ListKind {
@@ -984,23 +942,7 @@ function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
   const src = typeof attrs.src === "string" ? attrs.src : "";
   const part = src ? ctx.images.get(src) : undefined;
   if (!part) return "";
-  const natural = ctx.imagePixelSizes.get(src) ?? null;
-  const ownWidth = isPositiveSize(attrs.width) ? attrs.width : undefined;
-  const ownHeight = isPositiveSize(attrs.height) ? attrs.height : undefined;
-  const naturalWidth = natural && isPositiveSize(natural.width) ? natural.width : undefined;
-  const naturalHeight = natural && isPositiveSize(natural.height) ? natural.height : undefined;
-  let width: number;
-  let height: number;
-  if (ownWidth === undefined && ownHeight === undefined) {
-    width = naturalWidth ?? 300;
-    height = naturalHeight ?? 150;
-  } else if (ownWidth === undefined) {
-    height = ownHeight!;
-    width = naturalWidth && naturalHeight ? height * (naturalWidth / naturalHeight) : height;
-  } else {
-    width = ownWidth;
-    height = ownHeight ?? (naturalWidth && naturalHeight ? width * (naturalHeight / naturalWidth) : width);
-  }
+  const { width, height } = pictureSize(block, ctx.imagePixelSizes.get(src) ?? null);
   const { cx, cy } = pictureExtent(width, height);
   const alt = typeof attrs.alt === "string" ? attrs.alt : undefined;
   const id = ++ctx.drawingCount;
