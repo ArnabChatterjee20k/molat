@@ -1,11 +1,12 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isMediaType, isReviewId, isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, BlockSuggestion, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { withoutBlockSuggestions } from "./block-suggestion.ts";
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
 import { own } from "./own.ts";
+import { append } from "./append.ts";
 
 export interface Draft {
   type: string;
@@ -30,10 +31,11 @@ export interface ReadOptions {
   /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 256 KiB: larger documents should be read in parts, or off the main thread with a larger limit. */
   readonly maxLength?: number;
   /**
-   * Markdown only: the most parsing work to accept, as estimated by one pass over the text (lines, line starts that
-   * are not plain text, and emphasis, link, table and tag delimiters). More is a `too_large` error. Default 120000, about
-   * 150 ms of parsing on a development machine; a 70 KB document with a link or emphasis every few words is under it.
-   * Raise it for input you read off the main thread.
+   * The most parsing work to accept. More is a `too_large` error. For Markdown it is estimated by one pass over the
+   * text (lines, line starts that are not plain text, and emphasis, link, table and tag delimiters); default 120000,
+   * about 150 ms of parsing on a development machine; a 70 KB document with a link or emphasis every few words is
+   * under it. For HTML it is the number of elements (each with the marks around it), attributes, comments and pieces of
+   * text, and there is no default: set it along with a larger `maxLength`. Raise it for input you read off the main thread.
    */
   readonly maxWork?: number;
   /**
@@ -285,7 +287,7 @@ function withReviewMarksChecked(drafts: readonly Draft[], keep: boolean): void {
         return marks.length ? ({ ...rest, marks } as Inline) : (rest as Inline);
       });
     }
-    if (draft.children) stack.push(...draft.children);
+    if (draft.children) append(stack, draft.children);
   }
 }
 
@@ -331,40 +333,135 @@ function assignReadIds(drafts: Draft[], used: Set<string>): void {
  * (null inside a block of unknown type, which holds whatever it holds). A block of a type the schema
  * doesn't know fits anywhere, as the engine has it.
  */
-function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
+function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, schema: SchemaSpec, seen?: FittedBlocks): Draft[] {
   const result: Draft[] = [];
   for (const read of drafts) {
     const draft = read.asText && !fitsSchema(read, allowed, schema) ? { ...read.asText, ...(read.id !== undefined ? { id: read.id } : {}), ...(read.suggestion ? { suggestion: read.suggestion } : {}) } : read;
-    for (const fitted of fitBlock(draft, allowed, schema)) {
-      if (allowed === null || allowed.includes(fitted.type) || !own(schema.blocks, fitted.type)) {
-        result.push(fitted);
-        continue;
-      }
-      const wrappers = wrappersOf(fitted.type, allowed, schema);
-      const wrapper = wrappers.find((type) => !lacksAttr(undefined, own(schema.blocks, type)?.attrs));
-      if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, allowed, schema));
-      // Only a container that itself lacks an attr can hold it: used, so the text stays and loading the document names the block.
-      else if (wrappers[0] && !hasPlace(fitted, allowed, schema)) result.push({ type: wrappers[0], children: [fitted] });
-      else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
-      else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {
-        result.push({ ...fitted, type: schema.defaultBlock, attrs: {}, content: fitInlines(fitted.content, own(schema.blocks, schema.defaultBlock)!, schema) });
-      }
-    }
+    if (isUnwrapped(draft, allowed, schema)) append(result, fitBlocks(draft.children!, allowed, schema, seen));
+    else for (const fitted of fitBlock(draft, allowed, schema, seen)) place(fitted, allowed, schema, result);
   }
   return result;
 }
 
-/** The containers among `allowed` that can hold a block of `type`. */
-function wrappersOf(type: string, allowed: readonly string[], schema: SchemaSpec): string[] {
-  return allowed.filter((name) => own(schema.blocks, name)?.kind === "container" && own(schema.blocks, name)?.children?.includes(type));
+/**
+ * Whether what a draft holds takes its place because no parent here can hold it. Known before it is fitted, so what it holds is
+ * fitted for where it goes: made to fit the draft first, it could be in containers that have no place here, and be lost with them.
+ */
+function isUnwrapped(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): boolean {
+  if (!draft.children || hasUnsafeUrl(draft.attrs) || own(schema.blocks, draft.type)?.kind !== "container") return false;
+  const way = wayInto(draft.type, allowed, schema);
+  return !way.isAccepted && way.wrapper === undefined;
 }
+
+/**
+ * Adds a fitted draft to `into`, a list where `allowed` are the types accepted: as it is, wrapped, as what it holds, or as a
+ * default block. Nothing is fitted again here: that would double the work at each level of nesting.
+ */
+function place(fitted: Draft, allowed: readonly string[] | null, schema: SchemaSpec, into: Draft[]): void {
+  // One that was kept for its content in the parent it was fitted for can give way in this one.
+  if (fitted.children && givesWay(fitted, allowed, schema)) {
+    for (const child of fitted.children) place(child, allowed, schema, into);
+    return;
+  }
+  const way = wayInto(fitted.type, allowed, schema);
+  if (way.isAccepted) into.push(fitted);
+  else if (way.wrapper) {
+    const children: Draft[] = [];
+    place(fitted, own(schema.blocks, way.wrapper)!.children!, schema, children);
+    into.push({ type: way.wrapper, children });
+  } else if (fitted.children) for (const child of fitted.children) place(child, allowed, schema, into);
+  else if (fitted.content && way.takesDefaultBlock) into.push(asDefaultBlock(fitted, schema));
+  // Nothing here takes it, even wrapped once: the containers it needs are added, so its text stays.
+  else if (!fitted.content || fitted.content.length > 0) {
+    const containers = way.containers ?? (fitted.content ? wayInto(schema.defaultBlock, allowed, schema).containers : undefined);
+    if (!containers) return;
+    let block = way.containers ? fitted : asDefaultBlock(fitted, schema);
+    for (let i = containers.length - 1; i >= 0; i--) block = { type: containers[i]!, children: [block] };
+    into.push(block);
+  }
+}
+
+/** Whether a fitted block that lacks an attr and says nothing else holds only what has a place where `allowed` are accepted. */
+function givesWay(fitted: Draft, allowed: readonly string[] | null, schema: SchemaSpec): boolean {
+  if (fitted.attrs || fitted.extra || !lacksAttr(undefined, own(schema.blocks, fitted.type)?.attrs)) return false;
+  return (fitted.children ?? []).every((child) => hasPlace(child, allowed, schema) || givesWay(child, allowed, schema));
+}
+
+/** How a block of one type gets into a parent. */
+interface WayInto {
+  /** The parent takes it as it is. */
+  readonly isAccepted: boolean;
+  /** The first container the parent accepts that can hold it. */
+  readonly wrapper: string | undefined;
+  /** The fewest containers, outermost first, that get it in: ones that lack no attr they require, or else any. */
+  readonly containers: readonly string[] | undefined;
+  /** Whether one of those lacks an attr: loading the document names it. */
+  readonly isLacking: boolean;
+  /** Whether its text can be a default block there. */
+  readonly takesDefaultBlock: boolean;
+}
+
+/** Each schema's ways in, by the types a parent accepts and the block's type: asked for each block at each level it moves through. */
+const waysInto = new WeakMap<SchemaSpec, Map<readonly string[] | null, Map<string, WayInto>>>();
+
+/** How a block of `type` gets into a parent that accepts `allowed` (null: anything). */
+function wayInto(type: string, allowed: readonly string[] | null, schema: SchemaSpec): WayInto {
+  let byParent = waysInto.get(schema);
+  if (!byParent) waysInto.set(schema, (byParent = new Map()));
+  let byType = byParent.get(allowed);
+  if (!byType) byParent.set(allowed, (byType = new Map()));
+  let way = byType.get(type);
+  if (way) return way;
+  // Not remembered: a document can name any number of types the schema doesn't know.
+  if (!own(schema.blocks, type)) return anyWay;
+  const wrappers = (allowed ?? []).filter((name) => own(schema.blocks, name)?.kind === "container" && own(schema.blocks, name)?.children?.includes(type));
+  const isLacking = (name: string): boolean => lacksAttr(undefined, own(schema.blocks, name)?.attrs);
+  const complete = containersFor(type, allowed ?? noTypes, schema, (name) => !isLacking(name));
+  way = {
+    isAccepted: allowed === null || allowed.includes(type),
+    wrapper: wrappers.find((name) => !isLacking(name)),
+    containers: complete ?? containersFor(type, allowed ?? noTypes, schema, () => true),
+    isLacking: !complete,
+    takesDefaultBlock: allowed !== null && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text",
+  };
+  byType.set(type, way);
+  return way;
+}
+
+/** The shortest way down from `allowed` to a container that takes `type`, through containers that pass `isUsable`. */
+function containersFor(type: string, allowed: readonly string[], schema: SchemaSpec, isUsable: (name: string) => boolean): string[] | undefined {
+  const outer = new Map<string, string | undefined>();
+  for (const name of allowed) if (isUsable(name)) outer.set(name, undefined);
+  // A Map also visits what is added while it is read, so this goes level by level.
+  for (const name of outer.keys()) {
+    const spec = own(schema.blocks, name);
+    if (spec?.kind !== "container") continue;
+    if (spec.children?.includes(type)) {
+      const path: string[] = [];
+      for (let at: string | undefined = name; at !== undefined; at = outer.get(at)) path.unshift(at);
+      return path;
+    }
+    for (const child of spec.children ?? noTypes) if (!outer.has(child) && isUsable(child)) outer.set(child, name);
+  }
+  return undefined;
+}
+
+/** A text block's text as a block of the default type. */
+function asDefaultBlock(block: Draft, schema: SchemaSpec): Draft {
+  return { ...block, type: schema.defaultBlock, attrs: {}, content: fitInlines(block.content!, own(schema.blocks, schema.defaultBlock)!, schema) };
+}
+
+/** A block of a type the schema doesn't know goes anywhere. */
+const anyWay: WayInto = { isAccepted: true, wrapper: undefined, containers: undefined, isLacking: false, takesDefaultBlock: false };
+
+const hasWay = (way: WayInto): boolean => way.isAccepted || way.containers !== undefined;
 
 /** Whether a fitted draft can go where `allowed` are the types accepted, as it is, wrapped or as a default block, with nothing it says lost. */
 function hasPlace(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): boolean {
-  if (allowed === null || allowed.includes(draft.type) || !own(schema.blocks, draft.type)) return true;
-  if (wrappersOf(draft.type, allowed, schema).some((type) => !lacksAttr(undefined, own(schema.blocks, type)?.attrs))) return true;
-  if (!draft.content) return false;
-  return draft.content.length === 0 || (allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text");
+  const way = wayInto(draft.type, allowed, schema);
+  if (way.isAccepted || way.wrapper !== undefined) return true;
+  if (draft.children) return false;
+  return draft.content?.length === 0 || (draft.content !== undefined && way.takesDefaultBlock) || (way.containers !== undefined && !way.isLacking);
 }
 
 /**
@@ -381,10 +478,37 @@ function fitsSchema(draft: Draft, allowed: readonly string[] | null, schema: Sch
   return Object.entries(draft.attrs ?? {}).every(([name, value]) => isJson(value) && (own(spec.attrs, name)?.validate?.(value) ?? true));
 }
 
+/**
+ * What the blocks inside one that lacks an attr were made into, by what their parent accepts. They are fitted for its parent
+ * and, when they have no place there, for the block itself; without this, that would double the work at each level.
+ */
+type FittedBlocks = Map<Draft, Map<readonly string[] | null, Draft[]>>;
+
 /** One draft made to fit the schema, in a parent that accepts `allowed` (null: anything); zero or several drafts when its type had to be dropped or unwrapped. */
-function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
+function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec, seen?: FittedBlocks): Draft[] {
+  if (!seen || !draft.children) return fitBlockOnce(draft, allowed, schema, seen);
+  let byParent = seen.get(draft);
+  if (!byParent) seen.set(draft, (byParent = new Map()));
+  let fitted = byParent.get(allowed);
+  if (!fitted) byParent.set(allowed, (fitted = fitBlockOnce(draft, allowed, schema, seen)));
+  return fitted;
+}
+
+/** What a block, or what is in it where it is unwrapped, is made into in a parent that accepts `allowed`: not placed yet, so what has no place can still be seen. */
+function fitHeld(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec, seen: FittedBlocks | undefined): Draft[] {
+  if (!isUnwrapped(draft, allowed, schema)) return fitBlock(draft, allowed, schema, seen);
+  return draft.children!.flatMap((child) => fitHeld(child, allowed, schema, seen));
+}
+
+function fitBlockOnce(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec, seen: FittedBlocks | undefined): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
-  if (hasUnsafeUrl(draft.attrs)) return [];
+  if (hasUnsafeUrl(draft.attrs)) {
+    const caption = draft.type === "image" || isMediaType(draft.type) ? own(draft.attrs, "caption") : undefined;
+    if (typeof caption !== "string" || !caption.trim()) return [];
+    // An image, a video, a sound or a file we refuse still leaves its caption.
+    const held = fitBlock({ type: schema.defaultBlock, content: [{ text: caption }] }, allowed, schema);
+    return held.every((child) => hasPlace(child, allowed, schema)) ? held : [];
+  }
   const spec = own(schema.blocks, draft.type);
   const fitted: Draft = { type: draft.type };
   if (draft.id !== undefined) fitted.id = draft.id;
@@ -394,23 +518,25 @@ function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: Schem
   if (attrs) fitted.attrs = attrs;
   if (spec && !attrs && !fitted.extra && lacksAttr(attrs, spec.attrs)) {
     // The engine refuses such a block, and it says nothing: what it holds takes its place. One with other attrs or
-    // `extra`, or whose content the parent can't take, is kept, so nothing is lost unseen: loading the document says what is wrong.
+    // `extra`, or that can hold text the parent can't, is kept, so nothing is lost unseen: loading the document says what is wrong.
+    if (draft.children) seen ??= new Map();
     const held = draft.children
-      ? draft.children.flatMap((child) => fitBlock(child, allowed, schema))
+      ? draft.children.flatMap((child) => fitHeld(child, allowed, schema, seen))
       : draft.content && draft.type !== schema.defaultBlock ? fitBlock({ type: schema.defaultBlock, content: draft.content }, allowed, schema) : [];
-    if (held.every((child) => hasPlace(child, allowed, schema))) return held;
+    const takesText = spec.kind === "text" || hasWay(wayInto(schema.defaultBlock, spec.children ?? noTypes, schema));
+    if (!takesText || held.every((child) => hasPlace(child, allowed, schema))) return held;
   }
   if (!spec) {
     // A type the schema doesn't know is kept as it is, in the shape it was read in.
     if (draft.content) fitted.content = fitInlines(draft.content, anyContent, schema);
-    else if (draft.children) fitted.children = fitBlocks(draft.children, null, schema);
+    else if (draft.children) fitted.children = fitBlocks(draft.children, null, schema, seen);
     return [fitted];
   }
   if (spec.kind === "text") {
     fitted.content = fitInlines(draft.content ?? textOf(draft.children ?? [], spec, schema), spec, schema);
   } else if (spec.kind === "container") {
     const children = draft.children ?? (draft.content ? [{ type: schema.defaultBlock, content: draft.content }] : []);
-    fitted.children = fitBlocks(children, spec.children ?? [], schema);
+    fitted.children = fitBlocks(children, spec.children ?? noTypes, schema, seen);
     if (fitted.children.length === 0) {
       if (!spec.children?.includes(schema.defaultBlock)) return [];
       fitted.children = fitBlocks([{ type: schema.defaultBlock, content: [] }], spec.children, schema);
@@ -418,6 +544,9 @@ function fitBlock(draft: Draft, allowed: readonly string[] | null, schema: Schem
   }
   return [fitted];
 }
+
+/** What a container that names no children accepts. */
+const noTypes: readonly string[] = [];
 
 /** What a block of unknown type may hold: any marks and atoms. */
 const anyContent: BlockSpec = { kind: "text" };
@@ -499,7 +628,8 @@ function markOrderOf(schema: SchemaSpec): ReadonlyMap<string, number> {
 /**
  * Marks that fit, known types in schema order, then types the schema doesn't know (kept, as many as
  * there are). Of two known marks of one type, the inner (later) one wins unless the type allows
- * overlap; a mark excluded by one already kept is dropped, and so is one the block doesn't allow.
+ * overlap. Of two types that exclude each other, the inner one wins too, so code in bold text stays
+ * code. A mark the block doesn't allow is dropped.
  */
 function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): Mark[] {
   if (marks.length === 0) return [];
@@ -512,11 +642,12 @@ function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): 
     if (spec !== anyContent && lacksAttr(attrs, markSpec?.attrs)) continue;
     const fitted = withExtra<Mark>(attrs ? { type: m.type, attrs } : { type: m.type }, m.extra);
     const sameType = byType.get(m.type) ?? [];
+    byType.delete(m.type); // Set again below, so the types stay ordered by their innermost mark.
     byType.set(m.type, !markSpec || markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);
   }
   const kept: Mark[] = [];
   const rank = (type: string): number => order.get(type) ?? order.size;
-  for (const type of [...byType.keys()].sort((a, b) => rank(a) - rank(b))) {
+  for (const type of [...byType.keys()].reverse()) {
     for (const m of byType.get(type)!) {
       const clashes = kept.some((k) => own(schema.marks, k.type)?.excludes?.includes(m.type) || own(schema.marks, m.type)?.excludes?.includes(k.type));
       if (!clashes && !kept.some((k) => markKey(k) === markKey(m))) kept.push(m);

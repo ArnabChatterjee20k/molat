@@ -112,8 +112,10 @@ test("pastes plain text with line breaks as blocks", async ({ page }) => {
   });
   expect(await docText(page)).toBe("oA\nBne\ntwo");
   expect(await domBlocks(page)).toEqual(["oA", "Bne", "two"]);
-  // The engine has no "paste" command yet (#38), so the view inserts the lines itself; packages/view tests the command path.
-  expect((await commands(page)).slice(-3)).toEqual([{ command: "insertText", args: { text: "A" } }, { command: "splitBlock" }, { command: "insertText", args: { text: "B" } }]);
+  // One command, so one undo takes the paste back.
+  expect((await commands(page)).slice(-1)).toEqual([{ command: "insertText", args: { text: "A\nB" } }]);
+  await page.keyboard.press("ControlOrMeta+z");
+  expect(await docText(page)).toBe("one\ntwo");
 });
 
 test("'> ' starts a quote with a line beside it, and Enter twice leaves it", async ({ page }) => {
@@ -131,7 +133,36 @@ test("'> ' starts a quote with a line beside it, and Enter twice leaves it", asy
   expect(await docText(page)).toContain("After");
 });
 
+test("a page's own quote style wins over the view's, though it comes first", async ({ page }) => {
+  await page.evaluate(() => {
+    const own = document.createElement("style");
+    own.textContent = "blockquote { border-left: 7px solid red; padding-left: 33px; margin: 0 5px; }";
+    document.head.prepend(own);
+  });
+  await select(page, ["p2", 3]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("> Said once");
+  const quote = page.locator("#editor blockquote");
+  await expect(quote).toHaveText("Said once");
+  await expect(quote).toHaveCSS("border-left-width", "7px");
+  await expect(quote).toHaveCSS("padding-left", "33px");
+  await expect(quote).toHaveCSS("margin-left", "5px");
+});
+
 for (const name of ["editing.html?doc=plain", "offline.html"]) {
+  test(`tab-separated text pastes as a table on ${name.split("?")[0]}`, async ({ page, context, browserName, inputMode: mode }) => {
+    test.skip(browserName !== "chromium", "Only Chromium lets tests write the system clipboard");
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto(`/${name}${name.includes("?") ? "&" : "?"}input=${mode}`);
+    await page.locator("#editor p").last().click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => navigator.clipboard.writeText("Name\tPrice\nTea\t3"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(page.locator("#editor table tr")).toHaveCount(2);
+    await expect(page.locator("#editor table").locator("td, th")).toHaveText(["Name", "Price", "Tea", "3"]);
+  });
+
   test(`a paste from a web page keeps its headings, lists and bold on ${name.split("?")[0]}`, async ({ page, context, browserName, inputMode: mode }) => {
     test.skip(browserName !== "chromium", "Only Chromium lets tests write the system clipboard");
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);

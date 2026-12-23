@@ -208,3 +208,34 @@ test("fits a phone, with long names on more lines", async ({ page }) => {
   const name = (await shown(page, "list").locator(".molat-file-name").boundingBox())!;
   expect(name.x + name.width).toBeLessThan(box.x + box.width);
 });
+
+test("in a table cell each opens its own options with Alt+F10", async ({ page }) => {
+  for (const id of ["clip", "sound", "list"]) {
+    await page.evaluate((id) => {
+      const editor = window.molatDemo.a;
+      const { blocks } = editor.doc;
+      const index = blocks.findIndex((block) => block.id === id);
+      const cell = { id: `${id}-cell`, type: "table_cell", children: [blocks[index]!] };
+      const table = { id: `${id}-table`, type: "table", children: [{ id: `${id}-row`, type: "table_row", children: [cell] }] };
+      editor.apply({ ops: [{ type: "remove_block", blockId: id }, { type: "insert_block", parentId: null, index, block: table }], actor: editor.actor });
+      (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
+      editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "blocks", blockIds: [id] } });
+    }, id);
+    await shown(page, id).scrollIntoViewIfNeeded();
+    await expect(pane(page).getByRole("button", { name: / options$/ }).last()).toBeVisible();
+    await page.keyboard.press("Alt+F10");
+    await expect(page.getByRole("menuitem", { name: "Replace" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menuitem", { name: "Replace" })).toBeHidden();
+  }
+});
+
+test("a file's button is inside its line, not in the margin", async ({ page }) => {
+  await shown(page, "list").locator(".molat-file-name").click();
+  const button = pane(page).getByRole("button", { name: "File options" });
+  await expect(button).toBeVisible();
+  const line = (await shown(page, "list").locator(".molat-file").boundingBox())!;
+  const box = (await button.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(line.x + line.width);
+  expect(Math.abs(box.y + box.height / 2 - line.y - line.height / 2)).toBeLessThan(2);
+});

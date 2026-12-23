@@ -5,9 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Molat playground: your own backend</title>
     <style>
-      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: #1a1a1a; }
-      header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: #666; }
-      molat-editor { display: block; border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; min-height: 240px; }
+      :root { color-scheme: light dark; --page-text: light-dark(#1c1c1e, #ececf0); --page-muted: light-dark(#6b6b72, #9a9aa3); --page-bg: light-dark(#ffffff, #151518); --pane-border: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.16)); }
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: var(--page-text); background: var(--page-bg); }
+      header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: var(--page-muted); }
+      molat-editor { display: block; border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 240px; }
       molat-editor:focus-within { border-color: #888; }
       [hidden] { display: none !important; }
     </style>

@@ -1,10 +1,11 @@
 // Anthropic Messages API over plain fetch.
 // Docs: https://platform.claude.com/docs/en/build-with-claude/streaming
 
+import { cachedTokens } from "./cached-tokens.ts";
 import { ModelProviderError } from "./errors.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
-import { guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
+import { errorField, errorText, guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
 
 export const anthropicDefaultModel = "claude-opus-5-5";
 const apiVersion = "2026-10-21";
@@ -165,7 +166,7 @@ async function* translate(events: AsyncIterable<ServerSentEvent>, apiKey: string
         throw new ModelProviderError({
           code: event.error?.type === "overloaded_error" ? "overloaded" : "stream_error",
           provider: name,
-          message: redact(`${event.error?.type ?? "error"}: ${event.error?.message ?? "unknown error"}`, apiKey),
+          message: errorText(`${errorField(event.error?.type, "error")}: ${errorField(event.error?.message, "unknown error")}`, (text) => redact(text, apiKey)),
         });
       default:
         // ping and event types added later are ignored, as the docs ask.
@@ -190,5 +191,6 @@ function usageEvent(usage: AnthropicUsage): ModelEvent {
     // Cache writes and reads are input tokens too; budgets count them.
     inputTokens: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0),
     outputTokens: usage.output_tokens ?? 0,
+    ...cachedTokens(usage.cache_read_input_tokens, usage.cache_creation_input_tokens),
   };
 }

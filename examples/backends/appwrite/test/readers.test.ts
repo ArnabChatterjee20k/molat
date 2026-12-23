@@ -1,15 +1,13 @@
 // The readers of rows any editor can write straight through Appwrite's API, on the worst input we could think of:
 // each finishes within the time budget and answers "not this" (undefined, which the adapters report as `invalid`).
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../../test-support/time-budget.ts";
 import { fromBase64 } from "../src/base64.ts";
 import { parseJson } from "../src/json.ts";
 
 function timed(read: () => unknown): { value: unknown; ms: number } {
   read(); // warm-up
-  const start = performance.now();
-  const value = read();
-  return { value, ms: performance.now() - start };
+  return timeFastest(read);
 }
 
 describe("readers of untrusted rows", () => {

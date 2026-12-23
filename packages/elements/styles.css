@@ -48,6 +48,8 @@ molat-link-popover,
 molat-comment-popover,
 molat-chart-panel,
 molat-slash-menu,
+molat-emoji-menu,
+molat-mention-menu,
 molat-suggestion-card,
 molat-table-menu,
 molat-table-picker {
@@ -267,6 +269,15 @@ molat-toolbar .molat-bar {
   font-weight: 400;
 }
 
+/* What sort of change it is, in the backend's words. */
+.molat-suggestion-kind,
+.molat-suggestions-kind {
+  color: var(--molat-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .molat-suggestion-deleted,
 .molat-suggestions-panel del {
   color: var(--molat-deletion-color);
@@ -330,6 +341,7 @@ molat-toolbar .molat-bar {
 
 .molat-suggestions-header,
 .molat-suggestions-author-row,
+.molat-suggestions-kind-row,
 .molat-suggestions-item,
 .molat-suggestions-block-heading {
   display: flex;
@@ -355,6 +367,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-suggestions-authors,
+.molat-suggestions-kinds,
 .molat-suggestions-blocks,
 .molat-suggestions-items {
   margin: 0;
@@ -362,11 +375,20 @@ molat-toolbar .molat-bar {
   list-style: none;
 }
 
-.molat-suggestions-author-row {
+.molat-suggestions-author-row,
+.molat-suggestions-kind-row {
   padding: 2px 0;
 }
 
-.molat-suggestions-author-name {
+.molat-suggestions-kinds-heading {
+  margin: 8px 0 2px;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.molat-suggestions-author-name,
+.molat-suggestions-kind-name {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -420,6 +442,7 @@ molat-toolbar .molat-bar {
   color: var(--molat-text-muted);
 }
 
+.molat-suggestions-more-kinds,
 .molat-suggestions-empty {
   margin: 0;
   color: var(--molat-text-muted);
@@ -492,7 +515,7 @@ molat-toolbar .molat-bar {
 
 .molat-history-connector {
   grid-column: 1;
-  grid-row: 2 / span 2;
+  grid-row: 2 / span 3;
   justify-self: center;
   width: 1px;
   background: var(--molat-border);
@@ -525,6 +548,55 @@ molat-toolbar .molat-bar {
   grid-column: 3;
   grid-row: 1 / span 3;
   align-self: start;
+}
+
+.molat-history-changes {
+  grid-column: 2 / -1;
+  grid-row: 4;
+  min-width: 0;
+}
+
+.molat-history-changes-button {
+  margin-left: -8px;
+  color: var(--molat-text-muted);
+}
+
+.molat-history-changes-status {
+  margin: 4px 0;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+}
+
+.molat-history-changes-status:empty {
+  display: none;
+}
+
+.molat-history-changes-list {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.molat-history-change-label {
+  display: block;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+}
+
+.molat-history-change-text {
+  overflow-wrap: anywhere;
+}
+
+.molat-history-change-text del {
+  color: var(--molat-deletion-color);
+  background: var(--molat-deletion-background);
+}
+
+.molat-history-change-text ins {
+  color: var(--molat-insertion-color);
+  background: var(--molat-insertion-background);
 }
 
 .molat-history-backdrop {
@@ -574,6 +646,88 @@ molat-toolbar .molat-bar {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
+}
+
+/* Find bar: has room of its own above the text, so it covers no match in the first lines, which can't scroll clear of it.
+   It stays in sight while the page scrolls, and never animates. */
+
+molat-find-bar {
+  display: block;
+  position: sticky;
+  top: var(--molat-find-bar-top, 8px);
+  z-index: 10;
+  /* Clicks beside the bar reach the text under it. */
+  pointer-events: none;
+}
+
+.molat-find-bar {
+  box-sizing: border-box;
+  width: 440px;
+  max-width: calc(100% - 16px);
+  margin-block-end: 8px;
+  margin-inline: auto 8px;
+  padding: 4px;
+  pointer-events: auto;
+}
+
+.molat-find-bar[hidden],
+.molat-find-row[hidden],
+.molat-find-bar ui-toggle[hidden],
+.molat-find-message:empty {
+  display: none;
+}
+
+.molat-find-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.molat-find-replace {
+  margin-top: 4px;
+  /* The field starts below the one above it. */
+  padding-inline-start: 30px;
+}
+
+.molat-find-input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--molat-hover);
+  color: inherit;
+  font: 400 13px/1 var(--molat-font);
+}
+
+.molat-find-input:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -1px;
+}
+
+.molat-find-count {
+  min-width: 64px;
+  padding: 0 6px;
+  color: var(--molat-text-muted);
+  font-weight: 400;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+.molat-find-count[data-none] {
+  color: var(--molat-danger);
+}
+
+.molat-find-message {
+  margin: 0;
+  padding: 6px 8px 4px;
+  color: var(--molat-text-muted);
+  font-weight: 400;
+  font-size: 12px;
 }
 
 /* Link popover */
@@ -837,6 +991,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-chart-error,
+.molat-chart-origin,
 .molat-chart-note {
   margin: 0;
   font-weight: 400;
@@ -847,11 +1002,12 @@ molat-toolbar .molat-bar {
   color: var(--molat-danger);
 }
 
+.molat-chart-origin,
 .molat-chart-note {
   color: var(--molat-text-muted);
 }
 
-.molat-chart-file {
+.molat-chart-file:not([hidden]) {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1157,7 +1313,8 @@ molat-comment-panel {
 /* The Comment button and its separator stay out until comments are set up, and the Link button until there is a link popover. */
 
 [data-comment-control][hidden],
-[data-link-control][hidden] {
+[data-link-control][hidden],
+[data-find-control][hidden] {
   display: none !important;
 }
 
@@ -1284,6 +1441,59 @@ molat-sync-status {
 
 .molat-slash-menu-empty[data-empty] {
   display: block;
+}
+
+/* Emoji and mention menus: the slash menu's look, with the emoji drawn as itself instead of in a box. */
+
+.molat-slash-menu-content .molat-emoji {
+  font: 20px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+
+.molat-caret-menu-content [data-slot="trigger-menu-item-icon"] {
+  border: 0;
+  background: none;
+}
+
+.molat-caret-menu-content .molat-slash-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.molat-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--molat-pressed);
+  color: var(--molat-text);
+}
+
+/* Over the initial, which shows while the picture loads or when it can't. */
+.molat-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.molat-person {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.molat-person-description {
+  overflow: hidden;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The field a slash menu entry asks with (an embed's URL): it follows the menu, so it doesn't animate either. */
@@ -1649,6 +1859,8 @@ molat-editor figure img {
 
 .molat-slide-body {
   --molat-chart-data-display: none;
+  /* Comments are for the people writing: the audience sees plain text. */
+  --molat-comment-background: transparent;
 }
 
 .molat-slide-body molat-chart {
@@ -1736,6 +1948,9 @@ molat-editor figure img {
 .molat-slide-body img {
   max-width: 100%;
   max-height: 70cqh;
+  /* A crowded slide lays its content out wider while the height stays capped. */
+  object-fit: contain;
+  object-position: left top;
 }
 
 /* A slide that is only an image shows it as large as the frame allows. */
@@ -2091,6 +2306,97 @@ molat-editor figure img {
 
 molat-editor {
   display: block;
+  /* The other people's carets are placed from here, so they scroll with the text. */
+  position: relative;
+}
+
+/* Where the other people in the document are. A caret never glides: it is where the text says, at once.
+   Their colour is anyone's choice, so it is kept dark enough on a light page and light enough on a dark one. */
+.molat-peers {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  pointer-events: none;
+}
+
+/* Inside @supports for the same reason as the colours at the top. */
+@supports (color: light-dark(#000, #fff)) {
+  .molat-peer,
+  .molat-peer-tint {
+    --molat-peer-shown: light-dark(oklch(from var(--molat-peer-color) min(l, 0.62) c h / 1), oklch(from var(--molat-peer-color) max(l, 0.72) c h / 1));
+    --molat-peer-name-text: light-dark(#fff, #1c1c1e);
+  }
+}
+
+.molat-peer,
+.molat-peer-tint {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.molat-peer[data-away] {
+  visibility: hidden;
+}
+
+.molat-peer::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--molat-peer-shown);
+}
+
+.molat-peer[data-without-caret]::before {
+  content: none;
+}
+
+.molat-peer-tint {
+  box-sizing: border-box;
+  border: 2px solid var(--molat-peer-shown);
+  background: color-mix(in srgb, var(--molat-peer-shown) 15%, transparent);
+}
+
+/* The name comes at once and fades away. */
+.molat-peer-name {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--molat-peer-shown);
+  color: var(--molat-peer-name-text);
+  font: 600 11px/1.3 var(--molat-font);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 150ms var(--molat-ease-out);
+}
+
+.molat-peer-name::before {
+  content: attr(data-name);
+}
+
+.molat-peer[data-name-below] .molat-peer-name {
+  top: 100%;
+  bottom: auto;
+}
+
+.molat-peer[data-named] .molat-peer-name {
+  opacity: 1;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .molat-peer-name {
+    transition: none;
+  }
+}
+
+@media print {
+  .molat-peers {
+    display: none;
+  }
 }
 
 /* Content the schema doesn't know: a quiet, static note below the text box, so appearing or
@@ -2110,6 +2416,53 @@ molat-editor {
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* Why an edit was refused: over the bottom of the visible text, taking no space, so the text never moves.
+   It never animates (a key brings it up), and presses go through it to the text. */
+.molat-refused-edit {
+  position: sticky;
+  bottom: 12px;
+  z-index: 1;
+  height: 0;
+  pointer-events: none;
+}
+
+.molat-refused-edit-message {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  box-shadow: var(--molat-shadow);
+  color: var(--molat-text);
+  font: 13px/1.4 var(--molat-font);
+}
+
+/* What of a paste was left out: kept in sight in a long document until the next edit. No motion. */
+.molat-paste-notice {
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  box-shadow: var(--molat-shadow);
+  color: var(--molat-text);
+  font: 13px/1.4 var(--molat-font);
+}
+
+.molat-paste-notice:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
 }
 
 /* The answer still arriving: the unfinished text and a Cancel button, under the editor. No motion. */

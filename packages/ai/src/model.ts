@@ -56,7 +56,15 @@ export type ModelRequest = {
 };
 
 /** Token counts for one model call so far. Each usage event replaces the previous one. */
-export type TokenUsage = { inputTokens: number; outputTokens: number };
+export type TokenUsage = {
+  /** Every token of the prompt, those read from or written to the provider's cache included. */
+  inputTokens: number;
+  outputTokens: number;
+  /** The part of `inputTokens` read from the cache. Absent when there is none or the provider doesn't say. */
+  cacheReadTokens?: number;
+  /** The part of `inputTokens` written to the cache. Absent when there is none or the provider doesn't say. */
+  cacheWriteTokens?: number;
+};
 
 export type StopReason =
   | "end"

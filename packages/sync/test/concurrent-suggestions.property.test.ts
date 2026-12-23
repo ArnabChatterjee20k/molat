@@ -7,7 +7,7 @@ import { contentText, findBlockSuggestions, findSuggestions, textBlocks, validat
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { Pair } from "./support/editor-pair.ts";
 
-type Command = "insertText" | "splitBlock" | "joinBackward" | "toggleContainer" | "toggleList" | "setBlockType" | "accept" | "reject";
+type Command = "insertText" | "splitBlock" | "joinBackward" | "toggleContainer" | "toggleList" | "setBlockType" | "indent" | "outdent" | "accept" | "reject";
 
 interface Step {
   readonly side: 0 | 1;
@@ -24,11 +24,11 @@ const stepArb: fc.Arbitrary<Step> = fc.record({
   at: fc.nat(20),
   to: fc.nat(20),
   offset: fc.nat(2),
-  command: fc.constantFrom<Command>("insertText", "splitBlock", "splitBlock", "joinBackward", "toggleContainer", "toggleContainer", "toggleContainer", "toggleList", "setBlockType", "accept", "accept", "reject", "reject"),
+  command: fc.constantFrom<Command>("insertText", "splitBlock", "splitBlock", "joinBackward", "toggleContainer", "toggleContainer", "toggleContainer", "toggleList", "setBlockType", "indent", "indent", "outdent", "accept", "accept", "reject", "reject"),
   delivers: fc.constantFrom(0, 0, 0, 1, 50),
 });
 
-type Shape = "text" | "quote" | "list" | "long quote";
+type Shape = "text" | "quote" | "list" | "long quote" | "outline";
 const textOf = (doc: Doc): string => [...textBlocks(doc)].map((block) => contentText(block.content!)).join("");
 const idsOf = (doc: Doc): string[] => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
 
@@ -39,9 +39,22 @@ function build(shapes: readonly Shape[], take: () => string): Block[] {
     if (shape === "text") return p();
     const id = `c${++count}`;
     if (shape === "list") return { id, type: "bullet_list", children: [{ id: `${id}i`, type: "list_item", children: [p()] }] };
+    if (shape === "outline") {
+      const item = (name: string, ...nested: Block[]): Block => ({ id: `${id}${name}`, type: "list_item", children: [p(), ...nested] });
+      return { id, type: "bullet_list", children: [item("a"), item("b", { id: `${id}n`, type: "bullet_list", children: [item("c"), item("d")] })] };
+    }
     return { id, type: "blockquote", children: shape === "quote" ? [p()] : [p(), p()] };
   });
   return [...blocks, { id: "last", type: "paragraph", content: [{ text: take() }] }];
+}
+
+/** The blocks suggested as new or removed, and the empty lines that keep the former place of what was moved. */
+function passingBlocks(blocks: readonly Block[], isFormerPlace = false): string[] {
+  return blocks.flatMap((block) => {
+    const { kind, moved } = block.suggestion ?? {};
+    const holdsPlace = isFormerPlace || moved !== undefined;
+    return [...(holdsPlace || kind === "insert" || kind === "remove" ? [block.id] : []), ...passingBlocks(block.children ?? [], holdsPlace)];
+  });
 }
 
 /** Makes one step; the text it typed, or "" when it typed none or was refused. */
@@ -54,7 +67,7 @@ function make(editor: Editor, step: Step, passing: ReadonlySet<string>, take: ()
   const texts = [...textBlocks(editor.doc)];
   const point = (index: number, offset: number) => ({ blockId: texts[index]!.id, offset: Math.min(offset, contentText(texts[index]!.content!).length) });
   const first = step.at % texts.length;
-  const isRange = step.command === "toggleContainer" || step.command === "toggleList";
+  const isRange = step.command === "toggleContainer" || step.command === "toggleList" || step.command === "indent" || step.command === "outdent";
   const anchor = point(first, step.command === "joinBackward" ? 0 : step.offset);
   const head = isRange ? point(Math.min(first + (step.to % 2), texts.length - 1), step.offset) : anchor;
   if (!editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor, head } }).ok) return "";
@@ -103,7 +116,7 @@ function check(shapes: readonly Shape[], suggests: readonly [boolean, boolean], 
     if (suggests[step.side]) suggested += typed;
     else kept += typed;
     if (step.command === "reject") rejects = true;
-    for (const { editor } of pair.sides) for (const { blockId, kind } of findBlockSuggestions(editor.doc)) if (kind === "insert" || kind === "remove") passing.add(blockId);
+    for (const { editor } of pair.sides) for (const id of passingBlocks(editor.doc.blocks)) passing.add(id);
     for (let i = 0; i < (joins ? Infinity : step.delivers) && pair.isBusy; i++) pair.deliver(picks[(at + i) % Math.max(picks.length, 1)] ?? 0);
   }
   pair.settle();
@@ -127,13 +140,22 @@ describe("two people suggest, edit and resolve at the same time (property)", () 
   it("no text that was there or was typed directly is lost, and suggested text only when it is rejected", () => {
     fc.assert(
       fc.property(
-        fc.array(fc.constantFrom<Shape>("text", "quote", "list", "long quote"), { minLength: 1, maxLength: 3 }),
+        fc.array(fc.constantFrom<Shape>("text", "quote", "list", "long quote", "outline"), { minLength: 1, maxLength: 3 }),
         fc.constantFrom<[boolean, boolean]>([true, true], [true, false]),
         fc.array(stepArb, { maxLength: 8 }),
         fc.array(fc.nat(), { maxLength: 10 }),
         check,
       ),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // Someone types where an item was just moved from, while the move is accepted.
+        examples: [[["outline"], [true, false], [
+          { side: 0, at: 0, to: 1, offset: 0, command: "indent", delivers: 0 },
+          { side: 0, at: 0, to: 0, offset: 0, command: "accept", delivers: 0 },
+          { side: 0, at: 0, to: 0, offset: 0, command: "insertText", delivers: 1 },
+          { side: 1, at: 4, to: 0, offset: 0, command: "insertText", delivers: 0 },
+        ], []]],
+      },
     );
   }, 60_000);
 });

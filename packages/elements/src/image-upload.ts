@@ -204,6 +204,6 @@ export async function sizeLinkedImage(controller: EditorController, blockId: Blo
   if (!size || isReadOnly(controller)) return;
   const block = findBlock(controller.doc, blockId);
   const attrs = block?.attrs;
-  if (!block || block.type !== "image" || !attrs || attrs.src !== src || attrs.width !== undefined || attrs.height !== undefined) return;
+  if (!block || block.type !== "image" || !attrs || attrs.src !== src || attrs.width !== width || attrs.height !== undefined) return;
   controller.apply({ ops: [{ type: "set_block", blockId, attrs: { ...attrs, ...fitWidth(size, width) } }], actor: controller.actor, selectionBefore: controller.selection, addToHistory: false });
 }

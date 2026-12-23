@@ -79,6 +79,17 @@ export function textFromDOM(contentDOM: Node): string {
   return text;
 }
 
+/** The text nodes of a text block's DOM, in order, each with the units it holds: from `from` up to `to`. */
+export function textNodesIn(contentDOM: Node): { readonly node: Text; readonly from: number; readonly to: number }[] {
+  const nodes: { node: Text; from: number; to: number }[] = [];
+  let units = 0;
+  forEachLeaf(contentDOM, (leaf, size) => {
+    if (leaf.nodeType === TEXT_NODE && size > 0) nodes.push({ node: leaf as Text, from: units, to: units + size });
+    units += size;
+  });
+  return nodes;
+}
+
 /** Offset in units of a DOM boundary point inside a text block's contentDOM. */
 export function offsetInBlock(contentDOM: HTMLElement, node: Node, offset: number): number {
   for (let n: Node | null = node; n && n !== contentDOM; n = n.parentNode) {

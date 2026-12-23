@@ -260,7 +260,7 @@ class MarkdownReader {
     const { line, names } = withoutNames(node.mediaLine);
     let drafts: Draft[];
     try {
-      drafts = readHtmlDrafts(line, this.schema, this.budget, false, names !== undefined);
+      drafts = readHtmlDrafts(line, this.schema, this.budget, false, undefined, names !== undefined);
     } catch {
       // Nested too deep to be one: read as any other paragraph.
       return null;

@@ -228,8 +228,17 @@ describe("PPTX export", () => {
       { id: "f", type: "file", attrs: { src: "javascript:alert(1)", name: "a.pdf", size: 2000 } },
     )));
     expect(slidePart(parts, 1)).toMatch(/Video: clip\.mp4.* · Take two.*File: a\.pdf.* · 2 KB/s);
+    expect(JSON.stringify(parts).match(/Take two/g)).toHaveLength(1);
     expect(parts["ppt/slides/_rels/slide1.xml.rels"]).toContain("https://a.b/clip.mp4");
     expect(JSON.stringify(parts)).not.toContain("javascript:");
+  });
+
+  it("writes a video once on a slide of a table and pictures, in the cell or beside them", async () => {
+    const clip = (id: string): Block => ({ id, type: "video", attrs: { src: `https://a.b/${id}.mp4` } });
+    const cell: Block = { id: "cell", type: "table_cell", children: [clip("inside")] };
+    const table: Block = { id: "t", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] };
+    const parts = unzipText(await exportPptx(doc(table, image(pngDataUrl, "dot", 100, 50), clip("beside"))));
+    for (const name of ["inside.mp4", "beside.mp4"]) expect(slidePart(parts, 1).split(`Video: ${name}`)).toHaveLength(2);
   });
 
   it("uses loadImage, keeps pictures inside the slide, and survives a loader that throws", async () => {
@@ -338,7 +347,10 @@ describe("PPTX export", () => {
     };
     const file = await timed("deeply nested", { blocks: [nested] });
     await timed("large", { blocks: many });
-    const slide = slidePart(unzipText(file), 1);
+    // The text goes on over as many slides as it needs.
+    const parts = unzipText(file);
+    const count = Object.keys(parts).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).length;
+    const slide = Array.from({ length: count }, (_, i) => slidePart(parts, i + 1)).join("");
     // Indents stop growing at PowerPoint's nine levels.
     for (const match of slide.matchAll(/marL="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(342900 * 9);
     for (const match of slide.matchAll(/lvl="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(8);

@@ -38,7 +38,7 @@ export interface Editor extends EditorController {
   /**
    * Applies a transaction from another replica, such as the sync binding's onRemoteTransaction,
    * with origin "remote": it may change content the schema doesn't know. Listeners hear it like
-   * any other change.
+   * any other change, with `isRemote`.
    */
   applyRemote(transaction: Transaction): Result<Transaction>;
   /**
@@ -91,13 +91,14 @@ export function createEditor(options: EditorOptions = {}): Editor {
    * Commits a change and tells listeners. A change committed by a listener is applied at once but
    * heard after every listener has heard the change before it, so listeners hear changes in commit order.
    */
-  function commit(previous: EditorState, applied: AppliedTransaction): void {
+  function commit(previous: EditorState, applied: AppliedTransaction, isRemote = false): void {
     state = applied.state;
     undelivered.push({
       transaction: applied.transaction,
       docChanged: applied.state.doc !== previous.doc,
       selectionChanged: !selectionsEqual(applied.state.selection, previous.selection),
       actor: applied.transaction.actor,
+      ...(isRemote ? { isRemote } : {}),
     });
     if (isDelivering) return;
     // A failing listener does not stop the others or undo the change; errors reach the outermost caller afterwards.
@@ -240,7 +241,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
     const result = applyTransaction(previous, transaction, { time: now(), origin, ...(mode ? { suggesting: mode } : {}) });
     if (!result.ok) return result;
     keepTypingRun(mode, result.value.state.doc);
-    commit(previous, result.value);
+    commit(previous, result.value, origin === "remote");
     return ok(result.value.transaction);
   }
 

@@ -52,6 +52,8 @@ The TypeScript doc comments in `packages/backend/src` say the same as these page
 
 [`@molat/backend-conformance`](../../packages/backend-conformance/README.md) runs every rule in these pages as a Vitest test against your adapter. It covers which roles and hooks to provide, which rules a hosted backend has to skip, and how to set timeouts for a backend over the network.
 
+For a demo, a prototype or a test there is a backend that keeps every rule and needs no server: `createMemoryBackend()` from `@molat/backend/memory`. `createMemoryBackend().backend(identity)` gives you documents, updates, presence, comments and suggestion details. It forgets everything when the page or process ends.
+
 ## Numbers the editor uses
 
 | Name | Value | Meaning |

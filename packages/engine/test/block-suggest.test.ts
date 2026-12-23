@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, contentText, hasChangedSinceMarked, wasEmptyWhenMarked, createEditor, createSchema, createState, defaultSchema, defaultSchemaSpec, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
+import { applyOperation, blockHash, contentLength, contentText, hasChangedSinceMarked, wasEmptyWhenMarked, createEditor, createSchema, createState, defaultSchema, defaultSchemaSpec, findBlock, findBlockSuggestions, findPlace, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Attrs, Block, BlockSuggestion, Doc, Editor, Inline, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -76,6 +76,17 @@ describe("block suggestions: reject all gives the original, accept all gives the
     ["<p>ab|</p><p>cd</p>", [["deleteForward"]]],
     ["<p>ab</p><p>c|d</p>", [["deleteBackward"], ["deleteBackward"]]],
     ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["splitBlock"]]],
+    // Delete goes on in the text it suggested joining (#715).
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["deleteForward"]]],
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["deleteForward"], ["insertText", { text: "X" }]]],
+    ["<p>ab|</p><p>c</p><p>de</p>", [["deleteForward"], ["deleteForward"], ["deleteForward"], ["deleteForward"]]],
+    ["<p>ab|</p><p></p><p>de</p>", [["deleteForward"], ["deleteForward"], ["deleteForward"]]],
+    ["<p>ab|</p><hr/><p>cd</p>", [["deleteForward"], ["deleteForward"], ["deleteForward"]]],
+    ["<p>a|b</p><h2>cd</h2>", [["deleteForward"], ["deleteForward"], ["deleteForward"], ["deleteBackward"]]],
+    ["<p>ab|</p><ul><li><p>cd</p></li><li><p>ef</p></li></ul>", [["deleteForward"], ["deleteForward"]]],
+    // And Backspace from that text back into the line it joins.
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["deleteForward"], ["deleteBackward"]]],
+    ["<p>ab</p><p></p><p>|cd</p>", [["deleteBackward"], ["deleteBackward"], ["deleteBackward"]]],
     ["<p>a|b</p>", [["setBlockType", { type: "heading", attrs: { level: 2 } }]]],
     ["<p>a|b</p>", [["setBlockType", { type: "heading", attrs: { level: 2 } }], ["splitBlock"], ["insertText", { text: "x" }]]],
     ["<p>ab</p><p>|cd</p>", [["setBlockType", { type: "heading", attrs: { level: 1 } }], ["deleteBackward"]]],
@@ -102,6 +113,9 @@ describe("block suggestions: reject all gives the original, accept all gives the
     ["<ul><li><p>a|b</p></li></ul>", [["toggleList", { type: "bullet_list" }]]],
     ["<ul><li><p>a|b</p></li><li><p>cd</p></li></ul>", [["splitBlock"], ["insertText", { text: "x" }]]],
     ["<ul><li><p>a|b</p><ul><li><p>cd</p></li></ul></li></ul>", [["splitBlock"]]],
+    ["<tl><ti checked=true><p>|ab</p><tl><ti><p>cd</p></ti></tl></ti></tl>", [["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<tl><ti checked=true><p>a|b</p></ti></tl>", [["deleteBackward"], ["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<tl><ti><p>ef</p></ti><ti checked=true><p>|ab</p></ti></tl>", [["deleteBackward"], ["splitBlock"]]],
     ["<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", [["outdent"]]],
     ["<bq><p>|ab</p><p>cd</p></bq>", [["deleteBackward"]]],
     ["<bq><p>ab</p><p>|</p></bq>", [["splitBlock"], ["insertText", { text: "x" }]]],
@@ -116,6 +130,47 @@ describe("block suggestions: reject all gives the original, accept all gives the
       expect(suggestionIds(accepted)).toEqual([]);
     });
   }
+
+  it("Delete goes on in text someone else suggested joining, and does nothing more at its end than any Delete there (#715)", () => {
+    const { doc, selection } = parse("<p>ab|</p><p>cd</p>");
+    const theirs = createEditor({ doc, selection: selection!, actor: agent });
+    expectOk(theirs.run("setSuggesting", { on: true }));
+    expectOk(theirs.run("deleteForward"));
+    const mine = createEditor({ doc: theirs.doc, selection: selection!, actor: user });
+    expectOk(mine.run("setSuggesting", { on: true }));
+    expectOk(mine.run("deleteForward"));
+    expectOk(mine.run("deleteForward"));
+    expect(codeOf(mine.run("deleteForward"))).toBe("command_not_applicable");
+    expect(render(resolveAll(mine.doc, true))).toBe("<p>ab</p>");
+    expect(resolveAll(mine.doc, false)).toEqual(doc);
+  });
+
+  it("Backspace at the start of text someone else suggested joining deletes the character before it (#715)", () => {
+    const { doc, selection } = parse("<p>ab</p><p>|cd</p>");
+    const theirs = createEditor({ doc, selection: selection!, actor: agent });
+    expectOk(theirs.run("setSuggesting", { on: true }));
+    expectOk(theirs.run("deleteBackward"));
+    const mine = createEditor({ doc: theirs.doc, selection: selection!, actor: user });
+    expectOk(mine.run("setSuggesting", { on: true }));
+    expectOk(mine.run("deleteBackward"));
+    expect(render(resolveAll(mine.doc, true))).toBe("<p>acd</p>");
+    expect(resolveAll(mine.doc, false)).toEqual(doc);
+  });
+
+  it("Delete goes through thousands of lines suggested to join within the time budget (#715)", () => {
+    const blocks: Block[] = Array.from({ length: 5000 }, (_, i) => ({ id: `b${i}`, type: "paragraph", content: i === 0 || i === 4999 ? [{ text: "x" }] : [], ...(i > 0 ? { suggestion: { kind: "join" as const, suggestion: "s1", author: user } } : {}) }));
+    const { doc } = createState({ doc: { blocks } });
+    const press = () => {
+      const editor = createEditor({ doc, selection: caretAt("b0", 1), actor: user });
+      expectOk(editor.run("setSuggesting", { on: true }));
+      expectOk(editor.run("deleteForward"));
+      return editor;
+    };
+    press(); // warm-up
+    const { ms, value } = timeFastest(press);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(value.selection).toMatchObject({ head: { blockId: "b4999", offset: 1 } });
+  });
 
   it("a paste of several blocks", () => {
     const blocks = [
@@ -687,6 +742,44 @@ describe("resolving block suggestions one at a time", () => {
 });
 
 describe("text joined into a suggested new block is never removed with it", () => {
+  for (const [name, before] of [
+    ["the first item", "<tl><ti checked=true><p>|ab</p></ti></tl>"],
+    ["an item between others", "<tl><ti><p>ef</p></ti><ti checked=true><p>|ab</p></ti><ti checked=true><p>gh</p></ti></tl>"],
+    ["a nested item", "<tl><ti><p>ef</p><tl><ti checked=true><p>|ab</p></ti></tl></ti></tl>"],
+    ["an item with a nested list", "<tl><ti><p>ef</p></ti><ti checked=true><p>|ab</p><tl><ti><p>cd</p></ti></tl></ti></tl>"],
+  ] as const) {
+    for (const isSuggesting of [true, false]) {
+      it(`Backspace after Enter at the start of ${name}, ticked, gives the list and the tick back (${isSuggesting ? "suggesting" : "directly"}) (#850)`, () => {
+        const editor = editorOn(before);
+        expectOk(editor.run("setSuggesting", { on: isSuggesting }));
+        const original = editor.doc;
+        expectOk(editor.run("splitBlock"));
+        expect(render(resolveAll(editor.doc, false))).toBe(render(isSuggesting ? original : editor.doc));
+        const empty = editor.doc;
+        expectOk(editor.run("deleteBackward"));
+        expect(render(editor.doc)).toBe(render(original));
+        expect(editor.selection).toMatchObject({ head: { offset: 0 } });
+        // Delete in the empty item above does the same.
+        const line = [...textBlocks(empty)].find((block) => contentLength(block.content!) === 0)!.id;
+        const above = createEditor({ doc: empty, selection: caretAt(line, 0), actor: user, now: () => 0 });
+        expectOk(above.run("setSuggesting", { on: isSuggesting }));
+        expectOk(above.run("deleteForward"));
+        expect(render(above.doc)).toBe(render(original));
+      });
+    }
+  }
+
+  it("Enter at the start of an item someone else suggested to tick still splits it, and rejecting all gives it back (#850)", () => {
+    const editor = editorOn("<tl><ti><p>|ab</p></ti></tl>");
+    const original = editor.doc;
+    expectOk(editor.run("toggleChecked"));
+    const other = createEditor({ doc: editor.doc, selection: editor.selection, actor: { kind: "user", id: "other" }, now: () => 0 });
+    expectOk(other.run("setSuggesting", { on: true }));
+    expectOk(other.run("splitBlock"));
+    expect(render(resolveAll(other.doc, true))).toBe("<tl><ti checked=true><p></p></ti><ti><p>ab</p></ti></tl>");
+    expect(resolveAll(other.doc, false)).toEqual(original);
+  });
+
   it("Backspace after the actor's own suggested empty line takes the line back", () => {
     const editor = editorOn("<p>|ab</p>");
     const original = editor.doc;
@@ -1158,6 +1251,18 @@ describe("a block changed since it was suggested for removal (#722)", () => {
     }
     // A block that held text is still removed, with what was added to it.
     expect(findBlock(resolveAll(edited(marked(nested, "z"), { type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "x" }] }), true), "z")).toBeUndefined();
+  });
+
+  it("accepting a removed range keeps what someone typed since in an empty line it went over, and the end of the range joins that line", () => {
+    const line = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+    const before: Doc = { blocks: [line("a", "aaaa"), line("e", ""), line("z", "zzzz")] };
+    const editor = createEditor({ doc: before, actor: agent, now: () => 0, selection: { kind: "text", anchor: { blockId: "a", offset: 2 }, head: { blockId: "z", offset: 2 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("deleteSelection"));
+    expect(outline(resolveAll(editor.doc, true))).toEqual(["aazz"]);
+    const typed = edited(editor.doc, { type: "insert_inline", blockId: "e", offset: 0, inlines: [{ text: "BO" }] });
+    expect(outline(resolveAll(typed, true))).toEqual(["aa", "BOzz"]);
+    expect(outline(resolveAll(typed, false))).toEqual(["aaaa", "BO", "zzzz"]);
   });
 
   it("reads a large or deeply nested block within the time budget, and after an edit only what changed", () => {

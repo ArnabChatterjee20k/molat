@@ -4,6 +4,11 @@ import { fromHTML, fromTSV } from "@molat/format";
 
 const MAX_LEVELS = 200;
 
+/** Longest HTML read: a few hundred pages from Google Docs or Word, which style every piece of text at length. */
+const MAX_PASTED_LENGTH = 10_000_000;
+/** Most reading work (see ReadOptions.maxWork): several times what the longest documents need, read in about a second at worst. */
+const MAX_PASTE_WORK = 400_000;
+
 /**
  * The blocks pasted HTML stands for, read with the default read options: links and images that
  * aren't safe are dropped, and comment and suggestion marks are dropped with their text kept (a
@@ -13,7 +18,7 @@ const MAX_LEVELS = 200;
  * blocks when it holds nothing, for the same reason.
  */
 export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
-  const result = fromHTML(html, schema, { readsUnknownByTag: true });
+  const result = fromHTML(html, schema, { readsUnknownByTag: true, maxLength: MAX_PASTED_LENGTH, maxWork: MAX_PASTE_WORK });
   if (!result.ok) return null;
   const [first, ...others] = result.value.blocks;
   // HTML with nothing in it reads as one empty line, as a document holds at least one block.
@@ -21,11 +26,17 @@ export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaS
   return isNothing ? [] : withoutUnknownNames(result.value.blocks, schema);
 }
 
-/** The blocks of pasted plain text that holds a tab-separated table (see `fromTSV`). Null when it holds none, or one too large, so the view pastes it line by line. */
+/** The blocks of pasted plain text that holds a tab-separated table (see `fromTSV`). Null when it holds none, so the view pastes it line by line; throws when the table is too large, so the person is told too. */
 export function readPastedText(text: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
   if (!text.includes("\t") || !has(schema.blocks, "table")) return null;
   const result = fromTSV(text, schema, { maxLength: MAX_INSERT_TEXT });
-  if (!result.ok || !result.value.blocks.some((block) => block.type === "table")) return null;
+  if (!result.ok) {
+    // Too large. Its first lines tell a table, whose loss the person should hear of, from long indented text.
+    const start = fromTSV(text.split("\n", 100).join("\n"), schema);
+    if (start.ok && !start.value.blocks.some((block) => block.type === "table")) return null;
+    throw new Error(result.error.message);
+  }
+  if (!result.value.blocks.some((block) => block.type === "table")) return null;
   return withoutUnknownNames(result.value.blocks, schema);
 }
 

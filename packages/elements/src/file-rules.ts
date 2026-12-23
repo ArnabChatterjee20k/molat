@@ -41,6 +41,6 @@ export const mediaRules: Readonly<Record<MediaType, FileRule>> = {
 
 /** The blocks that show a file someone links or uploads, by type. */
 export const fileRules: ReadonlyMap<string, FileRule> = new Map([
-  ["image", { accept: imageFileTypes, maxBytes: maxImageFileBytes, uploadLabel: "Upload an image", messages: imageFileMessages, outdated: { width: null, height: null } }],
+  ["image", { accept: imageFileTypes, maxBytes: maxImageFileBytes, uploadLabel: "Upload an image", messages: imageFileMessages, outdated: { height: null } }],
   ...Object.entries(mediaRules),
 ]);

@@ -78,6 +78,11 @@ describe("from elsewhere", () => {
   test.each<[string, string, unknown[]]>([
     ["a player with sources", `<video controls autoplay loop><source src="data:text/html,x"><source src="a.webm" type="video/webm"><p>No video here</p></video>`, [["video", { src: "a.webm" }]]],
     ["a player in a figure", `<figure class="wp-block-video"><video controls src="a.mp4"></video><figcaption>By <b>Ana</b></figcaption></figure>`, [["video", { src: "a.mp4", caption: "By Ana" }]]],
+    ["a caption with a link", `<figure><video src="a.mp4"></video><figcaption>By <a href="https://a.b">Ana</a></figcaption></figure>`, [["video", { src: "a.mp4" }], ["paragraph", "By Ana"]]],
+    ["a caption with something other than text in it", `<figure><audio src="a.mp3"></audio><figcaption>By <span data-atom="stamp">x</span></figcaption></figure>`, [["audio", { src: "a.mp3" }], ["paragraph", "By ?"]]],
+    ["a second caption", `<figure><figure><a href="r.pdf" download>r.pdf</a><figcaption>Inner</figcaption></figure><figcaption>Outer</figcaption></figure>`, [["file", { src: "r.pdf", caption: "Inner" }], ["paragraph", "Outer"]]],
+    ["a refused address with a caption", `<figure><video src="javascript:alert(1)"></video><figcaption>Kept</figcaption></figure>`, [["paragraph", "Kept"]]],
+    ["a refused address in our own attrs", `<figure data-type="video" data-attrs='{"src":"javascript:alert(1)"}'><video src="a.mp4"></video><figcaption>Kept</figcaption></figure>`, [["paragraph", "Kept"]]],
     ["a player in a paragraph", `<p>Listen: <audio src="a.mp3" title="Talk"></audio> twice</p>`, [["paragraph", "Listen:"], ["audio", { src: "a.mp3", name: "Talk" }], ["paragraph", "twice"]]],
     ["a file alone", `<p> <a class="x" href="r.pdf" download="Report.pdf">Get <b>it</b></a> </p>`, [["file", { src: "r.pdf", name: "Report.pdf" }]]],
     ["a file named by its text", `<div><a href="/f?id=3" download>The report</a></div>`, [["file", { src: "/f?id=3", name: "The report" }]]],
