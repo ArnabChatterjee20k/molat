@@ -255,6 +255,13 @@ describe("commands (property)", () => {
     toggleContainer: () => ({ type: "blockquote" }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
     replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),
+    moveContent: (r, doc) => {
+      const point = () => {
+        const block = r.pick(allBlocks(doc).filter((candidate) => candidate.content));
+        return { blockId: block.id, offset: r.int(length(block)) };
+      };
+      return { anchor: point(), head: point(), to: point(), isCopy: r.chance(0.3) };
+    },
     insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
     acceptSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
     rejectSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),

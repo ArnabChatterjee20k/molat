@@ -39,6 +39,13 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
   replaceText: (r, doc) => ({ ranges: findText(doc, r.pick(["a", "b", "e", "o"])), text: r.pick(["", "X", "long one"]) }),
+  moveContent: (r, doc) => {
+    const point = () => {
+      const block = r.pick(allBlocks(doc).filter((candidate) => candidate.content));
+      return { blockId: block.id, offset: r.int(length(block)) };
+    };
+    return { anchor: point(), head: point(), to: point(), isCopy: r.chance(0.3) };
+  },
   insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
   acceptSuggestion: () => ({ suggestion: "s1" }),

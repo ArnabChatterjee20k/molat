@@ -1,10 +1,10 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
-import { mountView, type EditorView, type ViewOptions } from "@molat/view";
+import { mountView, type AuthorNames, type EditorView, type ViewOptions } from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
 import { pasteSchema, readPastedHtml, readPastedText } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
-import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts";
+import { startShowing, stopShowing, tellAnswersChange } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 import { trackInput } from "./input-modality.ts";
 import { listenForCommentShortcut } from "./comment-shortcut.ts";
@@ -132,6 +132,7 @@ export class MolatEditor extends ElementBase {
   #isLocked = false;
   #assets: ImageUploader | null = null;
   #documentId = "";
+  #authorNames: AuthorNames | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
   /** The schema the mounted view reads the document with; the notice uses the same one. */
@@ -341,6 +342,28 @@ export class MolatEditor extends ElementBase {
     this.#assets = assets ?? null;
   }
 
+  /**
+   * Finds the name people know an author by, such as `(author) => users.get(author.id)?.name`. Suggestions and comments
+   * then show that name, here and in the cards and panels with this editor's controller; an author it has no name for
+   * shows by id. It answers at once: set it again (the same function will do) when it knows more names.
+   */
+  get authorNames(): AuthorNames | null {
+    return this.#authorNames;
+  }
+
+  set authorNames(names: AuthorNames | null | undefined) {
+    this.#authorNames = names ?? null;
+    if (!this.#view || !this.#controller) return;
+    this.#view.setAuthorNames(this.#namesForView());
+    tellAnswersChange(this.#controller);
+  }
+
+  /** A new function each time, so setting the same one again counts as a change. */
+  #namesForView(): AuthorNames | null {
+    const names = this.#authorNames ?? this.#viewOptions.authorNames;
+    return names ? (author) => names(author) : null;
+  }
+
   /** The id of the document shown, passed to `assets` with each upload. */
   get documentId(): string {
     return this.#documentId;
@@ -357,7 +380,7 @@ export class MolatEditor extends ElementBase {
 
   connectedCallback(): void {
     trackInput();
-    adoptEarlyProperties(this, ["viewOptions", "readOnly", "isLocked", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
+    adoptEarlyProperties(this, ["viewOptions", "readOnly", "isLocked", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId", "authorNames"]);
     if (!this.#hasConnected) {
       // The schema is in now, whatever order a framework set things in: load the last doc or value.
       this.#hasConnected = true;
@@ -409,7 +432,7 @@ export class MolatEditor extends ElementBase {
 
   #followReadOnly(): void {
     this.#view?.setReadOnly(this.#isReadOnlyAsked());
-    if (this.#controller) tellReadOnlyChange(this.#controller);
+    if (this.#controller) tellAnswersChange(this.#controller);
   }
 
   /** `isLocked` and `viewOptions.readOnly` ask for it too, whatever the attribute says. */
@@ -521,7 +544,8 @@ export class MolatEditor extends ElementBase {
       readPastedText: withSchema.readPastedText ?? ((text) => readPastedText(text, schemaOfPastes())),
     };
     this.#viewSchema = schema;
-    this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked() });
+    const names = this.#namesForView();
+    this.#view = mountView(surface, controller, { ...options, readOnly: this.#isReadOnlyAsked(), ...(names ? { authorNames: names } : {}) });
     // Menus given this controller measure and focus through this view, whoever made the controller.
     startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
