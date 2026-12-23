@@ -266,6 +266,15 @@ molat-toolbar .molat-bar {
   font-weight: 400;
 }
 
+/* What sort of change it is, in the backend's words. */
+.molat-suggestion-kind,
+.molat-suggestions-kind {
+  color: var(--molat-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
 .molat-suggestion-deleted,
 .molat-suggestions-panel del {
   color: var(--molat-deletion-color);
@@ -329,6 +338,7 @@ molat-toolbar .molat-bar {
 
 .molat-suggestions-header,
 .molat-suggestions-author-row,
+.molat-suggestions-kind-row,
 .molat-suggestions-item,
 .molat-suggestions-block-heading {
   display: flex;
@@ -354,6 +364,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-suggestions-authors,
+.molat-suggestions-kinds,
 .molat-suggestions-blocks,
 .molat-suggestions-items {
   margin: 0;
@@ -361,11 +372,20 @@ molat-toolbar .molat-bar {
   list-style: none;
 }
 
-.molat-suggestions-author-row {
+.molat-suggestions-author-row,
+.molat-suggestions-kind-row {
   padding: 2px 0;
 }
 
-.molat-suggestions-author-name {
+.molat-suggestions-kinds-heading {
+  margin: 8px 0 2px;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.molat-suggestions-author-name,
+.molat-suggestions-kind-name {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;

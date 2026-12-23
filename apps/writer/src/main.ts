@@ -2,12 +2,12 @@
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { MolatEditor, MolatLinkPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
-import { blockHash, contentText, createBlockId, createEditor, findBlock, findSuggestions, textBlocks } from "@molat/engine";
+import { blockHash, contentText, createBlockId, createEditor, findBlock, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
 import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
-import { applyCheckEdits, checkKinds, checkLimits, kindLabels, parseCheckResult, type CheckKind } from "./check-result.ts";
+import { applyCheckEdits, checkLimits, kindLabels, parseCheckResult } from "./check-result.ts";
 import { startSuggestedReplacement } from "./replace-stream.ts";
 import { truncateUnits } from "./plain-text.ts";
 import { learnSkill } from "./brand-voice.ts";
@@ -59,27 +59,29 @@ const byId = <T extends HTMLElement>(id: string): T => document.getElementById(i
 byId<MolatToolbar>("toolbar").controller = editor;
 byId<MolatLinkPopover>("links").controller = editor;
 byId<MolatTableMenu>("table-menu").controller = editor;
-byId<MolatSuggestionsPanel>("panel").controller = editor;
+const panel = byId<MolatSuggestionsPanel>("panel");
+panel.controller = editor;
 const streamStatus = byId<MolatStreamStatus>("stream-status");
 streamStatus.controller = editor;
 const briefField = byId<HTMLTextAreaElement>("brief");
 const statusLine = byId("status");
 const cancelButton = byId<HTMLButtonElement>("cancel");
-const kindsList = byId("kinds");
 
-// What a suggestion carries beside the document (its reason and other wordings) lives in the memory backend.
+// What a suggestion carries beside the document (its kind, reason and other wordings) lives in the memory backend.
 const store = createMemoryBackend().backend({ actor: you }).suggestionDetails!;
 const card = byId<MolatSuggestionCard>("card");
 card.controller = editor;
 card.details = (id) => store.get(documentId, id);
 
-/** The kind of each suggestion the check made, for "accept all grammar fixes". */
-const kindOfSuggestion = new Map<string, CheckKind>();
+/** Gives the panel the stored kinds, for "accept all grammar fixes". */
+async function showKinds(): Promise<void> {
+  const stored = await store.list(documentId);
+  panel.kinds = new Map(stored.flatMap(({ suggestion, kind }) => (kind === undefined ? [] : [[suggestion, kind] as const])));
+}
 
 const changes: Window["molatWriter"]["changes"] = [];
 editor.subscribe((change) => {
   if (changes.length < 10_000) changes.push({ actor: change.actor, docChanged: change.docChanged });
-  if (change.docChanged) drawKinds();
 });
 
 // ---- The model. The key is only in this variable: never stored, never logged.
@@ -348,10 +350,9 @@ async function runCheck(): Promise<void> {
         const outcome = await applyCheckEdits(editor, parsed.value.edits, {
           actor,
           shown,
-          saveDetails: (suggestion, details) => store.put(documentId, suggestion, details),
+          saveDetails: (suggestion, { kind, ...details }) => store.put(documentId, suggestion, { ...details, kind: kindLabels[kind] }),
         });
-        for (const { suggestion, edit } of outcome.applied) kindOfSuggestion.set(suggestion, edit.kind);
-        drawKinds();
+        await showKinds();
         const skipped = outcome.skipped.length + parsed.value.dropped;
         const count = outcome.applied.length;
         message = `Checked the ${scope}: ${count} suggestion${count === 1 ? "" : "s"}${skipped > 0 ? `, ${skipped} skipped (the words were not found once, or the text changed)` : ""}.${skillNote(on)}`;
@@ -363,54 +364,6 @@ async function runCheck(): Promise<void> {
     end(message);
   }
 }
-
-// ---- Suggestions by kind: accept or reject every one of a kind in one step.
-
-function suggestionsOfKind(kind: CheckKind): string[] {
-  return findSuggestions(editor.doc).filter((suggestion) => kindOfSuggestion.get(suggestion.id) === kind).map((suggestion) => suggestion.id);
-}
-
-function drawKinds(): void {
-  // One pass over the suggestions, whatever the number of kinds.
-  const counts = new Map<CheckKind, number>();
-  for (const suggestion of findSuggestions(editor.doc)) {
-    const kind = kindOfSuggestion.get(suggestion.id);
-    if (kind !== undefined) counts.set(kind, (counts.get(kind) ?? 0) + 1);
-  }
-  const rows: HTMLElement[] = [];
-  for (const kind of checkKinds) {
-    const count = counts.get(kind) ?? 0;
-    if (count === 0) continue;
-    const row = document.createElement("li");
-    row.className = "kind-row";
-    const name = document.createElement("span");
-    name.textContent = `${kindLabels[kind]} (${count})`;
-    row.append(name);
-    for (const action of ["accept", "reject"] as const) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "molat-button";
-      button.dataset.kind = kind;
-      button.dataset.action = action;
-      button.textContent = action === "accept" ? "Accept all" : "Reject all";
-      button.setAttribute("aria-label", `${action === "accept" ? "Accept" : "Reject"} all ${kindLabels[kind].toLowerCase()}`);
-      button.addEventListener("mousedown", (event) => event.preventDefault());
-      row.append(button);
-    }
-    rows.push(row);
-  }
-  kindsList.replaceChildren(...rows);
-  kindsList.parentElement!.hidden = rows.length === 0;
-}
-
-kindsList.addEventListener("click", (event) => {
-  const button = (event.target as Element).closest<HTMLButtonElement>("button[data-kind]");
-  if (!button) return;
-  const ids = suggestionsOfKind(button.dataset.kind as CheckKind);
-  if (ids.length === 0) return;
-  editor.run(button.dataset.action === "accept" ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
-  element.view?.focus();
-});
 
 // ---- Buttons and keys.
 
@@ -437,4 +390,3 @@ window.molatWriter = {
   useModel: (model) => void (testModel = model),
   skills,
 };
-drawKinds();

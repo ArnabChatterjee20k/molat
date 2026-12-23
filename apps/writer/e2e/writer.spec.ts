@@ -76,13 +76,15 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
   await expect(surface.locator("ins")).toHaveCount(6);
   await expect(surface.locator("del").first()).toHaveCSS("text-decoration-line", /line-through/);
   await expect(page.locator("molat-suggestions-panel")).toContainText("Suggestions (6)");
-  // The suggestions are grouped by kind in the side panel.
-  await expect(page.locator("#kinds")).toContainText("Grammar (2)");
+  // The panel counts the suggestions of each kind.
+  const kinds = page.getByRole("list", { name: "By kind" });
+  await expect(kinds).toContainText("Grammar (2)");
 
   // Hovering a suggestion opens its card: who, why, and other wordings.
   await surface.locator("ins", { hasText: /^use$/ }).hover();
   await expect(card).toBeVisible();
-  await expect(card).toContainText("Clearer: The plain word is easier to read.");
+  await expect(card.locator(".molat-suggestion-kind")).toHaveText("Clearer");
+  await expect(card.locator(".molat-suggestion-reason")).toHaveText("The plain word is easier to read.");
   await expect(card.getByRole("button", { name: /keep/ })).toBeVisible();
   await expect(card.getByRole("button", { name: /work from/ })).toBeVisible();
 
@@ -103,14 +105,14 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
   await expect(surface.locator("ins")).toHaveCount(2);
   await expect(surface.locator('[data-block-id]', { hasText: "there are many teams" })).toHaveCount(1);
   await expect(surface.locator('[data-block-id]', { hasText: "Your changes are never lost" })).toHaveCount(1);
-  await expect(page.locator("#kinds")).not.toContainText("Grammar");
+  await expect(kinds).not.toContainText("Grammar");
 
   // Undo takes back the accept-all as one step: both grammar suggestions are pending again.
   await page.evaluate(() => document.querySelector<HTMLElement>(".molat-editor-surface")!.focus());
   await page.keyboard.press("Control+z");
   await expect(surface.locator("ins")).toHaveCount(4);
   await expect(surface.locator("del", { hasText: "Your changes is never lost" })).toHaveCount(1);
-  await expect(page.locator("#kinds")).toContainText("Grammar (2)");
+  await expect(kinds).toContainText("Grammar (2)");
 
   // By keyboard: show the first suggestion from the panel, then accept it with Mod+Alt+Enter.
   await page.locator('molat-suggestions-panel [data-action="show"]').first().click();

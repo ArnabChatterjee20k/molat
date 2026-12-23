@@ -4,7 +4,7 @@ import { appendBlockChanges } from "./suggestion-changes.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { focusText } from "./shown-views.ts";
-import { authorLabel, changeOf, groupedByBlock, isSameAuthor, shortened, startOf, suggestionsIn, type PendingSuggestion } from "./suggestion-reading.ts";
+import { authorLabel, changeOf, groupedByBlock, isSameAuthor, kindLabel, shortened, startOf, suggestionsIn, type PendingSuggestion } from "./suggestion-reading.ts";
 import { isReadOnly, runEdit } from "./read-only.ts";
 
 /** One block's suggestions as they are listed. */
@@ -23,9 +23,13 @@ const BLOCK_HEADING_LENGTH = 48;
  * starts in with a count for each block. A suggestion that only adds, removes or changes blocks is
  * listed too, in words. "Accept all" and "Reject all" (and the same for each
  * author) resolve what they cover in one transaction, so one undo takes it back. Pressing a
- * suggestion puts the caret at its start.
+ * suggestion puts the caret at its start. Set `kinds` to show each suggestion's kind, and to accept or
+ * reject every suggestion of a kind at once.
  */
 export class MolatSuggestionsPanel extends EditorElement {
+  protected static override readonly earlyProperties: readonly string[] = ["controller", "kinds"];
+
+  #kinds: ReadonlyMap<string, string> | null = null;
   /** The suggestions the list was last drawn from. */
   #drawnFrom: unknown = null;
   /** Whether the list was drawn with its buttons disabled. */
@@ -37,6 +41,26 @@ export class MolatSuggestionsPanel extends EditorElement {
   /** Whether a press on one of the list's buttons is resolving suggestions right now. */
   #isResolving = false;
   #list!: HTMLElement;
+
+  /**
+   * The kind of each suggestion that has one, by suggestion id (the `kind` of `@molat/backend`'s suggestion
+   * details). Set it again after it changes, even when it is the same map. Without it nothing is grouped by kind.
+   */
+  get kinds(): ReadonlyMap<string, string> | null {
+    return this.#kinds;
+  }
+
+  set kinds(kinds: ReadonlyMap<string, string> | null) {
+    this.#kinds = kinds;
+    this.#drawnFrom = null;
+    this.#seenDoc = null;
+    if (this.controller && this.isConnected) this.update(this.controller);
+  }
+
+  /** What a suggestion's kind is shown and grouped as, or null when it has none. */
+  #kindOf(suggestion: PendingSuggestion): string | null {
+    return kindLabel(this.#kinds?.get(suggestion.id));
+  }
 
   protected build(): void {
     setMarkup(this, `
@@ -123,6 +147,21 @@ export class MolatSuggestionsPanel extends EditorElement {
       byAuthor.append(row);
     }
 
+    // One row per kind, in the order the kinds first appear in the document.
+    const kinds = new Map<string, number>();
+    for (const suggestion of suggestions) {
+      const kind = this.#kindOf(suggestion);
+      if (kind) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    }
+    const byKind = make("ul", "molat-suggestions-kinds");
+    byKind.setAttribute("aria-label", "By kind");
+    for (const [kind, count] of kinds) {
+      const row = make("li", "molat-suggestions-kind-row");
+      row.setAttribute("data-kind", kind);
+      row.append(make("span", "molat-suggestions-kind-name", `${kind} (${count})`), button("Accept", "accept-kind", { "aria-label": `Accept all ${kind} suggestions` }), button("Reject", "reject-kind", { "aria-label": `Reject all ${kind} suggestions` }));
+      byKind.append(row);
+    }
+
     const drawBlock = (blockId: string, group: readonly PendingSuggestion[]): HTMLElement => {
       const item = make("li", "molat-suggestions-block");
       item.setAttribute("data-block", blockId);
@@ -137,6 +176,8 @@ export class MolatSuggestionsPanel extends EditorElement {
         show.setAttribute("type", "button");
         show.setAttribute("data-action", "show");
         show.append(make("span", "molat-suggestions-by", authorLabel(suggestion.author)));
+        const kind = this.#kindOf(suggestion);
+        if (kind) show.append(make("span", "molat-suggestions-kind", kind));
         if (deleted) show.append(make("del", "molat-suggestion-deleted", shortened(deleted, 80)));
         if (inserted) show.append(make("ins", "molat-suggestion-inserted", shortened(inserted, 80)));
         appendBlockChanges(show, doc, suggestion);
@@ -149,7 +190,7 @@ export class MolatSuggestionsPanel extends EditorElement {
     const listed = new Map<string, ListedBlock>();
     for (const group of groupedByBlock(suggestions)) {
       const last = this.#listed.get(group.blockId);
-      const sources = sourcesOf(doc, group.blockId, group.suggestions);
+      const sources = [...sourcesOf(doc, group.blockId, group.suggestions), ...group.suggestions.map((suggestion) => this.#kindOf(suggestion))];
       let element = last?.element;
       let html = last?.html;
       if (!last || !isSameList(last.sources, sources)) {
@@ -163,7 +204,7 @@ export class MolatSuggestionsPanel extends EditorElement {
       listed.set(group.blockId, { element: element!, html: html!, sources });
     }
     this.#listed = listed;
-    this.#show([header, byAuthor], [...listed.values()].map((block) => block.element));
+    this.#show(kinds.size > 0 ? [header, byAuthor, make("h3", "molat-suggestions-kinds-heading", "By kind"), byKind] : [header, byAuthor], [...listed.values()].map((block) => block.element));
   }
 
   /**
@@ -195,7 +236,7 @@ export class MolatSuggestionsPanel extends EditorElement {
     const now = new Map([...this.#list.querySelectorAll<HTMLElement>("button[data-action]:not([disabled])")].map((button) => [keyOf(button), button]));
     const at = before.indexOf(focused);
     // When someone else resolved the suggestions, the next press must not resolve others unasked.
-    const action = this.#isResolving || !focused.closest("[data-suggestion], [data-author]") ? focused.getAttribute("data-action") : "show";
+    const action = this.#isResolving || !focused.closest("[data-suggestion], [data-author], [data-kind]") ? focused.getAttribute("data-action") : "show";
     const inOrder = [...before.keys()].slice(at + 1).concat([...before.keys()].slice(0, at).reverse());
     let next = now.get(keys[at]!);
     for (const index of inOrder) {
@@ -222,7 +263,10 @@ export class MolatSuggestionsPanel extends EditorElement {
     let ids: string[];
     if (action === "accept" || action === "reject") ids = idOfRow ? [idOfRow] : [];
     else if (action === "accept-all" || action === "reject-all") ids = suggestions.map((suggestion) => suggestion.id);
-    else {
+    else if (action === "accept-kind" || action === "reject-kind") {
+      const kind = button.closest("[data-kind]")?.getAttribute("data-kind");
+      ids = suggestions.filter((suggestion) => this.#kindOf(suggestion) === kind).map((suggestion) => suggestion.id);
+    } else {
       const row = button.closest("[data-author]");
       const author = row?.getAttribute("data-author");
       ids = suggestions.filter((suggestion) => authorKey(suggestion.author) === author).map((suggestion) => suggestion.id);
@@ -277,10 +321,10 @@ function authorKey(author: Suggestion["author"]): string {
   return author ? JSON.stringify([author.kind, author.id]) : "";
 }
 
-/** What a button does and to which suggestion or author: the same in a redrawn list. */
+/** What a button does and to which suggestion, author or kind: the same in a redrawn list. */
 function keyOf(button: Element): string {
-  const row = button.closest("[data-suggestion], [data-author]");
-  return `${button.getAttribute("data-action")}|${row?.getAttribute("data-suggestion") ?? ""}|${row?.getAttribute("data-author") ?? ""}`;
+  const row = button.closest("[data-suggestion], [data-author], [data-kind]");
+  return `${button.getAttribute("data-action")}|${row?.getAttribute("data-suggestion") ?? ""}|${row?.getAttribute("data-author") ?? ""}|${row?.getAttribute("data-kind") ?? ""}`;
 }
 
 define("molat-suggestions-panel", MolatSuggestionsPanel);

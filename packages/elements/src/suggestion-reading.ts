@@ -22,6 +22,7 @@ import {
   type Suggestion,
   type TextRange,
 } from "@molat/engine";
+import { suggestionDetailsLimits } from "@molat/backend";
 import { blockTypeName, previousTypeName, textPreview } from "@molat/view";
 import { blockText } from "./doc-reading.ts";
 
@@ -30,6 +31,7 @@ export const MAX_SHOWN_CHARACTERS = 200;
 
 /** What a backend's suggestion details hold, as far as the cards read them. */
 export interface SuggestionDetailsView {
+  readonly kind?: string;
   readonly reason?: string;
   readonly alternatives?: readonly string[];
   readonly skill?: string;
@@ -139,6 +141,11 @@ function readSuggestions(marked: readonly Block[]): readonly PendingSuggestion[]
 /** The text cut to MAX_SHOWN_CHARACTERS, ending in an ellipsis when it was longer. */
 export function shortened(text: string, limit = MAX_SHOWN_CHARACTERS): string {
   return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
+}
+
+/** The label for a suggestion's kind, or null when it has none to show. A backend's word for it is not trusted: it may be any value, or longer than a label. */
+export function kindLabel(kind: unknown): string | null {
+  return typeof kind === "string" ? shortened(kind.slice(0, 1000).replace(/\s+/g, " ").trim(), suggestionDetailsLimits.maxKindChars) || null : null;
 }
 
 /** A short name for an author: the id, with the model of an agent. Never empty. */

@@ -3,7 +3,7 @@
 import { findSuggestions, isTextRun, type Actor, type Block, type Doc, type Mark } from "@molat/engine";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
-import type { MolatEditor, MolatSuggestionCard } from "../src/index.ts";
+import type { MolatEditor, MolatSuggestionCard, MolatSuggestionsPanel } from "../src/index.ts";
 import { suggestionAtCaret } from "../src/suggestion-reading.ts";
 import { button, cleanup, isPressed, mount, settle } from "./dom.ts";
 import { caret, createTestEditor, type TestEditor } from "./editor.ts";
@@ -175,6 +175,24 @@ describe("<molat-suggestion-card>", () => {
     expect(card().querySelector(".molat-suggestion-reason")!.textContent).toBe("Planet is the word the rest of the page uses.");
     expect(card().textContent).toContain("tighten");
     expect([...card().querySelectorAll("[data-alternative]")].map((alternative) => alternative.textContent)).toEqual(["globe", "earth"]);
+  });
+
+  test("shows the kind as a label, as text whatever is in it, and no label when there is none", async () => {
+    const controller = setup(8);
+    const root = await mount(`<molat-suggestion-card></molat-suggestion-card>`, controller);
+    const element = root.querySelector("molat-suggestion-card") as MolatSuggestionCard;
+    const shown = async (kind: unknown) => {
+      element.details = async () => ({ kind, reason: "Because." }) as never;
+      await lookupDone();
+      expect(card().querySelector(".molat-suggestion-reason")!.textContent).toBe("Because.");
+      return card().querySelector(".molat-suggestion-kind")?.textContent ?? null;
+    };
+    expect(await shown("Grammar")).toBe("Grammar");
+    expect(await shown("<img src=x onerror=alert(1)>")).toBe("<img src=x onerror=alert(1)>");
+    expect(card().querySelector("img")).toBeNull();
+    expect(await shown("two\n lines")).toBe("two lines");
+    expect(await shown("k".repeat(300_000))).toBe(`${"k".repeat(63)}…`);
+    for (const kind of [undefined, null, "", " \n ", 7, ["Grammar"], {}]) expect(await shown(kind), JSON.stringify(kind)).toBeNull();
   });
 
   test("shows no reason or alternatives for a suggestion without details, and keeps working when the lookup fails", async () => {
@@ -584,6 +602,99 @@ describe("<molat-suggestions-panel>", () => {
     await settle();
     expect(controller.runs.at(-1)).toEqual({ command: "rejectSuggestions", args: { suggestions: ["s2"] } });
     expect(findSuggestions(controller.doc).map((suggestion) => suggestion.id)).toEqual(["s1", "s3"]);
+  });
+
+  const kindRows = (root: HTMLElement) => [...root.querySelectorAll(".molat-suggestions-kind-name")].map((name) => name.textContent);
+  const labelOf = (root: HTMLElement, suggestion: string) => root.querySelector(`[data-suggestion="${suggestion}"] .molat-suggestions-kind`)?.textContent ?? null;
+  /** The panel, with the kinds it is given: s1 and s3 Grammar, s2 none, and one for a suggestion that is gone. */
+  async function panelWithKinds(controller: TestEditor): Promise<{ root: HTMLElement; panel: MolatSuggestionsPanel; kinds: Map<string, string> }> {
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const panel = root.querySelector("molat-suggestions-panel") as MolatSuggestionsPanel;
+    const kinds = new Map([["s1", "Grammar"], ["s3", "Grammar"], ["gone", "Tone"]]);
+    panel.kinds = kinds;
+    return { root, panel, kinds };
+  }
+
+  test("groups by kind once it is given the kinds: a count for each, and a label on each suggestion", async () => {
+    const controller = setup();
+    const { root, panel, kinds } = await panelWithKinds(controller);
+    expect(kindRows(root)).toEqual(["Grammar (2)"]);
+    expect(root.querySelector(".molat-suggestions-kinds")!.getAttribute("aria-label")).toBe("By kind");
+    expect(root.querySelector(".molat-suggestions-kinds-heading")!.textContent).toBe("By kind");
+    expect(["s1", "s2", "s3"].map((id) => labelOf(root, id))).toEqual(["Grammar", null, "Grammar"]);
+
+    // The same map with another entry, set again: only the block it is in is drawn again.
+    const first = root.querySelector('[data-block="p1"]');
+    kinds.set("s2", "Clearer");
+    panel.kinds = kinds;
+    expect(kindRows(root)).toEqual(["Grammar (2)", "Clearer (1)"]);
+    expect(labelOf(root, "s2")).toBe("Clearer");
+    expect(root.querySelector('[data-block="p1"]')).toBe(first);
+
+    controller.run("acceptSuggestion", { suggestion: "s2" });
+    await settle();
+    expect(kindRows(root)).toEqual(["Grammar (2)"]);
+    panel.kinds = null;
+    expect(kindRows(root)).toEqual([]);
+    expect(root.querySelector(".molat-suggestions-kinds, .molat-suggestions-kinds-heading")).toBeNull();
+    expect(labelOf(root, "s1")).toBeNull();
+  });
+
+  test("accepts or rejects everything of one kind in one undo step", async () => {
+    const controller = setup();
+    const { root } = await panelWithKinds(controller);
+    button(root, "Accept all Grammar suggestions").click();
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "acceptSuggestions", args: { suggestions: ["s1", "s3"] } });
+    expect(kindRows(root)).toEqual([]);
+    expect(controller.run("undo").ok).toBe(true);
+    await settle();
+    expect(kindRows(root)).toEqual(["Grammar (2)"]);
+    button(root, "Reject all Grammar suggestions").click();
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "rejectSuggestions", args: { suggestions: ["s1", "s3"] } });
+    expect(findSuggestions(controller.doc).map((suggestion) => suggestion.id)).toEqual(["s2"]);
+  });
+
+  test("focus on a kind's row stays there when others are resolved, and never goes to another kind's Accept", async () => {
+    const controller = setup();
+    const { root, panel, kinds } = await panelWithKinds(controller);
+    kinds.set("s1", "Clearer");
+    panel.kinds = kinds;
+    button(root, "Accept all Grammar suggestions").focus();
+    controller.run("rejectSuggestion", { suggestion: "s1" });
+    await settle();
+    expect(document.activeElement).toBe(button(root, "Accept all Grammar suggestions"));
+    kinds.set("s2", "Tone");
+    panel.kinds = kinds;
+    expect(document.activeElement).toBe(button(root, "Accept all Grammar suggestions"));
+    controller.run("rejectSuggestion", { suggestion: "s3" });
+    await settle();
+    expect(document.activeElement).toBe(root.querySelector('[data-suggestion="s2"] [data-action="show"]'));
+  });
+
+  test("a kind is shown as text, and one with nothing to show counts as none", async () => {
+    const controller = setup();
+    const { root, panel } = await panelWithKinds(controller);
+    const markup = '"><img src=x onerror=alert(1)>';
+    panel.kinds = new Map<string, unknown>([["s1", markup], ["s2", " \n "], ["s3", 7]]) as never;
+    expect(kindRows(root)).toEqual([`${markup} (1)`]);
+    expect([labelOf(root, "s1"), labelOf(root, "s2"), labelOf(root, "s3")]).toEqual([markup, null, null]);
+    expect(root.querySelector("img")).toBeNull();
+    root.querySelector<HTMLButtonElement>('[data-action="accept-kind"]')!.click();
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "acceptSuggestions", args: { suggestions: ["s1"] } });
+  });
+
+  test("the kinds can be set before the panel has an editor", async () => {
+    const root = document.createElement("div");
+    const panel = document.createElement("molat-suggestions-panel") as MolatSuggestionsPanel;
+    panel.kinds = new Map([["s2", "Clearer"]]);
+    root.append(panel);
+    document.body.append(root);
+    panel.controller = setup();
+    await settle();
+    expect(kindRows(root)).toEqual(["Clearer (1)"]);
   });
 
   test("accepts or rejects one suggestion from its row, and pressing the row moves the caret to it", async () => {

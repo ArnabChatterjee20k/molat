@@ -56,9 +56,6 @@
       aside { display: flex; flex-direction: column; gap: 12px; }
       aside > section { background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; }
       aside h2 { font-size: 14px; margin: 0 0 8px; }
-      #kinds { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-      .kind-row { display: flex; gap: 6px; align-items: center; font-size: 13px; }
-      .kind-row span { flex: 1; }
       .skills-popover { position: fixed; inset: auto; margin: 0; padding: 12px 16px; overflow: auto; color: var(--page-text); background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); font-size: 14px; }
       .skills-popover.is-pointer-open:popover-open { animation: skills-grow 140ms ease-out; }
       @keyframes skills-grow { from { opacity: 0; transform: scale(0.96); } }
@@ -171,10 +168,6 @@
         <molat-suggestion-card id="card"></molat-suggestion-card>
       </div>
       <aside>
-        <section hidden>
-          <h2>By kind</h2>
-          <ul id="kinds"></ul>
-        </section>
         <section>
           <molat-suggestions-panel id="panel" aria-label="Suggestions"></molat-suggestions-panel>
         </section>
