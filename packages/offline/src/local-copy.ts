@@ -9,7 +9,7 @@ import {
   type UpdatesSince,
 } from "@molat/backend";
 import * as Y from "yjs";
-import { clearLocalCopy, defaultDatabaseName, LocalStore, LocalStoreError } from "./local-store.ts";
+import { clearLocalCopy, defaultDatabaseName, LocalStore, LocalStoreError, type CopyState } from "./local-store.ts";
 import { batchUnderLimit, splitUnderLimit } from "./update-batches.ts";
 
 export interface LocalCopyOptions {
@@ -39,6 +39,11 @@ export interface LocalCopyStatus {
   readonly isDiscarded: boolean;
   /** The limit edits are checked against: the last one the backend stated, else `defaultMaxUpdateBytes`. */
   readonly maxUpdateBytes: number;
+  /**
+   * Whether the backend takes this user's edits: as it last said, also in an earlier visit, or as it last answered an
+   * edit. Null when it never said.
+   */
+  readonly canEdit: boolean | null;
   /** The last error from reading or writing the local copy, if any. */
   readonly storageError: Error | null;
 }
@@ -151,6 +156,9 @@ class LocalCopy implements LocalCopyChannel {
   private isSendingStopped: boolean;
   /** The backend refused an update as too large: sending stays stopped even with no update over the local limit queued. */
   private isSendingRefused: boolean;
+  private canEdit: boolean | null;
+  /** What the channel says about access while it is online, or null. A refused edit can know better, until it says more. */
+  private stated: { readonly isReadOnly: boolean } | null = null;
   private isDiscarded = false;
   private isClosed = false;
   private isExportAdvised = false;
@@ -164,7 +172,7 @@ class LocalCopy implements LocalCopyChannel {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryCount = 0;
 
-  constructor(channel: UpdateChannel, store: LocalStore, setup: LocalCopySetup, unsent: UnsentUpdate[], state: { maxUpdateBytes: number | null; isSendingStopped: boolean; isSendingRefused: boolean }) {
+  constructor(channel: UpdateChannel, store: LocalStore, setup: LocalCopySetup, unsent: UnsentUpdate[], state: CopyState) {
     this.channel = channel;
     this.store = store;
     this.setup = setup;
@@ -172,6 +180,7 @@ class LocalCopy implements LocalCopyChannel {
     this.learnedLimit = state.maxUpdateBytes;
     this.isSendingStopped = state.isSendingStopped;
     this.isSendingRefused = state.isSendingRefused;
+    this.canEdit = state.canEdit;
     if (setup.BroadcastClass) {
       try {
         const tabs = new setup.BroadcastClass(`molat-offline-copy/${setup.databaseName}/${setup.documentId}`);
@@ -183,10 +192,12 @@ class LocalCopy implements LocalCopyChannel {
     }
     this.stopWatchingChannel = channel.onStatus((status) => {
       this.limit();
+      this.noteStatedAccess(status);
       this.emitStatus(status);
       if (status.state === "online" && this.unsent.length > 0) void this.flush().catch(() => undefined);
     });
     this.limit();
+    this.noteStatedAccess(channel.status);
     if (channel.status.state === "online" && this.unsent.length > 0) void this.flush().catch(() => undefined);
   }
 
@@ -207,6 +218,7 @@ class LocalCopy implements LocalCopyChannel {
       isExportAdvised: this.isExportAdvised,
       isDiscarded: this.isDiscarded,
       maxUpdateBytes: limit,
+      canEdit: this.canEdit,
       storageError: this.storageError,
     };
   }
@@ -380,6 +392,22 @@ class LocalCopy implements LocalCopyChannel {
     return this.learnedLimit ?? defaultMaxUpdateBytes;
   }
 
+  private noteStatedAccess({ state, isReadOnly, error }: ChannelStatus): void {
+    const stated = state === "online" ? { isReadOnly: isReadOnly === true } : null;
+    // Repeating itself while online is no news: a refused edit since then counts for more.
+    const isNews = stated !== null && this.stated?.isReadOnly !== stated.isReadOnly;
+    this.stated = stated;
+    if (isNews) this.setCanEdit(!stated.isReadOnly);
+    else if (isReadOnly === true || error?.kind === "forbidden") this.setCanEdit(false);
+  }
+
+  private setCanEdit(canEdit: boolean): void {
+    if (this.isClosed || this.canEdit === canEdit) return;
+    this.canEdit = canEdit;
+    this.storeQueue = this.storeQueue.then(() => this.store.saveCopyState({ canEdit })).catch((error) => this.noteStorageError(error));
+    this.emitCopy();
+  }
+
   private overlay(status: ChannelStatus): ChannelStatus {
     const limits = { ...status.limits, maxUpdateBytes: this.limit() };
     return this.isSendingStopped ? { ...status, limits, error: this.stoppedError() } : { ...status, limits };
@@ -447,8 +475,10 @@ class LocalCopy implements LocalCopyChannel {
     } catch (error) {
       const failure = isBackendError(error) ? error : new BackendError("unavailable", "the channel's send failed", { cause: error });
       if (failure.kind === "too-large") await this.stopSending(true);
+      if (failure.kind === "forbidden") this.setCanEdit(false);
       throw failure;
     }
+    if (!this.stated?.isReadOnly) this.setCanEdit(true);
   }
 
   /** Records that the backend saved these updates, and merges saved ones now and then. Errors only show in the status. */
@@ -500,8 +530,11 @@ class LocalCopy implements LocalCopyChannel {
 
   private scheduleRetry(error: unknown): void {
     if (this.isClosed || this.retryTimer !== null || this.unsent.length === 0) return;
-    if (!isBackendError(error) || !retryableKinds.has(error.kind)) return;
-    const delay = error.retryAfterMs ?? Math.min(maxRetryMs, firstRetryMs * 2 ** this.retryCount);
+    if (!isBackendError(error)) return;
+    // Refused by a channel that hasn't said this user may only read: it may not say either when the access is back.
+    const isUnstatedRefusal = error.kind === "forbidden" && this.stated?.isReadOnly === false;
+    if (!isUnstatedRefusal && !retryableKinds.has(error.kind)) return;
+    const delay = error.retryAfterMs ?? (isUnstatedRefusal ? maxRetryMs : Math.min(maxRetryMs, firstRetryMs * 2 ** this.retryCount));
     this.retryCount += 1;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;

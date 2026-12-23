@@ -21,9 +21,13 @@ const recordAnimations = (page: Page) =>
     el.addEventListener("transitionrun", (event) => event.target === el && started.push("transition"));
     (window as unknown as { startedOnSlide: string[] }).startedOnSlide = started;
   });
-/** The animations started since the last call. A frame is drawn first: the browser reports a start when it draws. */
+/**
+ * The animations started since the last call. The browser lists an animation as soon as it applies, and
+ * reports its start one frame after it is ready to play, which is sometimes a frame later than usual.
+ */
 const animations = (page: Page) =>
-  page.evaluate(async () => {
+  slide(page).evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((animation) => animation.ready));
     await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
     return (window as unknown as { startedOnSlide: string[] }).startedOnSlide.splice(0);
   });

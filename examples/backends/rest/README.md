@@ -54,7 +54,7 @@ createRestServer({
 }).listen(8080);
 ```
 
-Then open a document in `<molat-editor>` with `openSaved(backend, documentId, { starter })` from the [editor example](../editor/README.md). It saves, retries and handles conflicts.
+Then open a document in `<molat-editor>` with `connectBackend(backend, documentId, element)`: see [Connect a backend to the editor](../../../docs/backend/connect.md). It saves, retries and handles conflicts.
 
 ## Run the kit
 

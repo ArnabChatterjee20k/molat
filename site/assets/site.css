@@ -53,6 +53,7 @@ button { font: inherit; }
 .tag { font-size: 12px; color: var(--text-86); background: var(--surface-2); border: 1px solid var(--border); border-radius: 9999px; padding: 3px 10px; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 44px; padding: 0 20px; border-radius: 6px; border: 1px solid transparent; background: var(--text); color: var(--bg); text-decoration: none; font: 500 14px var(--sans); cursor: pointer; }
 .button:hover { color: var(--bg); }
+.button-row { display: flex; flex-wrap: wrap; gap: 12px; }
 .button-dark { background: var(--surface-2); border-color: var(--border); color: var(--text); }
 .button-dark:hover { color: var(--text); background: var(--surface-2); }
 .button-ghost { background: transparent; border-color: var(--border); color: var(--text-70); }

@@ -5,7 +5,7 @@ import { createEditor, type Editor } from "@molat/engine";
 import { toMarkdown } from "@molat/format";
 import { latencyReport } from "./latency-report.ts";
 import { lineDiff } from "./line-diff.ts";
-import { enableControls, keepCaretOnPress, oncePerFrame, PageEditor, partOf } from "./page-editor.ts";
+import { enableControls, keepCaretOnPress, oncePerFrame, PageEditor, partOf, setAvailable } from "./page-editor.ts";
 import { recordInLedger } from "./page-ledger.ts";
 
 /** The heading level that starts a slide: the report's headings sit below the page's own. */
@@ -25,6 +25,7 @@ export function mountReport(piece: HTMLElement): void {
   const file = partOf(piece, "[data-file]");
   const readOnlySwitch = partOf(piece, "[data-read-only]");
   const undoButton = partOf(piece, "[data-undo]");
+  const resetButton = partOf(piece, "[data-reset]");
   let editor!: Editor;
   /** The file as it was when the page opened: what a commit would be compared with. */
   let stored = "";
@@ -49,7 +50,8 @@ export function mountReport(piece: HTMLElement): void {
         return line;
       }),
     );
-    undoButton.setAttribute("aria-disabled", String(!editor.can("undo")));
+    setAvailable(undoButton, !shown.element.readOnly && editor.can("undo"));
+    setAvailable(resetButton, !shown.element.readOnly);
   };
   const scheduleDraw = oncePerFrame(draw);
 
@@ -64,10 +66,14 @@ export function mountReport(piece: HTMLElement): void {
   readOnlySwitch.addEventListener("click", () => {
     shown.element.readOnly = !shown.element.readOnly;
     readOnlySwitch.setAttribute("aria-checked", String(shown.element.readOnly));
+    draw();
   });
-  undoButton.addEventListener("click", () => void editor.command("undo"));
-  const resetButton = partOf(piece, "[data-reset]");
+  // Read-only holds for the buttons beside the text as well.
+  undoButton.addEventListener("click", () => {
+    if (!shown.element.readOnly) editor.command("undo");
+  });
   resetButton.addEventListener("click", () => {
+    if (shown.element.readOnly) return;
     start();
     shown.show(editor);
     slides.controller = editor;

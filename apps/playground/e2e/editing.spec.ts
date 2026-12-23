@@ -118,6 +118,40 @@ test("pastes plain text with line breaks as blocks", async ({ page }) => {
   expect(await docText(page)).toBe("one\ntwo");
 });
 
+test("'> ' starts a quote with a line beside it, and Enter twice leaves it", async ({ page }) => {
+  await select(page, ["p2", 3]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("> Said once");
+  const quote = page.locator("#editor blockquote");
+  await expect(quote).toHaveText("Said once");
+  await expect(quote).toHaveCSS("border-left-style", "solid");
+  await expect(quote).toHaveCSS("border-left-width", "3px");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("After");
+  await expect(quote).toHaveText("Said once");
+  expect(await docText(page)).toContain("After");
+});
+
+for (const name of ["editing.html?doc=plain", "offline.html"]) {
+  test(`a paste from a web page keeps its headings, lists and bold on ${name.split("?")[0]}`, async ({ page, context, browserName, inputMode: mode }) => {
+    test.skip(browserName !== "chromium", "Only Chromium lets tests write the system clipboard");
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto(`/${name}${name.includes("?") ? "&" : "?"}input=${mode}`);
+    await page.locator("#editor p").last().click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => {
+      const html = "<h2>Plan</h2><p>Ship <b>soon</b></p><ul><li>First</li><li>Second</li></ul>";
+      return navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([html], { type: "text/html" }), "text/plain": new Blob(["Plan"], { type: "text/plain" }) })]);
+    });
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(page.locator("#editor h2")).toHaveText("Plan");
+    await expect(page.locator("#editor strong")).toHaveText("soon");
+    await expect(page.locator("#editor ul > li")).toHaveText(["First", "Second"]);
+  });
+}
+
 test("pastes from the real clipboard (Chromium)", async ({ page, context, browserName }) => {
   test.skip(browserName !== "chromium", "Only Chromium lets tests write the system clipboard");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -154,4 +188,93 @@ test("a selection extended just before someone else's Enter still covers the sam
   expect(await domSelection(page)).toEqual(expected);
   await page.keyboard.press("Backspace");
   expect(await docText(page)).toBe("o\ntwo");
+});
+
+const wordKeys = { Backspace: "ControlOrMeta+Backspace", Delete: "ControlOrMeta+Delete" } as const;
+
+for (const key of ["Backspace", "Delete"] as const) {
+  test(`while suggesting, each Ctrl+${key} strikes one more word, and accepting gives what the same presses remove directly`, async ({ page, inputMode }) => {
+    // On a Mac these shortcuts delete to the end of the line, and Option deletes a word.
+    test.skip(process.platform === "darwin", "Ctrl deletes a word on Windows and Linux only");
+    const left: Record<string, string[]> = {};
+    for (const isSuggesting of [false, true]) {
+      await openPlain(page, inputMode);
+      await page.evaluate((on) => {
+        window.molat.controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 3, inlines: [{ text: " two, three four five six." }] }], actor: { kind: "user", id: "e2e" } });
+        window.molat.controller.run("setSuggesting", { on });
+      }, isSuggesting);
+      await select(page, ["p1", key === "Backspace" ? 29 : 0]);
+      const seen: string[] = [];
+      for (let press = 0; press < 5; press++) {
+        await page.keyboard.press(wordKeys[key]);
+        seen.push(await page.evaluate(() => {
+          const kept = window.molat.controller.doc.blocks[0]!.content!.filter((inline) => !inline.marks?.some((mark) => mark.type === "deletion"));
+          return kept.map((inline) => ("text" in inline ? inline.text : "")).join("");
+        }));
+      }
+      left[String(isSuggesting)] = seen;
+    }
+    expect(new Set(left.true).size).toBe(5);
+    // Punctuation beside struck text can be a press of its own; the words are the same.
+    if (inputMode === "editcontext") expect(left.true).toEqual(left.false);
+  });
+}
+
+test("while suggesting, Ctrl+Backspace after struck text takes the word before it", async ({ page, inputMode }) => {
+  test.skip(process.platform === "darwin", "Ctrl deletes a word on Windows and Linux only");
+  await openPlain(page, inputMode);
+  await page.evaluate(() => {
+    window.molat.controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 3, inlines: [{ text: " two three" }] }], actor: { kind: "user", id: "e2e" } });
+    window.molat.controller.run("setSuggesting", { on: true });
+  });
+  await select(page, ["p1", 8], ["p1", 13]);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("End");
+  await page.keyboard.press(wordKeys.Backspace);
+  await expect(page.locator("#editor del")).toHaveText(["two ", "three"]);
+  await page.keyboard.press(wordKeys.Backspace);
+  await expect(page.locator("#editor del").first()).toHaveText(/^one/);
+});
+
+for (const [name, doc, caret, key, left] of [
+  ["Backspace", ["alpha beta ", "gamma"], 16, "Backspace", "alpha beta "],
+  ["Delete", ["", "gamma", " alpha beta"], 0, "Delete", " alpha beta"],
+] as const) {
+  test(`with suggesting off, Ctrl+${name} beside struck text deletes that text, as any other`, async ({ page, inputMode }) => {
+    test.skip(process.platform === "darwin", "Ctrl deletes a word on Windows and Linux only");
+    await openPlain(page, inputMode);
+    await page.evaluate((parts) => {
+      const struck = { type: "deletion", attrs: { suggestion: "s1", author: { kind: "user", id: "ann" } } };
+      const inlines = parts.flatMap((text, i) => (text ? [i === 1 ? { text, marks: [struck] } : { text }] : []));
+      window.molat.controller.apply({ ops: [{ type: "remove_inline", blockId: "p1", offset: 0, length: 3 }, { type: "insert_inline", blockId: "p1", offset: 0, inlines }], actor: { kind: "user", id: "e2e" } });
+    }, doc);
+    await select(page, ["p1", caret]);
+    await page.keyboard.press(wordKeys[key]);
+    expect(await docText(page)).toBe(`${left}\ntwo`);
+  });
+}
+
+test("while suggesting, each delete to the start of the line strikes one line of a wrapped paragraph", async ({ page, inputMode }) => {
+  // Chromium's own command only moves the caret in EditContext mode on Linux.
+  test.skip(inputMode !== "contenteditable", "contenteditable only");
+  const words = "some words that wrap over the lines of this paragraph ".repeat(6).trim();
+  const press = async (isSuggesting: boolean) => {
+    await openPlain(page, inputMode);
+    await page.evaluate(({ text, on }) => {
+      window.molat.controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 3, inlines: [{ text }] }], actor: { kind: "user", id: "e2e" } });
+      window.molat.controller.run("setSuggesting", { on });
+    }, { text: words, on: isSuggesting });
+    await select(page, ["p1", 3 + words.length]);
+    const keys = await page.context().newCDPSession(page);
+    const kept: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await keys.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, commands: ["deleteToBeginningOfLine"] });
+      await keys.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      kept.push(await page.evaluate(() => window.molat.controller.doc.blocks[0]!.content!.filter((inline) => !inline.marks?.some((mark) => mark.type === "deletion")).map((inline) => ("text" in inline ? inline.text : "")).join("")));
+    }
+    return kept;
+  };
+  const direct = await press(false);
+  expect(new Set(direct).size).toBeGreaterThan(1);
+  expect(await press(true)).toEqual(direct);
 });
