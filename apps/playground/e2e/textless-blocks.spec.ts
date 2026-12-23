@@ -380,3 +380,19 @@ for (const where of ["first", "last"]) {
     await expect.poll(() => flatOutline(page)).toBe(where === "first" ? `${whole}|` : whole);
   });
 }
+
+test("Mod+A right after a click in an empty line between two images selects everything", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [textless.image, paragraph("a", ""), { ...textless.image, id: "y" }]);
+  const selected = () => page.evaluate(() => window.molatDemo.a.selection);
+  const line = (await block(page, "a").boundingBox())!;
+  // More than once: whether the key comes before the browser is done with the click is a matter of milliseconds.
+  for (let time = 0; time < 5; time++) {
+    await page.mouse.click(line.x + 5, line.y + line.height / 2);
+    await page.keyboard.press("ControlOrMeta+a");
+    await settle(page);
+    expect(await selected()).toEqual({ kind: "blocks", blockIds: ["x", "a", "y"] });
+    // A click alone still puts the caret back in the line.
+    await page.mouse.click(line.x + 5, line.y + line.height / 2);
+    await expect.poll(selected).toEqual({ kind: "text", anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 0 } });
+  }
+});
