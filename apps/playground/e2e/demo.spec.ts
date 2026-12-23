@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 
@@ -441,4 +442,13 @@ test("a heading in the document is larger than its text, and not in the pane tit
     expect(title!.size).toBeGreaterThan(text!.size);
     expect(title!.color).toBe(text!.color);
   }
+});
+
+test("Download EPUB saves the document as a book", async ({ page }) => {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download EPUB" }).click()]);
+  expect(download.suggestedFilename()).toBe("document.epub");
+  // The file type and the entry names are stored as plain text.
+  const content = readFileSync((await download.path())!).toString("latin1");
+  expect(content.slice(30, 58)).toBe("mimetypeapplication/epub+zip");
+  expect(content).toContain("EPUB/chapter-1.xhtml");
 });

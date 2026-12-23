@@ -129,6 +129,27 @@ describe("exportSlidesPdf", () => {
     }
   });
 
+  it("keeps a tall table row that fits in smaller type on one page, below the title (#871)", async () => {
+    const side: Block = { id: "side", type: "table_cell", children: [p(text("side"))] };
+    for (const count of [18, 20, 24]) {
+      const cell: Block = { id: "cell", type: "table_cell", children: rows(count) };
+      const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell, side] }] };
+      const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Title")), table)));
+      expect(read.pageCount, `${count} lines`).toBe(1);
+      expect(lineNumbers(read.text)).toHaveLength(count);
+    }
+  });
+
+  it("goes on over several pages with a table row longer than a slide, and keeps its text (#871)", async () => {
+    const cell: Block = { id: "cell", type: "table_cell", children: rows(80) };
+    const table: Block = { id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [cell] }] };
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("Long row")), table)));
+    expect(lineNumbers(read.text)).toHaveLength(80);
+    expect(read.pageCount).toBeGreaterThan(1);
+    expect(lineNumbers(read.pageTexts[0]!).length).toBeGreaterThan(10);
+    expect(read.pageTexts[1]).toContain("Long row (2/");
+  });
+
   it("reads a fontSize or headingLevel out of range as the default, as it does a missing one", async () => {
     const plain = await readPdf(await exportSlidesPdf(deck()));
     for (const options of [{ fontSize: 2 }, { fontSize: 100 }, { fontSize: Number.NaN }, { headingLevel: 9 }, { headingLevel: 1.5 }]) {

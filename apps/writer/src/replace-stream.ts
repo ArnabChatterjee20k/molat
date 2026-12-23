@@ -46,6 +46,25 @@ function endOfSuggestion(controller: EditorController, blockId: BlockId, suggest
 }
 
 /**
+ * Takes a suggested replacement out of the text: its new words go and the struck ones are as before. Not an undo
+ * step: undo cannot bring it back.
+ */
+export function takeOutReplacement(controller: EditorController, suggestion: string, actor: Actor): Result {
+  const found = findSuggestions(controller.doc).find((candidate) => candidate.id === suggestion);
+  if (!found) return ok();
+  const ops: Operation[] = [];
+  // From the end of the document backwards, so earlier offsets stay right.
+  for (const range of [...found.insertions].reverse()) ops.push({ type: "remove_inline", blockId: range.blockId, offset: range.from, length: range.to - range.from });
+  for (const range of found.deletions) {
+    const struck = sliceContent(findBlock(controller.doc, range.blockId)?.content ?? [], range.from, range.to);
+    const mark = struck.flatMap((inline) => inline.marks ?? []).find((candidate) => candidate.type === DELETION_MARK && candidate.attrs?.suggestion === suggestion);
+    ops.push({ type: "remove_mark", blockId: range.blockId, from: range.from, to: range.to, markType: DELETION_MARK, attrs: mark?.attrs ?? { suggestion } });
+  }
+  const removed = controller.apply({ ops, actor, addToHistory: false });
+  return removed.ok ? ok() : removed;
+}
+
+/**
  * Strikes through `target` as a suggestion by `actor` and returns the handle that writes the new words after
  * it. Fails when the range is empty, outside the block, or already holds a suggestion.
  */
@@ -90,16 +109,7 @@ export function startSuggestedReplacement(controller: EditorController, target: 
       handle.cancel();
       return fail("empty_answer", "The model returned no text.", "Run the command again.");
     },
-    cancel() {
-      const found = findSuggestions(controller.doc).find((candidate) => candidate.id === suggestion);
-      if (!found) return ok();
-      const ops: Operation[] = [];
-      // From the end of the document backwards, so earlier offsets stay right.
-      for (const range of [...found.insertions].reverse()) ops.push({ type: "remove_inline", blockId: range.blockId, offset: range.from, length: range.to - range.from });
-      for (const range of found.deletions) ops.push({ type: "remove_mark", blockId: range.blockId, from: range.from, to: range.to, markType: DELETION_MARK, attrs: { suggestion, author } });
-      const removed = controller.apply({ ops, actor, addToHistory: false });
-      return removed.ok ? ok() : removed;
-    },
+    cancel: () => takeOutReplacement(controller, suggestion, actor),
   };
   return ok(handle);
 }

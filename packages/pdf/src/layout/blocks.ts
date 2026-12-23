@@ -1,10 +1,12 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
 import { tableGrid, type GridCell, type TableGrid } from "@molat/engine";
+import { PdfExportError } from "../errors.ts";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
-import { colors, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
+import { colors, shifted, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
 import { chartFallbackText, chartPaints, chartPicture, maxChartSvgLength, maxCharts } from "./chart.ts";
+import { rowGroupPieces, type CellContent, type RowGroup } from "./row-group.ts";
 
 /** A node of the tagged-PDF structure tree: a heading, paragraph, list, figure… */
 export interface StructNode {
@@ -41,6 +43,15 @@ export interface Fragment {
   readonly baseline?: number;
   /** Set on the body rows of a table that has header rows: a page that starts with this fragment repeats them first. */
   readonly repeatedHeader?: RepeatedHeader;
+  /** Set on table rows taller than the column: pagination draws them in pieces, one page each. The fragment's own layers go with the first. */
+  readonly tallRows?: TallRows;
+}
+
+/** Table rows that go on over several pages. */
+export interface TallRows {
+  readonly group: RowGroup;
+  /** Later pieces draw the borders of cells that have no content left. */
+  readonly hasEmptyCells: boolean;
 }
 
 /** Header rows of a table, drawn again at the top of each page its body continues on. */
@@ -126,8 +137,10 @@ interface Flow {
   chartCount: number;
   /** Characters of SVG read for the charts drawn so far; past `maxChartSvgLength` a chart is written as its title. */
   chartSvgLength: number;
-  /** Part of a table row taller than the column was left out. */
-  isCutOff: boolean;
+  /** Paints added so far to the later pages of tall table rows: repeated headers and the borders of cells that have ended. */
+  repeatedPaints: number;
+  /** About how many pages the tall table rows so far take. */
+  tallRowPages: number;
 }
 
 /** Space around blocks, in multiples of the body size. */
@@ -165,9 +178,9 @@ const headingScale = [2, 1.6, 1.35, 1.15, 1.05, 1] as const;
 /** Points per CSS pixel. */
 const pointsPerPixel = 0.75;
 
-export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput): { fragments: Fragment[]; root: StructNode; isCutOff: boolean } {
+export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput): { fragments: Fragment[]; root: StructNode; tallRowPages: number } {
   const root: StructNode = { role: "Document", children: [] };
-  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0, chartCount: 0, chartSvgLength: 0, isCutOff: false };
+  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0, chartCount: 0, chartSvgLength: 0, repeatedPaints: 0, tallRowPages: 0 };
   const place: Place = {
     x: input.x,
     width: input.width,
@@ -179,7 +192,7 @@ export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput):
     isBold: false,
   };
   for (const block of blocks) layoutBlock(block, place, flow, root);
-  return { fragments: flow.fragments, root, isCutOff: flow.isCutOff };
+  return { fragments: flow.fragments, root, tallRowPages: flow.tallRowPages };
 }
 
 function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode): void {
@@ -291,6 +304,7 @@ interface FragmentInput {
   readonly heading?: Fragment["heading"];
   readonly baseline?: number;
   readonly repeatedHeader?: RepeatedHeader;
+  readonly tallRows?: TallRows;
   /** Not the block's first fragment: no block spacing, no anchors. */
   readonly isContinuation?: boolean;
 }
@@ -310,6 +324,7 @@ function pushFragment(flow: Flow, place: Place, input: FragmentInput): void {
     ...(input.heading ? { heading: input.heading } : {}),
     ...(input.baseline !== undefined ? { baseline: input.baseline } : {}),
     ...(input.repeatedHeader ? { repeatedHeader: input.repeatedHeader } : {}),
+    ...(input.tallRows ? { tallRows: input.tallRows } : {}),
   };
   flow.fragments.push(fragment);
   if (!input.isContinuation) {
@@ -369,22 +384,6 @@ function layoutCode(block: Block, place: Place, flow: Flow, node: StructNode): v
     });
   });
   flow.gap = spacing.codeAfter * size;
-}
-
-/** The same paint moved down by `dy`. */
-function shifted(paint: Paint, dy: number): Paint {
-  switch (paint.kind) {
-    case "text":
-      return { ...paint, baseline: paint.baseline + dy };
-    case "line":
-      return { ...paint, y1: paint.y1 + dy, y2: paint.y2 + dy };
-    case "path":
-      return { ...paint, points: paint.points.map(([x, y]) => [x, y + dy] as const) };
-    case "shape":
-      return { ...paint, steps: paint.steps.map((step): ShapeStep => (step[0] === "h" ? step : step[0] === "c" ? ["c", step[1], step[2] + dy, step[3], step[4] + dy, step[5], step[6] + dy] : [step[0], step[1], step[2] + dy])) };
-    default:
-      return { ...paint, y: paint.y + dy };
-  }
 }
 
 function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode): void {
@@ -513,15 +512,16 @@ function layoutPlaceholder(reason: ImageSkipReason, alt: string | undefined, box
 
 // ---- Tables ----
 
-/** A cell's content laid out on its own: fragments stacked from the cell's content top. */
-interface CellContent {
-  readonly cell: GridCell;
-  readonly node: StructNode;
-  readonly isHeader: boolean;
-  readonly items: readonly { readonly fragment: Fragment; readonly top: number; readonly space: number }[];
-  /** Height of the stacked content, without padding. */
-  readonly height: number;
+/** The most pages that rows taller than a page may take in one document: text in a very narrow column takes a page for every few words. */
+export const maxTallRowPages = 2_000;
+
+/** Throws `PdfExportError` when tall rows take more pages than an export writes. */
+export function checkTallRowPages(count: number): void {
+  if (count > maxTallRowPages) throw new PdfExportError("too_large", `Table rows taller than a page would take more than ${maxTallRowPages} pages`, "Give the column with the long text more width, or move the text out of the table.");
 }
+
+/** The most paints tall rows add to later pages of one document. Past it their pages have no repeated header, and only borders around cells with content. */
+const maxRepeatedPaints = 50_000;
 
 /** Column widths in points: the column's own width, or an equal share of the room the others leave. Squeezed to fit the place, but never below a floor. */
 function tableColumnWidths(grid: TableGrid, width: number, size: number): number[] {
@@ -564,6 +564,9 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
 
   const padX = spacing.cellPaddingX * size;
   const padY = spacing.cellPaddingY * size;
+  const page = flow.input.height;
+  // Nothing in a cell is taller than a page has room for inside the cell's padding.
+  const cellRoom = Math.max(page - padY * 2, size * 10);
   const widths = tableColumnWidths(grid, place.width, size);
   const columnX: number[] = [];
   let edge = place.x;
@@ -575,7 +578,6 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
   const rowNodes = grid.rows.map(() => child(node, "TR"));
 
   // Cells, in row order, each laid out once in its own flow.
-  const contents: CellContent[] = [];
   const cellsByRow: CellContent[][] = grid.rows.map(() => []);
   for (const cell of grid.cells) {
     const isHeader = grid.rows[cell.row]!.attrs?.header === true || isHeaderColumn(cell.column) || cell.block.type === "table_header";
@@ -594,39 +596,25 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       nesting: place.nesting + 1,
       isBold: isHeader,
     };
-    const inner: Flow = { input: { ...flow.input, x, width }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength, isCutOff: flow.isCutOff };
+    const inner: Flow = { input: { ...flow.input, x, width, height: cellRoom }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength, repeatedPaints: flow.repeatedPaints, tallRowPages: flow.tallRowPages };
     for (const block of cell.block.children ?? []) layoutBlock(block, cellPlace, inner, cellNode);
     flow.quoteCount = inner.quoteCount;
     flow.chartCount = inner.chartCount;
     flow.chartSvgLength = inner.chartSvgLength;
-    flow.isCutOff = inner.isCutOff;
+    flow.repeatedPaints = inner.repeatedPaints;
+    flow.tallRowPages = inner.tallRowPages;
     let top = 0;
-    const items = inner.fragments.map((fragment, index) => {
+    const items = inner.fragments.flatMap((fragment) => (fragment.tallRows ? tallRowFragments(fragment, cellRoom, cellRoom, true)! : [fragment])).map((fragment, index) => {
       const space = index === 0 ? 0 : fragment.spaceBefore;
       top += space;
       const item = { fragment, top, space };
       top += fragment.height;
       return item;
     });
-    const content: CellContent = { cell, node: cellNode, isHeader, items, height: top };
-    contents.push(content);
-    cellsByRow[cell.row]!.push(content);
+    cellsByRow[cell.row]!.push({ cell, isHeader, x: columnX[cell.column]!, width: cellWidth, items });
   }
 
-  // Row heights: the tallest cell in the row; a cell that spans rows adds what the rows it covers lack to its last row.
-  const emptyHeight = size * 1.45;
-  const heights = grid.rows.map(() => emptyHeight + padY * 2);
-  for (const content of contents) if (content.cell.rowspan === 1) heights[content.cell.row] = Math.max(heights[content.cell.row]!, content.height + padY * 2);
-  const spanning = contents.filter((content) => content.cell.rowspan > 1).sort((a, b) => a.cell.row + a.cell.rowspan - (b.cell.row + b.cell.rowspan));
-  for (const content of spanning) {
-    const last = content.cell.row + content.cell.rowspan - 1;
-    let covered = 0;
-    for (let row = content.cell.row; row <= last; row++) covered += heights[row]!;
-    const lack = content.height + padY * 2 - covered;
-    if (lack > 0) heights[last] = heights[last]! + lack;
-  }
-
-  // Rows joined by a cell that spans them are one group: a page break never falls inside it.
+  // Rows joined by a cell that spans them are one group: a page break falls inside it only when it is taller than a page.
   const groups: { start: number; end: number }[] = [];
   for (let start = 0; start < grid.rows.length; ) {
     let end = start;
@@ -638,86 +626,61 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
   while (headerRows < grid.rows.length && grid.rows[headerRows]!.attrs?.header === true) headerRows++;
   const headerGroups = groups.filter((group) => group.start < headerRows).length;
 
-  // A group taller than `room` is clipped: its rows keep their height in order until the room is used up.
-  const clip = (group: { start: number; end: number }, room: number) => {
-    let left = room;
-    for (let row = group.start; row <= group.end; row++) {
-      if (heights[row]! > left + 0.01) flow.isCutOff = true;
-      heights[row] = Math.min(heights[row]!, Math.max(0, left));
-      left -= heights[row]!;
-    }
-  };
-  const page = flow.input.height;
-  for (const group of groups.slice(0, headerGroups)) clip(group, page);
-  const headerHeight = groups.slice(0, headerGroups).reduce((sum, group) => sum + heights.slice(group.start, group.end + 1).reduce((a, b) => a + b, 0), 0);
+  const rowGroups = groups.map(({ start, end }): RowGroup => ({ rows: cellsByRow.slice(start, end + 1), start, emptyRowHeight: size * 1.45 + padY * 2, padding: padY }));
+  // Each group on its own, as tall as it wants to be: the tallest cell of each row; a cell that spans rows adds what they lack to its last one.
+  const wholeGroups = rowGroups.map((group) => rowGroupPieces(group, { first: Infinity, later: Infinity, isPageStart: true, hasEmptyCells: true })![0]!);
+  const headerHeight = wholeGroups.slice(0, headerGroups).reduce((sum, group) => sum + group.height, 0);
   // Header rows are repeated only while they leave most of a page for the rows below them.
   const isRepeating = headerGroups > 0 && headerGroups < groups.length && headerHeight <= page * 0.4;
-  for (const group of groups.slice(headerGroups)) clip(group, isRepeating ? page - headerHeight : page);
 
   let repeatedHeader: RepeatedHeader | undefined;
   const headerFragments: Fragment[] = [];
-  groups.forEach((group, index) => {
-    const rowTop: number[] = [];
-    let height = 0;
-    for (let row = group.start; row <= group.end; row++) {
-      rowTop[row - group.start] = height;
-      height += heights[row]!;
-    }
-    const backgrounds: Paint[] = [];
-    const borders: Paint[] = [];
-    const layers: Layer[] = [];
-    const links: Fragment["links"][number][] = [];
-    for (let row = group.start; row <= group.end; row++) {
-      for (const content of cellsByRow[row]!) {
-        const { cell } = content;
-        const top = rowTop[row - group.start]!;
-        let cellHeight = 0;
-        for (let covered = row; covered < row + cell.rowspan; covered++) cellHeight += heights[covered]!;
-        let cellWidth = 0;
-        for (let column = cell.column; column < cell.column + cell.colspan; column++) cellWidth += widths[column]!;
-        const x = columnX[cell.column]!;
-        if (content.isHeader) backgrounds.push({ kind: "rect", x, y: top, width: cellWidth, height: cellHeight, color: colors.codeBackground, isArtifact: true });
-        borders.push({ kind: "box", x, y: top, width: cellWidth, height: cellHeight, lineWidth: 0.5, color: colors.tableBorder, isArtifact: true });
-        // Content that doesn't fit the cell's height is cut off, from the first fragment that overflows.
-        const room = cellHeight - padY * 2;
-        for (const item of content.items) {
-          if (item.top + item.fragment.height > room + 0.01) break;
-          const dy = top + padY + item.top;
-          for (const layer of item.fragment.layers) layers.push({ node: layer.node, paints: layer.paints.map((paint) => shifted(paint, dy)) });
-          for (const bar of item.fragment.quoteBars) {
-            const barPaint: Paint = {
-              kind: "line",
-              x1: bar.x,
-              y1: dy - (bar.joinsAbove ? item.space : 0),
-              x2: bar.x,
-              y2: dy + item.fragment.height,
-              width: 2.5,
-              color: colors.quoteBar,
-              isArtifact: true,
-            };
-            layers.push({ node: null, paints: [barPaint] });
-          }
-          for (const link of item.fragment.links) links.push({ ...link, y: link.y + dy });
-          flow.anchors.push(...item.fragment.anchors);
-        }
-      }
-    }
+  wholeGroups.forEach((whole, index) => {
     const isBody = index >= headerGroups;
-    pushFragment(flow, place, {
-      height,
-      before: 0,
-      layers: [{ node: null, paints: [...backgrounds, ...borders] }, ...layers],
-      links,
-      // A body's first row stays with the header rows above it, and header rows stay together.
-      keepWithPrevious: index > 0 && index <= headerGroups,
-      ...(isBody && repeatedHeader ? { repeatedHeader } : {}),
-    });
+    // A body's first row stays with the header rows above it, and header rows stay together.
+    const keepWithPrevious = index > 0 && index <= headerGroups;
+    if (whole.height > page - (isBody && isRepeating ? headerHeight : 0) + 0.001) {
+      const group = rowGroups[index]!;
+      const cells = group.rows.flat();
+      // Something taller than the page has room for under the header rows takes a page without them.
+      const isUnderHeader = isBody && isRepeating && cells.every((cell) => cell.items.every((item) => item.fragment.height + padY * 2 <= page - headerHeight));
+      const headerPaints = isUnderHeader ? headerFragments.reduce((sum, header) => sum + header.layers.reduce((count, layer) => count + layer.paints.length, 0), 0) : 0;
+      const pageCount = Math.ceil(whole.height / Math.max(page - headerHeight, size)) + 1;
+      flow.tallRowPages += pageCount;
+      checkTallRowPages(flow.tallRowPages);
+      const cost = pageCount * (cells.length + headerPaints);
+      const isAffordable = flow.repeatedPaints + cost <= maxRepeatedPaints;
+      if (isAffordable) flow.repeatedPaints += cost;
+      pushFragment(flow, place, {
+        height: whole.height,
+        before: 0,
+        layers: [],
+        keepWithPrevious,
+        tallRows: { group, hasEmptyCells: isAffordable },
+        ...(isUnderHeader && isAffordable && repeatedHeader ? { repeatedHeader } : {}),
+      });
+    } else {
+      flow.anchors.push(...whole.anchors);
+      pushFragment(flow, place, { height: whole.height, before: 0, layers: whole.layers, links: whole.links, keepWithPrevious, ...(isBody && repeatedHeader ? { repeatedHeader } : {}) });
+    }
     if (index < headerGroups) {
       headerFragments.push(flow.fragments[flow.fragments.length - 1]!);
       if (index === headerGroups - 1 && isRepeating) repeatedHeader = { fragments: headerFragments.map(repeatedCopy), height: headerHeight };
     }
   });
   flow.gap = spacing.tableAfter * size;
+}
+
+/** The fragments that draw a fragment of tall table rows, one page each. Null when `first` has no room for a start and isn't a whole page. */
+export function tallRowFragments(fragment: Fragment, first: number, later: number, isPageStart: boolean): Fragment[] | null {
+  const { tallRows, ...shared } = fragment;
+  const pieces = rowGroupPieces(tallRows!.group, { first, later, isPageStart, hasEmptyCells: tallRows!.hasEmptyCells });
+  return (
+    pieces?.map((piece, index) => {
+      if (index === 0) return { ...shared, ...piece, layers: [...fragment.layers, ...piece.layers], anchors: [...fragment.anchors, ...piece.anchors] };
+      return { ...shared, ...piece, spaceBefore: 0, keepWithPrevious: false };
+    }) ?? null
+  );
 }
 
 /** A header row as it is drawn again on a later page: decoration only, so the structure tree holds it once. */
