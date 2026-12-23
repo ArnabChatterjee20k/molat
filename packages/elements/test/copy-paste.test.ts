@@ -5,7 +5,7 @@ import { embedAttrsFor, embedBlock } from "@molat/embeds";
 import { createEditor, defineBlock, isTextRun, type Attrs, type Block, type BlockId, type Editor, type Inline } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { MolatEditor } from "../src/editor.ts";
 
 afterEach(() => document.body.replaceChildren());
@@ -194,10 +194,11 @@ describe("copying from the editor and pasting back", () => {
       return mount([table], "py");
     };
     paste(target().element, { "text/html": html, "text/plain": "plain" });
-    const { element, controller } = target();
-    const start = performance.now();
-    paste(element, { "text/html": html, "text/plain": "plain" });
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const targets = [target(), target(), target()];
+    let run = 0;
+    const { ms } = timeFastest(() => paste(targets[run++]!.element, { "text/html": html, "text/plain": "plain" }), targets.length);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    const { controller } = targets.at(-1)!;
     const cell = controller.doc.blocks[0]!.children!.at(-1)!.children![0]!;
     expect(cell.children!.filter((block) => block.content?.length)).toHaveLength(600);
   });

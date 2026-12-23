@@ -309,8 +309,10 @@ change that changes a derived key comes out as a `move_block`.
 Keys are base-62 strings with a length-prefixed integer part and an optional fraction
 (`src/order-key.ts`, our own, ~100 lines): appending or prepending only bumps the integer (4
 characters cover millions of appends), and there is always a key between two different keys.
-Repeated inserts at the same spot grow a key by about one character per five inserts, the known
-worst case of fractional keys.
+Inserts one after another before the same block (typed lines, a paste) count up in the fraction, so
+their keys stay short too. Inserts that keep landing inside the last gap grow the key, the known
+worst case of fractional keys: about one character per five or six inserts when each goes before the
+last one, and up to about one per two when they alternate between going forward and back.
 
 **Collisions.** Two replicas inserting at the same place at the same time pick the same key. Both
 blocks are kept, ordered by id. When a later insert has to land between two blocks with the same
