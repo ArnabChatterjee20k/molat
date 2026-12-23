@@ -72,7 +72,7 @@ function isSorted(names: readonly string[]): boolean {
  * blocks get the same shell number when they are equal apart from their children. A block's number is built from its
  * shell and its children's numbers, so numbering a tree is linear in its size however deep it is.
  */
-function blockNumbering() {
+export function blockNumbering() {
   const numbersByKey = new Map<string, number>();
   const numbers = new Map<Block, number>();
   const shellNumbers = new Map<Block, number>();
@@ -84,7 +84,7 @@ function blockNumbering() {
     }
     return number;
   };
-  // Recursion depth is capped: `idsInTree` checked every tree first.
+  // Recursion depth is capped: `idsInTree` checked every tree first, or the reader did.
   const number = (block: Block): number => {
     const known = numbers.get(block);
     if (known !== undefined) return known;

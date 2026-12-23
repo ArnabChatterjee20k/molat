@@ -3,6 +3,7 @@ import { BackendError } from "@molat/backend";
 import { createBlockId, ok, type BlockId, type Doc, type Result, type SchemaSpec } from "@molat/engine";
 import { fromMarkdown, toMarkdown } from "@molat/format";
 import { leadingPartOf } from "./front-matter.ts";
+import type { NamedDoc } from "./repeated-blocks.ts";
 import { withStableIds } from "./stable-ids.ts";
 
 export interface MarkdownFileReadOptions {
@@ -15,7 +16,7 @@ export interface MarkdownFileReadOptions {
   readonly keepReviewMarks?: boolean;
 }
 
-function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Result<Doc> {
+function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Result<NamedDoc> {
   const made = new Set<BlockId>();
   const read = fromMarkdown(markdown, options.schema, {
     createId: () => {
@@ -31,14 +32,14 @@ function readMarkdown(markdown: string, options: MarkdownFileReadOptions): Resul
 }
 
 /** The document in a file's text (blocks without an id get the same one on every read), and its leading part (front matter), which a save keeps. */
-export function readMarkdownFile(text: string, options: MarkdownFileReadOptions): { readonly doc: Doc; readonly leading: string } {
+export function readMarkdownFile(text: string, options: MarkdownFileReadOptions): NamedDoc & { readonly leading: string } {
   const leading = leadingPartOf(text);
   const result = readMarkdown(text.slice(leading.length), options);
   if (!result.ok) {
     const kind = result.error.code === "too_large" || result.error.code === "too_deep" ? "too-large" : "invalid";
     throw new BackendError(kind, `the document file can't be read as Molat Markdown (${result.error.code})`);
   }
-  return { doc: result.value, leading };
+  return { ...result.value, leading };
 }
 
 /**
@@ -58,5 +59,5 @@ export function writeMarkdownFile(doc: Doc, existingText: string, options: Markd
     const kind = readBack.error.code === "too_large" || readBack.error.code === "too_deep" ? "too-large" : "invalid";
     throw new BackendError(kind, `the document can't be saved: its file would not load again (${readBack.error.code})`);
   }
-  return { text: leadingPartOf(existingText) + markdown, doc: readBack.value };
+  return { text: leadingPartOf(existingText) + markdown, doc: readBack.value.doc };
 }

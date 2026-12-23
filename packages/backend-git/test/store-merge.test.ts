@@ -274,6 +274,48 @@ describe("a save after the file changed outside the editor, inside lists and tab
       expect(texts((await store.load("note"))!.doc)).toEqual(["alpha edited", "beta again", "Typed.", "Typed."]);
     });
 
+    describe("with the same text as another one", () => {
+      /** Writes a file, loads it, changes it outside and saves an edit of what was loaded. */
+      async function saveOver(before: string, outside: string, edit: (doc: Doc) => Doc) {
+        const repo = newRepo();
+        const store = storeFor(repo);
+        const file = join(repo.root, "note.md");
+        writeFileSync(file, before);
+        const loaded = (await store.load("note"))!;
+        writeFileSync(file, outside);
+        const result = await store.save("note", edit(loaded.doc), loaded.version).then(() => "saved", (error: { kind: string }) => error.kind);
+        return { result, text: readFileSync(file, "utf8"), texts: texts((await store.load("note"))!.doc) };
+      }
+      const tick = (list: number) => (doc: Doc): Doc => ({ blocks: doc.blocks.map((block, at) => (at === list ? { ...block, children: [{ ...block.children![0]!, attrs: { checked: true } }, ...block.children!.slice(1)] } : block)) });
+      const log = "# Log <!-- b:a -->\n\n";
+      const tuesday = "## Tuesday\n\n- [ ] standup\n- [ ] tue\n";
+
+      test("is a conflict when each side removed one of two", async () => {
+        const list = "- [ ] one <!-- b:l/i1/p1 -->\n- [ ] milk\n";
+        const saved = await saveOver(`${log}${list}- [ ] milk\n`, `${log}${list}`, (doc) => editList(doc, (items) => [items[0]!, items[2]!]));
+        expect(saved).toMatchObject({ result: "conflict", text: `${log}${list}` });
+      });
+
+      test("is a conflict when another one was added above it and it was ticked, reworded or added to", async () => {
+        const outside = `${log}## Wednesday\n\n- [ ] standup\n- [ ] wed\n\n${tuesday}`;
+        const addTo = (doc: Doc): Doc => ({ blocks: [...doc.blocks.slice(0, 2), { ...doc.blocks[2]!, children: [...doc.blocks[2]!.children!, { id: "new", type: "task_item", attrs: { checked: false }, children: [para("newp", "more")] }] }] });
+        const addAfter = (doc: Doc): Doc => ({ blocks: [...doc.blocks, para("new", "after Tuesday")] });
+        for (const edit of [tick(2), addTo, addAfter]) expect(await saveOver(`${log}${tuesday}`, outside, edit)).toMatchObject({ result: "conflict", text: outside });
+        // Other blocks still merge.
+        const title = await saveOver(`${log}${tuesday}`, outside, (doc) => ({ blocks: [para("a", "Journal"), ...doc.blocks.slice(1)] }));
+        expect(title).toMatchObject({ result: "saved", texts: ["Journal", "Wednesday", "standup", "wed", "Tuesday", "standup", "tue"] });
+      });
+
+      test("merges while they are where they were", async () => {
+        const monday = "## Monday\n\n- [ ] standup\n- [ ] mon\n";
+        const saved = await saveOver(`${log}${tuesday}\n${monday}`, `${log}${tuesday}\n${monday}\nOutside.\n`, tick(2));
+        expect(saved.result).toBe("saved");
+        expect(saved.text.match(/\[x\] standup/g)).toHaveLength(1);
+        expect(saved.text.indexOf("[x] standup")).toBeLessThan(saved.text.indexOf("Monday"));
+        expect(saved.texts.at(-1)).toBe("Outside.");
+      });
+    });
+
     test("is a conflict when it was reworded in the file and ticked in the editor", async () => {
       const { repo, store, loaded } = await withMilk();
       editOutside(repo, "note.md", "milk", "oat milk", { commit: false });
