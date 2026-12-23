@@ -85,7 +85,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
 | image (src, alt, title, width, height, align, caption) | `![alt](src "title")`; `<img …>` when it has any of the others, with `align` ("left", "center", "right") and `caption` in `data-attrs`: `<img src="a.png" width="320" data-attrs='{"align":"center","caption":"A cat"}'>` |
 | video, audio (src, name, caption) | one line: `<video src="a.mp4" title="Take two" controls><a href="a.mp4">Take two</a></video>`, or `<audio …>`, with `title` for a given name and `caption` in `data-attrs`. The link shows where players don't |
-| file (src, name, size, caption) | one line: `<a href="a.pdf" download="Report.pdf" rel="noopener" data-attrs='{"size":1200}'>Report.pdf</a>`, with a bare `download` when it has no name of its own |
+| file (src, name, size, caption) | one line: `<a href="a.pdf" download="Report.pdf" rel="noopener" data-attrs='{"size":1200}'>Report.pdf</a>`, with a bare `download` when it has no name of its own. A name with control, invisible or direction-changing characters, slashes or more than 200 characters is written in its plain form, and exactly in `data-attrs` |
 | table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
 
 **Callout.** A callout is a quote whose first line is `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or

@@ -601,6 +601,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (block?.kind !== "atom") return;
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
+    if (this.#isReadOnly && isPlayer(event.target)) return;
     const { block: pressed } = block;
     const select = () => {
       if (!this.hasFocus() || isPlayer(this.root.ownerDocument.activeElement)) this.root.focus({ preventScroll: true });
@@ -610,8 +611,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     // A player's own controls need the press (dragging its time or volume), which takes the focus: it comes back once let go.
     if (isPlayer(event.target)) {
       this.root.ownerDocument.addEventListener("mouseup", () => this.tree.get(pressed.id) && this.root.isConnected && select(), { capture: true, once: true });
-    }
-    else event.preventDefault();
+    } else event.preventDefault();
     select();
   }
 

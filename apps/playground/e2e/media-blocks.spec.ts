@@ -132,6 +132,10 @@ test("a file is saved under its name from its arrow and from its menu; a click e
   const [fromMenu] = await Promise.all([page.waitForEvent("download"), pick(page, "Download")]);
   expect(fromMenu.suggestedFilename()).toBe("Packing list.txt");
   expect(new URL(page.url()).pathname).toBe("/");
+  // Someone who only reads clicks anywhere on it.
+  await page.getByRole("checkbox", { name: "Read-only" }).check();
+  const [whileReading] = await Promise.all([page.waitForEvent("download"), shown(page, "list").locator(".molat-file-name").click()]);
+  expect(whileReading.suggestedFilename()).toBe("Packing list.txt");
 });
 
 test("one of several in a row stays selected at any key", async ({ page }) => {

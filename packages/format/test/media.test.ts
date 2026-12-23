@@ -23,6 +23,9 @@ const cases: readonly [string, Attrs][] = [
   ["an address full of underscores", { src: `https://a.b/${"_*".repeat(3_000)}.mp4` }],
   ["an empty name, and attrs from a newer version", { name: "", caption: "C", later: { a: [1] } }],
   ["odd spacing", { name: "a\nb  c", caption: "two  spaces\nand a line " }],
+  ["a name that reads as another", { name: "report\u202efdp.exe" }],
+  ["a name with nothing to show", { name: "\u200b" }],
+  ["a long name", { name: `${"n".repeat(300)}.pdf` }],
   ["a caption of spaces", { caption: "  " }],
 ];
 
@@ -53,6 +56,14 @@ describe("how each is written", () => {
     expect(write("video", { name: "Take two" })).toBe(`<video src="a/clip.mp4" title="Take two" controls><a href="a/clip.mp4">Take two</a></video>`);
     expect(write("audio", {})).toBe(`<audio src="a/clip.mp4" controls><a href="a/clip.mp4">clip.mp4</a></audio>`);
     expect(write("file", { size: 10 })).toBe(`<a href="a/clip.mp4" download rel="noopener" data-attrs='{"size":10}'>clip.mp4</a>`);
+  });
+
+  test("a file is saved under a name that reads as what it is", () => {
+    const doc = { blocks: [media("file", { name: "report\u202efdp.exe" })] };
+    for (const text of [toHTML(doc), toMarkdown(doc)]) {
+      expect(text).toContain(`download="reportfdp.exe"`);
+      expect(text).toContain(">reportfdp.exe</a>");
+    }
   });
 
   test("HTML has a figure for a caption, and never plays on its own", () => {

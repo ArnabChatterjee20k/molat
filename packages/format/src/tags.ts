@@ -162,10 +162,12 @@ export function isMediaBlock(block: Block): boolean {
 export function mediaHtml(block: Block, identity = ""): string {
   const { src, name, ...rest } = block.attrs as { src: string; name?: JsonValue };
   const address = escapeHtmlAttr(src);
-  const isNamed = typeof name === "string" && name !== "";
-  const kept = dataAttrs((isNamed || name === undefined ? rest : { ...rest, name }) as Attrs);
+  // A name that could read as another is saved under its plain form; the exact one is kept beside it.
+  const plain = typeof name === "string" ? mediaName({ name }) : "";
+  const isWhole = name === undefined || (plain !== "" && plain === name);
+  const kept = dataAttrs((isWhole ? rest : { ...rest, name }) as Attrs);
   const label = escapeHtmlText(mediaName(block.attrs) || mediaTypes[block.type as keyof typeof mediaTypes]);
-  const given = isNamed ? escapeHtmlAttr(name) : "";
+  const given = escapeHtmlAttr(plain);
   if (block.type === "file") return `<a${identity} href="${address}" download${given && `="${given}"`} rel="noopener"${kept}>${label}</a>`;
   return `<${block.type}${identity} src="${address}"${given && ` title="${given}"`} controls${kept}><a href="${address}">${label}</a></${block.type}>`;
 }
