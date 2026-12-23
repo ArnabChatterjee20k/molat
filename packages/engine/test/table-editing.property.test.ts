@@ -49,6 +49,7 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   },
   insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
+  insertCell: (r, doc) => ({ tableId: r.pick(allBlocks(doc).filter((block) => block.type === "table").concat({ id: "gone", type: "table" })).id, row: r.int(3), column: r.int(3) }),
   setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: { note: r.pick(["kept", null]) } }),
   acceptSuggestion: () => ({ suggestion: "s1" }),
   rejectSuggestion: () => ({ suggestion: "s1" }),
@@ -122,7 +123,7 @@ describe("text commands around tables (property)", () => {
           const detail = `${name} ${JSON.stringify(args)} on ${JSON.stringify(state.selection)}`;
           expect(result.ok, `${detail}: ${result.ok ? "" : result.error.code + " " + result.error.message}`).toBe(possible);
           if (!result.ok) {
-            expect(["command_not_applicable", "schema_violation", "suggestion_not_found", "thread_not_found"], detail).toContain(result.error.code);
+            expect(["command_not_applicable", ...(name === "insertCell" ? ["block_not_found"] : []), "schema_violation", "suggestion_not_found", "thread_not_found"], detail).toContain(result.error.code);
             continue;
           }
           state = result.value.state;
