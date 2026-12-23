@@ -43,7 +43,8 @@ describe("XML reader", () => {
     const declare = (count: number, from = 0) => Array.from({ length: count }, (_, i) => ` xmlns:n${from + i}="u${i}"`).join("");
     const onChildren = `<r${declare(20_000)}>${Array.from({ length: 20_000 }, (_, i) => `<n${i}:c${declare(1, i)} n${i}:a=""/>`).join("")}</r>`;
     const nested = `<r${declare(20_000)}>${Array.from({ length: 200 }, (_, i) => `<c${declare(100, i * 100)}>`).join("")}${`</c>`.repeat(200)}</r>`;
-    for (const [name, source] of Object.entries({ onChildren, nested })) {
+    const sameOnChildren = `<r${declare(20_000)}>${`<c xmlns:other="u"/>`.repeat(40_000)}</r>`;
+    for (const [name, source] of Object.entries({ onChildren, sameOnChildren, nested })) {
       const { ms } = timeFastest(() => parseXml(source));
       expect(ms, name).toBeLessThan(timeBudgetMs());
     }

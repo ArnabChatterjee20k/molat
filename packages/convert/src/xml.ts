@@ -60,8 +60,8 @@ export class XmlSyntaxError extends Error {
   }
 }
 
-/** The namespace each prefix stands for at this place in the file. */
-type Scope = Map<string, string>;
+/** The namespace each prefix stands for at this place in the file; undefined for one that was only declared elsewhere. */
+type Scope = Map<string, string | undefined>;
 
 interface OpenElement {
   rawName: string;
@@ -210,8 +210,8 @@ function finishElement(open: OpenElement, scope: Scope): XmlElement {
   // Backwards, for a prefix it declares twice.
   for (let i = open.outer.length - 1; i >= 0; i--) {
     const [prefix, namespace] = open.outer[i]!;
-    if (namespace === undefined) scope.delete(prefix);
-    else scope.set(prefix, namespace);
+    // Also when it stood for nothing: a Map looks past each entry deleted for a key, so declaring one prefix over and over would take longer each time.
+    scope.set(prefix, namespace);
   }
   return { name, attrs, children: open.children };
 }
