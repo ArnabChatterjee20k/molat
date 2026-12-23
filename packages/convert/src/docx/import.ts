@@ -1,8 +1,8 @@
 // .docx (WordprocessingML) → Molat Doc.
-import type { Block, BlockId, Doc, Inline, JsonValue, Mark } from "@molat/engine";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isTextRun } from "@molat/engine";
+import type { Block, BlockId, Doc, ImageAlign, Inline, JsonValue, Mark } from "@molat/engine";
+import { calloutTones, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isCalloutTone, isTextRun } from "@molat/engine";
 import { isExportableImageSrc } from "../url.ts";
-import { childElements, decodeXmlBytes, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
+import { childElements, decodeXmlBytes, findDescendant, firstChild, parseXml, textOf, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { toDataUrl } from "../image.ts";
 import { normalizeInlines } from "../inline-runs.ts";
 import {
@@ -45,7 +45,7 @@ import {
   type DocxThread,
   type ReadComment,
 } from "./review.ts";
-import { blockquoteTag, commentKey, commentStretch, isChartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames, mentionTag } from "./conventions.ts";
+import { blockquoteTag, calloutTag, commentKey, commentStretch, isChartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames, mentionTag } from "./conventions.ts";
 
 export interface DocxImportOptions {
   /** Stores an embedded image and returns the `src` to use for it. The default makes a `data:` URL. */
@@ -132,6 +132,7 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
     styles: readStyles(partOfType("/styles")),
     numbering: readNumbering(partOfType("/numbering")),
     pendingImages: [],
+    align: undefined,
     fields: [],
     createId: options.createId ?? randomIds(),
     tableDepth: 0,
@@ -464,6 +465,7 @@ interface StyleDef {
   readonly basedOn: string | undefined;
   readonly outlineLevel: number | undefined;
   readonly numbering: Partial<NumberingRef> | undefined;
+  readonly justification: string | undefined;
   readonly look: RunLook;
 }
 
@@ -485,6 +487,7 @@ function readStyles(root: XmlElement | undefined): Styles {
       basedOn: val(firstChild(style, "w:basedOn")),
       outlineLevel: outline === undefined ? undefined : Number(outline),
       numbering: readNumPr(pPr),
+      justification: val(firstChild(pPr, "w:jc")),
       look: readRunLook(firstChild(style, "w:rPr")),
     });
   }
@@ -503,6 +506,16 @@ function styleChain(styles: Styles, id: string | undefined): StyleDef[] {
     id = style.basedOn;
   }
   return chain;
+}
+
+const alignOf = (value: string | undefined): ImageAlign | undefined => (value === "center" || value === "left" || value === "right" ? value : value === "end" ? "right" : undefined);
+
+/** Where a paragraph puts the pictures in its text. Only what the paragraph itself says counts for the left, where they are anyway. */
+function pictureAlign(styles: Styles, pPr: XmlElement | undefined): ImageAlign | undefined {
+  const direct = val(firstChild(pPr, "w:jc"));
+  if (direct !== undefined) return alignOf(direct);
+  const inherited = alignOf(styleChain(styles, val(firstChild(pPr, "w:pStyle"))).find((style) => style.justification !== undefined)?.justification);
+  return inherited === "left" ? undefined : inherited;
 }
 
 type ParagraphRole = { readonly kind: "heading"; readonly level: number } | { readonly kind: "code" | "quote" | "paragraph" };
@@ -673,6 +686,8 @@ interface ReadContext {
   readonly pendingImages: PendingImage[];
   fields: OpenField[];
   readonly createId: () => BlockId;
+  /** Where the paragraph being read puts a picture in its text. */
+  align: ImageAlign | undefined;
   /** How many tables the reader is inside (a table in a cell is one deeper). */
   tableDepth: number;
   /** Cells read so far in the whole document, nested tables included. */
@@ -937,7 +952,7 @@ interface Line {
   readonly indent?: number | undefined;
   /** Belongs to the list item opened by the line before it (an image in a list paragraph). */
   readonly followsItem?: boolean;
-  /** For a quote we wrote in a list item: the item's level. */
+  /** For a quote or a callout we wrote in a list item: the item's level. */
   readonly itemLevel?: number;
   /** For a list item: the kind of list it was in before a tracked change. */
   readonly previousList?: { readonly type: string; readonly change: XmlElement } | undefined;
@@ -952,16 +967,22 @@ function readBody(elements: readonly XmlElement[], ctx: ReadContext, quoteDepth:
 function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDepth: number, lines: Line[]): void {
   // A caption paragraph right before a table belongs to that table.
   let caption: XmlElement | undefined;
+  let before: XmlElement | undefined;
   elements.forEach((element, index) => {
+    const previous = before;
+    if (!isMarkBetweenParagraphs(element)) before = element;
     switch (element.name) {
-      case "w:p":
+      case "w:p": {
+        const isCaption = isCaptionParagraph(element, ctx) && !holdsPicture(element);
         // A Caption paragraph that holds a picture stays a paragraph, so the picture is kept.
-        if (ctx.tableDepth < maxTableDepth && isCaptionParagraph(element, ctx) && nextBodyElement(elements, index + 1)?.name === "w:tbl" && !holdsPicture(element)) {
+        if (isCaption && ctx.tableDepth < maxTableDepth && nextBodyElement(elements, index + 1)?.name === "w:tbl" && !(lines.at(-1)?.block.type === "image" && isUnderPicture(element, previous))) {
           caption = element;
           break;
         }
-        for (const line of readParagraph(element, ctx)) lines.push(line);
+        const read = readParagraph(element, ctx);
+        if (!isCaption || !takeCaption(read, lines.at(-1)?.block, ctx.review)) for (const line of read) lines.push(line);
         break;
+      }
       case "w:sdt":
         collectContentControl(element, ctx, quoteDepth, lines);
         break;
@@ -1038,6 +1059,42 @@ function isCaptionParagraph(p: XmlElement, ctx: ReadContext): boolean {
   return names.some((name) => /^caption$/i.test(name));
 }
 
+/**
+ * Whether a caption between a picture and a table is the picture's. A picture is kept on one page with a caption under
+ * it, and a caption over a table with that table: Word sets this when it puts one in, and so does our export.
+ */
+function isUnderPicture(caption: XmlElement, before: XmlElement | undefined): boolean {
+  const keepsNext = (p: XmlElement | undefined) => isOn(firstChild(firstChild(p, "w:pPr"), "w:keepNext"));
+  return keepsNext(caption) === false || (keepsNext(caption) === undefined && before?.name === "w:p" && keepsNext(before) === true);
+}
+
+/**
+ * Puts the text of a Caption paragraph on the picture right before it; false when it has to stay a paragraph. A
+ * picture's caption is plain text, so links and what is noted on the text would go: comments, and changes that aren't
+ * the picture's own.
+ */
+function takeCaption(lines: readonly Line[], picture: MutableBlock | undefined, review: ReviewReading): boolean {
+  const [line] = lines;
+  if (lines.length !== 1 || !line || line.numbering || line.block.type !== "paragraph" || picture?.type !== "image" || !picture.attrs || picture.attrs.caption !== undefined) return false;
+  const own = review.pictures.get(picture);
+  const isOwn = (kind: "insertion" | "deletion", suggestion: unknown) => suggestion === own?.[kind]?.suggestion;
+  // The picture's paragraph and its caption's.
+  for (const paragraph of review.flow.paragraphs.slice(-2)) {
+    if (!paragraph || paragraph.previous || (paragraph.insertion && !isOwn("insertion", paragraph.insertion.suggestion)) || (paragraph.deletion && !isOwn("deletion", paragraph.deletion.suggestion))) return false;
+  }
+  let text = "";
+  for (const inline of line.block.content ?? []) {
+    const markOf = (type: string) => inline.marks?.find((mark) => mark.type === type);
+    if (markOf("link") || markOf(COMMENT_MARK) || !isOwn("insertion", markOf(INSERTION_MARK)?.attrs?.suggestion) || !isOwn("deletion", markOf(DELETION_MARK)?.attrs?.suggestion)) return false;
+    if (isTextRun(inline)) text += inline.text;
+    else if (inline.type === "hard_break") text += " ";
+    else return false;
+  }
+  text = text.trim();
+  if (text) picture.attrs.caption = text;
+  return text !== "";
+}
+
 /** Whether a paragraph holds a picture (DrawingML, VML or an embedded object), at any depth. */
 function holdsPicture(p: XmlElement): boolean {
   const stack: XmlElement[] = [p];
@@ -1049,11 +1106,14 @@ function holdsPicture(p: XmlElement): boolean {
   return false;
 }
 
-/** The next element that is not a bookmark or proofing mark, which sit between a caption and its table. */
+/** Bookmarks and proofing marks, which sit between a caption and its table. */
+const isMarkBetweenParagraphs = (element: XmlElement): boolean => element.name.startsWith("w:bookmark") || element.name === "w:proofErr";
+
+/** The next element that is not such a mark. */
 function nextBodyElement(elements: readonly XmlElement[], from: number): XmlElement | undefined {
   for (let index = from; index < elements.length; index++) {
     const element = elements[index]!;
-    if (!element.name.startsWith("w:bookmark") && element.name !== "w:proofErr") return element;
+    if (!isMarkBetweenParagraphs(element)) return element;
   }
   return undefined;
 }
@@ -1184,6 +1244,19 @@ function collectContentControl(sdt: XmlElement, ctx: ReadContext, quoteDepth: nu
     if (content.length > 0) lines.push({ block: { id: ctx.createId(), type: "blockquote", children: readBody(content, ctx, quoteDepth + 1) }, role: "block", ...(itemLevel !== undefined ? { itemLevel: Number(itemLevel) } : {}) });
     return;
   }
+  const callout = new RegExp(`^${calloutTag}(?::([a-z]+))?(?::([0-8]))?$`).exec(tag);
+  if (callout) {
+    if (content.length === 0) return;
+    const tone = isCalloutTone(callout[1]) ? callout[1] : "note";
+    const children = readBody(content, ctx, quoteDepth + 1);
+    // The line that names the tone is not one of its blocks, unless it was changed to say something else.
+    const [label] = children;
+    const isUncommented = (inline: Inline) => !inline.marks?.some((mark) => mark.type === COMMENT_MARK);
+    if (label?.type === "paragraph" && label.content?.every(isUncommented) && label.content.map((inline) => (isTextRun(inline) ? inline.text : " ")).join("").trim() === calloutTones[tone]) children.shift();
+    if (children.length === 0) children.push(textBlock(ctx, "paragraph", undefined, []));
+    lines.push({ block: { id: ctx.createId(), type: "callout", attrs: { tone }, children }, role: "block", ...(callout[2] !== undefined ? { itemLevel: Number(callout[2]) } : {}) });
+    return;
+  }
   if (tag === codeBlockTag || tag.startsWith(`${codeBlockTag}:`)) {
     const language = tag.length > codeBlockTag.length + 1 ? tag.slice(codeBlockTag.length + 1) : null;
     const paragraphs = childElements({ name: "", attrs: {}, children: content }, "w:p");
@@ -1252,7 +1325,11 @@ function readParagraph(p: XmlElement, ctx: ReadContext): Line[] {
   // A paragraph that is to join the one before it is written with that one's look; its own is the one before the change.
   const before = flow.isJoining ? firstChild(firstChild(own, "w:pPrChange"), "w:pPr") : undefined;
   startParagraph(ctx.review);
+  // A paragraph in a text box is read inside the one that holds the box.
+  const { align } = ctx;
+  ctx.align = pictureAlign(ctx.styles, before ?? own);
   const lines = readParagraphLines(p, before ?? own, ctx);
+  ctx.align = align;
   // Lines of code are grouped into one block afterwards.
   const paragraph: TrackedParagraph = {
     blocks: lines.map((line) => line.block).filter((block) => !ctx.boxBlocks.has(block)),
@@ -1664,10 +1741,10 @@ function descendantsOutside(root: XmlElement, name: string, limit: string): XmlE
 
 // ---- Images ----
 
-function imageFromRelationship(ctx: ReadContext, relId: string | undefined, isLinked: boolean, alt: string | null, width: number | null, height: number | null): MutableBlock | undefined {
+function imageFromRelationship(ctx: ReadContext, relId: string | undefined, isLinked: boolean, alt: string | null, width: number | null, height: number | null, align: ImageAlign | undefined): MutableBlock | undefined {
   const rel = relId ? ctx.rels.get(relId) : undefined;
   if (!rel) return undefined;
-  const attrs: Record<string, JsonValue> = { src: rel.target, alt, width, height };
+  const attrs: Record<string, JsonValue> = { src: rel.target, alt, width, height, ...(align ? { align } : {}) };
   if (!isLinked && !rel.isExternal) {
     const bytes = fileAt(ctx.files, rel.target);
     if (!bytes) return undefined;
@@ -1692,7 +1769,9 @@ function readDrawing(drawing: XmlElement, ctx: ReadContext): MutableBlock | unde
   if (isChartPictureName(docPr?.attrs.name)) return undefined;
   const descr = docPr?.attrs.descr;
   const embed = blip.attrs["r:embed"];
-  return imageFromRelationship(ctx, embed ?? blip.attrs["r:link"], embed === undefined, descr ? descr : null, pixels(extent?.attrs.cx), pixels(extent?.attrs.cy));
+  // A picture beside the text has a place of its own, whatever the paragraph it hangs on says.
+  const align = frame?.name === "wp:anchor" ? alignOf(textOf(firstChild(firstChild(frame, "wp:positionH"), "wp:align") ?? noElement).trim()) : ctx.align;
+  return imageFromRelationship(ctx, embed ?? blip.attrs["r:link"], embed === undefined, descr ? descr : null, pixels(extent?.attrs.cx), pixels(extent?.attrs.cy), align);
 }
 
 /** Legacy VML pictures (`v:imagedata`) and horizontal lines (`o:hr`). */
@@ -1708,7 +1787,7 @@ function readVml(pict: XmlElement, ctx: ReadContext): MutableBlock | undefined {
     return match ? Math.round((Number(match[1]) * 96) / 72) : null;
   };
   const alt = shape?.attrs.alt || imageData.attrs["o:title"] || null;
-  return imageFromRelationship(ctx, imageData.attrs["r:id"], false, alt, points("width"), points("height"));
+  return imageFromRelationship(ctx, imageData.attrs["r:id"], false, alt, points("width"), points("height"), ctx.align);
 }
 
 // ---- Grouping lines into lists, quotes and code blocks ----

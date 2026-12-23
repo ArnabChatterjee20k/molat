@@ -3,6 +3,7 @@
 // inserted mark goes when the change is rejected, a deleted one when it is accepted, and the paragraph joins the next.
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, findBlockSuggestions, isBlockSuggestion, isFormerPlace, withSuggestionsResolved } from "@molat/engine";
 import type { Block, BlockId, BlockSuggestion, Doc, Inline } from "@molat/engine";
+import { calloutLabelType } from "../callouts.ts";
 
 /** Who suggested a change, and in which suggestion. */
 export type Change = Pick<BlockSuggestion, "suggestion" | "author">;
@@ -235,7 +236,8 @@ export function trackedBreaks(stories: readonly (readonly (Block | null)[])[], {
         breaks.takenFrom.set(origin, taken);
         return;
       }
-      if (!partner?.content) return;
+      // The line that names a callout's tone is no text of the document, so nothing joins it.
+      if (!partner?.content || partner.type === calloutLabelType) return;
       for (const paragraph of [partner, ...numbers]) (isSplit ? breaks.inserted : breaks.deleted).set(paragraph, own);
       if (isSplit || !partner.content.every((inline) => inline.marks?.some(({ type }) => type === DELETION_MARK))) breaks.partnerOf.set(block, { block: partner, kind: own.kind, change: own });
     });

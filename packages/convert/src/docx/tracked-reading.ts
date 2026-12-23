@@ -53,7 +53,7 @@ function isWholly(paragraph: TrackedParagraph, kind: "insertion" | "deletion", p
 }
 
 /** Containers that are new, removed or moved when everything in them is. */
-const groupTypes = new Set(["blockquote", "bullet_list", "ordered_list", "task_list", "list_item", "task_item"]);
+const groupTypes = new Set(["blockquote", "callout", "bullet_list", "ordered_list", "task_list", "list_item", "task_item"]);
 
 /**
  * Puts the suggestions on the blocks, and takes the marks that say the same off their text. Blocks change in place. Linear
