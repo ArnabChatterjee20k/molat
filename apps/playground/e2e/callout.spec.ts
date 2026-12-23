@@ -13,7 +13,8 @@ const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
         ? { [String(block.attrs?.tone ?? "note")]: (block.children ?? []).map(outline) }
         : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
     const blocks = window.molatDemo[pane].doc.blocks;
-    return blocks.slice(blocks.findIndex((block) => block.id === "start") + 1).map(outline);
+    const at = (id: string) => blocks.findIndex((block) => block.id === id);
+    return blocks.slice(at("start") + 1, at("photo")).map(outline);
   }, pane);
 
 test.beforeEach(async ({ page, inputMode }) => {

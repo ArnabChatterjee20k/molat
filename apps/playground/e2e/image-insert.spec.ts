@@ -72,13 +72,13 @@ function caretAtEndOf(page: Page, blockId: string): Promise<void> {
   }, blockId);
 }
 
-/** The attrs of Ana's image blocks. */
+/** The attrs of the image blocks in Ana's document, without the demo's own picture. */
 function imageAttrs(page: Page): Promise<Record<string, unknown>[]> {
   return page.evaluate(() => {
     const found: Record<string, unknown>[] = [];
     const walk = (blocks: typeof window.molatDemo.a.doc.blocks) => {
       for (const block of blocks) {
-        if (block.type === "image") found.push({ ...block.attrs });
+        if (block.type === "image" && block.id !== "photo") found.push({ ...block.attrs });
         walk(block.children ?? []);
       }
     };
@@ -121,7 +121,7 @@ test("an image file chosen in the Image popover is uploaded and inserted with it
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), choose.click()]);
   await chooser.setFiles({ name: "wide.png", mimeType: "image/png", buffer: png(320, 160) });
 
-  const image = page.locator("#pane-a figure img");
+  const image = page.locator("#pane-a figure:not([data-block-id=photo]) img");
   await expect(image).toHaveAttribute("src", /\/assets\/playground-welcome\/1\.png$/);
   expect(server.uploads).toEqual([{ path: "/assets/playground-welcome", authorization: "Bearer e2e-token" }]);
   expect(await imageAttrs(page)).toEqual([{ src: expect.stringMatching(/\/assets\/playground-welcome\/1\.png$/), width: 320, height: 160 }]);
@@ -145,7 +145,7 @@ test("an image file chosen in the Image popover is uploaded and inserted with it
   await expect.poll(async () => (await shape()).isLoaded).toBe(true);
   expect(await below()).toBe(topBefore);
   // Ben's pane gets the same block, size included.
-  await expect(page.locator("#pane-b figure img")).toHaveAttribute("height", "160");
+  await expect(page.locator("#pane-b figure:not([data-block-id=photo]) img")).toHaveAttribute("height", "160");
 });
 
 test("an image pasted into the text is uploaded and inserted at the caret with its size", async ({ page, inputMode: mode }) => {
@@ -157,7 +157,7 @@ test("an image pasted into the text is uploaded and inserted at the caret with i
   await caretAtEndOf(page, "start");
   await pasteImage(page, png(90, 120));
 
-  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", /\/assets\/playground-welcome\/1\.png$/);
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveAttribute("src", /\/assets\/playground-welcome\/1\.png$/);
   expect(await imageAttrs(page)).toEqual([{ src: expect.stringMatching(/\/assets\/playground-welcome\/1\.png$/), width: 90, height: 120 }]);
   expect(server.uploads).toHaveLength(1);
   await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
