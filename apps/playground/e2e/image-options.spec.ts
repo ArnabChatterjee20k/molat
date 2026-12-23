@@ -355,6 +355,56 @@ test.describe("typing for an edit of the picture before its field has loaded (#1
       await expect(page.getByRole("textbox", { name: "Alt text" })).toHaveCount(0);
     });
 
+    // The page hears of the failure some time after the browser does: each key can come before it or after.
+    const keys = ["D", "u", "s", "k", "Tab"];
+    for (const before of keys.keys()) {
+      test(`is saved by Tab when loading fails after ${before + 1} of the 5 keys`, async ({ page, inputMode }) => {
+        const end = await openHeldBack(page, inputMode);
+        const count = await blockCount(page);
+        await chooseAlt(page);
+        for (const key of keys.slice(0, before + 1)) await page.keyboard.press(key);
+        end("fails");
+        const left = keys.slice(before + 1);
+        if (left.length > 0) await expect(page.locator("textarea[data-is-alone]")).toBeFocused();
+        for (const key of left) await page.keyboard.press(key);
+        await expect.poll(() => attrsIn(page)).toMatchObject({ alt: "Dusk" });
+        await expect(page.getByRole("textbox", { name: "Alt text" })).toHaveCount(0);
+        expect(await blockCount(page)).toBe(count);
+      });
+    }
+
+    test("stays open when loading fails after Tab and more typing", async ({ page, inputMode }) => {
+      const end = await openHeldBack(page, inputMode);
+      const count = await blockCount(page);
+      await chooseAlt(page);
+      await page.keyboard.type("Du");
+      await page.keyboard.press("Tab");
+      await page.keyboard.type("s");
+      end("fails");
+      await expect(page.locator("textarea[data-is-alone]")).toBeFocused();
+      await page.keyboard.type("k");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => attrsIn(page)).toMatchObject({ alt: "Dusk" });
+      expect(await blockCount(page)).toBe(count);
+    });
+
+    test("stays when Resize was chosen first and neither can load", async ({ page, inputMode }) => {
+      const end = await openHeldBack(page, inputMode);
+      const count = await blockCount(page);
+      await picture(page).click();
+      await options(page).click();
+      await page.getByRole("menuitem", { name: "Resize" }).click();
+      await expect(page.getByRole("textbox", { name: "Image width" })).toBeFocused();
+      await chooseAlt(page);
+      await page.keyboard.type("Du");
+      end("fails");
+      await expect(page.locator("textarea[data-is-alone]")).toBeFocused();
+      await page.keyboard.type("sk");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => attrsIn(page)).toMatchObject({ alt: "Dusk" });
+      expect(await blockCount(page)).toBe(count);
+    });
+
     test("keeps two pasted lines apart", async ({ page, inputMode, context }) => {
       await context.grantPermissions(["clipboard-read", "clipboard-write"]);
       const end = await openHeldBack(page, inputMode);
