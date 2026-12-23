@@ -103,6 +103,9 @@ class MarkdownReader {
     return text ? withSetAsideText(text, this.tags) : text;
   }
 
+  /** How many text blocks of unknown type the reader is inside: what they hold is kept as written. */
+  private unknownTexts = 0;
+
   /** How many block lists (containers and fallback blocks) the reader is inside right now. */
   private nesting = 0;
 
@@ -177,14 +180,17 @@ class MarkdownReader {
           // when this schema has the type as a container and the writer's had it as text.
           const isText = kind === "text" || open.isText;
           if (isText) this.linesOff++;
+          const isUnknownText = kind === undefined && open.isText;
+          if (isUnknownText) this.unknownTexts++;
           let children: Draft[];
           try {
             children = this.siblings(nodes, i + 1, close, closes);
           } finally {
             if (isText) this.linesOff--;
+            if (isUnknownText) this.unknownTexts--;
           }
           i = close;
-          if (kind === "text" || (kind === undefined && open.isText)) draft.content = joinContent(children);
+          if (kind === "text" || isUnknownText) draft.content = joinContent(children);
           else draft.children = children;
         }
         push([draft]);
@@ -446,7 +452,7 @@ class MarkdownReader {
           if (size !== undefined) extra[key] = /^\d+$/.test(size) ? Number(size) : size;
         }
         if (attribs.src !== undefined) pushImage(attribs.src, attribs.alt, attribs.title, extra);
-      } else if (name === "span" && attribs["data-atom"] && !lacksAttr(readJsonObject(attribs["data-attrs"]), own(this.schema?.atoms, attribs["data-atom"])?.attrs)) {
+      } else if (name === "span" && attribs["data-atom"] && (this.unknownTexts > 0 || !lacksAttr(readJsonObject(attribs["data-attrs"]), own(this.schema?.atoms, attribs["data-atom"])?.attrs))) {
         // An atom without an attr its type requires is read as its text, as in HTML.
         const attrs = readJsonObject(attribs["data-attrs"]);
         const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));

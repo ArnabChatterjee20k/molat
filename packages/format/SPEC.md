@@ -235,7 +235,9 @@ For the names it knows:
 - marks and atoms the block doesn't allow are dropped;
 - a mark that lacks an attr its type requires is dropped (its text stays), an atom that does is read as its text, and
   what a block that does holds takes its place. An attr with a value its type refuses counts as missing. A block with
-  other attrs or `extra` is kept, so they aren't lost unseen; the engine then refuses the document and names the block;
+  other attrs or `extra`, or whose content its parent can't take, is kept, so nothing is lost unseen; the engine then
+  refuses the document and names the block. In the text of a block of unknown type no attr is checked, as in the engine:
+  marks and atoms stay as written, except for the URLs §7 refuses;
 - a block of unknown type keeps the shape it was written in (see §4 and §6) and may sit anywhere,
   directly in a list, a table or a row included; what is inside it is read the same way;
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that

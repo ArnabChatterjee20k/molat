@@ -1,10 +1,10 @@
 // What the readers return, an editor loads, whatever names and attrs the text gives (#372).
 import { describe, expect, test } from "vitest";
 import { createSchema, defaultSchema, defaultSchemaSpec } from "@molat/engine";
-import type { Block, Doc, SchemaSpec } from "@molat/engine";
+import type { Block, Doc, Inline, SchemaSpec } from "@molat/engine";
 import { loadInEditor } from "../../../test-support/editor-load.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { fromHTML, fromMarkdown } from "../src/index.ts";
+import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 import { unwrap } from "./docs.ts";
 import { seeded } from "./random.ts";
 
@@ -55,6 +55,51 @@ describe("names without an attr their type requires", () => {
     const text = "<!-- block:note text -->\none\n<!-- /block:note -->\n\n<!-- block:panel -->\ntwo\n\nthree\n<!-- /block:panel -->\n";
     expect(shown(loaded(unwrap(fromMarkdown(text, spec)), spec).blocks)).toEqual(["paragraph(one)", "paragraph(two)", "paragraph(three)"]);
   });
+});
+
+describe("text in a block of unknown type is kept as written", () => {
+  const content: Inline[] = [
+    { text: "see " },
+    { text: "z", marks: [{ type: "link", attrs: { page: "p1" } }] },
+    { text: " and " },
+    { text: "c", marks: [{ type: "highlight", attrs: { color: 7 } }] },
+    { type: "mention", attrs: { user: "u7" } },
+    { type: "mention", attrs: { id: 5, label: "Ann" } },
+  ];
+  const aside: Block = { id: "x", type: "aside", content };
+
+  test.each<[string, Doc]>([
+    ["at the top", { blocks: [aside] }],
+    ["in a quote", { blocks: [{ id: "q", type: "blockquote", children: [aside] }] }],
+    ["in a container of unknown type", { blocks: [{ id: "q", type: "columns", children: [aside, { id: "p", type: "paragraph", content: [{ text: "x" }] }] }] }],
+  ])("%s, through Markdown and HTML, and an editor loads it", (_name, doc) => {
+    loaded(doc);
+    expect(unwrap(fromMarkdown(toMarkdown(doc, { ids: true }), defaultSchemaSpec))).toEqual(doc);
+    expect(unwrap(fromHTML(toHTML(doc), defaultSchemaSpec))).toEqual(doc);
+  });
+
+  test("the next known block is checked again, and an unsafe address still goes", () => {
+    const unsafe: Block = { id: "u", type: "aside", content: [{ text: "z", marks: [{ type: "link", attrs: { href: "javascript:1" } }] }] };
+    const doc: Doc = { blocks: [aside, unsafe, { id: "p", type: "paragraph", content }] };
+    for (const read of [unwrap(fromMarkdown(toMarkdown(doc, { ids: true }), defaultSchemaSpec)), unwrap(fromHTML(toHTML(doc), defaultSchemaSpec))]) {
+      expect(loaded(read).blocks.slice(0, 2)).toEqual([aside, { ...unsafe, content: [{ text: "z" }] }]);
+      expect(shown(read.blocks.slice(2))[0]).toMatch(/^paragraph\(see z and c/);
+    }
+  });
+});
+
+test("text that only a block without its required attr can hold stays in that block", () => {
+  const spec: SchemaSpec = {
+    ...defaultSchemaSpec,
+    blocks: { ...defaultSchemaSpec.blocks, deck: { kind: "container", children: ["card"] }, card: { kind: "container", children: ["paragraph"], attrs: { by: {} } } },
+    topLevel: [...defaultSchemaSpec.topLevel, "deck"],
+  };
+  const text = (inside: string) => `<!-- block:deck -->\n${inside}\n<!-- /block:deck -->\n\nend\n`;
+  for (const inside of ["important text", "<!-- block:card -->\nimportant text\n<!-- /block:card -->"]) {
+    const doc = unwrap(fromMarkdown(text(inside), spec));
+    expect(shown(doc.blocks)).toEqual(["deck(card(paragraph(important text)))", "paragraph(end)"]);
+    expect(loadInEditor(doc, createSchema(spec))).toMatchObject({ ok: false, code: "schema_violation" });
+  }
 });
 
 describe("random text", () => {

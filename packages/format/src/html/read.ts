@@ -107,6 +107,8 @@ class HtmlReader {
   private readonly schema: SchemaSpec | undefined;
   private readonly budget: TableBudget;
   private readonly readsUnknownByTag: boolean;
+  /** Whether the reader is in the text of a block of unknown type, which is kept as written. */
+  private isUnknownText = false;
 
   constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec, readsUnknownByTag = false) {
     this.keepsWhitespace = keepsWhitespace;
@@ -217,7 +219,13 @@ class HtmlReader {
     if (element.attribs["data-rendition"] !== undefined && (known === undefined || known === "atom")) return { type };
     const kind = known ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
     const attrs = attrsFromTag(type, element);
-    if (kind === "text") return { type, ...attrs, content: this.content(element.children, marks).inlines };
+    if (kind === "text") {
+      const wasUnknownText = this.isUnknownText;
+      this.isUnknownText = known === undefined;
+      const { inlines } = this.content(element.children, marks);
+      this.isUnknownText = wasUnknownText;
+      return { type, ...attrs, content: inlines };
+    }
     if (kind === "atom") return { type, ...attrs };
     return { type, ...attrs, children: this.blocks(element.children, marks) };
   }
@@ -300,7 +308,7 @@ class HtmlReader {
       const attrs = readJsonObject(attribs["data-attrs"]);
       const spec = own(this.schema?.atoms, attribs["data-atom"]);
       // An atom without an attr its type requires is read as its text.
-      if (spec ? lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
+      if (spec ? !this.isUnknownText && lacksAttr(attrs, spec.attrs) : this.readsUnknownByTag) {
         node.children.forEach((child) => this.inline(child, marks, pieces));
         return;
       }
