@@ -251,7 +251,7 @@ const select = (page: Page, id: string) =>
 
 test("each in a row can be copied and pasted, and cut", async ({ page }) => {
   const copies = (type: string) => page.evaluate((type) => {
-    // Where the caret is after a cut can be inside another block, such as the callout.
+    // A block can also be inside another one.
     const inside = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...inside(block.children ?? [])]);
     return inside(window.molatDemo.b.doc.blocks).filter((block) => block.type === type).map((block) => ({ ...block.attrs }));
   }, type);
@@ -269,6 +269,8 @@ test("each in a row can be copied and pasted, and cut", async ({ page }) => {
     await select(page, id);
     await page.keyboard.press("ControlOrMeta+x");
     await expect.poll(async () => (await copies(type)).length, id).toBe(0);
+    // The cut leaves the caret in the code above, where a paste is only text.
+    await caretAtEnd(page);
     await page.keyboard.press("ControlOrMeta+v");
     await expect.poll(async () => (await copies(type)).length, id).toBe(1);
     await page.keyboard.press("ControlOrMeta+z");
