@@ -108,6 +108,25 @@ describe("tables pasted from other apps (representative fixtures)", () => {
       ],
     });
     expect(firstBlockAt(table, 3, 1).content).toEqual([{ text: "Merged across", marks: [{ type: "link", attrs: { href: "https://example.com/plan" } }] }]);
+    // Sheets puts a cell's bold on the <td>.
+    expect(firstBlockAt(table, 0, 0).content).toEqual([{ text: "Name", marks: bold }]);
+    expect(firstBlockAt(table, 1, 0).content).toEqual([{ text: "Ann" }]);
+  });
+
+  test("bold set on a cell reaches all its text, unless the text or the cell takes it off", () => {
+    const cells = [
+      '<td style="font-weight:700"><p>a</p><p>b <i>c</i></p></td>',
+      '<td style="font-weight:bold">d<span style="font-weight:normal">e</span></td>',
+      '<td style="font-weight:normal">f</td>',
+      "<td>g</td>",
+    ];
+    const contentsOf = (html: string) => {
+      const table = unwrap(fromHTML(html, defaultSchemaSpec)).blocks[0]!;
+      return table.children!.find((child) => child.type === "table_row")!.children!.map((cell) => cell.children!.map((child) => child.content));
+    };
+    const boldAndItalic = [{ type: "bold" }, { type: "italic" }];
+    expect(contentsOf(`<table><tr>${cells.join("")}</tr></table>`)).toEqual([[[{ text: "a", marks: bold }], [{ text: "b ", marks: bold }, { text: "c", marks: boldAndItalic }]], [[{ text: "d", marks: bold }, { text: "e" }]], [[{ text: "f" }]], [[{ text: "g" }]]]);
+    expect(contentsOf(`<b><table><tr>${cells.slice(2).join("")}</tr></table></b>`)).toEqual([[[{ text: "f" }]], [[{ text: "g", marks: bold }]]]);
   });
 
   test("Google Docs: the font-weight:normal wrapper, bold and italic spans, a <br>-only cell, two paragraphs, a nested table", () => {

@@ -163,7 +163,7 @@ export interface ApplyCheckOptions {
   /** The hash (`blockHash`) of each block the model was shown, taken when the check started. Edits to any other block, or to a block that changed since, are skipped. */
   readonly shown: ReadonlyMap<BlockId, string>;
   /** Keeps what a suggestion carries beside the document (its reason, alternatives and skill). */
-  readonly saveDetails: (suggestion: string, details: { reason: string; alternatives: readonly string[]; skill?: string }) => Promise<unknown>;
+  readonly saveDetails: (suggestion: string, details: { reason: string; alternatives: readonly string[]; skill?: string; kind: CheckKind }) => Promise<unknown>;
 }
 
 function authorAttrs(actor: Actor): Attrs {
@@ -243,7 +243,7 @@ export async function applyCheckEdits(controller: EditorController, edits: reado
   for (const { suggestion, edit } of applied) {
     const reason = `${kindLabels[edit.kind]}${edit.reason ? `: ${edit.reason}` : ""}`;
     try {
-      await options.saveDetails(suggestion, { reason, alternatives: edit.alternatives, ...(edit.skill !== undefined ? { skill: edit.skill } : {}) });
+      await options.saveDetails(suggestion, { reason, alternatives: edit.alternatives, ...(edit.skill !== undefined ? { skill: edit.skill } : {}), kind: edit.kind });
     } catch {
       detailsMissing++;
     }
