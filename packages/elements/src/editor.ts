@@ -381,6 +381,7 @@ export class MolatEditor extends ElementBase {
       else if (source) this.value = source.value;
     }
     this.#mount();
+    this.#showPeers();
   }
 
   disconnectedCallback(): void {

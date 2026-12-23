@@ -54,8 +54,9 @@ interface PeerPlace {
 let highlightCount = 0;
 
 /**
- * A layer beside the text box, with the names in attributes, so nothing of it is in the text, copied or read out. It stays in place by itself when the
- * page scrolls, and is laid out again when the text, its size or a scroll position inside the editor changes.
+ * A layer beside the text box, with the names in attributes, so nothing of it is in the text, copied or read out. It
+ * stays in place by itself when the page scrolls, and is laid out again when the text, its size or a scroll position
+ * inside the editor changes.
  */
 export class PeerCarets {
   readonly #view: EditorView;
@@ -173,12 +174,15 @@ export class PeerCarets {
     const css = this.#layer.ownerDocument.defaultView?.CSS;
     const isColor = typeof color === "string" && color.length <= 64 && css?.supports?.("color", color) === true;
     const shown = isColor ? color : "gray";
-    if (drawn.element.style.getPropertyValue("--molat-peer-color") === shown) return;
-    drawn.element.style.setProperty("--molat-peer-color", shown);
+    const isPainted = drawn.element.style.getPropertyValue("--molat-peer-color") === shown;
+    if (!isPainted) drawn.element.style.setProperty("--molat-peer-color", shown);
     if (!drawn.highlight) return;
     const { sheet } = this.#tintStyles;
     const { name } = drawn.highlight;
-    const rule = this.#tintRule(name) ?? (sheet && (sheet.cssRules[sheet.insertRule(`::highlight(${name}) {}`, sheet.cssRules.length)] as CSSStyleRule));
+    // A style element that was moved in the page has lost its rules.
+    const known = this.#tintRule(name);
+    if (known && isPainted) return;
+    const rule = known ?? (sheet && (sheet.cssRules[sheet.insertRule(`::highlight(${name}) {}`, sheet.cssRules.length)] as CSSStyleRule));
     rule?.style.setProperty("background-color", `color-mix(in srgb, ${shown} 25%, transparent)`);
   }
 

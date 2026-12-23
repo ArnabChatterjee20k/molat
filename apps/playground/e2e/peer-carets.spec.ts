@@ -238,3 +238,15 @@ test("names and colours are other people's text: shown as text, and never copied
   await page.keyboard.press("ControlOrMeta+c");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Only this text");
 });
+
+test("a selection stays tinted when the page moves the editor", async ({ page, inputMode }) => {
+  const selected: Selection = { kind: "text", anchor: caretAt("one", 0), head: caretAt("one", 5) };
+  const editor = await openWith(page, inputMode, { blocks: [paragraph("one", "First line")] }, [ben(caretAt("one", 5), selected)]);
+  await expectCaretAt(editor, caretAt("one", 5));
+  const tint = () => editor.locator(".molat-peers style").evaluate((style: HTMLStyleElement) => [...style.sheet!.cssRules].map((rule) => (rule as CSSStyleRule).style.backgroundColor));
+  const before = await tint();
+  expect(before).toHaveLength(1);
+  await editor.evaluate((element) => document.body.append(element));
+  await expect.poll(tint).toEqual(before);
+  await expectCaretAt(editor, caretAt("one", 5));
+});
