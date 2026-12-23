@@ -126,6 +126,81 @@ describe("pasting HTML into <molat-editor>", () => {
   });
 });
 
+describe("pasting tab-separated plain text", () => {
+  const tabbed = "Name\tTeam\nAnn\tEditor\n";
+  const cellsOf = (table: Block) => tableGrid(table).cells.map((cell) => cell.block.children!.map(textOf).join("/"));
+  const typesIn = (doc: Doc) => doc.blocks.map((block) => block.type);
+  const listDoc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [{ id: "p1", type: "paragraph", content: [{ text: "ab" }] }] }] }] };
+
+  it("becomes a table after the caret's line, as one undo step", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/plain": tabbed });
+    expect(typesIn(controller.doc).slice(0, 2)).toEqual(["paragraph", "table"]);
+    expect(cellsOf(controller.doc.blocks[1]!)).toEqual(["Name", "Team", "Ann", "Editor"]);
+    expect(controller.run("undo").ok).toBe(true);
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
+    expect(controller.can("undo")).toBe(false);
+  });
+
+  it("keeps the text around it", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/plain": `Totals\n${tabbed}as of May` });
+    expect(typesIn(controller.doc)).toEqual(["paragraph", "table", "paragraph"]);
+    expect([controller.doc.blocks[0]!, controller.doc.blocks[2]!].map(textOf)).toEqual(["abTotals", "as of May"]);
+  });
+
+  it("goes into a list item and a table cell", () => {
+    const list = mount({ doc: listDoc });
+    paste(list.element, { "text/plain": tabbed });
+    expect(cellsOf(list.controller.doc.blocks[0]!.children![0]!.children![1]!)).toEqual(["Name", "Team", "Ann", "Editor"]);
+    const table = anchoredTable([["x", "y"]]);
+    const inCell = tableGrid(table).cells[0]!.block;
+    const cell = mount({ doc: { blocks: [table] }, selection: caretAt(inCell.children![0]!.id, 1) });
+    paste(cell.element, { "text/plain": tabbed });
+    const outer = tableGrid(cell.controller.doc.blocks[0]!).cells;
+    expect(outer).toHaveLength(2);
+    expect(cellsOf(outer[0]!.block.children!.find((block) => block.type === "table")!)).toEqual(["Name", "Team", "Ann", "Editor"]);
+  });
+
+  it("stays text, tabs kept, in a code block", () => {
+    const doc: Doc = { blocks: [{ id: "c1", type: "code_block", content: [{ text: "ab" }] }] };
+    const { element, controller } = mount({ doc, selection: caretAt("c1", 1) });
+    paste(element, { "text/plain": "x\ty\nz\tw" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ax\ty\nz\twb"]);
+  });
+
+  it("stays lines when it isn't a table, or is one too large", () => {
+    for (const text of ["x\ty", "if (x) {\n\tone();\n\ttwo();\n}", `${"a\t".repeat(1100)}\n`.repeat(2)]) {
+      const { element, controller } = mount();
+      paste(element, { "text/plain": text });
+      expect(controller.doc.blocks.map(textOf)).toEqual(`ab${text}`.split("\n"));
+    }
+  });
+
+  it("is suggested in suggestion mode: rejecting it leaves the text as it was", () => {
+    const { element, controller } = mount();
+    controller.setSuggesting(true);
+    paste(element, { "text/plain": tabbed });
+    const table = controller.doc.blocks.find((block) => block.type === "table")!;
+    expect(table.suggestion).toBeDefined();
+    const id = table.suggestion!.suggestion;
+    expect(controller.run("rejectSuggestion", { suggestion: id }).ok).toBe(true);
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
+  });
+
+  it("leaves the HTML to stand for the paste when there is some", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/html": "<p>x</p>", "text/plain": tabbed });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abx"]);
+  });
+
+  it("uses a reader the host sets instead", () => {
+    const { element, controller } = mount({ viewOptions: { readPastedText: () => null } });
+    paste(element, { "text/plain": "a\tb\nc\td" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["aba\tb", "c\td"]);
+  });
+});
+
 describe("pasting Molat HTML with names the schema doesn't know", () => {
   it("pastes the known content: unknown blocks and atoms as text, unknown marks, attrs and extra removed", () => {
     const written: Doc = {
