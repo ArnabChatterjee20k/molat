@@ -76,6 +76,31 @@ export abstract class EditorElement extends ElementBase {
   }
 }
 
+/** An element that follows what is typed in a surface: the element people type in, given as `surface="id"` or as the property. */
+export abstract class SurfaceElement extends EditorElement {
+  #surface: HTMLElement | null = null;
+
+  get surface(): HTMLElement | null {
+    if (this.#surface) return this.#surface;
+    const id = this.getAttribute("surface");
+    return id ? ((this.getRootNode() as Document).getElementById?.(id) ?? null) : null;
+  }
+
+  /** An element, or the id of one: frameworks set a `surface="id"` prop as this property. */
+  set surface(surface: HTMLElement | string | null) {
+    if (typeof surface === "string") {
+      this.#surface = null;
+      this.setAttribute("surface", surface);
+    } else {
+      this.#surface = surface;
+    }
+    if (this.controller && this.isConnected) this.connectSurface(this.controller);
+  }
+
+  /** Starts following the surface. Runs again when another one is set. */
+  protected abstract connectSurface(controller: EditorController): void;
+}
+
 /**
  * Sends properties set before the element was defined through its setters. A framework that renders
  * the tag first (Svelte 5, Vue `.prop`) writes plain own properties, which would hide the setters.

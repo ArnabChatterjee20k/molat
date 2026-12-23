@@ -10,6 +10,7 @@ export const accepted = [
   <molat-editor onmolat-doc-change={(event) => event.detail.doc.blocks} doc-change-delay="200" className="doc" />,
   <molat-toolbar controller={controller} link-popover="links" />,
   <molat-slash-menu controller={controller} surface="notes" />,
+  <molat-emoji-menu controller={controller} surface="notes" />,
   <molat-editor ref={(editor) => void editor?.view?.focus()} />,
   <molat-editor doc={doc} onmolat-error={(event) => event.detail.code} />,
   <molat-editor value="" />,

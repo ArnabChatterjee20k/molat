@@ -13,6 +13,8 @@ export interface BlockChoice {
   readonly args: Readonly<Record<string, unknown>>;
   /** The block type and attrs that mean this choice is the current block. Absent for inserted blocks. */
   readonly current?: { readonly name: string; readonly attrs?: Attrs };
+  /** The tag of the caret menu this choice opens, instead of running `command` itself. */
+  readonly opens?: string;
   /** A value to ask for before running the command, passed as `args[input.name]`. */
   readonly input?: BlockMenuInput;
   /** Set when the value asked for is one of the block's attrs: it is passed as `args.attrs[input.name]`. */
@@ -115,6 +117,11 @@ export const slashChoices: readonly BlockChoice[] = [
     command: "insertTable",
     args: { rows: 3, columns: 3, headerRow: true },
   },
+];
+
+/** Choices the slash menu offers while the page has the menu they open. */
+export const caretMenuChoices: readonly BlockChoice[] = [
+  { value: "emoji", label: "Emoji", keywords: ["smiley", "emoticon", "icon", "reaction"], glyph: "☺", command: "insertText", args: { text: "🙂" }, opens: "molat-emoji-menu" },
 ];
 
 /**

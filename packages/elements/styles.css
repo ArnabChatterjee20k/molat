@@ -50,6 +50,7 @@ molat-link-popover,
 molat-comment-popover,
 molat-chart-panel,
 molat-slash-menu,
+molat-emoji-menu,
 molat-suggestion-card,
 molat-table-menu,
 molat-table-picker {
@@ -1275,6 +1276,23 @@ molat-sync-status {
 
 .molat-slash-menu-empty[data-empty] {
   display: block;
+}
+
+/* Emoji and mention menus: the slash menu's look, with the emoji drawn as itself instead of in a box. */
+
+.molat-slash-menu-content .molat-emoji {
+  font: 20px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+}
+
+.molat-caret-menu-content [data-slot="trigger-menu-item-icon"] {
+  border: 0;
+  background: none;
+}
+
+.molat-caret-menu-content .molat-slash-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The field a slash menu entry asks with (an embed's URL): it follows the menu, so it doesn't animate either. */
