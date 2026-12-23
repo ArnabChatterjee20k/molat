@@ -94,6 +94,66 @@ function hasJoinAcrossTable(doc: Doc): boolean {
 
 const everyBlock = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...everyBlock(block.children ?? [])]);
 
+describe("a move with something to write at one of its places only", () => {
+  const author = { kind: "user", id: "ann" } as const;
+
+  /** The file is one Word can open, with every text of the document, whichever way its changes are resolved. The order isn't checked: a list item left in a quote has no set place. */
+  async function expectWhole(doc: Doc): Promise<void> {
+    const file = await exportDocx(doc, { suggestionsAs: "markup" });
+    expect(trackedChangeProblems(file)).toEqual([]);
+    for (const way of ["original", "accepted"] as const) {
+      const expected = untyped(withSuggestionsResolved(doc, way)).sort();
+      expect(untyped(await importDocx(resolvedInWord(file, way === "accepted"))).sort(), way).toEqual(expected);
+      expect(untyped(await importDocx(await exportDocx(doc, { suggestionsAs: way }))).sort(), way).toEqual(expected);
+    }
+  }
+
+  it("is written with the text of a line that holds blocks, as rejecting a type that never fit leaves it", async () => {
+    // From a random run (seed 2016628159): the item n10 was a paragraph before, so rejecting that gives a paragraph around n11.
+    await expectWhole({
+      blocks: [
+        { id: "a", type: "bullet_list", children: [
+          { id: "b", type: "list_item", children: [
+            { id: "c", type: "paragraph", content: [{ text: "<c>" }] },
+            { id: "d", type: "blockquote", children: [
+              { id: "e", type: "paragraph", suggestion: { kind: "remove", suggestion: "s1", author, moved: "g" }, content: [] },
+              { id: "f", type: "paragraph", content: [{ text: "<f>" }] },
+            ] },
+          ] },
+          { id: "g", type: "list_item", suggestion: { kind: "move", suggestion: "s1", author, from: "e" }, children: [
+            { id: "h", type: "blockquote", children: [
+              { id: "i", type: "blockquote", suggestion: { kind: "insert", suggestion: "s1", author }, children: [
+                { id: "j", type: "bullet_list", suggestion: { kind: "move", suggestion: "s1", author, from: "a" }, children: [
+                  { id: "n10", type: "list_item", suggestion: { kind: "set", suggestion: "s1", author, previous: { blockType: "paragraph" } }, children: [
+                    { id: "n11", type: "paragraph", content: [{ text: "<n11>" }] },
+                  ] },
+                ] },
+                { id: "n12", type: "bullet_list", children: [
+                  { id: "n13", type: "list_item", children: [
+                    { id: "n14", type: "paragraph", content: [{ text: "<n14>" }] },
+                  ] },
+                ] },
+              ] },
+            ] },
+          ] },
+        ] },
+        { id: "n15", type: "blockquote", children: [
+          { id: "n16", type: "paragraph", content: [{ text: "<n16>" }] },
+        ] },
+      ],
+    });
+  });
+
+  it("is an insertion when a quote is moved that held only a block of an unknown type, and a new line", async () => {
+    const editor = createEditor({ actor: author, doc: { blocks: [{ id: "q", type: "blockquote", children: [{ id: "k", type: "mystery", attrs: { a: 1 } }] }, { id: "p", type: "paragraph", content: [{ text: "after" }] }] } });
+    expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    expect(editor.apply({ actor: author, ops: [{ type: "insert_block", parentId: "q", index: 1, block: { id: "new", type: "paragraph", content: [{ text: "new" }] } }] }).ok).toBe(true);
+    expect(editor.apply({ actor: author, ops: [{ type: "move_block", blockId: "q", parentId: null, index: 1 }] }).ok).toBe(true);
+    expect(findBlockSuggestions(editor.doc).map(({ kind }) => kind)).toContain("move");
+    await expectWhole(editor.doc);
+  });
+});
+
 describe("any combination", () => {
   it("writes what Word can open, and reads all of its text back, for suggestions no editor would make", async () => {
     await fc.assert(
