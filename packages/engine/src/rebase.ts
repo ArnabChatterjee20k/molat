@@ -964,19 +964,29 @@ function handOver(from: TextPos, to: TextPos, isPast: (anchor: TextPos) => boole
  * that someone undid and redid is left out of the chain, and it can have been what tells that their
  * text goes in between (#1100).
  */
-function returnedElsewhere({ start, end }: Range, link: ChainLink): Range | null {
+function returnedElsewhere({ start, end }: Range, link: ChainLink): Range[] {
   const op = link.applied.op;
-  if (link.mirror === undefined || op.type !== "insert_inline" || start.gone || end.gone) return null;
+  if (link.mirror === undefined || op.type !== "insert_inline" || start.gone || end.gone) return [];
   const length = contentLength(op.inlines);
   spendWork(1 + start.recoveries.length + end.recoveries.length);
   const waits = (r: Recovery): r is Extract<Recovery, { kind: "inline" }> => r.kind === "inline" && r.link === link.mirror && r.length === length;
   const first = start.recoveries.find(waits);
   const last = end.recoveries.find(waits);
+  if (!first && !last) return [];
   const at = (last ?? first)?.at;
-  if (!at || (!at.gone && at.blockId === op.blockId && at.offset === op.offset)) return null;
+  // An edge that goes back into its text leaves behind what the range held, which came back before it.
+  const held = textHeld(start, end, op.blockId, op.offset, length);
+  if (!at || (!at.gone && at.blockId === op.blockId && at.offset === op.offset)) return held;
   const from = first?.delta ?? 0;
   const to = last?.delta ?? length;
-  return from < to ? { start: seamPos(start, op.blockId, op.offset + from, 1), end: seamPos(end, op.blockId, op.offset + to, -1) } : null;
+  return from < to ? [...held, { start: seamPos(start, op.blockId, op.offset + from, 1), end: seamPos(end, op.blockId, op.offset + to, -1) }] : held;
+}
+
+/** The text a range holds, where it is once `length` more is put in at a place. */
+function textHeld(start: TextPos, end: TextPos, blockId: BlockId, offset: number, length: number): Range[] {
+  if (start.blockId !== blockId || end.blockId !== blockId || start.offset >= end.offset) return [];
+  const pieces = offset <= start.offset ? [[start.offset + length, end.offset + length]] : offset >= end.offset ? [[start.offset, end.offset]] : [[start.offset, offset], [offset + length, end.offset + length]];
+  return pieces.map(([from, to]) => ({ start: seamPos(start, blockId, from!, 1), end: seamPos(end, blockId, to!, -1) }));
 }
 
 /** Whether two ranges share text. */
@@ -1271,7 +1281,7 @@ class Tracked {
     if (this.op.type === "merge_block") this.mapJoin(this.op, link);
     else for (const pos of this.texts) mapText(pos, link);
     if (this.ranges.length) {
-      const back = link.mirror === undefined ? [] : this.ranges.flatMap((range) => returnedElsewhere(range, link) ?? []);
+      const back = link.mirror === undefined ? [] : this.ranges.flatMap((range) => returnedElsewhere(range, link));
       this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
       for (const part of back) {
         spendWork(this.ranges.length);

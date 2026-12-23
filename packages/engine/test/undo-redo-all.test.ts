@@ -381,6 +381,25 @@ describe("changes that were taken back", () => {
     expect(linesOf(session.state).map(textOf)).toEqual([" twoBuy milk"]);
   });
 
+  it.each(["auto", "mapped", "shortened"] as const)("takes back a letter that returned before the text someone deleted around it (%s)", (path) => {
+    const session = new Session([paragraph("p", "Call the bank")]);
+    const step = (who: Actor, mode: "undo" | "redo"): void => {
+      const result = replay(session.state, who, mode, { time: (session.time += 1000) }, path);
+      if (!result.ok) throw new Error(result.error.message);
+      session.state = result.value.state;
+    };
+    session.caret(ann, "p", 0);
+    session.run(ann, "insertText", { text: "Write " }, 1000);
+    session.caret(ann, "p", 5);
+    session.run(ann, "deleteBackward", undefined, 1000);
+    session.caret(ben, "p", 0, "Writ Call".length);
+    session.run(ben, "deleteBackward", undefined, 1000);
+    step(ann, "undo");
+    step(ben, "undo");
+    step(ann, "undo");
+    expect(linesOf(session.state).map(textOf)).toEqual(["Call the bank"]);
+  });
+
   it("gives what mapping around everything gives, or a refusal, with ordinary words", () => {
     const words = ["Write ", "the ", "report ", "please ", "Friday "];
     const step = fc.record({ who: fc.constantFrom(ann, ben), what: fc.constantFrom("undo", "undo", "redo", "redo", "type", "type", "type", "enter", "join", "cut"), line: fc.nat(), from: fc.nat(), to: fc.nat(), word: fc.constantFrom(...words) });
