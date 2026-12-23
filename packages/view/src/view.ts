@@ -2,7 +2,7 @@ import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task
 import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
-import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlock } from "./copied-text.ts";
+import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -1155,7 +1155,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   #selectedRange(): Range | null {
     const sel = this.root.ownerDocument.getSelection();
-    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? withoutTouchedBlock(sel.getRangeAt(0), this.root) : null;
+    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? withoutTouchedBlocks(sel.getRangeAt(0), this.root) : null;
   }
 
   /** Puts `#ownCopyOf` a range in `data`. False, with `data` untouched, when the browser's copy is right. */
@@ -1216,7 +1216,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
     this.readDOMSelection();
-    this.#putCopy(withoutTouchedBlock(sel.getRangeAt(0), this.root), event.clipboardData);
+    this.#putCopy(sel.getRangeAt(0), event.clipboardData);
     // Same deletion as Backspace: unknown blocks and atoms inside a range stay, an exact single-atom
     // or whole-block selection is removed. The copy above is what the clipboard holds.
     this.run("deleteSelection");

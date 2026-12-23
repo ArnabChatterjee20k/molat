@@ -145,25 +145,32 @@ const wholeLine: Record<string, (page: Page, id: string) => Promise<void>> = {
 };
 
 for (const [how, selectLine] of Object.entries(wholeLine)) {
-  for (const key of ["c", "x"] as const) {
-    test(`${key === "c" ? "a copy" : "a cut"} after ${how} leaves the next paragraph out, and pastes into the middle of a line`, async ({ page, inputMode }) => {
-      await openPlain(page, inputMode);
-      // One line of its own to paste into, after the two that are there.
-      await page.locator('[data-block-id="p2"]').click();
-      await page.keyboard.press("End");
-      await page.keyboard.press("Enter");
-      await page.keyboard.type("leftright");
-      await selectLine(page, "p1");
-      expect(await page.evaluate(() => window.molat.view.selectionFromDOM())).toMatchObject({ head: { blockId: "p2", offset: 0 } });
-      await page.keyboard.press(`ControlOrMeta+${key}`);
-      expect(paragraphsIn((await clipboard(page)).html)).toBe(1);
-      await page.locator("#editor p").last().click();
-      await page.keyboard.press("Home");
-      for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
-      await page.keyboard.press("ControlOrMeta+v");
-      expect(linesOf(await docText(page))).toEqual(key === "c" ? ["one", "two", "leftoneright"] : ["two", "leftoneright"]);
-    });
-  }
+  test(`a copy after ${how} leaves the next paragraph out, and pastes into the middle of a line`, async ({ page, inputMode }) => {
+    await openPlain(page, inputMode);
+    // One line of its own to paste into, after the two that are there.
+    await page.locator('[data-block-id="p2"]').click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("leftright");
+    await selectLine(page, "p1");
+    expect(await page.evaluate(() => window.molat.view.selectionFromDOM())).toMatchObject({ head: { blockId: "p2", offset: 0 } });
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(paragraphsIn((await clipboard(page)).html)).toBe(1);
+    await page.locator("#editor p").last().click();
+    await page.keyboard.press("Home");
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ControlOrMeta+v");
+    expect(linesOf(await docText(page))).toEqual(["one", "two", "leftoneright"]);
+  });
+
+  test(`a cut after ${how} and a paste put the paragraph back on its own line`, async ({ page, inputMode }) => {
+    await openPlain(page, inputMode);
+    await selectLine(page, "p1");
+    await page.keyboard.press("ControlOrMeta+x");
+    expect(linesOf(await docText(page))).toEqual(["two"]);
+    await page.keyboard.press("ControlOrMeta+v");
+    expect(linesOf(await docText(page))).toEqual(["one", "two"]);
+  });
 
   test(`a drag after ${how} carries that paragraph alone`, async ({ page, inputMode }) => {
     await openPlain(page, inputMode);
@@ -181,3 +188,17 @@ for (const [how, selectLine] of Object.entries(wholeLine)) {
     expect(paragraphsIn(html)).toBe(1);
   });
 }
+
+test("a copy from the end of a paragraph leaves that paragraph out", async ({ page, inputMode }) => {
+  await openPlain(page, inputMode);
+  await page.locator('[data-block-id="p1"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("ControlOrMeta+c");
+  expect(paragraphsIn((await clipboard(page)).html)).toBe(1);
+  await page.locator('[data-block-id="p1"]').click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ControlOrMeta+v");
+  expect(linesOf(await docText(page))).toEqual(["otwone", "two"]);
+});

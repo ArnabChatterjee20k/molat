@@ -2,6 +2,7 @@
 // What a copy, cut or drag of suggested and commented text carries: the text's own formatting only.
 import { createEditor, type Actor, type Block, type Mark } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withoutTouchedBlocks } from "../src/copied-text.ts";
 import { mountView, type EditorView } from "../src/index.ts";
 
 let view: EditorView | undefined;
@@ -188,7 +189,7 @@ describe("copying text under review", () => {
   });
 });
 
-describe("copying up to the start of a block", () => {
+describe("copying blocks the selection only touches", () => {
   const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
   const cells = (row: string): Block => ({ id: row, type: "table_row", children: ["c1", "c2"].map((column): Block => ({ id: `${row}-${column}`, type: "table_cell", attrs: { column }, children: [paragraph(`${row}-${column}-text`, `${row} ${column}`)] })) });
   const content: Block[] = [
@@ -199,6 +200,13 @@ describe("copying up to the start of a block", () => {
     { id: "grid", type: "table", children: [{ id: "c1", type: "table_column" }, { id: "c2", type: "table_column" }, cells("r1"), cells("r2")] },
   ];
 
+  /** The ids of the blocks in what is left of a selection. */
+  const kept = (select: ReturnType<typeof mount>["select"], from: [string, number], to: [string, number]): string[] => {
+    select(block(from[0]), from[1], block(to[0]), to[1]);
+    const copied = withoutTouchedBlocks(document.getSelection()!.getRangeAt(0), document.querySelector<HTMLElement>(".molat-view")!).cloneContents();
+    return [...copied.querySelectorAll("[data-block-id]")].map((element) => element.getAttribute("data-block-id")!);
+  };
+
   it.each([
     ["the next paragraph", "a", "b", ["a"]],
     ["the next list", "b", "i1-text", ["b"]],
@@ -206,18 +214,35 @@ describe("copying up to the start of a block", () => {
     ["the next quote", "i2-text", "q", ["list", "i2", "i2-text"]],
     ["the next table", "q", "r1-c1-text", ["quote", "q"]],
   ])("leaves out %s", (_what, from, to, expected) => {
+    const { select } = mount(content);
+    expect(kept(select, [from, 0], [to, 0])).toEqual(expected);
+  });
+
+  it.each([
+    ["the paragraph before", ["a", 5], ["b", 6], ["b"]],
+    ["the list before", ["i2-text", 3], ["q", 4], ["quote", "q"]],
+    ["the list item before", ["i1-text", 3], ["i2-text", 3], ["i2", "i2-text"]],
+    ["the paragraph before and the list after", ["a", 5], ["i1-text", 0], ["b"]],
+  ] as [string, [string, number], [string, number], string[]][])("leaves out %s when the selection starts at its end", (_what, from, to, expected) => {
+    const { select } = mount(content);
+    expect(kept(select, from, to)).toEqual(expected);
+  });
+
+  it("keeps the break when nothing else is selected", () => {
+    const { select } = mount(content);
+    expect(kept(select, ["a", 5], ["b", 0])).toEqual(["a", "b"]);
+  });
+
+  it("keeps the text of an item before the list inside it", () => {
+    const nested: Block = { id: "outer", type: "bullet_list", children: [{ ...item("i1", "one"), children: [paragraph("i1-text", "one"), { id: "inner", type: "bullet_list", children: [item("i2", "two")] }] }] };
+    const { select } = mount([nested, paragraph("end", "end")]);
+    expect(kept(select, ["i1-text", 3], ["end", 3])).toEqual(["outer", "i1", "i1-text", "inner", "i2", "i2-text", "end"]);
+  });
+
+  it("carries the break in a cut, which removes it", () => {
     const { el, select } = mount(content);
-    select(block(from), 0, block(to), 0);
-    for (const type of ["copy", "cut"] as const) {
-      const { html } = dispatch(el, type);
-      // A copy inside one list is the browser's own.
-      if (html === undefined && type === "copy" && to === "i2-text") continue;
-      const holder = document.createElement("div");
-      holder.innerHTML = html!;
-      const ids = [...holder.querySelectorAll("[data-block-id]")].map((copied) => copied.getAttribute("data-block-id")!);
-      expect(expected.filter((id) => !ids.includes(id))).toEqual([]);
-      expect(ids).not.toContain(to);
-    }
+    select(block("a"), 0, block("b"), 0);
+    expect(dispatch(el, "cut").html).toMatch(/<p[^>]*>first<\/p><p[^>]*><\/p>$/);
   });
 
   it("leaves what a block keeps but doesn't show out of the plain text", () => {
@@ -235,11 +260,8 @@ describe("copying up to the start of a block", () => {
   });
 
   it("keeps every cell of a row when a selection inside a table ends at the start of a cell", () => {
-    const { el, select } = mount(content);
-    select(block("r1-c1-text"), 0, block("r2-c2-text"), 0);
-    const holder = document.createElement("div");
-    holder.innerHTML = dispatch(el, "cut").html!;
-    expect(holder.querySelectorAll("td")).toHaveLength(4);
+    const { select } = mount(content);
+    expect(kept(select, ["r1-c1-text", 0], ["r2-c2-text", 0]).filter((id) => /^r\d-c\d$/.test(id))).toHaveLength(4);
   });
 
   it("keeps an image or a block the selection covers just before its end", () => {

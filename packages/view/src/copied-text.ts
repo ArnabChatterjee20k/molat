@@ -46,31 +46,41 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
 }
 
 /**
- * A selection's range without the block it only touches the start of, as after a triple-click: that block
- * would be copied as an empty one. Cells stay when the range starts in their table, so its rows stay whole.
+ * A selection's range without the first and last block when it holds nothing of them, as after a triple-click, which
+ * selects up to the start of the next block: a copy would carry them as empty ones. Not for a cut, which removes the
+ * break between the blocks and has to carry it. A range of nothing but that break stays as it is.
  */
-export function withoutTouchedBlock(range: Range, root: HTMLElement): Range {
-  const end = range.endContainer;
+export function withoutTouchedBlocks(range: Range, root: HTMLElement): Range {
+  const inner = range.cloneRange();
+  const [first, last] = [touchedBlock(range, root, "start"), touchedBlock(range, root, "end")];
+  if (first) inner.setStartAfter(first);
+  if (last) inner.setEndBefore(last);
+  return inner.collapsed ? range : inner;
+}
+
+/** The outermost block at one end of a range that the range reaches into without holding anything of it, or null. */
+function touchedBlock(range: Range, root: HTMLElement, side: "start" | "end"): Element | null {
+  const [near, far] = side === "start" ? [range.startContainer, range.endContainer] : [range.endContainer, range.startContainer];
   const blockOf = (node: Element | null): Element | null => {
     const block = node?.closest(`[${BLOCK_ATTR}]`) ?? null;
     return block && block !== root && root.contains(block) ? block : null;
   };
-  let block = blockOf(end instanceof Element ? end : end.parentElement);
-  if (!block || block.contains(range.startContainer)) return range;
-  const before = range.cloneRange();
-  before.selectNodeContents(block);
-  before.setEnd(end, range.endOffset);
-  if (before.toString() !== "" || before.cloneContents().querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}], img, br`)) return range;
-  // A list, quote or table that starts with the block is only touched too.
-  for (let around = blockOf(block.parentElement); around && !around.contains(range.startContainer); around = blockOf(around.parentElement)) {
-    const first = around.querySelector(`[${BLOCK_ATTR}]:not(col)`);
-    if (first !== block && !first?.contains(block)) break;
+  let block = blockOf(near instanceof Element ? near : near.parentElement);
+  if (!block || block.contains(far)) return null;
+  const held = range.cloneRange();
+  held.selectNodeContents(block);
+  if (side === "start") held.setStart(near, range.startOffset);
+  else held.setEnd(near, range.endOffset);
+  if (held.toString() !== "" || held.cloneContents().querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}], img, br:not([${FILLER_ATTR}])`)) return null;
+  // A list, quote or table is only touched too when the block is at that end of it.
+  let around = blockOf(block.parentElement);
+  for (; around && !around.contains(far); around = blockOf(around.parentElement)) {
+    const inside: Element[] = [...around.querySelectorAll(`[${BLOCK_ATTR}]:not(col)`)].filter((child) => blockOf(child.parentElement) === around);
+    if (inside.at(side === "start" ? -1 : 0) !== block) break;
     block = around;
   }
-  if (blockOf(block.parentElement)?.closest(".molat-table")) return range;
-  const trimmed = range.cloneRange();
-  trimmed.setEndBefore(block);
-  return trimmed.collapsed ? range : trimmed;
+  // Without one of its cells a row is no longer whole, and an item needs its text before the list in it.
+  return around?.closest(".molat-table") || (side === "start" && around?.matches("li")) ? null : block;
 }
 
 /** Copied content as HTML. Part of a line whose spaces HTML would collapse says that they stay, as the browser's own copy does. */
