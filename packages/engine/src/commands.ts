@@ -3261,7 +3261,7 @@ function replayThrough(
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
   // A line that turns out to stay must not be moved back either, so the replay starts over
   // knowing it. That can part more lines, but a few rounds settle it.
-  const found: Found = { staying: new Set(), isGuess: false };
+  const found: Found = { staying: new Set(), isGuess: false, comparesLeft: COMPARED_LIMIT };
   let replayed: Result<AppliedTransaction> | null = null;
   for (let round = 0; round < 3; round++) {
     const known = found.staying.size;
@@ -3742,25 +3742,52 @@ function blocksMovedIn(links: readonly ChainLink[], start: number): Set<BlockId>
 }
 
 /**
- * Puts a removed block back in the block it was in, when that went and came back since: a list goes with
- * its last item, and is there again once someone puts an item back.
+ * Puts a removed block back in the block it was in, when that went since. A quote goes with its last line,
+ * and is there again once someone puts a line back. When it isn't, it comes back with this block alone (#1180).
  */
-function intoReturnedParent(doc: DocView, reverted: Operation, later: readonly ChainLink[]): readonly Operation[] {
+function intoParentAgain(doc: DocView, reverted: Operation, later: readonly ChainLink[], undone: readonly ChainLink[]): readonly Operation[] {
   if (reverted.type !== "remove_block" || !reverted.removed) return [];
-  const { parentId, index, block } = reverted.removed;
-  if (parentId === null || !peekBlock(doc, parentId)) return [];
-  spendWork(later.length);
-  if (!later.some(({ applied: { op } }) => op.type === "insert_block" && subtreeIds(op.block, new Set()).has(parentId))) return [];
-  return [{ type: "insert_block", parentId, index: Math.min(index, peekSiblings(doc, parentId).length), block }];
+  let { parentId, index, block } = reverted.removed;
+  const isBack = peekBlock(doc, block.id) !== undefined;
+  // Each round goes further up: what a block was in can have gone after it.
+  while (parentId !== null) {
+    if (peekBlock(doc, parentId)) {
+      return [{ type: "insert_block", parentId, index: Math.min(index, peekSiblings(doc, parentId).length), block }];
+    }
+    if (isBack) return [];
+    spendWork(later.length);
+    const at = later.findLastIndex(({ applied }) => applied.op.type === "remove_block" && applied.removedIds?.has(parentId!));
+    const removal = later[at]?.applied.op;
+    if (removal?.type !== "remove_block" || !removal.removed) return [];
+    const { removed } = removal;
+    const around = pathTo(removed.block, parentId);
+    if (!around) return [];
+    // A table is none without its columns.
+    block = around.reduceRight((inner, shell) => ({ ...shell, children: [...(shell.children ?? []).filter(({ type, id }) => type === "table_column" && !peekBlock(doc, id)), inner] }), block);
+    const [placed] = new Rebase([{ type: "insert_block", parentId: removed.parentId, index: removed.index, block }], later[at]).through([...later.slice(at + 1), ...undone]).result();
+    if (placed) return [placed];
+    ({ parentId, index } = removed);
+  }
+  return [];
+}
+
+/** The blocks from `root` down to the one with an id. */
+function pathTo(root: Block, id: BlockId): readonly Block[] | null {
+  if (root.id === id) return [root];
+  for (const child of root.children ?? []) {
+    const path = pathTo(child, id);
+    if (path) return [root, ...path];
+  }
+  return null;
 }
 
 /**
  * The ops that put a removed block back when others have put some of what it held in the document
  * again: those blocks go back in as they are now, unless someone moved them after that. Text that they had
- * when they were removed and came back without goes back in them. The block itself
+ * when they were removed and came back without goes back in them, but not what was taken out of them after that. The block itself
  * can be there too, without all it held. Null when none of them is there, or all are: the op then applies as it is, or fails.
  */
-function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { type: "insert_block" }>, later: readonly ChainLink[]): readonly Operation[] | null {
+function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { type: "insert_block" }>, later: readonly ChainLink[], budget: Pick<Found, "comparesLeft">): readonly Operation[] | null {
   const ids = subtreeIds(op.block, new Set());
   spendWork(1 + (ids.size >> 6));
   if (![...ids].some((id) => peekBlock(doc, id))) return null;
@@ -3770,6 +3797,7 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
     if (change.type === "move_block") movedSince.add(change.blockId);
     if (change.type === "insert_block") for (const id of subtreeIds(change.block, new Set())) movedSince.delete(id);
   }
+  const cameBack = textsSinceBack(later, ids);
   // The blocks that are there, and those that held one.
   const around = new Set<BlockId>();
   const look = (block: Block): boolean => {
@@ -3790,10 +3818,15 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
       const piece = sliceContent(content, from, to);
       return type === current.type ? piece : [{ text: contentText(piece.filter(isTextRun)) }];
     };
+    const now = contentText(current.content);
+    let since = cameBack.get(id) ?? [];
+    // This undo can have changed it already.
+    if (since.filter(({ isThere }) => isThere).map(({ unit }) => unit).join("") !== now) since = unitsOf(now);
     // From the last to the first, so that none shifts the next.
-    for (const { at, from, to } of missingPieces(contentText(content), contentText(current.content)).reverse()) {
+    for (const { at, from, to } of missingPieces(contentText(content), since.map(({ unit }) => unit).join(""), budget).reverse()) {
       const back = inlines(from, to);
-      if (contentLength(back) > 0) texts.push({ type: "insert_inline", blockId: id, offset: at, inlines: back });
+      const offset = since.slice(0, at).filter(({ isThere }) => isThere).length;
+      if (contentLength(back) > 0) texts.push({ type: "insert_inline", blockId: id, offset, inlines: back });
     }
   };
   /** Whether the block is in its place then. */
@@ -3843,15 +3876,57 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
   return ops.length + texts.length > 0 ? [...ops, ...texts] : null;
 }
 
-/** How many pairs of characters are compared to find what two texts share. */
+/** A UTF-16 unit (or atom) that a line has or had, and whether it still does. */
+interface Unit {
+  readonly unit: string;
+  isThere: boolean;
+}
+
+const unitsOf = (text: string): Unit[] => text.split("").map((unit) => ({ unit, isThere: true }));
+
+/** All the text each of these lines has had since it came back, also what was taken out again. */
+function textsSinceBack(later: readonly ChainLink[], ids: ReadonlySet<BlockId>): Map<BlockId, Unit[]> {
+  const texts = new Map<BlockId, Unit[]>();
+  const indexAt = (units: readonly Unit[], offset: number): number => {
+    let left = offset;
+    for (let i = 0; i < units.length; i++) if (units[i]!.isThere && left-- === 0) return i;
+    return units.length;
+  };
+  for (const { applied: { op } } of later) {
+    if (op.type === "insert_block") {
+      for (const { id, content } of leavesOf([op.block])) if (content && ids.has(id)) texts.set(id, unitsOf(contentText(content)));
+      continue;
+    }
+    const units = "blockId" in op ? texts.get(op.blockId) : undefined;
+    if (op.type === "merge_block") texts.delete(op.intoBlockId);
+    if (!units) continue;
+    spendWork(1 + (units.length >> 6));
+    if (op.type === "insert_inline") units.splice(indexAt(units, op.offset), 0, ...unitsOf(contentText(op.inlines)));
+    if (op.type === "remove_inline") {
+      let left = op.length;
+      for (let i = indexAt(units, op.offset); i < units.length && left > 0; i++) if (units[i]!.isThere) (units[i]!.isThere = false), left--;
+    }
+    if (op.type === "split_block") {
+      const tail = units.slice(indexAt(units, op.offset)).filter(({ isThere }) => isThere);
+      if (ids.has(op.newBlockId)) texts.set(op.newBlockId, tail.map((unit) => ({ ...unit })));
+      for (const unit of tail) unit.isThere = false;
+    }
+  }
+  return texts;
+}
+
+/** How many pairs of characters one undo compares to find what lines share with what they were. */
 const COMPARED_LIMIT = 1_000_000;
 /** Shorter runs of text can be the same by chance. */
 const SHARED_LENGTH = 3;
 
-/** The pieces of `held` that `there` is without, in order, with where in `there` each goes. When too much differs to tell, all of `held` counts. */
-function missingPieces(held: string, there: string): { readonly at: number; readonly from: number; readonly to: number }[] {
+/**
+ * The pieces of `held` that `there` is without, in order, with where in `there` each goes. None when the two
+ * have so little in common that `there` is other text. When it takes too long to tell, all that may differ counts.
+ */
+function missingPieces(held: string, there: string, budget: Pick<Found, "comparesLeft">): { readonly at: number; readonly from: number; readonly to: number }[] {
   const pieces: { at: number; from: number; to: number }[] = [];
-  let left = COMPARED_LIMIT;
+  let isKnown = true;
   const compare = (from: number, to: number, start: number, end: number): void => {
     while (from < to && start < end && held[from] === there[start]) (from++, start++);
     if (splitsPair(held, from) || splitsPair(there, start)) (from--, start--);
@@ -3865,8 +3940,11 @@ function missingPieces(held: string, there: string): { readonly at: number; read
   };
   const longestShared = (from: number, to: number, start: number, end: number) => {
     const size = (to - from) * (end - start);
-    if (size > left) return null;
-    left -= size;
+    if (size > budget.comparesLeft) {
+      isKnown = false;
+      return null;
+    }
+    budget.comparesLeft -= size;
     spendWork(size >> 6);
     let best = { from, start, length: 0 };
     let previous = new Uint32Array(end - start + 1);
@@ -3885,7 +3963,8 @@ function missingPieces(held: string, there: string): { readonly at: number; read
     return best.length >= Math.min(SHARED_LENGTH, to - from, end - start) && best.length > 0 ? best : null;
   };
   compare(0, held.length, 0, there.length);
-  return pieces;
+  const shared = held.length - pieces.reduce((length, { from, to }) => length + to - from, 0);
+  return isKnown && shared < Math.min(SHARED_LENGTH, held.length, there.length) ? [] : pieces;
 }
 
 /** The blocks that are still there, and every block they are in. */
@@ -4146,6 +4225,8 @@ const LOST_TEXT_LIMIT = 8;
 interface Found {
   readonly staying: Set<BlockId>;
   isGuess: boolean;
+  /** How many more pairs of characters may be compared (see `missingPieces`). */
+  comparesLeft: number;
 }
 
 /**
@@ -4233,9 +4314,13 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
     const followedOps = rebase.through(undone).result();
-    const mapped = followedOps.length === 0 ? intoReturnedParent(view(draft), reverted, later) : followedOps;
+    const mapped = followedOps.length === 0 ? intoParentAgain(view(draft), reverted, later, undone) : followedOps;
     const ops = [...elsewhere, ...mapped].flatMap((op) => {
-      if (op.type === "insert_block" && reverted.type === "remove_block") return putBackAround(view(draft), state.schema, op, later) ?? [op];
+      if (op.type === "insert_block" && reverted.type === "remove_block") {
+        // Its place can be counted from more siblings than there are, when the parent came back without some.
+        const fitting = { ...op, index: Math.min(op.index, peekSiblings(view(draft), op.parentId).length) };
+        return putBackAround(view(draft), state.schema, fitting, later, found) ?? [fitting];
+      }
       if (isPlain) return [op];
       if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyTransaction, createState } from "../src/index.ts";
 import type { Actor, Block, EditorState, Operation, Result } from "../src/index.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { replay } from "../src/commands.ts";
 
 // Ann removes a block, and some of what it held comes back from elsewhere before she undoes: someone else
@@ -61,7 +62,6 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     ["the start of it and something new after", "three!", "three! four five"],
     ["something new and the start of it", "Xthree", "Xthree four five"],
     ["nothing", "", "three four five"],
-    ["other text", "new", "newthree four five"],
   ])("puts text back that it came back without: %s", (_, there, whole) => {
     let state = edit(open(quote("q", paragraph("x"), paragraph("y", "three four five"))), ann, remove("q"));
     const before = edit(state, bob, insert(1, paragraph("y", there)));
@@ -72,11 +72,35 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     expect(outline(take(state).doc.blocks)).toBe(`a q(x y:${whole}) z`);
   });
 
+  it.each<[string, string, Operation[], string]>([
+    ["typed over", "hello", [], "hello"],
+    ["typed over since", "one two", [{ type: "remove_inline", blockId: "y", offset: 0, length: 7 }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "hello" }] }], "hello"],
+    ["changed since", "one two", [{ type: "remove_inline", blockId: "y", offset: 0, length: 1 }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "t" }] }], "tne two"],
+    ["cut short since", "one two", [{ type: "remove_inline", blockId: "y", offset: 3, length: 4 }], "one"],
+    ["split since", "one two", [{ type: "split_block", blockId: "y", offset: 3, newBlockId: "n" }], "one"],
+    ["put back in part, and changed since", "one", [{ type: "remove_inline", blockId: "y", offset: 0, length: 1 }], "ne two"],
+  ])("doesn't bring back what someone took out of a line after it came back: %s", (_, there, changes, text) => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y", "one two"))), ann, remove("q"));
+    state = edit(state, bob, insert(1, paragraph("y", there)), ...changes);
+    expect(outline(take(state).doc.blocks)).toBe(`a ${changes[0]?.type === "split_block" ? "n: two " : ""}q(x y:${text}) z`);
+  });
+
+  it("stays quick when many lines came back with other text", () => {
+    const lines = (letters: string): Block[] => Array.from({ length: 400 }, (_, i) => paragraph(`l${i}`, letters.repeat(90)));
+    let state = edit(open(quote("q", ...lines("abcdefghij"))), ann, remove("q"));
+    state = edit(state, bob, ...lines("jxhxfxdxbx").map((line, i) => insert(1 + i, line)));
+    const run = (): unknown => replay(state, ann, "undo", { time: 0 }, path);
+    run();
+    const start = performance.now();
+    expect(run()).toMatchObject({ ok: true });
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+
   it("puts text back around what others changed in it since", () => {
     let state = edit(open(quote("q", paragraph("x"), paragraph("y", "three four"))), ann, remove("q"));
     state = edit(state, bob, insert(1, paragraph("y", "three")));
     state = edit(state, bob, { type: "remove_inline", blockId: "y", offset: 0, length: 2 }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "THR" }] });
-    expect(outline(take(state).doc.blocks)).toBe("a q(x y:THRthree four) z");
+    expect(outline(take(state).doc.blocks)).toBe("a q(x y:THRree four) z");
   });
 
   it("keeps marks, and never cuts an emoji", () => {
@@ -147,5 +171,38 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     state = edit(state, bob, remove("l"));
     state = edit(state, bob, insert(0, paragraph("new")), insert(2, list("l", item("i", paragraph("x", "other")))));
     expect(outline(take(state).doc.blocks)).toBe("new a l(i(x:other) j(y)) z");
+  });
+
+  it("brings the container back with the line when that went too, where it was", () => {
+    const outer: Block = { ...quote("o", list("l", item("i", paragraph("x")), item("j", paragraph("y")))), attrs: {} };
+    let state = edit(open(outer), ann, remove("i"));
+    state = edit(state, bob, remove("o"));
+    state = edit(state, bob, insert(0, paragraph("new")));
+    const before = state;
+    state = take(state);
+    expect(outline(state.doc.blocks)).toBe("new a o(l(i(x))) z");
+    state = take(state, "redo");
+    expect(state.doc).toEqual(before.doc);
+  });
+
+  it("brings each container back that went one after the other", () => {
+    let state = edit(open(quote("o", quote("q", paragraph("x"), paragraph("y")), paragraph("w"))), ann, remove("x"));
+    state = edit(state, bob, remove("q"));
+    state = edit(state, bob, remove("o"));
+    expect(outline(take(state).doc.blocks)).toBe("a o(q(x)) z");
+  });
+
+  it("brings a table back with its columns", () => {
+    const row = (id: string): Block => container("table_row")(id, { id: `${id}c`, type: "table_cell", attrs: { column: "k" }, children: [paragraph(`${id}p`)] });
+    let state = edit(open(container("table")("t", { id: "k", type: "table_column" }, row("r"), row("s"))), ann, remove("s"));
+    state = edit(state, bob, remove("t"));
+    expect(take(state).doc.blocks[1]).toEqual(container("table")("t", { id: "k", type: "table_column" }, row("s")));
+  });
+
+  it("doesn't bring a container back for a line that is somewhere else by now", () => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y"))), ann, remove("x"));
+    state = edit(state, bob, remove("q"));
+    state = edit(state, bob, insert(0, paragraph("x")));
+    expect(replay(state, ann, "undo", { time: (time += 5000) }, path)).toMatchObject({ ok: false, error: { code: "undo_conflict" } });
   });
 });

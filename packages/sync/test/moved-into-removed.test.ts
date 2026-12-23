@@ -414,4 +414,23 @@ describe("someone removes blocks and undoes it while someone else removes blocks
       { numRuns: propertyRuns() },
     );
   }, 60_000);
+
+  it("all of it is there again when both undo after they have each other's changes", () => {
+    fc.assert(
+      fc.property(removals("block"), removals("block"), fc.boolean(), (first, second, isFirstLast) => {
+        const people = open(2, lines(mixedDocument())) as [Person, Person];
+        const start = textOf(people[0].editor.doc);
+        for (const one of first) remove(people[0], one);
+        for (const one of second) remove(people[1], one);
+        settle(people);
+        for (const person of isFirstLast ? [...people].reverse() : people) {
+          undoAll(person);
+          settle(people);
+        }
+        expectNothingLost({ people, missing: new Map() });
+        expect([...textOf(people[0].editor.doc)].sort()).toEqual([...start].sort());
+      }),
+      { numRuns: propertyRuns() },
+    );
+  }, 60_000);
 });
