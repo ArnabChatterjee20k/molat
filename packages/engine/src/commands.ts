@@ -397,14 +397,14 @@ function clearRegion(d: Draft, id: BlockId): void {
  * When a join would cross a cell's edge: an empty block that can go is removed and the caret
  * moves to `target` (the other side); otherwise nothing happens. An empty block that is the only
  * way out of a table (right after a table that ends its container, or right before one that starts
- * it) stays, and only the caret moves.
+ * it) stays, and only the caret moves. An empty line suggested to become one with another line is part of that one, so nothing happens there either.
  */
 function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   const own = block(d, id);
   const place = placeOf(view(d), id)!;
   const parent = place.parentId === null ? null : block(d, place.parentId);
   const isOnlyInCell = parent !== null && isTableCellType(parent.type) && parent.children!.length === 1;
-  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell) return notApplicable("The caret is at the edge of a table cell.");
+  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell || (d.suggest && isInJoin(d, own))) return notApplicable("The caret is at the edge of a table cell.");
   const siblings = siblingsOf(view(d), place.parentId);
   const isLastAfterTable = place.index === siblings.length - 1 && siblings[place.index - 1]?.type === "table";
   const isFirstBeforeTable = place.index === 0 && siblings[1]?.type === "table";
@@ -1251,6 +1251,25 @@ function deleteForwardCommand(d: Draft): void {
   setCaret(d, { blockId: point.blockId, offset: d.suggest ? end - d.suggest.removedCount : start });
 }
 
+/** Whether a text block is suggested to become one with the line before or after it. */
+function isInJoin(d: Draft, line: Block): boolean {
+  return line.suggestion?.kind === "join" || joinedAfter(d, line.id) !== undefined;
+}
+
+/**
+ * Where Enter goes while suggesting, from the start of a line that is suggested to join text elsewhere (a list item, a
+ * code block): to the end of that text. Splitting the line where it still is would make another item or line of code.
+ */
+function enterBeforeJoined(d: Draft, point: Point): Point {
+  while (block(d, point.blockId).suggestion?.kind === "join" && skipDeletedText(block(d, point.blockId).content ?? [], point.offset, -1) === 0) {
+    const before = keptTextNear(view(d), point.blockId, "before");
+    if (!before || joinedAfter(d, before.id) !== point.blockId) break;
+    if (parentOf(d, before.id) === parentOf(d, point.blockId) && !specOf(d, before.type)?.code === !specOf(d, block(d, point.blockId).type)?.code) break;
+    point = { blockId: before.id, offset: lengthOf(d, before.id) };
+  }
+  return point;
+}
+
 /** The text block right after text block `id` when it is suggested to join it. What is suggested for removal between them is gone already. */
 function joinedAfter(d: Draft, id: BlockId): BlockId | undefined {
   let next = nextBlock(view(d), id, true);
@@ -1385,7 +1404,7 @@ function joinForwardCommand(d: Draft): void {
 function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   // Enter over selected blocks splits the empty block that replaced them, as typing a line break would.
   if (replaceSelectionWithCaret(d)) exitsEmptyItem = false;
-  const point = requireCaret(d);
+  const point = d.suggest ? enterBeforeJoined(d, requireCaret(d)) : requireCaret(d);
   const target = block(d, point.blockId);
   if (target.type === "table_caption") return notApplicable("A caption is one line.");
   const spec = specOf(d, target.type);
