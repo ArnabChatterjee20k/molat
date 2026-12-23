@@ -144,9 +144,10 @@ describe("tables in PPTX (#893)", () => {
 
   it("writes a table too large for a slide as lines of text", async () => {
     const wide = table("wide", Array.from({ length: 51 }, (_, r) => Array.from({ length: 200 }, (_, c) => `${r}.${c}`)));
-    const slide = await slideOf([wide]);
-    expect(all(slide, "a:tbl")).toHaveLength(0);
-    expect(textOf(slide)).toContain("50.199");
+    const parts = unzipText(await exportPptx(doc(wide)));
+    const slides = Object.keys(parts).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).map((name) => parseXml(parts[name]!));
+    expect(slides.flatMap((slide) => all(slide, "a:tbl"))).toHaveLength(0);
+    expect(slides.map(textOf).join()).toContain("50.199");
   });
 });
 
@@ -173,6 +174,64 @@ describe("a slide with several things (#893)", () => {
   it("writes the most charts and table cells a deck draws within the time budget", async () => {
     const points = "Region,Sales\n" + Array.from({ length: 2_000 }, (_, i) => `r${i},${i % 97}`).join("\n");
     const blocks = [...Array.from({ length: 100 }, () => chart({ type: "scatter", x: "Sales" }, { csv: points.replace(/r/g, "") })), table("big", Array.from({ length: 50 }, () => Array.from({ length: 100 }, () => "x")))];
+    const { ms } = await timeFastestAsync(() => exportPptx(doc(...blocks)));
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("a slide with more text than fits (#958)", () => {
+  const slidesOf = async (...blocks: Block[]) => {
+    const parts = unzipText(await exportPptx(doc(...blocks)));
+    const count = Object.keys(parts).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).length;
+    return Array.from({ length: count }, (_, i) => parseXml(parts[`ppt/slides/slide${i + 1}.xml`]!));
+  };
+  const scaleOf = (slide: XmlElement) => all(slide, "a:normAutofit").map((fit) => fit.attrs.fontScale).find((scale) => scale !== undefined);
+  const numbered = (count: number) => Array.from({ length: count }, (_, i) => p(text(`Line ${i + 1}.`)));
+  const lineCounts = (slides: XmlElement[]) => slides.map((slide) => textOf(slide).match(/Line \d+\./g)?.length ?? 0);
+
+  it("says how much smaller the text is set, and nothing when it fits", async () => {
+    expect(scaleOf((await slidesOf(h(1, text("T")), ...numbered(5)))[0]!)).toBeUndefined();
+    const slides = await slidesOf(h(1, text("T")), ...numbered(12));
+    expect(slides).toHaveLength(1);
+    expect(Number(scaleOf(slides[0]!))).toBeGreaterThanOrEqual(50_000);
+    expect(Number(scaleOf(slides[0]!))).toBeLessThan(100_000);
+  });
+
+  it("goes on over more slides at 12 points, with every line once and the title above", async () => {
+    const slides = await slidesOf(h(1, text("Long")), ...numbered(40), h(1, text("Next")));
+    expect(slides.length).toBeGreaterThan(2);
+    expect(slides.map((slide) => textOf(slide)).join("").match(/Line \d+\./g)).toEqual(Array.from({ length: 40 }, (_, i) => `Line ${i + 1}.`));
+    for (const count of lineCounts(slides).slice(0, -2)) expect(count).toBeGreaterThan(10);
+    expect(textOf(slides[1]!)).toContain(`Long (2/${slides.length - 1})`);
+    expect(textOf(slides.at(-1)!)).toBe("Next");
+    expect(scaleOf(slides[0]!)).toBe("50000");
+  });
+
+  it("keeps a heading with the text below it, and figures on the first slide", async () => {
+    for (let before = 14; before < 20; before++) {
+      const slides = await slidesOf(h(1, text("T")), ...numbered(before), h(2, text("Section")), ...numbered(20));
+      const withHeading = slides.find((slide) => textOf(slide).includes("Section"))!;
+      expect(textOf(withHeading)).toMatch(/SectionLine 1\./);
+    }
+    const [first, ...others] = await slidesOf(h(1, text("T")), chart(), ...numbered(40));
+    expect(all(first!, "p:grpSp")).toHaveLength(1);
+    expect(lineCounts([first!])[0]).toBeGreaterThan(10);
+    expect(others.length).toBeGreaterThan(0);
+    for (const slide of others) expect(all(slide, "p:grpSp")).toHaveLength(0);
+  });
+
+  it("splits a paragraph longer than a slide at spaces, and text without spaces between characters", async () => {
+    const words = Array.from({ length: 1_500 }, (_, i) => `word${i}`).join(" ");
+    const slides = await slidesOf(p(text(words)));
+    expect(slides.length).toBeGreaterThan(1);
+    expect(slides.map(textOf).join(" ")).toBe(words);
+    const faces = "\u{1F600}".repeat(4_000);
+    expect((await slidesOf(p(text(faces)))).map(textOf).join("")).toBe(faces);
+  });
+
+  it("splits 300 KB of text on one slide within the time budget", async () => {
+    const blocks = [p(text("x".repeat(150_000))), p(text("\n".repeat(3_000))), p(text("word ".repeat(30_000)))];
+    await exportPptx(doc(...blocks));
     const { ms } = await timeFastestAsync(() => exportPptx(doc(...blocks)));
     expect(ms).toBeLessThan(timeBudgetMs());
   });

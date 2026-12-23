@@ -73,6 +73,8 @@ const spaceBefore = 600;
 const maxChartShapes = 5_000;
 const maxChartCsvLength = 1_000_000;
 const maxTableSlots = 5_000;
+/** A slide's text is set smaller to fit, down to this share of its size (12 points for body text); what doesn't fit then goes on over more slides. */
+const smallestTextScale = 0.5;
 
 type ImagePart = { readonly kind: "embedded"; readonly target: string } | { readonly kind: "linked"; readonly target: string };
 
@@ -119,6 +121,8 @@ type SlideFigure = { readonly kind: "image" | "chart"; readonly block: Block } |
 interface SlideContent {
   readonly lines: TextLine[];
   readonly figures: SlideFigure[];
+  /** The share of its size the text is set in, on a slide that goes on over several; otherwise what fits its box. */
+  readonly textScale?: number;
 }
 
 /** What is left of the deck's limits on charts and tables. */
@@ -148,7 +152,7 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
 
   const parts: Record<string, string> = {};
   // A deck with nothing in it still opens, as one empty slide.
-  const deck = contents.length > 0 ? contents : [{ slide: null, body: { lines: [], figures: [] }, notes: { lines: [], figures: [] } }];
+  const deck = contents.length > 0 ? contents.flatMap((content) => slidesThatFit(content, ctx)) : [{ slide: null, body: { lines: [], figures: [] }, notes: { lines: [], figures: [] } }];
   const notesSlides: number[] = [];
   const presentationRels = new PartRelationships();
   presentationRels.add(relTypes.slideMaster, "slideMasters/slideMaster1.xml");
@@ -332,15 +336,133 @@ function lengthOf(content: readonly Inline[]): number {
   return content.reduce((sum, inline) => sum + (isTextRun(inline) ? inline.text.length : 1), 0);
 }
 
+/** Characters that fit across a box `width` wide, less its margins, with the line's text at `scale` of its size. */
+function charactersAcross(line: TextLine, width: number, scale: number): number {
+  return Math.max(1, (width - line.left - 2 * 91440) / (line.size * scale * emuPerSizeUnit * characterWidth));
+}
+
+function lineHeight(line: TextLine, width: number, scale: number): number {
+  const breaks = line.content.reduce((sum, inline) => sum + (isTextRun(inline) ? inline.text.split("\n").length - 1 : inline.type === "hard_break" ? 1 : 0), 0);
+  const rows = Math.max(1, Math.ceil(lengthOf(line.content) / charactersAcross(line, width, scale))) + breaks;
+  return rows * line.size * scale * emuPerSizeUnit * 1.2 + spaceBefore * emuPerSizeUnit;
+}
+
+/** Space above and below the text in its box. */
+const boxMargins = 2 * 45720;
+
 /** About how high the lines are in a box `width` wide, with the box's own margins. */
-function textHeight(lines: readonly TextLine[], width: number): number {
-  let height = 2 * 45720;
-  for (const line of lines) {
-    const perLine = Math.max(1, (width - line.left - 2 * 91440) / (line.size * emuPerSizeUnit * characterWidth));
-    const breaks = line.content.reduce((sum, inline) => sum + (isTextRun(inline) ? inline.text.split("\n").length - 1 : inline.type === "hard_break" ? 1 : 0), 0);
-    height += (Math.max(1, Math.ceil(lengthOf(line.content) / perLine)) + breaks) * line.size * emuPerSizeUnit * 1.2 + spaceBefore * emuPerSizeUnit;
+function textHeight(lines: readonly TextLine[], width: number, scale = 1): number {
+  return Math.round(lines.reduce((sum, line) => sum + lineHeight(line, width, scale), boxMargins));
+}
+
+/** The largest share of its size, in steps of 5% down to `smallestTextScale`, at which the text fits the box. */
+function textScaleIn(lines: readonly TextLine[], box: Box): number {
+  let [fits, tooLarge] = [Math.round(smallestTextScale * 20), 21];
+  while (tooLarge - fits > 1) {
+    const middle = Math.floor((fits + tooLarge) / 2);
+    if (textHeight(lines, box.cx, middle / 20) <= box.cy) fits = middle;
+    else tooLarge = middle;
   }
-  return Math.round(height);
+  return fits / 20;
+}
+
+/** Where a slide's body goes: below its title, or the whole slide without one. */
+function bodyAreaOf(slide: Slide | null): Box {
+  return slide?.title != null ? bodyBox : { x: bodyBox.x, y: titleBox.y, cx: bodyBox.cx, cy: bodyBox.y + bodyBox.cy - titleBox.y };
+}
+
+function visibleFigures(content: SlideContent, ctx: PackageContext): SlideFigure[] {
+  return content.figures.filter((figure) => figure.kind !== "image" || (typeof figure.block.attrs?.src === "string" && ctx.images.has(figure.block.attrs.src)));
+}
+
+interface DeckSlide {
+  readonly slide: Slide | null;
+  readonly body: SlideContent;
+  readonly notes: SlideContent;
+}
+
+/** The slide, or several when its text doesn't fit at the smallest size: figures and notes stay on the first, and the later ones repeat the title with "(2/3)". */
+function slidesThatFit(content: DeckSlide, ctx: PackageContext): DeckSlide[] {
+  const { slide, body, notes } = content;
+  const area = bodyAreaOf(slide);
+  // Text this long goes beside the figures.
+  const first = visibleFigures(body, ctx).length > 0 ? halves(area)[0] : area;
+  if (textHeight(body.lines, first.cx, smallestTextScale) <= first.cy) return [content];
+  const parts = splitLines(body.lines, first, area);
+  return parts.map((lines, index): DeckSlide => {
+    if (index === 0) return { slide, body: { ...body, lines, textScale: smallestTextScale }, notes };
+    const title = slide?.title ? { ...slide.title, content: [...(slide.title.content ?? []), { text: ` (${index + 1}/${parts.length})` }] } : null;
+    return { slide: slide && { ...slide, title }, body: { lines, figures: [], textScale: smallestTextScale }, notes: { lines: [], figures: [] } };
+  });
+}
+
+/** The lines in groups that each fit a box at the smallest size: the first in `first`, the others in `later`. A line longer than a box is split at a space. */
+function splitLines(lines: readonly TextLine[], first: Box, later: Box): TextLine[][] {
+  const groups: TextLine[][] = [[]];
+  let box = first;
+  let used = boxMargins;
+  const startGroup = () => {
+    const last = groups[groups.length - 1]!;
+    // A heading goes with the text below it.
+    const moved: TextLine[] = [];
+    while (last.length > 1 && last[last.length - 1]!.isBold) moved.unshift(last.pop()!);
+    groups.push(moved);
+    box = later;
+    used = textHeight(moved, box.cx, smallestTextScale);
+  };
+  for (const line of lines) {
+    const height = lineHeight(line, box.cx, smallestTextScale);
+    if (used + height > box.cy && groups[groups.length - 1]!.length > 0) startGroup();
+    if (used + lineHeight(line, box.cx, smallestTextScale) <= box.cy) {
+      groups[groups.length - 1]!.push(line);
+      used += lineHeight(line, box.cx, smallestTextScale);
+      continue;
+    }
+    // Longer than what is left of an empty box, or of one that holds only the line's heading.
+    let rest: TextLine | null = line;
+    while (rest) {
+      const rowHeight = line.size * smallestTextScale * emuPerSizeUnit * 1.2;
+      const rows = Math.max(1, Math.floor((box.cy - used - spaceBefore * emuPerSizeUnit) / rowHeight));
+      const [head, tail] = splitContent(rest.content, rows, Math.floor(charactersAcross(line, box.cx, smallestTextScale)));
+      const part: TextLine = { ...rest, content: head };
+      groups[groups.length - 1]!.push(part);
+      used += lineHeight(part, box.cx, smallestTextScale);
+      rest = tail.length > 0 ? { ...rest, content: tail, bullet: null } : null;
+      if (rest) {
+        groups.push([]);
+        box = later;
+        used = boxMargins;
+      }
+    }
+  }
+  return groups;
+}
+
+/** The start of the content that takes at most `rows` rows of `across` characters, and the rest. */
+function splitContent(content: readonly Inline[], rows: number, across: number): [Inline[], Inline[]] {
+  const room = rows * across;
+  let used = 0;
+  for (const [index, inline] of content.entries()) {
+    if (!isTextRun(inline)) {
+      used += inline.type === "hard_break" ? across : 1;
+      if (used >= room && index + 1 < content.length) return [content.slice(0, index + 1), content.slice(index + 1)];
+      continue;
+    }
+    const { text } = inline;
+    let lastSpace = 0;
+    for (let at = 0; at < text.length; at++) {
+      const character = text[at]!;
+      used += character === "\n" ? across : 1;
+      if (/\s/.test(character)) lastSpace = at + 1;
+      if (used < room) continue;
+      let cut = lastSpace || at + 1;
+      // Not between the two halves of a surrogate pair.
+      if (/[\uD800-\uDBFF]/.test(text[cut - 1]!)) cut++;
+      const tail = [...(cut < text.length ? [{ ...inline, text: text.slice(cut) }] : []), ...content.slice(index + 1)];
+      return [[...content.slice(0, index), { ...inline, text: text.slice(0, cut).trimEnd() }], tail];
+    }
+  }
+  return [[...content], []];
 }
 
 async function loadImages(images: readonly Block[], ctx: PackageContext, loadImage: (src: string) => ImageBytes | null | Promise<ImageBytes | null>): Promise<void> {
@@ -391,15 +513,15 @@ async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item
 function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelationships, ctx: PackageContext): string {
   let shapeId = 1;
   let shapes = "";
-  const hasTitle = slide?.title != null;
   if (slide?.title) shapes += titleShapeXml(++shapeId, slide.title.content ?? [], rels);
-  const figures = content.figures.filter((figure) => figure.kind !== "image" || (typeof figure.block.attrs?.src === "string" && ctx.images.has(figure.block.attrs.src)));
+  const figures = visibleFigures(content, ctx);
   // The empty line an editor keeps after a chart or a table is no text to make room for.
   const hasText = figures.some((figure) => figure.kind !== "image") ? content.lines.some((line) => line.content.length > 0 || line.bullet) : content.lines.length > 0;
-  const area: Box = hasTitle ? bodyBox : { x: bodyBox.x, y: titleBox.y, cx: bodyBox.cx, cy: bodyBox.y + bodyBox.cy - titleBox.y };
+  const area = bodyAreaOf(slide);
+  const textXml = (box: Box) => textShapeXml(++shapeId, "Content", box, content.lines, content.textScale ?? textScaleIn(content.lines, box), rels);
   if (figures.every((figure) => figure.kind === "image")) {
     const [textArea, pictureArea] = hasText && figures.length > 0 ? halves(area) : [area, area];
-    if (hasText || figures.length === 0) shapes += textShapeXml(++shapeId, "Content", textArea, content.lines, rels);
+    if (hasText || figures.length === 0) shapes += textXml(textArea);
     figures.forEach((figure, i) => {
       const slotHeight = Math.floor((pictureArea.cy - gap * (figures.length - 1)) / figures.length);
       const slot: Box = { x: pictureArea.x, y: pictureArea.y + i * (slotHeight + gap), cx: pictureArea.cx, cy: slotHeight };
@@ -411,7 +533,7 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
       hasText ? textHeight(content.lines, area.cx) : 0,
       figures.map((figure) => ({ ...figure, tableHeight: figure.kind === "table" ? (width: number, size: number) => tableHeight(figure.table, width, size) : null })),
     );
-    if (hasText) shapes += textShapeXml(++shapeId, "Content", placed.text, content.lines, rels);
+    if (hasText) shapes += textXml(placed.text);
     for (const { figure, box, size } of placed.figures) {
       if (figure.kind === "table") {
         shapes += tableXml(figure.table, box, size, ++shapeId, (lines, isHeader) => lines.map((line) => paragraphXml(cellLine(line, size, isHeader), rels, 0)).join(""));
@@ -460,7 +582,7 @@ const textBoxStyle = el(
   Array.from({ length: 9 }, (_, level) => el(`a:lvl${level + 1}pPr`, undefined, el("a:defRPr", undefined, el("a:latin", { typeface: "+mn-lt" })))).join(""),
 );
 
-function textShapeXml(id: number, name: string, box: Box, lines: readonly TextLine[], rels: PartRelationships): string {
+function textShapeXml(id: number, name: string, box: Box, lines: readonly TextLine[], scale: number, rels: PartRelationships): string {
   // Some programs carry on in the font of the code before a line, so a line after code names its own.
   const firstCode = lines.findIndex((line) => line.isCode || line.content.some((inline) => inline.marks?.some((mark) => mark.type === "code")));
   const paragraphs = lines.length > 0 ? lines.map((line, index) => paragraphXml(line, rels, spaceBefore, firstCode >= 0 && index > firstCode)).join("") : el("a:p", undefined, el("a:endParaRPr", { lang: "en-US", sz: bodySize }));
@@ -469,7 +591,7 @@ function textShapeXml(id: number, name: string, box: Box, lines: readonly TextLi
     undefined,
     el("p:nvSpPr", undefined, el("p:cNvPr", { id, name: `${name} ${id - 1}` }) + el("p:cNvSpPr", { txBox: 1 }) + el("p:nvPr")) +
       el("p:spPr", undefined, transformXml(box) + el("a:prstGeom", { prst: "rect" }, el("a:avLst")) + el("a:noFill")) +
-      el("p:txBody", undefined, el("a:bodyPr", { wrap: "square", rtlCol: 0, anchor: "t" }, el("a:normAutofit")) + textBoxStyle + paragraphs),
+      el("p:txBody", undefined, el("a:bodyPr", { wrap: "square", rtlCol: 0, anchor: "t" }, el("a:normAutofit", { fontScale: scale < 1 ? Math.round(scale * 100_000) : undefined })) + textBoxStyle + paragraphs),
   );
 }
 
