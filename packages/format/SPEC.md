@@ -313,7 +313,15 @@ the next free slot after the spans from above; a span is clipped to the table an
 a short row is padded with empty cells; `<thead>` rows, or a first row of only `<th>`, are header
 rows; a column whose body cells are all `<th>` is a header column; `<col>` widths in pixels (the
 `width` attribute or style), `<col>` or cell `align` and `text-align`, and the first `<caption>` are
-kept; other table markup is ignored. A table with no cells is dropped.
+kept; `font-weight` on a cell itself makes its text bold or not bold; other table markup is ignored.
+A table with no cells is dropped.
+
+`fromTSV(text, schema)` reads tab-separated plain text, as spreadsheets and databases copy it.
+Neighbouring lines with tabs become a table when at least two of them have the same number of tabs;
+shorter ones are padded with empty cells. Lines that all start with a tab are indented text, not a
+table. A cell in quotes holds its line breaks (as hard breaks), tabs and doubled quotes; other quotes
+stay as text. No row is taken for a header row. Every other line becomes a block of the default type,
+tabs kept. The limits below apply, and text of more than 20,000 lines is `too_large`.
 
 Reading limits (`too_large`): at most 1000 columns and 20,000 cells per table, counting the cells that
 pad a ragged table and the slots spans cover, so a `rowspan` of a billion costs what the table has
