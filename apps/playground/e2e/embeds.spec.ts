@@ -75,3 +75,20 @@ test("a molat-server with images turned off is not reported as missing, and stil
   // Only the check itself.
   expect(asked).toEqual([""]);
 });
+
+test("a link card refused with 429 fills itself in after Retry-After", async ({ page }) => {
+  const asked: number[] = [];
+  await page.route("**/image*", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/unfurl*", (route) => {
+    const target = new URL(route.request().url()).searchParams.get("url");
+    if (target !== "https://en.wikipedia.org/wiki/Hypertext") return route.fulfill({ status: 400, contentType: "application/json", body: '{"error":"invalid-url"}' });
+    asked.push(Date.now());
+    return asked.length === 1
+      ? route.fulfill({ status: 429, headers: { "retry-after": "1" }, contentType: "application/json", body: '{"error":"too-many-in-progress","limit":"address"}' })
+      : route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ provider: "link", id: "", url: target, title: "Hypertext, unfurled" }) });
+  });
+  await page.goto("/embeds.html#token=t");
+  await expect(page.locator("molat-embed").last()).toContainText("Hypertext, unfurled");
+  expect(asked).toHaveLength(2);
+  expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(900);
+});

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "settings": { "disableIframePageLoading": true, "disableJavaScriptFileLoading": true, "disableCSSFileLoading": true, "handleDisabledFileLoadingAsSuccess": true } }
 import { createHash } from "node:crypto";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WIDGET_SIZE_SCRIPT, WIDGET_SIZE_SCRIPT_HASH } from "../src/element.ts";
 import { MolatEmbed, defineMolatEmbed, matchEmbed, widgetDocument, x, type EmbedData } from "../src/index.ts";
 
@@ -240,6 +240,192 @@ describe("<molat-embed>", () => {
     }
     expect(css).toContain("@media (hover: hover) and (pointer: fine)");
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+});
+
+describe("<molat-embed> retrying a refused unfurl", () => {
+  const src = "https://example.com/article";
+  const card = () => Response.json({ provider: "link", id: "", url: src, title: "The article" });
+  const refusal = (status: number, headers: Record<string, string> = {}) => new Response("{}", { status, headers });
+  /** Answers each request with the next of `answers`, then with the card. */
+  function serve(...answers: Response[]) {
+    const fetchMock = vi.fn(async (_url: string) => answers.shift() ?? card());
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+  const mountLink = () => mount(null, { unfurl: "/api/unfurl", src });
+  /** The most a retry is spread past the delay it was given. */
+  const spread = 2_000;
+
+  beforeEach(() => vi.useFakeTimers({ now: Date.parse("Wed, 21 Oct 2026 07:28:00 GMT") }));
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it.each([429, 503])("fills the card once the Retry-After of a %i has passed, and not before", async (status) => {
+    const fetchMock = serve(refusal(status, { "retry-after": "3" }));
+    const element = mountLink();
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(shadow(element).textContent).not.toContain("The article");
+    await vi.advanceTimersByTimeAsync(spread + 1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]).toEqual(fetchMock.mock.calls[0]);
+    expect(shadow(element).textContent).toContain("The article");
+  });
+
+  it("asks unfurlHeaders again for the retry, so a refreshed token is used", async () => {
+    const fetchMock = serve(refusal(429, { "retry-after": "1" }));
+    let asked = 0;
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.unfurlHeaders = async () => ({ authorization: `Bearer ${++asked}` });
+    element.setAttribute("unfurl", "/api/unfurl");
+    element.setAttribute("src", src);
+    document.body.append(element);
+    await vi.advanceTimersByTimeAsync(1_000 + spread);
+    expect(fetchMock.mock.calls.map((call) => (call as unknown as [string, { headers: Record<string, string> }])[1].headers.authorization)).toEqual(["Bearer 1", "Bearer 2"]);
+  });
+
+  it("retries once only, even when the retry is refused too", async () => {
+    const fetchMock = serve(refusal(429, { "retry-after": "1" }), refusal(429, { "retry-after": "1" }));
+    mountLink();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([400, 401, 404, 500, 502, 504])("doesn't retry a %i", async (status) => {
+    const fetchMock = serve(refusal(status, { "retry-after": "1" }));
+    mountLink();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't retry a request that never got an answer", async () => {
+    const fetchMock = vi.fn(async () => Promise.reject(new TypeError("offline")));
+    vi.stubGlobal("fetch", fetchMock);
+    mountLink();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["none", undefined],
+    ["empty", ""],
+    ["over a minute", "61"],
+    ["negative", "-1"],
+    ["fractional", "1.5"],
+    ["exponent", "1e1"],
+    ["hexadecimal", "0x5"],
+    ["Infinity", "Infinity"],
+    ["two values", "1, 5"],
+    ["words", "soon"],
+    ["a year", "2026"],
+    ["an ISO date", "2026-10-21T07:28:05Z"],
+    ["a date that doesn't exist", "Wed, 21 Foo 2026 07:28:05 GMT"],
+    ["a date over a minute away", "Wed, 21 Oct 2026 07:29:01 GMT"],
+    ["300,000 digits", "9".repeat(300_000)],
+    ["300,000 digits and a letter", "9".repeat(300_000) + "x"],
+  ])("doesn't retry with a Retry-After that is %s", async (_name, value) => {
+    const fetchMock = serve(refusal(429, value === undefined ? {} : { "retry-after": value }));
+    mountLink();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a Retry-After of zero, of exactly a minute, and as a date, now or past", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    for (const [value, delay] of [
+      ["0", 0],
+      ["60", 60_000],
+      ["Wed, 21 Oct 2026 07:28:05 GMT", 5_000],
+      ["Tue, 20 Oct 2026 07:28:00 GMT", 0],
+    ] as const) {
+      vi.setSystemTime(Date.parse("Wed, 21 Oct 2026 07:28:00 GMT"));
+      const fetchMock = serve(refusal(503, { "retry-after": value }));
+      const element = mountLink();
+      if (delay > 0) await vi.advanceTimersByTimeAsync(delay - 1);
+      if (delay > 0) expect(fetchMock, value).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock, value).toHaveBeenCalledTimes(2);
+      element.remove();
+    }
+  });
+
+  it("measures a date from the server's own clock when it sends one", async () => {
+    // The server's clock is an hour behind the reader's.
+    const fetchMock = serve(refusal(503, { date: "Wed, 21 Oct 2026 06:28:00 GMT", "retry-after": "Wed, 21 Oct 2026 06:28:10 GMT" }));
+    mountLink();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(spread + 1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("spreads the retries of a page whose embeds were all told the same delay", async () => {
+    let draw = 0;
+    vi.spyOn(Math, "random").mockImplementation(() => (draw++ % 40) / 40);
+    const times: number[] = [];
+    const start = Date.now();
+    vi.stubGlobal("fetch", async () => {
+      times.push(Date.now() - start);
+      return times.length <= 40 ? refusal(429, { "retry-after": "1" }) : card();
+    });
+    for (let n = 0; n < 40; n++) mountLink();
+    await vi.advanceTimersByTimeAsync(1_000 + spread);
+    const retries = times.slice(40);
+    expect(retries).toHaveLength(40);
+    expect(Math.min(...retries)).toBeGreaterThanOrEqual(1_000);
+    // Every 100 ms of the spread gets two, not all forty at once.
+    for (let from = 1_000; from < 1_000 + spread; from += 100) expect(retries.filter((time) => time >= from && time < from + 100)).toHaveLength(2);
+  });
+
+  it("drops the retry when src or the embed changes, or the element leaves the page", async () => {
+    const changes: Record<string, (element: MolatEmbed) => void> = {
+      src: (element) => element.setAttribute("src", "https://example.com/other"),
+      embed: (element) => (element.embed = { provider: "link", id: "", url: "https://example.com/stored", title: "Stored" }),
+      "no unfurl": (element) => element.removeAttribute("unfurl"),
+      disconnect: (element) => element.remove(),
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      const fetchMock = serve(refusal(429, { "retry-after": "5" }));
+      const element = mountLink();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(vi.getTimerCount(), name).toBe(1);
+      change(element);
+      expect(vi.getTimerCount(), name).toBe(0);
+      await vi.advanceTimersByTimeAsync(600_000);
+      // Only a changed src asks again, and only for the new page.
+      expect(fetchMock.mock.calls.slice(1).map((call) => call[0]), name).toEqual(name === "src" ? ["/api/unfurl?url=https%3A%2F%2Fexample.com%2Fother"] : []);
+      element.remove();
+    }
+  });
+
+  it("starts no retry when the refusal arrives after src changed or the element left the page", async () => {
+    for (const change of [(element: MolatEmbed) => element.setAttribute("src", "https://example.com/other"), (element: MolatEmbed) => element.remove()]) {
+      let refuse: (response: Response) => void = () => {};
+      const fetchMock = vi.fn((url: string) => (url.endsWith("article") ? new Promise<Response>((resolve) => (refuse = resolve)) : Promise.resolve(card())));
+      vi.stubGlobal("fetch", fetchMock);
+      const element = mountLink();
+      change(element);
+      refuse(refusal(429, { "retry-after": "1" }));
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("article"))).toHaveLength(1);
+      element.remove();
+    }
+  });
+
+  it("sends nothing for an element that leaves the page while its headers are awaited", async () => {
+    const fetchMock = serve();
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.unfurlHeaders = () => new Promise((resolve) => setTimeout(() => resolve({}), 100));
+    element.setAttribute("unfurl", "/api/unfurl");
+    element.setAttribute("src", src);
+    document.body.append(element);
+    element.remove();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

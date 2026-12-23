@@ -30,6 +30,8 @@ const handleUnfurl = createUnfurlHandler({ cache: memoryCache() });
 // GET /api/unfurl?url=https%3A%2F%2Fexample.com → EmbedData as JSON
 ```
 
+When your endpoint answers 429 or 503 with a `Retry-After` of at most a minute (seconds or an HTTP date), the element asks once more after that delay, plus up to 2 s chosen at random so that a page full of embeds doesn't come back all at once. Any other status, a longer or unreadable `Retry-After`, or a second refusal leaves the link card. The retry is dropped when `src` or `embed` changes or the element leaves the page. An endpoint on another origin must send `Access-Control-Expose-Headers: Retry-After`, or the element can't read the delay and doesn't retry.
+
 Store what `unfurl` returns in the block when the URL is pasted. The element then renders from the block alone, with no request and no layout shift.
 
 ## Adding a provider
@@ -118,6 +120,8 @@ molat-server serves `GET /unfurl?doc=<documentId>&url=<page>` with these checks:
   | 429 | A budget is used up | `{ "error": "rate-limited", "limit": "actor" \| "address" }`, with `Retry-After` |
   | 429 | Too many unfurls in progress | `{ "error": "too-many-in-progress", "limit": "actor" \| "address" }`, with `Retry-After` |
   | 503 | The server's line is full, or the request waited 10 s | Sent with `Retry-After` |
+
+  `<molat-embed>` retries a 429 or 503 once, after the `Retry-After` it was given.
 
 - **Metrics.** `/metrics` counts every request by how it ended, in `molat_unfurl_requests_total{result}`.
 
