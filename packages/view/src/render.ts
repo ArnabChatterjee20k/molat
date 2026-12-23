@@ -561,6 +561,16 @@ export class BlockTree {
     return placeholder ? this.blocksBehind(placeholder) : [];
   }
 
+  /** The placeholder holding the place of the undrawn top-level block at `index` of `blocks`, if there is one. */
+  placeholderAt(blocks: readonly Block[], index: number): HTMLElement | undefined {
+    // A placeholder goes by the first block it stands for, at most BLOCKS_PER_PLACEHOLDER back.
+    for (let i = index; i >= 0 && i > index - BLOCKS_PER_PLACEHOLDER && this.#deferred.has(blocks[i]!.id); i--) {
+      const placeholder = this.#placeholders.get(blocks[i]!.id);
+      if (placeholder) return placeholder;
+    }
+    return undefined;
+  }
+
   /**
    * Draws `blocks` into a new element of `doc`, as this tree would (for the clipboard). Pass a
    * document with no window (`implementation.createHTMLDocument`) so images don't load and custom

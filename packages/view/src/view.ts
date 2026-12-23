@@ -1,5 +1,5 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
@@ -128,6 +128,12 @@ export interface EditorView {
   showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: (block: Block) => readonly TextRange[]): void;
   /** Scrolls text into sight, drawing its block first if it isn't yet. Text under `cover`, such as a bar over the document, isn't in sight. */
   scrollToText(range: TextRange, cover?: Element): void;
+  /**
+   * The DOM range a selection covers, without drawing anything: an end in a block of a large document that isn't drawn
+   * yet is put where its placeholder is. Null when nothing drawn is in it, and for a caret in a block that isn't drawn.
+   * Someone else's selection is measured with it, so that following them doesn't draw the document where they are.
+   */
+  drawnRangeOf(selection: Selection): Range | null;
   focus(): void;
   /** Whether what people do in the text (typing, paste, cut, drop, undo, shortcuts) leaves the document as it is. */
   readonly isReadOnly: boolean;
@@ -756,6 +762,48 @@ class View implements EditorView, InputHost, TaskBoxHost {
     range.setStart(start.node, start.offset);
     range.setEnd(end.node, end.offset);
     scrollToRange(range, cover);
+  }
+
+  drawnRangeOf(selection: Selection): Range | null {
+    const isText = selection.kind === "text";
+    const anchor = this.#drawnEnd(isText ? selection.anchor : { blockId: selection.blockIds[0]!, offset: 0 }, isText);
+    const head = this.#drawnEnd(isText ? selection.head : { blockId: selection.blockIds[selection.blockIds.length - 1]!, offset: 0 }, isText);
+    // Both behind one placeholder: nothing between them is drawn.
+    if (!anchor || !head || (anchor.placeholder && anchor.placeholder === head.placeholder)) return null;
+    const range = this.root.ownerDocument.createRange();
+    range.setStart(anchor.before.node, anchor.before.offset);
+    range.setEnd(head.after.node, head.after.offset);
+    // An end set before the start takes the start along: the head comes first.
+    if (range.startContainer !== anchor.before.node || range.startOffset !== anchor.before.offset) {
+      range.setStart(head.before.node, head.before.offset);
+      range.setEnd(anchor.after.node, anchor.after.offset);
+    }
+    return range;
+  }
+
+  /** Where a selection's end is: at its point in drawn text, else around the block or the placeholder holding its place. */
+  #drawnEnd(point: Point, isText: boolean): { before: DOMPosition; after: DOMPosition; placeholder?: HTMLElement | undefined } | null {
+    const at = isText ? this.mapping.domFromPoint(point) : null;
+    if (at) return { before: at, after: at };
+    const drawn = this.tree.get(point.blockId)?.dom;
+    const placeholder = drawn ? undefined : this.#placeholderOf(point.blockId);
+    const el = drawn ?? placeholder;
+    if (!el?.parentNode) return null;
+    const around = this.root.ownerDocument.createRange();
+    around.selectNode(el);
+    return {
+      before: { node: around.startContainer, offset: around.startOffset },
+      after: { node: around.endContainer, offset: around.endOffset },
+      placeholder,
+    };
+  }
+
+  #placeholderOf(blockId: BlockId): HTMLElement | undefined {
+    if (!this.tree.hasDeferred) return undefined;
+    const { doc } = this.controller;
+    let place = findPlace(doc, blockId);
+    while (place && place.parentId !== null) place = findPlace(doc, place.parentId);
+    return place && this.tree.placeholderAt(doc.blocks, place.index);
   }
 
   focus(): void {
