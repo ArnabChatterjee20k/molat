@@ -267,15 +267,20 @@ describe("the schedule of charts that follow a URL", () => {
     const { connect } = await start();
     let answer = () => {};
     answers.set("/sales.csv", { body: "Region,Sales\nNorth,10\n", after: new Promise((resolve) => (answer = resolve)) });
-    const editor = await connect([paragraph, urlChart("typed", "/sales.csv"), urlChart("kept", "/sales.csv")]);
+    const editor = await connect([paragraph, urlChart("typed", "/sales.csv"), urlChart("moved", "/sales.csv"), urlChart("kept", "/sales.csv")]);
     await waitFor(() => hitsOf("/sales.csv") === 1);
     const binding = bindYDoc(editor.doc, { onRemoteTransaction: () => {} });
-    binding.applyOperations([{ type: "set_block", blockId: "typed", attrs: { spec, csv: "Region,Sales\nMine,5\n" } }]);
+    const moved = { ...urlChart("moved", "/elsewhere.csv").attrs };
+    binding.applyOperations([
+      { type: "set_block", blockId: "typed", attrs: { spec, csv: "Region,Sales\nMine,5\n" } },
+      { type: "set_block", blockId: "moved", attrs: moved },
+    ]);
     binding.destroy();
     await someChecks();
     answer();
     await waitFor(() => attrsOf(editor, "kept").csv.includes("North"));
     expect(attrsOf(editor, "typed")).toEqual({ spec, csv: "Region,Sales\nMine,5\n" });
+    expect(attrsOf(editor, "moved")).toEqual(moved);
     // Charts that share an address share its fetch.
     expect(hitsOf("/sales.csv")).toBe(1);
   });
