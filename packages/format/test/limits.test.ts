@@ -127,6 +127,22 @@ describe("maxWork for HTML", () => {
     expect(read(html, 2000).ok).toBe(true);
   });
 
+  test.each([
+    ["marks inside marks", '<p><span data-mark="m"><b><i>x</i></b></span></p>', 9],
+    ["a style that takes a mark off", '<p><b><span style="font-weight:normal"><i>x</i></span></b></p>', 7],
+    ["a link in a link", '<p><a href="https://a.b"><a href="https://b.c"><i>x</i></a></a></p>', 8],
+    ["a list", "<b><ul><li><i>x</i></li></ul></b>", 7],
+    ["a table cell", "<b><table><tr><td><i>x</i></td></tr></table></b>", 8],
+    ["what a table can't hold", "<b><table><i>x</i></table></b>", 5],
+    ["an element left out", "<b><svg><i>x</i></svg></b>", 4],
+    ["code", "<b><pre><i>x</i></pre></b>", 5],
+    ["Word's list marker", "<b><!--[if !supportLists]--><i>x</i><!--[endif]--></b>", 5],
+    ["an atom", '<b><span data-atom="mention"><i>x</i></span></b>', 6],
+  ])("counts only the marks the reader copies: %s", (_, html, needed) => {
+    expect(read(html, needed).ok).toBe(true);
+    expect(read(html, needed - 1)).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+
   test("is not limited by default", () => {
     expect(fromHTML("<p>x</p>".repeat(20_000), schema).ok).toBe(true);
   });
