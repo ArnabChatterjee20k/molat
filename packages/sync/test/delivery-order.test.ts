@@ -243,9 +243,14 @@ function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
   for (const entry of entries.values()) if (entry instanceof Y.Map && (!entry.has("parent") || !entry.has("order"))) return false;
   const isWaitingForType = [...entries.values()].some((entry) => entry instanceof Y.Map && !entry.has("type"));
   if (isWaitingForType && [...entries.values()].some((entry) => entry instanceof Y.Map && entries.get(entry.get("parent") as string)?.get("removed") === true)) return false;
+  // Undoing a removal stores the container anew. While that waits, what others put in it has no container; the editor still shows it.
+  const isWithoutContainer = (id: string): boolean => {
+    const parent = entries.get(id)?.get("parent");
+    return typeof parent === "string" && !entries.has(parent);
+  };
   // What a block is shown as follows from the type shown for its parent, so it can differ below one that waits too.
   const withoutWaiting = (blocks: readonly Block[], parentWaits = false): unknown[] =>
-    blocks.map(({ type, attrs, children, ...rest }) => {
+    blocks.filter(({ id }) => !isWithoutContainer(id)).map(({ type, attrs, children, ...rest }) => {
       const waits = parentWaits || entries.get(rest.id)?.has("type") === false;
       return {
         ...rest,
@@ -962,27 +967,36 @@ describe("several peers' updates delivered in any order (property)", () => {
 
   const edit = (replica: number, kind: Edit, pick = 0, to = 0): Step => ({ kind: "edit", replica, edit: kind, pick, to });
   const deliver = (to: number, pick: number): Step => ({ kind: "deliver", to, pick });
-  /** Each list with its items: `L0 bullet_list: a list_item 'text'`. */
-  const listsOf = (doc: Doc): string[] => doc.blocks.map(({ id, type, children }) => `${id} ${type}: ${children!.map((each) => `${each.id} ${each.type} '${contentText(each.children![0]!.content!)}'`).join(", ")}`);
+  /** Each list with its items and the lists in those: `L0 bullet_list: a list_item 'text' [n1l bullet_list: n1 list_item 'n1']`. */
+  const listsOf = (lists: readonly Block[]): string[] =>
+    lists.map(({ id, type, children }) => {
+      const items = children!.map(({ id, type, children }) => [`${id} ${type} '${contentText(children![0]!.content!)}'`, ...listsOf(children!.slice(1)).map((nested) => `[${nested}]`)].join(" "));
+      return `${id} ${type}: ${items.join(", ")}`;
+    });
 
   it.each<[string, Step[], string[]]>([
     [
-      "an item whose move out of a list is undone while someone retypes that list shows as an item of the new kind",
+      "an item whose move out of a list is undone while someone retypes that list shows as an item of the new kind (#991)",
       [edit(2, "move", 2), edit(0, "type"), edit(1, "remove", 1), edit(2, "undo"), deliver(1, 0), edit(1, "move"), deliver(1, 0), deliver(1, 0), edit(1, "retype", 0, 1), deliver(2, 1), deliver(2, 0), deliver(2, 0), edit(2, "redo"), edit(2, "undo")],
       ["L0 bullet_list: a list_item 'xa'", "L1 bullet_list: c list_item 'c'", "L2 ordered_list: e list_item 'e'"],
     ],
     [
-      "a list removed and brought back while an earlier change of the last one to retype it is missing has a type somebody gave it",
+      "a list removed and brought back while an earlier change of the last one to retype it is missing has a type somebody gave it (#991)",
       [edit(0, "type"), edit(0, "retype", 0, 2), deliver(1, 1), edit(2, "retype", 0, 2), edit(2, "undo"), deliver(1, 1), edit(1, "remove waiting")],
       ["L0 bullet_list: a list_item 'xa'", "L1 task_list: b task_item 'b', c task_item 'c'", "L2 bullet_list: e list_item 'e'"],
     ],
     [
-      "a list removed and brought back while two people retype it keeps its type when the new one doesn't take the item type of the other",
+      "a list removed and brought back while two people retype it keeps its type when the new one doesn't take the item type of the other (#991)",
       [edit(2, "type"), edit(2, "retype", 0, 2), deliver(1, 1), edit(0, "type"), edit(0, "retype", 1, 2), deliver(1, 1), edit(1, "remove waiting")],
       ["L0 bullet_list: a list_item 'xxa'", "L1 task_list: b task_item 'b', c task_item 'c'", "L2 ordered_list: e list_item 'e'"],
     ],
-  ])("%s (#991)", (_name, steps, lists) => {
-    expect(listsOf(play(steps).doc)).toEqual(lists);
+    [
+      "a list put in an item that someone else removes and brings back is in that item, also when the undo arrives before the removal",
+      [edit(0, "nest", 1), edit(1, "remove", 1), deliver(0, 0), edit(2, "remove", 1), edit(2, "undo")],
+      ["L0 bullet_list: a list_item 'a'", "L1 task_list: b task_item 'b' [n0l bullet_list: n0 list_item 'n0'], c task_item 'c'", "L2 ordered_list: e list_item 'e'"],
+    ],
+  ])("%s", (_name, steps, lists) => {
+    expect(listsOf(play(steps).doc.blocks)).toEqual(lists);
   });
 
   // Four tests that share the runs, so each has a time limit of its own: a run takes 10 to 20 ms in CI, spread over its steps.
