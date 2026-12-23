@@ -100,7 +100,7 @@ const { version } = await documents.save(&quot;projects/launch&quot;, doc, opene
 <ul>
 <li><strong>Front matter is kept</strong> exactly as written. Molat reads and writes only the Markdown after it.</li>
 <li><strong>Block ids are added on the first save.</strong> A file Molat hasn't saved yet opens normally, and its first save adds an id comment (<code>&lt;!-- b:… --&gt;</code>) to each block, as one commit named “Add block ids to …”. Later saves change only the lines of the blocks that changed.</li>
-<li><strong>Syntax Molat Markdown doesn't have</strong> (wiki links, callouts, embeds) is read as plain Markdown, which can change how it is written back. Try the store on a copy of the vault first.</li>
+<li><strong>Syntax Molat Markdown doesn't have</strong> (wiki links, embeds, callouts with a title or of a kind GitHub doesn't have) is read as plain Markdown, which can change how it is written back. Try the store on a copy of the vault first.</li>
 <li><strong>Pending suggestions and comment anchors are part of the file.</strong> It holds both sides of a suggestion, and a load gives it back, so it can still be accepted or rejected. Other apps hide the comments that mark a suggested block, so there it looks like any other.</li>
 <li><strong>Who suggested a change is what the file says</strong>, and anyone who can write to the repository can write that. Pass <code>keepReviewMarks: false</code> to drop suggestions and anchors when loading; the text and the blocks stay.</li>
 </ul>
@@ -152,6 +152,7 @@ const documents = createGitHubStore({
 <li><strong>The version is the file's Git blob id.</strong> A save sends it back with the write, so GitHub itself refuses the save when the file changed since: the check and the commit are one step.</li>
 <li><strong>Merging</strong> works as on disk, with the same <code>mergeOutsideEdits</code>. The text the editor loaded is the blob its version names, read from the blobs API when the store doesn't have it in memory.</li>
 <li><strong>History.</strong> <code>listHistory</code> reads the commits API (at most 100 entries), <code>loadAt</code> and <code>restore</code> work as on disk, and <code>listDocuments()</code> lists the Markdown files in <code>folder</code>.</li>
+<li><strong>Branches and pull requests.</strong> <code>startBranch("main")</code> makes the store's branch from <code>main</code> when it isn't there, and <code>openPullRequest("main", { title })</code> proposes what was saved on it, or returns the pull request that is open already. The token then also needs Pull requests read and write.</li>
 </ul>
 </section>
 
@@ -172,7 +173,7 @@ const documents = createGitHubStore({
 </tbody>
 </table>
 </div>
-<p class="note">Not here yet: branches and pull requests, and a store for a folder the browser opens itself (<a href="https://github.com/ArnabChatterjee20k/molat/issues/476">#476</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
+<p class="note">Not here yet: ready-made buttons for branches and pull requests (<a href="https://github.com/ArnabChatterjee20k/molat/issues/1000">#1000</a>), and a store for a folder the browser opens itself (<a href="https://github.com/ArnabChatterjee20k/molat/issues/999">#999</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
 </section>
 
 <section id="history" class="prose">
@@ -196,6 +197,7 @@ panel.addEventListener(&quot;molat-history-restore&quot;, async (event) =&gt; {
 });</pre>
 </div>
 <ul>
+<li><strong>Changes</strong> lists what a version changed since the one before it, block by block: added, removed, changed (with the words), moved and formatted. It needs <code>loadAt</code>, which both Git stores have.</li>
 <li>Restore asks first, then saves the old version as a new one on top of <code>version</code>, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.</li>
 <li>Changing <code>documentId</code> or <code>history</code> closes the question. A restore that finishes after the change doesn't touch <code>version</code> and isn't reported, because the panel shows another document now.</li>
 <li>Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.</li>

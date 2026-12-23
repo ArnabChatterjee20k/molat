@@ -76,6 +76,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | paragraph | text line; empty: `<p></p>` |
 | heading (level 1-6) | `#` … `######` (ATX only when writing; setext is read) |
 | blockquote | `> ` |
+| callout (tone) | `> [!NOTE]` on the first line of a quote; see "Callout" below |
 | bullet_list / list_item | `- ` |
 | ordered_list (start) / list_item | `1. ` (start from attrs.start) |
 | task_list / task_item (checked) | `- [ ] ` / `- [x] ` |
@@ -84,6 +85,20 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
 | image (src, alt, title, width, height) | `![alt](src "title")`; `<img …>` when it has width/height |
 | table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
+
+**Callout.** A callout is a quote whose first line is `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or
+`[!CAUTION]`, in any case, alone on the line, as GitHub writes its alerts. The marker is attrs.tone; an unset
+tone is written `[!NOTE]`. A line with anything after the marker, and a marker for any other word, is a plain
+quote. A quote whose own text starts with such a line is written with `\[!NOTE]`. The id comment goes on
+the line before the quote. A callout with a tone that has no marker uses the fallback syntax. It is read
+only when the schema has a `callout` container:
+
+```md
+> [!WARNING]
+> Mind the **gap**.
+>
+> - Twice
+```
 
 **Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is
 `JSON.stringify(spec)` and whose remaining lines are the data as CSV (`writeCsv`, line feeds):
@@ -167,9 +182,9 @@ mark's or atom's tag; a text run with `extra` is wrapped in `<span data-extra='�
 such as a table cell with two paragraphs):
 
 ```md
-<!-- block:callout b:c1 {"tone":"info"} -->
+<!-- block:panel b:c1 {"tone":"info"} -->
 The children of a container, in Molat Markdown.
-<!-- /block:callout -->
+<!-- /block:panel -->
 
 <!-- block:aside text b:a1 {"tone":"info"} extra:{"rev":2} -->
 The content of a text block.
@@ -305,7 +320,8 @@ with `white-space: pre-wrap` are kept, as browsers copy part of a line. With the
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
-shading, so it is dropped), monospace font → code), Word list
+shading, so it is dropped), monospace font → code; of two marks that can't share text, the inner one
+stays, so code in bold text is code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
 the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
 document each must become, is in `test/fixtures/clipboard/`.

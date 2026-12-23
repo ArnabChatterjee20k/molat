@@ -1,10 +1,12 @@
 import "@ui-sdk/web/alert-dialog";
 import "@ui-sdk/web/button";
+import "@ui-sdk/web/collapsible";
 import "@ui-sdk/web/timeline";
 import { isBackendError } from "@molat/backend";
-import type { Actor } from "@molat/engine";
+import type { Actor, Doc } from "@molat/engine";
 import { adoptEarlyProperties, define, setMarkup, uniqueId } from "./editor-element.ts";
 import { authorLabel } from "./suggestion-reading.ts";
+import { versionChanges, type VersionChange, type VersionChangeKind } from "./version-changes.ts";
 
 // On the server there is no HTMLElement; the class still loads and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -29,6 +31,8 @@ export interface HistoryEntry {
 export interface DocumentHistory {
   /** The versions of the document, newest first. */
   listHistory(documentId: string, options?: { readonly limit?: number }): Promise<readonly HistoryEntry[]>;
+  /** The document as it was in `commit`, or null when that version has none. With it, the panel shows what each version changed. */
+  loadAt?(documentId: string, commit: string): Promise<{ readonly doc: Doc } | null>;
   /**
    * Saves the document as it was in `commit` as a new version on top of `baseVersion`. Leave it out for someone who
    * may only read the document: the versions are then listed without Restore buttons.
@@ -57,6 +61,9 @@ export const MAX_LISTED_VERSIONS = 50;
 /** The most characters of a subject or a name the panel shows. Both come from the repository, so anyone could have written them. */
 const MAX_SHOWN_LENGTH = 120;
 
+const changeNames: Readonly<Record<VersionChangeKind, string>> = { added: "Added", removed: "Removed", changed: "Changed", moved: "Moved", formatted: "Formatted" };
+
+type CollapsibleElement = HTMLElement & { open: boolean };
 type AlertDialogElement = HTMLElement & { open: boolean; api: { getPayload(): unknown } };
 type AlertDialogTrigger = HTMLElement & { payload: unknown };
 type ActionEvent = CustomEvent<{ waitUntil(promise: Promise<unknown>): void }>;
@@ -122,7 +129,8 @@ function restoreFailure(error: unknown): string {
  * `version`, the version the editor has loaded. Restore asks first, then saves the old version as a new one on top
  * of `version`; once it is saved the panel fires `molat-history-restore` with the new version, and the host loads
  * the document again. A restore the store refuses (the document changed meanwhile) keeps the question open with
- * the reason. Changing `documentId` or `history` closes the question, and a restore that ends after the change
+ * the reason. With a store that has `loadAt`, each version also has a Changes button that lists the blocks it added,
+ * removed, changed, moved or formatted since the version before it. Changing `documentId` or `history` closes the question, and a restore that ends after the change
  * leaves `version` alone and isn't reported. Subjects and names come from the repository, so they are shown as text only, cut to one short line.
  */
 export class MolatHistoryPanel extends ElementBase {
@@ -130,6 +138,8 @@ export class MolatHistoryPanel extends ElementBase {
   #documentId: string | null = null;
   #version: string | null = null;
   #versions: readonly HistoryEntry[] = [];
+  /** The store gave as many versions as were asked for, so there can be older ones. */
+  #isListCut = false;
   #parts: Parts | null = null;
   /** Each shown version's row, by commit, so a redraw keeps the row (and the button focus returns to). */
   #rows = new Map<string, HTMLElement>();
@@ -205,6 +215,7 @@ export class MolatHistoryPanel extends ElementBase {
       const entry = entryOf(value);
       if (entry && !entries.some((known) => known.commit === entry.commit)) entries.push(entry);
     }
+    this.#isListCut = Array.isArray(answer) && answer.length >= MAX_LISTED_VERSIONS;
     this.#show(entries, entries.length === 0 ? "No saved versions yet." : "");
   }
 
@@ -259,17 +270,88 @@ export class MolatHistoryPanel extends ElementBase {
       timePart,
       make("ui-timeline-description", "molat-history-author", authorOf(entry)),
     );
-    if (!this.#history?.restore) return row;
-    const trigger = make("ui-alert-dialog-trigger") as AlertDialogTrigger;
-    trigger.setAttribute("for", this.#parts!.dialog.id);
-    // The payload is set before the trigger joins the page, as ui-sdk asks.
-    trigger.payload = entry;
-    const restore = make("button", "molat-button molat-history-action molat-history-restore", "Restore");
-    restore.setAttribute("type", "button");
-    restore.setAttribute("aria-label", `Restore the version from ${when?.text ?? "an unknown date"}`);
-    trigger.append(restore);
-    row.append(trigger);
+    if (this.#history?.restore) {
+      const trigger = make("ui-alert-dialog-trigger") as AlertDialogTrigger;
+      trigger.setAttribute("for", this.#parts!.dialog.id);
+      // The payload is set before the trigger joins the page, as ui-sdk asks.
+      trigger.payload = entry;
+      const restore = make("button", "molat-button molat-history-action molat-history-restore", "Restore");
+      restore.setAttribute("type", "button");
+      restore.setAttribute("aria-label", `Restore the version from ${when?.text ?? "an unknown date"}`);
+      trigger.append(restore);
+      row.append(trigger);
+    }
+    if (this.#history?.loadAt) row.append(this.#changesOf(entry, when?.text ?? "an unknown date"));
     return row;
+  }
+
+  /** The closed "Changes" part of a row. What changed is loaded when it is first opened, and again after a failure. */
+  #changesOf(entry: HistoryEntry, when: string): HTMLElement {
+    const root = this.ownerDocument.createElement("ui-collapsible") as CollapsibleElement;
+    root.className = "molat-history-changes";
+    setMarkup(
+      root,
+      `<ui-collapsible-trigger><button type="button" class="molat-button molat-history-action molat-history-changes-button" aria-expanded="false">Changes</button></ui-collapsible-trigger>
+      <ui-collapsible-panel class="molat-history-changes-panel" hidden><p class="molat-history-changes-status" role="status"></p><ul class="molat-history-changes-list"></ul></ui-collapsible-panel>`,
+    );
+    root.querySelector("button")!.setAttribute("aria-label", `Changes in the version from ${when}`);
+    const status = root.querySelector<HTMLElement>(".molat-history-changes-status")!;
+    const list = root.querySelector<HTMLElement>(".molat-history-changes-list")!;
+    let isLoaded = false;
+    root.addEventListener("openchange", (event) => {
+      if (isLoaded || !(event as CustomEvent<{ value: boolean }>).detail.value) return;
+      isLoaded = true;
+      status.textContent = "Loading changes…";
+      this.#loadChanges(entry).then(
+        ({ message, changes }) => {
+          status.textContent = message;
+          list.replaceChildren(...changes.map((change) => this.#changeItem(change)));
+        },
+        () => {
+          isLoaded = false;
+          status.textContent = "The changes can't be loaded right now. Close this and open it again to retry.";
+        },
+      );
+    });
+    return root;
+  }
+
+  async #loadChanges(entry: HistoryEntry): Promise<{ readonly message: string; readonly changes: readonly VersionChange[] }> {
+    const history = this.#history!;
+    const documentId = this.#documentId!;
+    const at = this.#versions.findIndex(({ commit }) => commit === entry.commit);
+    const earlier = this.#versions[at + 1];
+    // The last one of a full list has versions before it that aren't listed.
+    if (!earlier && this.#isListCut) return { message: "This is the oldest version listed, so there is nothing to compare it with.", changes: [] };
+    const [older, newer] = await Promise.all([earlier ? history.loadAt!(documentId, earlier.commit) : null, history.loadAt!(documentId, entry.commit)]);
+    if (!newer) return { message: "The document was deleted in this version.", changes: [] };
+    const found = versionChanges(older?.doc ?? null, newer.doc);
+    if (!found) return { message: "This version can't be compared.", changes: [] };
+    const more = found.total - found.changes.length;
+    const message = found.total === 0 ? "No visible changes." : more > 0 ? `${found.total} changes, the first ${found.changes.length} are listed.` : "";
+    return { message, changes: found.changes };
+  }
+
+  #changeItem(change: VersionChange): HTMLElement {
+    const owner = this.ownerDocument;
+    const item = owner.createElement("li");
+    item.className = "molat-history-change";
+    item.dataset.kind = change.kind;
+    const label = owner.createElement("span");
+    label.className = "molat-history-change-label";
+    label.textContent = `${changeNames[change.kind]} ${change.blockType}`;
+    const text = owner.createElement("span");
+    text.className = "molat-history-change-text";
+    text.append(change.before);
+    for (const [tag, part] of [["del", change.removed], ["ins", change.added]] as const) {
+      if (part === "") continue;
+      const element = owner.createElement(tag);
+      element.textContent = part;
+      text.append(element);
+    }
+    text.append(change.after);
+    item.append(label, text);
+    return item;
   }
 
   #build(): Parts {

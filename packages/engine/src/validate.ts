@@ -293,6 +293,8 @@ export function checkTouched(schema: Schema, view: DocView, touched: Touched): M
   for (const parentId of touched.parents) {
     const parent = parentId === null ? null : blockOf(view, parentId);
     if (parent === undefined) continue;
+    // It lost a child, then went, and came back under the same id as a block that holds none.
+    if (parent !== null && parent.children === undefined) continue;
     const error = checkChildren(schema, parent, parent ? parent.children ?? [] : siblingsOf(view, null));
     if (error) return error;
   }

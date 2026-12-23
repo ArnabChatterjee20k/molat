@@ -136,7 +136,7 @@ const opened = await connectBackend(backend, &quot;my-document&quot;, document.q
 document.querySelector(&quot;molat-toolbar&quot;)!.controller = opened.editor;</pre>
 </div>
 <ul>
-<li>With <code>updates</code> the document is edited in realtime, and offline edits are kept and sent later. With only <code>documents</code> it is saved as people type, and nobody's version is overwritten. With neither, it stays in this browser.</li>
+<li>With <code>updates</code> the document is edited in realtime, and offline edits are kept and sent later. With only <code>documents</code> it is saved as people type, nobody's version is overwritten, and edits that aren't saved yet come back after a reload or a crash. With neither, it stays in this browser.</li>
 <li>The editor is read-only for people your backend takes no edits from, also when that changes while the document is open.</li>
 <li>Pasted and chosen images are uploaded to the backend's <code>assets</code>.</li>
 <li><code>await opened.close()</code> saves the last edit before you leave the document. When it can't, it rejects, and says whether the edits are kept in this browser.</li>
@@ -146,7 +146,7 @@ document.querySelector(&quot;molat-toolbar&quot;)!.controller = opened.editor;</
 
 <section id="conformance" class="prose">
 <h2>Check your adapter</h2>
-<p><code>@molat/backend-conformance</code> runs every rule of the contracts as a Vitest test against your adapter, in process. It also ships <code>createMemoryBackend</code>, an in-memory backend that keeps every rule.</p>
+<p><code>@molat/backend-conformance</code> runs every rule of the contracts as a Vitest test against your adapter, in process. For a demo or a test, <code>createMemoryBackend</code> from <code>@molat/backend/memory</code> is a backend that keeps every rule and needs no server.</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">my-backend.conformance.test.ts</span><button type="button" class="copy-button" data-copy-target="code-24" data-js-only hidden>Copy</button></div>
 <pre id="code-24">import { describeDocumentStore, describePresenceChannel, describeUpdateChannel } from &quot;@molat/backend-conformance&quot;;

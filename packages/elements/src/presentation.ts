@@ -6,6 +6,7 @@ import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts";
 import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
+import { isKeyOfControl, isOnControl } from "./slide-controls.ts";
 import { clampIndex as clamp, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
 
 type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
@@ -32,7 +33,6 @@ export interface MolatPresentationEventMap {
 
 const SWIPE_DISTANCE = 40;
 const HASH_PREFIX = "#slide=";
-const INTERACTIVE = "a[href], button, input, select, textarea, [contenteditable]:not([contenteditable=false])";
 
 /**
  * `<molat-presentation>`: shows the document as slides, full screen. Set its `controller` and call
@@ -444,8 +444,7 @@ export class MolatPresentation extends EditorElement {
     // The listbox moves through the slides and picks one; O is taken in the capture phase.
     if (this.isOverviewOpen) return;
     const key = event.key;
-    // Enter and Space on a link or control in a slide belong to it.
-    if ((key === "Enter" || key === " ") && (event.target as Element | null)?.closest?.(INTERACTIVE)) return;
+    if (isKeyOfControl(event)) return;
     const step = slideStep(event);
     let handled = true;
     if (/^[0-9]$/.test(key)) {
@@ -486,7 +485,7 @@ export class MolatPresentation extends EditorElement {
       return;
     }
     if (Math.abs(dx) > 8 || Math.abs(dy) > 8) return; // A drag, such as selecting text.
-    if ((event.target as Element | null)?.closest?.("a[href]")) return; // Let links work.
+    if (isOnControl(event)) return; // Let links and controls work.
     const rect = this.#parts.stage.getBoundingClientRect();
     if (rect.width > 0 && event.clientX < rect.left + rect.width / 3) this.previous("pointer");
     else this.next("pointer");

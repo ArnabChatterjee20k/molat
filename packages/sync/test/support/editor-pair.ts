@@ -30,7 +30,7 @@ export class Pair {
     const side = (i: 0 | 1): Side => {
       const ydoc = ydocs[i];
       const editor = createEditor({ doc: readDoc(ydoc, schema), actor: { kind: "user", id: `u${i}` } });
-      bindEditor(ydoc, editor, withSchema);
+      bindEditor(ydoc, editor, { ...withSchema, canWrite: true });
       ydoc.on("update", (update: Uint8Array, origin: unknown) => {
         if (origin !== fromPeer) this.inFlight.push({ to: ydocs[i === 0 ? 1 : 0], update });
       });
