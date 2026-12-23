@@ -340,7 +340,11 @@ describe("commands (property)", () => {
         if (commentCommandRan) expect(withoutComments(state.doc)).toEqual(withoutComments(start.doc));
         else expect(state.doc).toEqual(start.doc);
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // Taking back an outdent that moved a line below text after its list, once later steps there were undone (#828).
+        examples: [[1900546605, 30]],
+      },
     );
   }, 120_000);
 });

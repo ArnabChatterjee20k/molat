@@ -2357,8 +2357,15 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const own = logRange(history, step.start, step.end);
   const later = logRange(history, step.end);
   if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+  // Some steps swap lines themselves, like outdenting an item with text after its list. Taking those back may put them back in the order they had.
+  let swapped: Doc | null | undefined;
+  const keepsOrder = (applied: AppliedTransaction, withBlank: boolean) => {
+    if (keepsLineOrder(state.doc, own, applied, withBlank)) return true;
+    if (swapped === undefined) swapped = docBeforeSwap(state, actor, own, later);
+    return swapped !== null && isInSameOrder(swapped, applied.state.doc, withBlank) && hasNoOtherLines(swapped, applied.state.doc);
+  };
   const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
-  if (linear && (!linear.ok || keepsLineOrder(state.doc, own, linear.value, true))) return linear;
+  if (linear && (!linear.ok || keepsOrder(linear.value, true))) return linear;
 
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
@@ -2376,17 +2383,17 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   if (!replayed || later.length === 0) return replayed ?? tooComplex(conflict);
   const isTextOnly = own.every((link) => !blockOps.has(link.applied.op.type));
   // Text put back where mapping by place alone finds no place for it is likelier to be wrong than right.
-  if (replayed.ok ? !found.isGuess && keepsLineOrder(state.doc, own, replayed.value, true) : !isTextOnly && causeOf(replayed.error) !== "text_moved") return replayed;
+  if (replayed.ok ? !found.isGuess && keepsOrder(replayed.value, true) : !isTextOnly && causeOf(replayed.error) !== "text_moved") return replayed;
   // Where text and lines went was worked out wrong. By their places alone they may still come out right.
   const first = replayed;
   // When only empty lines changed places, that is still better than refusing.
-  const swapped = first.ok && keepsLineOrder(state.doc, own, first.value, false) ? first : conflict({ code: "target_moved", message: "Taking the step back would swap lines that others moved since." });
+  const orRefused = first.ok && keepsOrder(first.value, false) ? first : conflict({ code: "target_moved", message: "Taking the step back would swap lines that others moved since." });
   replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, found, true, conflict), (id) => {
     const link = loggedIn(history)(id);
     return link && stated(link);
   });
-  if (found.isGuess && first.ok && keepsLineOrder(state.doc, own, first.value, true)) return replayed?.ok === false ? replayed : first;
-  if (replayed?.ok && !keepsLineOrder(state.doc, own, replayed.value, false)) return swapped;
+  if (found.isGuess && first.ok && keepsOrder(first.value, true)) return replayed?.ok === false ? replayed : first;
+  if (replayed?.ok && !keepsOrder(replayed.value, false)) return orRefused;
   // Nor may what others put in the step's blocks go with them.
   if (replayed?.ok && insertionsAddedTo(own, later).size > 0) {
     const inserted = new Set<BlockId>();
@@ -2402,7 +2409,7 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
       return false;
     };
     const { value } = replayed;
-    if (withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => takesOthers(value), loggedIn(history)) !== false) return swapped;
+    if (withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => takesOthers(value), loggedIn(history)) !== false) return orRefused;
   }
   return replayed ?? tooComplex(conflict);
 }
@@ -2492,6 +2499,38 @@ function isPartOfMove(op: Operation): boolean {
 function keepsLineOrder(before: Doc, own: readonly ChainLink[], { state, transaction }: AppliedTransaction, withBlank: boolean): boolean {
   if (!transaction.ops.some((op) => op.type === "move_block") || own.every((link) => isPartOfMove(link.applied.op))) return true;
   if (own.some(({ applied: { op } }) => op.type === "move_block" && (isInTable(state.doc, op.parentId) || isInTable(state.doc, op.from?.parentId ?? null)))) return true;
+  return isInSameOrder(before, state.doc, withBlank);
+}
+
+/** How many changes since a step are taken back to see what the step did. */
+const SWAP_CHECK_LIMIT = 1000;
+
+/** The document before a step, if the step swapped lines with something in them. Takes back what came since, then the step. */
+function docBeforeSwap(state: EditorState, actor: Actor, own: readonly ChainLink[], later: readonly ChainLink[]): Doc | null {
+  if (later.length > SWAP_CHECK_LIMIT) return null;
+  const draft = startDraft(state, actor);
+  draft.origin = "restore";
+  const docs = [later, own].map((links) => {
+    for (let i = links.length - 1; i >= 0; i--) {
+      const inverse = invertOperation(links[i]!.applied.op);
+      if (!inverse.ok || !inverse.value.every((op) => addOperation(draft, op).ok)) return null;
+    }
+    return view(draft).doc;
+  });
+  const [after, before] = docs;
+  return after && before && !isInSameOrder(after, before, false) ? before : null;
+}
+
+/** Whether every line with something in it was there `before`: the order tells nothing about where others belong. */
+function hasNoOtherLines(before: Doc, after: Doc): boolean {
+  const known = new Set<BlockId>();
+  for (const { id } of leavesOf(before.blocks)) known.add(id);
+  for (const { id, content } of leavesOf(after.blocks)) if (content?.length !== 0 && !known.has(id)) return false;
+  return true;
+}
+
+/** Whether the lines in both documents are in the same order in each. Lines that never had text count only with `withBlank`. */
+function isInSameOrder(before: Doc, after: Doc, withBlank: boolean): boolean {
   const places = new Map<BlockId, number>();
   const blank = new Set<BlockId>();
   for (const block of leavesOf(before.blocks)) {
@@ -2499,7 +2538,7 @@ function keepsLineOrder(before: Doc, own: readonly ChainLink[], { state, transac
     if (block.content?.length === 0) blank.add(block.id);
   }
   let last = -1;
-  for (const { id, content } of leavesOf(state.doc.blocks)) {
+  for (const { id, content } of leavesOf(after.blocks)) {
     const place = places.get(id);
     if (place === undefined || (!withBlank && content?.length === 0 && blank.has(id))) continue;
     if (place < last) return false;
