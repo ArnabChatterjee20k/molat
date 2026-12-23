@@ -36,6 +36,8 @@
       .main { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
       .brief { display: flex; gap: 8px; align-items: flex-start; }
       .brief textarea { flex: 1; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--pane-border); border-radius: 8px; background: var(--pane-bg); color: var(--page-text); resize: vertical; min-height: 56px; }
+      .kept { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--page-muted); }
+      .kept button { font-size: 13px; }
       .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
       .actions .spacer { flex: 1; }
       button.primary { background: var(--accent); color: #fff; border-color: transparent; }
@@ -113,6 +115,10 @@
         <div class="brief">
           <textarea id="brief" aria-label="Brief" rows="2">A launch post for the offline-sync feature, 600 words, for developers</textarea>
           <button type="button" class="molat-button primary" id="draft" data-agent>Draft</button>
+        </div>
+        <div class="kept">
+          <span id="kept-state" aria-live="polite"></span>
+          <button type="button" class="molat-button" id="start-over">Start over</button>
         </div>
         <molat-toolbar id="toolbar" aria-label="Formatting"></molat-toolbar>
         <molat-editor id="editor" aria-label="Document"></molat-editor>
