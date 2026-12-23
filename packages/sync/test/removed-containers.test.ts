@@ -1,0 +1,161 @@
+// What is stored about a removed container, and what that does and doesn't show (#775).
+// The histories are in moved-into-removed.test.ts.
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import type { Block, Doc } from "@molat/engine";
+import { bindYDoc, readDoc } from "../src/index.ts";
+import { blocksOf } from "../src/layout.ts";
+import { LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
+import { paragraph, Session } from "./support/session.ts";
+
+const counted = await loadCounted(() => import("../src/index.ts"));
+
+const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+const listen = { onRemoteTransaction: () => {} };
+
+type Shape = string | { [id: string]: Shape[] };
+const shapeOf = (block: Block): Shape => (block.children === undefined ? block.id : { [block.id]: block.children.map(shapeOf) });
+const shape = (doc: Doc): Shape[] => doc.blocks.map(shapeOf);
+
+/** Two people: one removes `target`, the other does `ops` at the same time. Then both have everything. */
+function whileRemoved(blocks: Block[], target: string, ops: Parameters<Session["people"][number]["editor"]["apply"]>[0]["ops"]): Session {
+  const session = new Session(2, blocks);
+  const [remover, other] = [session.people[0]!.editor, session.people[1]!.editor];
+  remover.apply({ ops: [{ type: "remove_block", blockId: target }], actor: remover.actor });
+  other.apply({ ops, actor: other.actor });
+  session.sync();
+  for (const { editor, ydoc } of session.people) {
+    expect(editor.doc).toEqual(session.people[0]!.editor.doc);
+    expect(editor.doc).toEqual(readDoc(ydoc));
+  }
+  return session;
+}
+
+/** A top-level quote q with one paragraph, and x after it, with fields of q's entry set as a peer could. */
+function stored(fields: Record<string, unknown>, of = "q"): Y.Doc {
+  const ydoc = new Y.Doc();
+  const binding = bindYDoc(ydoc, listen);
+  binding.applyOperations([quote("q", paragraph("a", "A")), paragraph("x", "X")].map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
+  binding.destroy();
+  const entry = blocksOf(ydoc).get(of)!;
+  ydoc.transact(() => {
+    for (const [name, value] of Object.entries(fields)) entry.set(name, value);
+  });
+  return ydoc;
+}
+
+describe("a block put into a container someone else removes", () => {
+  it("goes to the nearest block around it that takes it", () => {
+    const { people } = whileRemoved([quote("out", paragraph("b", "B"), quote("in", paragraph("a", "A")), paragraph("c", "C")), paragraph("x", "X")], "in", [{ type: "move_block", blockId: "x", parentId: "in", index: 0 }]);
+    expect(shape(people[0]!.editor.doc)).toEqual([{ out: ["b", "x", "c"] }]);
+  });
+
+  it("stays hidden when nothing is in it", () => {
+    const { people } = whileRemoved([quote("q", paragraph("a", "A")), paragraph("x", "X")], "q", [{ type: "insert_block", parentId: "q", index: 0, block: { id: "new", type: "paragraph", content: [] } }]);
+    expect(shape(people[0]!.editor.doc)).toEqual(["x"]);
+  });
+
+  it("stays shown once it was edited there, also without its text", () => {
+    const session = whileRemoved([quote("q", paragraph("a", "A")), paragraph("x", "X"), paragraph("y", "Y")], "q", [{ type: "move_block", blockId: "x", parentId: "q", index: 0 }]);
+    const { editor } = session.people[0]!;
+    editor.apply({ ops: [{ type: "remove_inline", blockId: "x", offset: 0, length: 1, removed: [{ text: "X" }] }], actor: editor.actor });
+    session.sync();
+    for (const person of session.people) expect(shape(person.editor.doc)).toEqual(["x", "y"]);
+    expect(shape(readDoc(session.people[1]!.ydoc))).toEqual(["x", "y"]);
+  });
+
+  it("is shown without anyone writing", () => {
+    const session = whileRemoved([quote("q", paragraph("a", "A")), paragraph("x", "X")], "q", [{ type: "move_block", blockId: "x", parentId: "q", index: 0 }]);
+    const { ydoc } = session.people[0]!;
+    const before = Y.encodeStateAsUpdate(ydoc);
+    const opened = new Y.Doc();
+    Y.applyUpdate(opened, before);
+    let writes = 0;
+    opened.on("update", () => writes++);
+    const binding = bindYDoc(opened, listen);
+    readDoc(opened);
+    binding.destroy();
+    expect(writes).toBe(0);
+    expect(session.people.every((person) => Y.encodeStateVector(person.ydoc).length === Y.encodeStateVector(ydoc).length)).toBe(true);
+    expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);
+  });
+});
+
+describe("a stored `removed`", () => {
+  it.each([false, null, "true", 1, { removed: true }, [true]])("that is %j is ignored", (removed) => {
+    const ydoc = stored({ removed });
+    expect(shape(readDoc(ydoc))).toEqual([{ q: ["a"] }, "x"]);
+    const seen: unknown[] = [];
+    bindYDoc(ydoc, { onRemoteTransaction: (transaction) => seen.push(transaction) }).destroy();
+    expect(seen).toEqual([]);
+  });
+
+  it("on a text block is ignored", () => {
+    expect(shape(readDoc(stored({ removed: true }, "x")))).toEqual([{ q: ["a"] }, "x"]);
+  });
+
+  it("set by a peer leaves the text in the container shown, live as on opening", () => {
+    const session = new Session(2, [quote("q", paragraph("a", "A")), paragraph("x", "X")]);
+    blocksOf(session.people[0]!.ydoc).get("q")!.set("removed", true);
+    session.sync();
+    for (const { editor, ydoc } of session.people) {
+      expect(shape(readDoc(ydoc))).toEqual(["a", "x"]);
+      if (ydoc !== session.people[0]!.ydoc) expect(editor.doc).toEqual(readDoc(ydoc));
+    }
+  });
+
+  it("on containers stored under each other never hides or repeats text, nor fails", () => {
+    const ydoc = stored({ removed: true, parent: "q2" });
+    blocksOf(ydoc).set("q2", new Y.Map(Object.entries({ type: "blockquote", kind: "container", parent: "q", order: "a0", removed: true })));
+    expect(shape(readDoc(ydoc)).sort()).toEqual(["a", "x"]);
+    bindYDoc(ydoc, listen).destroy();
+  });
+
+  it("leaves a document stored before it as it was: what is under a deleted container stays hidden", () => {
+    const ydoc = stored({});
+    blocksOf(ydoc).delete("q");
+    expect(shape(readDoc(ydoc))).toEqual(["x"]);
+  });
+});
+
+/** A document in which `count` quotes were removed, with `strays` of them having a paragraph someone else put there. */
+function removedQuotes(count: number, strays: number): Y.Doc {
+  const session = new Session(2, [...Array.from({ length: count }, (_, i) => quote(`q${i}`, paragraph(`a${i}`, "A"))), ...Array.from({ length: strays }, (_, i) => paragraph(`x${i}`, `text ${i}`)), paragraph("end", "end")]);
+  const [remover, other] = [session.people[0]!.editor, session.people[1]!.editor];
+  remover.apply({ ops: Array.from({ length: count }, (_, i) => ({ type: "remove_block" as const, blockId: `q${i}` })), actor: remover.actor });
+  if (strays > 0) other.apply({ ops: Array.from({ length: strays }, (_, i) => ({ type: "move_block" as const, blockId: `x${i}`, parentId: `q${i}`, index: 0 })), actor: other.actor });
+  session.sync();
+  return session.people[0]!.ydoc;
+}
+
+describe("many removed containers", () => {
+  it("take about 120 bytes each", () => {
+    const sizeOf = (blockOf: (i: number) => Block) => {
+      const { editor, ydoc } = new Session(1, [...Array.from({ length: 200 }, (_, i) => blockOf(i)), paragraph("end", "end")]).people[0]!;
+      editor.apply({ ops: Array.from({ length: 200 }, (_, i) => ({ type: "remove_block" as const, blockId: blockOf(i).id })), actor: editor.actor });
+      return Y.encodeStateAsUpdate(ydoc).length;
+    };
+    const each = (sizeOf((i) => quote(`q${i}`, paragraph(`a${i}`, "A"))) - sizeOf((i) => paragraph(`a${i}`, "A"))) / 200;
+    expect(each, `${each} bytes`).toBeLessThan(130);
+  });
+
+  it.each([["none of them in use", 0], ["each with a block in it", 1]])("8x as many take about 8x the work to read and to open: %s", (_, share) => {
+    const [small, large] = [removedQuotes(100, 100 * share), removedQuotes(800, 800 * share)];
+    const read = measureGrowth(() => counted.readDoc(small), () => counted.readDoc(large));
+    expect(read.ratio, read.text).toBeLessThan(LINEAR_LIMIT);
+    const opened = measureGrowth(() => counted.bindYDoc(small, listen), () => counted.bindYDoc(large, listen));
+    expect(opened.ratio, opened.text).toBeLessThan(LINEAR_LIMIT);
+  }, 60_000);
+
+  it("a keystroke takes no more work with 8x as many, for who types and for who watches", () => {
+    const typed = (count: number) => {
+      // An editor of the session watches the same document.
+      const binding = counted.bindYDoc(removedQuotes(count, count), listen);
+      const type = () => binding.applyOperations([{ type: "insert_inline", blockId: "end", offset: 0, inlines: [{ text: "x" }] }]);
+      type();
+      return type;
+    };
+    const growth = measureGrowth(typed(100), typed(800));
+    expect(growth.ratio, growth.text).toBeLessThan(2);
+  }, 60_000);
+});

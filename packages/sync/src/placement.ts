@@ -17,15 +17,32 @@ export type Placement =
       readonly isShown: true;
       readonly parent: BlockId | null;
       readonly level: number;
-      /** The block it shows after: the one it is stored under, when that one can't hold blocks. */
+      /** The block whose place it shows after: the one it is stored under, when that one can't hold it. */
       readonly after?: BlockId;
     }
-  | { readonly isShown: false };
+  | {
+      readonly isShown: false;
+      /** The same for a removed container: blocks shown in its place sort by it. */
+      readonly after?: BlockId;
+    };
+
+/** The containers that were removed but are still stored, for the blocks others put in them meanwhile (#775). */
+export interface RemovedContainers {
+  has(id: BlockId): boolean;
+  /** The blocks stored right under one of them. */
+  strays(): Iterable<BlockId>;
+  /** Whether a block has text of its own, or is one that shows something by itself, such as an image. */
+  hasContent(id: BlockId): boolean;
+  /** Whether a block takes another as its child. */
+  takes(holder: BlockId, id: BlockId): boolean;
+}
 
 /**
  * Rules:
- * - A block whose parent chain reaches a missing block is not shown: a concurrent delete of an
- *   ancestor wins over an insert or move into that subtree.
+ * - A block whose parent chain reaches a missing block is not shown.
+ * - A removed container is not shown. A block stored under one, which its remover can't have seen there, is
+ *   shown where the container was: after it (see `SortKey`), in the nearest block around it that takes the block,
+ *   else at the top level. If there is no text or other content in the block, or below it, it is not shown.
  * - Parent pointers that form a cycle (two concurrent moves, each into the other) are broken at
  *   the cycle's smallest block id, which is shown at the top level; the other members follow it,
  *   each one level below its stored parent.
@@ -73,9 +90,9 @@ export interface Placer {
  * however long the chains and cycles are. The stored positions must not change while the placer
  * is in use; make a new one for each batch. Without `storedChildrenOf`, the rule about blocks left
  * without shown children is not applied; without `isContainer`, a block with no stored child is shown;
- * without `canHoldBlocks`, every block can.
+ * without `canHoldBlocks`, every block can; without `removed`, no container is a removed one.
  */
-export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup, isContainer?: ContainerLookup, canHoldBlocks: HolderLookup = () => true): Placer {
+export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup, isContainer?: ContainerLookup, canHoldBlocks: HolderLookup = () => true, removed?: RemovedContainers): Placer {
   interface Resolved {
     readonly level: number;
     readonly isInCycle: boolean;
@@ -84,6 +101,26 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
   const known = new Map<BlockId, Resolved>();
   const missing: Resolved = { level: Infinity, isInCycle: false, cycle: undefined };
   const top: Resolved = { level: 0, isInCycle: false, cycle: undefined };
+  const isRemoved = (id: BlockId): boolean => removed?.has(id) === true;
+  const parentOf = (id: BlockId): BlockId | null => positionOf(id)?.parent ?? null;
+  let filled: Set<BlockId> | undefined;
+  /** The blocks stored under a removed container with content in them or below them, also below another removed one. */
+  const filledStrays = (): ReadonlySet<BlockId> => {
+    if (filled !== undefined) return filled;
+    filled = new Set();
+    for (const stray of removed!.strays()) {
+      // Sets: blocks can be stored under each other.
+      const below = new Set([stray]);
+      let hasContent = false;
+      for (const id of below) {
+        if ((hasContent = removed!.hasContent(id))) break;
+        for (const child of storedChildrenOf?.(id) ?? []) below.add(child);
+      }
+      for (let id: BlockId | null = hasContent ? stray : null; id !== null && !filled.has(id); id = parentOf(id)) filled.add(id);
+    }
+    return filled;
+  };
+  const isBlankStray = (id: BlockId): boolean => removed !== undefined && isRemoved(parentOf(id) ?? "") && !isRemoved(id) && !filledStrays().has(id);
   const resolve = (id: BlockId): Resolved => {
     const found = known.get(id);
     if (found !== undefined) return found;
@@ -124,9 +161,44 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
     // Below the block reached: each block one level below its parent.
     for (let i = chain.length - 1; i >= 0; i--) {
       const parent = known.get(positionOf(chain[i]!)!.parent!) ?? above!;
-      known.set(chain[i]!, { level: parent.level + 1, isInCycle: false, cycle: parent.cycle });
+      known.set(chain[i]!, { level: isBlankStray(chain[i]!) ? Infinity : parent.level + 1, isInCycle: false, cycle: parent.cycle });
     }
     return known.get(id) ?? missing;
+  };
+  const isTopOfCycle = (id: BlockId): boolean => {
+    const { isInCycle, level } = resolve(id);
+    return isInCycle && level === 1;
+  };
+  /** Up past every block that can't hold others: where a block stored under `from` goes. The chain is at most MAX_BLOCK_DEPTH long. */
+  const holderAbove = (from: BlockId | null): BlockId | null => {
+    let holder = from;
+    while (holder !== null && (isRemoved(holder) || !canHoldBlocks(holder))) holder = isTopOfCycle(holder) ? null : parentOf(holder);
+    return holder;
+  };
+  /** Where a block stored under one that can't hold it goes, and the block it goes after. */
+  const landingOf = (id: BlockId): { parent: BlockId | null; after: BlockId } => {
+    const stored = parentOf(id)!;
+    const landing = { parent: holderAbove(stored), after: stored };
+    if (!isRemoved(stored)) return landing;
+    let { parent: holder, after } = landing;
+    while (holder !== null && !removed!.takes(holder, id)) {
+      after = holder;
+      holder = isTopOfCycle(holder) ? null : holderAbove(parentOf(holder));
+    }
+    return { parent: holder, after };
+  };
+  let landed: Map<BlockId, BlockId[]> | undefined;
+  /** The blocks that go to `id` from a removed container. */
+  const landedIn = (id: BlockId): readonly BlockId[] => {
+    if (landed === undefined) {
+      landed = new Map();
+      for (const stray of removed?.strays() ?? []) {
+        if (isRemoved(stray) || resolve(stray).level > MAX_BLOCK_DEPTH || isTopOfCycle(stray)) continue;
+        const { parent } = landingOf(stray);
+        if (parent !== null) pushTo(landed, parent, stray);
+      }
+    }
+    return landed.get(id) ?? [];
   };
   // Whether a block with stored children (or a container) has none shown. Recursion only goes down through blocks
   // within MAX_BLOCK_DEPTH, each one level below the last, so it is at most that deep; each block
@@ -148,6 +220,7 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
         break;
       }
     }
+    hasShownChild ||= landedIn(id).some((stray) => !isLeftWithoutShownChildren(stray));
     const result = !hasShownChild && (hasChild || isContainer?.(id) === true);
     emptied.set(id, result);
     return result;
@@ -156,20 +229,22 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
     placementOf(id) {
       const position = positionOf(id);
       if (position === undefined) return { isShown: false };
-      const { level, isInCycle } = resolve(id);
+      const { level } = resolve(id);
+      const isTop = position.parent === null || isTopOfCycle(id);
+      if (isRemoved(id)) return isTop || level > MAX_BLOCK_DEPTH || (!isRemoved(position.parent!) && canHoldBlocks(position.parent!)) ? { isShown: false } : { isShown: false, after: position.parent! };
       if (level > MAX_BLOCK_DEPTH || isLeftWithoutShownChildren(id)) return { isShown: false };
-      if (position.parent === null || (isInCycle && level === 1)) return { isShown: true, parent: null, level };
-      if (canHoldBlocks(position.parent)) return { isShown: true, parent: position.parent, level };
-      // Up past every block that can't hold others. The chain is at most MAX_BLOCK_DEPTH long, and ends at the top of a cycle.
-      let holder: BlockId | null = position.parent;
-      while (holder !== null && !canHoldBlocks(holder)) {
-        const above = resolve(holder);
-        holder = above.isInCycle && above.level === 1 ? null : positionOf(holder)!.parent;
-      }
-      return { isShown: true, parent: holder, level, after: position.parent };
+      if (isTop) return { isShown: true, parent: null, level };
+      if (!isRemoved(position.parent!) && canHoldBlocks(position.parent!)) return { isShown: true, parent: position.parent, level };
+      return { isShown: true, ...landingOf(id), level };
     },
     cycleOf: (id) => resolve(id).cycle,
   };
+}
+
+function pushTo(lists: Map<BlockId, BlockId[]>, key: BlockId, id: BlockId): void {
+  const list = lists.get(key);
+  if (list === undefined) lists.set(key, [id]);
+  else list.push(id);
 }
 
 /**
@@ -227,6 +302,13 @@ export interface SharedKey {
  * its own. So it comes past every sibling with the other's key and before the next one.
  */
 export type SortKey = string | SharedKey;
+
+/** The order key among its siblings' that a block sorts by first. */
+export function firstKeyOf(key: SortKey): string {
+  let part: SortKey = key;
+  while (typeof part !== "string" && part.after !== undefined) part = part.after;
+  return typeof part === "string" ? part : part.order;
+}
 
 export function isSameKey(a: SortKey | undefined, b: SortKey): boolean {
   return a === b || (a !== undefined && compareKeys(a, b) === 0);

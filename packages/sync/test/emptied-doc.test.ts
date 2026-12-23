@@ -69,12 +69,12 @@ describe("a document emptied by two people (#737)", () => {
     expect(sides[2]!.ydoc.getMap("blocks").size).toBe(0);
   });
 
-  it("does so when one removes a quote as the other moves the last paragraph into it", () => {
+  it("keeps the last paragraph when one moves it into a quote as the other removes that (#775)", () => {
     const { sides, sync } = open([p("b", "two"), { id: "q", type: "blockquote", children: [p("q1", "quote")] }]);
     remove(sides[0]!.editor, "q");
     apply(sides[1]!.editor, { type: "move_block", blockId: "b", parentId: "q", index: 0 });
     sync();
-    expect(textOf(sides[0]!.editor.doc)).toEqual([""]);
+    expect(textOf(sides[0]!.editor.doc)).toEqual(["two"]);
   });
 
   it("puts what two people type at once in one paragraph", () => {

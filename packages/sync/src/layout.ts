@@ -35,6 +35,8 @@ export const field = {
   sortsByText: "sortsByText",
   /** `true` on a text block joined into another: shown only when that one is gone (see joined-text.ts). */
   joined: "joined",
+  /** `true` on a container that was removed: never shown, but blocks others put in it meanwhile show in its place (see placement.ts). */
+  removed: "removed",
 } as const;
 
 export function blocksOf(ydoc: Y.Doc): Y.Map<Y.Map<unknown>> {
@@ -188,6 +190,34 @@ export function readTextPlace(entry: Y.Map<unknown>): TextPlace | undefined {
 
 /** Whether a block was joined into another. Only a text block can be. */
 export const isJoined = (entry: unknown): boolean => entry instanceof Y.Map && entry.get(field.joined) === true && readKind(entry) === "text";
+
+/** Whether an entry is a removed container's. Only a container's is kept. */
+export const isRemovedContainer = (entry: unknown): entry is Y.Map<unknown> => entry instanceof Y.Map && entry.get(field.removed) === true && readKind(entry) === "container";
+
+/** Keeps the entry of a removed container, with what is needed to place blocks others put in it meanwhile. */
+export function markRemoved(entry: Y.Map<unknown>): void {
+  entry.set(field.removed, true);
+  for (const name of [field.attrs, field.extra, field.suggestion]) {
+    const value = entry.get(name);
+    if (value !== undefined && value !== null && !(isPlainObject(value) && Object.keys(value).length === 0)) entry.delete(name);
+  }
+}
+
+/** Whether the schema lets a block of `parentType` (null: the top level) hold a `childType`. Types it doesn't know hold and go anywhere. */
+export function isChildAllowed(schema: SchemaSpec | undefined, parentType: string | null, childType: string): boolean {
+  const blocks = schema?.blocks;
+  if (blocks === undefined || !Object.hasOwn(blocks, childType)) return true;
+  if (parentType === null) return schema!.topLevel.includes(childType);
+  if (!Object.hasOwn(blocks, parentType)) return true;
+  const allowed = blocks[parentType]!.children;
+  return allowed === undefined || allowed.includes(childType);
+}
+
+/** Whether a block shows something by itself: text, or a block such as an image or a line. A table's column shows nothing without the table. */
+export function hasOwnContent(kind: BlockKind, type: string, textLength: number, schema: SchemaSpec | undefined): boolean {
+  if (kind === "text") return textLength > 0;
+  return kind === "atom" && isChildAllowed(schema ?? defaultSchemaSpec, null, type);
+}
 
 /** What a stored block's entry says about its text (see joined-text.ts). */
 export function readStoredText(entry: unknown): StoredText | undefined {
