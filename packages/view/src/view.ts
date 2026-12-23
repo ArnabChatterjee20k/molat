@@ -78,7 +78,8 @@ export interface ViewOptions {
   /**
    * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
    * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
-   * don't fit at the caret. @molat/elements sets it to read tables with @molat/format.
+   * don't fit at the caret. Throw when it is too large to read: it is pasted line by line, and
+   * `onPasteLoss` is told. @molat/elements sets it to read tables with @molat/format.
    */
   readonly readPastedText?: (text: string) => readonly Block[] | null;
   /**
@@ -741,11 +742,9 @@ class View implements EditorView, InputHost, TaskBoxHost {
       isTooLarge = result === "too large";
     }
     if (this.#readPastedText && !this.#isCaretInCode()) {
-      const blocks = this.#readPastedText(text);
-      if (blocks && this.run("insertContent", { blocks })) {
-        if (isTooLarge) this.#onPasteLoss?.("formatting");
-        return;
-      }
+      const result = this.#pasteTextBlocks(text);
+      if (result === "too large") isTooLarge = true;
+      if (result === "pasted") return isTooLarge ? this.#onPasteLoss?.("formatting") : undefined;
     }
     if (text) {
       const lines = text.replace(/\r\n?/g, "\n");
@@ -754,6 +753,26 @@ class View implements EditorView, InputHost, TaskBoxHost {
       if (!pasted.ok) return this.#onPasteLoss?.(pasted.error.code === "too_large" ? "too large" : "refused");
     }
     if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
+  }
+
+  /** Inserts the blocks pasted plain text reads as, if it stands for more than lines. Unless "pasted", the document is untouched. */
+  #pasteTextBlocks(text: string): "pasted" | "too large" | "only lines" {
+    let blocks: readonly Block[] | null;
+    try {
+      blocks = this.#readPastedText!(text);
+    } catch {
+      return "too large";
+    }
+    const first = blocks?.[0];
+    if (!blocks || !first) return "only lines";
+    // Plain text takes the look of the block it goes into, so an empty heading stays one.
+    const { selection } = this.controller;
+    const target = selection?.kind === "text" ? this.tree.get(selection.head.blockId)?.block : undefined;
+    const isPlainLine = first.type === (this.#schema?.defaultBlock ?? "paragraph") && first.attrs === undefined;
+    if (isPlainLine && target?.content?.length === 0) blocks = [{ ...first, type: target.type }, ...blocks.slice(1)];
+    const pasted = this.controller.run("insertContent", { blocks });
+    if (pasted.ok) return "pasted";
+    return pasted.error.code === "too_large" ? "too large" : "only lines";
   }
 
   /** Pastes lines as blocks: while suggesting, that can go over a selection across list items, where typed line breaks can't. */

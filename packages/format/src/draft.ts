@@ -457,7 +457,8 @@ function markOrderOf(schema: SchemaSpec): ReadonlyMap<string, number> {
 /**
  * Marks that fit, known types in schema order, then types the schema doesn't know (kept, as many as
  * there are). Of two known marks of one type, the inner (later) one wins unless the type allows
- * overlap; a mark excluded by one already kept is dropped, and so is one the block doesn't allow.
+ * overlap. Of two types that exclude each other, the inner one wins too, so code in bold text stays
+ * code. A mark the block doesn't allow is dropped.
  */
 function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): Mark[] {
   if (marks.length === 0) return [];
@@ -469,11 +470,12 @@ function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): 
     const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec?.attrs);
     const fitted = withExtra<Mark>(attrs ? { type: m.type, attrs } : { type: m.type }, m.extra);
     const sameType = byType.get(m.type) ?? [];
+    byType.delete(m.type); // Set again below, so the types stay ordered by their innermost mark.
     byType.set(m.type, !markSpec || markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);
   }
   const kept: Mark[] = [];
   const rank = (type: string): number => order.get(type) ?? order.size;
-  for (const type of [...byType.keys()].sort((a, b) => rank(a) - rank(b))) {
+  for (const type of [...byType.keys()].reverse()) {
     for (const m of byType.get(type)!) {
       const clashes = kept.some((k) => own(schema.marks, k.type)?.excludes?.includes(m.type) || own(schema.marks, m.type)?.excludes?.includes(k.type));
       if (!clashes && !kept.some((k) => markKey(k) === markKey(m))) kept.push(m);

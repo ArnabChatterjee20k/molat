@@ -21,11 +21,17 @@ export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaS
   return result.ok ? withoutUnknownNames(result.value.blocks, schema) : null;
 }
 
-/** The blocks of pasted plain text that holds a tab-separated table (see `fromTSV`). Null when it holds none, or one too large, so the view pastes it line by line. */
+/** The blocks of pasted plain text that holds a tab-separated table (see `fromTSV`). Null when it holds none, so the view pastes it line by line; throws when the table is too large, so the person is told too. */
 export function readPastedText(text: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
   if (!text.includes("\t") || !has(schema.blocks, "table")) return null;
   const result = fromTSV(text, schema, { maxLength: MAX_INSERT_TEXT });
-  if (!result.ok || !result.value.blocks.some((block) => block.type === "table")) return null;
+  if (!result.ok) {
+    // Too large. Its first lines tell a table, whose loss the person should hear of, from long indented text.
+    const start = fromTSV(text.split("\n", 100).join("\n"), schema);
+    if (start.ok && !start.value.blocks.some((block) => block.type === "table")) return null;
+    throw new Error(result.error.message);
+  }
+  if (!result.value.blocks.some((block) => block.type === "table")) return null;
   return withoutUnknownNames(result.value.blocks, schema);
 }
 

@@ -148,3 +148,18 @@ describe("pasting plain text of many lines", () => {
     }
   });
 });
+
+describe("readPastedText", () => {
+  it("pastes the lines when the reader fails or finds nothing, and tells of a failure", () => {
+    const cases: [ViewOptions["readPastedText"], PasteLoss[]][] = [[() => { throw new Error("no"); }, ["formatting"]], [() => [], []], [() => null, []]];
+    for (const [readPastedText, losses] of cases) {
+      const onPasteLoss = vi.fn();
+      const { el, controller } = mount(paragraphs("ab"), at("p1", 1), { readPastedText: readPastedText!, onPasteLoss });
+      paste(el, { "text/plain": "x\ty\nz" });
+      expect(docText(controller.doc)).toBe("ax\ty\nzb");
+      expect(onPasteLoss.mock.calls.flat()).toEqual(losses);
+      view?.destroy();
+      document.body.replaceChildren();
+    }
+  });
+});
