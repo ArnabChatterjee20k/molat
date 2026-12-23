@@ -3,442 +3,282 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Molat: rich-text editing for people and agents</title>
-<meta name="description" content="Molat is a rich-text editor with its own engine, comments and suggestions, real-time collaboration, offline sync, and an MCP endpoint agents edit through.">
-<meta name="color-scheme" content="dark">
+<title>Molat: people and agents edit the same document</title>
+<meta name="description" content="People and agents edit the same document. Molat is a rich-text editor with an engine written from scratch: edits can wait as suggestions, it works offline, and you bring your own backend.">
+<meta property="og:title" content="People and agents edit the same document">
+<meta property="og:site_name" content="Molat">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://arnabchatterjee20k.github.io/molat/">
+<meta property="og:description" content="People and agents edit the same document. Molat is a rich-text editor with an engine written from scratch: edits can wait as suggestions, it works offline, and you bring your own backend.">
+<meta name="color-scheme" content="light dark">
 <link rel="alternate" type="text/markdown" href="llms.txt">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="preload" href="assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/landing.css">
 </head>
-<body>
+<body class="landing">
 <a class="skip-link" href="#content">Skip to content</a>
-<header class="topbar">
-<nav class="nav nav-wide" aria-label="Main">
-<a class="brand" href="index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span></a>
-<div class="nav-links">
-<a href="#features">Features</a>
-<a href="docs/agents.html">For agents</a>
-<a href="#packages">Packages</a>
+<header>
+<nav class="landing-nav" aria-label="Main">
+<a class="brand" href="index.html"><span class="brand-name">molat</span></a>
 <a href="docs/index.html">Docs</a>
-<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
-</div>
+<a href="playground/">Playground</a>
+<a href="writer/">Writer</a>
+<a href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
 </nav>
 </header>
 <main id="content">
-<section>
-<div class="wrap hero">
-<p class="pill"><span class="dot dot-orange"></span>Early preview · not on npm yet</p>
-<h1>Write together.<br><em>Agents too.</em></h1>
-<p class="hero-lede">A rich-text editor with its own engine, comments and suggestions, real-time collaboration, offline sync, and an MCP endpoint agents edit through. Built from web components.</p>
-<div class="button-row">
-<a class="button" href="docs/quick-start.html">Read the docs</a>
-<a class="button button-dark" href="writer/">Try Molat Writer</a>
-<button type="button" class="button button-dark" data-copy-target="setup-prompt" data-copied-label="Copied, paste it into your agent" data-js-only hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg><span data-copy-label>Copy setup prompt</span></button>
-</div>
-<p class="hero-note">Paste the setup prompt into Claude Code, Cursor or any coding agent and it knows how to use Molat.</p>
-<!-- The build fills this in from docs/agents.md (deploy/pages/agent-files.ts). -->
-<pre id="setup-prompt" data-setup-prompt hidden></pre>
-</div>
-</section>
 
-<section class="demo-section" aria-label="Live demo">
-<div class="demo-wrap">
-<div class="demo" data-demo>
-<div class="demo-bar">
-<div class="tabs" role="group" aria-label="View" data-js-only hidden>
-<button type="button" class="tab" data-demo-control disabled data-view="doc" aria-pressed="true">Document</button>
-<button type="button" class="tab" data-demo-control disabled data-view="md" aria-pressed="false">Markdown</button>
-<button type="button" class="tab" data-demo-control disabled data-view="log" aria-pressed="false">Transactions</button>
+<section class="opening" data-live="opening" aria-label="Molat, in its own editor">
+<div class="opening-document" data-opening-document>
+<h1>People<ins> and agents</ins> edit the same document.</h1>
+<p>Molat is a rich-text editor for people and AI agents, on an engine written from scratch. You are in it now: click anywhere in this text and type.</p>
+<p>Every change has an author. Edits can wait as suggestions until someone says yes. It works offline, and you bring your own backend.</p>
 </div>
-<span class="nav-spacer"></span>
-<span class="status-chip" data-js-only hidden><span class="dot dot-blue"></span>ana (you)</span>
-<span class="status-chip" data-js-only hidden><span class="dot dot-orange"></span>agent · <span data-agent-status>thinking</span></span>
-<span class="status-chip" data-js-only hidden><span class="dot dot-green" data-sync-dot></span><span data-sync-label>Synced</span></span>
-</div>
-<div class="demo-body">
-<div class="demo-doc" data-panel="doc">
-<div class="demo-row"><span class="demo-h1">Q3 launch plan</span></div>
-<div class="demo-row"><span>We ship the editor in three steps.</span></div>
-<div class="demo-row"><span class="demo-h2">Step 1: the core</span></div>
-<div class="demo-row is-todo"><span class="todo-box is-done" aria-hidden="true">✓</span><span class="demo-done">Typing, undo and paste work in Chrome</span></div>
-</div>
-<div data-panel="md" hidden>
-<p class="demo-hint">What an agent reads and writes: the same document as Molat Markdown, every block with its id.</p>
-<pre class="demo-markdown" data-markdown></pre>
-</div>
-<div data-panel="log" hidden>
-<p class="demo-hint">Every change is a transaction with an author. Newest last; typing in one place is folded into one line.</p>
-<div class="demo-log" data-log></div>
-</div>
-</div>
-<div class="demo-controls" data-js-only hidden>
-<label class="demo-input">
-<span class="visually-hidden">Add a task as ana</span>
-<input type="text" data-draft data-demo-control disabled maxlength="200" placeholder="Add a task as ana, then press Enter" autocomplete="off">
-<button type="button" class="demo-add" data-demo-control disabled data-add>Add</button>
-</label>
-<button type="button" class="demo-button" data-demo-control disabled data-undo>Undo my last edit</button>
-<button type="button" class="demo-button" data-demo-control disabled data-offline aria-pressed="false">Go offline</button>
-<button type="button" class="demo-button ghost" data-demo-control disabled data-replay>Replay</button>
-</div>
-</div>
-<div class="demo-notes">
-<p><strong>Live cursors.</strong> The agent types into the same document you're editing; its text is marked as its own.</p>
-<p><strong>Undo per author.</strong> Type or add a task, then undo: your edit goes, the agent's stay.</p>
-<p><strong>Offline.</strong> Go offline and keep editing. The agent works on in its own copy, and the two merge when you're back.</p>
-</div>
-<p class="hero-note" data-demo-note data-js-only hidden>This is the real editor: click in and type. The agent's words are scripted, its edits are real transactions, and nothing leaves this page.</p>
-<p class="hero-note"><a href="playground/">Open the playground</a> for two people in one document, comments, tables, charts and more.</p>
-</div>
-</section>
-
-<section id="features" class="section">
-<div class="wrap stack-48">
-<div class="section-head">
-<h2 class="display">Review, then accept.</h2>
-<p class="section-lede">Comments, suggestions and AI drafts live in the document itself, so people and agents review each other's work the same way.</p>
-</div>
-<div class="bento">
-
-<div class="tile tile-wide b4">
-<div class="tile-copy">
-<p class="pill pill-start"><span class="dot dot-orange"></span>Suggestion by agent</p>
-<h3>Suggestion mode</h3>
-<p>Typing, deleting, pasting, even Enter and block type changes become suggestions with an author. Accept or reject one, or all of them in one undo step.</p>
-</div>
-<div class="mock-review" data-review>
-<p class="mock-sentence">We ship the editor <span data-review-show="pending"><span class="ins">in two steps</span> <span class="del">in three steps</span></span><span data-review-show="accepted" hidden>in two steps</span><span data-review-show="rejected" hidden>in three steps</span>, starting with <span class="anchor">the core</span>.</p>
-<div class="comment comment-box"><span class="avatar" aria-hidden="true">A</span><span><strong>ana</strong> on “the core”: Who owns the core? Let's put a name on it.</span></div>
-<div class="mock-actions" data-js-only hidden>
-<span data-review-show="pending"><button type="button" class="button button-small" data-review-accept>Accept</button> <button type="button" class="button button-small button-dark" data-review-reject>Reject</button></span>
-<span data-review-show="accepted" hidden class="mock-outcome">Accepted: the agent’s wording is in.</span>
-<span data-review-show="rejected" hidden class="mock-outcome">Rejected: the original stays.</span>
-<button type="button" class="button button-small button-ghost" data-review-show="accepted rejected" data-review-reset hidden>Show again</button>
-</div>
-</div>
-</div>
-
-<div class="tile b2">
-<h3>Comments and threads</h3>
-<p>Comment on a selection, reply and resolve. Threads sit in a side panel and stay on their text as it changes.</p>
-<div class="mock" data-thread>
-<p class="mock-meta">On <span class="anchor" style="color: var(--text)">the core</span></p>
-<div class="comment"><span class="avatar" aria-hidden="true">A</span><span><strong>ana</strong> Who owns the core? Let's put a name on it.</span></div>
-<div class="comment"><span class="avatar avatar-agent" aria-hidden="true">N</span><span><strong>notes-bot</strong> Added an owner line under Step 1.</span></div>
-<div class="thread-foot">
-<span data-thread-open class="thread-row"><span class="grow">2 comments · open</span> <button type="button" class="mini-button" data-thread-resolve data-js-only hidden>Resolve</button></span>
-<span data-thread-resolved hidden class="thread-row"><span class="resolved">Resolved by ana</span> <button type="button" class="mini-button ghost" data-thread-reopen>Reopen</button></span>
-</div>
-</div>
-</div>
-
-<div class="tile b2">
-<h3>AI that streams in</h3>
-<p>Answers arrive as whole blocks: lists, tables, code. Cancel takes the answer back, and one undo removes it.</p>
-<div class="mock">
-<p class="mock-meta">Ask AI: list the risks for step 2</p>
-<ul class="mock-list">
-<li>No owner for live collaboration yet</li>
-<li>Review dates overlap with the core</li>
-<li>Docs lag behind<span class="stream-caret" aria-hidden="true"></span></li>
+<div class="opening-margin">
+<ul class="notes" data-notes aria-label="Suggestions on this text">
+<li class="note"><b>agent suggests</b><span class="note-reason">Add this. I’m in this document too.</span><span class="note-buttons" data-js-only hidden><button type="button" class="button button-small" data-live-control disabled>Accept</button><button type="button" class="button button-small button-ghost" data-live-control disabled>Reject</button></span></li>
 </ul>
-<p class="mock-meta"><span class="dot dot-orange"></span>Streaming as one list block</p>
 </div>
+<div class="opening-controls" data-js-only hidden>
+<button type="button" class="text-button" data-check data-live-control disabled>Ask the agent to check my text</button>
+<button type="button" class="text-button" data-undo data-live-control disabled>Undo my last edit</button>
+<button type="button" class="text-button" data-reset data-live-control disabled>Start over</button>
+<span class="opening-agent" data-agent-status data-live-control></span>
+<p class="status-line" data-opening-status role="status"></p>
 </div>
+<p class="live-failure" data-live-failure hidden>The live editor could not load, so this is plain text. Reload the page to try again.</p>
+</section>
 
-<div class="tile b2">
-<h3>Molat Writer</h3>
-<p>An agent drafts with you, then checks the document with suggestions you accept or reject. Writing skills set its voice.</p>
-<div class="mock">
-<div class="tags"><span class="tag">Skill: plain voice</span><span class="tag">Skill: release notes</span></div>
-<p>We <span class="del">utilize</span> <span class="ins">use</span> one engine.</p>
-<p>Ship early <span class="del">in order to</span> <span class="ins">to</span> learn.</p>
-<p class="mock-meta">2 suggestions from the check</p>
+<div class="next-steps">
+<a class="next-step" href="playground/">Open the playground</a>
+<a class="next-step" href="writer/">Open Molat Writer</a>
+<a class="next-step" href="docs/index.html">Read the docs</a>
+<button type="button" class="next-step" data-copy-target="setup-prompt" data-copied-label="Copied, paste it into your agent" data-js-only hidden><span data-copy-label>Copy setup prompt</span></button>
 </div>
-<p><a href="writer/">Try Molat Writer</a>, no key needed.</p>
-</div>
+<p class="preview-note">An early preview, for Chrome only, and not on npm yet: you run it from a clone. The agent on this page follows a script, not a model, through the same API yours would use.</p>
+<pre id="setup-prompt" data-setup-prompt hidden></pre>
 
-<div class="tile b2">
-<h3>Agents over MCP</h3>
-<p>Each document has an MCP endpoint. Agents read, search and edit it while people have it open, and every edit names its agent.</p>
-<div class="mock mock-mono">
-<div><span class="arrow">→</span> <span class="name">search_document</span> <span class="arg">"owner"</span></div>
-<div><span class="arrow">←</span> <span class="arg">2 blocks: p1, t2</span></div>
-<div><span class="arrow">→</span> <span class="name">replace_text</span> <span class="arg">p1</span></div>
-<div><span style="color: var(--green)">✓</span> <span class="arg">applied by</span> <span style="color: var(--orange)">notes-bot</span></div>
+<section class="people" id="offline" data-live="people">
+<div class="section-text">
+<h2>Cut the line.<br>Keep writing.</h2>
+<p>You and Ben each hold a full copy of this plan. Type in both. Then cut the line between them, change the same sentence on each side, and join them again. Both sets of edits are still there, and each undo takes back only its own person’s work.</p>
+</div>
+<div class="desks">
+<div class="desk is-you" data-desk="you">
+<p class="desk-head"><b>You</b><span data-desk-status data-live-control></span><button type="button" class="text-button" data-undo data-live-control disabled data-js-only hidden>Undo yours</button></p>
+<div class="desk-document" data-desk-document>
+<h3>Release dinner, Friday</h3>
+<p>Table for eight at seven. Two vegetarians, one nut allergy.</p>
+<ul><li><p>Book the room</p></li><li><p>Ben brings the projector</p></li></ul>
+<p>Still open: who picks up the cake?</p>
 </div>
 </div>
+<div class="line" data-line data-state="joined"><button type="button" class="button" data-line-toggle data-live-control disabled data-js-only hidden>Cut the line</button></div>
+<div class="desk is-ben" data-desk="ben">
+<p class="desk-head"><b>Ben</b><span data-desk-status data-live-control></span><button type="button" class="text-button" data-undo data-live-control disabled data-js-only hidden>Undo Ben’s</button></p>
+<div class="desk-document" data-desk-document>
+<h3>Release dinner, Friday</h3>
+<p>Table for eight at seven. Two vegetarians, one nut allergy.</p>
+<ul><li><p>Book the room</p></li><li><p>Ben brings the projector</p></li></ul>
+<p>Still open: who picks up the cake?</p>
+</div>
+</div>
+</div>
+<div class="under-desks">
+<button type="button" class="button button-ghost" data-let-ben data-live-control disabled data-js-only hidden>Let Ben answer</button>
+</div>
+<p class="live-failure" data-live-failure hidden>The live editors could not load. Reload the page to try again, or open <a href="playground/">the playground</a>.</p>
+<p class="section-links"><a href="docs/collaboration.html">Collaboration</a> <a href="docs/offline-sync.html">Offline sync</a> <a href="playground/offline.html">Try it across a page reload</a></p>
+</section>
 
-<div class="tile b3">
-<h3>Tables</h3>
-<p>Merge and split cells, header rows and resizable columns. Tables survive Markdown, HTML, DOCX and PDF.</p>
-<div class="mock-table">
+<section class="suggestions" id="suggestions" data-live="suggestions">
+<div class="section-text">
+<h2>Suggest a move, not just a word.</h2>
+<p>This checklist is in suggestion mode, and the agent already wants the owners at the top. Move a block, turn it into a list, take it out, or press Enter in the middle of a line. Nothing is final until someone accepts it, and rejecting puts the old text back where it was.</p>
+</div>
+<div class="review">
+<div class="review-text">
+<div class="block-buttons" role="group" aria-label="Change the block the caret is in" data-js-only hidden>
+<button type="button" data-block-edit="up" data-live-control disabled>Move up</button>
+<button type="button" data-block-edit="down" data-live-control disabled>Move down</button>
+<button type="button" data-block-edit="list" data-live-control disabled>Make a list</button>
+<button type="button" data-block-edit="quote" data-live-control disabled>Make a quote</button>
+<button type="button" data-block-edit="remove" data-live-control disabled>Take out</button>
+</div>
+<div class="review-document" data-suggestions-document>
+<h3>Before we publish</h3>
+<p>Ana owns the text, Ben owns the demo.</p>
+<p>Write the announcement. Ask two people outside the team to read it.</p>
+<ul><li><p>Record a short demo</p></li><li><p>Read the docs on a phone</p></li></ul>
+</div>
+<div class="review-foot" data-js-only hidden>
+<button type="button" class="switch" role="switch" aria-checked="true" data-suggesting data-live-control disabled>Suggest changes</button>
+<button type="button" class="text-button" data-reset data-live-control disabled>Start over</button>
+<p class="status-line" data-suggestions-status role="status"></p>
+</div>
+</div>
+<div class="review-panel" data-suggestions-panel></div>
+</div>
+<p class="live-failure" data-live-failure hidden>The live editor could not load. Reload the page to try again, or open <a href="playground/suggestions.html">the suggestions page</a> of the playground.</p>
+<p class="fine-print">Two things don’t wait yet: formatting such as bold is applied straight away, and single list items can’t be suggested to move or indent.</p>
+<p class="section-links after-fine-print"><a href="playground/suggestions.html">More kinds of suggestion in the playground</a></p>
+</section>
+
+<section class="report" id="outputs" data-live="report">
+<div class="section-text">
+<h2>Change a number. Everything follows.</h2>
+<p>This is one document. The chart is drawn from the table in it, and the slides, the PDF and the Markdown file are made from it too. That file is what Molat stores when your backend is a Git repository. A save is one commit that changes only the lines of the blocks you touched.</p>
+</div>
+<div class="report-split">
+<div class="report-text">
+<div class="report-actions" data-js-only hidden>
+<button type="button" class="button" data-present data-live-control disabled>Present</button>
+<button type="button" class="button button-ghost" data-pdf data-live-control disabled>PDF</button>
+<button type="button" class="button button-ghost" data-pptx data-live-control disabled>PowerPoint</button>
+<button type="button" class="switch" role="switch" aria-checked="false" data-read-only data-live-control disabled>Read-only</button>
+</div>
+<div class="report-document" data-report-document>
+<h3>Typing in 200,000 words</h3>
+<p>Milliseconds of JavaScript from the key press to the drawn text, 95th percentile.</p>
 <table>
-<thead>
-<tr><th colspan="3" scope="colgroup">Q3 launch <span class="quiet">· merged header</span></th></tr>
-<tr><th scope="col">Step</th><th scope="col" class="resize-edge">Owner</th><th scope="col">When</th></tr>
-</thead>
+<thead><tr><th scope="col">Key press</th><th scope="col">Middle</th><th scope="col">End</th></tr></thead>
 <tbody>
-<tr><td>The core</td><td>ana</td><td rowspan="2" class="merged">Q3</td></tr>
-<tr><td>Collaboration</td><td>notes-bot</td></tr>
-<tr><td>Agents</td><td>ana</td><td class="merged">Q4</td></tr>
+<tr><td>Type a character</td><td>1.6</td><td>1.9</td></tr>
+<tr><td>Enter</td><td>1.4</td><td>1.5</td></tr>
+<tr><td>Backspace</td><td>1.7</td><td>2</td></tr>
+<tr><td>Join two blocks</td><td>2.6</td><td>2.9</td></tr>
+</tbody>
+</table>
+<div class="chart-place"></div>
+<h3>How it was measured</h3>
+<ul>
+<li><p>200,046 words in 7,217 blocks, in Chromium 160.</p></li>
+<li><p>100 presses of each key, 50 for Enter and joins, on a GitHub Actions runner on 23 December 2026.</p></li>
+<li><p>Browser layout and paint are not included. <a href="https://github.com/ArnabChatterjee20k/molat/actions/runs/51303214359">See the run</a>.</p></li>
+</ul>
+</div>
+<div class="review-foot" data-js-only hidden>
+<button type="button" class="text-button" data-undo data-live-control disabled>Undo</button>
+<button type="button" class="text-button" data-reset data-live-control disabled>Put the measured numbers back</button>
+<p class="status-line" data-report-status role="status"></p>
+</div>
+</div>
+<div class="file" data-js-only hidden>
+<p class="file-head"><b>latency.md</b><span data-file-changes data-live-control></span></p>
+<pre class="file-text" data-file tabindex="0" aria-label="The document as a Markdown file"></pre>
+</div>
+</div>
+<p class="live-failure" data-live-failure hidden>The live report could not load. The numbers above are the measured ones.</p>
+<p class="fine-print">Molat also reads and writes Word files. Charts are in the document and its PDF, but not on slides or in PowerPoint files yet, and PowerPoint gets tables as plain lines of text.</p>
+<p class="section-links after-fine-print"><a href="docs/git-repo-or-obsidian-vault.html">Documents in a Git repo</a> <a href="docs/presentation-mode.html">Presentation mode</a></p>
+</section>
+
+<section class="engine" id="engine" data-live="ledger">
+<div class="section-text">
+<h2>Everything done to this page, in order.</h2>
+<p>The engine doesn’t see keystrokes. It sees transactions: small operations with an author, checked before they apply. Every editor above writes to this list, so what you and the agent did is already in it. Undo goes back through your own and leaves the rest.</p>
+</div>
+<div class="ledger-split">
+<div class="ledger-document" data-ledger-document>
+<p>Type in this line and watch the list.</p>
+</div>
+<div>
+<p class="ledger-count" data-ledger-count>The list fills in once the editor has loaded.</p>
+<ol class="ledger" data-ledger aria-label="Transactions on this page, newest first"></ol>
+</div>
+</div>
+<p class="live-failure" data-live-failure hidden>The live list could not load. Reload the page to try again.</p>
+<p class="section-links"><a href="docs/transactions-and-actors.html">Transactions and actors</a> <a href="docs/undo-per-author.html">Undo per author</a></p>
+</section>
+
+<section class="agents" id="agents" data-live="agent">
+<div class="section-text">
+<h2>A stale edit is refused, not merged over yours.</h2>
+<p>Every block has an id, and an edit can name the version of the block it was written for. Run it once. Then change a word in the paragraph and run it again: the edit is refused, with the reason and what to do next.</p>
+</div>
+<div class="agent-split">
+<div class="code-panel">
+<div class="code-head"><span class="code-label">agent.ts</span><button type="button" class="copy-button" data-copy-target="agent-code" data-js-only hidden><span data-copy-label>Copy</span></button></div>
+<pre id="agent-code">import { blockHash, findBlock } from "@molat/engine";
+
+<span class="c">// The agent read block p1 and kept its hash.</span>
+const readHash = blockHash(findBlock(editor.doc, "p1"));
+
+const result = editor.apply({
+  actor: { kind: "agent", id: "release-bot" },
+  ops: [{
+    type: "insert_inline",
+    blockId: "p1",
+    offset: 0,
+    inlines: [{ text: "Update: " }],
+  }],
+  expectedBlocks: { p1: readHash },
+});
+
+if (!result.ok) console.log(result.error.fix);</pre>
+</div>
+<div class="agent-run">
+<div class="agent-document" data-agent-document>
+<p>The release is planned for Friday.</p>
+</div>
+<p class="read-state" data-read-state data-live-control></p>
+<p class="agent-buttons" data-js-only hidden>
+<button type="button" class="button" data-run data-live-control disabled>Run it</button>
+<button type="button" class="button button-ghost" data-read-again data-live-control disabled>Read p1 again</button>
+</p>
+<pre class="answer" data-answer data-live-control role="status"></pre>
+<p class="live-failure" data-live-failure hidden>The example could not load. Reload the page to try again.</p>
+</div>
+</div>
+<div class="agent-ways">
+<p><b>Start from one prompt.</b> It teaches a coding agent the rules, in Markdown, in code and over MCP. <button type="button" class="link-button" data-copy-target="setup-prompt" data-copied-label="Copied, paste it into your agent" data-js-only hidden><span data-copy-label>Copy setup prompt</span></button></p>
+<p><b>Edit the open document over MCP.</b> molat-server gives each document an endpoint, and people see the agent’s edits as they land. <a href="docs/connect-an-agent.html">Connect an agent</a></p>
+<p><b>Read the docs as text.</b> Every page has a Markdown copy, and <a href="llms.txt">llms.txt</a> lists them. <a href="docs/agents.html">Molat for agents</a></p>
+</div>
+</section>
+
+<section class="backend" id="backend">
+<div class="section-text">
+<h2>Your backend. Only the parts you want.</h2>
+<p>Molat describes what it needs as a few small contracts. Only the first is required, and the editor turns off what you leave out. Run molat-server, keep files in Git, or write an adapter for what you already have.</p>
+</div>
+<div class="contracts-scroll">
+<table class="contracts">
+<thead><tr><th scope="col">Contract</th><th scope="col">What you get</th><th scope="col">molat-server</th><th scope="col">Git or GitHub</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>identity</code></th><td>Who is editing. Required.</td><td data-label="molat-server">you give it</td><td data-label="Git or GitHub">you give it</td></tr>
+<tr><th scope="row"><code>documents</code></th><td>Load and save</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><b>yes</b></td></tr>
+<tr><th scope="row"><code>updates</code></th><td>Editing together, live</td><td data-label="molat-server"><b>yes</b></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
+<tr><th scope="row"><code>presence</code></th><td>Other people’s carets</td><td data-label="molat-server"><b>yes</b></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
+<tr><th scope="row"><code>assets</code></th><td>Image uploads</td><td data-label="molat-server"><b>yes</b></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
+<tr><th scope="row"><code>comments</code></th><td>Comment threads</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
+<tr><th scope="row"><code>suggestionDetails</code></th><td>The reason behind a suggestion</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
+<tr><th scope="row"><code>unfurl</code></th><td>Link previews</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
+<tr><th scope="row"><code>ai</code></th><td>Your own model, your own key</td><td data-label="molat-server"><span class="none">not included</span></td><td data-label="Git or GitHub"><span class="none">not included</span></td></tr>
 </tbody>
 </table>
 </div>
-</div>
-
-<div class="tile b3">
-<h3>Images, links and paste</h3>
-<p>Upload or paste images, see link previews, and paste formatted content that keeps its structure and drops unsafe links.</p>
-<div class="mock link-card">
-<div class="link-thumb" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><circle cx="9" cy="10" r="1.6"></circle><path d="M21 16l-5-5-9 9"></path></svg></div>
-<div class="link-text"><span class="host">github.com</span><span class="title">ArnabChatterjee20k/molat</span><span class="desc">Link preview from a pasted URL</span></div>
-</div>
-<p class="mock-meta" style="margin: 0"><span class="dot dot-green"></span>Pasted: headings and lists kept, one unsafe link dropped</p>
-</div>
-
-<div class="tile b2">
-<h3>Charts</h3>
-<p>Chart blocks from CSV, drawn as SVG with a data table, and exported to PDF and DOCX.</p>
-<div class="mock">
-<svg viewBox="0 0 300 130" style="width: 100%; height: auto; display: block" role="img" aria-label="Bar chart drawn from a CSV: edits per day, Monday to Friday"><path d="M0 100H300M0 66H300M0 33H300" stroke="rgba(255,255,255,0.08)"></path><rect x="16" y="60" width="36" height="40" rx="3" fill="#3b9eff"></rect><rect x="76" y="36" width="36" height="64" rx="3" fill="#3b9eff"></rect><rect x="136" y="48" width="36" height="52" rx="3" fill="#3b9eff"></rect><rect x="196" y="12" width="36" height="88" rx="3" fill="#3b9eff"></rect><rect x="256" y="28" width="36" height="72" rx="3" fill="#3b9eff"></rect><g fill="#888e90" font-size="11" font-family="Inter, sans-serif" text-anchor="middle"><text x="34" y="120">Mon</text><text x="94" y="120">Tue</text><text x="154" y="120">Wed</text><text x="214" y="120">Thu</text><text x="274" y="120">Fri</text></g></svg>
-<p class="mock-meta" style="font-family: var(--mono)">edits.csv → bar chart · SVG</p>
-</div>
-</div>
-
-<div class="tile b2">
-<h3>Presentation mode</h3>
-<p>Headings become slides, with a presenter view and PDF export. Agents can outline and update a deck.</p>
-<div class="mock">
-<div class="slides"><div class="slide current">Q3 launch plan</div><div class="slide">Step 1: the core</div><div class="slide">Step 2</div></div>
-<p class="mock-meta">Each heading starts a slide · 1 / 3</p>
-</div>
-</div>
-
-<div class="tile b2">
-<h3>Git and GitHub backend</h3>
-<p>Keep each document as a Markdown file in a repository, one commit per save, locally or through GitHub.</p>
-<div class="mock mock-mono" style="gap: 0">
-<p style="margin: 0 0 8px; color: var(--faint)">main · notes.md</p>
-<div class="commit"><span class="sha">3f2a91c</span><span class="msg">owners added</span><span style="color: var(--blue)">ana</span></div>
-<div class="commit"><span class="sha">8be04d1</span><span class="msg">risks list</span><span style="color: var(--orange)">notes-bot</span></div>
-<div class="commit"><span class="sha">c71e5a0</span><span class="msg">first draft</span><span style="color: var(--blue)">ana</span></div>
-</div>
-</div>
-
-</div>
-</div>
+<p class="fine-print">There are worked examples for a plain REST API, REST with server-sent events, and Appwrite, and a test kit that checks your adapter against every rule. One call, <code>connectBackend</code>, opens a document from your backend in <code>&lt;molat-editor&gt;</code> and sends or saves every edit. Comments, the reasons behind suggestions, link previews and AI are connected on their own.</p>
+<p class="section-links after-fine-print"><a href="docs/bring-your-own-backend.html">Bring your own backend</a> <a href="docs/molat-server.html">molat-server</a></p>
 </section>
 
-<section id="agents" class="section">
-<div class="wrap stack-48">
-<div class="section-head centered">
-<h2 class="display">Hand it to your agent.</h2>
-<p class="section-lede">Agents are first-class editors in Molat. One prompt teaches yours the rules; the same API serves people, agents and servers.</p>
-<div class="button-row" style="margin-top: 8px">
-<button type="button" class="button " data-copy-target="setup-prompt" data-copied-label="Copied, paste it into your agent" data-js-only hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg><span data-copy-label>Copy setup prompt</span></button>
-<a class="button button-dark" href="docs/agents.html">Docs for agents</a>
-<a class="button button-dark" href="setup.md">Setup steps</a>
-<a class="button button-dark" href="https://github.com/ArnabChatterjee20k/molat/blob/main/AGENTS.md">AGENTS.md</a>
-</div>
-</div>
-<div class="agents-split">
-<div class="agents-points">
-<ul class="points">
-<li><strong>Stable block IDs.</strong> An agent can name exactly which paragraph to change.</li>
-<li><strong>Edits with an author.</strong> Every transaction records the person or agent that made it.</li>
-<li><strong>Undo per author.</strong> Undo takes back your edits and leaves the agent's alone.</li>
-<li><strong>Markdown that round-trips.</strong> Ids ride along in comments that renderers hide.</li>
-<li><strong>Live edits over MCP.</strong> An agent edits the open document; editors see its changes as they land.</li>
-</ul>
-<div class="tags">
-<span class="tag">Headless engine</span>
-<span class="tag">Markdown with block ids</span>
-<span class="tag">Errors with a fix</span>
-<span class="tag">MCP endpoint</span>
-<span class="tag">Suggestions you review</span>
-</div>
-</div>
-<div class="code-panel code-tabs">
-<div class="code-tabs-bar">
-<div class="tabs" role="group" aria-label="Example" data-js-only hidden>
-<button type="button" class="tab" data-code-tab="html" aria-pressed="false">HTML</button>
-<button type="button" class="tab" data-code-tab="react" aria-pressed="false">React</button>
-<button type="button" class="tab" data-code-tab="headless" aria-pressed="false">Headless</button>
-<button type="button" class="tab" data-code-tab="agent" aria-pressed="true">Agent</button>
-<button type="button" class="tab" data-code-tab="mcp" aria-pressed="false">MCP</button>
-<button type="button" class="tab" data-code-tab="markdown" aria-pressed="false">Markdown</button>
-<button type="button" class="tab" data-code-tab="sync" aria-pressed="false">Sync</button>
-</div>
-<span class="nav-spacer"></span>
-<button type="button" class="copy-button" id="code-copy" data-copy-target="code-agent-text" data-js-only hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg><span data-copy-label>Copy</span></button>
-</div>
-<div id="code-html" hidden>
-<p class="code-file">index.html</p>
-<pre id="code-html-text">&lt;script type=&quot;module&quot;&gt;
-  import &quot;@molat/elements&quot;;
-
-  const editor = document.querySelector(&quot;molat-editor&quot;);
-  editor.doc = {
-    blocks: [{ id: &quot;p1&quot;, type: &quot;paragraph&quot;, content: [{ text: &quot;Hello&quot; }] }],
-  };
-  editor.addEventListener(&quot;molat-doc-change&quot;, (e) =&gt; save(e.detail.doc));
-&lt;/script&gt;
-
-&lt;molat-editor aria-label=&quot;Notes&quot;&gt;&lt;/molat-editor&gt;</pre>
-</div>
-<div id="code-react" hidden>
-<p class="code-file">Editor.tsx</p>
-<pre id="code-react-text">&quot;use client&quot;;
-import &quot;@molat/elements&quot;;
-import type {} from &quot;@molat/elements/react&quot;;
-import type { Doc } from &quot;@molat/engine&quot;;
-
-<span class="c">// React 19 sets doc as a property and listens for molat-doc-change.</span>
-export function Editor({ doc, onDocChange }: { doc?: Doc; onDocChange?: (doc: Doc) =&gt; void }) {
-  return &lt;molat-editor aria-label=&quot;Document&quot; doc={doc} onmolat-doc-change={(event) =&gt; onDocChange?.(event.detail.doc)} /&gt;;
-}</pre>
-</div>
-<div id="code-headless" hidden>
-<p class="code-file">server.ts</p>
-<pre id="code-headless-text">import { createEditor } from &quot;@molat/engine&quot;;
-
-<span class="c">// No DOM: runs in Node, Bun, workers and browsers.</span>
-const editor = createEditor({ doc });
-
-editor.command(&quot;selectAll&quot;);
-editor.command(&quot;toggleMark&quot;, { type: &quot;bold&quot; });
-editor.can(&quot;undo&quot;);
-editor.subscribe((change) =&gt; log(change.actor, change.transaction));</pre>
-</div>
-<div id="code-agent">
-<p class="code-file">agent.ts</p>
-<pre id="code-agent-text">import { blockHash, createEditor } from &quot;@molat/engine&quot;;
-
-const agent = { kind: &quot;agent&quot;, id: &quot;notes-bot&quot;, model: &quot;claude-opus-5-5&quot;, runId: &quot;r42&quot; };
-const editor = createEditor({ doc, actor: agent });
-const p1 = editor.doc.blocks.find((b) =&gt; b.id === &quot;p1&quot;);
-
-const result = editor.apply({
-  actor: agent,
-  ops: [{ type: &quot;insert_inline&quot;, blockId: &quot;p1&quot;, offset: 0, inlines: [{ text: &quot;Update: &quot; }] }],
-  expectedBlocks: { p1: blockHash(p1) },
-});
-if (!result.ok) console.log(result.error.code, result.error.fix);</pre>
-</div>
-<div id="code-mcp" hidden>
-<p class="code-file">terminal</p>
-<pre id="code-mcp-text"><span class="c"># Each document has an MCP endpoint on molat-server.</span>
-curl -X POST https://your-server/mcp/doc-42 \
-  -H &quot;Authorization: Bearer $AGENT_TOKEN&quot; \
-  -H &quot;Content-Type: application/json&quot; \
-  -d '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;tools/list&quot;}'
-
-<span class="c"># Tools: read_document, search_document, insert_blocks,</span>
-<span class="c"># replace_text, patch_document, create_chart, slides_update, ...</span></pre>
-</div>
-<div id="code-markdown" hidden>
-<p class="code-file">markdown.ts</p>
-<pre id="code-markdown-text">import { defaultSchemaSpec } from &quot;@molat/engine&quot;;
-import { fromMarkdown, toMarkdown } from &quot;@molat/format&quot;;
-
-const text = toMarkdown(doc, { ids: true });
-<span class="c">// # Groceries &lt;!-- b:h1 --&gt;</span>
-<span class="c">//</span>
-<span class="c">// - [ ] Milk &lt;!-- b:l1/i1/p2 --&gt;</span>
-
-const result = fromMarkdown(editedByModel, defaultSchemaSpec); <span class="c">// ids kept</span>
-if (!result.ok) console.log(result.error.code, result.error.fix);</pre>
-</div>
-<div id="code-sync" hidden>
-<p class="code-file">collab.ts</p>
-<pre id="code-sync-text">import * as Y from &quot;yjs&quot;;
-import { createEditor } from &quot;@molat/engine&quot;;
-import { bindEditor, readDoc } from &quot;@molat/sync&quot;;
-
-const ydoc = new Y.Doc(); <span class="c">// filled by your provider, such as @molat/offline</span>
-const editor = createEditor({ doc: readDoc(ydoc) });
-<span class="c">// Local edits go to Yjs; remote ones come back through editor.applyRemote.</span>
-const binding = bindEditor(ydoc, editor, { canWrite: true }); <span class="c">// false for a user who may only read</span></pre>
-</div>
-<div class="code-tabs-foot"><a href="https://github.com/ArnabChatterjee20k/molat">View on GitHub</a><span>Runs from a clone today; not on npm yet.</span></div>
-</div>
-</div>
-</div>
-</section>
-
-<section id="packages" class="section">
-<div class="wrap stack-48">
-<h2 class="display">Take the parts you need.</h2>
-<div class="package-grid">
-<div class="package"><code>@molat/engine</code><span>Document model, transactions, undo, commands. No DOM.</span></div>
-<div class="package"><code>@molat/view</code><span>Renders a document; handles typing, selection and IME input.</span></div>
-<div class="package"><code>@molat/elements</code><span>&lt;molat-editor&gt;, toolbar, bubble and slash menus.</span></div>
-<div class="package"><code>@molat/format</code><span>Markdown with block ids, HTML and JSON.</span></div>
-<div class="package"><code>@molat/sync</code><span>Binds a document to Yjs, with presence.</span></div>
-<div class="package"><code>@molat/offline</code><span>Keeps edits made offline and sends them later.</span></div>
-<div class="package"><code>@molat/backend</code><span>Small contracts for documents, realtime, presence, comments and assets.</span></div>
-<div class="package"><code>@molat/backend-conformance</code><span>Proves a backend keeps the rules, with a reference backend.</span></div>
-<div class="package"><code>@molat/backend-molat</code><span>Realtime, presence and uploads over molat-server.</span></div>
-<div class="package"><code>@molat/backend-git</code><span>Documents as Markdown files in Git or GitHub.</span></div>
-<div class="package"><code>@molat/convert</code><span>DOCX import and export, EPUB and PPTX export.</span></div>
-<div class="package"><code>@molat/pdf</code><span>PDF export with fonts, outline and links.</span></div>
-<div class="package"><code>@molat/charts</code><span>CSV reader, chart spec and SVG renderer.</span></div>
-<div class="package"><code>@molat/present</code><span>Turns headings into slides.</span></div>
-<div class="package"><code>@molat/embeds</code><span>Paste a URL, get an embed or a link preview.</span></div>
-<div class="package"><code>@molat/ai</code><span>Model providers with your own key, and usage budgets.</span></div>
-<div class="package"><code>@molat/auth</code><span>OIDC and SAML sign-in, SCIM, roles for people and agents.</span></div>
-</div>
-<p class="hero-note" style="margin: 0"><a href="docs/packages.html">Every package, with what it does</a></p>
-</div>
-</section>
-
-<section class="section">
-<div class="wrap status-split">
-<div class="status-copy">
-<h2 class="display">Early, and honest about it.</h2>
-<p class="section-lede">Every change ships with tests, and nothing merges without an independent review. Nothing is on npm yet, and no license has been chosen.</p>
-</div>
-<div class="status-cards">
-<div class="status-card">
-<h3><span class="dot dot-green"></span>Working now</h3>
-<ul>
-<li>Editing, paste, images and undo per author</li>
-<li>Live collaboration and offline sync</li>
-<li>Comments and suggestion mode</li>
-<li>Tables</li>
-<li>AI streaming and Molat Writer</li>
-<li>Agent editing over MCP</li>
-<li>Markdown, HTML, DOCX, EPUB, PDF, PPTX</li>
-<li>Charts and presentation mode</li>
-<li>Git and GitHub backend</li>
-<li>Restore points on molat-server</li>
-</ul>
-</div>
-<div class="status-card next">
-<h3><span class="dot dot-yellow"></span>Next</h3>
-<ul>
-<li>Suggestions in live collaboration</li>
-<li>Merging outside edits in Git</li>
-<li>Version history panel</li>
-<li>Server hardening</li>
-<li>Packages on npm and a license</li>
-</ul>
-</div>
-</div>
-</div>
+<section class="state" id="state">
+<h2>Where it stands</h2>
+<dl>
+<dt>Works today</dt>
+<dd>Comments and threads, tables, images, link previews, AI answers that stream in as blocks, Word, EPUB, PDF, HTML and Markdown, history from Git, and everything you just tried. <a href="docs/packages.html">All the packages</a></dd>
+<dt>Not yet</dt>
+<dd>Firefox and Safari. Packages on npm. Suggested formatting. Comments and suggestions over MCP. A license: until one is chosen, all rights are reserved.</dd>
+<dt>Being built</dt>
+<dd>In the open, one issue and one pull request at a time. <a href="https://github.com/ArnabChatterjee20k/molat/issues">See the issues</a></dd>
+</dl>
 </section>
 </main>
-
-<footer class="footer">
-<div class="footer-inner">
-<span class="brand-name">molat</span>
-<span class="footer-note">Early preview. No license chosen yet: all rights reserved.</span>
-<span class="footer-links"><a href="docs/index.html">Docs</a><a href="llms.txt">llms.txt</a><a href="https://github.com/ArnabChatterjee20k/molat">GitHub</a></span>
-</div>
+<footer class="landing-foot">
+<p class="foot-line">You can start typing.</p>
+<p class="section-links"><a href="playground/">Playground</a> <a href="writer/">Molat Writer</a> <a href="docs/quick-start.html">Quick start</a> <a href="docs/index.html">Docs</a> <a href="https://github.com/ArnabChatterjee20k/molat">GitHub</a></p>
 </footer>
 <script src="assets/site.js" defer></script>
 <script src="assets/landing.js" defer></script>
