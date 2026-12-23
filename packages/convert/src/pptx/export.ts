@@ -2,7 +2,7 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { calloutTone, calloutTones, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, calloutTones, isTextRun, partsOfToggle, withSuggestionsResolved } from "@molat/engine";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -234,6 +234,14 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
         const inset = deeper(left, quoteStep);
         line([{ text: calloutTones[calloutTone(block.attrs)] }], { left: inset, isBold: true });
         pushAll(block.children ?? [], { left: inset, level, isQuote });
+        break;
+      }
+      case "toggle": {
+        // Everything shows: the title in bold, and what is under it set in.
+        const { title, body } = partsOfToggle(block);
+        pushAll(body, { left: deeper(left, quoteStep), level, isQuote });
+        if (title?.type === "paragraph") line(title.content ?? [], { isBold: true });
+        else if (title) pushAll([title], { left, level, isQuote });
         break;
       }
       case "bullet_list":

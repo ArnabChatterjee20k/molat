@@ -229,6 +229,14 @@ describe("quotes, code and rules", () => {
     }
   });
 
+  it("writes a toggle open, its title in bold and the rest set in", async () => {
+    const bytes = await exportPdf(doc({ id: "t", type: "toggle", children: [p(text("Title")), p(text("Hidden")), ul(li(p(text("listed"))))] }, p(text("after"))));
+    expect(await lines(bytes)).toEqual(["Title", "Hidden", "listed", "after"]);
+    const shown = shownText(bytes);
+    expect(shown.find((run) => run.text === "Title")!.font).toContain("Bold");
+    expect(shown.find((run) => run.text === "Hidden")!.font).not.toContain("Bold");
+  });
+
   it("sets code in monospace on a background, keeps every space, and breaks long lines at any character", async () => {
     const long = "x".repeat(150);
     const bytes = await exportPdf(doc(codeBlock(`  indented\n${long}\n\ttab`)));

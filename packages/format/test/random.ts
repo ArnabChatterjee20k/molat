@@ -74,6 +74,7 @@ export function randomDoc(random: () => number): Doc {
         const tone = pick([undefined, "tip", "important", "warning", "caution", "from_later"]);
         return { id: id(), type: "callout", ...(tone ? { attrs: { tone } } : {}), children: blocks(depth + 1, 1 + Math.floor(random() * 2)) };
       }
+      if (depth < 2 && roll < 0.24) return { id: id(), type: "toggle", children: blocks(depth + 1, 1 + Math.floor(random() * 3)) };
       if (depth < 2 && roll < 0.35) {
         const type = pick(["bullet_list", "ordered_list", "task_list"]);
         const itemType = type === "task_list" ? "task_item" : "list_item";

@@ -43,6 +43,8 @@ export { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, findCommentThreads, 
 export type { AnchoredThread, SuggestedBlock, Suggestion, TextRange } from "./review.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
+// Toggles.
+export { partsOfToggle, TOGGLE } from "./toggle.ts";
 // Callouts.
 export { calloutTone, calloutTones, isCalloutTone } from "./callout.ts";
 export type { CalloutTone } from "./callout.ts";

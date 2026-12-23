@@ -1,7 +1,9 @@
-import { createBlockId, ok } from "@molat/engine";
+import { createBlockId, ok, TOGGLE } from "@molat/engine";
 import type { Block, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
+import { unmatchedDetailsTags } from "./details.ts";
 import { fromMarkdown } from "./read.ts";
+import { own } from "../own.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
 export const DEFAULT_MAX_PENDING_LENGTH = 128 * 1024;
@@ -44,6 +46,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   const maxPending = options.maxPendingLength ?? DEFAULT_MAX_PENDING_LENGTH;
   const maxBlocks = options.maxBlocks ?? DEFAULT_MAX_STREAM_BLOCKS;
   const issued = new Set<BlockId>();
+  const hasToggles = own(schema.blocks, TOGGLE)?.kind === "container";
   let produced = 0;
 
   // The unfinished unit: whole lines, each ending in "\n".
@@ -53,7 +56,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   let holdsOpen = false;
   let isAfterBlank = false;
   let fence: Fence | null = null;
-  // Fallback blocks opened (`<!-- block:TYPE -->`) and not yet closed: blank lines inside them don't end the unit.
+  // Fallback blocks (`<!-- block:TYPE -->`) and toggles (`<details>`) opened and not yet closed: blank lines inside them don't end the unit.
   let openBlocks = 0;
   // Inside an HTML comment that started on an earlier line and has not reached its `-->`.
   let isInComment = false;
@@ -95,7 +98,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     isInComment = false;
   };
 
-  /** Follows the comment a line starts or ends: a fallback block's opener or closer, or a comment that goes on to the next line. */
+  /** Follows the comment or toggle a line starts or ends: a fallback block's opener or closer, `<details>` or `</details>`, or a comment that goes on to the next line. */
   const followComments = (line: string): void => {
     if (isInComment) {
       if (line.includes("-->")) isInComment = false;
@@ -104,7 +107,13 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     const text = line.trimEnd();
     let start = 0;
     while (start < text.length && start < 4 && text[start] === " ") start++;
-    if (start > 3 || !text.startsWith("<!--", start)) return;
+    if (start > 3) return;
+    if (hasToggles && /^<\/?details[\s/>]/i.test(text.slice(start, start + 10))) {
+      // Blank lines inside a toggle don't end the unit either.
+      for (const { isClosing } of unmatchedDetailsTags(text)) openBlocks = Math.max(0, openBlocks + (isClosing ? -1 : 1));
+      return;
+    }
+    if (!text.startsWith("<!--", start)) return;
     if (!text.includes("-->", start + 4)) {
       isInComment = true;
       return;

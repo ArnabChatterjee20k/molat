@@ -1,5 +1,5 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { isTextRun, partsOfToggle, TOGGLE, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, SuggestionsMode } from "@molat/engine";
 import { writtenSuggestion } from "../block-suggestion.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
@@ -190,6 +190,8 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
       return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}><code${codeClass}>${body}</code></pre>`;
     }
   }
+  // Not where HTML has an element of its own for the children: a parser would move this one out of a table.
+  if (block.type === TOGGLE && block.children && !["bullet_list", "ordered_list", "task_list", "table", "table_row"].includes(parentType ?? "")) return writeToggle(block, context);
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
   const rendition = renditionOf(context.customBlocks.get(block.type), block);
   const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>`;
@@ -200,6 +202,16 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
   else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type, block.type === "table_row" ? table : undefined, context)).join("");
   if (block.type === "task_item") inner = `<input type="checkbox" disabled${block.attrs?.checked === true ? " checked" : ""}>${inner}`;
   return `${open}${inner}</${tag}>`;
+}
+
+/** `<details>`, closed as a browser first shows it, with the title in its `<summary>`: a text title is the summary itself. */
+function writeToggle(toggle: Block, context: WriteContext): string {
+  const { title, body } = partsOfToggle(toggle);
+  const identity = (block: Block): string => ` data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(block.attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}`;
+  let summary = "";
+  if (title?.type === "paragraph" && title.content) summary = `<summary${identity(title)}>${writeInlineHtml(title.content)}</summary>`;
+  else if (title) summary = `<summary>${writeBlock(title, TOGGLE, undefined, context)}</summary>`;
+  return `<details${identity(toggle)}>${summary}${body.map((child) => writeBlock(child, TOGGLE, undefined, context)).join("")}</details>`;
 }
 
 /**

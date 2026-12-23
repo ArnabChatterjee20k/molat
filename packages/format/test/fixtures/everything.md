@@ -46,4 +46,12 @@ return a;
 > [!WARNING]
 > Heads up <!-- b:x1e -->
 
-<!-- block:embed b:x1g {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+<!-- b:x1k -->
+<details>
+<summary data-block-id="x1g">More <strong>here</strong></summary>
+
+- hidden <!-- b:x1j/x1i/x1h -->
+
+</details>
+
+<!-- block:embed b:x1l {"url":"https://example.com/v?a=1&b=--\u003e"} /-->

@@ -93,6 +93,16 @@ export const calloutChoice: BlockChoice = {
   current: { name: "callout" },
 };
 
+/** Makes the selected blocks a toggle, the first of them its title. Also in another toggle, where it starts one inside it. */
+export const toggleChoice: BlockChoice = {
+  value: "toggle",
+  label: "Toggle",
+  keywords: ["collapse", "expand", "details", "accordion", "fold", "hide", "faq"],
+  glyph: "▸",
+  command: "toggleContainer",
+  args: { type: "toggle", nests: true },
+};
+
 export const listChoices: readonly BlockChoice[] = [
   list("bullet_list", "Bulleted list", "•", ["bullet", "unordered", "ul"]),
   list("ordered_list", "Numbered list", "1.", ["ordered", "numbered", "ol"]),
@@ -108,6 +118,7 @@ export const slashChoices: readonly BlockChoice[] = [
   ...headingChoices,
   quoteChoice,
   calloutChoice,
+  toggleChoice,
   codeBlockChoice,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),

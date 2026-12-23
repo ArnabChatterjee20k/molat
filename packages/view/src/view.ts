@@ -1,4 +1,5 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
+import { coversClosedToggle, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, toggleRenderer, type ToggleHost } from "./toggle.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
@@ -97,7 +98,7 @@ export interface EditorView {
    * late, so a key handler outside the view calls this before it acts on the caret.
    */
   readDOMSelection(): void;
-  /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
+  /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet; the title's when a closed toggle hides it), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
   focus(): void;
   /** Whether what people do in the text (typing, paste, cut, drop, undo, shortcuts) leaves the document as it is. */
@@ -203,7 +204,7 @@ export interface InputHost {
   rectOfSelection(): DOMRect | null;
 }
 
-class View implements EditorView, InputHost, TaskBoxHost {
+class View implements EditorView, InputHost, TaskBoxHost, ToggleHost {
   readonly dom: HTMLElement;
   readonly root: HTMLElement;
   readonly controller: EditorController;
@@ -230,6 +231,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
   #isReadOnly = false;
+  readonly #openToggles = new OpenToggles();
   /** Whether the view made the element focusable (it had no tabindex of its own). */
   #hasOwnTabStop = false;
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
@@ -273,7 +275,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.tree = new BlockTree(
       element,
       {
-        blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
+        blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), toggle: toggleRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
         marks: { ...defaultMarkRenderers, ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
       },
@@ -359,6 +361,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#isReadOnly = isReadOnly;
     this.#applyReadOnly();
     setTaskBoxesDisabled(this.root, isReadOnly);
+    setToggleButtonsReadOnly(this.root, isReadOnly);
     this.syncDOMSelection();
   }
 
@@ -479,7 +482,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
       return;
     }
     this.#keepUnreadSelection(change);
+    if (this.#isOwn(change)) this.#openToggles.openInserted(change.transaction.ops);
     this.render();
+    // The caret never is where nothing shows: going there opens the toggle (typing in it, undo, a search result).
+    for (const id of this.#openToggles.openAround(this.controller.doc, this.controller.selection)) this.#showToggle(id);
     this.syncDOMSelection();
     this.#editContext?.sync();
   }
@@ -491,12 +497,15 @@ class View implements EditorView, InputHost, TaskBoxHost {
    */
   #keepUnreadSelection(change: EditorChange): void {
     // This person's own edits start from the selection they read, and say where it ends up.
-    const isOwn = change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
-    if (!change.docChanged || isOwn || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
+    if (!change.docChanged || this.#isOwn(change) || !this.hasFocus() || !this.mapping.hasUnreadDOMSelection()) return;
     let moved = this.mapping.selectionFromDOM();
     for (const op of change.transaction.ops) moved = moved && mapSelection(moved, { op });
     // Refused when the edit removed the block it was in; the model's own selection then stands.
     if (moved && !sameSelection(moved, this.controller.selection)) this.setSelection(moved);
+  }
+
+  #isOwn(change: EditorChange): boolean {
+    return change.actor.kind === this.#actor.kind && change.actor.id === this.#actor.id;
   }
 
   #markSelectedBlocks(): void {
@@ -620,6 +629,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
   rectOf(target: Selection | BlockId): Rect | null {
     if (!this.root.isConnected) return null;
     this.#materializeNow(target);
+    const hiddenId = typeof target === "string" ? target : target.kind === "text" ? target.head.blockId : target.blockIds[0];
+    const closed = hiddenId === undefined ? null : this.#openToggles.hiding(this.controller.doc, hiddenId);
+    // What a closed toggle hides has no box; its title is where it is.
+    if (closed) return this.rectOf(closed.children![0]!.id);
     if (typeof target === "string") {
       const entry = this.tree.get(target);
       return entry ? toRect(entry.dom.getBoundingClientRect()) : null;
@@ -670,6 +683,42 @@ class View implements EditorView, InputHost, TaskBoxHost {
   toggleTask(blockId: BlockId): boolean {
     this.run("toggleChecked", { blockId });
     return findBlock(this.controller.doc, blockId)?.attrs?.checked === true;
+  }
+
+  isToggleOpen(blockId: BlockId): boolean {
+    return this.#openToggles.has(blockId);
+  }
+
+  setToggleOpen(blockId: BlockId, isOpen: boolean): void {
+    this.#openToggles.set(blockId, isOpen);
+    this.#showToggle(blockId);
+    // A caret in what is hidden now goes to the end of the title.
+    const { doc, selection } = this.controller;
+    const id = selection.kind === "text" ? selection.head.blockId : selection.blockIds[0];
+    if (isOpen || id === undefined || this.#openToggles.hiding(doc, id) === null) return;
+    const title = findBlock(doc, blockId)?.children?.[0];
+    if (!title) return;
+    const end = { blockId: title.id, offset: blockText(title).length };
+    this.setSelection(title.content ? { kind: "text", anchor: end, head: end } : { kind: "blocks", blockIds: [title.id] });
+  }
+
+  #showToggle(blockId: BlockId): void {
+    const dom = this.tree.get(blockId)?.dom;
+    if (dom) showToggleOpen(dom, this.#openToggles.has(blockId));
+  }
+
+  /** Mod+Enter in a toggle opens or closes it, unless the app gave the key another use. */
+  #handleToggleKey(event: KeyboardEvent): boolean {
+    const name = keyNameOf(event, this.#isApple);
+    if (name !== normalizeKeyName("Mod-Enter", this.#isApple) || this.#ownKeys.has(name)) return false;
+    this.readDOMSelection();
+    const { doc, selection } = this.controller;
+    const id = selection.kind === "text" ? selection.head.blockId : selection.blockIds[0];
+    const toggle = id === undefined ? null : toggleAround(doc, id);
+    if (!toggle) return false;
+    this.setToggleOpen(toggle.id, !this.isToggleOpen(toggle.id));
+    event.preventDefault();
+    return true;
   }
 
   insertTyped(text: string): void {
@@ -1025,6 +1074,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     this.#commitComposition();
     if (this.#handleTableKey(event)) return;
+    if (this.#handleToggleKey(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
@@ -1108,10 +1158,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
   }
 
-  /** Whether the browser's copy of a range would differ from the document: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
+  /** Whether the browser's copy of a range would differ from the document: undrawn blocks, what closed toggles hide, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
   #needsOwnCopy(range: Range): boolean {
     const coversOwnDrawn = [...this.root.querySelectorAll(this.#ownDrawnBlocks)].some((block) => range.intersectsNode(block));
-    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
+    return coversOwnDrawn || this.#coversPlaceholder(range) || coversClosedToggle(range, this.root) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
   }
 
   /**
@@ -1132,7 +1182,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       const attrs = findBlock(this.controller.doc, drawn.getAttribute(BLOCK_ATTR) ?? "")?.attrs;
       if (attrs) drawn.setAttribute(ATTRS_ATTR, JSON.stringify(attrs));
     }
-    return { content, text: this.#coversPlaceholder(range) || hasLeftOut ? plainTextOf(content) : this.#selectedText(range, content) };
+    return { content, text: this.#coversPlaceholder(range) || coversClosedToggle(range, this.root) || hasLeftOut ? plainTextOf(content) : this.#selectedText(range, content) };
   }
 
   /** The browser's text of the selection leaves images out: with one that has a description, the text is read from `content`. */

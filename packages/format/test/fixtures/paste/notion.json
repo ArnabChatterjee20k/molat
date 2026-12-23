@@ -231,24 +231,30 @@
     },
     {
       "id": "n23",
-      "type": "paragraph",
-      "content": [
+      "type": "toggle",
+      "children": [
         {
-          "text": "Toggle"
+          "id": "n24",
+          "type": "paragraph",
+          "content": [
+            {
+              "text": "Toggle"
+            }
+          ]
+        },
+        {
+          "id": "n25",
+          "type": "paragraph",
+          "content": [
+            {
+              "text": "Hidden detail"
+            }
+          ]
         }
       ]
     },
     {
-      "id": "n24",
-      "type": "paragraph",
-      "content": [
-        {
-          "text": "Hidden detail"
-        }
-      ]
-    },
-    {
-      "id": "n25",
+      "id": "n26",
       "type": "paragraph",
       "content": [
         {

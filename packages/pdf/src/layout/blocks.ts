@@ -1,6 +1,6 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
-import { calloutTone, calloutTones, tableGrid, type GridCell, type TableGrid } from "@molat/engine";
+import { calloutTone, calloutTones, partsOfToggle, tableGrid, type GridCell, type TableGrid } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
 import { colors, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
@@ -243,6 +243,16 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
       if (children.length === 0) layoutBlock({ id: `${block.id}/empty`, type: "paragraph" }, inner, flow, node);
       for (const childBlock of children) layoutBlock(childBlock, inner, flow, node);
       flow.gap = Math.max(flow.gap, spacing.quoteAfter * size);
+      return;
+    }
+    case "toggle": {
+      // Paper can't open it, so everything shows: the title in bold, and what is under it set in.
+      const { title, body } = partsOfToggle(block);
+      if (title) layoutBlock(title, title.type === "paragraph" ? { ...place, isBold: true } : place, flow, parent);
+      if (body.length > 0) flow.keepNext = true;
+      const indent = indentWithin(place, spacing.quoteIndent * size, size);
+      const inner: Place = { ...place, x: place.x + indent, width: place.width - indent, nesting: place.nesting + 1 };
+      for (const childBlock of body) layoutBlock(childBlock, inner, flow, parent);
       return;
     }
     case "bullet_list":
