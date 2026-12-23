@@ -1754,8 +1754,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         else if (formerPlacesInside.has(removed)) {
           entry.set(field.joined, true);
           if (suggestionOf(removed) !== undefined) writeSuggestion(entry, null);
-        }
-        else if (kind === "container" && readKind(entry) === "container") {
+        } else if (kind === "container" && readKind(entry) === "container") {
           markRemoved(entry);
           keptPlaces.push([removed, { parent: readParent(entry), order: readOrder(entry) }]);
         } else entries.delete(removed);
