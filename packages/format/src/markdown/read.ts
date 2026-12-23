@@ -25,6 +25,11 @@ export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOpti
   return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options));
 }
 
+/** Reads one piece of a longer Markdown text, as `fromMarkdown` does, with no blocks when it holds none. */
+export function readMarkdownPart(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
+  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options, true));
+}
+
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
 function parse(text: string): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
   const { prepareInline, tags } = reviewSetAside(text);
