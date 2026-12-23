@@ -453,6 +453,20 @@ describe("undo around a join someone else made and took back (#741)", () => {
     for (const { editor } of people) expect(lines(editor.doc).join("")).toBe("abcdefghijkl");
   });
 
+  it("undoing a join puts the line back right below the one it was joined to, when that was joined up twice since (#1154)", () => {
+    const { people, deliver } = together(start, "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    act(deliver, ana, "deleteBackward", [1, 0]);
+    act(deliver, ana, "undo");
+    act(deliver, ben, "deleteBackward", [2, 0]);
+    act(deliver, ana, "deleteBackward", [1, 0]);
+    act(deliver, ana, "splitBlock", [0, 0]);
+    act(deliver, ana, "splitBlock", [1, 9]);
+    for (const { editor } of people) expect(lines(editor.doc)).toEqual(["", "abcdefghi", "jkl"]);
+    expect(act(deliver, ben, "undo")).toBe(true);
+    for (const { editor } of people) expect(lines(editor.doc)).toEqual(["", "abcdefgh", "i", "jkl"]);
+  });
+
   it("Enters, joins, undo and redo by two people never change the order of the text (property)", () => {
     const step = fc.record({ who: fc.nat(1), command: fc.constantFrom("splitBlock", "splitBlock", "deleteBackward", "deleteBackward", "undo", "undo", "redo"), line: fc.nat(20), offset: fc.nat(20) } as const);
     fc.assert(
@@ -467,7 +481,19 @@ describe("undo around a join someone else made and took back (#741)", () => {
           for (const { editor } of people) expect(lines(editor.doc).join("")).toBe("abcdefghijkl");
         }
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // Ana joins a line, undoes that and joins it again; Ben joined the next line to it in between, and undoes that at the end (#1154).
+        examples: [[[
+          { who: 0, command: "deleteBackward", line: 10, offset: 0 },
+          { who: 0, command: "undo", line: 0, offset: 0 },
+          { who: 1, command: "deleteBackward", line: 20, offset: 0 },
+          { who: 0, command: "deleteBackward", line: 3, offset: 0 },
+          { who: 0, command: "splitBlock", line: 0, offset: 0 },
+          { who: 0, command: "splitBlock", line: 3, offset: 9 },
+          { who: 1, command: "undo", line: 0, offset: 0 },
+        ]]],
+      },
     );
   });
 });

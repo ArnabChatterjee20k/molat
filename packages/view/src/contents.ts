@@ -35,6 +35,13 @@ export interface ContentsHost {
   focus(): void;
 }
 
+/** The line of a table of contents that has the focus: its list, and the heading and place it has there. */
+interface FocusedLine {
+  readonly nav: HTMLElement;
+  readonly headingId: BlockId | null;
+  readonly place: number;
+}
+
 /** The tables of contents drawn in `root`, kept showing the headings as they are. */
 export class ContentsLists {
   /** Live, so a document without one costs nothing. */
@@ -48,26 +55,31 @@ export class ContentsLists {
     this.#host = host;
   }
 
-  update(blocks: readonly Block[]): void {
+  /** Where the focus is, to give to `update`: read before the blocks are drawn, since a list that is moved loses it. */
+  focusedLine(): FocusedLine | null {
+    if (this.#lists.length === 0) return null;
+    const link = contentsEntryAt(this.#lists[0]!.ownerDocument.activeElement);
+    const nav = [...this.#lists].find((list) => link && list.contains(link)) as HTMLElement | undefined;
+    if (!link || !nav) return null;
+    return { nav, headingId: link.getAttribute(HEADING_ATTR), place: [...nav.querySelectorAll(`.${ENTRY_CLASS}`)].indexOf(link) };
+  }
+
+  /** Shows the headings of `blocks`, and keeps the focus on the heading it was on; once that is gone, on the line in its place. */
+  update(blocks: readonly Block[], focused = this.focusedLine()): void {
     if (this.#lists.length === 0) return;
     const entriesOf = contentsReader(blocks);
     let left = maxWrittenContentsEntries;
     for (const list of this.#lists) {
       const entries = entriesOf({ depth: Number((list as HTMLElement).dataset.depth) }).slice(0, left);
       left -= entries.length;
-      this.#show(list as HTMLElement, entries);
+      this.#write(list as HTMLElement, entries);
     }
+    if (focused?.nav.isConnected) this.#keepFocus(focused);
   }
 
-  /** Shows the lines and keeps the focus on the heading it was on while others edit; once that is gone, on the line in its place. */
-  #show(nav: HTMLElement, entries: readonly ContentsEntry[]): void {
-    const focused = nav.querySelector(`.${ENTRY_CLASS}:focus`);
-    const id = focused?.getAttribute(HEADING_ATTR);
-    const place = focused ? [...nav.querySelectorAll(`.${ENTRY_CLASS}`)].indexOf(focused) : -1;
-    this.#write(nav, entries);
-    if (!focused) return;
+  #keepFocus({ nav, headingId, place }: FocusedLine): void {
     const links = [...nav.querySelectorAll<HTMLElement>(`.${ENTRY_CLASS}`)];
-    const link = links.find((each) => each.getAttribute(HEADING_ATTR) === id) ?? links[Math.min(place, links.length - 1)];
+    const link = links.find((each) => each.getAttribute(HEADING_ATTR) === headingId) ?? links[Math.min(place, links.length - 1)];
     if (!link) this.#host?.focus();
     else if (!link.matches(":focus")) link.focus({ preventScroll: true });
   }

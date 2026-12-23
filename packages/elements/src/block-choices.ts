@@ -102,6 +102,16 @@ export const calloutChoice: BlockChoice = {
   current: { name: "callout" },
 };
 
+/** Puts the selected blocks in the first of this many columns. In columns already, gives them this many. */
+const columnsChoice = (count: number): BlockChoice => ({
+  value: `columns-${count}`,
+  label: `${count} columns`,
+  keywords: [`${count}columns`, "columns", "layout", "side by side", "split"],
+  glyph: "▥",
+  command: "setColumns",
+  args: { count },
+});
+
 export const listChoices: readonly BlockChoice[] = [
   list("bullet_list", "Bulleted list", "•", ["bullet", "unordered", "ul"]),
   list("ordered_list", "Numbered list", "1.", ["ordered", "numbered", "ol"]),
@@ -131,6 +141,8 @@ export const slashChoices: readonly BlockChoice[] = [
   linkedFile("video_player", "Video", "▷", ["movie", "clip", "film", "mp4"], "Paste a link to a video file", "Enter a link to a video file, like example.com/clip.mp4."),
   linkedFile("audio_player", "Audio", "♪", ["sound", "music", "recording", "podcast", "mp3"], "Paste a link to an audio file", "Enter a link to an audio file, like example.com/talk.mp3."),
   linkedFile("file_download", "File", "⇩", ["attachment", "download", "document", "pdf", "upload"], "Paste a link to a file", "Enter a link to a file, like example.com/report.pdf."),
+  columnsChoice(2),
+  columnsChoice(3),
   // Chosen in the slash menu, it opens the table size grid; the args are the grid's starting size.
   {
     value: "table",

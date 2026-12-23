@@ -1,4 +1,4 @@
-import { findPlace, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
+import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { BlockDefinition, Doc, EditorChange, EditorController } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import "@ui-sdk/web/dialog";
@@ -9,6 +9,7 @@ import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts"
 import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
 import { isKeyOfControl, isOnControl } from "./slide-controls.ts";
 import { clampIndex as clamp, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
+import { linkedSlide } from "./slide-link.ts";
 
 type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
 type ListboxElement = HTMLElement & { value: string | null };
@@ -394,17 +395,8 @@ export class MolatPresentation extends EditorElement {
 
   /** A link to a block of the document, as in a table of contents, goes to the slide that shows it. */
   #followBlockLink(event: MouseEvent): void {
-    const href = (event.target as Element | null)?.closest?.("a[href]")?.getAttribute("href");
-    if (!href?.startsWith("#") || !this.#doc) return;
-    let id = href.slice(1);
-    try {
-      id = decodeURIComponent(id);
-    } catch {
-      // Not percent-encoded: the id as it is.
-    }
-    for (let place = findPlace(this.#doc, id); place?.parentId != null; place = findPlace(this.#doc, id)) id = place.parentId;
-    const index = this.#slides.findIndex((slide) => slide.blockIds.includes(id));
-    if (index === -1) return;
+    const index = this.#doc ? linkedSlide(event, this.#doc, this.#slides) : null;
+    if (index === null) return;
     event.preventDefault();
     this.goTo(index, "pointer");
   }

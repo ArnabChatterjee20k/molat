@@ -67,6 +67,8 @@ describe("<molat-slash-menu>", () => {
       "video_player",
       "audio_player",
       "file_download",
+      "columns-2",
+      "columns-3",
       "table",
     ]);
   });
@@ -347,7 +349,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
       element.blocks = [poll, quiet];
       return element;
     });
-    expect(new Set(session.values()).size).toBe(18);
+    expect(new Set(session.values()).size).toBe(20);
     await expectKeyboardWorks(session);
   });
 

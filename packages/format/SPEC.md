@@ -77,6 +77,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | heading (level 1-6) | `#` … `######` (ATX only when writing; setext is read) |
 | blockquote | `> ` |
 | callout (tone) | `> [!NOTE]` on the first line of a quote; see "Callout" below |
+| column_layout / layout_column | the fallback syntax, so other tools show the text of one column after the other; see "Columns" below |
 | bullet_list / list_item | `- ` |
 | ordered_list (start) / list_item | `1. ` (start from attrs.start) |
 | task_list / task_item (checked) | `- [ ] ` / `- [x] ` |
@@ -109,6 +110,26 @@ only when the schema has a `callout` container:
 paragraph that holds just that text is written `\[TOC]`. It is read only when the schema has the type. `toHTML` writes a
 `<nav data-type="table_of_contents" data-rendition>` with the list as it is then, and gives each heading it lists an
 `id` to link to; `fromHTML` ignores both and reads the block from its attributes.
+
+**Columns.** Markdown has no columns, so they are written in the fallback syntax: comments other tools don't show, around
+the blocks of each column in turn. A `column_layout` holds two to four `layout_column`s; another number, which two people editing at
+once can leave, is written and read as it is. A `layout_column` outside a `column_layout`, and columns anywhere but at the top level,
+read as the blocks in them. In HTML they are `<div>`s whose `style` puts them side by side:
+
+```md
+<!-- block:column_layout -->
+<!-- block:layout_column -->
+On the left.
+
+<!-- /block:layout_column -->
+
+<!-- block:layout_column -->
+On the right.
+
+<!-- /block:layout_column -->
+
+<!-- /block:column_layout -->
+```
 
 **Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is
 `JSON.stringify(spec)` and whose remaining lines are the data as CSV (`writeCsv`, line feeds):

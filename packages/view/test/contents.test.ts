@@ -52,6 +52,12 @@ describe("a table of contents", () => {
     editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: h("n", 1) }], actor: other });
     expect(document.activeElement).toBe(links()[2]);
     expect(links()[2]!.textContent).toBe("b");
+    // The list itself is what moves in the page here.
+    editor.apply({ ops: [{ type: "move_block", blockId: "a", parentId: null, index: 0 }], actor: other });
+    editor.apply({ ops: [{ type: "move_block", blockId: "toc", parentId: null, index: 2 }], actor: other });
+    expect(document.activeElement?.textContent).toBe("b");
+    editor.apply({ ops: [{ type: "move_block", blockId: "toc", parentId: null, index: 0 }, { type: "move_block", blockId: "a", parentId: null, index: 2 }], actor: other });
+    expect(document.activeElement).toBe(links()[2]);
     editor.apply({ ops: [{ type: "remove_block", blockId: "b" }], actor: other });
     expect(document.activeElement).toBe(links()[1]);
     editor.apply({ ops: [{ type: "remove_block", blockId: "a" }, { type: "remove_block", blockId: "n" }], actor: other });

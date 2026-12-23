@@ -78,6 +78,8 @@ export function randomDoc(random: () => number): Doc {
         const depths = pick([undefined, 1, 2, 5]);
         return { id: id(), type: "table_of_contents", ...(depths ? { attrs: { depth: depths } } : {}) };
       }
+      // At the top level only, as the schema has it.
+      if (depth === 0 && roll >= 0.93) return { id: id(), type: "column_layout", children: Array.from({ length: 1 + Math.floor(random() * 5) }, () => ({ id: id(), type: "layout_column", children: blocks(1, 1 + Math.floor(random() * 2)) })) };
       if (depth < 2 && roll < 0.35) {
         const type = pick(["bullet_list", "ordered_list", "task_list"]);
         const itemType = type === "task_list" ? "task_item" : "list_item";
