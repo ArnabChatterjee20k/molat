@@ -431,12 +431,12 @@ test("an image address with a name before its host is refused with what to take 
   await page.keyboard.type("//example.com@other.example/x.png");
   await page.keyboard.press("Enter");
   await expect(field).toHaveAccessibleDescription(/Remove the part before the @/);
-  await expect(page.locator("#pane-a figure img")).toHaveCount(0);
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveCount(0);
   expect(requests.filter((url) => url.includes("other.example"))).toEqual([]);
   await field.fill("");
   await page.keyboard.type("//example.com/x.png");
   await page.keyboard.press("Enter");
-  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", "https://example.com/x.png");
+  await expect(page.locator("#pane-a figure:not([data-block-id=photo]) img")).toHaveAttribute("src", "https://example.com/x.png");
 });
 
 test("Go offline holds both sides' edits back, and they merge when Ana is back online", async ({ page }) => {
