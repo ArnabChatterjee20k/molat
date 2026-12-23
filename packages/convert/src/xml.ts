@@ -265,11 +265,16 @@ const invalidXmlChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-
 /** The text without the characters XML can't hold, which is what gets written of it. */
 export const writableText = (text: string): string => text.replace(invalidXmlChars, "");
 
+/** What is written as it is: text without a character that is escaped or left out. Most text is, so it is looked at once and not copied. */
+const plain = /^[^\u0000-\u0008\t\n\u000B\u000C\r\u000E-\u001F&<>"\uD800-\uDFFF\uFFFE\uFFFF]*$/;
+
 export function escapeText(text: string): string {
+  if (plain.test(text)) return text;
   return writableText(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function escapeAttr(text: string): string {
+  if (plain.test(text)) return text;
   return escapeText(text).replace(/"/g, "&quot;").replace(/\n/g, "&#10;").replace(/\r/g, "&#13;").replace(/\t/g, "&#9;");
 }
 
@@ -277,8 +282,9 @@ export function escapeAttr(text: string): string {
 export function el(name: string, attrs?: Readonly<Record<string, string | number | undefined>>, children?: string): string {
   let out = `<${name}`;
   if (attrs) {
-    for (const [key, value] of Object.entries(attrs)) {
-      if (value !== undefined) out += ` ${key}="${escapeAttr(String(value))}"`;
+    for (const key of Object.keys(attrs)) {
+      const value = attrs[key];
+      if (value !== undefined) out += ` ${key}="${typeof value === "number" ? value : escapeAttr(value)}"`;
     }
   }
   return children === undefined || children === "" ? `${out}/>` : `${out}>${children}</${name}>`;
