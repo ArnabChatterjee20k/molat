@@ -517,6 +517,17 @@ const isHolding = (ydoc: Y.Doc): boolean => ydoc.store.pendingStructs !== null |
 describe("editors that keep emptying a small document", () => {
   // The parts share the runs, so each has a time limit of its own. What must have come up is counted over all of them.
   const parts = [1, 2, 3];
+  /** Histories that once failed. */
+  const found: [boolean, { side: number; kind: string; at: number; delivers: number[] }[]][] = [
+    // Types at the start of a line that was joined into a removed one, and presses Enter before that.
+    [false, [
+      { side: 0, kind: "remove", at: 0, delivers: [] },
+      { side: 0, kind: "remove", at: 0, delivers: [] },
+      { side: 1, kind: "join", at: 0, delivers: [-1, -1] },
+      { side: 0, kind: "type", at: 536870911, delivers: [] },
+      { side: 0, kind: "split", at: 521978719, delivers: [] },
+    ]],
+  ];
   let emptiedTimes = 0;
   let editsWhileHeld = 0;
   it.each(parts)("each equals its Y.Doc after every edit and delivery, in any order, writes only its own edits, and all end the same, part %s", (part) => {
@@ -575,7 +586,7 @@ describe("editors that keep emptying a small document", () => {
         for (const { editor } of sides) expect(editor.doc).toEqual(sides[0]!.editor.doc);
         expect(sides.map(({ ydoc }) => ydoc.clientID)).toEqual(clients);
       }),
-      { numRuns: Math.ceil(propertyRuns() / parts.length) },
+      { numRuns: Math.ceil(propertyRuns() / parts.length), examples: part === 1 ? found : [] },
     );
     if (part !== parts.length) return;
     expect(emptiedTimes).toBeGreaterThan(0);

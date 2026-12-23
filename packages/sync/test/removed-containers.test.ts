@@ -2,7 +2,7 @@
 // The histories are in moved-into-removed.test.ts.
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { Block, Doc } from "@molat/engine";
+import type { Block, Doc, Editor } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf } from "../src/layout.ts";
 import { LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
@@ -179,4 +179,39 @@ describe("many removed containers", () => {
     const growth = measureGrowth(typed(100), typed(800));
     expect(growth.ratio, growth.text).toBeLessThan(2);
   }, 60_000);
+});
+
+describe("someone removes part of a container and undoes it while someone else removes the container", () => {
+  const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [paragraph(`${id}1`, text)] });
+  const row = (id: string, text: string): Block => ({ id, type: "table_row", children: [{ id: `${id}c`, type: "table_cell", attrs: { column: "k" }, children: [paragraph(`${id}1`, text)] }] });
+  const containers: [string, Block, string, [string, string]][] = [
+    ["quote", quote("q", paragraph("x", "one two"), paragraph("y", "three four")), "x", ["x", "y"]],
+    ["list", { id: "q", type: "bullet_list", children: [item("x", "one two"), item("y", "three four")] }, "x", ["x1", "y1"]],
+    ["table", { id: "q", type: "table", children: [{ id: "k", type: "table_column" }, row("x", "one two"), row("y", "three four")] }, "x", ["x1", "y1"]],
+  ];
+
+  describe.each(containers)("%s", (_, container, line, [first, last]) => {
+    it.each<[string, (editor: Editor) => void]>([
+      ["one line", (editor) => void editor.apply({ ops: [{ type: "remove_block", blockId: line }], actor: editor.actor })],
+      ["a selection over both lines", (editor) => void editor.run("deleteSelection", undefined, { before: { ops: [], selectionAfter: { kind: "text", anchor: { blockId: first, offset: 0 }, head: { blockId: last, offset: 10 } } } })],
+    ])("all of it is back once both have undone: %s", (_, remove) => {
+      const pair = new Pair([paragraph("a", "A"), container, paragraph("z", "Z")]);
+      const [ann, ben] = [pair.sides[0].editor, pair.sides[1].editor];
+      const start = ann.doc;
+      remove(ann);
+      expect(ann.doc).not.toEqual(start);
+      expect(ann.run("undo")).toMatchObject({ ok: true });
+      ben.apply({ ops: [{ type: "remove_block", blockId: "q" }], actor: ben.actor });
+      pair.settle();
+      pair.expectEditorsMatch();
+      const together = ben.doc;
+      for (const [command, expected] of [["undo", start], ["redo", together], ["undo", start]] as const) {
+        expect(ben.run(command)).toMatchObject({ ok: true });
+        pair.settle();
+        pair.expectEditorsMatch();
+        expect(ann.doc).toEqual(expected);
+        expect(ben.doc).toEqual(expected);
+      }
+    });
+  });
 });

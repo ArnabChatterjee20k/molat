@@ -76,6 +76,8 @@ interface BlockPos {
   /** Whether it is only there to say what a place is in. */
   readonly isParent: boolean;
   gone: boolean;
+  /** The change whose undo put it back. */
+  backFrom?: number;
   recoveries: Recovery[];
 }
 
@@ -701,7 +703,10 @@ function mapBlock(pos: BlockPos, link: ChainLink): void {
   const op = link.applied.op;
   if (pos.gone) {
     const back = op.type === "insert_block" || (op.type === "split_block" && op.newBlockId === pos.id);
-    if (back && !(pos.isParent && link.isInferred && op.type === "insert_block") && takeRecovery(pos.recoveries, link, "block")) pos.gone = false;
+    if (back && !(pos.isParent && link.isInferred && op.type === "insert_block") && takeRecovery(pos.recoveries, link, "block")) {
+      pos.gone = false;
+      if (link.mirror !== undefined) pos.backFrom = link.mirror;
+    }
     return;
   }
   if ((op.type === "remove_block" && link.applied.removedIds?.has(pos.id)) || (op.type === "merge_block" && op.blockId === pos.id)) {
@@ -763,6 +768,11 @@ function afterInsertion(pos: PlacePos, place: BlockPlace, parentId: BlockId | nu
   else if (pos.index >= place.index) pos.index++;
 }
 
+/** Whether a block went into a place's parent with the undo that brought the parent back: the place counts it already. */
+function isCountedIn(pos: PlacePos, parentId: BlockId | null, link: ChainLink): boolean {
+  return pos.parent !== null && pos.parent.id === parentId && link.mirror !== undefined && pos.parent.backFrom === link.mirror;
+}
+
 function mapPlace(pos: PlacePos, link: ChainLink): void {
   if (--workLeft < 0) throw new WorkExhausted();
   const parentId = pos.parent ? pos.parent.id : null;
@@ -770,7 +780,7 @@ function mapPlace(pos: PlacePos, link: ChainLink): void {
   followWrapper(pos, link, parentId, (place) => place);
   switch (op.type) {
     case "insert_block":
-      afterInsertion(pos, op, parentId, link);
+      if (!isCountedIn(pos, op.parentId, link)) afterInsertion(pos, op, parentId, link);
       return;
     case "remove_block":
     case "merge_block":
@@ -778,6 +788,7 @@ function mapPlace(pos: PlacePos, link: ChainLink): void {
       return;
     case "move_block":
       if (op.from) afterRemoval(pos, op.from, parentId, link);
+      if (isCountedIn(pos, op.parentId, link)) return;
       afterInsertion(pos, op, parentId, link);
       return;
     case "split_block":
@@ -841,7 +852,7 @@ function mapMoveTarget(pos: PlacePos, moved: MovedPlace, blockId: BlockId, link:
       // Only a removed block can come back, so the subtree is searched only while it is out.
       const place = moved.isGone ? placeInside(op.block, op, blockId) : null;
       if (op.block.id === blockId && place) return putBack(place);
-      afterInsertion(pos, without(op), parentId, link);
+      if (!isCountedIn(pos, op.parentId, link)) afterInsertion(pos, without(op), parentId, link);
       inserted(op);
       if (place) putBack(place);
       return;
@@ -865,7 +876,7 @@ function mapMoveTarget(pos: PlacePos, moved: MovedPlace, blockId: BlockId, link:
         afterRemoval(pos, without(op.from), parentId, link);
         removed(op.from);
       }
-      afterInsertion(pos, without(op), parentId, link);
+      if (!isCountedIn(pos, op.parentId, link)) afterInsertion(pos, without(op), parentId, link);
       inserted(op);
       return;
     case "split_block":

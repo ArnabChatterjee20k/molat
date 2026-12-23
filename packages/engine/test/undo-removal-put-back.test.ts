@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import { applyTransaction, createState } from "../src/index.ts";
+import type { Actor, Block, EditorState, Operation, Result } from "../src/index.ts";
+import { replay } from "../src/commands.ts";
+
+// Ann removes a block, and some of what it held comes back from elsewhere before she undoes: someone else
+// had removed that at the same time and undone it (#775).
+
+const ann: Actor = { kind: "user", id: "ann" };
+const bob: Actor = { kind: "user", id: "bob" };
+
+const paragraph = (id: string, text = id): Block => ({ id, type: "paragraph", content: [{ text }] });
+const container = (type: string) => (id: string, ...children: Block[]): Block => ({ id, type, children });
+const [quote, item, list] = [container("blockquote"), container("list_item"), container("bullet_list")] as const;
+const remove = (blockId: string): Operation => ({ type: "remove_block", blockId });
+const insert = (index: number, block: Block, parentId: string | null = null): Operation => ({ type: "insert_block", parentId, index, block });
+const move = (blockId: string, parentId: string | null, index: number): Operation => ({ type: "move_block", blockId, parentId, index });
+
+function must<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value;
+}
+
+/** The blocks as ids, with text that differs from the id after a colon and children in brackets. */
+function outline(blocks: readonly Block[]): string {
+  const textOf = (block: Block): string => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
+  return blocks.map((block) => block.id + (block.children ? `(${outline(block.children)})` : textOf(block) === block.id ? "" : `:${textOf(block)}`)).join(" ");
+}
+
+let time = 0;
+const edit = (state: EditorState, actor: Actor, ...ops: Operation[]): EditorState => must(applyTransaction(state, { ops, actor }, { time: (time += 5000) })).state;
+const open = (...blocks: Block[]): EditorState => createState({ doc: { blocks: [paragraph("a"), ...blocks, paragraph("z")] } });
+
+describe.each(["auto", "mapped"] as const)("undoing a removal when some of the block is there again (%s)", (path) => {
+  const take = (state: EditorState, mode: "undo" | "redo" = "undo"): EditorState => must(replay(state, ann, mode, { time: (time += 5000) }, path)).state;
+
+  it.each([
+    ["the first line", [paragraph("x")]],
+    ["the last line", [paragraph("y")]],
+    ["both lines", [paragraph("x"), paragraph("y")]],
+  ])("takes %s back in", (_, back) => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y"))), ann, remove("q"));
+    const before = edit(state, bob, ...back.map((block, i) => insert(1 + i, block)));
+    state = take(before);
+    expect(outline(state.doc.blocks)).toBe("a q(x y) z");
+    state = take(state, "redo");
+    expect(outline(state.doc.blocks)).toBe(outline(before.doc.blocks));
+    expect(outline(take(state).doc.blocks)).toBe("a q(x y) z");
+  });
+
+  it("keeps what was typed in it since", () => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y"))), ann, remove("q"));
+    state = edit(state, bob, insert(1, paragraph("x")), { type: "insert_inline", blockId: "x", offset: 1, inlines: [{ text: "tra" }] });
+    expect(outline(take(state).doc.blocks)).toBe("a q(x:xtra y) z");
+  });
+
+  it("leaves it where someone moved it since", () => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y"))), ann, remove("q"));
+    state = edit(state, bob, insert(1, paragraph("x")));
+    state = edit(state, bob, move("x", null, 2));
+    expect(outline(take(state).doc.blocks)).toBe("a q(y) z x");
+  });
+
+  it("refuses when all of it was moved elsewhere since", () => {
+    let state = edit(open(quote("q", paragraph("x"))), ann, remove("q"));
+    state = edit(state, bob, insert(1, paragraph("x")));
+    state = edit(state, bob, move("x", null, 2));
+    expect(replay(state, ann, "undo", { time: (time += 5000) }, path)).toMatchObject({ ok: false, error: { code: "undo_conflict" } });
+  });
+
+  it("puts the rest in when the block itself is there again without it", () => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y"), paragraph("w"))), ann, remove("q"));
+    state = edit(state, bob, insert(1, quote("q", paragraph("y"))));
+    expect(outline(take(state).doc.blocks)).toBe("a q(x y w) z");
+  });
+
+  it("makes a list item of one that was shown as a quote", () => {
+    let state = edit(open(list("l", item("i", paragraph("x")), item("j", paragraph("y")))), ann, remove("l"));
+    state = edit(state, bob, insert(1, quote("j", paragraph("y"))));
+    state = take(state);
+    expect(outline(state.doc.blocks)).toBe("a l(i(x) j(y)) z");
+    expect(state.doc.blocks[1]!.children!.map(({ type }) => type)).toEqual(["list_item", "list_item"]);
+  });
+
+  it("takes back a block shown under a type the schema doesn't know", () => {
+    let state = edit(open(list("l", item("i", paragraph("x")), item("j", paragraph("y")))), ann, remove("l"));
+    // As the sync binding brings in a change.
+    state = must(applyTransaction(state, { ops: [insert(1, container("unheard_of")("j", paragraph("y", "typed")))], actor: bob, addToHistory: false }, { origin: "remote" })).state;
+    state = take(state);
+    expect(outline(state.doc.blocks)).toBe("a l(i(x) j(y:typed)) z");
+    expect(state.doc.blocks[1]!.children![1]!.type).toBe("list_item");
+  });
+
+  it("keeps the order when a line of it was removed before", () => {
+    let state = edit(open(quote("q", paragraph("x"), paragraph("y"), paragraph("w"))), ann, remove("y"));
+    state = edit(state, ann, remove("q"));
+    state = edit(state, bob, insert(1, paragraph("x")));
+    state = take(state);
+    expect(outline(state.doc.blocks)).toBe("a q(x w) z");
+    expect(outline(take(state).doc.blocks)).toBe("a q(x y w) z");
+  });
+
+  it("goes back into a list that went with its last item and came back", () => {
+    let state = edit(open(list("l", item("i", paragraph("x")), item("j", paragraph("y")))), ann, remove("j"));
+    state = edit(state, bob, remove("l"));
+    state = edit(state, bob, insert(0, paragraph("new")), insert(2, list("l", item("i", paragraph("x", "other")))));
+    expect(outline(take(state).doc.blocks)).toBe("new a l(i(x:other) j(y)) z");
+  });
+});

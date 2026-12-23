@@ -370,3 +370,42 @@ describe("no history loses text nobody removed", () => {
     );
   }, 60_000);
 });
+
+describe("someone removes blocks and undoes it while someone else removes blocks", () => {
+  const removals = (...what: string[]) => fc.array(fc.record({ what: fc.constantFrom(...what), pick: fc.nat(1000), to: fc.nat(1000) }), { minLength: 1, maxLength: 3 });
+  const remove = (person: Person, { what, pick, to }: { what: string; pick: number; to: number }): void => {
+    const { editor } = person;
+    const placed = placedBlocks(editor.doc);
+    if (what === "block") {
+      const targets = placed.filter(({ block }) => !["table_column", "table_cell"].includes(block.type));
+      if (targets.length > 0) apply(person, { type: "remove_block", blockId: targets[pick % targets.length]!.block.id });
+      return;
+    }
+    const texts = placed.filter(({ block }) => block.type === "paragraph").map(({ block }) => block.id);
+    const [from, until] = [pick % texts.length, to % texts.length].sort((a, b) => a - b) as [number, number];
+    const selection = { kind: "text" as const, anchor: { blockId: texts[from]!, offset: 0 }, head: { blockId: texts[until]!, offset: findBlock(editor.doc, texts[until]!)!.content!.length } };
+    editor.run("deleteSelection", undefined, { before: { ops: [], selectionAfter: selection } });
+  };
+  const undoAll = ({ editor }: Person): void => {
+    // One that no longer applies is dropped.
+    while (editor.can("undo")) editor.run("undo");
+  };
+
+  it("all of it is there again once they undo too", () => {
+    fc.assert(
+      fc.property(removals("block", "selection"), removals("block"), (first, second) => {
+        const people = open(2, mixedDocument()) as [Person, Person];
+        const [ann, ben] = people;
+        for (const one of first) remove(ann, one);
+        undoAll(ann);
+        for (const one of second) remove(ben, one);
+        settle(people);
+        undoAll(ben);
+        settle(people);
+        expectNothingLost({ people, missing: new Map() });
+        expect([...charactersIn(ann.editor.doc).keys()].sort()).toEqual([..."abcdefghijkl"]);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  }, 60_000);
+});

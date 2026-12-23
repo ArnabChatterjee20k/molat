@@ -22,6 +22,7 @@ import {
 import { isFormerPlace } from "./former-place.ts";
 import type { BlockShell, DocView } from "./doc-index.ts";
 import { withoutCancelled } from "./cancelled.ts";
+import type { Schema } from "./create-schema.ts";
 import { dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
@@ -3153,7 +3154,16 @@ function isPartOfMove(op: Operation): boolean {
 function keepsLineOrder(before: Doc, own: readonly ChainLink[], { state, transaction }: AppliedTransaction, withBlank: boolean): boolean {
   if (!transaction.ops.some((op) => op.type === "move_block") || own.every((link) => isPartOfMove(link.applied.op))) return true;
   if (own.some(({ applied: { op } }) => op.type === "move_block" && (isInTable(state.doc, op.parentId) || isInTable(state.doc, op.from?.parentId ?? null)))) return true;
-  return isInSameOrder(before, state.doc, withBlank);
+  // What went with a block and was put back by others can have been shown anywhere since.
+  const back = new Set<BlockId>();
+  for (const { applied: { op } } of own) {
+    if (op.type !== "remove_block" || !op.removed) continue;
+    for (const id of subtreeIds(op.removed.block, new Set())) {
+      const block = back.has(id) || !findBlock(before, id) ? undefined : findBlock(state.doc, id);
+      if (block) subtreeIds(block, back);
+    }
+  }
+  return isInSameOrder(before, state.doc, withBlank, back);
 }
 
 /** How many changes since a step are taken back to see what the step did. */
@@ -3186,8 +3196,8 @@ function hasNoOtherLines(before: Doc, after: Doc): boolean {
   return true;
 }
 
-/** Whether the lines in both documents are in the same order in each. Lines that never had text count only with `withBlank`. */
-function isInSameOrder(before: Doc, after: Doc, withBlank: boolean): boolean {
+/** Whether the lines in both documents, except those in `skipped`, are in the same order in each. Lines that never had text count only with `withBlank`. */
+function isInSameOrder(before: Doc, after: Doc, withBlank: boolean, skipped: ReadonlySet<BlockId> = new Set()): boolean {
   const places = new Map<BlockId, number>();
   const blank = new Set<BlockId>();
   for (const block of leavesOf(before.blocks)) {
@@ -3197,7 +3207,7 @@ function isInSameOrder(before: Doc, after: Doc, withBlank: boolean): boolean {
   let last = -1;
   for (const { id, content } of leavesOf(after.blocks)) {
     const place = places.get(id);
-    if (place === undefined || (!withBlank && content?.length === 0 && blank.has(id))) continue;
+    if (place === undefined || skipped.has(id) || (!withBlank && content?.length === 0 && blank.has(id))) continue;
     if (place < last) return false;
     last = place;
   }
@@ -3490,6 +3500,90 @@ function blocksMovedIn(links: readonly ChainLink[], start: number): Set<BlockId>
   for (const { applied, mirror } of links) if (applied.op.type === "move_block" && mirror === undefined) moved.add(applied.op.blockId);
   if (moved.size > 0) for (const id of blocksAddedIn(links, start)) moved.delete(id);
   return moved;
+}
+
+/**
+ * Puts a removed block back in the block it was in, when that went and came back since: a list goes with
+ * its last item, and is there again once someone puts an item back.
+ */
+function intoReturnedParent(doc: DocView, reverted: Operation, later: readonly ChainLink[]): readonly Operation[] {
+  if (reverted.type !== "remove_block" || !reverted.removed) return [];
+  const { parentId, index, block } = reverted.removed;
+  if (parentId === null || !peekBlock(doc, parentId)) return [];
+  spendWork(later.length);
+  if (!later.some(({ applied: { op } }) => op.type === "insert_block" && subtreeIds(op.block, new Set()).has(parentId))) return [];
+  return [{ type: "insert_block", parentId, index: Math.min(index, peekSiblings(doc, parentId).length), block }];
+}
+
+/**
+ * The ops that put a removed block back when others have put some of what it held in the document
+ * again: those blocks go back in as they are now, unless someone moved them after that. The block itself
+ * can be there too, without all it held. Null when none of them is there, or all are: the op then applies as it is, or fails.
+ */
+function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { type: "insert_block" }>, later: readonly ChainLink[]): readonly Operation[] | null {
+  const ids = subtreeIds(op.block, new Set());
+  spendWork(1 + (ids.size >> 6));
+  if (![...ids].some((id) => peekBlock(doc, id))) return null;
+  const movedSince = new Set<BlockId>();
+  spendWork(later.length);
+  for (const { applied: { op: change } } of later) {
+    if (change.type === "move_block") movedSince.add(change.blockId);
+    if (change.type === "insert_block") for (const id of subtreeIds(change.block, new Set())) movedSince.delete(id);
+  }
+  // The blocks that are there, and those that held one.
+  const around = new Set<BlockId>();
+  const look = (block: Block): boolean => {
+    let isAround = peekBlock(doc, block.id) !== undefined;
+    for (const child of block.children ?? []) if (look(child)) isAround = true;
+    if (isAround) around.add(block.id);
+    return isAround;
+  };
+  look(op.block);
+  const ops: Operation[] = [];
+  /** Whether the block is in its place then. */
+  const putBack = (block: Block, parent: Block | null, parentId: BlockId | null, index: number): boolean => {
+    const place = placeOf(doc, block.id);
+    const isInPlace = place !== undefined && place.parentId === parentId;
+    const isMoved = place !== undefined && !isInPlace && !movedSince.has(block.id);
+    const added = (block.children ?? []).filter((child) => !around.has(child.id));
+    if (isMoved) {
+      // Outside a list or table, an item or row can have been shown as another block.
+      const current = peekBlock(doc, block.id)!;
+      const allowed = parent && schema.blocks.get(parent.type)?.children;
+      const isOther = allowed ? !allowed.includes(current.type) : false;
+      if (isOther && !schema.blocks.has(current.type)) {
+        // One of an unknown type can only be moved or removed as a whole.
+        const { attrs: _shown, ...rest } = current;
+        ops.push({ type: "remove_block", blockId: block.id }, { type: "insert_block", parentId, index, block: { ...rest, type: block.type, ...(block.attrs ? { attrs: block.attrs } : {}) } });
+      } else {
+        ops.push({ type: "move_block", blockId: block.id, parentId, index });
+        if (isOther) ops.push({ type: "set_block", blockId: block.id, blockType: block.type, attrs: block.attrs ?? {} });
+      }
+    }
+    if (!place) ops.push({ type: "insert_block", parentId, index, block: block.children ? { ...block, children: added } : block });
+    const before = ops.length;
+    const children = (place ? peekSiblings(doc, block.id) : added).map(({ id }) => id);
+    let next = 0;
+    for (const child of block.children ?? []) {
+      const at = children.indexOf(child.id, next);
+      if (at >= 0) {
+        next = at + 1;
+        if (around.has(child.id)) putBack(child, block, block.id, at);
+      } else if (placeOf(doc, child.id)?.parentId === block.id) {
+        // Someone put it before one it came after.
+        putBack(child, block, block.id, next);
+      } else if (putBack(child, block, block.id, next)) children.splice(next++, 0, child.id);
+    }
+    // All it held is somewhere else now.
+    if (!place && block.children?.length && added.length === 0 && ops.length === before) {
+      ops.pop();
+      return false;
+    }
+    return !place || isInPlace || isMoved;
+  };
+  const place = placeOf(doc, op.block.id);
+  putBack(op.block, null, place ? place.parentId : op.parentId, place ? place.index : op.index);
+  return ops.length > 0 ? ops : null;
 }
 
 /** The blocks that are still there, and every block they are in. */
@@ -3803,8 +3897,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     // A suggested paste copies the rest of the line and marks the first one deleted: others may have kept only the copy.
     const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
-    const mapped = rebase.through(undone).result();
+    const followedOps = rebase.through(undone).result();
+    const mapped = followedOps.length === 0 ? intoReturnedParent(view(draft), reverted, later) : followedOps;
     const ops = [...elsewhere, ...mapped].flatMap((op) => {
+      if (op.type === "insert_block" && reverted.type === "remove_block") return putBackAround(view(draft), state.schema, op, later) ?? [op];
       if (isPlain) return [op];
       if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];

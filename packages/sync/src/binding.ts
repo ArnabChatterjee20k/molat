@@ -1962,13 +1962,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           moveBack(op, { shared, segment }, former, boundary);
           order = keyAt(parent, indexOfShown(op.blockId) + 1);
         } else if (op.offset < segment.length || hasRoom(shared)) {
+          const cut = shared.segments.indexBefore(segment, op.offset, op.newBlockId, op.blockId);
+          // A name can be what makes the segment its own (see `claimantOf`). When that goes with the text, it gets another.
+          const isClaimLost = segment.boundary?.block !== op.blockId && !shared.segments.isNamedBefore(segment, cut, op.blockId);
           edit(
             shared,
             op.offset === segment.length
               ? // At the end: after the end marker, so typing at the end of the original stays there.
                 [{ retain: shared.segments.startOf(segment) + segment.size }, boundary, { insert: endEmbed }]
               : // Right before the text it takes, also where that was joined: the end markers there stay before it.
-                [{ retain: shared.segments.indexBefore(segment, op.offset, op.newBlockId, op.blockId) }, { insert: endEmbed }, boundary],
+                [{ retain: cut }, { insert: isClaimLost ? joinEmbed(op.blockId) : endEmbed }, boundary],
           );
           textPlace = { text: shared.key, token };
           // Sorts by its text: blocks split off one block stay in reading order. Its own key, the
