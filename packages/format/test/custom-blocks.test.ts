@@ -216,7 +216,7 @@ describe("custom blocks in Markdown", () => {
   });
 
   test("a block of a kind that is not an atom is never offered a line", () => {
-    const callout = defineBlock({ type: "callout", spec: { kind: "container", children: ["paragraph"] }, fromMarkdown: () => ({}), toMarkdown: () => "x" });
+    const callout = defineBlock({ type: "callout_box", spec: { kind: "container", children: ["paragraph"] }, fromMarkdown: () => ({}), toMarkdown: () => "x" });
     expect(unwrap(fromMarkdown("hello\n", customSchema, { blocks: [callout] })).blocks[0]!.type).toBe("paragraph");
   });
 });

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { exportPptx } from "../src/index.ts";
 import { parseXml, type XmlElement } from "../src/xml.ts";
-import { bold, code, doc, h, hardBreak, highlight, hr, image, italic, link, p, pngBytes, pngDataUrl, strike, sub, sup, text, underline, unzipText } from "./kit.ts";
+import { bold, code, doc, h, hardBreak, highlight, hr, image, italic, li, link, p, pngBytes, pngDataUrl, strike, sub, sup, text, ul, underline, unzipText } from "./kit.ts";
 
 const notes = (...children: Block[]): Block => ({ id: `n${Math.random()}`, type: "notes", children });
 const item = (...children: Block[]): Block => ({ id: `i${Math.random()}`, type: "list_item", children });
@@ -83,6 +83,13 @@ describe("PPTX export", () => {
   it("splits at H2 too with headingLevel 2", async () => {
     const parts = unzipText(await exportPptx(doc(h(1, text("A")), h(2, text("B")), p(text("b"))), { headingLevel: 2 }));
     expect(paragraphs(slidePart(parts, 2))).toEqual(["B", "b"]);
+  });
+
+  it("writes a callout as its tone in words above its blocks", async () => {
+    const callout: Block = { id: "c", type: "callout", attrs: { tone: "caution" }, children: [p(text("Hot")), ul(li(p(text("very"))))] };
+    const slide = slidePart(unzipText(await exportPptx(doc(callout, p(text("after"))))), 1);
+    expect(paragraphs(slide)).toEqual(["Caution", "Hot", "very", "after"]);
+    expect(slide).toMatch(/<a:rPr[^>]* b="1"[^>]*\/?>(?:(?!<a:t>).)*<a:t>Caution<\/a:t>/s);
   });
 
   it("puts the heading in the title placeholder", async () => {
@@ -297,7 +304,10 @@ describe("PPTX export", () => {
     };
     const file = await timed("deeply nested", { blocks: [nested] });
     await timed("large", { blocks: many });
-    const slide = slidePart(unzipText(file), 1);
+    // The text goes on over as many slides as it needs.
+    const parts = unzipText(file);
+    const count = Object.keys(parts).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).length;
+    const slide = Array.from({ length: count }, (_, i) => slidePart(parts, i + 1)).join("");
     // Indents stop growing at PowerPoint's nine levels.
     for (const match of slide.matchAll(/marL="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(342900 * 9);
     for (const match of slide.matchAll(/lvl="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(8);

@@ -1,5 +1,6 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { renderCallout } from "./callout.ts";
 import type { AuthorNames } from "./author-names.ts";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { shownText, textPreview } from "./shown-text.ts";
@@ -111,6 +112,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   paragraph: (_b, d) => ({ dom: element(d, "p") }),
   heading: (b, d) => ({ dom: element(d, `h${headingLevel(b.attrs)}`) }),
   blockquote: (_b, d) => ({ dom: element(d, "blockquote") }),
+  callout: renderCallout,
   bullet_list: (_b, d) => ({ dom: element(d, "ul") }),
   ordered_list: (b, d) => {
     const ol = element(d, "ol");
@@ -492,6 +494,11 @@ export class BlockTree {
 
   get(id: BlockId): RenderedBlock | undefined {
     return this.#rendered.get(id);
+  }
+
+  /** Whether a block is shown only as a placeholder with its type, because nothing here knows how to draw it. */
+  isShownAsUnknown(block: Block): boolean {
+    return isUnknownBlock(block, this.#renderers, this.#schema);
   }
 
   /** Whether some top-level blocks are not drawn yet. */

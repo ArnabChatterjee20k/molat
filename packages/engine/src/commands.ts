@@ -73,7 +73,7 @@ import {
   reviewSpans,
   withoutSuggestionMarks,
 } from "./review.ts";
-import type { ReviewSpan, SuggestedBlock } from "./review.ts";
+import type { ReviewSpan, SuggestedBlock, TextRange } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import {
@@ -109,6 +109,8 @@ import {
   keepText,
   keptTextNear,
   liftOut,
+  MAX_BLOCK_WORK,
+  markAsNew,
   notNewIn,
   otherInsertionIn,
   putBack,
@@ -117,6 +119,9 @@ import {
   startRangeDeletion,
   suggestionUnsupported,
 } from "./suggest.ts";
+import { KeptSince } from "./kept-since.ts";
+import type { TextRange as KeptRange } from "./kept-since.ts";
+import type { BlockWithSuggestion } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
@@ -133,6 +138,11 @@ import { TextOrigin } from "./text-origin.ts";
 /** Arguments of every built-in command. */
 export interface CommandArgs {
   insertText: { readonly text: string };
+  /**
+   * Puts `text` (one line, or empty to delete) in place of each range, in one undo step. The new text takes the
+   * formatting of the first character it replaces, and a range that holds `text` already stays as it is. The ranges are text only and don't overlap, such as those `findText` finds.
+   */
+  replaceText: { readonly ranges: readonly TextRange[]; readonly text: string };
   deleteBackward: undefined;
   deleteForward: undefined;
   deleteSelection: undefined;
@@ -145,7 +155,11 @@ export interface CommandArgs {
   removeMark: { readonly type: string; readonly attrs?: Attrs };
   setBlockType: { readonly type: string; readonly attrs?: Attrs };
   toggleList: { readonly type: string };
-  toggleContainer: { readonly type: string };
+  /**
+   * Puts the selected blocks in a container of `type` with `attrs`, or takes them out of the one they are in. When they are
+   * in one with other `attrs`, sets those instead. With `containerId`, acts on that container: sets its attrs, or takes everything out of it.
+   */
+  toggleContainer: { readonly type: string; readonly attrs?: Attrs; readonly containerId?: BlockId };
   /** Ticks or unticks the to-do items of the selection, or `blockId`. Ticks all of them unless all are ticked. */
   toggleChecked: { readonly blockId?: BlockId } | undefined;
   indent: undefined;
@@ -1358,6 +1372,51 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   setCaret(d, point);
 }
 
+/** How much work one replaceText may do, about a second: ranges times the runs of the block they are in. */
+const REPLACE_WORK_LIMIT = 20_000_000;
+/** How many characters cost as much to go over as one run does. */
+const CHARACTERS_PER_RUN = 50;
+
+function replaceTextCommand(d: Draft, args: Record<string, unknown>): void {
+  const { ranges, text } = args;
+  if (typeof text !== "string" || /[\r\n]/.test(text)) return badArgs("replaceText", "text must be a string without line breaks.", 'Pass { text: "..." }, or an empty string to delete the ranges.');
+  if (!Array.isArray(ranges) || ranges.length === 0) return badArgs("replaceText", "ranges must be a non-empty list.", "Pass { ranges: [{ blockId, from, to }, ...] }, as findText returns them.");
+  const byBlock = new Map<BlockId, TextRange[]>();
+  for (const range of ranges as unknown[]) {
+    const { blockId, from, to } = (typeof range === "object" && range !== null ? range : {}) as Partial<TextRange>;
+    if (typeof blockId !== "string" || !Number.isInteger(from) || !Number.isInteger(to) || from! < 0 || to! <= from!) return badArgs("replaceText", "each range is { blockId, from, to } with to after from.", "Pass ranges as findText returns them.");
+    const inBlock = byBlock.get(blockId);
+    if (inBlock) inBlock.push(range as TextRange);
+    else byBlock.set(blockId, [range as TextRange]);
+  }
+  let work = 0;
+  for (const [blockId, inBlock] of byBlock) {
+    const content = block(d, blockId).content ?? [];
+    // While suggesting, each replacement leaves two more runs in the block than there were.
+    const runs = content.length + (d.suggest ? 2 * inBlock.length : 0);
+    work += inBlock.length * (runs + contentLength(content) / CHARACTERS_PER_RUN);
+  }
+  if (work > REPLACE_WORK_LIMIT) return abort("too_complex", `This would replace ${ranges.length} ranges in long blocks, more than one command does at once.`, "Replace fewer ranges at a time.");
+  for (const [blockId, inBlock] of byBlock) {
+    const target = block(d, blockId);
+    if (!target.content || specOf(d, target.type)?.kind !== "text") return notApplicable("Only text in a text block can be replaced.");
+    const covered = contentText(target.content);
+    // From the last to the first, so the offsets of those still to replace stay right.
+    inBlock.sort((a, b) => b.from - a.from);
+    for (const [i, { from, to }] of inBlock.entries()) {
+      if (to > (inBlock[i - 1]?.from ?? covered.length)) return badArgs("replaceText", "the ranges overlap or go past the end of a block.", "Find the text again in the current document.");
+      if (splitsPair(covered, from) || splitsPair(covered, to) || covered.slice(from, to).includes("\uFFFC")) return badArgs("replaceText", "a range covers something that is not text, or part of a character.", "Pass ranges as findText returns them.");
+      if (covered.slice(from, to) === text) continue;
+      const marks = withoutSuggestionMarks(inlineAt(target.content, from)?.marks ?? []);
+      step(d, { type: "remove_inline", blockId, offset: from, length: to - from });
+      if (text.length === 0) continue;
+      // A suggested deletion leaves the text in place: its replacement goes after it.
+      const offset = d.suggest ? to - d.suggest.removedCount : from;
+      step(d, { type: "insert_inline", blockId, offset, inlines: [marks.length > 0 ? { text, marks } : { text }] });
+    }
+  }
+}
+
 const textRun = (text: string, marks: readonly Mark[]): Inline => (marks.length > 0 ? { text, marks } : { text });
 
 /**
@@ -1888,6 +1947,12 @@ function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[], repl
   }
 }
 
+/** Whether a block has these attrs, its defaults counted. */
+function hasAttrs(d: Draft, target: Block, attrs: Attrs): boolean {
+  const spec = specOf(d, target.type);
+  return Object.entries(attrs).every(([key, value]) => attrsEqual({ v: ownValue(target.attrs, key) ?? ownValue(spec?.attrs, key)?.default ?? null }, { v: value }));
+}
+
 function canHold(d: Draft, containerId: BlockId | null, type: string): boolean {
   if (containerId === null) return d.state.schema.topLevel.has(type);
   return specOf(d, shellOf(view(d), containerId)!.type)?.children?.includes(type) ?? false;
@@ -1904,12 +1969,31 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   if (typeof type !== "string" || !types.includes(type)) {
     return badArgs("toggleContainer", `${JSON.stringify(type)} is not a container type it can wrap blocks in.`, `Use one of: ${types.join(", ")}. Lists use toggleList.`);
   }
-  const ids = selectedBlocks(d).filter((id) => isKept(d, id));
+  const attrs = args.attrs;
+  if (attrs !== undefined && (typeof attrs !== "object" || attrs === null || Array.isArray(attrs))) {
+    return badArgs("toggleContainer", "attrs must be an object.", 'Pass { type, attrs: { ... } }, or leave attrs out.');
+  }
+  const containerId = args.containerId;
+  if (containerId !== undefined && (typeof containerId !== "string" || blockOf(view(d), containerId)?.type !== type || !isKept(d, containerId))) {
+    return badArgs("toggleContainer", `containerId must be the id of a ${type}.`, "Pass the id of a container of that type in the document, or leave it out.");
+  }
+  const ids = containerId !== undefined ? [containerId] : selectedBlocks(d).filter((id) => isKept(d, id));
   if (ids.length === 0) return notApplicable("No block is selected.");
-  refuseJoinedElsewhere(d, ids);
+  // Every block in it is suggested to go elsewhere: it goes too once that is accepted.
+  if (containerId !== undefined && keptChildren(d, block(d, containerId)).length === 0) return notApplicable(`The ${type} holds nothing any more.`);
+  refuseJoinedElsewhere(d, containerId === undefined ? ids : keptChildren(d, block(d, containerId)).map((child) => child.id));
   const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
   const replaced = new Map<BlockId, BlockId[]>();
   const owners = ids.map((id) => nearestOfType(d, id, type));
+  if (attrs !== undefined && owners.every((owner) => owner !== null)) {
+    const changing = [...new Set(owners as BlockId[])].filter((id) => !hasAttrs(d, block(d, id), attrs as Attrs));
+    if (changing.length > 0) {
+      for (const id of changing) step(d, { type: "set_block", blockId: id, attrs: { ...block(d, id).attrs, ...(attrs as Attrs) } });
+      return;
+    }
+    // Asked for by id, the container is to have these attrs, and does.
+    if (containerId !== undefined) return;
+  }
   if (owners.every((owner) => owner !== null)) {
     // A container inside another one being lifted moves out with it, so each block leaves one level:
     // group the blocks by the outermost lifted container they are in, and lift each group once.
@@ -1945,7 +2029,7 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
     const { start, end } = childRange(d, container, ids);
     const wrapped = siblingsOf(view(d), container).slice(start, end + 1).filter((child) => !(d.suggest && isGone(child)));
     const wrapperId = newBlockId(d);
-    step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, children: [] } });
+    step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, ...(attrs === undefined ? {} : { attrs: attrs as Attrs }), children: [] } });
     let index = 0;
     for (const child of wrapped) {
       // Only a plain container of the same type merges in; one with attrs or unknown fields stays nested.
@@ -2183,14 +2267,22 @@ function reviewIdsArg(command: string, args: Record<string, unknown>): string[] 
   return [...new Set(ids)];
 }
 
-/** How much work one review command may do: ops times the runs in the block each op changes. */
-const REVIEW_WORK_LIMIT = 1_000_000;
+/** Most ranges one review command changes in one block. Each is its own edit. */
+const MAX_REVIEW_EDITS_PER_BLOCK = 5000;
 
-/** Refuses a review command whose ops would cost more than REVIEW_WORK_LIMIT, so many marks in one long block can't stall it. */
+/** Most ranges one review command changes in the whole document. */
+const MAX_REVIEW_EDITS = 200_000;
+
+/** Refuses a review command that would change more ranges than one command does at once, so a document full of marks can't stall it. */
 function checkReviewWork(d: Draft, opsPerBlock: ReadonlyMap<BlockId, number>, fix: string): void {
-  let work = 0;
-  for (const [blockId, ops] of opsPerBlock) work += ops * Math.max(1, block(d, blockId).content?.length ?? 0);
-  if (work > REVIEW_WORK_LIMIT) abort("too_complex", `This change would edit ${[...opsPerBlock.values()].reduce((a, b) => a + b, 0)} separate ranges in long blocks, more than one command does at once.`, fix);
+  let edits = 0;
+  for (const [blockId, ops] of opsPerBlock) {
+    if (ops > MAX_REVIEW_EDITS_PER_BLOCK || ops * (block(d, blockId).content?.length ?? 0) > MAX_BLOCK_WORK) {
+      abort("too_complex", `This change would edit ${ops} separate ranges in block "${blockId}", more than one command does in a block this long.`, fix, { blockId });
+    }
+    edits += ops;
+  }
+  if (edits > MAX_REVIEW_EDITS) abort("too_complex", `This change would edit ${edits} separate ranges, more than the ${MAX_REVIEW_EDITS} one command does.`, fix);
 }
 
 /**
@@ -2260,7 +2352,7 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
 function keepAcceptedText(d: Draft, blockId: BlockId, resolving: ReadonlySet<string>): void {
   const inserted = insertedAround(d, blockId);
   if (!inserted || resolving.has(inserted.suggestion!.suggestion)) return;
-  const kept = keepText(d, blockId, inserted, 0, 0);
+  const kept = keepText(d, blockId, inserted, []);
   if (!kept.ok) throw new Abort(kept.error);
 }
 
@@ -2704,6 +2796,7 @@ type CommandBody = (d: Draft, args: Record<string, unknown>) => void;
 
 const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, CommandBody> = {
   insertText: insertTextCommand,
+  replaceText: replaceTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
   deleteSelection: (d: Draft) => deleteSelectionCommand(d),
@@ -2782,15 +2875,23 @@ function replayUnmapped(
 ): Result<AppliedTransaction> {
   const draft = startDraft(state, actor);
   draft.origin = "restore";
-  const mirrors: number[] = [];
+  const mirrors: (number | undefined)[] = [];
+  const undone: ChainLink[] = [];
   for (let i = own.length - 1; i >= 0; i--) {
     const inverse = invertOperation(own[i]!.applied.op);
     if (!inverse.ok) return conflict(inverse.error);
     for (const op of inverse.value) {
       const applied = addOperation(draft, op);
       if (!applied.ok) return conflict(applied.error);
+      undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
       mirrors.push(own[i]!.id);
     }
+  }
+  if (later.length > 0) {
+    const held = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => holdKeptAgain(draft, own, later, undone));
+    if (!held) return tooComplex(conflict);
+    if (!held.ok) return conflict(held.error);
+    for (const _ of held.value) mirrors.push(undefined);
   }
   // The step and its inverses cancel out, so the selection before the step only needs to follow
   // the later edits. Only recoveries for later links that are themselves undone or redone later on
@@ -2818,9 +2919,10 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
 
   const own = logRange(history, step.start, step.end);
   const logged = logRange(history, step.end);
-  if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, logged, conflict);
   // Steps undone and redone since are as if they never happened. Mapped around, each would cost more the more there are (#833).
+  // The caret goes around the same changes on every path, or it could end up beside different text (#1100).
   const later = withoutCancelled(logged, false);
+  if (path === "auto" && !isAffectedByLater(own, logged)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
   if (path === "mapped") return replayThrough(state, actor, mode, options, step, own, later, conflict, path);
   if (path === "shortened") return replayThrough(state, actor, mode, options, step, own, withoutCancelled(later, true), conflict, "auto");
   const isLong = later.reduce((count, link) => count + (link.mirror === undefined ? 0 : 1), 0) > MAPPED_RETURNS_LIMIT;
@@ -3122,7 +3224,7 @@ export function replayAroundLater(
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
   if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
-  const held = holdKeptAgain(draft, undone.map((link) => link.applied.op));
+  const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
     undone.push({ id: state.history.length + undone.length, applied });
@@ -3469,38 +3571,82 @@ function emptiedBy(op: Operation): BlockId | null {
 }
 
 /**
- * Taking a step back can leave a suggested quote or list for what others put in it, but no longer
- * say that it `holdsKept`: rejecting the suggestion would then remove their blocks too. Says so again
- * where it does, and which blocks are new with it. Returns the ops that took.
+ * Taking a step back can make a block a suggestion again (undoing an accept or a rejection), or leave one that no longer says that
+ * it `holdsKept`. Rejecting it would then remove what others wrote, put or accepted in it since, and
+ * what was there before the step. Keeps that apart from the suggestion, as a direct edit in it does. Returns the ops that took.
  */
-function holdKeptAgain(draft: Draft, undone: readonly Operation[]): Result<AppliedOperation[]> {
-  const applied: AppliedOperation[] = [];
-  const unmarked = new Map<BlockId, BlockSuggestion>();
-  const noLongerHolding: BlockId[] = [];
-  for (const op of undone) {
-    const was = op.type === "set_block" && op.suggestion !== undefined ? op.previous?.suggestion : undefined;
-    if (op.type !== "set_block" || was?.kind !== "insert") continue;
-    if (op.suggestion === null) unmarked.set(op.blockId, was);
-    else if (was.holdsKept && !op.suggestion?.holdsKept) noLongerHolding.push(op.blockId);
+function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly ChainLink[], undone: readonly ChainLink[]): Result<AppliedOperation[]> {
+  const again = new Set<BlockId>();
+  const suggestions = new Set<string>();
+  const look = (block: BlockWithSuggestion | undefined) => {
+    if (block?.suggestion?.kind !== "insert") return;
+    again.add(block.id);
+    suggestions.add(block.suggestion.suggestion);
+  };
+  for (const { applied: { op } } of undone) {
+    if (op.type === "set_block" && op.suggestion !== undefined) look(peekBlock(view(draft), op.blockId));
+    else if (op.type === "insert_block") for (const id of subtreeIds(op.block, new Set())) look(peekBlock(view(draft), id));
+    // Others can have written in what goes back there since.
+    else if (op.type === "merge_block") look(insertedAround(draft, op.intoBlockId));
+    else if (op.type === "move_block") look(insertedAround(draft, op.blockId));
   }
-  // From the inside out: what one holds is in those around it too.
-  const aroundHolding = new Set<BlockId>();
-  for (const id of noLongerHolding.reverse()) {
-    const container = peekBlock(view(draft), id);
-    const insert = container?.suggestion;
-    if (!container || insert?.kind !== "insert" || insert.holdsKept) continue;
-    const isNew = (block: Block) => block.suggestion === undefined && unmarked.get(block.id)?.suggestion === insert.suggestion;
-    const others = notNewIn(draft, { ...container, suggestion: { ...insert, holdsKept: true } });
-    if (!aroundHolding.has(id) && others.every(isNew)) continue;
-    const marks = others.filter(isNew).map((block): Operation => ({ type: "set_block", blockId: block.id, suggestion: unmarked.get(block.id)! }));
-    for (const op of [...marks, { type: "set_block", blockId: id, suggestion: { ...insert, holdsKept: true } } satisfies Operation]) {
-      const result = addOperation(draft, op);
-      if (!result.ok) return result;
-      applied.push(result.value);
+  if (again.size === 0) return ok([]);
+  const before = startDraft(draft.state, draft.actor);
+  const since = new KeptSince(own, later, undone, suggestions, (id) => suggestions.has(insertedAround(before, id)?.suggestion!.suggestion ?? ""), (id) => placeOf(view(draft), id)?.parentId ?? null);
+  const keptBlocks = new Set<BlockId>();
+  // New ones that were put into something that is kept, with the suggested block they are new with.
+  const newInKept = new Map<BlockId, BlockId>();
+  const keptTexts = new Map<BlockId, KeptRange[]>();
+  for (const id of again) {
+    const container = peekBlock(view(draft), id)!;
+    const stack = [{ block: container as Block, isInKept: false }];
+    for (let next = stack.pop(); next; next = stack.pop()) {
+      const { block } = next;
+      let { isInKept } = next;
+      if (block !== container) {
+        const kind = block.suggestion?.kind;
+        // Whatever is suggested on its own in there is told apart already.
+        if (kind === "insert" || kind === "move" || kind === "split") continue;
+        const isNew = since.isNewWith(block.id, id);
+        if (!isNew && !isInKept) keptBlocks.add(block.id);
+        else if (isNew && isInKept) newInKept.set(block.id, id);
+        isInKept = !isNew;
+      }
+      if (!block.content) {
+        if (!block.suggestion?.holdsKept) for (const child of block.children ?? []) stack.push({ block: child, isInKept });
+      } else if (!isInKept) keptTexts.set(block.id, since.keptText(block, id));
     }
-    for (let parentId = placeOf(view(draft), id)!.parentId; parentId !== null && !aroundHolding.has(parentId); parentId = placeOf(view(draft), parentId)!.parentId) aroundHolding.add(parentId);
   }
-  return ok(applied);
+  const count = draft.run.applied.length;
+  for (const [id, container] of newInKept) {
+    const marked = markAsNew(draft, [peekBlock(view(draft), id)!], peekBlock(view(draft), container)!.suggestion!, (blockId) => keptBlocks.has(blockId));
+    if (!marked.ok) return marked;
+  }
+  for (const id of keptBlocks) {
+    const held = holdKept(draft, placeOf(view(draft), id)!.parentId, (blockId) => keptBlocks.has(blockId));
+    if (!held.ok) return held;
+  }
+  for (const [id, ranges] of keptTexts) {
+    const inserted = insertedAround(draft, id);
+    // Text that is a suggestion itself stays one.
+    if (!inserted || !hasPlainText(peekBlock(view(draft), id)!, ranges)) continue;
+    const kept = keepText(draft, id, inserted, ranges);
+    if (!kept.ok) return kept;
+  }
+  return ok(draft.run.applied.slice(count));
+}
+
+/** Whether any text at `ranges` (in order) isn't marked as inserted. */
+function hasPlainText(line: Block, ranges: readonly KeptRange[]): boolean {
+  let at = 0;
+  let next = 0;
+  for (const inline of line.content ?? []) {
+    const end = at + inlineLength(inline);
+    while (next < ranges.length && ranges[next]!.to <= at) next++;
+    if (next < ranges.length && ranges[next]!.from < end && !inline.marks?.some((mark) => mark.type === INSERTION_MARK)) return true;
+    at = end;
+  }
+  return false;
 }
 
 /** How many texts of a step that weren't found are looked for in the document. */
@@ -3655,7 +3801,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     undone.push({ id: history.length + undone.length, applied: applied.value });
     mirrors.push(undefined);
   }
-  const held = holdKeptAgain(draft, undone.map((link) => link.applied.op));
+  const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
     undone.push({ id: history.length + undone.length, applied });
@@ -3787,9 +3933,7 @@ export function isActive(state: EditorState, name: string, attrs?: Attrs): boole
     while (current !== null) {
       const b = block(d, current);
       if (b.type === name) {
-        const spec = specOf(d, b.type);
-        const matches = Object.entries(attrs ?? {}).every(([key, value]) => attrsEqual({ v: ownValue(b.attrs, key) ?? ownValue(spec?.attrs, key)?.default ?? null }, { v: value }));
-        if (matches) return true;
+        if (hasAttrs(d, b, attrs ?? {})) return true;
       }
       current = parentOf(d, current);
     }

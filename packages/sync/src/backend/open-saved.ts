@@ -1,8 +1,8 @@
 // Save and load, no realtime: an editor on a DocumentStore. The rules it follows are in docs/backend/document-store.md.
 import { BackendError, defaultTimeoutMs, isBackendError, recoveryFor, type Backend } from "@molat/backend";
 import { createEditor, type Doc, type Editor } from "@molat/engine";
-import { dropUnsavedText, keepUnsavedText, readUnsavedText, type UnsavedText, type UnsavedTextPlace } from "@molat/offline";
 import { answerWithin, backendErrorOf, DocumentError } from "./document-error.ts";
+import { openKeptText, type KeptText, type UnsavedEdits } from "./kept-text.ts";
 import { localDatabaseName } from "./local-database.ts";
 import { emptyDocument } from "./starter.ts";
 
@@ -21,6 +21,7 @@ export interface SavedOptions {
  */
 export type SaveStatus = "saved" | "unsaved" | "waiting" | "stopped";
 
+/** While it is open, edits that aren't saved are also kept in this browser, and come back when a page went away with them. */
 export interface SavedDocument {
   readonly kind: "saved";
   readonly editor: Editor;
@@ -43,22 +44,16 @@ export interface SavedDocument {
   discard(): Promise<void>;
   /**
    * Saves what isn't saved yet, then stops. When that fails, or takes longer than 10 s, it keeps the edits in this
-   * browser if it can, where opening the document finds and saves them, and rejects with a `DocumentError`.
+   * browser if it can, where opening the document finds and saves them, and rejects with a `DocumentError`. That is
+   * the document opened here, also when a conflict moved the edits to a draft.
    */
   close(): Promise<void>;
-}
-
-/** What is kept in the browser: the text, the version it is based on, and an older text the backend may have by now. */
-interface KeptDocument {
-  readonly doc: Doc;
-  readonly version: string | null;
-  readonly unanswered: Doc | null;
 }
 
 /** How long after a save was refused for lack of access it is tried again. */
 const retryAccessMs = 30_000;
 
-/** The saves going on, per user and document: opening a document again waits for them, so it loads what they store. */
+/** The saves and closings going on, per user and document: opening it again waits for them, so it loads what they store. */
 const running = new Map<string, Set<Promise<void>>>();
 
 function track(key: string, work: Promise<void>): Promise<void> {
@@ -76,34 +71,54 @@ const isSameDoc = (left: Doc, right: Doc): boolean => JSON.stringify(left) === J
 
 const answer = <T>(call: Promise<T>): Promise<T> => answerWithin(defaultTimeoutMs, call);
 
-export async function openSaved(backend: Backend, documentId: string, options: SavedOptions = {}): Promise<SavedDocument> {
+/** The last opening, per user and document. One at a time, so two at once don't share out the document and its kept text. */
+const openings = new Map<string, Promise<unknown>>();
+
+export function openSaved(backend: Backend, documentId: string, options: SavedOptions = {}): Promise<SavedDocument> {
+  const runningKey = JSON.stringify([localDatabaseName(backend.identity.actor), documentId]);
+  const opening = Promise.resolve(openings.get(runningKey)).then(async () => {
+    while (running.has(runningKey)) await Promise.allSettled(running.get(runningKey)!);
+    return openInTurn(backend, documentId, options, runningKey);
+  });
+  const done = opening
+    .catch(() => {})
+    .then(() => {
+      if (openings.get(runningKey) === done) openings.delete(runningKey);
+    });
+  openings.set(runningKey, done);
+  return opening;
+}
+
+async function openInTurn(backend: Backend, documentId: string, options: SavedOptions, runningKey: string): Promise<SavedDocument> {
   const store = backend.documents;
   if (!store) throw new TypeError("openSaved needs backend.documents");
   const saveAfterMs = options.saveAfterMs ?? 1000;
   const { actor } = backend.identity;
   const databaseName = localDatabaseName(actor);
-  const place: UnsavedTextPlace = { documentId, databaseName };
-  const runningKey = JSON.stringify([databaseName, documentId]);
-  await Promise.allSettled(running.get(runningKey) ?? []);
   const loaded = await answer(store.load(documentId));
   const isLoadedReadOnly = loaded?.isReadOnly === true;
   let isReadOnly = isLoadedReadOnly;
 
-  // Text a visit before this one couldn't save. A reader can't save it either, so it stays where it is.
-  let kept: { readonly place: UnsavedTextPlace; readonly key: UnsavedText["key"] } | null = null;
-  const restored = isLoadedReadOnly ? null : await restore();
-  const editor = restored?.editor ?? createEditor({ doc: loaded?.doc ?? options.starter ?? emptyDocument, actor });
+  const loadedEditor = createEditor({ doc: loaded?.doc ?? options.starter ?? emptyDocument, actor });
+  // A reader can't save the text an earlier visit left, so it stays where it is.
+  const kept: KeptText | null = isLoadedReadOnly ? null : await openKeptText(documentId, databaseName, unsavedEdits);
+  const restored = await kept?.takeOver((left: UnsavedEdits) => {
+    // Its save arrived after all.
+    if (loaded && isSameDoc(loaded.doc, left.doc)) return "saved";
+    return { ...left, editor: createEditor({ doc: left.doc, actor }) };
+  });
+  const editor = restored?.editor ?? loadedEditor;
   // Shows cells an outside merge hid. It is stored with the first edit.
   if (!isReadOnly) editor.repairTables();
 
   // Where saves go: this document, or after a conflict its draft.
-  let target: { documentId: string; version: string | null } = { documentId, version: restored ? restored.version : (loaded?.version ?? null) };
+  let target: { documentId: string; version: string | null } = restored?.target ?? { documentId, version: loaded?.version ?? null };
   let savedDoc: Doc | null = restored ? null : editor.doc;
   // Sent without an answer, so the backend may have it all the same: sent again until there is one, before newer edits.
   let unanswered: Doc | null = restored?.unanswered ?? null;
   let beingSent: Doc | null = null;
   let error: BackendError | null = null;
-  let conflict: { draftId: string | null } | null = null;
+  let conflict: { draftId: string | null } | null = target.documentId === documentId ? null : { draftId: target.documentId };
   let isClosed = false;
   let isDiscarded = false;
   let retries = 0;
@@ -115,26 +130,6 @@ export async function openSaved(backend: Backend, documentId: string, options: S
     for (const listener of [...listeners]) listener();
   };
 
-  async function restore(): Promise<{ editor: Editor; version: string | null; unanswered: Doc | null } | null> {
-    try {
-      const stored = await answer(readUnsavedText(place));
-      if (!stored) return null;
-      const { doc, version, unanswered } = JSON.parse(stored.text) as KeptDocument;
-      if (loaded && isSameDoc(loaded.doc, doc)) {
-        // Its save arrived after all.
-        await answer(dropUnsavedText(place, stored.key));
-        return null;
-      }
-      const editor = createEditor({ doc, actor });
-      kept = { place, key: stored.key };
-      return { editor, version, unanswered };
-    } catch (cause) {
-      // No storage here, or a text this version can't read: it stays, and the document opens without it.
-      if (typeof indexedDB === "object") console.warn("no unsaved text could be read from this browser", cause);
-      return null;
-    }
-  }
-
   function saveIn(ms: number): void {
     clearTimeout(timer);
     if (!isClosed) timer = setTimeout(() => void save(), ms);
@@ -142,6 +137,12 @@ export async function openSaved(backend: Backend, documentId: string, options: S
 
   /** Nothing is saved after a conflict without a draft, until the user chooses. */
   const isHeld = (): boolean => isDiscarded || isLoadedReadOnly || conflict?.draftId === null;
+
+  const hasUnsavedEdits = (): boolean => !isDiscarded && !isLoadedReadOnly && savedDoc !== editor.doc;
+
+  function unsavedEdits(): UnsavedEdits | null {
+    return hasUnsavedEdits() ? { doc: editor.doc, target, unanswered: unanswered ?? beingSent } : null;
+  }
 
   function isUnreached(): boolean {
     const recovery = error && recoveryFor(error.kind);
@@ -176,6 +177,8 @@ export async function openSaved(backend: Backend, documentId: string, options: S
     if (isClosed || isHeld() || savedDoc === editor.doc) return;
     const doc = unanswered ?? editor.doc;
     beingSent = doc;
+    // Kept as sent first: if the page goes away before the answer, the next visit knows this save may have arrived.
+    kept?.keepSoon(0);
     try {
       try {
         const { version } = await answer(store!.save(target.documentId, doc, target.version));
@@ -187,8 +190,10 @@ export async function openSaved(backend: Backend, documentId: string, options: S
       error = null;
       isReadOnly = false;
       retries = 0;
-      if (savedDoc === editor.doc) await dropKept();
-      else saveIn(saveAfterMs);
+      if (hasUnsavedEdits()) {
+        saveIn(saveAfterMs);
+        kept?.keepSoon(0);
+      } else await kept?.drop();
     } catch (cause) {
       error = isBackendError(cause) ? cause : new BackendError("invalid", "the save failed", { cause });
       unanswered = isUnreached() ? doc : null;
@@ -224,47 +229,29 @@ export async function openSaved(backend: Backend, documentId: string, options: S
     noteSaved(doc, draft.version);
   }
 
-  /** The backend has it, or the user gave it up. */
-  async function dropKept(): Promise<void> {
-    if (!kept) return;
-    const { place, key } = kept;
-    kept = null;
-    await answer(dropUnsavedText(place, key)).catch((cause: unknown) => console.warn("saved text is still kept in this browser", cause));
-  }
-
-  async function keepInBrowser(): Promise<boolean> {
-    const text = JSON.stringify({ doc: editor.doc, version: target.version, unanswered: unanswered ?? beingSent } satisfies KeptDocument);
-    const place: UnsavedTextPlace = { documentId: target.documentId, databaseName };
-    // A draft has a place of its own, so the text it came from isn't replaced by it.
-    const replaces = kept?.place.documentId === place.documentId ? kept.key : null;
-    try {
-      kept = { place, key: await answer(keepUnsavedText(place, text, replaces)) };
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   async function close(): Promise<void> {
     await answer(save()).catch(() => {});
     isClosed = true;
     clearTimeout(timer);
     stopListening();
     listeners.clear();
-    if (isDiscarded || isLoadedReadOnly || savedDoc === editor.doc) return;
+    if (!hasUnsavedEdits()) return void (await kept?.close());
     const reason = errorNow() ?? (conflict ? new DocumentError("conflict", "someone else saved this document first") : new DocumentError("offline", "the last save got no answer in time"));
-    throw new DocumentError(reason.code, reason.message, { cause: reason.cause, isKeptInBrowser: await keepInBrowser() });
+    throw new DocumentError(reason.code, reason.message, { cause: reason.cause, isKeptInBrowser: (await kept?.close()) ?? false });
   }
 
   const errorNow = (): DocumentError | null => error && backendErrorOf(error);
 
   const stopListening = editor.subscribe((change) => {
-    if (!change.docChanged || isHeld()) return;
+    if (!change.docChanged) return;
+    if (hasUnsavedEdits()) kept?.keepSoon();
+    if (isHeld()) return;
     // While a failed save waits, it takes this edit along.
     if (!isWaiting()) saveIn(saveAfterMs);
     notify();
   });
-  if (restored) saveIn(0);
+  // Now, so an opening after this one waits for it.
+  if (restored) void save();
 
   return {
     kind: "saved",
@@ -303,13 +290,14 @@ export async function openSaved(backend: Backend, documentId: string, options: S
     async discard() {
       isDiscarded = true;
       clearTimeout(timer);
+      const dropped = kept?.drop();
       await inTurn(async () => {
         clearTimeout(timer);
         savedDoc = editor.doc;
         unanswered = null;
         error = null;
         conflict = null;
-        await dropKept();
+        await dropped;
       });
     },
     close: () => (closing ??= track(runningKey, close())),

@@ -154,7 +154,7 @@ function drawCell(piece: PieceParts, cell: OpenCell, bottom: number, end: number
         x2: bar.x,
         y2: dy + fragment.height,
         width: 2.5,
-        color: colors.quoteBar,
+        color: bar.color,
         isArtifact: true,
       };
       piece.layers.push({ node: null, paints: [barPaint] });

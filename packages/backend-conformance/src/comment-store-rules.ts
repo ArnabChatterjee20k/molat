@@ -112,18 +112,22 @@ async function expectNothingStored(store: CommentStore, documentId: string, thre
 
 const capsStrings: CommentRule = {
   id: "caps",
-  title: "a body or quote over its cap is refused with too-large and not stored; one at the cap is stored; an empty body is invalid",
+  title: "a body, quote or block id over its cap is refused with too-large and not stored; one at the cap is stored; an empty body is invalid",
   async check(subject, context) {
     const store = await subject.open("editor");
     const documentId = context.documentId();
-    const { maxBodyChars, maxQuoteChars } = commentLimits;
+    const { maxBodyChars, maxQuoteChars, maxBlockIdChars } = commentLimits;
     await expectBackendError(store.create(documentId, anchor, "x".repeat(maxBodyChars + 1)), "too-large", "create with a body one over the cap", context.timeoutMs);
     await expectBackendError(store.create(documentId, { ...anchor, quote: "x".repeat(maxQuoteChars + 1) }, "body"), "too-large", "create with a quote one over the cap", context.timeoutMs);
+    await expectBackendError(store.create(documentId, { ...anchor, blockId: "x".repeat(maxBlockIdChars + 1) }, "body"), "too-large", "create with a block id one over the cap", context.timeoutMs);
     await expectBackendError(store.create(documentId, anchor, ""), "invalid", "create with an empty body", context.timeoutMs);
     await expectNothingStored(store, documentId, undefined, context, "a create over a cap or with an empty body");
 
-    const atCap = await succeeds(store.create(documentId, { ...anchor, quote: "q".repeat(maxQuoteChars) }, "b".repeat(maxBodyChars)), "create at the caps", context.timeoutMs);
-    expectThat(atCap.comments[0]!.body.length === maxBodyChars && atCap.anchor.quote.length === maxQuoteChars, "a body and a quote exactly at their caps were not stored whole");
+    const atCap = await succeeds(store.create(documentId, { quote: "q".repeat(maxQuoteChars), blockId: "i".repeat(maxBlockIdChars) }, "b".repeat(maxBodyChars)), "create at the caps", context.timeoutMs);
+    expectThat(
+      atCap.comments[0]!.body.length === maxBodyChars && atCap.anchor.quote.length === maxQuoteChars && atCap.anchor.blockId.length === maxBlockIdChars,
+      "a body, a quote and a block id exactly at their caps were not stored whole",
+    );
     await expectBackendError(store.reply(atCap.id, "x".repeat(maxBodyChars + 1)), "too-large", "reply with a body one over the cap", context.timeoutMs);
     await expectBackendError(store.reply(atCap.id, ""), "invalid", "reply with an empty body", context.timeoutMs);
     await expectNothingStored(store, documentId, atCap.id, context, "a reply over the cap or empty");
