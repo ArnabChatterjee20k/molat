@@ -364,8 +364,15 @@ export class MolatSuggestionCard extends EditorElement {
     const key = parts.map((part) => part.outerHTML).join("");
     if (this.#drawnKey === key && this.#body.getAttribute("data-suggestion") === suggestion.id) return;
     this.#drawnKey = key;
+    // The same suggestion drawn again, as when its author's name arrives: the focus stays on the button it was on.
+    const focused = (this.getRootNode() as Document | ShadowRoot).activeElement;
+    const isSame = this.#body.getAttribute("data-suggestion") === suggestion.id;
+    const buttonLike = isSame && focused?.tagName === "BUTTON" && this.#body.contains(focused) ? focused : null;
     this.#body.setAttribute("data-suggestion", suggestion.id);
     this.#body.replaceChildren(...parts);
+    if (!buttonLike) return;
+    const label = buttonLike.getAttribute("aria-label");
+    [...this.#body.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label)?.focus({ preventScroll: true });
   }
 
   #onClick(event: Event): void {

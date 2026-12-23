@@ -7,9 +7,14 @@ export type AuthorNames = (author: Actor) => string | null | undefined;
 /** Longest author name shown; longer names end in an ellipsis. */
 const MAX_NAME_LENGTH = 80;
 
+/** What a joiner (U+200C, U+200D) can stand between: letters of scripts that use it, marks and emoji. */
+const JOINED = String.raw`[\p{M}\p{Script_Extensions=Arabic}\p{Script_Extensions=Mongolian}\p{Extended_Pictographic}\p{Emoji_Modifier}]`;
+/** Line breaks, control and direction characters, and joiners that join nothing. */
+const UNSHOWN = new RegExp(String.raw`(?:[^\P{C}\p{Cs}\p{Co}\p{Cn}\u200c\u200d]|\s|(?<!${JOINED})[\u200c\u200d]|[\u200c\u200d](?![\p{L}\p{M}\p{Extended_Pictographic}]))+`, "gu");
+
 function cleaned(text: string): string {
   // Cut before cleaning so the work stays linear in the cap, not in the input.
-  const line = text.slice(0, MAX_NAME_LENGTH * 2).replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  const line = text.slice(0, MAX_NAME_LENGTH * 2).replace(UNSHOWN, " ").trim();
   const letters = Array.from(line);
   return letters.length > MAX_NAME_LENGTH ? `${letters.slice(0, MAX_NAME_LENGTH - 1).join("").trimEnd()}…` : line;
 }

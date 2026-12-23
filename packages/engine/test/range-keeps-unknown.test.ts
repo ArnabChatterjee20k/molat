@@ -58,6 +58,7 @@ const commands: [string, Record<string, unknown> | undefined][] = [
   ["deleteForward", undefined],
   ["deleteSelection", undefined],
   ["insertContent", { blocks: [{ id: "pasted", type: "paragraph", content: [{ text: "x" }] }] }],
+  ["insertContent", { blocks: [{ id: "a", type: "paragraph", content: [{ text: "A" }] }, { id: "b", type: "heading", attrs: { level: 2 }, content: [{ text: "B" }] }] }],
   ["insertTable", undefined],
 ];
 
@@ -66,7 +67,8 @@ describe("a text range across a block of unknown type", () => {
   const across = range(point("p1", 1), point("p2", 1));
 
   for (const [name, args] of commands) {
-    it(`${name} deletes the text on both sides and keeps the block between`, () => {
+    const blockCount = Array.isArray(args?.blocks) ? ` (blocks: ${args.blocks.length})` : "";
+    it(`${name}${blockCount} deletes the text on both sides and keeps the block between`, () => {
       const editor = createEditor({ doc: { blocks: blocks() }, selection: across });
       expect(outcome(editor.run(name, args))).toBe("ok");
       const ids = editor.doc.blocks.map((b) => b.id);
@@ -88,6 +90,16 @@ describe("a text range across a block of unknown type", () => {
     expect(outcome(editor.run("insertText", { text: "x" }))).toBe("ok");
     expect(editor.doc.blocks).toEqual([p("p1", "ox"), callout(), p("p2", "wo")]);
     expect(editor.selection).toEqual(caret("p1", 2));
+  });
+
+  it("pasted paragraphs go between the start end and the block, with the caret after the last one", () => {
+    const editor = createEditor({ doc: { blocks: blocks() }, selection: across });
+    expect(outcome(editor.run("insertContent", { blocks: [p("a", "A"), p("b", "B")] }))).toBe("ok");
+    const pasted = editor.doc.blocks[1]!.id;
+    expect(editor.doc.blocks).toEqual([p("p1", "oA"), p(pasted, "B"), callout(), p("p2", "wo")]);
+    expect(editor.selection).toEqual(caret(pasted, 1));
+    expect(outcome(editor.run("undo"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks: blocks() });
   });
 
   it("a backward selection behaves the same", () => {

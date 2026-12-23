@@ -423,6 +423,19 @@ describe("accepting and rejecting from the keyboard", () => {
     expect(surface.contains(document.activeElement)).toBe(true);
   });
 
+  test("the focus stays on the card's button when the author's name arrives", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    const cardElement = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(element, cardElement);
+    element.controller = cardElement.controller = setup(8);
+    await settle();
+    element.view!.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true, cancelable: true }));
+    cardButton("reject").focus();
+    element.authorNames = (author) => (author.id === "ada" ? "Ada Lovelace" : null);
+    expect(card().textContent).toContain("Ada Lovelace");
+    expect(document.activeElement).toBe(cardButton("reject"));
+  });
+
   test("the caret the page shows counts, even before the model has caught up with a click", async () => {
     const element = document.createElement("molat-editor") as MolatEditor;
     document.body.append(element);
