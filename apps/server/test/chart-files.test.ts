@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import * as Y from "yjs";
 import { DATA_FILE_LIMITS } from "@molat/charts";
@@ -99,6 +99,22 @@ describe("charts with a data file in a slides download", { timeout: 60_000 }, ()
 });
 
 describe("publicChartFiles", () => {
+  it("gives all files of a deck five seconds together, because other downloads wait for it", async () => {
+    // The time is up at once here, and what was asked for is checked.
+    const limits: number[] = [];
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      limits.push(ms);
+      return AbortSignal.abort(new Error("late"));
+    });
+    try {
+      const load = publicChartFiles({ resolve: async () => ["127.0.0.1"], isAllowedAddress: () => true, ports: [port] });
+      for (const path of ["/a.csv", "/b.csv", "/c.csv"]) await expect(load({ url: at(path) }, { signal: never })).rejects.toMatchObject({ code: "data_unavailable" });
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(limits).toEqual([5_000]);
+  });
+
   const loadAt = (path: string) => publicChartFiles({ resolve: async () => ["127.0.0.1"], isAllowedAddress: () => true, ports: [port] })({ url: at(path) }, { signal: never });
 
   it("keeps the limits and checks of a data file, and accepts a host that names no type", async () => {

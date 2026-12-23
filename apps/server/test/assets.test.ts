@@ -651,6 +651,11 @@ describe("DELETE /assets/<documentId>/<name>", () => {
     expect((await fetch(base + old)).status).toBe(200);
   });
 
+  it("gives up on a storage that never answers, with 504", async () => {
+    const { base } = await start({ storage: { ...createMemoryAssetStorage(), remove: () => new Promise(() => {}) }, putTimeoutMs: 100 });
+    expect((await remove(base, await uploaded(base))).status).toBe(504);
+  });
+
   it("is not offered with a storage that can't delete", async () => {
     const { remove: _remove, ...storage } = createMemoryAssetStorage();
     const { base } = await start({ storage });
