@@ -318,9 +318,9 @@ editor.subscribe((change) =&gt; log(change.actor, change.transaction));</pre>
 <p class="code-file">agent.ts</p>
 <pre id="code-agent-text">import { blockHash, createEditor } from &quot;@molat/engine&quot;;
 
-const agent = { kind: &quot;agent&quot;, id: &quot;notes-bot&quot;, model: &quot;claude-opus-5-5&quot;, runId: &quot;r42&quot; };
+const agent = { kind: &quot;agent&quot;, id: &quot;notes-bot&quot;, model: &quot;claude-opus-5-5&quot;, runId: &quot;r42&quot; } as const;
 const editor = createEditor({ doc, actor: agent });
-const p1 = editor.doc.blocks.find((b) =&gt; b.id === &quot;p1&quot;);
+const p1 = editor.doc.blocks.find((b) =&gt; b.id === &quot;p1&quot;)!;
 
 const result = editor.apply({
   actor: agent,
