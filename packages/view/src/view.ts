@@ -179,7 +179,8 @@ export function mountView(element: HTMLElement, controller: EditorController, op
   return view;
 }
 
-const mountedViews = new WeakMap<EventTarget, View>();
+/** Shared by every copy of this package on the page. A change to what `takesPaste` asks of a view needs a new key. */
+const mountedViews = ((globalThis as Record<symbol, unknown>)[Symbol.for("@molat/view/mounted-views/1")] ??= new WeakMap()) as WeakMap<EventTarget, Pick<View, "takesPaste">>;
 
 /**
  * Whether the view that is `surface`, or is inside it, takes a paste in it as an edit of its own text. Not while an
@@ -187,7 +188,7 @@ const mountedViews = new WeakMap<EventTarget, View>();
  * For UI around the view that handles some pastes before it does.
  */
 export function takesPaste(surface: Element, event: Event): boolean {
-  let view: View | undefined;
+  let view: Pick<View, "takesPaste"> | undefined;
   // The outermost view, when a custom block has an editor of its own in it: that one is a control to this one.
   for (const target of event.composedPath()) {
     view = mountedViews.get(target) ?? view;

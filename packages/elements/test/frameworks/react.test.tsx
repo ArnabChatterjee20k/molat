@@ -189,6 +189,31 @@ describe("<molat-editor> in React 19", () => {
   });
 });
 
+describe("elements that fill themselves in before React hydrates", () => {
+  const drawsItself = { dangerouslySetInnerHTML: { __html: "" }, suppressHydrationWarning: true };
+  const hydrate = async (app: ReactNode): Promise<{ isKept: boolean; errors: unknown[] }> => {
+    const container = document.body.appendChild(document.createElement("div"));
+    container.innerHTML = renderToString(app);
+    const fromServer = container.firstElementChild!;
+    expect(fromServer.childElementCount).toBeGreaterThan(0);
+    const errors: unknown[] = [];
+    await act(async () => void roots.push(hydrateRoot(container, app, { onRecoverableError: (error) => errors.push(error) })));
+    return { isKept: container.firstElementChild === fromServer, errors };
+  };
+  const value = JSON.stringify(paragraph("hi"));
+
+  it("are left alone with the two props docs/frameworks.md gives them", async () => {
+    expect(await hydrate(<molat-toolbar {...drawsItself} />)).toEqual({ isKept: true, errors: [] });
+    expect(await hydrate(<molat-editor value={value} {...drawsItself} />)).toEqual({ isKept: true, errors: [] });
+  });
+
+  // If React starts accepting them as they are, this fails: then docs/frameworks.md can drop the props.
+  it("are drawn again without the props", async () => {
+    expect(await hydrate(<molat-toolbar />)).toMatchObject({ isKept: false, errors: [expect.any(Error)] });
+    expect(await hydrate(<molat-editor value={value} />)).toMatchObject({ isKept: false, errors: [expect.any(Error)] });
+  });
+});
+
 describe("<molat-presentation> in React 19", () => {
   it("gets controller as a property and calls onslidechange and onpresentationclose", async () => {
     const controller = createEditor({ doc: { blocks: [{ id: "a", type: "heading", attrs: { level: 1 }, content: [{ text: "A" }] }, { id: "b", type: "heading", attrs: { level: 1 }, content: [{ text: "B" }] }] } });
