@@ -186,6 +186,8 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
         if ([...textBlocks({ blocks: [target] })].length === texts.length) return null;
         // A raw removal must leave its parent a child.
         if (parent ? parent.children!.length === 1 : accepted.blocks.length === 1) return null;
+        // As it must before its list has joined another, or the join has brought it siblings.
+        if (all(doc.blocks).some((block) => block.children?.length === 1 && block.children[0]!.id === target.id)) return null;
         // Text suggested to join a block in a container, and the sub-list that goes with it, isn't removed with the container.
         if (target.children && isSuggesting) {
           const inside = new Set(all([all(doc.blocks).find((block) => block.id === target.id)!]).map((block) => block.id));
