@@ -452,11 +452,10 @@ export class SelectionMapping {
     return true;
   }
 
-  /** The DOM range around the blocks the DOM selection stands for, which its own can leave out the edges of. Null when it isn't blocks. */
+  /** The DOM range around the blocks that are selected, which the DOM selection can be only a part of. Null when it isn't blocks. */
   rangeAroundSelected(): Range | null {
-    const sel = this.#root.ownerDocument.getSelection();
-    const set = sel && sel.rangeCount > 0 ? this.#selectionSetAs(sel.getRangeAt(0)) : null;
-    return set?.kind === "blocks" ? this.#rangeAround(set) : null;
+    const selection = this.selectionFromDOM();
+    return selection?.kind === "blocks" ? this.#rangeAround(selection) : null;
   }
 
   /**
