@@ -486,3 +486,52 @@ test("an image stays selected while someone else writes in the text beside the r
   await page.keyboard.press("Delete");
   expect(await outline(page)).toEqual(["By Ben: one", "<image>", "<image>"]);
 });
+
+const divider = (id: string): Block => ({ ...textless.divider, id });
+const toggle = (id: string, title: Block, ...hidden: Block[]): Block => ({ id, type: "toggle", children: [title, ...hidden] });
+
+/** The view opens a toggle for whoever puts it in the document. */
+async function closeToggle(page: Page): Promise<void> {
+  await block(page, "t").locator("button").first().click();
+  await expect(block(page, "in")).toBeHidden();
+}
+
+/** Presses a key until the selection has been in `last`, or often enough to see that it never gets there. Returns the blocks it was in. */
+async function walk(page: Page, key: string, last: string): Promise<string[]> {
+  const blocks = [(await selected(page)).split(":")[0]!];
+  for (let presses = 0; presses < 20 && blocks.at(-1) !== last; presses++) {
+    await page.keyboard.press(key);
+    await settle(page);
+    const at = (await selected(page)).split(":")[0]!;
+    if (at !== blocks.at(-1)) blocks.push(at);
+  }
+  return blocks;
+}
+
+for (const [name, title, stops] of [
+  ["a title", paragraph("name", "Title"), ["a", "1", "name", "b"]],
+  ["a divider as its title", divider("name"), ["a", "1", "b"]],
+] as const) {
+  test(`arrows go past images, dividers and a closed toggle with ${name}, without opening it`, async ({ page, inputMode }) => {
+    await openWith(page, inputMode, [paragraph("a", "one"), divider("d"), image("1"), toggle("t", title, paragraph("in", "hidden"), image("in2")), paragraph("b", "two")]);
+    await block(page, "a").click();
+    await closeToggle(page);
+    for (const [forward, back] of [["ArrowRight", "ArrowLeft"], ["ArrowDown", "ArrowUp"]] as const) {
+      expect(await walk(page, forward, "b"), forward).toEqual(stops);
+      expect(await walk(page, back, "a"), back).toEqual([...stops].reverse());
+      await expect(block(page, "in")).toBeHidden();
+    }
+  });
+}
+
+test("Mod+A takes an image that ends what a closed toggle hides at the end", async ({ page, inputMode }) => {
+  for (const last of [image("x"), divider("x"), contents("x")]) {
+    await openWith(page, inputMode, [paragraph("a", "one"), toggle("t", paragraph("name", "Title"), paragraph("in", "hidden"), last)]);
+    await block(page, "a").click();
+    await closeToggle(page);
+    await page.keyboard.press("ControlOrMeta+a");
+    await settle(page);
+    await page.keyboard.press("Backspace");
+    expect(await outline(page), last.type).toEqual([""]);
+  }
+});
