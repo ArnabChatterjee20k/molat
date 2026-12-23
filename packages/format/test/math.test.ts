@@ -370,6 +370,8 @@ test("random documents with math and dollar signs keep them, with and without id
 
 describe("hostile input", () => {
   const size = 300_000;
+  // As much as a stream takes without a blank line; it refuses a longer piece without reading it.
+  const streamSize = 120_000;
   const wholeStream = (text: string) => {
     const reader = createMarkdownStreamReader(schema);
     const pushed = reader.push(text);
@@ -378,15 +380,18 @@ describe("hostile input", () => {
   test.each(["$", "$a ", "$a\\", "$a`", "$ ", "\\$", "$$", "$$\n", "$$a\n", "$$\na\n", "$a$", "$a$5", "<math>", '<math><annotation encoding="application/x-tex">{', "$5 {++a++}{>>s:b<<}", "$$ a\n- b\n", "> $$ a\n", "- $$ a\n", "- $$ a\n\n", "> $$ a\n>\n", "$$ a\n```\n```\n", "> - $$ a\n>   b\n", "$a [b](", "$a](b) ", "$a <b c=", "$a <!-- ", "$a$ https://a.b/$", "$[a]$ ", "$a@b.c$", "![$a$", "![$a$](b)", "![![$a$](b) "])("reads %j over and over in time", (unit) => {
     const text = unit.repeat(Math.ceil(size / unit.length));
     const run = (): void => {
-      for (const result of [fromMarkdown(text, schema), fromHTML(text, schema), wholeStream(text)]) if (!result.ok) expect(["too_large", "too_deep", "stream_too_large", "stream_too_long"]).toContain(result.error.code);
+      for (const result of [fromMarkdown(text, schema), fromHTML(text, schema), wholeStream(text.slice(0, streamSize))]) if (!result.ok) expect(["too_large", "too_deep", "stream_too_large", "stream_too_long"]).toContain(result.error.code);
     };
     run();
     expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });
 
   test("reads a line of comments that never close after a $$ in time", () => {
-    const text = `$$ ${"<!-- b:".repeat(size / 7)}`;
-    const run = (): void => void (fromMarkdown(text, schema), wholeStream(text));
+    const text = `$$ ${"<!-- b:".repeat(streamSize / 7)}`;
+    const run = (): void => {
+      expect(wholeStream(text).ok).toBe(true);
+      fromMarkdown(text, schema, { maxWork: Number.POSITIVE_INFINITY });
+    };
     run();
     expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });

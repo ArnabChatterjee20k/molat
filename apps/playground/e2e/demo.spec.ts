@@ -294,6 +294,8 @@ test("clicking inside the link again keeps the preview open", async ({ page }) =
 });
 
 test("clicking twice in a link keeps the preview open in an editor put into a dialog that was already open", async ({ page, inputMode: mode }) => {
+  // A page with every element: the demo has no dialog.
+  await page.goto("/suggestions.html");
   await page.evaluate(async (input) => {
     const dialog = document.createElement("ui-dialog") as HTMLElement & { open: boolean };
     dialog.innerHTML = `<ui-dialog-content aria-label="Notes" style="width: 480px; height: 320px"></ui-dialog-content>`;
@@ -646,4 +648,22 @@ test("the sample answer arrives after the caret's block, for both people, and on
   expect(await types("b")).toHaveLength(before.length + 7);
   await page.evaluate(() => window.molatDemo.a.run("undo"));
   await expect.poll(() => types("b")).toEqual(before);
+});
+
+test("a sample answer that loads slowly starts once, and one that can't be loaded can be asked for again", async ({ page }) => {
+  await page.waitForFunction(() => !!window.molatDemo);
+  let answers = 0;
+  await page.route("**/sample-answer*", async (route) => {
+    if (++answers === 1) return route.abort();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await route.continue();
+  });
+  const ask = page.getByRole("button", { name: "Stream sample answer" });
+  await ask.click();
+  await expect(page.getByText("The sample answer could not be loaded. Try again.")).toBeVisible();
+  await ask.click();
+  await ask.click();
+  await expect(page.locator("#pane-b").getByText("That is all.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator("#pane-b").getByRole("heading", { name: "Sample answer" })).toHaveCount(1);
+  await expect(page.getByText("could not be loaded")).toBeHidden();
 });

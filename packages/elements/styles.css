@@ -1214,11 +1214,28 @@ molat-find-bar {
   color: var(--molat-text-muted);
 }
 
+.molat-comment-thread[data-deleted] > :not(.molat-comment-deleted) {
+  display: none;
+}
+
+.molat-comment-deleted {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+}
+
+.molat-comment-deleted p {
+  margin: 0;
+}
+
 /* No comments read yet. */
 .molat-comment-list:empty,
 .molat-comment-status[hidden],
 .molat-comment-button[hidden],
 .molat-comment-form[hidden],
+.molat-comment-deleted[hidden],
 .molat-comment-threads[hidden],
 .molat-comment-error[hidden],
 .molat-comment-empty[hidden],

@@ -44,6 +44,8 @@ The element renders its document by itself, so **typing never re-renders your co
 
 **Switching documents.** Loading another document drops a `molat-doc-change` that is still pending, so the last keystrokes (up to `docChangeDelay` ms of them) are never reported for the document you leave. Reporting them after the next one loads would make `onDocChange={setDoc}` load the old one back. To keep them, either save `editor.doc` before you set the next document, or key the element per document (`key={note.id}` in React and Vue, `{#key note.id}` in Svelte), so the old element reports its pending change when it unmounts.
 
+A page that only needs to write can `import "@molat/elements/editing"` instead: the same elements without slides, version history and the review of suggestions, which is less to load. Types still come from `@molat/elements`, with `import type`.
+
 Properties set before the element is defined are kept: Svelte, Vue `.prop` and plain scripts can set `doc` on the tag first. React 19 can't: on an undefined tag it writes `doc="[object Object]"` as an attribute instead. So in React, import `@molat/elements` (statically, as the examples do) before the tag renders. If you load it lazily with `defineElements()` from `@molat/elements/define`, render the tag only once that promise resolves.
 
 ### Typings

@@ -55,3 +55,24 @@ test("a block id over the cap is refused and nothing is stored, and one at the c
   expect(await comments.list("doc-1")).toEqual([]);
   expect((await comments.create("doc-1", { quote: "brave", blockId: "b".repeat(128) }, "First")).anchor.blockId).toHaveLength(128);
 });
+
+test("a deleted thread is gone for everyone, and comes back whole in its place in the list", async () => {
+  const backend = createMemoryBackend();
+  const ana = backend.backend({ actor: user("ana") }).comments!;
+  const ben = backend.backend({ actor: user("ben") }).comments!;
+  const { id } = await ben.create("doc-1", anchor, "First");
+  const later = await ben.create("doc-1", anchor, "Later");
+  await ana.reply(id, "Second");
+  const before = await ben.list("doc-1");
+  const heard: string[][] = [];
+  ben.subscribe!("doc-1", (threads) => heard.push(threads.map((thread) => thread.id)));
+
+  await ana.delete!(id, true);
+  await ana.delete!(id, true);
+  expect(await ben.get(id)).toBeNull();
+  await expect(ben.reply(id, "Late")).rejects.toMatchObject({ kind: "not-found" });
+  await ben.delete!(id, false);
+  expect(await ben.list("doc-1")).toEqual(before);
+  expect(heard).toEqual([[later.id], [id, later.id]]);
+  await expect(ana.delete!("constructor", true)).rejects.toMatchObject({ kind: "not-found" });
+});

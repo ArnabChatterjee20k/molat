@@ -5,6 +5,7 @@ import { BackendError, type CommentStore } from "@molat/backend";
 import { createEditor, findCommentThreads, type Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
+import { documentThreads } from "../src/comment-threads.ts";
 import type { MolatCommentPanel, MolatCommentPopover, MolatEditor } from "../src/index.ts";
 import { button, cleanup, mount, settle } from "./dom.ts";
 import { caret, createTestEditor, range, type TestEditor } from "./editor.ts";
@@ -1397,5 +1398,141 @@ describe("keyboard only", () => {
     const press = modAltM();
     element.view!.dom.dispatchEvent(press);
     expect(press.defaultPrevented).toBe(false);
+  });
+});
+
+describe("deleting a thread", () => {
+  const action = (name: string) => content().querySelector<HTMLButtonElement>(`button[data-action="${name}"]`)!;
+  const notice = () => content().querySelector<HTMLElement>(".molat-comment-deleted")!;
+  const rangesOf = (controller: TestEditor, thread: string) => findCommentThreads(controller.doc).find((found) => found.thread === thread)?.ranges;
+
+  async function openOnBrave(store: CommentStore, body?: string) {
+    const { thread, controller } = await threadOnBrave(store, body);
+    const mounted = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(mounted.popover.isOpen).toBe(true));
+    return { thread, controller, ...mounted };
+  }
+
+  async function deleteIt() {
+    action("delete").click();
+    await until(() => expect(notice().hidden).toBe(false));
+  }
+
+  test("Delete takes the thread out of the store, the panel and the text, and Undo brings all of it back on the same words", async () => {
+    const store = storeFor();
+    const { thread, controller, popover, panel } = await openOnBrave(store);
+    await store.reply(thread.id, "Yes");
+    replyInput().value = "Half a rep";
+    await deleteIt();
+    expect(await store.get(thread.id)).toBeNull();
+    expect(findCommentThreads(controller.doc)).toEqual([]);
+    expect(items(panel, "open")).toEqual([]);
+    expect(popover.isOpen).toBe(true);
+    expect(document.activeElement).toBe(action("undo-delete"));
+    // Text's own undo has nothing to do with it.
+    expect(controller.can("undo")).toBe(false);
+
+    // The words move, and are split over two blocks, before the Undo.
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Oh! " }] }], actor: { kind: "user", id: "ben" } });
+    controller.apply({ ops: [{ type: "split_block", blockId: "p1", offset: 12, newBlockId: "p1b" }], actor: { kind: "user", id: "ben" } });
+    const selection = controller.selection;
+    action("undo-delete").click();
+    await until(() => expect(rangesOf(controller, thread.id)).toEqual([{ blockId: "p1", from: 10, to: 12 }, { blockId: "p1b", from: 0, to: 3 }]));
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(bodies()).toEqual(["Is this the right word?", "Yes"]);
+    expect(notice().hidden).toBe(true);
+    expect(replyInput().value).toBe("Half a rep");
+    expect(document.activeElement).toBe(replyInput());
+    expect(controller.selection).toEqual(selection);
+  });
+
+  test("Mod+Z on the notice is Undo, and a failed Undo says why and can be tried again", async () => {
+    const sound = storeFor();
+    let isDown = false;
+    const store: CommentStore = {
+      ...sound,
+      delete: async (id, isDeleted) => {
+        if (isDown) throw new BackendError("offline", "down");
+        await sound.delete!(id, isDeleted);
+      },
+    };
+    const { thread, controller } = await openOnBrave(store);
+    await deleteIt();
+    isDown = true;
+    const undo = () => action("undo-delete").dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }));
+    undo();
+    await until(() => expect(notice().textContent).toContain("Can't reach the comments service."));
+    expect(rangesOf(controller, thread.id)).toBeUndefined();
+    isDown = false;
+    undo();
+    await until(() => expect(rangesOf(controller, thread.id)).toEqual([{ blockId: "p1", from: 6, to: 11 }]));
+  });
+
+  test("Undo after the words were deleted brings the thread back without its place in the text", async () => {
+    const store = storeFor();
+    const { thread, controller, panel } = await openOnBrave(store);
+    await deleteIt();
+    controller.apply({ ops: [{ type: "remove_inline", blockId: "p1", offset: 6, length: 5 }], actor: { kind: "user", id: "ben" } });
+    action("undo-delete").click();
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(rangesOf(controller, thread.id)).toBeUndefined();
+    expect(status()).toContain("The commented words were removed from the text.");
+  });
+
+  test("a delete the store refuses changes nothing and says so", async () => {
+    const store: CommentStore = { ...storeFor(), delete: () => Promise.reject(new BackendError("forbidden", "not yours")) };
+    const { thread, controller, panel } = await openOnBrave(store);
+    action("delete").click();
+    await until(() => expect(visibleError(replyForm())?.textContent).toBe("You don't have permission to delete this thread."));
+    expect(rangesOf(controller, thread.id)).toHaveLength(1);
+    expect(items(panel, "open")).toHaveLength(1);
+    expect(action("delete").disabled).toBe(false);
+  });
+
+  test("a store without delete gets no Delete button", async () => {
+    const { delete: _, ...store } = storeFor();
+    await openOnBrave(store);
+    expect(action("resolve").hidden).toBe(false);
+    expect(action("delete").hidden).toBe(true);
+  });
+
+  test("a list that was on its way when the thread was deleted doesn't put it back in the panel", async () => {
+    const { subscribe: _, ...sound } = storeFor();
+    let release: (() => void) | null = null;
+    let isSlow = false;
+    const store: CommentStore = {
+      ...sound,
+      list: async (id) => {
+        const list = await sound.list(id);
+        if (isSlow) await new Promise<void>((resolve) => (release = resolve));
+        return list;
+      },
+    };
+    const { panel } = await openOnBrave(store);
+    isSlow = true;
+    const reading = documentThreads(store, documentId).refresh();
+    await until(() => expect(release).not.toBeNull());
+    await deleteIt();
+    release!();
+    await reading;
+    expect(items(panel, "open")).toEqual([]);
+  });
+
+  test("someone reading a thread another person deletes is told, keeps their reply, and gets the thread back on Undo", async () => {
+    const backend = createMemoryBackend();
+    const store = backend.backend({ actor: writer }).comments!;
+    const ben = backend.backend({ actor: { kind: "user", id: "ben" } }).comments!;
+    const { thread, popover } = await openOnBrave(store);
+    replyInput().focus();
+    replyInput().value = "I think";
+    await ben.delete!(thread.id, true);
+    await until(() => expect(status()).toBe("This comment thread no longer exists."));
+    expect(popover.isOpen).toBe(true);
+    expect(replyInput().value).toBe("I think");
+    expect([action("resolve").hidden, action("delete").hidden]).toEqual([true, true]);
+    await ben.delete!(thread.id, false);
+    await until(() => expect(status()).toBeNull());
+    expect(action("delete").hidden).toBe(false);
   });
 });
