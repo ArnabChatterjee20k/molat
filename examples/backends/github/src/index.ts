@@ -83,7 +83,11 @@ export function historyOf(documents: GitHubDocumentStore, opened: SavedDocument,
     async restore(documentId, commit) {
       await opened.save();
       if (opened.conflict) throw new BackendError("conflict", "someone else changed the document first");
-      if (opened.status !== "saved") throw opened.error ?? new BackendError("unavailable", "the last edits are not saved yet");
+      if (opened.status !== "saved") {
+        // The panel words a backend's own error for people.
+        const cause = opened.error?.cause;
+        throw isBackendError(cause) ? cause : new BackendError("unavailable", "the last edits are not saved yet");
+      }
       return documents.restore(documentId, commit, versionShown(documentId));
     },
   };
