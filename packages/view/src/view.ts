@@ -219,6 +219,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
   readonly #inputRules: readonly InputRule[];
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
+  /** Set from a mouse press until the browser has moved the focus and the caret for it. */
+  #pressTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   /** Custom block types rendered as their own elements. */
@@ -335,6 +337,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   destroy(): void {
     clearTimeout(this.#commitTimer);
+    clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
     for (const fn of this.#cleanup.splice(0)) fn();
     this.root.removeAttribute("contenteditable");
@@ -551,12 +554,24 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   #onFocus(): void {
-    // A click already placed the DOM selection; only restore the model's when focus came from elsewhere.
+    // A press gives the focus before it places the caret, and the browser keeps a selection made in between: the
+    // person would type over what was selected before, not where they clicked.
+    if (this.#pressTimer === undefined) this.#restoreSelection();
+  }
+
+  /** Puts the model's selection back in the DOM, unless the DOM selection is in the text already. */
+  #restoreSelection(): void {
     const sel = this.root.ownerDocument.getSelection();
     if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) this.syncDOMSelection();
   }
 
   #onMouseDown(event: MouseEvent): void {
+    clearTimeout(this.#pressTimer);
+    // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
+    this.#pressTimer = setTimeout(() => {
+      this.#pressTimer = undefined;
+      if (this.hasFocus()) this.#restoreSelection();
+    });
     if (event.button !== 0 || !(event.target instanceof Node)) return;
     // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
     let block = this.mapping.blockAt(event.target);
