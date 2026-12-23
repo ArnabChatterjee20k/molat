@@ -16,7 +16,7 @@ const CSS = `
 .molat-view .molat-table { overflow-x: auto; }
 .molat-view .molat-table > table { border-collapse: collapse; }
 .molat-view .molat-table :is(td, th) { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); padding: 0.25em 0.5em; min-width: 2em; vertical-align: top; }
-.molat-view .molat-table th { font-weight: 600; text-align: start; }
+.molat-view .molat-table th { font-weight: 600; text-align: start; background-color: color-mix(in srgb, currentColor 7%, transparent); }
 .molat-view .molat-table [hidden] { display: none !important; }
 .molat-view .molat-table [data-molat-gap] { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, currentColor 8%, transparent) 6px 7px); }
 .molat-view .molat-table :is(td, th).molat-selected { outline: none; background-color: color-mix(in srgb, Highlight 25%, transparent); }
