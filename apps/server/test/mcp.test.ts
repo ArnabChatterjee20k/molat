@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { createEditor, defineBlock, fail, MAX_NESTING, ok, type EditorChange, type Operation } from "@molat/engine";
-import { readCsv, writeCsv } from "@molat/charts";
+import { blockHash, createEditor, createSchema, createState, defaultSchemaSpec, defineBlock, fail, findBlock, MAX_NESTING, ok, runAgentEdit, schemaWithBlocks, type Doc, type EditorChange, type Operation } from "@molat/engine";
+import { chartBlock, readCsv, writeCsv } from "@molat/charts";
 import { bindEditor, bindYDoc, createPresence, readDoc, type Presence } from "@molat/sync";
-import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { createCollabServer, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import type { McpEdit } from "../src/mcp.ts";
+import { chartsKeepingData } from "../src/mcp-charts.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
@@ -846,6 +847,19 @@ describe("MCP chart tools", () => {
     expect(edits.at(-1)!.blockIds).toEqual(["k1"]);
   });
 
+  it("shows a chart it updates as a read does, with its suggestion and extra fields", async () => {
+    const author = { kind: "user", id: "alice" };
+    const formerPlace = { ...paragraph("f1", ""), suggestion: { kind: "remove", suggestion: "s1", author, moved: "k1" } };
+    const moved = { ...followed("k1"), extra: { note: "kept" }, suggestion: { kind: "move", suggestion: "s1", author, from: "f1" } };
+    const { base } = await startHolding([formerPlace, paragraph("p1", "x"), moved, salesTable]);
+    const done = await tool(base, "d1", "patch_document", await removalOf(base, salesTable));
+    expect(done.isError).toBe(false);
+    const { attrs, ...shown } = (await tool(base, "d1", "read_document", { blockIds: ["k1"] })).value.blocks[0];
+    expect(attrs.csv).toBe(salesCsv);
+    expect(shown).toMatchObject({ index: 1, extra: { note: "kept" }, suggestion: { kind: "move", suggestion: "s1", from: "f1" } });
+    expect(done.value.blocks.find((block: { id: string }) => block.id === "k1")).toEqual(shown);
+  });
+
   it("leaves alone a chart the same patch removes or unlinks", async () => {
     const { base } = await start();
     const editor = await editorWith(base, "d1", [paragraph("p1", "x"), salesTable, followed("k1"), followed("k2"), followed("k3")]);
@@ -907,6 +921,20 @@ describe("MCP chart tools", () => {
     }
     expect(Math.min(times[0]!, times[2]!), "dry run").toBeLessThan(timeBudgetMs());
     expect(Math.min(times[1]!, times[3]!), "edit").toBeLessThan(timeBudgetMs());
+  });
+
+  // The test above times the whole call, most of which is reading and storing the document. This times the charts' part alone.
+  it("works out the updates for the many charts of a removed table in linear time", () => {
+    const schema = createSchema(schemaWithBlocks(defaultSchemaSpec, [chartBlock]));
+    const doc = { blocks: [salesTable, ...Array.from({ length: 100_000 }, (_, i) => followed(`k${i}`))] } as Doc;
+    const edited = runAgentEdit(createState({ schema, doc }), { kind: "patch", ops: [{ type: "remove_block", blockId: "t1" }], expectedBlocks: Object.fromEntries(tableIds(salesTable).map((id) => [id, blockHash(findBlock(doc, id)!)])) }, { kind: "agent", id: "a" });
+    if (!edited.ok) throw new Error(edited.error.message);
+    const run = () => chartsKeepingData(doc, edited.value);
+    run();
+    const { ms, value } = timeFastest(run);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(value.ops.map((op) => (op as { blockId: string }).blockId)).toEqual(Array.from({ length: 1_000 }, (_, i) => `k${i}`));
+    expect(value.notRefreshed).toBe(99_000);
   });
 
   const wideTable = { ...salesTable, children: [...salesTable.children.slice(0, 4), { id: "r3", type: "table_row", children: [{ ...cell("b1", "S".repeat(20_000)), attrs: { column: "c1" } }, { ...cell("b2", "25"), attrs: { column: "c2" } }] }] };

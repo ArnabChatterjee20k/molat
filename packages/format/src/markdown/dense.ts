@@ -174,6 +174,18 @@ export function* setAsideTagsIn<T>(text: string, tags: ReadonlyMap<string, T>): 
   }
 }
 
+/** `text` with each stand-in put back as the text it replaced. */
+export function withSetAsideText(text: string, tags: ReadonlyMap<string, SetAside>): string {
+  if (tags.size === 0 || !text.includes(tagMark)) return text;
+  let out = "";
+  let from = 0;
+  for (const { start, end, tag } of setAsideTagsIn(text, tags)) {
+    out += text.slice(from, start) + tag.source;
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
 /**
  * How to set review markup aside in `document`: `prepareInline` replaces each opener and closer of
  * review markup in a paragraph, heading or table cell's text by a stand-in (see setAsideTagsIn),

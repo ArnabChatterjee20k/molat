@@ -67,6 +67,19 @@ describe("GFM extension examples", () => {
   });
 });
 
+describe("brackets that share a run of text", () => {
+  test.each([
+    ["an opener after an escape and a reference", "\\*&amp;[a](u)b", '<p>*&amp;<a href="u">a</a>b</p>\n'],
+    ["unclosed openers around a link", "[x [y [a](u) z]", '<p>[x [y <a href="u">a</a> z]</p>\n'],
+    ["images inside an image and a link", "[p![q![r](s)t](v)w](x)", '<p><a href="x">p<img src="v" alt="qrt" />w</a></p>\n'],
+    ["a link stops the openers before it, but not an image", "![a [b [c](d) e](f) g](h)", '<p><img src="h" alt="a [b c e](f) g" /></p>\n'],
+    ["an opener after a line ending", "a \n [b](u)", '<p>a\n<a href="u">b</a></p>\n'],
+    ["an opener that starts the text left after a link", "[a](b)[c [d](e)", '<p><a href="b">a</a>[c <a href="e">d</a></p>\n'],
+  ])("%s", (_name, markdown, expected) => {
+    expect(html(markdown)).toBe(expected);
+  });
+});
+
 describe("where the reader follows the spec and micromark did not", () => {
   test.each([
     ["a code span's line ending reads as a space", "`a\nb`", "<p><code>a b</code></p>\n"],
@@ -106,6 +119,19 @@ describe("hostile Markdown up to 1 MB reads within budget", () => {
   ])("one paragraph of %j, 512 KB", (unit) => {
     const markdown = halfMegabyte(unit);
     const read = () => parseMarkdown(markdown, { maxDelimiters });
+    read();
+    expect(timeFastest(read).ms).toBeLessThan(budget);
+  });
+
+  // Extended autolinks (#648): a start before every few characters, each of which would read the rest
+  // of the domain, and long runs of what is trimmed from a URL's end (whole units, so that the last
+  // one is trimmed).
+  test.each([
+    ["", "www.a_"], ["", "www.a.b_"], ["", "http://www.a_"], ["", "a@www.a_"], ["", "a@b_"], ["", "a@b."], ["", "www.a.b "],
+    ["www.a.b/", ")"], ["www.a.b/", "&a;"], ["www.a.b/", ")&a;."], ["www.a.b/", "a;"],
+  ])("extended autolinks in one paragraph of %j then %j, 1 MB", (start, unit) => {
+    const markdown = start + unit.repeat(Math.ceil(1_048_576 / unit.length));
+    const read = () => parseMarkdown(markdown, { maxDelimiters, hasAutolinkLiterals: true });
     read();
     expect(timeFastest(read).ms).toBeLessThan(budget);
   });
