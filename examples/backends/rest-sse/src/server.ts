@@ -2,6 +2,7 @@
 // Server-Sent Events. It stores and relays opaque bytes; it runs no CRDT code.
 //
 //   GET  /documents/:id/events?for=updates|presence   event stream: hello, then update | peer | leave
+//        &replaces=<peerId>                           closes this user's earlier stream, which the client lost
 //   GET  /documents/:id/updates?since=<cursor>         -> { updates: [base64], cursor, hasMore }
 //   POST /documents/:id/updates                        body: the update bytes -> 204 once stored
 //   POST /documents/:id/compact?upTo=<cursor>          body: the merged bytes -> 204
@@ -133,6 +134,13 @@ interface Peer {
   updatedAt: number;
 }
 
+/** One user's open event stream. */
+interface OpenStream {
+  readonly documentId: string;
+  /** Ends it now: it no longer counts, and its peer leaves. */
+  close(): void;
+}
+
 interface Room {
   readonly updateStreams: Set<ServerResponse>;
   readonly peers: Map<string, Peer>;
@@ -146,8 +154,8 @@ export function createSyncServer(options: SyncServerOptions): Server {
   const database = openDatabase(options.databasePath);
   const rooms = new Map<string, Room>();
   const limits = { ...defaultLimits, ...options.limits };
-  // Open streams per user, in total and per document, and each user's write allowance (a token bucket).
-  const openStreams = new Map<string, { total: number; byDocument: Map<string, number> }>();
+  // Each user's open streams by the peer id their hello gave, and each user's write allowance (a token bucket).
+  const openStreams = new Map<string, Map<string, OpenStream>>();
   const writeBuckets = new Map<string, { tokens: number; at: number }>();
 
   const ensureDocument = database.prepare("INSERT INTO documents (id, incarnation, seq) VALUES (?, ?, 0) ON CONFLICT (id) DO NOTHING");
@@ -193,23 +201,13 @@ export function createSyncServer(options: SyncServerOptions): Server {
     bucket.tokens -= 1;
   }
 
-  /** Counts a new stream for the user, or refuses with 429. The returned function counts it out again. */
-  function countStream(user: User, documentId: string): () => void {
-    const own = openStreams.get(user.id) ?? { total: 0, byDocument: new Map<string, number>() };
-    const onDocument = own.byDocument.get(documentId) ?? 0;
-    if (own.total >= limits.maxStreamsPerUser || onDocument >= limits.maxStreamsPerUserPerDocument) {
+  /** Refuses with 429 when the user has no room for another stream on this document. */
+  function assertRoomForStream(user: User, documentId: string): void {
+    const own = [...(openStreams.get(user.id)?.values() ?? [])];
+    const onDocument = own.filter((stream) => stream.documentId === documentId).length;
+    if (own.length >= limits.maxStreamsPerUser || onDocument >= limits.maxStreamsPerUserPerDocument) {
       throw new Refusal(429, "too many open streams", streamRetryAfterSeconds);
     }
-    own.total++;
-    own.byDocument.set(documentId, onDocument + 1);
-    openStreams.set(user.id, own);
-    return () => {
-      own.total--;
-      const remaining = (own.byDocument.get(documentId) ?? 1) - 1;
-      if (remaining > 0) own.byDocument.set(documentId, remaining);
-      else own.byDocument.delete(documentId);
-      if (own.total === 0) openStreams.delete(user.id);
-    };
   }
 
   function userOf(request: IncomingMessage): User {
@@ -253,9 +251,14 @@ export function createSyncServer(options: SyncServerOptions): Server {
   });
 
   function openStream(request: IncomingMessage, response: ServerResponse, documentId: string, user: User, access: Access): void {
-    const kind = urlOf(request).searchParams.get("for");
+    const query = urlOf(request).searchParams;
+    const kind = query.get("for");
     if (kind !== "updates" && kind !== "presence") throw new Refusal(400, "ask for=updates or for=presence");
-    const countOut = countStream(user, documentId);
+    // A client that lost its network comes back before the server sees the old connection close, which can take many
+    // minutes. It names the stream it lost, so that one doesn't count and its peer doesn't linger.
+    const lost = openStreams.get(user.id)?.get(query.get("replaces") ?? "");
+    if (lost?.documentId === documentId) lost.close();
+    assertRoomForStream(user, documentId);
     const room = roomOf(documentId);
     response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
     const peerId = randomUUID();
@@ -274,8 +277,13 @@ export function createSyncServer(options: SyncServerOptions): Server {
       }
       room.peers.set(peerId, peer);
     }
-    response.on("close", () => {
-      countOut();
+    let isClosed = false;
+    const close = (): void => {
+      if (isClosed) return;
+      isClosed = true;
+      const own = openStreams.get(user.id);
+      own?.delete(peerId);
+      if (own?.size === 0) openStreams.delete(user.id);
       clearInterval(ping);
       room.updateStreams.delete(response);
       const peer = room.peers.get(peerId);
@@ -285,7 +293,12 @@ export function createSyncServer(options: SyncServerOptions): Server {
         room.peers.delete(peerId);
       }
       forgetIfEmpty(documentId, room);
-    });
+      response.destroy();
+    };
+    response.on("close", close);
+    const own = openStreams.get(user.id);
+    if (own) own.set(peerId, { documentId, close });
+    else openStreams.set(user.id, new Map([[peerId, { documentId, close }]]));
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {

@@ -66,6 +66,8 @@ export default defineConfig({
   // reload every open page, which broke other e2e tests now and then (#718).
   optimizeDeps: { entries: ["*.html"] },
   plugins: [pageScriptsStayApart(), precacheServiceWorker()],
+  // Set by deploy/pages/build-site.sh, whose site is static files only. Read by src/embeds.ts.
+  define: { MOLAT_WITHOUT_SERVER: JSON.stringify(process.env.MOLAT_WITHOUT_SERVER === "1") },
   server: {
     port: 5199,
     strictPort: true,

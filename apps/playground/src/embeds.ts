@@ -1,5 +1,8 @@
 import { defineMolatEmbed, type MolatEmbed } from "@molat/embeds";
 
+/** Whether this build is for a host that never has molat-server, such as the website; set in vite.config.ts. */
+declare const MOLAT_WITHOUT_SERVER: boolean;
+
 defineMolatEmbed();
 
 // The token stays in the fragment, so it never reaches a server log.
@@ -15,8 +18,10 @@ const links = [
 /**
  * Whether molat-server serves this route. It says in JSON what is wrong with a request that names no page or image. A
  * static host, a proxy with no server, or a server with the route turned off doesn't.
+ * A build for a host without the server asks nothing: the browser would log each missing route as an error.
  */
 async function isServed(route: "/image" | "/unfurl"): Promise<boolean> {
+  if (MOLAT_WITHOUT_SERVER) return false;
   const response = await fetch(route).catch(() => null);
   return response?.headers.get("content-type")?.startsWith("application/json") ?? false;
 }

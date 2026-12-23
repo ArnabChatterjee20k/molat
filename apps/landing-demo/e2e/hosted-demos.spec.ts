@@ -60,10 +60,10 @@ test("the playground's other pages open from the hosted copy, and embeds says it
   await expect(await presenter).toHaveURL(/\/molat\/playground\/presenter\.html$/);
   await page.locator("header").getByRole("link", { name: "demo" }).click();
   await expect(page).toHaveURL(/\/molat\/playground\/$/);
-  expect(missing).toEqual([]);
   await page.goto("playground/embeds.html");
   await expect(page.locator("#no-server")).toBeVisible();
   await expect(page.locator("molat-embed")).toHaveCount(4);
+  expect(missing).toEqual([]);
 });
 
 test("every download button of the playground saves its file from the hosted copy (#994)", async ({ page }) => {
