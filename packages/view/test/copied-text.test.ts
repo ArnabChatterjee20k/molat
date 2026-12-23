@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // What a copy, cut or drag of suggested and commented text carries: the text's own formatting only.
 import { createEditor, type Actor, type Block, type Mark } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 
 let view: EditorView | undefined;
@@ -185,5 +185,68 @@ describe("copying text under review", () => {
     // Dragging an image is not dragging the selected text.
     select(block("i2"), 0, block("end"), 3);
     expect(dispatch(document.querySelector("img")!, "dragstart").html).toBeUndefined();
+  });
+});
+
+describe("copying up to the start of a block", () => {
+  const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+  const cells = (row: string): Block => ({ id: row, type: "table_row", children: ["c1", "c2"].map((column): Block => ({ id: `${row}-${column}`, type: "table_cell", attrs: { column }, children: [paragraph(`${row}-${column}-text`, `${row} ${column}`)] })) });
+  const content: Block[] = [
+    paragraph("a", "first"),
+    paragraph("b", "second"),
+    { id: "list", type: "bullet_list", children: [item("i1", "one"), item("i2", "two")] },
+    { id: "quote", type: "blockquote", children: [paragraph("q", "said")] },
+    { id: "grid", type: "table", children: [{ id: "c1", type: "table_column" }, { id: "c2", type: "table_column" }, cells("r1"), cells("r2")] },
+  ];
+
+  it.each([
+    ["the next paragraph", "a", "b", ["a"]],
+    ["the next list", "b", "i1-text", ["b"]],
+    ["the next list item", "i1-text", "i2-text", ["i1", "i1-text"]],
+    ["the next quote", "i2-text", "q", ["list", "i2", "i2-text"]],
+    ["the next table", "q", "r1-c1-text", ["quote", "q"]],
+  ])("leaves out %s", (_what, from, to, expected) => {
+    const { el, select } = mount(content);
+    select(block(from), 0, block(to), 0);
+    for (const type of ["copy", "cut"] as const) {
+      const { html } = dispatch(el, type);
+      // A copy inside one list is the browser's own.
+      if (html === undefined && type === "copy" && to === "i2-text") continue;
+      const holder = document.createElement("div");
+      holder.innerHTML = html!;
+      const ids = [...holder.querySelectorAll("[data-block-id]")].map((copied) => copied.getAttribute("data-block-id")!);
+      expect(expected.filter((id) => !ids.includes(id))).toEqual([]);
+      expect(ids).not.toContain(to);
+    }
+  });
+
+  it("leaves what a block keeps but doesn't show out of the plain text", () => {
+    const { el, select } = mount([paragraph("a", "first"), paragraph("b", "second"), paragraph("c", "third")]);
+    el.querySelector(block("b"))!.insertAdjacentHTML("beforeend", "<style>b { color: red }</style><span hidden>menu</span>");
+    select(block("a"), 0, block("c"), 5);
+    const skipping = vi.spyOn(document.getSelection()!, "toString").mockReturnValue("first");
+    try {
+      expect(dispatch(el, "copy").text).toBe("first\nsecond\nthird");
+      skipping.mockReturnValue("first\n\nsecond\n\nthird");
+      expect(dispatch(el, "copy").text).toBe("first\n\nsecond\n\nthird");
+    } finally {
+      skipping.mockRestore();
+    }
+  });
+
+  it("keeps every cell of a row when a selection inside a table ends at the start of a cell", () => {
+    const { el, select } = mount(content);
+    select(block("r1-c1-text"), 0, block("r2-c2-text"), 0);
+    const holder = document.createElement("div");
+    holder.innerHTML = dispatch(el, "cut").html!;
+    expect(holder.querySelectorAll("td")).toHaveLength(4);
+  });
+
+  it("keeps an image or a block the selection covers just before its end", () => {
+    const { el, select } = mount([paragraph("a", "first"), { id: "map", type: "image", attrs: { src: "/map.png", alt: "" } }, paragraph("b", "second")]);
+    select(block("a"), 0, block("b"), 0);
+    const { html } = dispatch(el, "copy");
+    expect(html).toContain("/map.png");
+    expect(html).not.toContain('data-block-id="b"');
   });
 });

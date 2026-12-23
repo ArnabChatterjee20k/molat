@@ -2,7 +2,7 @@
 // what a copy, cut or drag carries must still be everything the selection covers (#1017).
 import type { Page } from "@playwright/test";
 import type { Selection } from "@molat/engine";
-import { test, expect, type InputModeOption } from "./fixtures.ts";
+import { docText, openPlain, test, expect, type InputModeOption } from "./fixtures.ts";
 
 const LARGE = 10_000;
 
@@ -131,5 +131,53 @@ for (const kind of ["blocks", "text"] as const) {
     if (kind === "blocks") return;
     await page.keyboard.press("ControlOrMeta+v");
     expect(await documentLines(page)).toEqual(expected);
+  });
+}
+
+/** Selects a paragraph up to the start of the next one, the way people do. */
+const wholeLine: Record<string, (page: Page, id: string) => Promise<void>> = {
+  "a triple-click": (page, id) => page.locator(`[data-block-id="${id}"]`).click({ clickCount: 3 }),
+  "Home, then Shift+Down": async (page, id) => {
+    await page.locator(`[data-block-id="${id}"]`).click();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Shift+ArrowDown");
+  },
+};
+
+for (const [how, selectLine] of Object.entries(wholeLine)) {
+  for (const key of ["c", "x"] as const) {
+    test(`${key === "c" ? "a copy" : "a cut"} after ${how} leaves the next paragraph out, and pastes into the middle of a line`, async ({ page, inputMode }) => {
+      await openPlain(page, inputMode);
+      // One line of its own to paste into, after the two that are there.
+      await page.locator('[data-block-id="p2"]').click();
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("leftright");
+      await selectLine(page, "p1");
+      expect(await page.evaluate(() => window.molat.view.selectionFromDOM())).toMatchObject({ head: { blockId: "p2", offset: 0 } });
+      await page.keyboard.press(`ControlOrMeta+${key}`);
+      expect(paragraphsIn((await clipboard(page)).html)).toBe(1);
+      await page.locator("#editor p").last().click();
+      await page.keyboard.press("Home");
+      for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ControlOrMeta+v");
+      expect(linesOf(await docText(page))).toEqual(key === "c" ? ["one", "two", "leftoneright"] : ["two", "leftoneright"]);
+    });
+  }
+
+  test(`a drag after ${how} carries that paragraph alone`, async ({ page, inputMode }) => {
+    await openPlain(page, inputMode);
+    await selectLine(page, "p1");
+    await page.evaluate(() => {
+      document.addEventListener("dragstart", (event) => Object.assign(window, { dragged: event.dataTransfer!.getData("text/html") }), { once: true });
+    });
+    const box = (await page.locator('[data-block-id="p1"]').boundingBox())!;
+    await page.mouse.move(box.x + 6, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 60, box.y + 40, { steps: 6 });
+    const html = await page.evaluate(() => (window as unknown as { dragged: string }).dragged);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    expect(paragraphsIn(html)).toBe(1);
   });
 }

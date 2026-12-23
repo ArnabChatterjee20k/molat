@@ -45,6 +45,34 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document): HTMLE
   return holder;
 }
 
+/**
+ * A selection's range without the block it only touches the start of, as after a triple-click: that block
+ * would be copied as an empty one. Cells stay when the range starts in their table, so its rows stay whole.
+ */
+export function withoutTouchedBlock(range: Range, root: HTMLElement): Range {
+  const end = range.endContainer;
+  const blockOf = (node: Element | null): Element | null => {
+    const block = node?.closest(`[${BLOCK_ATTR}]`) ?? null;
+    return block && block !== root && root.contains(block) ? block : null;
+  };
+  let block = blockOf(end instanceof Element ? end : end.parentElement);
+  if (!block || block.contains(range.startContainer)) return range;
+  const before = range.cloneRange();
+  before.selectNodeContents(block);
+  before.setEnd(end, range.endOffset);
+  if (before.toString() !== "" || before.cloneContents().querySelector(`[${ATOM_ATTR}], [${BLOCK_ATTR}], img, br`)) return range;
+  // A list, quote or table that starts with the block is only touched too.
+  for (let around = blockOf(block.parentElement); around && !around.contains(range.startContainer); around = blockOf(around.parentElement)) {
+    const first = around.querySelector(`[${BLOCK_ATTR}]:not(col)`);
+    if (first !== block && !first?.contains(block)) break;
+    block = around;
+  }
+  if (blockOf(block.parentElement)?.closest(".molat-table")) return range;
+  const trimmed = range.cloneRange();
+  trimmed.setEndBefore(block);
+  return trimmed.collapsed ? range : trimmed;
+}
+
 /** Copied content as HTML. Part of a line whose spaces HTML would collapse says that they stay, as the browser's own copy does. */
 export function htmlOf(content: HTMLElement): string {
   const isPartOfLine = !content.querySelector(`[${BLOCK_ATTR}]`);
@@ -90,7 +118,7 @@ export function plainTextOf(holder: HTMLElement): string {
   for (const block of holder.querySelectorAll(`[${BLOCK_ATTR}]`)) {
     if (block.querySelector(`[${BLOCK_ATTR}]`)) continue;
     let line = "";
-    const walker = holder.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const walker = shownNodesIn(block);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
       else if ((node as Element).tagName === "IMG") line += (node as Element).getAttribute("alt") ?? "";
@@ -99,6 +127,21 @@ export function plainTextOf(holder: HTMLElement): string {
     lines.push(line);
   }
   return lines.join("\n");
+}
+
+/** The text and elements in copied content, without what a block an app draws itself keeps in it but doesn't show. */
+function shownNodesIn(content: Element): TreeWalker {
+  return content.ownerDocument.createTreeWalker(content, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (node) =>
+    node.nodeType === Node.ELEMENT_NODE && (node as Element).matches("style, script, template, [hidden]") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  );
+}
+
+/** The text of copied content, block after block. */
+export function shownTextOf(content: Element): string {
+  let text = "";
+  const walker = shownNodesIn(content);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) if (node.nodeType === Node.TEXT_NODE) text += (node as Text).data;
+  return text;
 }
 
 /** How many characters a text has, spaces and line breaks aside: those differ between ways to write the same blocks as text. */
