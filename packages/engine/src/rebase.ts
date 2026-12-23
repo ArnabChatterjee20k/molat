@@ -79,6 +79,8 @@ interface PlacePos {
   readonly parent: BlockPos | null;
   index: number;
   recoveries: Recovery[];
+  /** The empty block just put in right here, with those inside it. Which sibling moves into it first tells which side of it the place is on. */
+  wrapper?: Set<BlockId> | undefined;
 }
 
 // Recoveries are kept only for links whose mirror can still come later in the chain being
@@ -700,6 +702,39 @@ function afterRemoval(pos: PlacePos, place: BlockPlace, parentId: BlockId | null
   } else if (pos.index > place.index) pos.index--;
 }
 
+/** The ids of a block that holds other blocks but no line yet; undefined for any other block. Each block visited costs one unit of work. */
+function emptyWrapper(root: Block): Set<BlockId> | undefined {
+  const ids = new Set<BlockId>();
+  const stack = [root];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    if (!next.children) return undefined;
+    if (--workLeft < 0) throw new WorkExhausted();
+    ids.add(next.id);
+    for (const child of next.children) stack.push(child);
+  }
+  return ids;
+}
+
+/**
+ * Follows a sibling being wrapped at a place. The wrapper goes in where its block is, so when a
+ * line right before that block was removed, both are at the same gap: a block that comes from after
+ * the place takes the wrapper with it, and the place stays before them (#941).
+ */
+function followWrapper(pos: PlacePos, link: ChainLink, parentId: BlockId | null, seen: (place: BlockPlace) => BlockPlace): void {
+  const op = link.applied.op;
+  const wrapper = pos.wrapper;
+  if (op.type === "insert_block") {
+    if (op.parentId !== null && wrapper?.has(op.parentId)) for (const id of emptyWrapper(op.block) ?? []) wrapper.add(id);
+    else if (op.parentId === parentId) pos.wrapper = seen(op).index === pos.index && !pos.recoveries.some((r) => r.link === link.mirror) ? emptyWrapper(op.block) : undefined;
+    return;
+  }
+  if (!wrapper) return;
+  if (op.type === "move_block" && op.from?.parentId === parentId && op.parentId !== null && wrapper.has(op.parentId)) {
+    if (seen(op.from).index >= pos.index) pos.index--;
+    pos.wrapper = undefined;
+  } else if (touchedBy(link.applied).includes(parentId ?? ROOT)) pos.wrapper = undefined;
+}
+
 function afterInsertion(pos: PlacePos, place: BlockPlace, parentId: BlockId | null, link: ChainLink, canRecover = true): void {
   if (place.parentId !== parentId) return;
   const recovery = canRecover && pos.index === place.index ? takeRecovery(pos.recoveries, link, "place") : undefined;
@@ -711,6 +746,7 @@ function mapPlace(pos: PlacePos, link: ChainLink): void {
   if (--workLeft < 0) throw new WorkExhausted();
   const parentId = pos.parent ? pos.parent.id : null;
   const op = link.applied.op;
+  followWrapper(pos, link, parentId, (place) => place);
   switch (op.type) {
     case "insert_block":
       afterInsertion(pos, op, parentId, link);
@@ -778,6 +814,7 @@ function mapMoveTarget(pos: PlacePos, moved: MovedPlace, blockId: BlockId, link:
     moved.index = place.index;
     moved.isGone = false;
   };
+  if (!("blockId" in op) || op.blockId !== blockId) followWrapper(pos, link, parentId, without);
   switch (op.type) {
     case "insert_block": {
       // Only a removed block can come back, so the subtree is searched only while it is out.

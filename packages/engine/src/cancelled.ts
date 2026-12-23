@@ -49,14 +49,23 @@ export function withoutCancelled(links: readonly ChainLink[], isAroundOthers: bo
       const { mirror: _gone, isInferred, ...rest } = other;
       const op = other.applied.op;
       // The move that came with a split changes nothing when taken back.
-      if (mirror === undefined && op.type === "move_block" && op.from && op.from.parentId === op.parentId && op.from.index === op.index) {
+      if (mirror === undefined && staysPut(op)) {
         standsFor.set(other.id, undefined);
         continue;
+      }
+      // Of two moves home for the same join, only one takes places back with it (#941).
+      if (mirror !== undefined && op.type === "move_block") {
+        const last = kept.dropLast((link) => link.mirror === mirror && link.applied.op.type === "move_block" && link.applied.op.blockId === op.blockId && staysPut(link.applied.op));
+        if (last) standsFor.set(last.id, undefined);
       }
       kept.add(mirror === undefined ? rest : { ...rest, mirror, ...(isInferred ? { isInferred } : {}) });
     }
   }
   return kept.links();
+}
+
+function staysPut(op: Operation): boolean {
+  return op.type === "move_block" && op.from !== undefined && op.from.parentId === op.parentId && op.from.index === op.index;
 }
 
 /** The links kept so far. With `isAroundOthers` they are found by the blocks they touch, so that a pair looks only at edits near it. */
@@ -88,12 +97,26 @@ class KeptLinks {
     else this.touching.set(key, [id]);
   }
 
+  private last(): number | undefined {
+    while (this.order.length > 0 && !this.byId.has(this.order[this.order.length - 1]!)) this.order.pop();
+    return this.order[this.order.length - 1];
+  }
+
+  /** Takes the latest link out and returns it, if it is one of these. */
+  dropLast(isDropped: (link: ChainLink) => boolean): ChainLink | null {
+    const id = this.last();
+    const link = id === undefined ? undefined : this.byId.get(id);
+    if (!link || !isDropped(link)) return null;
+    this.byId.delete(link.id);
+    this.order.pop();
+    return link;
+  }
+
   /** Takes a link and those that take it back out, and returns it; null when it has to stay. */
   takeOut(id: number, back: readonly ChainLink[]): ChainLink | null {
     const done = this.byId.get(id);
     if (!done) return null;
-    while (this.order.length > 0 && !this.byId.has(this.order[this.order.length - 1]!)) this.order.pop();
-    const isLast = this.order[this.order.length - 1] === id;
+    const isLast = this.last() === id;
     if (!isLast && (!this.isAroundOthers || this.work >= PAIR_WORK_LIMIT)) return null;
     const between = isLast ? [] : this.near(done);
     const rewritten = withoutPair(done, back, between);
