@@ -1,4 +1,4 @@
-import type { BlockId, GridCell, Point, Selection } from "@molat/engine";
+import type { Block, BlockId, GridCell, Point, Selection } from "@molat/engine";
 import { isTableCellType, isTableStructureType } from "@molat/engine";
 import { ATOM_ATTR, ATOM_CHAR, BLOCK_ATTR, DEFERRED_ATTR, FILLER_ATTR, type BlockTree, type RenderedBlock } from "./render.ts";
 import { cellsAround, cellsBetween, type CellPlace } from "./table.ts";
@@ -420,6 +420,22 @@ export class SelectionMapping {
     const range = this.#root.ownerDocument.createRange();
     range.setStart(node, offset);
     return range;
+  }
+
+  /** Whether `selection` is blocks the browser's caret stands for from the text nearest to them. */
+  isInTextNearby(selection: Selection): selection is Selection & { kind: "blocks" } {
+    const around = selection.kind === "blocks" && this.#rangeAround(selection);
+    return around ? this.#textIn(selection, around) === null && this.#caretNear(selection, around) !== null : false;
+  }
+
+  /** The nearest text that shows after some blocks, or before them. */
+  textBeside(selection: Selection & { kind: "blocks" }, isAfter: boolean): Block | null {
+    const around = this.#rangeAround(selection);
+    if (!around) return null;
+    const text = isAfter
+      ? this.#blockAfter(around.endContainer, around.endOffset, isShownText)
+      : this.#blockBefore(around.startContainer, around.startOffset, isShownText);
+    return text?.block ?? null;
   }
 
   /** The DOM range around the blocks the DOM selection stands for, which its own can leave out the edges of. Null when it isn't blocks. */
