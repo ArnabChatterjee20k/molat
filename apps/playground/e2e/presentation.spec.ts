@@ -22,9 +22,13 @@ const recordAnimations = (page: Page) =>
     el.addEventListener("transitionrun", (event) => event.target === el && started.push("transition"));
     (window as unknown as { startedOnSlide: string[] }).startedOnSlide = started;
   });
-/** The animations started since the last call. A frame is drawn first: the browser reports a start when it draws. */
+/**
+ * The animations started since the last call. The browser lists an animation as soon as it applies, and
+ * reports its start one frame after it is ready to play, which is sometimes a frame later than usual.
+ */
 const animations = (page: Page) =>
-  page.evaluate(async () => {
+  slide(page).evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((animation) => animation.ready));
     await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
     return (window as unknown as { startedOnSlide: string[] }).startedOnSlide.splice(0);
   });
@@ -211,6 +215,8 @@ test("an image that loads after the slide is shown is fitted again", async ({ pa
   const slideBox = (await slide(page).boundingBox())!;
   const image = (await page.getByAltText("A tall picture").boundingBox())!;
   expect(image.y + image.height).toBeLessThanOrEqual(slideBox.y + slideBox.height + 1);
+  // Its box can be wider than the picture on a crowded slide; the picture isn't stretched to fill it.
+  await expect(page.getByAltText("A tall picture")).toHaveCSS("object-fit", "contain");
 });
 
 test("Download PDF saves one page for each slide, and more for one too long to read on a page", async ({ page }) => {
@@ -257,4 +263,21 @@ test("a chart shows on its slide, inside the frame, and a click on it moves the 
   expect(await label(page)).toBe("Slide 2 of 6: Molat");
   await page.keyboard.press("ArrowRight");
   expect(await label(page)).toBe("Slide 3 of 6: Plan");
+});
+
+test("the audience sees commented text plain, and no button to edit a chart", async ({ page }) => {
+  await page.evaluate((json) => {
+    const [heading, ...rest] = JSON.parse(json) as Block[];
+    const commented: Block = { id: "commented", type: "paragraph", content: [{ text: "Sales went up", marks: [{ type: "comment", attrs: { thread: "t1" } }] }] };
+    const blocks = [heading!, commented, ...rest];
+    window.molatPresent.editor.apply({ ops: blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })), actor: { kind: "agent", id: "e2e" } });
+  }, JSON.stringify(chartSlide));
+  await present(page);
+  await page.keyboard.press("Home");
+  const mark = page.locator('.molat-slide-body [data-mark="comment"]');
+  await expect(mark).toHaveText("Sales went up");
+  await expect(mark).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const chart = page.locator(".molat-slide-body molat-chart");
+  await chart.hover();
+  await expect(chart.getByRole("button", { name: "Edit chart" })).toBeHidden();
 });

@@ -1,46 +1,43 @@
 /* Molat's default look for its elements. Import once: @import "@molat/elements/styles.css";
    Motion follows the design rules in AGENTS.md: only transform and opacity animate,
    ease-out on a custom curve, nothing animates when opened from the keyboard,
-   and reduced motion keeps fades but drops movement. */
+   and reduced motion keeps fades but drops movement.
+
+   Light and dark: one switch, the CSS color-scheme property. Every colour here is a light-dark() pair, so the toolbar,
+   menus, popovers, panels, charts and review marks all follow the color-scheme of the page, or of the closest element
+   around them that sets one:
+     :root { color-scheme: dark; }         always dark
+     :root { color-scheme: light dark; }   follows the operating system
+   A page that declares nothing is light, also on a dark system. A dark page has to declare it. */
 @import "@ui-sdk/core/layer.css";
 
 :root {
   --molat-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --molat-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --molat-text: #1c1c1e;
-  --molat-text-muted: #6b6b72;
-  --molat-surface: #ffffff;
-  --molat-border: rgb(0 0 0 / 0.09);
-  --molat-hover: rgb(0 0 0 / 0.05);
-  --molat-pressed: rgb(0 0 0 / 0.09);
-  --molat-accent: #2f6fed;
-  --molat-danger: #c4321b;
-  --molat-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 6px 20px -4px rgb(0 0 0 / 0.14);
-  --molat-tooltip-bg: #1c1c1e;
-  --molat-tooltip-text: #f5f5f7;
   --molat-radius: 8px;
-  /* Review marks in the document. They follow the page's color-scheme (light-dark), not the operating system's, because they sit on the host page's background.
-     Suggestion text keeps at least 4.5:1 there, also under a comment highlight and under both suggestion tints. */
-  --molat-comment-background: light-dark(rgb(255 212 0 / 0.3), rgb(255 200 0 / 0.14));
-  --molat-insertion-color: light-dark(#176f31, #6bdd79);
-  --molat-insertion-background: light-dark(rgb(23 111 49 / 0.05), rgb(107 221 121 / 0.08));
-  --molat-deletion-color: light-dark(#b42318, #ffa89a);
-  --molat-deletion-background: light-dark(rgb(180 35 24 / 0.05), rgb(255 168 154 / 0.08));
 }
 
-@media (prefers-color-scheme: dark) {
+/* Inside @supports so that Lightning CSS (Vite 8 builds with it) keeps light-dark(): elsewhere it rewrites it for older
+   browsers in a way that only works on a page whose stylesheet declares color-scheme on :root. */
+@supports (color: light-dark(#000, #fff)) {
   :root {
-    --molat-text: #ececf0;
-    --molat-text-muted: #9a9aa3;
-    --molat-surface: #1f1f23;
-    --molat-border: rgb(255 255 255 / 0.1);
-    --molat-hover: rgb(255 255 255 / 0.07);
-    --molat-pressed: rgb(255 255 255 / 0.13);
-    --molat-accent: #6b9bff;
-    --molat-danger: #ff7a66;
-    --molat-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -4px rgb(0 0 0 / 0.5);
-    --molat-tooltip-bg: #f5f5f7;
-    --molat-tooltip-text: #1c1c1e;
+    --molat-text: light-dark(#1c1c1e, #ececf0);
+    --molat-text-muted: light-dark(#6b6b72, #9a9aa3);
+    --molat-surface: light-dark(#ffffff, #1f1f23);
+    --molat-border: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.1));
+    --molat-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07));
+    --molat-pressed: light-dark(rgb(0 0 0 / 0.09), rgb(255 255 255 / 0.13));
+    --molat-accent: light-dark(#2f6fed, #6b9bff);
+    --molat-danger: light-dark(#c4321b, #ff7a66);
+    --molat-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.3)), 0 6px 20px -4px light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.5));
+    --molat-tooltip-bg: light-dark(#1c1c1e, #f5f5f7);
+    --molat-tooltip-text: light-dark(#f5f5f7, #1c1c1e);
+    /* Review marks in the document. Suggestion text keeps at least 4.5:1 there, also under a comment highlight and under both suggestion tints. */
+    --molat-comment-background: light-dark(rgb(255 212 0 / 0.3), rgb(255 200 0 / 0.14));
+    --molat-insertion-color: light-dark(#176f31, #6bdd79);
+    --molat-insertion-background: light-dark(rgb(23 111 49 / 0.05), rgb(107 221 121 / 0.08));
+    --molat-deletion-color: light-dark(#b42318, #ffa89a);
+    --molat-deletion-background: light-dark(rgb(180 35 24 / 0.05), rgb(255 168 154 / 0.08));
   }
 }
 
@@ -636,6 +633,10 @@ molat-toolbar .molat-bar {
 .molat-link-error,
 .molat-prompt-error {
   margin: 0;
+  /* Wraps to the width of the field's row, so a long message never widens the popover past the screen. */
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
   padding: 0 12px 8px;
   color: var(--molat-danger);
   font-weight: 400;
@@ -1388,7 +1389,10 @@ molat-editor figure img {
   --molat-slide-accent: #2f6fed;
   --molat-slide-font: var(--molat-font);
   --molat-slide-heading-font: var(--molat-font);
+  --molat-slide-color-scheme: light;
   --molat-presentation-backdrop: #0b0b0d;
+  /* What is around the slides is always dark. */
+  color-scheme: dark;
 }
 
 .molat-presentation {
@@ -1418,6 +1422,7 @@ molat-editor figure img {
   --molat-slide-color: #f2f2f5;
   --molat-slide-muted: #a0a0a8;
   --molat-slide-accent: #7aa2ff;
+  --molat-slide-color-scheme: dark;
 }
 
 .molat-stage {
@@ -1433,6 +1438,7 @@ molat-editor figure img {
 
 .molat-slide {
   container-type: size;
+  color-scheme: var(--molat-slide-color-scheme);
   box-sizing: border-box;
   width: 100%;
   height: 100%;
@@ -1463,6 +1469,8 @@ molat-editor figure img {
 
 .molat-slide-body {
   --molat-chart-data-display: none;
+  /* Comments are for the people writing: the audience sees plain text. */
+  --molat-comment-background: transparent;
 }
 
 .molat-slide-body molat-chart {
@@ -1550,6 +1558,9 @@ molat-editor figure img {
 .molat-slide-body img {
   max-width: 100%;
   max-height: 70cqh;
+  /* A crowded slide lays its content out wider while the height stays capped. */
+  object-fit: contain;
+  object-position: left top;
 }
 
 /* A slide that is only an image shows it as large as the frame allows. */

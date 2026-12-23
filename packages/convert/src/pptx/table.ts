@@ -6,13 +6,17 @@ import type { Box } from "./layout.ts";
 /** The text of a cell, as the slide's text writer wants it. */
 export interface CellText<L> {
   readonly lines: readonly L[];
-  /** Characters of each line, for estimating its height. */
+  /** How wide each line is in average characters, for estimating its height; a line break inside a paragraph starts another. */
   readonly lengths: readonly number[];
 }
 
 export interface SlideTable<L> {
   readonly grid: TableGrid;
   readonly texts: ReadonlyMap<GridCell, CellText<L>>;
+  /** The rows to show, by index: all of them, or on a slide the table goes on over, its header rows and some of the others. */
+  readonly rows: readonly number[];
+  /** The largest font size for it, so that every slide of a long table has the same. */
+  readonly largestSize?: number;
 }
 
 const marginX = 91440;
@@ -31,7 +35,7 @@ export function slideTable<L>(table: Block, maxSlots: number, textOf: (cell: Blo
   if (!result.ok) return null;
   const grid = result.value;
   if (grid.columnCount === 0 || grid.rows.length === 0 || grid.columnCount * grid.rows.length > maxSlots) return null;
-  return { grid, texts: new Map(grid.cells.map((cell) => [cell, textOf(cell.block)])) };
+  return { grid, texts: new Map(grid.cells.map((cell) => [cell, textOf(cell.block)])), rows: grid.rows.map((_, index) => index) };
 }
 
 /** Column widths that add up to `width`: in the proportions the table gives, a column without one taking the average of those that have one. */
@@ -47,24 +51,79 @@ function columnWidths(grid: TableGrid, width: number): number[] {
   return shares.map((share) => Math.max(1, Math.round((share / total) * width)));
 }
 
-function rowHeights<L>({ grid, texts }: SlideTable<L>, widths: readonly number[], size: number): number[] {
+/** The height of each row the table shows, by its index. */
+function rowHeights<L>({ rows, texts }: SlideTable<L>, widths: readonly number[], size: number): Map<number, number> {
   const line = size * emuPerSizeUnit * lineHeight;
-  const heights = grid.rows.map(() => line + marginY * 2);
+  const heights = new Map(rows.map((row) => [row, Math.round(line + marginY * 2)]));
+  const spanning: [GridCell, number][] = [];
   for (const [cell, text] of texts) {
-    // A cell over several rows shares their height; PowerPoint makes the last one taller if it must.
-    if (cell.rowspan > 1) continue;
     let room = -marginX * 2;
     for (let column = cell.column; column < cell.column + cell.colspan; column++) room += widths[column]!;
     const perLine = Math.max(1, room / (size * emuPerSizeUnit * characterWidth));
     const lines = text.lengths.reduce((sum, length) => sum + Math.max(1, Math.ceil(length / perLine)), 0);
-    heights[cell.row] = Math.max(heights[cell.row]!, lines * line + marginY * 2);
+    const height = Math.round(lines * line + marginY * 2);
+    if (cell.rowspan > 1) spanning.push([cell, height]);
+    else heights.set(cell.row, Math.max(heights.get(cell.row)!, height));
   }
-  return heights.map(Math.round);
+  // A cell over several rows shares their height; the last one is made taller when that isn't enough.
+  for (const [cell, height] of spanning) {
+    const last = cell.row + cell.rowspan - 1;
+    let shared = 0;
+    for (let row = cell.row; row <= last; row++) shared += heights.get(row)!;
+    if (shared < height) heights.set(last, heights.get(last)! + height - shared);
+  }
+  return heights;
 }
+
+const sumOf = (heights: ReadonlyMap<number, number>): number => [...heights.values()].reduce((sum, height) => sum + height, 0);
 
 /** About how high the table is, `width` wide with text of `size` hundredths of a point. */
 export function tableHeight<L>(table: SlideTable<L>, width: number, size: number): number {
-  return rowHeights(table, columnWidths(table.grid, width), size).reduce((sum, height) => sum + height, 0);
+  if (size > (table.largestSize ?? size)) return Infinity;
+  return sumOf(rowHeights(table, columnWidths(table.grid, width), size));
+}
+
+/**
+ * The table in parts for several slides, set in `size`: the first part at most `first` high, the others `later`, each
+ * under the table's header rows. It is never cut through a cell that covers several rows, or inside a row, so a part
+ * with such a cell or a very tall row can be higher. The first part is null when no row fits there.
+ */
+export function splitTable<L>(table: SlideTable<L>, width: number, size: number, first: number, later: number): (SlideTable<L> | null)[] {
+  const { grid, texts } = table;
+  const heights = rowHeights(table, columnWidths(grid, width), size);
+  // Rows with a cell that started above them.
+  const isInside = new Set<number>();
+  for (const cell of texts.keys()) for (let row = cell.row + 1; row < cell.row + cell.rowspan; row++) isInside.add(row);
+  let headerCount = 0;
+  while (headerCount < grid.rows.length && grid.rows[headerCount]!.attrs?.header === true) headerCount++;
+  const headerRows = table.rows.slice(0, headerCount);
+  const headerHeight = headerRows.reduce((sum, row) => sum + heights.get(row)!, 0);
+  // A header that takes much of the slide, or runs into the rows below it, is written once.
+  const isRepeated = headerCount > 0 && headerCount < grid.rows.length && headerHeight <= later / 3 && !isInside.has(headerCount);
+  const parts: number[][] = [[]];
+  let room = first;
+  for (let start = isRepeated ? headerCount : 0; start < grid.rows.length; ) {
+    let end = start + 1;
+    while (isInside.has(end)) end++;
+    const group = table.rows.slice(start, end);
+    const height = group.reduce((sum, row) => sum + heights.get(row)!, 0);
+    const above = isRepeated && parts[parts.length - 1]!.length === 0 ? headerHeight : 0;
+    if (above + height > room && (parts[parts.length - 1]!.length > 0 || parts.length === 1)) {
+      parts.push([]);
+      room = later;
+      continue;
+    }
+    room -= above + height;
+    parts[parts.length - 1]!.push(...group);
+    start = end;
+  }
+  const partOf = new Map(parts.flatMap((rows, index) => rows.map((row) => [row, index] as const)));
+  const shown = parts.map(() => new Map<GridCell, CellText<L>>());
+  for (const [cell, text] of texts) {
+    if (isRepeated && cell.row < headerCount) for (const each of shown) each.set(cell, text);
+    else shown[partOf.get(cell.row)!]!.set(cell, text);
+  }
+  return parts.map((rows, index) => (rows.length === 0 ? null : { grid, texts: shown[index]!, rows: isRepeated ? [...headerRows, ...rows] : rows, largestSize: size }));
 }
 
 /** The table as a `p:graphicFrame`. `linesXml` writes a cell's paragraphs. */
@@ -78,7 +137,7 @@ export function tableXml<L>(table: SlideTable<L>, box: Box, size: number, id: nu
   const [plain, header] = [properties(false), properties(true)];
   const empty = el("a:txBody", undefined, el("a:bodyPr") + el("a:lstStyle") + el("a:p", undefined, el("a:endParaRPr", { lang: "en-US", sz: size })));
   let rows = "";
-  grid.rows.forEach((row, rowIndex) => {
+  for (const rowIndex of table.rows) {
     let cells = "";
     for (let column = 0; column < grid.columnCount; column++) {
       const cell = grid.cellAt(rowIndex, column);
@@ -100,9 +159,9 @@ export function tableXml<L>(table: SlideTable<L>, box: Box, size: number, id: nu
         text + (isHeader ? header : plain),
       );
     }
-    rows += el("a:tr", { h: heights[rowIndex] }, cells);
-  });
-  const cy = heights.reduce((sum, height) => sum + height, 0);
+    rows += el("a:tr", { h: heights.get(rowIndex)! }, cells);
+  }
+  const cy = sumOf(heights);
   return el(
     "p:graphicFrame",
     undefined,
@@ -114,7 +173,7 @@ export function tableXml<L>(table: SlideTable<L>, box: Box, size: number, id: nu
         el(
           "a:graphicData",
           { uri: "http://schemas.openxmlformats.org/drawingml/2006/table" },
-          el("a:tbl", undefined, el("a:tblPr", { firstRow: grid.rows[0]!.attrs?.header === true ? 1 : undefined }) + el("a:tblGrid", undefined, widths.map((w) => el("a:gridCol", { w })).join("")) + rows),
+          el("a:tbl", undefined, el("a:tblPr", { firstRow: grid.rows[table.rows[0]!]!.attrs?.header === true ? 1 : undefined }) + el("a:tblGrid", undefined, widths.map((w) => el("a:gridCol", { w })).join("")) + rows),
         ),
       ),
   );

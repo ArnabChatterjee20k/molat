@@ -3,11 +3,13 @@ import type { Attrs } from "@molat/engine";
 import { define, setMarkup } from "./editor-element.ts";
 
 const STYLE = `
-:host { display: block; color-scheme: light dark; }
+:host { display: block; }
 :host([hidden]) { display: none; }
 /* In the editor: a gutter around the chart that isn't a control, so a click there selects the block. Layout doesn't move. */
 :host([data-block-id]) { padding: 6px; margin: -6px; border-radius: 10px; cursor: default; }
 :host(.molat-selected) { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: -2px; }
+/* The outline already says the block is selected; the browser would also paint the text in it as selected. */
+:host(.molat-selected) ::selection { background-color: transparent; }
 .stage { position: relative; }
 .stage[tabindex]:focus { outline: none; }
 .stage[tabindex]:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 2px; border-radius: 4px; }
@@ -53,8 +55,8 @@ let chartCount = 0;
 /** Sent (bubbling, composed) when the person asks to edit the chart: the Edit chart button, or Enter on the focused chart. */
 export const CHART_EDIT_EVENT = "molat-chart-edit";
 
-/** A colour from the chart's own palette or spec (always #rrggbb); anything else is not used for styling. */
-const isHexColor = (value: string | undefined): value is string => value !== undefined && /^#[0-9a-f]{3,8}$/i.test(value);
+/** A colour from the chart's own palette or spec: #rrggbb, or a light-dark() pair of them. Anything else is not used for styling. */
+const isChartColor = (value: string | undefined): value is string => value !== undefined && /^(?:#[0-9a-f]{6}|light-dark\(#[0-9a-f]{6}, #[0-9a-f]{6}\))$/i.test(value);
 
 /** Whether a point (in the chart's own units) is over a mark: inside its sector, or inside its box with a little room. */
 function isOverMark(mark: HoverMark, x: number, y: number): boolean {
@@ -120,8 +122,6 @@ export class MolatChart extends ElementBase {
   #lastSourceTable: Table | null = null;
   /** What fetching the chart's attached data file gave, for the file the chart has now. */
   #file: ChartElementFile = null;
-  #scheme: MediaQueryList | null = null;
-  readonly #schemeChanged = () => this.#draw();
   /** The block's CSV as last read. */
   #inline: { readonly csv: string; readonly table: Table } | null = null;
   #frame: { readonly width: number; readonly height: number } | null = null;
@@ -220,15 +220,11 @@ export class MolatChart extends ElementBase {
 
   connectedCallback(): void {
     this.#markEditable();
-    this.#scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
-    this.#scheme?.addEventListener?.("change", this.#schemeChanged);
     if (this.#file === null && dataFileOf(this.#attrs.file)) this.#drawn = "";
     this.#draw();
   }
 
   disconnectedCallback(): void {
-    this.#scheme?.removeEventListener?.("change", this.#schemeChanged);
-    this.#scheme = null;
     // A fetch still going stops; it starts again if the element is put back.
     if (this.#file?.status === "loading") {
       this.#file.abort?.abort();
@@ -244,13 +240,17 @@ export class MolatChart extends ElementBase {
 
   /** Whether the block is in an editor's text box (not a slide or a preview): only then it offers Edit chart. */
   #markEditable(): void {
-    this.toggleAttribute("data-editable", this.hasAttribute("data-block-id") && this.closest(".molat-editor-surface, [contenteditable]") !== null);
+    this.toggleAttribute("data-editable", this.hasAttribute("data-block-id") && this.#isInEditor());
+  }
+
+  /** Asked of the parent: the renderer sets `contenteditable="false"` on the chart itself, on slides too. */
+  #isInEditor(): boolean {
+    return this.parentElement?.closest(".molat-editor-surface, [contenteditable]") != null;
   }
 
   #theme(): ThemeName {
     const asked = this.getAttribute("theme");
-    if (asked === "light" || asked === "dark") return asked;
-    return this.#scheme?.matches ? "dark" : "light";
+    return asked === "light" || asked === "dark" ? asked : "page";
   }
 
   #askToEdit(): void {
@@ -435,7 +435,7 @@ export class MolatChart extends ElementBase {
       this.#hideTooltip();
       return;
     }
-    if (event.key === "Enter" && this.hasAttribute("data-block-id")) {
+    if (event.key === "Enter" && this.hasAttribute("data-block-id") && !this.closest(".molat-slide")) {
       event.preventDefault();
       event.stopPropagation();
       this.#askToEdit();
@@ -490,7 +490,7 @@ export class MolatChart extends ElementBase {
       ...column.lines.map((line) => {
         const dot = document.createElement("div");
         dot.className = "dot";
-        if (isHexColor(line.color)) dot.style.background = line.color;
+        if (isChartColor(line.color)) dot.style.background = line.color;
         const at = this.#at(column.x, line.y);
         dot.style.left = at.left;
         dot.style.top = at.top;
@@ -531,7 +531,7 @@ export class MolatChart extends ElementBase {
       row.className = "tip-line";
       const swatch = document.createElement("span");
       swatch.className = "swatch";
-      if (isHexColor(line.color)) swatch.style.background = line.color;
+      if (isChartColor(line.color)) swatch.style.background = line.color;
       const text = document.createElement("span");
       text.textContent = line.text;
       row.append(swatch, text);

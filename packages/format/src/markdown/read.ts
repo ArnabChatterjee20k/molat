@@ -1,9 +1,10 @@
 import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
-import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
 import { readColumnsComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, withSetAsideText, type SetAside } from "./dense.ts";
 import type { ReviewToken } from "./review-markup.ts";
+import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
@@ -102,6 +103,9 @@ class MarkdownReader {
     return text ? withSetAsideText(text, this.tags) : text;
   }
 
+  /** How many text blocks of unknown type the reader is inside: what they hold is kept as written. */
+  private unknownTexts = 0;
+
   /** How many block lists (containers and fallback blocks) the reader is inside right now. */
   private nesting = 0;
 
@@ -176,14 +180,17 @@ class MarkdownReader {
           // when this schema has the type as a container and the writer's had it as text.
           const isText = kind === "text" || open.isText;
           if (isText) this.linesOff++;
+          const isUnknownText = kind === undefined && open.isText;
+          if (isUnknownText) this.unknownTexts++;
           let children: Draft[];
           try {
             children = this.siblings(nodes, i + 1, close, closes);
           } finally {
             if (isText) this.linesOff--;
+            if (isUnknownText) this.unknownTexts--;
           }
           i = close;
-          if (kind === "text" || (kind === undefined && open.isText)) draft.content = joinContent(children);
+          if (kind === "text" || isUnknownText) draft.content = joinContent(children);
           else draft.children = children;
         }
         push([draft]);
@@ -328,8 +335,8 @@ class MarkdownReader {
       if (node.type !== "text") return node;
       const source = node.raw;
       let value = node.value;
-      if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - (/[ \t]*$/.exec(source)?.[0].length ?? 0));
-      if (isSeparated(nodes[i - 1], withTags)) value = value.slice(/^[ \t]*/.exec(source)?.[0].length ?? 0);
+      if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - trailingBlanks(source));
+      if (isSeparated(nodes[i - 1], withTags)) value = value.slice(leadingBlanks(source));
       return value === node.value ? node : { ...node, value };
     });
   }
@@ -445,7 +452,8 @@ class MarkdownReader {
           if (size !== undefined) extra[key] = /^\d+$/.test(size) ? Number(size) : size;
         }
         if (attribs.src !== undefined) pushImage(attribs.src, attribs.alt, attribs.title, extra);
-      } else if (name === "span" && attribs["data-atom"]) {
+      } else if (name === "span" && attribs["data-atom"] && (this.unknownTexts > 0 || !lacksAttr(readJsonObject(attribs["data-attrs"]), own(this.schema?.atoms, attribs["data-atom"])?.attrs))) {
+        // An atom without an attr its type requires is read as its text, as in HTML.
         const attrs = readJsonObject(attribs["data-attrs"]);
         const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
         endRun();
@@ -465,7 +473,7 @@ class MarkdownReader {
       switch (node.type) {
         case "text": {
           // A soft line break reads as a space.
-          const text = node.value.replace(/[ \t]*\n[ \t]*/g, " ");
+          const text = joinLines(node.value);
           if (this.tags.size === 0 || !text.includes(tagMark)) return pushText(text, marks);
           // Text with set-aside review markup reads as the text and markup it stands for, in order.
           let from = 0;

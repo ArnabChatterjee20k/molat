@@ -34,7 +34,7 @@ export { type ChartDrawing, chartDrawing, type DrawingStep, type DrawnShape, typ
 export { chartSizeIn, type RenderedChart, renderChart, type RenderOptions } from "./render.ts";
 export type { ChartHover, HoverColumn, HoverLine, HoverMark } from "./render/frame.ts";
 export { type ChartSuggestion, suggestChart } from "./suggest.ts";
-export { type ChartTheme, DARK_THEME, LIGHT_THEME, type ThemeName } from "./theme.ts";
+export { type ChartTheme, DARK_THEME, LIGHT_THEME, PAGE_THEME, type ThemeName } from "./theme.ts";
 export { chartBlock, MAX_INLINE_CSV_LENGTH, SAMPLE_CSV } from "./chart-block.ts";
 export { type ChartDataFile, chartDataFileAttr, CSV_CONTENT_TYPES, DATA_FILE_LIMITS, fetchChartData, type FetchChartDataOptions, isChartDataFile, MAX_DATA_FILE_NAME_LENGTH, MAX_DATA_FILE_URL_LENGTH, parseChartDataFile } from "./data-file.ts";
 export {

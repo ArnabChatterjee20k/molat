@@ -2,9 +2,10 @@ import type { CommentStore, CommentThread } from "@molat/backend";
 import { findCommentThreads, type EditorChange, type EditorController } from "@molat/engine";
 import { detachedSelection, threadSelection } from "./comment-text.ts";
 import { documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
-import { authorLabel, textElement, timeElement } from "./comment-view.ts";
+import { commentAuthorName, type AuthorNames } from "@molat/view";
+import { textElement, timeElement } from "./comment-view.ts";
 import { define, EditorElement, findCommentPopover, setMarkup } from "./editor-element.ts";
-import { focusText } from "./shown-views.ts";
+import { authorNamesOf, focusText } from "./shown-views.ts";
 
 /** The most threads one list shows; a document can hold far more, and one list stays quick to build. */
 export const MAX_LISTED_THREADS = 500;
@@ -12,13 +13,16 @@ export const MAX_LISTED_THREADS = 500;
 /**
  * `<molat-comment-panel>`: the document's comment threads in a list. Open threads come first, in the order
  * their words appear, then those whose words were deleted ("detached", shown with the words they were
- * started on); resolved threads are in a collapsible section. Choosing one selects its words. Give it the
+ * started on); resolved threads are in a collapsible section. Choosing one selects its words and opens it in
+ * the editor's comment popover, if there is one, ready for a reply. Give it the
  * document's `CommentStore`, a `documentId` and a `controller`.
  */
 export class MolatCommentPanel extends EditorElement {
   protected static override readonly earlyProperties = ["controller", "store", "documentId"];
 
   #store: CommentStore | null = null;
+  /** What the authors shown were named with. */
+  #names: AuthorNames | null = null;
   #documentId: string | null = null;
   #source: { readonly list: DocumentThreads; readonly stop: () => void } | null = null;
   /** The thread ids the document's text carries now, and their order; null before the first look. */
@@ -84,8 +88,12 @@ export class MolatCommentPanel extends EditorElement {
     });
   }
 
-  protected update(_controller: EditorController, change?: EditorChange): void {
+  protected update(controller: EditorController, change?: EditorChange): void {
+    const names = authorNamesOf(controller);
+    const isRenamed = names !== this.#names;
+    this.#names = names;
     this.#attachSource();
+    if (isRenamed) this.#render();
     // The first look is at once; after that, one look per burst of typing.
     if (!change) this.#scan();
     else if (change.docChanged && !this.#isScanQueued) {
@@ -203,7 +211,7 @@ export class MolatCommentPanel extends EditorElement {
       if (first) button.append(textElement(doc, "span", "molat-comment-excerpt", first.body));
       const meta = doc.createElement("span");
       meta.className = "molat-comment-meta";
-      if (first) meta.append(textElement(doc, "span", "molat-comment-author", authorLabel(first.author)));
+      if (first) meta.append(textElement(doc, "span", "molat-comment-author", commentAuthorName(first.author, this.#names)));
       const time = first ? timeElement(doc, first.createdAt) : null;
       if (time) meta.append(time);
       const replies = thread.comments.length - 1;
@@ -221,7 +229,7 @@ export class MolatCommentPanel extends EditorElement {
     return items;
   }
 
-  /** Selects a thread's words: where its mark is, or, for a thread whose words were deleted, where they were. */
+  /** Selects a thread's words (where its mark is, or, for a thread whose words were deleted, where they were) and opens it. */
   #select(id: string): void {
     const controller = this.controller;
     const thread = this.#source?.list.threads.find((listed) => listed.id === id);
@@ -230,8 +238,7 @@ export class MolatCommentPanel extends EditorElement {
     const target = isAnchored ? threadSelection(controller.doc, id) : detachedSelection(controller.doc, thread.anchor);
     if (target) controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: target, addToHistory: false });
     focusText(controller);
-    // With its words gone, this list is the only way back to a reply that wasn't sent.
-    if (!isAnchored) findCommentPopover(this, controller, false)?.openUnsentReply(id);
+    findCommentPopover(this, controller, false)?.openThread(id);
   }
 }
 
