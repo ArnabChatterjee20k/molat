@@ -128,10 +128,18 @@ describe("collaboration", () => {
     expect(sync.readDoc(ydoc)).toEqual(editor.doc);
 
     const awareness = new Awareness(ydoc);
-    const drawCursors = vi.fn();
-    const { presence } = await runExample(exampleWith("site/docs/collaboration.html", "presence.setSelection"), { modules, given: { awareness, editor, binding, drawCursors }, results: ["presence"] });
+    const editorElement: { peers?: unknown } = {};
+    const { presence } = await runExample(exampleWith("site/docs/collaboration.html", "presence.setSelection"), { modules, given: { awareness, editor, binding, editorElement }, results: ["presence"] });
     editor.apply({ actor: editor.actor, ops: [], selectionAfter: { kind: "text", anchor: { blockId: "x", offset: 1 }, head: { blockId: "x", offset: 1 } } });
     expect(awareness.getLocalState()).toMatchObject({ molat: { actor: { kind: "user", id: "ana" }, selection: { kind: "text", anchor: { blockId: "x", offset: 1 } } } });
+
+    const bensAwareness = new Awareness(new Y.Doc());
+    const bensPresence = sync.createPresence(bensAwareness, { actor: { kind: "user", id: "ben" }, binding });
+    bensPresence.setSelection(editor.selection);
+    applyAwarenessUpdate(awareness, encodeAwarenessUpdate(bensAwareness, [bensAwareness.clientID]), "ben");
+    expect(editorElement.peers).toMatchObject([{ name: "ben", caret: { blockId: "x", offset: 1 } }]);
+
+    for (const made of [bensPresence, bensAwareness]) made.destroy();
     presence.destroy();
     binding.destroy();
     awareness.destroy();

@@ -22,7 +22,6 @@ export default defineConfig({
   test: {
     pool: "forks",
     maxWorkers: process.env.CI ? undefined : 2,
-    minWorkers: 1,
     testTimeout: 15_000,
     hookTimeout: 15_000,
     projects: [
@@ -43,7 +42,7 @@ export default defineConfig({
       },
       {
         extends: true,
-        test: { name: "timing", include: timingTests, sequence: { groupOrder: 1 }, poolOptions: { forks: { singleFork: true } } },
+        test: { name: "timing", include: timingTests, sequence: { groupOrder: 1 }, maxWorkers: 1 },
       },
     ],
   },
