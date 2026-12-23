@@ -25,6 +25,8 @@ function isEmptyLine(block: Block): boolean {
 
 /** Whether a block keeps a former place, or is a container left with nothing but such blocks, which goes once the moves are accepted. */
 export function holdsOnlyFormerPlaces(block: Block): boolean {
+  // Most blocks, told apart without a walk: callers ask this of every block in a long list.
+  if (block.suggestion === undefined && (block.children === undefined || block.children.length === 0)) return false;
   const stack: Block[] = [block];
   while (stack.length > 0) {
     const current = stack.pop()!;

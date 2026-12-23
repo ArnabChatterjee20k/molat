@@ -121,7 +121,7 @@ describe("MCP protocol", () => {
 
     const list = await rpc(base, "d1", "tools/list");
     const names = list.json.result.tools.map((entry: { name: string }) => entry.name);
-    expect(names).toEqual(["read_document", "search_document", "insert_blocks", "replace_text", "slides_outline", "slides_read", "slides_update", "patch_document", "create_chart", "update_chart"]);
+    expect(names).toEqual(["read_document", "search_document", "insert_blocks", "replace_text", "resolve_suggestions", "slides_outline", "slides_read", "slides_update", "patch_document", "create_chart", "update_chart"]);
     for (const entry of list.json.result.tools) {
       expect(entry.inputSchema.type).toBe("object");
       expect(typeof entry.description).toBe("string");
