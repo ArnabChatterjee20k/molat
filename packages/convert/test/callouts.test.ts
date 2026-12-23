@@ -108,7 +108,7 @@ describe("where a picture stands and its caption in Word", () => {
 
   const picture = (frame = '<wp:inline>§</wp:inline>') => `<w:r><w:drawing>${frame.replace("§", '<wp:extent cx="95250" cy="95250"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>')}</w:drawing></w:r>`;
   // As Word in German writes them: the style's id is translated, its name is not.
-  const styles = '<w:style w:type="paragraph" w:styleId="Beschriftung"><w:name w:val="caption"/></w:style><w:style w:type="paragraph" w:styleId="Abbildung"><w:name w:val="Abbildung"/><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Links"><w:name w:val="Links"/><w:basedOn w:val="Abbildung"/><w:pPr><w:jc w:val="left"/></w:pPr></w:style>';
+  const styles = '<w:style w:type="paragraph" w:styleId="Beschriftung"><w:name w:val="caption"/></w:style><w:style w:type="paragraph" w:styleId="Abbildung"><w:name w:val="Abbildung"/><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Tabellentitel"><w:name w:val="Tabellentitel"/><w:basedOn w:val="Beschriftung"/><w:pPr><w:keepNext/></w:pPr></w:style><w:style w:type="paragraph" w:styleId="Links"><w:name w:val="Links"/><w:basedOn w:val="Abbildung"/><w:pPr><w:jc w:val="left"/></w:pPr></w:style>';
   const caption = (words: string, props = "") => `<w:p><w:pPr><w:pStyle w:val="Beschriftung"/>${props}</w:pPr><w:r><w:t xml:space="preserve">Figure </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SEQ Figure \\* ARABIC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:noProof/></w:rPr><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>${words}</w:p>`;
   const run = (words: string, props = "") => `<w:r>${props}<w:t xml:space="preserve">${words}</w:t></w:r>`;
   const paragraph = (props: string, content = picture()) => `<w:p><w:pPr>${props}</w:pPr>${content}</w:p>`;
@@ -126,6 +126,20 @@ describe("where a picture stands and its caption in Word", () => {
     expect(await shown(paragraph("<w:keepNext/>") + caption("") + tbl)).toEqual(["image: Figure 1", ["table", ""]]);
     expect(await shown(paragraph("") + caption("", "<w:keepNext/>") + tbl)).toEqual(["image: ", ["table", "Figure 1"]]);
     expect(await shown(paragraph("") + caption("") + tbl)).toEqual(["image: ", ["table", "Figure 1"]]);
+  });
+
+  it("keeps a caption that stands above something as a paragraph there, not as the caption of the picture before it", async () => {
+    const [one, two] = [caption(run(": one"), "<w:keepNext/>"), caption(run(": two"), "<w:keepNext/>")];
+    expect(outline(await read(one + paragraph("") + two + paragraph("")))).toEqual(["Figure 1: one", "image: ", "Figure 1: two", "image: "]);
+    expect(outline(await read(paragraph("") + one + "<w:p><w:r><w:t>x = 1</w:t></w:r></w:p>"))).toEqual(["image: ", "Figure 1: one", "x = 1"]);
+    // Without that, a caption before the first picture tells that they stand above.
+    const plain = caption("");
+    expect(outline(await read(plain + paragraph("") + plain + paragraph("") + plain + paragraph("")))).toEqual(["Figure 1", "image: ", "Figure 1", "image: ", "Figure 1", "image: "]);
+    expect(outline(await read(paragraph("") + plain + paragraph("") + plain))).toEqual(["image: Figure 1", "image: Figure 1"]);
+    // Said by the caption's style.
+    const styled = one.replace("<w:keepNext/>", "").replace('"Beschriftung"', '"Tabellentitel"');
+    expect(outline(await read(paragraph("<w:keepNext/>") + styled + paragraph("")))).toEqual(["image: ", "Figure 1: one", "image: "]);
+    expect(outline(await read(paragraph("<w:keepNext/>") + styled + tbl)).map((line) => (Array.isArray(line) ? line.slice(0, 2) : line))).toEqual(["image: ", ["table", "Figure 1: one"]]);
   });
 
   it("keeps a caption as a paragraph when text of it would be lost, or another picture has it", async () => {

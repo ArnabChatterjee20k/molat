@@ -466,6 +466,8 @@ interface StyleDef {
   readonly outlineLevel: number | undefined;
   readonly numbering: Partial<NumberingRef> | undefined;
   readonly justification: string | undefined;
+  /** Whether its paragraphs stay on one page with the next one. */
+  readonly keepsNext: boolean | undefined;
   readonly look: RunLook;
 }
 
@@ -488,6 +490,7 @@ function readStyles(root: XmlElement | undefined): Styles {
       outlineLevel: outline === undefined ? undefined : Number(outline),
       numbering: readNumPr(pPr),
       justification: val(firstChild(pPr, "w:jc")),
+      keepsNext: isOn(firstChild(pPr, "w:keepNext")),
       look: readRunLook(firstChild(style, "w:rPr")),
     });
   }
@@ -954,6 +957,8 @@ interface Line {
   readonly followsItem?: boolean;
   /** For a quote or a callout we wrote in a list item: the item's level. */
   readonly itemLevel?: number;
+  /** A Caption paragraph that isn't the caption of a picture or a table before it. */
+  readonly isCaption?: boolean;
   /** For a list item: the kind of list it was in before a tracked change. */
   readonly previousList?: { readonly type: string; readonly change: XmlElement } | undefined;
 }
@@ -975,12 +980,15 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
       case "w:p": {
         const isCaption = isCaptionParagraph(element, ctx) && !holdsPicture(element);
         // A Caption paragraph that holds a picture stays a paragraph, so the picture is kept.
-        if (isCaption && ctx.tableDepth < maxTableDepth && nextBodyElement(elements, index + 1)?.name === "w:tbl" && !(lines.at(-1)?.block.type === "image" && isUnderPicture(element, previous))) {
+        if (isCaption && ctx.tableDepth < maxTableDepth && nextBodyElement(elements, index + 1)?.name === "w:tbl" && !(lines.at(-1)?.block.type === "image" && isKeptWithPicture(element, previous, ctx.styles))) {
           caption = element;
           break;
         }
         const read = readParagraph(element, ctx);
-        if (!isCaption || !takeCaption(read, lines.at(-1)?.block, ctx.review)) for (const line of read) lines.push(line);
+        // One that is kept with the next paragraph is the caption of that, and so is one that follows a picture with its caption above.
+        const isOfNext = isCaption && (keepsNext(element, ctx.styles) === true || lines.at(-2)?.isCaption === true);
+        if (isCaption && !isOfNext && takeCaption(read, lines.at(-1)?.block, ctx.review)) break;
+        for (const line of read) lines.push(isCaption ? { ...line, isCaption } : line);
         break;
       }
       case "w:sdt":
@@ -1063,9 +1071,15 @@ function isCaptionParagraph(p: XmlElement, ctx: ReadContext): boolean {
  * Whether a caption between a picture and a table is the picture's. A picture is kept on one page with a caption under
  * it, and a caption over a table with that table: Word sets this when it puts one in, and so does our export.
  */
-function isUnderPicture(caption: XmlElement, before: XmlElement | undefined): boolean {
-  const keepsNext = (p: XmlElement | undefined) => isOn(firstChild(firstChild(p, "w:pPr"), "w:keepNext"));
-  return keepsNext(caption) === false || (keepsNext(caption) === undefined && before?.name === "w:p" && keepsNext(before) === true);
+function isKeptWithPicture(caption: XmlElement, before: XmlElement | undefined, styles: Styles): boolean {
+  const own = keepsNext(caption, styles);
+  return own === false || (own === undefined && before?.name === "w:p" && keepsNext(before, styles) === true);
+}
+
+/** Whether a paragraph stays on one page with the next one, as it or its style says; undefined when neither does. */
+function keepsNext(p: XmlElement, styles: Styles): boolean | undefined {
+  const pPr = firstChild(p, "w:pPr");
+  return isOn(firstChild(pPr, "w:keepNext")) ?? styleChain(styles, val(firstChild(pPr, "w:pStyle"))).find((style) => style.keepsNext !== undefined)?.keepsNext;
 }
 
 /**
