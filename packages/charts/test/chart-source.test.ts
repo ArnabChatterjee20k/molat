@@ -2,7 +2,7 @@ import { createEditor } from "@molat/engine";
 import type { Block, Doc, Editor } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { chartBlock, isChartSource, parseChartSource, parseChartSourceInput, readChartSource, readChartSourceTable, type Table } from "../src/index.ts";
+import { chartBlock, isChartSource, keptChartData, MAX_DATA_FILE_URL_LENGTH, parseChartSource, parseChartSourceInput, readChartSource, readChartSourceTable, resolveChartSources, type Table } from "../src/index.ts";
 
 const user = { kind: "user", id: "local" } as const;
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
@@ -126,7 +126,7 @@ describe("the source attr", () => {
     expect(isChartSource(stored)).toBe(true);
     expect(parseChartSource(stored)).toEqual(stored);
     const editor = editorWith(sales, chart({ spec, csv: "Region,Sales\nNorth,10\n", source: stored }));
-    expect(readChartSource(editor.doc, parseChartSource(stored)).status).toBe("ok");
+    expect(readChartSource(editor.doc, stored).status).toBe("ok");
     expect(editor.run("updateChart", { blockId: "c", spec: { ...spec, title: "T" } }).ok).toBe(true);
   });
 
@@ -255,5 +255,57 @@ describe("hostile tables", () => {
     const { ms, value } = timeFastest(run);
     expect(["ok", "invalid"]).toContain(value.status);
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("a source that is a URL", () => {
+  const url = "https://data.example/sales.csv?key=a b";
+  const csv = "Region,Sales\nNorth,10\n";
+  const urlChart = (source: object = { url, refreshMinutes: 30 }) => chart({ spec, csv, source });
+
+  it("is an http or https address without credentials, and an optional refresh time", () => {
+    expect(parseChartSourceInput({ url })).toEqual({ url });
+    expect(parseChartSourceInput({ url: "http://data.example/", refreshMinutes: 5 })).toEqual({ url: "http://data.example/", refreshMinutes: 5 });
+    const refused: unknown[] = [
+      { url: "" },
+      { url: 7 },
+      { url: "sales.csv" },
+      { url: "ftp://data.example/a.csv" },
+      { url: "javascript:alert(1)" },
+      { url: "https://user:pass@data.example/a.csv" },
+      { url: `https://data.example/${"a".repeat(MAX_DATA_FILE_URL_LENGTH)}` },
+      { url, tableId: "t" },
+      { url, columns: ["Region"] },
+      { url, refreshMinutes: 4 },
+      { url, refreshMinutes: 10_081 },
+      { url, refreshMinutes: 7.5 },
+      { url, refreshMinutes: "60" },
+      { url, refreshMinutes: Number.NaN },
+    ];
+    for (const source of refused) expect(isChartSource(source as never), JSON.stringify(source).slice(0, 80)).toBe(false);
+  });
+
+  it("stays when only the spec changes, and goes when the data is replaced", () => {
+    const editor = editorWith(paragraph("p", "x"), urlChart());
+    expect(editor.run("updateChart", { blockId: "c", spec: { ...spec, type: "bar" } }).ok).toBe(true);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: { ...spec, type: "bar" }, csv, source: { url, refreshMinutes: 30 } });
+    expect(editor.run("updateChart", { blockId: "c", csv: "Region,Sales\nEast,3\n" }).ok).toBe(true);
+    expect(editor.doc.blocks[1]!.attrs).not.toHaveProperty("source");
+    editor.run("undo");
+    expect(editor.run("updateChart", { blockId: "c", source: null }).ok).toBe(true);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: { ...spec, type: "bar" }, csv });
+  });
+
+  it("is not made by a command, which cannot fetch", () => {
+    const editor = editorWith(paragraph("p", "x"), urlChart());
+    for (const [command, args] of [["insertChart", { after: "p" }], ["updateChart", { blockId: "c" }]] as const) {
+      expect(editor.run(command, { ...args, source: { url }, spec })).toMatchObject({ ok: false, error: { code: "invalid_arguments", message: expect.stringContaining("made by the server") } });
+    }
+  });
+
+  it("is written with the data the block stores, also when a table goes", () => {
+    const before = docWith(sales, urlChart());
+    expect(resolveChartSources(before)).toEqual(before);
+    expect(keptChartData(before, docWith(urlChart()))).toEqual({ ops: [], notRefreshed: 0 });
   });
 });

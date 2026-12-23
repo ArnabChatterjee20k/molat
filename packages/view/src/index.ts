@@ -1,4 +1,10 @@
-export { mountView, type EditorView, type InputMode, type ViewOptions } from "./view.ts";
+export {
+  mountView,
+  type EditorView,
+  type InputMode,
+  type PasteLoss,
+  type ViewOptions,
+} from "./view.ts";
 export { renderReadOnly, type ReadOnlyBlocks, type ReadOnlyBlocksOptions } from "./read-only.ts";
 export {
   defaultAtomRenderers,
@@ -21,5 +27,11 @@ export {
   type KeyBinding,
   type Keymap,
 } from "./keymap.ts";
-export { BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR, blockTypeName, previousTypeName } from "./suggested-blocks.ts";
+export {
+  BLOCK_SUGGESTION_ATTR,
+  blockTypeName,
+  previousTypeName,
+  SUGGESTED_CHANGE_ATTR,
+} from "./suggested-blocks.ts";
+export { authorName, commentAuthorName, type AuthorNames } from "./author-names.ts";
 export { textPreview } from "./shown-text.ts";
