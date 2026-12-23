@@ -8,6 +8,9 @@ import type { Stretch } from "./math-span.ts";
 import { readCalloutMarker } from "./callout-marker.ts";
 import type { FlowNode, HeadingNode, ListItemNode, ParagraphNode, PhrasingNode, RootNode, TableRowNode } from "./syntax.ts";
 
+/** How a line that can be a video, a sound or a file starts. */
+const mediaTag = /^<(?:video|audio|a(?=\s.*\sdownload))\s/i;
+
 export interface MarkdownParseOptions {
   /** Turns bare `www.`, `http://` and email addresses into links (GFM's extended autolinks). Off by default. */
   readonly hasAutolinkLiterals?: boolean;
@@ -127,7 +130,8 @@ class TreeBuilder {
           }
         }
         const text = block.text;
-        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: text.includes("\n") ? null : text };
+        const line = text.includes("\n") ? null : text;
+        const node: ParagraphNode = { type: "paragraph", children: [], sourceLine: line, mediaLine: line !== null && mediaTag.test(line) ? line : null };
         this.units.push({ texts: [text], targets: [node], isTaskText });
         return node;
       }

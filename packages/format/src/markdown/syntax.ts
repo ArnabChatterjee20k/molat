@@ -14,6 +14,8 @@ export interface ParagraphNode {
    * definitions, trimmed) with no review markup set aside; null otherwise. Custom blocks read it.
    */
   sourceLine: string | null;
+  /** The same text when it is one source line that starts like a video, a sound or a file to download, whatever else is in it; null otherwise. */
+  mediaLine: string | null;
 }
 
 export interface HeadingNode {

@@ -34,6 +34,7 @@ const CSS = `
 .molat-formula mtable[columnspacing] > mtr > mtd { padding-inline: 0; }
 .molat-formula mtable[columnspacing] > mtr > mtd:nth-child(2n + 3) { padding-inline-start: 2em; }
 .molat-formula menclose { border: 1px solid; padding: 0.2em 0.3em; }
+.molat-view .molat-file svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .molat-view [data-type="toggle"] { --molat-toggle-title-size: 1; position: relative; margin-block: 0.75em; padding-inline-start: 1.5em; }
 .molat-view [data-type="toggle"]:has(> div > h1:first-child) { --molat-toggle-title-size: 2; }
 .molat-view [data-type="toggle"]:has(> div > h2:first-child) { --molat-toggle-title-size: 1.5; }

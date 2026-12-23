@@ -276,6 +276,16 @@ describe("quotes, code and rules", () => {
   });
 });
 
+describe("videos, sounds and files", () => {
+  it("are a line with their name, linked, and their caption", async () => {
+    const bytes = await exportPdf(doc({ id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "Take two" } }, { id: "f", type: "file_download", attrs: { src: "blob:https://a.b/1", name: "a.pdf", size: 2_000_000 } }));
+    const words = JSON.stringify(await readPdf(bytes));
+    for (const part of ["clip.mp4", "Take two", "a.pdf", "2 MB"]) expect(words).toContain(part);
+    expect(words).toContain("https://a.b/clip.mp4");
+    expect(words).not.toContain("blob:");
+  });
+});
+
 describe("images", () => {
   const png = encodePng({ width: 400, height: 200, colorType: 6, depth: 8, samples: (x, y) => [x & 0xff, y, 90, 200] });
   const pngUrl = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;

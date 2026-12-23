@@ -31,6 +31,13 @@ if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
   if (liveDemo) liveDemo.href = `${location.protocol}//${location.hostname}:5198/`;
 }
 
+// Shown at `./?media`, so the page everyone opens first stays short.
+const media: Doc["blocks"] = [
+  { id: "clip", type: "video_player", attrs: { src: "./dusk.webm", name: "Dusk", caption: "A video plays when you press play, never before." } },
+  { id: "sound", type: "audio_player", attrs: { src: "./chime.mp3", name: "Chime" } },
+  { id: "list", type: "file_download", attrs: { src: "./packing-list.txt", name: "Packing list.txt", size: 71 } },
+];
+
 const welcome: Doc = {
   blocks: [
     { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Welcome to Molat" }] },
@@ -70,6 +77,7 @@ const welcome: Doc = {
       ],
     },
     { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
+    ...(new URLSearchParams(location.search).has("media") ? media : []),
     { id: "end", type: "paragraph", content: [] },
     {
       id: "sides",
@@ -94,8 +102,8 @@ function seed(ydoc: Y.Doc, doc: Doc): void {
 const memoryBackend = createMemoryBackend();
 const documentId = "playground-welcome";
 
-// With `#token=<token for playground-welcome>` in the address, images chosen or pasted are uploaded to molat-server
-// (proxied at /assets by the dev and preview servers) and inserted. Without it the Image popover takes a link only.
+// With `#token=<token for playground-welcome>` in the address, images, videos, sounds and files are uploaded to molat-server
+// (proxied at /assets by the dev and preview servers) and inserted. Without it they take a link only.
 const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
 const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
 

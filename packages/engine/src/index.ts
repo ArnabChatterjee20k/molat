@@ -91,6 +91,8 @@ export type { CalloutTone } from "./callout.ts";
 // Images.
 export { imageAlign, imageAligns, imageCaption } from "./image.ts";
 export type { ImageAlign } from "./image.ts";
+export { isMediaType, isSafeMediaSrc, mediaAsText, mediaName, mediaSize, mediaSrc, mediaTypes } from "./media.ts";
+export type { MediaType } from "./media.ts";
 // Columns.
 export { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./columns.ts";
 // Custom blocks.

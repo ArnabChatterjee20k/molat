@@ -96,7 +96,7 @@ else console.error(result.error.code, result.error.fix);</pre>
 <table>
 <thead><tr><th scope="col">Block</th><th scope="col">Where its id goes</th></tr></thead>
 <tbody>
-<tr><td data-label="Block">paragraph, heading, image</td><td data-label="Where its id goes">End of the block's line: <code>Text &lt;!-- b:p1 --&gt;</code></td></tr>
+<tr><td data-label="Block">paragraph, heading, image, video_player, audio_player, file_download</td><td data-label="Where its id goes">End of the block's line: <code>Text &lt;!-- b:p1 --&gt;</code></td></tr>
 <tr><td data-label="Block">code block</td><td data-label="Where its id goes">After the info string on the opening fence</td></tr>
 <tr><td data-label="Block">horizontal rule</td><td data-label="Where its id goes">On its own line right before it</td></tr>
 <tr><td data-label="Block">empty paragraph</td><td data-label="Where its id goes"><code>&lt;p&gt;&lt;/p&gt; &lt;!-- b:p1 --&gt;</code></td></tr>
@@ -122,6 +122,8 @@ else console.error(result.error.code, result.error.fix);</pre>
 <tr><td data-label="Block or mark">toggle</td><td data-label="Markdown"><code>&lt;details&gt;</code> with the title in <code>&lt;summary&gt;</code>, a blank line, the blocks it hides, a blank line and <code>&lt;/details&gt;</code></td></tr>
 <tr><td data-label="Block or mark">table_of_contents</td><td data-label="Markdown"><code>[TOC]</code> alone on a line. The list itself is never stored: the editor and every export make it from the headings</td></tr>
 <tr><td data-label="Block or mark">image</td><td data-label="Markdown"><code>![alt](src "title")</code>; with a size, a place in the column or a caption, <code>&lt;img src="…" width="320"&gt;</code> with <code>align</code> and <code>caption</code> in its <code>data-attrs</code></td></tr>
+<tr><td data-label="Block or mark">video_player, audio_player</td><td data-label="Markdown"><code>&lt;video src="…" controls&gt;&lt;a href="…"&gt;clip.mp4&lt;/a&gt;&lt;/video&gt;</code> on a line of its own, or <code>&lt;audio …&gt;</code>; <code>title</code> is its name</td></tr>
+<tr><td data-label="Block or mark">file_download</td><td data-label="Markdown"><code>&lt;a href="…" download="Report.pdf"&gt;Report.pdf&lt;/a&gt;</code> on a line of its own; a link without <code>download</code> stays a link</td></tr>
 <tr><td data-label="Block or mark">column_layout</td><td data-label="Markdown">the fallback syntax: <code>&lt;!-- block:column_layout --&gt;</code> around a <code>&lt;!-- block:layout_column --&gt;</code> for each one, so other tools show their text one after the other</td></tr>
 <tr><td data-label="Block or mark">task list</td><td data-label="Markdown"><code>- [ ] </code> and <code>- [x] </code></td></tr>
 <tr><td data-label="Block or mark">code block, horizontal rule</td><td data-label="Markdown">fenced with backticks (info string is the language), <code>---</code></td></tr>

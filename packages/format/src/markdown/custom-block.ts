@@ -21,11 +21,15 @@ const maxLineSource = maxCustomBlockLine + 128;
  */
 export function offeredLine(source: string): { line: string; names?: BlockNames } | null {
   if (source.length > maxLineSource) return null;
+  const found = withoutNames(source);
+  return found.line === "" || withoutInlineTags(found.line) !== found.line ? null : found;
+}
+
+/** A source line without its trailing id comment, and what that comment names. */
+export function withoutNames(source: string): { line: string; names?: BlockNames } {
   const open = source.endsWith("-->") ? source.lastIndexOf("<!--") : -1;
   const names = open === -1 ? null : readNameComment(source.slice(open));
-  const line = (names ? source.slice(0, open) : source).trim();
-  if (line === "" || withoutInlineTags(line) !== line) return null;
-  return { line, ...(names ? { names } : {}) };
+  return { line: (names ? source.slice(0, open) : source).trim(), ...(names ? { names } : {}) };
 }
 
 /** Whether a line can be read as this block: an atom block with a `fromMarkdown`. */

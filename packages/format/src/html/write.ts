@@ -7,7 +7,7 @@ import { withSafeUrls } from "../url.ts";
 import { DrawnMath } from "@molat/engine/math";
 import { mathHtml } from "./written-math.ts";
 import { checkedRendition } from "./rendition.ts";
-import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, jsonAttribute, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
+import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, isMediaBlock, jsonAttribute, markHtml, mediaHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
 export interface HtmlWriteOptions {
   /**
@@ -251,6 +251,13 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
       const style = place ? ` style="text-align:${place}"` : "";
       return `<figure${style}>${writeBlock({ ...block, attrs: kept }, parentType, table, context)}${isCaptioned ? `<figcaption>${escapeHtmlText(caption as string)}</figcaption>` : ""}</figure>`;
     }
+  }
+  if (isMediaBlock(block)) {
+    const isCaptioned = imageCaption(block.attrs) !== "";
+    const { caption, ...rest } = block.attrs!;
+    const element = mediaHtml(isCaptioned ? { ...block, attrs: rest } : block, ` data-block-id="${escapeHtmlAttr(block.id)}"${dataExtra(block.extra)}${suggestionAttribute(block, context)}`);
+    if (isCaptioned) return `<figure>${element}<figcaption>${escapeHtmlText(caption as string)}</figcaption></figure>`;
+    return block.type === "file_download" ? `<p>${element}</p>` : element;
   }
   if (block.type === TABLE_OF_CONTENTS && !block.content && !block.children) {
     return `<nav data-block-id="${escapeHtmlAttr(block.id)}" data-type="${TABLE_OF_CONTENTS}" data-rendition${dataAttrs(block.attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>${context.contents.listFor(block)}</nav>`;

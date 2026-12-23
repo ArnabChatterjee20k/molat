@@ -219,9 +219,13 @@ export function attachEditContext(host: InputHost): EditContextInput {
   /** Whether Backspace or Delete with these modifiers takes a word or a line on this platform. Alt+Backspace elsewhere is undo or nothing. */
   const isWordOrLineKey = (event: KeyboardEvent) => (isApple ? event.altKey !== event.metaKey && !event.ctrlKey : event.ctrlKey && !event.altKey && !event.metaKey);
 
+  const isCaret = (): boolean => {
+    const sel = host.controller.selection;
+    return sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
+  };
   const isCaretAt = (edge: "start" | "end"): boolean => {
     const sel = host.controller.selection;
-    if (sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset) return false;
+    if (sel.kind !== "text" || !isCaret()) return false;
     const entry = host.tree.get(sel.head.blockId);
     return sel.head.offset === (edge === "start" ? 0 : entry ? blockText(entry.block).length : 0);
   };
@@ -237,6 +241,8 @@ export function attachEditContext(host: InputHost): EditContextInput {
     // Mod+Alt+Enter belongs to the page (the suggestion shortcut), not to the editor: it never splits a block.
     const isPageShortcut = event.altKey && (event.ctrlKey || event.metaKey);
     if (event.key === "Enter" && isPageShortcut) return;
+    // With something selected, another key for Cut outside a Mac: the browser sends a cut event, which copies it first.
+    if (event.key === "Delete" && event.shiftKey && isPlain && !isApple && !isCaret()) return;
     if (event.key === "Enter") command = event.shiftKey ? "insertHardBreak" : "splitBlock";
     else if (event.key === "Backspace" && (isPlain || (isWordOrLineKey(event) && isCaretAt("start")))) command = "deleteBackward";
     else if (event.key === "Delete" && (isPlain || (isWordOrLineKey(event) && isCaretAt("end")))) command = "deleteForward";

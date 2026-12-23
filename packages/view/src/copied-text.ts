@@ -173,7 +173,7 @@ export function removeReviewMarking(content: HTMLElement): void {
 
 /** Makes links and image addresses absolute, as the browser's own copy does, so they work where they are pasted. */
 export function resolveAddresses(content: HTMLElement, base: string): void {
-  for (const [selector, name] of [["a[href]", "href"], ["img[src]", "src"]] as const) {
+  for (const [selector, name] of [["a[href]", "href"], ["img[src], video[src], audio[src]", "src"]] as const) {
     for (const element of content.querySelectorAll(selector)) {
       const url = URL.parse(element.getAttribute(name)!, base);
       if (url) element.setAttribute(name, url.href);
