@@ -129,6 +129,31 @@ it("copied blocks are null for more than can be pasted", () => {
   expect(copied(editorWith(long, range("a", 0, "b", 1_000_001)))).toBeNull();
 });
 
+describe("copied blocks without those the selection only touches", () => {
+  const itemOf = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children: [line(`${id}t`), ...children] });
+  const listOf = (id: string, ...children: Block[]): Block => ({ id, type: "bullet_list", children });
+  const quote: Block = { id: "q", type: "blockquote", children: [line("said")] };
+  const without = (blocks: Block[], selection: Selection, ...leftOut: string[]) => copiedBlocks({ blocks }, selection, defaultSchema, leftOut);
+
+  it("are only the text of the one item or quote a selection goes into from outside it", () => {
+    expect(without([line("a"), listOf("l", itemOf("i"))], range("a", 1, "it", 2), "a")).toEqual([line("it")]);
+    expect(without([line("a"), quote], range("a", 1, "said", 4), "a")).toEqual([line("said")]);
+    expect(without([line("a"), listOf("l", itemOf("i"), itemOf("j"))], range("a", 1, "jt", 2), "a")).toEqual([listOf("l", itemOf("i"), itemOf("j"))]);
+  });
+
+  it("keep an item, or a quote, that is selected up to the start of the next block", () => {
+    expect(without([listOf("l", itemOf("i")), line("b")], range("it", 0, "b", 0), "b")).toEqual([listOf("l", itemOf("i"))]);
+    expect(without([line("a"), quote, line("b")], range("a", 1, "b", 0), "a", "b")).toEqual([quote]);
+  });
+
+  it("are empty lines for only the break, whatever is on its sides", () => {
+    const empty = (id: string) => p(id);
+    expect(without([quote, { id: "x", type: "code_block", content: [{ text: "x" }] }], range("said", 4, "x", 0), "q", "x")).toEqual([empty("said"), empty("x")]);
+    expect(without([line("a"), listOf("l", itemOf("i"))], range("a", 1, "it", 0), "a", "l")).toEqual([empty("a"), empty("it")]);
+    expect(without([line("a"), empty("m"), line("b")], range("a", 1, "b", 0), "a", "b")).toEqual([empty("a"), empty("m"), empty("b")]);
+  });
+});
+
 describe("a cut that has the unknown content on the clipboard", () => {
   const blocks = [p("a", { text: "one" }, { type: "poll", attrs: { q: 1 } }), callout, { id: "q", type: "blockquote", children: [{ ...callout, id: "c2", children: [line("deep")] }] }, line("b")];
 

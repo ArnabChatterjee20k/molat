@@ -6,7 +6,7 @@ import { CodeColors } from "./code-colors.ts";
 import { columnToward, type ShownColumn } from "./columns.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentsEntryAt, ContentsLists, type ContentsHost } from "./contents.ts";
-import { contentOf, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
+import { breaksIn, contentOf, htmlOf, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -1612,7 +1612,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!selected) return;
     event.preventDefault();
     this.readDOMSelection();
-    this.#putCopy(selected.range, event.clipboardData, selected.leftOut);
+    this.#putCopy(selected, event.clipboardData);
   }
 
   /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
@@ -1622,7 +1622,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!selected || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !selected.range.intersectsNode(event.target)) return;
     this.readDOMSelection();
     this.#dragged = { selection: this.controller.selection, key: Math.random().toString(36) };
-    this.#putCopy(selected.range, event.dataTransfer, selected.leftOut);
+    this.#putCopy(selected, event.dataTransfer);
     event.dataTransfer.setData(DRAG_TYPE, this.#dragged.key);
   }
 
@@ -1683,8 +1683,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
    * Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. Null when it
    * can't be had as blocks, without those in `leftOut`: part of a table, or a read-only selection that runs on into the page around the editor.
    */
-  #putCopy(range: Range, data: DataTransfer, leftOut: readonly Element[] = []): string | null {
-    const content = this.#contentOf(range);
+  #putCopy({ range, leftOut, before, breaks }: ReturnType<typeof withoutTouchedBlocks>, data: DataTransfer): string | null {
+    const content = breaks ? breaksIn(this.root.ownerDocument, breaks) : this.#contentOf(range, before);
     resolveAddresses(content, this.root.ownerDocument.baseURI);
     const isInside = this.root.contains(range.commonAncestorContainer);
     // Text of the page around the editor is only in the browser's own, which can leave out blocks that are off screen.
@@ -1703,10 +1703,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
    * without the marking of suggestions and comments, and with the attrs of blocks an app draws
    * itself.
    */
-  #contentOf(range: Range): HTMLElement {
+  #contentOf(range: Range, before?: Element): HTMLElement {
     // Built in a document with no window, so undrawn images don't start loading and custom elements don't upgrade.
     const doc = (this.#clipboardDocument ??= this.root.ownerDocument.implementation.createHTMLDocument(""));
-    const content = contentOf(range, this.root, doc);
+    const content = contentOf(range, this.root, doc, before);
     for (const placeholder of content.querySelectorAll(`[${DEFERRED_ATTR}]`)) {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
       placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
@@ -1727,7 +1727,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!range) return;
     this.readDOMSelection();
     // Content the schema doesn't know goes too, when a paste here can bring it back. Otherwise it stays, as with Backspace.
-    const written = this.#putCopy(range, event.clipboardData);
+    const written = this.#putCopy({ range, leftOut: [] }, event.clipboardData);
     const removesUnknown = !!written && readBlocks(written, this.root.ownerDocument.baseURI, this.#schema) !== null;
     this.run("deleteSelection", removesUnknown ? { removesUnknown } : undefined);
   }
