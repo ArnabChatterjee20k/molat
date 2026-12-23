@@ -10,6 +10,9 @@ export const MAX_LISTED_CHANGES = 50;
 /** How much unchanged text is kept before and after the part of a block that changed. */
 const MAX_CONTEXT_CHARACTERS = 40;
 
+/** The most pairs of blocks one comparison looks at to line up siblings. Past it, equal ones are paired in order. */
+const MAX_ALIGNED_PAIRS = 4_000_000;
+
 export type VersionChangeKind = "added" | "removed" | "changed" | "moved" | "formatted";
 
 /** One block's change. The texts are for showing: cut to `MAX_SHOWN_CHARACTERS`, on one line. */
@@ -66,9 +69,11 @@ function placedBlocks(doc: Doc): Placed[] | null {
   return placed;
 }
 
-/** The block without its id and its children, as text. */
+/** The block without its id and its children, as text. A cell's column is where the cell is, not what it holds. */
 function ownContent({ id: _id, children: _children, ...own }: Block): string {
-  return JSON.stringify(own);
+  if (own.attrs?.column === undefined || (own.type !== "table_cell" && own.type !== "table_header")) return JSON.stringify(own);
+  const { column: _column, ...attrs } = own.attrs;
+  return JSON.stringify({ ...own, attrs });
 }
 
 /** Numbers the blocks so that two have the same `content` exactly when they are the same, ids aside. */
@@ -90,17 +95,62 @@ function numberContent(versions: readonly (readonly Placed[])[]): void {
   }
 }
 
-/** Pairs the blocks of the two versions: by id, then those left over (a file that had no ids yet) by equal content, in order. */
+function pair(now: Placed, was: Placed): void {
+  now.match = was;
+  was.match = now;
+}
+
+/** The blocks of each block, and those at the top under null. */
+function childrenOf(placed: readonly Placed[]): Map<Placed | null, Placed[]> {
+  const children = new Map<Placed | null, Placed[]>();
+  for (const own of placed) {
+    const siblings = children.get(own.parent);
+    if (siblings) siblings.push(own);
+    else children.set(own.parent, [own]);
+  }
+  return children;
+}
+
+/**
+ * Pairs the blocks of the two versions: by id first. In a file that had no ids yet, and after a cut and paste, the ids
+ * say nothing, so what is left is paired by equal content: in the same place in the same order as far as that goes, and
+ * then anywhere.
+ */
 function pairBlocks(older: readonly Placed[], newer: readonly Placed[]): void {
   const byId = new Map(older.map((own) => [own.block.id, own]));
-  const pair = (now: Placed, was: Placed): void => {
-    now.match = was;
-    was.match = now;
-  };
   for (const now of newer) {
     const was = byId.get(now.block.id);
     if (was && !was.match) pair(now, was);
   }
+  // Equal content has equal blocks inside it, in the same order.
+  const pairWithin = (now: Placed, was: Placed): void => {
+    if (now.content !== was.content) return;
+    for (let i = 0; i < now.end - now.at; i++) {
+      const [inNow, inWas] = [newer[now.at + i]!, older[was.at + i]!];
+      if (!inNow.match && !inWas.match) pair(inNow, inWas);
+    }
+  };
+  const unpairWithin = (now: Placed, was: Placed): void => {
+    for (let i = 0; i < now.end - now.at; i++) {
+      const [inNow, inWas] = [newer[now.at + i]!, older[was.at + i]!];
+      if (inNow.match !== inWas) continue;
+      inNow.match = null;
+      inWas.match = null;
+    }
+  };
+
+  const [olderChildren, newerChildren] = [childrenOf(older), childrenOf(newer)];
+  let pairsLeft = MAX_ALIGNED_PAIRS;
+  const alignChildren = (nowParent: Placed | null, wasParent: Placed | null): void => {
+    const now = newerChildren.get(nowParent) ?? [];
+    const was = olderChildren.get(wasParent) ?? [];
+    pairsLeft -= pairInOrder(now, was, pairsLeft, pairWithin, unpairWithin);
+    pairContainers(now, was, newerChildren, olderChildren);
+  };
+  alignChildren(null, null);
+  // In document order, so a container is paired before its children are looked at.
+  for (const now of newer) if (now.match && newerChildren.has(now)) alignChildren(now, now.match);
+
   const byContent = new Map<number, Placed[]>();
   // Backwards, so `pop` gives the first one.
   for (let i = older.length - 1; i >= 0; i--) {
@@ -111,8 +161,87 @@ function pairBlocks(older: readonly Placed[], newer: readonly Placed[]): void {
     else byContent.set(was.content, [was]);
   }
   for (const now of newer) {
-    const was = now.match ? undefined : byContent.get(now.content)?.pop();
-    if (was) pair(now, was);
+    if (now.match) continue;
+    const same = byContent.get(now.content);
+    let was = same?.pop();
+    // Some were paired along with the block they are in.
+    while (was?.match) was = same!.pop();
+    if (was) pairWithin(now, was);
+  }
+}
+
+/**
+ * Pairs equal siblings along the longest run that both versions have in the same order. Siblings that are equal to each
+ * other, such as dividers, are paired again here even when their ids are the same: which one is which only shows in
+ * their order. Returns how many pairs it looked at, at most `limit`.
+ */
+function pairInOrder(now: readonly Placed[], was: readonly Placed[], limit: number, pairWithin: (now: Placed, was: Placed) => void, unpairWithin: (now: Placed, was: Placed) => void): number {
+  const isSame = (left: Placed, right: Placed): boolean => (left.match || right.match ? left.match === right : left.content === right.content);
+  let start = 0;
+  while (start < now.length && start < was.length && isSame(now[start]!, was[start]!)) start++;
+  let end = 0;
+  while (end < now.length - start && end < was.length - start && isSame(now[now.length - 1 - end]!, was[was.length - 1 - end]!)) end++;
+  for (let i = 0; i < start; i++) pairWithin(now[i]!, was[i]!);
+  for (let i = 1; i <= end; i++) pairWithin(now[now.length - i]!, was[was.length - i]!);
+
+  const [nowLeft, wasLeft] = [now.slice(start, now.length - end), was.slice(start, was.length - end)];
+  const size = nowLeft.length * wasLeft.length;
+  if (size === 0 || size > limit) return 0;
+  const counts = new Map<number, number>();
+  for (const own of nowLeft) counts.set(own.content, (counts.get(own.content) ?? 0) + 1);
+  const repeated = new Set([...counts].flatMap(([content, count]) => (count > 1 ? [content] : [])));
+  const seen = new Set<number>();
+  for (const own of wasLeft) {
+    if (seen.has(own.content)) repeated.add(own.content);
+    seen.add(own.content);
+  }
+  const wasHere = new Set(wasLeft);
+  for (const own of nowLeft) {
+    const { match } = own;
+    if (!match || !repeated.has(own.content) || match.content !== own.content || !wasHere.has(match)) continue;
+    unpairWithin(own, match);
+  }
+  if (nowLeft.every(({ match }) => match) || wasLeft.every(({ match }) => match)) return 0;
+
+  // lengths[i * width + j]: the longest common run of nowLeft from i on and wasLeft from j on. At most 2,000 long (see the limit).
+  const width = wasLeft.length + 1;
+  const lengths = new Uint16Array((nowLeft.length + 1) * width);
+  for (let i = nowLeft.length - 1; i >= 0; i--) {
+    for (let j = wasLeft.length - 1; j >= 0; j--) {
+      const at = i * width + j;
+      lengths[at] = isSame(nowLeft[i]!, wasLeft[j]!) ? lengths[at + width + 1]! + 1 : Math.max(lengths[at + width]!, lengths[at + 1]!);
+    }
+  }
+  for (let i = 0, j = 0; i < nowLeft.length && j < wasLeft.length; ) {
+    const at = i * width + j;
+    if (isSame(nowLeft[i]!, wasLeft[j]!)) {
+      pairWithin(nowLeft[i]!, wasLeft[j]!);
+      i++;
+      j++;
+    } else if (lengths[at + width]! >= lengths[at + 1]!) i++;
+    else j++;
+  }
+  return size;
+}
+
+/** Pairs the lists, tables and quotes among siblings that are left over and still have a block in common, so a change inside one is not the whole of it. */
+function pairContainers(now: readonly Placed[], was: readonly Placed[], newerChildren: ReadonlyMap<Placed | null, readonly Placed[]>, olderChildren: ReadonlyMap<Placed | null, readonly Placed[]>): void {
+  const holding = new Map<string, Placed>();
+  // Every table's columns are alike.
+  const keysOf = (own: Placed, children: ReadonlyMap<Placed | null, readonly Placed[]>): string[] =>
+    (children.get(own) ?? []).flatMap((child) => (child.block.type === "table_column" ? [] : [`${own.block.type} ${child.content}`]));
+  for (const own of was) {
+    if (!own.match) for (const key of keysOf(own, olderChildren)) if (!holding.has(key)) holding.set(key, own);
+  }
+  if (holding.size === 0) return;
+  for (const own of now) {
+    if (own.match) continue;
+    for (const key of keysOf(own, newerChildren)) {
+      const other = holding.get(key);
+      if (!other || other.match) continue;
+      pair(own, other);
+      break;
+    }
   }
 }
 
@@ -143,13 +272,13 @@ function movedBlocks(newer: readonly Placed[]): Set<Placed> {
   const siblings = new Map<Placed | null, Placed[]>();
   for (const own of newer) {
     const { parent, match } = own;
-    // A list that is new itself is listed as added, so what went into it isn't listed as moved.
+    // A list that is new itself is listed as added, with what went into it.
     if (!match || (parent && !parent.match)) continue;
     if ((parent?.match ?? null) === match.parent) {
       const known = siblings.get(parent);
       if (known) known.push(own);
       else siblings.set(parent, [own]);
-    } else if (own.block.id === match.block.id) moved.add(own);
+    } else moved.add(own);
   }
   for (const together of siblings.values()) for (const own of outOfOrder(together)) moved.add(own);
   return moved;
@@ -197,8 +326,8 @@ const isLowSurrogate = (text: string, at: number): boolean => text.charCodeAt(at
 
 /**
  * The blocks that `newer` added, removed, changed, moved or formatted since `older` (null: there was no document).
- * Blocks are the same when their ids are, or, in a version saved before the file had ids, when their content is. A
- * block that was added, removed or moved stands for the blocks inside it. Null when a version nests too deep.
+ * Blocks are the same when their ids are, or, in a version saved before the file had ids and after a cut and paste, when
+ * their content is. A block that was added, removed or moved stands for the blocks inside it. Null when a version nests too deep.
  */
 export function versionChanges(older: Doc | null, newer: Doc | null): VersionChanges | null {
   const was = placedBlocks(older ?? { blocks: [] });
@@ -214,34 +343,50 @@ export function versionChanges(older: Doc | null, newer: Doc | null): VersionCha
     if (++total > MAX_LISTED_CHANGES) return;
     changes.push({ kind, blockType: blockTypeName(own.block.type, own.block.attrs), before: "", removed: "", added: "", after: "", ...texts() });
   };
-  const isNew = (own: Placed): boolean => !own.match;
+  /** The text inside a block that is itself added or removed: `before` is what was there in the other version too. */
+  const textsOf = (placed: readonly Placed[], own: Placed, kind: "added" | "removed"): Partial<VersionChange> => {
+    const fresh = textWithin(placed, own, ({ match }) => !match);
+    const kept = textWithin(placed, own, ({ match }) => match !== null);
+    return { before: kept && fresh ? `${kept} ` : kept, [kind]: fresh };
+  };
+
+  /** Whether a list or quote is gone but all the text in it stayed: that text is listed as moved. */
+  const isOnlyUnwrapped = (own: Placed): boolean => {
+    let hasKept = false;
+    for (let i = own.at + 1; i < own.end; i++) {
+      if (blockText(was[i]!.block) === "") continue;
+      if (!was[i]!.match) return false;
+      hasKept = true;
+    }
+    return hasKept;
+  };
 
   // Removed blocks are listed after the block they followed.
   const removedAfter = new Map<Placed | null, Placed[]>();
   let previous: Placed | null = null;
   for (const own of was) {
     if (own.match) previous = own.match;
-    else if (!own.parent || own.parent.match) {
+    else if ((!own.parent || own.parent.match) && !isOnlyUnwrapped(own)) {
       const gap = removedAfter.get(previous);
       if (gap) gap.push(own);
       else removedAfter.set(previous, [own]);
     }
   }
   const listRemoved = (after: Placed | null): void => {
-    for (const own of removedAfter.get(after) ?? []) list(own, "removed", () => ({ removed: textWithin(was, own, isNew) }));
+    for (const own of removedAfter.get(after) ?? []) list(own, "removed", () => textsOf(was, own, "removed"));
   };
 
   listRemoved(null);
   for (const own of now) {
     if (!own.match) {
-      if (!own.parent || own.parent.match) list(own, "added", () => ({ added: textWithin(now, own, isNew) }));
+      if (!own.parent || own.parent.match) list(own, "added", () => textsOf(now, own, "added"));
       continue;
     }
     if (own.content !== own.match.content && ownContent(own.block) !== ownContent(own.match.block)) {
       const [oldText, newText] = [blockText(own.match.block), blockText(own.block)];
       if (oldText === newText) list(own, "formatted", () => ({ before: textWithin(now, own, () => true) }));
       else list(own, "changed", () => changedText(oldText, newText));
-    } else if (moved.has(own) && !(own.parent && moved.has(own.parent))) {
+    } else if (moved.has(own)) {
       list(own, "moved", () => ({ before: textWithin(now, own, () => true) }));
     }
     listRemoved(own);

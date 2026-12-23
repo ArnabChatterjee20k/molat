@@ -68,6 +68,67 @@ describe("versionChanges", () => {
     expect(lines(read("# Title\n\nSame\n\n- one\n- two\n"), read("# Title\n\nSame\n\n- one\n- two\n\nNew\n"))).toEqual(["added: {+New+}"]);
   });
 
+  test("text cut and pasted into another list or a quote is moved, though it got a new id", () => {
+    const was = doc(list("l", item("i1", "apples"), item("i2", "pears")), para("d", "Done"), list("m", item("i3", "bread")));
+    expect(lines(was, doc(list("l", item("i1", "apples")), para("d", "Done"), list("m", item("i3", "bread"), item("n", "pears"))))).toEqual(["moved: pears"]);
+    const quote = (...children: Block[]): Block => ({ id: "q", type: "blockquote", children });
+    expect(lines(doc(para("a", "alpha"), quote(para("b", "beta"))), doc(quote(para("b", "beta"), para("n", "alpha"))))).toEqual(["moved: alpha"]);
+  });
+
+  test("an indented item and wrapped paragraphs are named", () => {
+    const [i1, i2] = [item("i1", "one"), item("i2", "two")];
+    const indented = doc(list("l", { ...i1, children: [...i1.children!, list("n", i2)] }));
+    expect(lines(doc(list("l", i1, i2)), indented)).toEqual(["added: two"]);
+    expect(lines(indented, doc(list("l", i1, i2)))).toEqual(["moved: two"]);
+    expect(lines(base, doc({ id: "l", type: "bullet_list", children: base.blocks.map((block) => ({ id: `i${block.id}`, type: "list_item", children: [block] })) }))).toEqual(["added: alpha The price is ten euros a month gamma"]);
+    expect(lines(doc(list("l", i1)), doc(list("l", { ...i1, children: [...i1.children!, list("n", item("new", "three"))] })))).toEqual(["added: {+three+}"]);
+  });
+
+  test("an item moved between two lists that changed places is listed too", () => {
+    const [l, m] = [list("l", item("i1", "one"), item("i2", "two")), list("m", item("i3", "three"))];
+    const now = doc(list("m", item("i3", "three"), item("i2", "two")), list("l", item("i1", "one")));
+    expect(lines(doc(l, m), now)).toEqual(["moved: three two", "moved: two"]);
+  });
+
+  describe("in a file without ids", () => {
+    const read = (markdown: string): Doc => {
+      const result = fromMarkdown(markdown, defaultSchemaSpec);
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value;
+    };
+    /** As a reader that numbers equal blocks gives them: the ids shift when one of them goes. */
+    const readNumbered = (markdown: string): Doc => {
+      const seen = new Map<string, number>();
+      const first = (block: Block): unknown => (block.children?.[0] ? first(block.children[0]) : (block.content ?? null));
+      const number = (blocks: readonly Block[]): Block[] =>
+        blocks.map((block) => {
+          const name = JSON.stringify([block.type, first(block)]);
+          seen.set(name, (seen.get(name) ?? 0) + 1);
+          return { ...block, id: `${name}${seen.get(name)}`, ...(block.children ? { children: number(block.children) } : {}) };
+        });
+      return { blocks: number(read(markdown).blocks) };
+    };
+    const kinds = (older: Doc, newer: Doc): string[] => versionChanges(older, newer)!.changes.map(({ kind, blockType, removed }) => `${kind} ${blockType}${removed && `: ${removed}`}`);
+
+    test.each([["new ids on each read", read], ["numbered ids", readNumbered]])("one of several equal lines removed is one change (%s)", (_name, readFile) => {
+      expect(kinds(readFile("---\n\nA\n\n---\n\nB\n\n---\n\nC\n\n---\n\nD\n"), readFile("A\n\n---\n\nB\n\n---\n\nC\n\n---\n\nD\n"))).toEqual(["removed Divider"]);
+      expect(kinds(readFile("# One\n\nTodo\n\n# Two\n\nTodo\n\n# Three\n\nTodo\n"), readFile("# One\n\n# Two\n\nTodo\n\n# Three\n\nTodo\n"))).toEqual(["removed Text: Todo"]);
+      const table = "| a | b |\n| - | - |\n| 1 | 2 |\n";
+      expect(kinds(readFile(`---\n\nA\n\n---\n\n${table}\n---\n`), readFile(`A\n\n---\n\n${table}\n---\n`))).toEqual(["removed Divider"]);
+      expect(kinds(readFile("- one\n- two\n- three\n"), readFile("- one\n- three\n"))).toEqual(["removed List item: two"]);
+    });
+
+    test("removing any one line of many, some of them equal, is one change", () => {
+      const texts = Array.from({ length: 20 }, (_, n) => ["Same", "---", "# Head", `Line ${n}`, "- item"][(n * 7) % 5]!);
+      for (const readFile of [read, readNumbered]) {
+        for (let gone = 0; gone < texts.length; gone++) {
+          const now = texts.filter((_, n) => n !== gone);
+          expect(kinds(readFile(texts.join("\n\n")), readFile(now.join("\n\n"))), `without line ${gone}`).toHaveLength(1);
+        }
+      }
+    });
+  });
+
   test("a first version is all added, and a deleted one all removed", () => {
     expect(lines(null, doc(para("a", "alpha")))).toEqual(["added: {+alpha+}"]);
     expect(lines(doc(para("a", "alpha")), null)).toEqual(["removed: [-alpha-]"]);
@@ -102,6 +163,20 @@ describe("large and hostile documents", () => {
     const make = (prefix: string): Doc => doc(...Array.from({ length: 8_000 }, (_, n) => para(`${prefix}${n}`, "same")));
     const [older, newer] = [make("x"), make("y")];
     within(() => expect(versionChanges(older, newer)!.total).toBe(0));
+  });
+
+  test("many equal siblings with others between them", () => {
+    const make = (prefix: string, from: number): Doc => doc(...Array.from({ length: 6_000 }, (_, n) => para(`${prefix}${n}`, n % 2 ? "same" : `line ${(n + from) % 6_000}`)));
+    for (const [older, newer] of [[make("x", 0), make("y", 100)], [make("x", 0), make("x", 100)]] as const) within(() => expect(versionChanges(older, newer)).not.toBeNull());
+    const small = (prefix: string, from: number): Doc => doc(...make(prefix, from).blocks.slice(0, 1_900));
+    const [older, newer] = [small("x", 0), small("y", 100)];
+    within(() => expect(versionChanges(older, newer)).not.toBeNull());
+  });
+
+  test("many lists that share an item", () => {
+    const make = (prefix: string): Doc => doc(...Array.from({ length: 3_000 }, (_, n) => list(`${prefix}${n}`, item(`${prefix}${n}a`, "same"), item(`${prefix}${n}b`, `${prefix} ${n}`))));
+    const [older, newer] = [make("x"), make("y")];
+    within(() => expect(versionChanges(older, newer)).not.toBeNull());
   });
 
   test("one long word with a change at its end", () => {
