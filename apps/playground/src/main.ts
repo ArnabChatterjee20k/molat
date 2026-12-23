@@ -63,6 +63,7 @@ const welcome: Doc = {
       ],
     },
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
+    { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
     {
       id: "more",
       type: "toggle",
@@ -71,7 +72,7 @@ const welcome: Doc = {
         { id: "more-text", type: "paragraph", content: [{ text: "Each person opens and closes it for themselves. Type /toggle to make one." }] },
       ],
     },
-    { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
+    { id: "end", type: "paragraph", content: [] },
   ],
 };
 

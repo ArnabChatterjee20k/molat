@@ -65,6 +65,25 @@ Props are typed as properties (`doc={doc}`), and events as `on` plus the event n
 
 Call `open()` on the element (from a ref) to start the show.
 
+## Light and dark
+
+One CSS property switches every colour: `color-scheme`. The toolbar, menus, popovers, panels, charts and review marks follow the `color-scheme` of your page. There is no Molat attribute to set.
+
+```css
+@import "@molat/elements/styles.css";
+
+:root { color-scheme: light dark; } /* follows the operating system */
+/* or: color-scheme: dark;             always dark */
+```
+
+- **A page that declares nothing is light**, also on a dark system. So a dark page must declare `color-scheme: dark`, or `light dark` if it follows the system. Without it you get a light toolbar and light review marks on your dark background.
+- **A theme button** only has to change that property, for example with `[data-theme="dark"] { color-scheme: dark; }` on `<html>`.
+- **Part of a page** can have its own scheme: set `color-scheme` on an element around the editor, its toolbar and its menus. Popups open in the top layer but keep the scheme of where they are in the DOM.
+- **The text and background of the document are your page's own.** Give both a colour for each scheme, for example `color: light-dark(#1c1c1e, #ececf0)`.
+- **To use your own colours**, set the `--molat-*` variables from `styles.css` after the import, such as `--molat-surface: light-dark(#fff, #101014)`.
+- **Slides keep their own theme** (`theme="dark"` on `<molat-presentation>`), whatever the page uses. A slide theme of your own sets `--molat-slide-color-scheme` to `light` or `dark` beside its other `--molat-slide-*` variables.
+- **A chart** (`<molat-chart>`) follows the page too, unless you give it `theme="light"` or `theme="dark"`.
+
 ## React 19
 
 React 19 sets props on a custom element as properties, and turns `onmolat-doc-change` into a `molat-doc-change` listener. In an app rendered only in the browser (Vite, for example), that's all you need:

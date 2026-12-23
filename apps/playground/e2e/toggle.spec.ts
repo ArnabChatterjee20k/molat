@@ -10,7 +10,8 @@ const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
   page.evaluate((pane) => {
     const outline = (block: Block): Outline => (block.children ? block.children.map(outline) : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
     const blocks = window.molatDemo[pane].doc.blocks;
-    return blocks.slice(blocks.findIndex((block) => block.id === "start") + 1).map(outline);
+    const at = (id: string) => blocks.findIndex((block) => block.id === id);
+    return blocks.slice(at("start") + 1, at("more")).map(outline);
   }, pane);
 
 const putCaret = (page: Page, blockId: string, offset: number) =>
@@ -68,7 +69,7 @@ test("the arrow keys pass a closed toggle, and one person opening it leaves the 
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowRight");
   await page.keyboard.type("X");
-  await expect.poll(() => page.locator("#pane-b [data-block-id=start]").textContent()).toBe("XStart writing here: ");
+  await expect.poll(() => page.locator("#pane-b [data-block-id=end]").textContent()).toBe("X");
   await expect(mine).toBeHidden();
 
   await page.locator("#pane-a [data-block-id=more] > button").click();
@@ -76,14 +77,14 @@ test("the arrow keys pass a closed toggle, and one person opening it leaves the 
   await expect(theirs).toBeHidden();
   // The button left the caret where it was.
   await page.keyboard.type("Y");
-  await expect.poll(() => page.locator("#pane-b [data-block-id=start]").textContent()).toBe("XYStart writing here: ");
+  await expect.poll(() => page.locator("#pane-b [data-block-id=end]").textContent()).toBe("XY");
 });
 
 test("copying over a closed toggle takes what it hides along", async ({ page }) => {
   await page.evaluate(() => {
     const editor = window.molatDemo.a;
     (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
-    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: { blockId: "more-title", offset: 0 }, head: { blockId: "start", offset: 5 } } });
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: { blockId: "start", offset: 0 }, head: { blockId: "end", offset: 0 } } });
   });
   const copied = await page.evaluate(() => {
     const data = new DataTransfer();

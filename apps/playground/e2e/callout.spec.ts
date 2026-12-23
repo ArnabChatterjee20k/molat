@@ -13,7 +13,8 @@ const written = (page: Page, pane: "a" | "b" = "b"): Promise<Outline[]> =>
         ? { [String(block.attrs?.tone ?? "note")]: (block.children ?? []).map(outline) }
         : (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
     const blocks = window.molatDemo[pane].doc.blocks;
-    return blocks.slice(blocks.findIndex((block) => block.id === "start") + 1).map(outline);
+    const at = (id: string) => blocks.findIndex((block) => block.id === id);
+    return blocks.slice(at("start") + 1, at("more")).map(outline);
   }, pane);
 
 test.beforeEach(async ({ page, inputMode }) => {
@@ -51,6 +52,13 @@ test("written with the keyboard: slash menu, style, and out again", async ({ pag
   await page.keyboard.type("after");
   await expect.poll(() => written(page)).toEqual([{ warning: ["Mind the gap!"] }, "after"]);
   await expect(page.getByRole("button", { name: "Callout options" })).toHaveCount(0);
+});
+
+test("found by a style's name, it has that style", async ({ page }) => {
+  await page.keyboard.type("/warning");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Mind the gap");
+  await expect.poll(() => written(page)).toEqual([{ warning: ["Mind the gap"] }]);
 });
 
 test("restyled and removed with the pointer, one undo step each", async ({ page }) => {
