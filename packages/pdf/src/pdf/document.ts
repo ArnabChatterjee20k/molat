@@ -42,6 +42,11 @@ interface MarkedContent {
   readonly mcid: number;
 }
 
+interface PageLink {
+  readonly rect: readonly number[];
+  readonly target: LinkTarget;
+}
+
 interface OutlineEntry {
   readonly level: number;
   readonly title: string;
@@ -53,6 +58,9 @@ interface OutlineEntry {
 /** How many pages are compressed at the same time. */
 const pagesAtOnce = 16;
 
+/** A page of fewer characters is written as it is: a compressor for each page takes longer than laying the page out, and saves about 50 bytes. */
+const minCompressedLength = 256;
+
 export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
   const file = new PdfFile();
   const catalog = file.allocate();
@@ -62,13 +70,14 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
   const parentTree: StructNode[][] = [];
   const anchors = new Map<string, { page: number; y: number }>();
   const outline: OutlineEntry[] = [];
-  const pageLinks: { page: number; rect: readonly number[]; target: LinkTarget }[] = [];
+  const linksByPage: PageLink[][] = [];
 
   // Content first: drawing text records which glyphs each font needs.
   const contents: string[] = [];
   input.pages.forEach((items, pageIndex) => {
     const ops: string[] = [];
     const nodesByMcid: StructNode[] = [];
+    const links: PageLink[] = [];
     const pdfY = (top: number) => input.height - top;
     for (const item of items) {
       const { fragment, top } = item;
@@ -109,14 +118,15 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
       for (const link of fragment.links) {
         const x1 = link.x;
         const y1 = pdfY(top + link.y + link.height);
-        pageLinks.push({ page: pageIndex, rect: [x1, y1, x1 + link.width, y1 + link.height], target: link.target });
+        links.push({ rect: [x1, y1, x1 + link.width, y1 + link.height], target: link.target });
       }
     }
     parentTree.push(nodesByMcid);
+    linksByPage.push(links);
     contents.push(ops.join("\n"));
   });
 
-  const fontIds = await writeFonts(file, input.faces);
+  const fontIds = await writeFonts(file, input.faces, (image) => writeImage(file, image));
   const imageIds = await writeImages(file, input.images, input.onImageUnreadable);
 
   let resources = "<<";
@@ -128,12 +138,11 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
   let compressed: Uint8Array[] = [];
   for (let pageIndex = 0; pageIndex < input.pages.length; pageIndex++) {
     const inBatch = pageIndex % pagesAtOnce;
-    if (inBatch === 0) compressed = await Promise.all(contents.slice(pageIndex, pageIndex + pagesAtOnce).map((page) => deflate(latin1(page))));
+    if (inBatch === 0) compressed = await Promise.all(contents.slice(pageIndex, pageIndex + pagesAtOnce).map((page) => (page.length < minCompressedLength ? latin1(page) : deflate(latin1(page)))));
     const content = file.allocate();
-    file.setStream(content, " /Filter /FlateDecode", compressed[inBatch]!);
+    file.setStream(content, contents[pageIndex]!.length < minCompressedLength ? "" : " /Filter /FlateDecode", compressed[inBatch]!);
     const annots: number[] = [];
-    for (const link of pageLinks) {
-      if (link.page !== pageIndex) continue;
+    for (const link of linksByPage[pageIndex]!) {
       let action: string;
       if ("uri" in link.target) action = `/A <</S /URI /URI ${byteString(link.target.uri)}>>`;
       else {
@@ -272,33 +281,37 @@ async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnr
       image = unreadableImage;
       onUnreadable?.(index);
     }
-    const id = file.allocate();
-    const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${image.kind === "jpeg" ? 8 : image.bitsPerComponent}`;
-    if (image.kind === "png-data") {
-      // The PNG's zlib data as it is; the predictor tells the reader to undo PNG row filters.
-      const space = image.palette ? indexedSpace(image.palette) : image.colors === 1 ? "/DeviceGray" : "/DeviceRGB";
-      const parms = `<</Predictor 15 /Colors ${image.colors} /BitsPerComponent ${image.bitsPerComponent} /Columns ${image.width}>>`;
-      file.setStream(id, `${size} /ColorSpace ${space} /Filter /FlateDecode /DecodeParms ${parms}`, image.data);
-    } else if (image.kind === "jpeg") {
-      const space = image.components === 1 ? "/DeviceGray" : image.components === 3 ? "/DeviceRGB" : "/DeviceCMYK";
-      const decode = image.isInverted ? " /Decode [1 0 1 0 1 0 1 0]" : "";
-      file.setStream(id, `${size} /ColorSpace ${space}${decode} /Filter /DCTDecode`, image.bytes);
-    } else {
-      // Samples and alpha are deflated at the same time, on separate threads where the platform has them.
-      const soft = image.alpha ? softMask(image.alpha, image.width, image.height) : null;
-      const [samples, alpha] = await Promise.all([deflate(image.samples), soft ? deflate(soft.bytes) : null]);
-      let mask = "";
-      if (soft && alpha) {
-        const maskId = file.allocate();
-        file.setStream(maskId, ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${soft.bits} /ColorSpace /DeviceGray /Filter /FlateDecode`, alpha);
-        mask = ` /SMask ${ref(maskId)}`;
-      }
-      const space = image.palette ? indexedSpace(image.palette) : image.components === 1 ? "/DeviceGray" : "/DeviceRGB";
-      file.setStream(id, `${size} /ColorSpace ${space}${mask} /Filter /FlateDecode`, samples);
-    }
-    ids.push(id);
+    ids.push(await writeImage(file, image));
   }
   return ids;
+}
+
+async function writeImage(file: PdfFile, image: PdfImage): Promise<number> {
+  const id = file.allocate();
+  const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${image.kind === "jpeg" ? 8 : image.bitsPerComponent}`;
+  if (image.kind === "png-data") {
+    // The PNG's zlib data as it is; the predictor tells the reader to undo PNG row filters.
+    const space = image.palette ? indexedSpace(image.palette) : image.colors === 1 ? "/DeviceGray" : "/DeviceRGB";
+    const parms = `<</Predictor 15 /Colors ${image.colors} /BitsPerComponent ${image.bitsPerComponent} /Columns ${image.width}>>`;
+    file.setStream(id, `${size} /ColorSpace ${space} /Filter /FlateDecode /DecodeParms ${parms}`, image.data);
+  } else if (image.kind === "jpeg") {
+    const space = image.components === 1 ? "/DeviceGray" : image.components === 3 ? "/DeviceRGB" : "/DeviceCMYK";
+    const decode = image.isInverted ? " /Decode [1 0 1 0 1 0 1 0]" : "";
+    file.setStream(id, `${size} /ColorSpace ${space}${decode} /Filter /DCTDecode`, image.bytes);
+  } else {
+    // Samples and alpha are deflated at the same time, on separate threads where the platform has them.
+    const soft = image.alpha ? softMask(image.alpha, image.width, image.height) : null;
+    const [samples, alpha] = await Promise.all([deflate(image.samples), soft ? deflate(soft.bytes) : null]);
+    let mask = "";
+    if (soft && alpha) {
+      const maskId = file.allocate();
+      file.setStream(maskId, ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${soft.bits} /ColorSpace /DeviceGray /Filter /FlateDecode`, alpha);
+      mask = ` /SMask ${ref(maskId)}`;
+    }
+    const space = image.palette ? indexedSpace(image.palette) : image.components === 1 ? "/DeviceGray" : "/DeviceRGB";
+    file.setStream(id, `${size} /ColorSpace ${space}${mask} /Filter /FlateDecode`, samples);
+  }
+  return id;
 }
 
 /** Nests an entry under the last entry of a lower level, the way headings nest. */

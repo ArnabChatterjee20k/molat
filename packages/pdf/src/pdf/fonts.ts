@@ -1,20 +1,54 @@
 // Font objects: a standard font by name, or an embedded subset with widths and a ToUnicode map.
-import type { EmbeddedFace, Face } from "../fonts/faces.ts";
+import { pictureAdvance, pictureDescent, pictureHeight, type EmbeddedFace, type Face, type PictureFace } from "../fonts/faces.ts";
+import type { PdfImage } from "../image.ts";
 import { deflate } from "../flate.ts";
 import { latin1, name, num, ref, type PdfFile } from "./syntax.ts";
 
 /** Writes the font objects of every face that drew something. Returns resource name → font object id. */
-export async function writeFonts(file: PdfFile, faces: readonly Face[]): Promise<Map<string, number>> {
+export async function writeFonts(file: PdfFile, faces: readonly Face[], writeImage: (image: PdfImage) => Promise<number>): Promise<Map<string, number>> {
   const ids = new Map<string, number>();
   for (const face of faces) {
     if (face.kind === "standard") {
       if (!face.isUsed) continue;
       ids.set(face.resourceName, file.add(`<</Type /Font /Subtype /Type1 /BaseFont ${name(face.baseFont)} /Encoding /WinAnsiEncoding>>`));
+    } else if (face.kind === "pictures") {
+      if (face.used.size > 0) ids.set(face.resourceName, await writePictures(file, face, writeImage));
     } else if (face.usedGlyphs.size > 0) {
       ids.set(face.resourceName, await writeEmbedded(file, face));
     }
   }
   return ids;
+}
+
+/** A Type 3 font, whose glyphs are drawings: here one image each. To a reader they are text like any other. */
+async function writePictures(file: PdfFile, face: PictureFace, writeImage: (image: PdfImage) => Promise<number>): Promise<number> {
+  const codes = [...face.used].sort((a, b) => a - b);
+  const texts = new Map<number, string>();
+  let images = "";
+  let glyphs = "";
+  let widest = 0;
+  for (const code of codes) {
+    const picture = face.pictures[code - 1]!;
+    const width = pictureAdvance(picture);
+    widest = Math.max(widest, width);
+    texts.set(code, picture.text);
+    images += ` /P${code} ${ref(await writeImage(picture.image))}`;
+    const glyph = file.allocate();
+    file.setStream(glyph, "", latin1(`${num(width)} 0 d0 ${num(width)} 0 0 ${pictureHeight} 0 ${-pictureDescent} cm /P${code} Do`));
+    glyphs += ` /p${code} ${ref(glyph)}`;
+  }
+  const first = codes[0]!;
+  const last = codes[codes.length - 1]!;
+  const widths = Array.from({ length: last - first + 1 }, (_, i) => (face.used.has(first + i) ? num(pictureAdvance(face.pictures[first + i - 1]!)) : "0"));
+  const box = `[0 ${-pictureDescent} ${num(widest)} ${pictureHeight - pictureDescent}]`;
+  const descriptor = file.add(`<</Type /FontDescriptor /FontName /MolatEmoji /Flags 4 /FontBBox ${box} /ItalicAngle 0 /Ascent ${pictureHeight - pictureDescent} /Descent ${-pictureDescent} /StemV 0>>`);
+  const toUnicode = file.allocate();
+  file.setStream(toUnicode, " /Filter /FlateDecode", await deflate(latin1(toUnicodeCMap(texts, 1))));
+  return file.add(
+    `<</Type /Font /Subtype /Type3 /Name ${name(face.resourceName)} /FontBBox ${box} /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs <<${glyphs}>>` +
+      ` /Encoding <</Type /Encoding /Differences [${codes.map((code) => `${code} /p${code}`).join(" ")}]>> /FirstChar ${first} /LastChar ${last} /Widths [${widths.join(" ")}]` +
+      ` /Resources <</XObject <<${images}>>>> /FontDescriptor ${ref(descriptor)} /ToUnicode ${ref(toUnicode)}>>`,
+  );
 }
 
 async function writeEmbedded(file: PdfFile, face: EmbeddedFace): Promise<number> {
@@ -81,8 +115,8 @@ function subsetTag(fontName: string, glyphs: readonly number[]): string {
   return tag;
 }
 
-/** Maps each glyph id back to the text it shows, so text can be copied and searched. */
-function toUnicodeCMap(usedGlyphs: ReadonlyMap<number, string>): string {
+/** Maps each glyph id, written in `idBytes` bytes, back to the text it shows, so text can be copied and searched. */
+function toUnicodeCMap(usedGlyphs: ReadonlyMap<number, string>, idBytes: 1 | 2 = 2): string {
   const entries = [...usedGlyphs].filter(([, text]) => text !== "").sort(([a], [b]) => a - b);
   const hex4 = (n: number) => n.toString(16).padStart(4, "0").toUpperCase();
   let body = "";
@@ -93,7 +127,7 @@ function toUnicodeCMap(usedGlyphs: ReadonlyMap<number, string>): string {
     for (const [glyph, text] of chunk) {
       let utf16 = "";
       for (let c = 0; c < text.length; c++) utf16 += hex4(text.charCodeAt(c));
-      body += `<${hex4(glyph)}> <${utf16}>\n`;
+      body += `<${hex4(glyph).slice(-2 * idBytes)}> <${utf16}>\n`;
     }
     body += "endbfchar\n";
   }
@@ -101,7 +135,7 @@ function toUnicodeCMap(usedGlyphs: ReadonlyMap<number, string>): string {
     "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" +
     "/CIDSystemInfo <</Registry (Adobe) /Ordering (UCS) /Supplement 0>> def\n" +
     "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n" +
-    "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" +
+    `1 begincodespacerange\n<${"00".repeat(idBytes)}> <${"FF".repeat(idBytes)}>\nendcodespacerange\n` +
     body +
     "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
   );

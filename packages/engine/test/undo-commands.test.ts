@@ -77,6 +77,12 @@ class Session {
     return result.ok;
   }
 
+  /** Moves a block to another place at the top level, as dragging it does. */
+  move(who: number, blockId: string, index: number): void {
+    const state = this.states[this.indexOf(who)]!;
+    this.share(who, must(applyTransaction(state, { ops: [{ type: "move_block", blockId, parentId: null, index }], actor: actors[who]! }, { time: (this.time += 5000) })));
+  }
+
   hasUndo(who: number): boolean {
     return historyOf(this.states[this.indexOf(who)]!.history, actors[who]!).undo.length > 0;
   }
@@ -167,6 +173,48 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe("012AA quote(BB34567)");
     expect(session.undo(ann)).toBe("done");
     expect(session.shown).toBe("01234567");
+  });
+
+  it("puts the rest of a line back once when someone pasted into it (#811)", () => {
+    const session = start(paragraph("a", "0123"));
+    session.run(ann, "insertContent", { blocks: [paragraph("x", "A"), paragraph("y", "A")] }, [0, 1]);
+    session.run(ben, "insertContent", { blocks: [paragraph("x", "B"), paragraph("y", "B")] }, [1, 2]);
+    expect(session.shown).toBe("0A A1B B23");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("01B B23");
+    expect(session.undo(ben)).toBe("done");
+    expect(session.shown).toBe("0123");
+  });
+
+  it("puts the rest of a line back after the Enter above a paste was undone (#811)", () => {
+    const session = start(paragraph("a", "0127"));
+    session.run(ann, "splitBlock", undefined, [0, 1]);
+    session.run(ben, "insertContent", { blocks: [list("x", "AA", "BB")] }, [1, 2]);
+    expect(session.shown).toBe("0 12 list(item(AA) item(BB)) 7");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("012 list(item(AA) item(BB)) 7");
+    expect(session.undo(ben)).toBe("done");
+    expect(session.shown).toBe("0127");
+  });
+
+  it("joins a line again after someone undid moving it, which parted the two halves (#771)", () => {
+    const session = start(paragraph("a", "01"), paragraph("b", "234"));
+    session.move(ann, "b", 0);
+    session.run(ben, "splitBlock", undefined, [0, 1]);
+    expect(session.shown).toBe("2 34 01");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.undo(ben)).toBe("done");
+    expect(session.shown).toBe("01 234");
+  });
+
+  it("doesn't join lines that someone brought next to each other with a pasted one", () => {
+    const session = start(paragraph("a", "0123"), paragraph("b", "4567"));
+    session.run(ann, "insertContent", { blocks: [paragraph("x", "AA"), { id: "r", type: "blockquote", children: [paragraph("y", "BB")] }] }, [1, 0]);
+    expect(session.shown).toBe("0123 AA quote(BB) 4567");
+    session.run(ben, "joinBackward", undefined, [1, 0]);
+    expect(session.shown).toBe("0123AA quote(BB) 4567");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("0123 4567");
   });
 
   it("keeps the rest of a line when someone deleted the line it came from", () => {
@@ -411,8 +459,6 @@ describe.each(ways)("undoing one command after someone else's (property) (%s, %s
         if (!hasStep) return;
         if (session.undo(ann) === "refused") return void expect(session.shown).toBe(before);
         // The digits were there from the start, and the Bs are what Ben put in.
-        // Two pastes into one line move the rest of it twice, which undo can't follow yet (#811).
-        if (first.command === "insertContent" && second.command === "insertContent" && !isTakenBack) return;
         expect(digits()).toHaveLength(new Set(digits()).size);
         // A line it joined to a quote or list can still come back on the wrong side of a neighbouring change (#771).
         if (keepsText.has(first.command)) expect(digits()).toBe([...digits()].sort().join(""));

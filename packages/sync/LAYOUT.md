@@ -98,7 +98,8 @@ the end marker where its text starts names it (`joined-text.ts`):
     copied the rest), goes to that block first. Without such text it goes to that block last, when no named
     one takes it.
   - A named block that isn't joined takes it too while it has no text of its own: its join was undone, but
-    its text had gone to a block someone added in between, or two people undid the join at once. If its
+    its text had gone to a block someone added in between, or two people undid the join at once. So does one whose
+    text was under another block's boundary, when someone joins that block at the same time and so deletes the boundary (#1223). If its
     segment holds another joined block's text by then, that block shows it.
 - The block shows where its entry's `parent` and `order` say, with its own type and attrs.
 - The first local operation that names it makes it an ordinary block: its entry takes the `text` and
@@ -152,6 +153,8 @@ block always stays in its text. Moving a block never touches its text.
   it deleted text:
   - where its range ends, there is a marker the edit wrote itself;
   - a value it writes that goes on after that has such an end too, where that value stopped before.
+  - where it deleted a marker and the value goes on, its own marker stands behind the deleted one. Someone else can
+    have ended an earlier value just before that marker, counting on it to start the next (#931).
 
   The text reads the same, and clients from before #788 read it the same way. They still write the old way, so
   formatting can spread when one of them takes part. Text it has spread to in a stored document can't be
