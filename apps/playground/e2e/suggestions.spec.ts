@@ -313,6 +313,27 @@ test("undo and redo work in the panel after accepting with the keyboard, and the
   await expect(panel).toContainText("No suggestions.");
 });
 
+test("an undo in the panel that takes back something else leaves the focus where it is", async ({ page }) => {
+  const panel = page.locator("#panel");
+  const button = (id: string, name: string) => panel.locator(`[data-suggestion="${id}"]`).getByRole("button", { name, exact: true });
+  await button("s-leap", "Accept").focus();
+  await page.keyboard.press("Enter");
+  await expect(button("s-leap", "Accept")).toHaveCount(0);
+  // Undone from the text, then something typed.
+  await page.locator('del[data-suggestion="s-tone"]').click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(button("s-leap", "Accept")).toBeVisible();
+  const text = () => page.evaluate(() => JSON.stringify(window.molatSuggestions.controller.doc));
+  const before = await text();
+  await page.keyboard.type("hello");
+  expect(await text()).not.toBe(before);
+
+  await button("s-filler", "Reject").focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(text).toBe(before);
+  await expect(button("s-filler", "Reject")).toBeFocused();
+});
+
 test("blocks with an image, tasks, code, a table and a mention copied from the editor paste back as themselves", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

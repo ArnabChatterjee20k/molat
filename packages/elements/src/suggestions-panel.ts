@@ -46,7 +46,7 @@ export class MolatSuggestionsPanel extends EditorElement {
   #listed = new Map<string, ListedBlock>();
   /** Whether a press on one of the list's buttons is resolving suggestions right now. */
   #isResolving = false;
-  /** The button that last resolved something from the keyboard (see `keyOf`): where the focus goes when undo brings it back. */
+  /** The button that last resolved something from the keyboard (see `keyOf`): where the focus goes when an undo in the panel brings it back. */
   #resolvedWith: string | null = null;
   #list!: HTMLElement;
 
@@ -264,19 +264,21 @@ export class MolatSuggestionsPanel extends EditorElement {
   #onHistoryKey(event: KeyboardEvent): void {
     const controller = this.controller;
     const command = historyCommandOf(event);
-    if (!controller || !command || event.defaultPrevented) return;
+    // A field an app puts in the panel keeps its own undo.
+    if (!controller || !command || event.defaultPrevented || (event.target as Element).matches("input, textarea, [contenteditable]")) return;
     event.preventDefault();
+    const pressed = () => [...this.#list.querySelectorAll<HTMLElement>("button[data-action]:not([disabled])")].find((button) => keyOf(button) === this.#resolvedWith);
+    const wasListed = pressed() !== undefined;
     this.#isResolving = true;
     try {
       if (!runEdit(controller, command).ok || command === "redo") return;
     } finally {
       this.#isResolving = false;
     }
-    const buttons = [...this.#list.querySelectorAll<HTMLElement>("button[data-action]:not([disabled])")];
+    // Only what this undo brought back: after an undo of something else, Enter must not press another button than before.
+    const back = wasListed ? undefined : pressed();
     const isInList = this.#list.contains(this.ownerDocument.activeElement);
-    const back = buttons.find((button) => keyOf(button) === this.#resolvedWith) ?? (isInList ? undefined : buttons[0]);
-    this.#resolvedWith = null;
-    back?.focus();
+    (back ?? (isInList ? null : this.#list.querySelector<HTMLElement>("button[data-action]:not([disabled])")))?.focus();
   }
 
   #onClick(event: Event): void {
