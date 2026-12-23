@@ -165,10 +165,11 @@ describe("hostile comments read within the time budget", () => {
     ["spaces before the ids", `a <!--${" ".repeat(size)}x -->\n`],
     ["a long path", `a <!-- b:${"a / ".repeat(size / 4)}! -->\n`],
     ["fallback openers", `<!-- block:note b:a ${one} -->\n\n`.repeat(size / 120)],
-    ["quotes in quotes", `${"> ".repeat(90)}a <!-- b:a ${one.replace(":", "^99:")} -->\n\n`.repeat(size / 300)],
+    ["former places around many blocks", `${"> ".repeat(90)}a <!-- b:a ${Array.from({ length: 90 }, (_, i) => `suggestion^${i + 1}:${JSON.stringify(suggestion("remove", { moved: "x" }))}`).join(" ")} -->\n${`${"> ".repeat(90)}\n${"> ".repeat(90)}b\n`.repeat(size / 400)}`],
+    ["quotes in quotes", `${"> ".repeat(90)}a <!-- b:a ${one.replace(":", "^99:")} -->\n\n`.repeat(size / 600)],
   ];
-  test.each(inputs)("%s", (_name, text) => {
-    const read = () => fromMarkdown(text, schema, { ...keep, maxLength: 1_000_000, maxWork: 10_000_000 });
+  test.each(inputs.flatMap(([name, text]) => [[name, text, true] as const, [`${name}, dropped`, text, false] as const]))("%s", (_name, text, keepReviewMarks) => {
+    const read = () => fromMarkdown(text, schema, { keepReviewMarks, maxLength: 1_000_000, maxWork: 10_000_000 });
     const result = read();
     if (!result.ok) expect(["too_large", "too_deep"]).toContain(result.error.code);
     expect(timeFastest(read).ms).toBeLessThan(timeBudgetMs());

@@ -33,15 +33,11 @@ function isAcceptable(value: unknown): value is BlockSuggestion {
  */
 export function withoutBlockSuggestions(drafts: readonly Draft[]): Draft[] {
   return drafts.flatMap((draft): Draft[] => {
-    if (draft.suggestion && isFormerPlace(shapeOf(draft))) return [];
+    // A draft has the fields of a block that tell a former place.
+    if (draft.suggestion && isFormerPlace(draft as unknown as Block)) return [];
     const { suggestion: _dropped, ...rest } = draft;
     if (!draft.children?.length) return [rest];
     const children = withoutBlockSuggestions(draft.children);
     return children.length === 0 ? [] : [{ ...rest, children }];
   });
-}
-
-/** The draft as a block, as far as telling a former place needs. */
-function shapeOf({ type, content, children, suggestion }: Draft): Block {
-  return { id: "", type, ...(suggestion ? { suggestion } : {}), ...(children ? { children: children.map(shapeOf) } : content ? { content } : {}) };
 }

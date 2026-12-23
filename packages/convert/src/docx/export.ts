@@ -59,7 +59,7 @@ export interface DocxExportOptions {
   /**
    * Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected,
    * "accepted" as if all were accepted. "markup" writes suggested text as tracked changes, with the text of new and
-   * removed blocks. Splits, joins, moves and type changes have none: those blocks are written as they are now.
+   * removed blocks. Splits, joins, moves and type changes have none yet (#598): those blocks are written as they are now.
    */
   readonly suggestionsAs?: SuggestionsMode;
   /** When each suggestion was made, written with `suggestionsAs: "markup"` as the date of its tracked changes. `SuggestionDetailsStore.list()` returns these. */
