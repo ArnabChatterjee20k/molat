@@ -38,7 +38,7 @@ import {
   type WrittenComment,
 } from "./review.ts";
 import { trackedBreaks, trackedDoc, withoutSuggestions, type Change, type TrackedBlock, type TrackedBreaks, type TrackedMove } from "./tracked-writing.ts";
-import { blockquoteTag, chartPictureName, commentStretchName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
+import { blockquoteTag, chartPictureName, commentKey, commentStretchName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
   /**
@@ -270,10 +270,12 @@ function withCommentEnds(xml: string, review: ReviewWriting): string {
   if (review.endMarkerCount === 0) return xml;
   const endsAt = new Map<number, string>();
   const bookmarkIds = new Map<number, number>();
+  const keys = new Map<number, string>();
   for (const [thread, { group, ends }] of review.stretches) {
     if (review.openStretches.has(thread)) ends.push(review.lastEndMarker.get(thread)!);
     if (ends.length === 1) continue;
     bookmarkIds.set(group, review.annotationCount);
+    keys.set(group, commentKey(review.threads.get(thread)!.comments[0]!.body));
     for (const marker of ends) endsAt.set(marker, (endsAt.get(marker) ?? "") + el("w:bookmarkEnd", { "w:id": review.annotationCount++ }));
   }
   for (const [thread, marker] of review.lastEndMarker) {
@@ -286,7 +288,7 @@ function withCommentEnds(xml: string, review: ReviewWriting): string {
   return xml
     .replace(stretchMarkerPattern, (_, group: string, index: string) => {
       const firstId = bookmarkIds.get(Number(group));
-      return firstId === undefined ? "" : el("w:bookmarkStart", { "w:id": firstId + Number(index), "w:name": commentStretchName(Number(group), Number(index)) });
+      return firstId === undefined ? "" : el("w:bookmarkStart", { "w:id": firstId + Number(index), "w:name": commentStretchName(Number(group), Number(index), keys.get(Number(group))!) });
     })
     .replace(endMarkerPattern, (_, index: string) => endsAt.get(Number(index)) ?? "");
 }
@@ -324,7 +326,7 @@ function startThread(thread: DocxThread, review: ReviewWriting): string {
 
 /**
  * Starts the threads on the text about to be written and notes which stretches start and end there. The first stretch
- * starts right after its comment does: that is how the reader knows whose it is, since Word numbers comments anew.
+ * starts right after its comment does: that tells the reader whose it is when the text of the comment doesn't.
  */
 function startStretches(threads: readonly string[], review: ReviewWriting): string {
   const here = new Set(threads);

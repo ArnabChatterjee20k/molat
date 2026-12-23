@@ -1,9 +1,9 @@
 // Word's tracked changes as suggestions on blocks, for import. Word tracks paragraph marks, so what happened to a block
 // shows only from a run of paragraphs: rejecting an inserted mark, or accepting a deleted one, joins two of them.
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isTextRun } from "@molat/engine";
 import type { Actor, BlockSuggestion, Inline, Mark } from "@molat/engine";
 import type { MutableBlock, ReviewReading } from "./import.ts";
-import { normalizeInlines } from "./inline-runs.ts";
+import { normalizeInlines, sameMarks } from "./inline-runs.ts";
 import { readWordDate } from "./review.ts";
 
 /** One tracked insertion or deletion. A move away is a deletion and a move here an insertion, both with the move's name. */
@@ -36,6 +36,7 @@ export interface ParagraphFlow {
 }
 
 type Pictures = ReviewReading["pictures"];
+type PictureParts = ReviewReading["pictureParts"];
 
 export function addParagraph(flow: ParagraphFlow, paragraph: TrackedParagraph, pictures: Pictures): void {
   const wasJoining = flow.isJoining === true && flow.paragraphs.at(-1) != null;
@@ -104,7 +105,7 @@ export function readBlockSuggestions(blocks: MutableBlock[], review: ReviewReadi
     takeOut(blocks, empty);
   }
   for (const block of blocks) groupWhole(block, whole);
-  matchMoves(blocks, whole);
+  matchMoves(blocks, whole, review.pictureParts);
   for (const [block, revision] of whole) {
     block.suggestion = { kind: revision.isInsertion ? "insert" : "remove", suggestion: revision.suggestion, author: revision.author };
     eachBlockIn(block, (inner) => withoutMark(inner, revision));
@@ -181,7 +182,7 @@ function groupWhole(block: MutableBlock, whole: Map<MutableBlock, Revision>): vo
 }
 
 /** Makes one suggested move of each named one whose blocks read the same at both places; the others stay removed there and new here. */
-function matchMoves(blocks: readonly MutableBlock[], whole: Map<MutableBlock, Revision>): void {
+function matchMoves(blocks: readonly MutableBlock[], whole: Map<MutableBlock, Revision>, pictureParts: PictureParts): void {
   const moves = new Map<string, { readonly from: MutableBlock[]; readonly to: MutableBlock[] }>();
   const visit = (block: MutableBlock): void => {
     const revision = whole.get(block);
@@ -202,7 +203,7 @@ function matchMoves(blocks: readonly MutableBlock[], whole: Map<MutableBlock, Re
     if (from.length === 0 || to.length === 0) continue;
     const { suggestion, author } = whole.get(to[0]!)!;
     // A line put in a new list was moved into it: then only what the lists and quotes hold matches.
-    const pairs = pairsOf(from, to, suggestion) ?? pairsOf(from.flatMap(leavesOf), to.flatMap(leavesOf), suggestion);
+    const pairs = pairsOf(from, to, suggestion, pictureParts) ?? pairsOf(from.flatMap(leavesOf), to.flatMap(leavesOf), suggestion, pictureParts);
     if (!pairs) continue;
     for (const block of [...from, ...to]) whole.delete(block);
     for (const [there, here] of pairs) {
@@ -220,30 +221,51 @@ function matchMoves(blocks: readonly MutableBlock[], whole: Map<MutableBlock, Re
   }
 }
 
-function pairsOf(from: readonly MutableBlock[], to: readonly MutableBlock[], suggestion: string): (readonly [MutableBlock, MutableBlock])[] | undefined {
+function pairsOf(from: readonly MutableBlock[], to: readonly MutableBlock[], suggestion: string, pictureParts: PictureParts): (readonly [MutableBlock, MutableBlock])[] | undefined {
   // A comment left on the text where it was keeps its place, so that text stays.
   const isCommented = (block: MutableBlock): boolean => block.children?.some(isCommented) || block.content?.some((inline) => inline.marks?.some(({ type }) => type === COMMENT_MARK)) || false;
   if (from.some(isCommented)) return undefined;
-  if (from.length !== to.length || !from.every((block, index) => isSameContent(block, to[index]!, suggestion))) return undefined;
+  if (from.length !== to.length || !from.every((block, index) => isSameContent(block, to[index]!, suggestion, pictureParts))) return undefined;
   return from.map((block, index) => [block, to[index]!] as const);
 }
 
 /** Whether a block reads the same where it was as where it is, but for what was typed in it since the move. */
-function isSameContent(there: MutableBlock, here: MutableBlock, suggestion: string): boolean {
-  if (there.content && here.content) return textOf(there.content, undefined) === textOf(here.content, suggestion);
+function isSameContent(there: MutableBlock, here: MutableBlock, suggestion: string, pictureParts: PictureParts): boolean {
+  if (there.content && here.content) return isSameText(there.content, here.content, suggestion);
   if (there.type !== here.type) return false;
+  if (there.type === "image") {
+    // By the part of the file: a small file can show one large picture many times.
+    const { src: _there, ...looks } = there.attrs ?? {};
+    const { src: _here, ...looksHere } = here.attrs ?? {};
+    const part = pictureParts.get(there);
+    return part !== undefined && part === pictureParts.get(here) && JSON.stringify(looks) === JSON.stringify(looksHere);
+  }
   if (!there.children || !here.children) return !there.children && !here.children && JSON.stringify(there.attrs) === JSON.stringify(here.attrs);
-  return there.children.length === here.children.length && there.children.every((child, index) => isSameContent(child, here.children![index]!, suggestion));
+  return there.children.length === here.children.length && there.children.every((child, index) => isSameContent(child, here.children![index]!, suggestion, pictureParts));
 }
 
-function textOf(content: readonly Inline[], moved: string | undefined): string {
-  let text = "";
-  for (const inline of content) {
-    const insertion = inline.marks?.find((mark) => mark.type === INSERTION_MARK);
+/** Whether text reads and looks the same at both places, but for review marks. */
+function isSameText(there: readonly Inline[], here: readonly Inline[], suggestion: string): boolean {
+  const before = withoutReview(there, undefined);
+  const after = withoutReview(here, suggestion);
+  return before.length === after.length && before.every((inline, index) => isSameInline(inline, after[index]!));
+}
+
+/** The text without review marks, and without what a suggestion other than the move put in. */
+function withoutReview(content: readonly Inline[], moved: string | undefined): Inline[] {
+  const kept: Inline[] = [];
+  for (const { marks, ...inline } of content) {
+    const insertion = marks?.find((mark) => mark.type === INSERTION_MARK);
     if (insertion && insertion.attrs!.suggestion !== moved) continue;
-    text += "text" in inline ? inline.text : `\u0000${inline.type}`;
+    const looks = marks?.filter(({ type }) => type !== INSERTION_MARK && type !== DELETION_MARK && type !== COMMENT_MARK) ?? [];
+    kept.push(looks.length > 0 ? { ...inline, marks: looks } : inline);
   }
-  return text;
+  return normalizeInlines(kept);
+}
+
+function isSameInline(a: Inline, b: Inline): boolean {
+  if (isTextRun(a) !== isTextRun(b) || !sameMarks(a.marks, b.marks)) return false;
+  return isTextRun(a) ? a.text === (b as typeof a).text : JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** The blocks without children in a block, or the block itself; a table counts as one. */

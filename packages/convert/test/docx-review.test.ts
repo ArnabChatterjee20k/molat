@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { strToU8 } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import type { Actor, Block, Doc, Mark } from "@molat/engine";
-import { exportDocx, importDocxWithReview, type DocxSuggestion, type DocxThread } from "../src/index.ts";
+import { exportDocx, importDocx, importDocxWithReview, type DocxSuggestion, type DocxThread } from "../src/index.ts";
+import { commentKey } from "../src/docx/conventions.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { bold, buildDocx, doc, p, pngBytes, text, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
 
@@ -107,7 +108,7 @@ describe("DOCX comments and tracked changes: round trip", () => {
     const body = unzipText(file)["word/document.xml"]!;
     // Thread t1 has a reply, which is a comment of its own.
     expect(body.match(/<w:commentRangeStart/g)).toHaveLength(4);
-    expect([...body.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="([^"]+)"/g)].map(([, id, name]) => [body.split(`<w:bookmarkEnd w:id="${id}"/>`).length - 1, name])).toEqual([
+    expect([...body.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="([^"]+)"/g)].map(([, id, name]) => [body.split(`<w:bookmarkEnd w:id="${id}"/>`).length - 1, name!.replace(/_[0-9a-z]+$/, "")])).toEqual([
       [1, "_MolatComment_0_0"],
       [1, "_MolatComment_0_1"],
       [1, "_MolatComment_0_2"],
@@ -116,6 +117,17 @@ describe("DOCX comments and tracked changes: round trip", () => {
     ]);
     const back = await importDocxWithReview(file, { createReviewId: counter() });
     expect(withoutIds(back.doc)).toEqual(withoutIds(renamed(input, { t1: "r1", t2: "r2", t3: "r3" })));
+  });
+
+  it("keeps each comment on its own stretches when a program writes the bookmark before the comment's start", async () => {
+    const input = doc(p(text("start ", comment("t2")), text("aa", comment("t2"), comment("t1")), text(" mid ", comment("t2")), text("bb", comment("t2"), comment("t1")), text(" end", comment("t2"))));
+    const parts = unzipSync(await exportDocx(input, { threads }));
+    const body = strFromU8(parts["word/document.xml"]!);
+    const swapped = body.replace(/((?:<w:commentRangeStart w:id="\d+"\/>)+)(<w:bookmarkStart [^>]*\/>)/g, "$2$1");
+    expect(swapped).not.toBe(body);
+    const back = await importDocxWithReview(zipSync({ ...parts, "word/document.xml": strToU8(swapped) }), { createReviewId: counter() });
+    const names = Object.fromEntries(back.threads.map(({ id, comments }) => [id, threads.find((thread) => thread.comments[0]!.body === comments[0]!.body)!.id]));
+    expect(withoutIds(renamed(back.doc, names))).toEqual(withoutIds(input));
   });
 
   it("leaves out comment marks whose thread it was not given, and writes no comment parts", async () => {
@@ -402,6 +414,42 @@ describe("DOCX tracked paragraphs: files from Word", () => {
   });
 });
 
+describe("DOCX moves and emptied documents", () => {
+  const by = `w:author="Jane"`;
+  const range = (kind: "From" | "To", inner: string) => `<w:move${kind}RangeStart w:id="${kind}" w:name="m"/>${inner}<w:move${kind}RangeEnd w:id="${kind}"/>`;
+  const moved = (kind: "From" | "To", inner: string) => `<w:p><w:pPr><w:rPr><w:move${kind} ${by}/></w:rPr></w:pPr><w:move${kind} ${by}><w:r>${inner}</w:r></w:move${kind}></w:p>`;
+
+  it("keeps both places of a move when only one of them is bold, so rejecting it gives the bold text", async () => {
+    const between = `<w:p><w:r><w:t>Between</w:t></w:r></w:p>`;
+    const bold = `<w:rPr><w:b/></w:rPr>`;
+    const [there, , here] = (await importDocx(buildDocx({ body: range("From", moved("From", `${bold}<w:t>Moved</w:t>`)) + between + range("To", moved("To", `<w:t>Moved</w:t>`)) }))).blocks;
+    expect([there!.suggestion!.kind, there!.content]).toEqual(["remove", [{ text: "Moved", marks: [{ type: "bold" }] }]]);
+    expect([here!.suggestion!.kind, here!.suggestion!.suggestion]).toEqual(["insert", there!.suggestion!.suggestion]);
+    const both = (await importDocx(buildDocx({ body: range("From", moved("From", `${bold}<w:t>Moved</w:t>`)) + between + range("To", moved("To", `${bold}<w:t>Moved</w:t>`)) }))).blocks;
+    expect(both[2]!.suggestion).toMatchObject({ kind: "move", from: both[0]!.id });
+  });
+
+  it("gives an empty paragraph when all there is was new and removed", async () => {
+    const { blocks } = await importDocx(buildDocx({ body: `<w:p><w:pPr><w:rPr><w:ins ${by}/><w:del ${by}/></w:rPr></w:pPr></w:p>` }));
+    expect(withoutIds({ blocks })).toEqual([{ type: "paragraph", content: [] }]);
+  });
+
+  it("reads one large picture that is moved many times in bounded time", async () => {
+    const picture = `<w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict>`;
+    const large = new Uint8Array(2_000_000);
+    large.set(pngBytes);
+    const file = buildDocx({
+      body: range("From", moved("From", picture).repeat(800)) + `<w:p><w:r><w:t>Between</w:t></w:r></w:p>` + range("To", moved("To", picture).repeat(800)),
+      rels: { rIdImg: ["image", "media/image1.png"] },
+      media: { "word/media/image1.png": large },
+    });
+    const { blocks } = await importDocx(file);
+    expect(blocks.filter((block) => block.type === "image" && block.suggestion?.kind === "move")).toHaveLength(800);
+    const { ms } = await timeFastestAsync(() => importDocx(file));
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
 describe("DOCX tracked paragraphs: hostile files", () => {
   const timed = async (body: string) => {
     const file = buildDocx({ body });
@@ -416,7 +464,7 @@ describe("DOCX tracked paragraphs: hostile files", () => {
     ["empty paragraphs that are new and removed", `<w:p><w:pPr><w:rPr><w:ins ${change}/><w:del ${change}/></w:rPr></w:pPr></w:p>`.repeat(4_000)],
     ["moves that name each other's range", Array.from({ length: 1_500 }, (_, i) => `<w:moveFromRangeStart w:id="${i}" w:name="m${i % 7}"/><w:p><w:pPr><w:rPr><w:moveFrom ${change}/></w:rPr></w:pPr><w:moveFrom ${change}><w:r><w:t>x</w:t></w:r></w:moveFrom></w:p><w:moveToRangeStart w:id="${i}" w:name="m${(i + 1) % 7}"/><w:p><w:pPr><w:rPr><w:moveTo ${change}/></w:rPr></w:pPr><w:moveTo ${change}><w:r><w:t>x</w:t></w:r></w:moveTo></w:p>`).join("")],
     ["ranges of moves that never end", `<w:p>${Array.from({ length: 6_000 }, (_, i) => `<w:moveToRangeStart w:id="${i}" w:name="m${i}"/><w:moveTo ${change}><w:r><w:t>x</w:t></w:r></w:moveTo>`).join("")}</w:p>`],
-    ["bookmarks named like those of comments", `<w:p>${Array.from({ length: 6_000 }, (_, i) => `<w:bookmarkStart w:id="${i}" w:name="_MolatComment_${i}_0"/><w:r><w:t>x</w:t></w:r>`).join("")}</w:p>`],
+    ["bookmarks named like those of comments", `<w:p>${Array.from({ length: 6_000 }, (_, i) => `<w:bookmarkStart w:id="${i}" w:name="_MolatComment_${i}_0_${commentKey("")}"/><w:r><w:t>x</w:t></w:r>`).join("")}</w:p>`],
   ])("reads %s in bounded time", async (_name, body) => {
     await timed(body);
   });
@@ -424,7 +472,7 @@ describe("DOCX tracked paragraphs: hostile files", () => {
   it("reads thousands of comments with stretches of their own in bounded time", async () => {
     const count = 4_000;
     const comments = Array.from({ length: count }, (_, i) => `<w:comment w:id="${i}"/>`).join("");
-    const body = `<w:p>${Array.from({ length: count }, (_, i) => `<w:commentRangeStart w:id="${i}"/><w:bookmarkStart w:id="b${i}" w:name="_MolatComment_${i}_0"/><w:r><w:t>x</w:t></w:r><w:bookmarkEnd w:id="b${i}"/><w:r><w:t>y</w:t></w:r><w:commentRangeEnd w:id="${i}"/>`).join("")}</w:p>`;
+    const body = `<w:p>${Array.from({ length: count }, (_, i) => `<w:commentRangeStart w:id="${i}"/><w:bookmarkStart w:id="b${i}" w:name="_MolatComment_${i}_0_${commentKey("")}"/><w:r><w:t>x</w:t></w:r><w:bookmarkEnd w:id="b${i}"/><w:r><w:t>y</w:t></w:r><w:commentRangeEnd w:id="${i}"/>`).join("")}</w:p>`;
     const file = reviewDocx(body, comments);
     const { doc: result } = await importDocxWithReview(file);
     expect(result.blocks[0]!.content!.map((inline) => inline.marks?.length ?? 0)).toEqual(Array.from({ length: count * 2 }, (_, i) => 1 - (i % 2)));
