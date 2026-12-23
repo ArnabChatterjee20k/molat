@@ -33,6 +33,8 @@ when reading.
 | empty paragraph | `<p></p> <!-- b:p1 -->` (Markdown has no empty paragraph) |
 | block written with the fallback syntax (§4) | inside its opening comment |
 
+The comment also holds what is suggested for the block, if anything: `<!-- b:p1 suggestion:{…} -->` (§9).
+
 **Paths.** A container (list, list item, blockquote, table, row, cell) has no line of its own: it
 starts where its first child starts. So the anchor's comment also names the containers that start
 on its line, outermost first. Ids are matched from the inside out: the last id is the anchor's, the
@@ -377,7 +379,8 @@ escaped too, so such a link reads as text. Molat's writer escapes literal `<` it
 
 The engine's default schema has three review marks: `comment` `{ thread }`, `insertion` and
 `deletion` `{ suggestion, author }`. Input can come from anyone, so **readers drop them by
-default**: `fromHTML` and `fromMarkdown` keep the text and remove the marks. An insertion's text stays
+default**, and suggestions on blocks (`Block.suggestion`) with them: `fromHTML` and `fromMarkdown` keep the text and the
+blocks and remove what marks them. The one block that goes is the empty one that only keeps the former place of a moved block. An insertion's text stays
 as plain text, and so does a deletion's, so nothing is lost. By default, then, a reviewed passage
 reads back with the old and the new text side by side (`a newoldc`). The drop matches the three mark
 names in any schema, so a custom schema's own `comment` mark is dropped too unless the caller opts in. This holds for every syntax that can
@@ -387,11 +390,12 @@ carry a mark (`<span data-mark>`, `data-attrs`, `<ins data-suggestion>`, `<del d
 Pass `{ keepReviewMarks: true }` to read back what our own writer wrote. Even then, a mark whose
 thread id or suggestion id is not 1-64 of `A-Z a-z 0-9 _ -`, or whose author is not an `Actor`
 (`kind` user, agent or system; `id`, `model`, `runId` 1-256 characters; no other keys), is dropped
-with its text kept.
+with its text kept. So is a suggestion on a block that the engine's `isBlockSuggestion` refuses, or whose
+earlier attrs hold a URL §7 refuses; the block stays. A kind of suggestion from a newer version is kept as it is.
 
 **Writing.** `toHTML(doc, options)` takes `suggestions` as below, `"original"` by default. With
 `"markup"` it writes suggested text as `<ins data-suggestion="s1" data-author='{"kind":"user","id":"ann"}'>`
-and `<del …>`, which `fromHTML` reads back exactly with `keepReviewMarks`. It always writes comment
+and `<del …>`, which `fromHTML` reads back exactly with `keepReviewMarks`, and what is suggested for a block as JSON in `data-block-suggestion` on its element. It always writes comment
 anchors, as `<span data-comment="t1">`. A plain `<ins>` or `<del>` (no `data-suggestion`) is still
 underline and strike. `toMarkdown(doc, options)` takes:
 
@@ -399,7 +403,7 @@ underline and strike. `toMarkdown(doc, options)` takes:
 |---|---|---|
 | `suggestions` | `"original"` (default) | pending suggestions are not part of the document: it is written as if every one were rejected |
 | | `"accepted"` | as if every suggestion were accepted |
-| | `"markup"` | both texts stay, with their marks, ids and authors, as `{++…++}` and `{--…--}` spans (below) |
+| | `"markup"` | both texts stay, with their marks, ids and authors, as `{++…++}` and `{--…--}` spans, and so do suggestions on blocks (below) |
 | `commentAnchors` | `false` (default) | the commented text is written plain |
 | | `true` | anchors are written with their thread id, as `{==…==}` spans (below) |
 
@@ -411,10 +415,29 @@ passed explicitly win over these defaults.
 
 `"original"` and `"accepted"` cover suggestions on text and on blocks (new, split, joined, removed, moved and
 retyped blocks). The writers get the document from the engine's `withSuggestionsResolved`, which runs what the
-editor runs to reject or accept them all, so an export never differs from the editor. `"markup"` has no form
-for suggestions on blocks yet: each block is written where it is now, as if new blocks, splits, moves and type
-changes were accepted, and joins and removals weren't. The empty block that keeps a moved block's former place
-is never written.
+editor runs to reject or accept them all, so an export gives what the editor would. Two things differ. A suggestion
+that can't be resolved, which only a document put together by hand has, is left out and its block stays where it is,
+where the editor refuses. And a document left without any text block has no empty line added for typing.
+
+**Suggestions on blocks.** With `"markup"` every block is written where it is now, and the comment that names it (§1)
+says what is suggested for it, as the JSON of `Block.suggestion`:
+
+```md
+A line someone broke in <!-- b:p1 -->
+
+two. <!-- b:p2 suggestion:{"kind":"split","suggestion":"s1","author":{"kind":"user","id":"ann"},"from":"p1"} -->
+
+- New item <!-- b:l1/i1/p3 suggestion^2:{"kind":"insert","suggestion":"s2","author":{"kind":"user","id":"ann"}} -->
+```
+
+- `suggestion:` is on the block the comment is on, `suggestion^1:` on the one it is the first child of, `suggestion^2:`
+  on the one around that, as the ids of a path go outwards. Here the list `l1` is new. Each has its own token.
+- In the fallback syntax (§4) the tokens come last in the opening comment, after `extra:`.
+- In the JSON, `<`, `>`, `&`, `|`, `` ` ``, and `"` and `\` inside a string are written as `\u` escapes, so the
+  comment holds in a table cell and on a code fence's line.
+- The empty block that keeps a moved block's former place is written too, as `<p></p>`: rejecting the move needs it.
+- Without `ids`, the blocks with a suggestion and the blocks a suggestion names still have their comment.
+- A comment with anything else in it is not an id comment. A token whose JSON is not a valid suggestion is left out.
 
 **Syntax in Molat Markdown.** Suggestions and comment anchors are CriticMarkup spans, each followed
 at once (no space) by a suffix `{>>…<<}` that carries the ids:

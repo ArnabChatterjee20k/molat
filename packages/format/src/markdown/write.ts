@@ -144,9 +144,9 @@ class MarkdownWriter {
       const fence = "`".repeat(Math.max(3, longestRun + 1));
       return [joinSpace(`${fence}${chartFenceLanguage}`, this.idComment(path)), ...body, fence];
     }
-    // A line doesn't name the block's type, so with ids, where a document reads back exactly, it isn't used.
-    const definition = this.withIds || this.idComment(path) ? undefined : this.customBlocksByType.get(block.type);
-    if (definition) {
+    // A line doesn't name the block's type, so with ids, where a document reads back exactly, it isn't used, nor for a block a comment has to name.
+    const definition = this.withIds ? undefined : this.customBlocksByType.get(block.type);
+    if (definition && !this.idComment(path)) {
       const line = blockLine(definition, block, this.customBlocks);
       // A list item's first line that starts with a checkbox makes it a task item.
       const isCheckbox = line !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(line);

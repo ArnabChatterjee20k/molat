@@ -371,9 +371,9 @@ describe("a deck with pending suggestions", () => {
 
   it("outlines, reads and plans against 8,000 suggested blocks within the time budget", () => {
     const { doc } = stateOf(...Array.from({ length: 4000 }, (_, i) => [h(`h${i}`, 1), { ...p(`p${i}`), suggestion: suggestion("insert", { suggestion: `i${i}` }) }, { ...p(`q${i}`), suggestion: suggestion("set", { suggestion: `t${i}`, previous: { blockType: "heading", attrs: { level: 2 } } }) }]).flat());
-    const calls = [() => slidesOutline(doc), () => readSlide(doc, { index: 2000 }), () => planSlideUpdate(doc, { index: 2000, title: "x", expectedBlocks: {} })];
+    const calls: readonly (() => Result<unknown>)[] = [() => slidesOutline(doc), () => readSlide(doc, { index: 2000 }), () => planSlideUpdate(doc, { index: 2000, title: "x", expectedBlocks: {} })];
     for (const call of calls) {
-      expect((call as () => Result<unknown>)().ok).toBe(true);
+      expect(call().ok).toBe(true);
       expect(timeFastest(call).ms).toBeLessThan(timeBudgetMs());
     }
   });

@@ -9,7 +9,7 @@ export function handmadeSuggestedDocs(): fc.Arbitrary<Doc> {
   const ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
   const suggestions = fc
     .record({ kind: fc.constantFrom("insert", "split", "join", "remove", "move", "set"), id: fc.constantFrom("s1", "s2", "s3"), names: fc.constantFrom(...ids), isMoved: fc.boolean() })
-    .map(({ kind, id, names, isMoved }) => ({ kind: kind as BlockSuggestion["kind"], suggestion: id, author: { kind: "user", id: "ann" }, ...(kind === "split" || kind === "move" ? { from: names } : {}), ...(kind === "remove" && isMoved ? { moved: names } : {}), ...(kind === "set" ? { previous: { blockType: "paragraph" } } : {}) }));
+    .map(({ kind, id, names, isMoved }): BlockSuggestion => ({ kind, suggestion: id, author: { kind: "user", id: "ann" }, ...(kind === "split" || kind === "move" ? { from: names } : {}), ...(kind === "remove" && isMoved ? { moved: names } : {}), ...(kind === "set" ? { previous: { blockType: "paragraph" } } : {}) }));
   const { block: shapes } = fc.letrec<{ block: Shape; line: Shape; list: Shape; quote: Shape }>((tie) => ({
     block: fc.oneof({ maxDepth: 4 }, tie("line"), tie("list"), tie("quote")),
     line: fc.record({ type: fc.constantFrom("paragraph", "heading"), isEmpty: fc.boolean(), suggestion: fc.option(suggestions, { nil: undefined }) }),

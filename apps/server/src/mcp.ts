@@ -548,7 +548,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     {
       name: "slides_outline",
       description:
-        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes. A page lists at most 500 block ids in all: it ends early (see next), and a slide with more has its ids cut (idsTruncated).",
+        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes. The deck is the document without its pending suggestions; hasSuggestions marks the slides that have some. A page lists at most 500 block ids in all: it ends early (see next), and a slide with more has its ids cut (idsTruncated).",
       access: "read",
       inputSchema: { type: "object", properties: { ...slideOptionsSchema, from: { type: "integer", minimum: 0, description: "Page: first slide index (the next of the previous page)." }, limit: { type: "integer", minimum: 1, maximum: 500 } } },
       call: (context, args) => {
@@ -558,7 +558,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     },
     {
       name: "slides_read",
-      description: "Reads one slide by index: its title, body and notes blocks with hashes, and the expectedBlocks to pass to slides_update.",
+      description: "Reads one slide by index, as the audience sees it (without pending suggestions; read_document shows them): its title, body and notes blocks with hashes, and the expectedBlocks to pass to slides_update.",
       access: "read",
       inputSchema: { type: "object", properties: { index: { type: "integer", minimum: 0 }, ...slideOptionsSchema }, required: ["index"] },
       call: (context, args) => {
@@ -569,7 +569,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     {
       name: "slides_update",
       description:
-        "Replaces one slide's title text, its body blocks, or both, in one undoable step. Notes and rules of the slide stay. Pass the expectedBlocks of slides_read. Body blocks may not be a heading at the split level, a horizontal rule or notes. A slide without a title keeps at least one body block (give a title to clear its body). A body too large for one update is refused with too_large and field body: change the title alone, or edit the body with patch_document.",
+        "Replaces one slide's title text, its body blocks, or both, in one undoable step. Notes and rules of the slide stay. Pass the expectedBlocks of slides_read. Body blocks may not be a heading at the split level, a horizontal rule or notes. A slide without a title keeps at least one body block (give a title to clear its body). A body too large for one update is refused with too_large and field body: change the title alone, or edit the body with patch_document. A title or body with pending suggestions is refused with suggestions_pending.",
       access: "edit",
       inputSchema: {
         type: "object",
