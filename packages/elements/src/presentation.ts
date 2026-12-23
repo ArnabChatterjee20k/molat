@@ -289,6 +289,7 @@ export class MolatPresentation extends EditorElement {
       this.goTo(value, "key");
     });
     if (typeof ResizeObserver !== "undefined") this.#resize = new ResizeObserver(() => this.#fit());
+    this.#watchSize();
   }
 
   override connectedCallback(): void {
@@ -297,12 +298,15 @@ export class MolatPresentation extends EditorElement {
     this.ownerDocument.defaultView?.addEventListener("hashchange", this.#onHashChange);
     this.ownerDocument.defaultView?.addEventListener("pagehide", this.#onPageHide);
     this.ownerDocument.defaultView?.addEventListener("pageshow", this.#onPageShow);
-    if (this.#parts) {
-      this.#resize?.observe(this.#parts.slide);
-      // Content that grows after it renders, such as an image that loads late, is fitted again.
-      this.#resize?.observe(this.#parts.body);
-    }
+    this.#watchSize();
     this.#connectPresenter();
+  }
+
+  #watchSize(): void {
+    if (!this.#parts) return;
+    this.#resize?.observe(this.#parts.slide);
+    // Content that grows after it renders, such as an image that loads late, is fitted again.
+    this.#resize?.observe(this.#parts.body);
   }
 
   override disconnectedCallback(): void {

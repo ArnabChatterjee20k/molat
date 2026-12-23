@@ -18,10 +18,17 @@ export function uniqueId(prefix: string): string {
 export abstract class EditorElement extends ElementBase {
   /** Properties a framework may set before the element is defined; see `adoptEarlyProperties`. */
   protected static readonly earlyProperties: readonly string[] = ["controller"];
+  /** Whether the element is part of another one's markup, which nothing hydrates, and may be used before it has a controller. */
+  protected static readonly isPart: boolean = false;
 
   #controller: EditorController | null = null;
   #unsubscribe: (() => void) | null = null;
   #isBuilt = false;
+  /**
+   * Whether the tag was in the page's HTML. React may still have to hydrate it, and draws the page again when it finds
+   * content it didn't render. It gives a controller only after that, so until then the tag stays empty.
+   */
+  readonly #isFromHtml = this.isConnected || globalThis.document?.readyState === "loading";
 
   get controller(): EditorController | null {
     return this.#controller;
@@ -36,10 +43,7 @@ export abstract class EditorElement extends ElementBase {
 
   connectedCallback(): void {
     trackInput();
-    if (!this.#isBuilt) {
-      this.#isBuilt = true;
-      this.build();
-    }
+    if (!this.#isFromHtml || (this.constructor as typeof EditorElement).isPart) this.fillIn();
     adoptEarlyProperties(this, (this.constructor as typeof EditorElement).earlyProperties);
     this.#connectController();
   }
@@ -48,7 +52,14 @@ export abstract class EditorElement extends ElementBase {
     this.#disconnectController();
   }
 
-  /** Writes the element's markup. Runs once, the first time it's connected. */
+  /** Builds the markup if it isn't there yet. For an element that shows something before it has a controller. */
+  protected fillIn(): void {
+    if (this.#isBuilt) return;
+    this.#isBuilt = true;
+    this.build();
+  }
+
+  /** Writes the element's markup. Runs once: the first time it's connected, or gets a controller when the tag was in the page's HTML. */
   protected abstract build(): void;
 
   /** Reflects the controller's state. Runs on connect, after every change, and when its text becomes read-only or editable or its authors' names change. */
@@ -60,6 +71,7 @@ export abstract class EditorElement extends ElementBase {
   #connectController(): void {
     const controller = this.#controller;
     if (!controller || this.#unsubscribe) return;
+    this.fillIn();
     const unsubscribe = controller.subscribe((change) => this.update(controller, change));
     const stopWatching = onAnswersChange(controller, () => this.update(controller));
     this.#unsubscribe = () => {

@@ -209,6 +209,7 @@ export class MolatPresenter extends EditorElement {
     this.#parts.toggle.addEventListener("click", () => (this.isTimerRunning ? this.pauseTimer() : this.startTimer()));
     this.querySelector('[data-timer="reset"]')!.addEventListener("click", () => this.resetTimer());
     if (typeof ResizeObserver !== "undefined") this.#resize = new ResizeObserver(() => this.#fit());
+    this.#watchSize();
     this.#renderAudience();
     this.#renderClock();
   }
@@ -217,15 +218,18 @@ export class MolatPresenter extends EditorElement {
     super.connectedCallback();
     // The presenter view is the speaker's whole window, so it takes the page's slide keys.
     this.ownerDocument.addEventListener("keydown", this.#onKeyDown);
-    if (this.#parts) {
-      // The frames, and the content in them, which can grow late (an image that loads afterwards).
-      for (const frame of [this.#parts.current, this.#parts.next]) {
-        this.#resize?.observe(frame.slide);
-        this.#resize?.observe(frame.body);
-      }
-    }
+    this.#watchSize();
     this.#connectChannel();
     this.#syncTick();
+  }
+
+  #watchSize(): void {
+    if (!this.#parts) return;
+    // The frames, and the content in them, which can grow late (an image that loads afterwards).
+    for (const frame of [this.#parts.current, this.#parts.next]) {
+      this.#resize?.observe(frame.slide);
+      this.#resize?.observe(frame.body);
+    }
   }
 
   override disconnectedCallback(): void {

@@ -37,6 +37,7 @@ export class MolatStreamStatus extends EditorElement {
     this.#session = session;
     this.#cancelError = null;
     this.#unsubscribe = session?.subscribe(() => this.#render()) ?? null;
+    if (session && this.isConnected) this.fillIn();
     this.#render();
   }
 
