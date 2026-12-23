@@ -186,6 +186,12 @@ describe("exportSlidesPdf", () => {
   });
 });
 
+it("pages keep their own text and order when there are more than are compressed at once", async () => {
+  const { pageTexts } = await readPdf(await exportSlidesPdf(doc(...Array.from({ length: 40 }, (_, i) => h(1, text(`Slide ${i}.`))))));
+  expect(pageTexts).toHaveLength(40);
+  pageTexts.forEach((page, i) => expect(page).toContain(`Slide ${i}.`));
+});
+
 describe("exportSlidesPdf on worst-case input", () => {
   async function timed<T>(run: () => Promise<T>): Promise<{ ms: number; result: T | unknown }> {
     const attempt = async () => {
