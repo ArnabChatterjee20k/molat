@@ -19,7 +19,7 @@ Y.Doc
 │       ├── text:     string                    text blocks only: key of the shared text holding its content
 │       ├── boundary: string                    text blocks only: token of its boundary in that text
 │       ├── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
-│       ├── joined: true                        only on a text block joined into another, or taken out with a cancelled answer (see "Joined blocks")
+│       ├── joined: true                        only on a text block joined into another, or whose removal keeps what others are typing in it (see "Joined blocks")
 │       └── removed: true                       only on a container that was removed (see "Removed containers")
 ├── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
 └── getArray("reviewMarks"): Array<record>      comment and suggestion marks by character id (see "Review marks")
@@ -75,7 +75,7 @@ no text moves, so concurrent typing ends up where its author put it.
 | `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
 | `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary, and puts `{end, block}` on both sides of where that was; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
 | `merge_block` of blocks in different texts, or with a shown block between their segments | copies `{end, block}` and the text (as before) and clears the merged block's content |
-| `remove_block` | deletes the content and the markers that name joined blocks, **keeps the boundary and the other end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker. With `keepsLateText` it also keeps the entry (see "Joined blocks") |
+| `remove_block` | deletes the content and the markers that name joined blocks, **keeps the boundary and the other end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker. The empty line of a moved block's former place also keeps its entry, and with `keepsLateText` every text block does (see "Joined blocks") |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
 
 ### Joined blocks
@@ -117,12 +117,17 @@ the end marker where its text starts names it (`joined-text.ts`):
 - Known gaps when a join copies the text (#1067). A block shows one segment, so text typed in the joined block at the
   same time hides the copy once the block it went into is removed. And when someone else splits the joined block and
   removes its first part, the copy names a block that is gone, and the split-off part is left empty.
+- **The empty line of a former place is kept the same way (#1122).** It goes when the move is accepted, rejected or undone, which
+  is nobody's choice to remove what someone else is typing there. So `remove_block` leaves its entry with `joined: true`, without its
+  suggestion, and its boundary. Text that arrives under that boundary is loose text, and shows as a line of its own where the
+  former place was. If the line is put back while it is still empty (undo), its new entry has the same `text` and `boundary`, so the
+  text shows there. Each resolved move leaves one such entry per empty line, with its boundary and end marker.
 - **A cancelled answer's paragraphs are kept the same way (#1270).** Cancel removes only what nobody has changed, as far as this
   copy knows. Someone who is offline can have typed there. So its transaction has `keepsLateText`, and `remove_block` then
   leaves the entry of each text block with `joined: true`, without its suggestion, and its boundary. Text that arrives under that
   boundary is loose text, and shows as a line of its own where the paragraph was. One from a list, quote or table shows in the
   place of that (see "Removed containers"). If the block is put back (undo, redo) before any text arrived, its new
-  entry has the same `text` and `boundary`, so the text shows in it. Each such paragraph leaves about 200 bytes. A removal
+  entry has the same `text` and `boundary`, so the text shows in it. Each such paragraph leaves about 170 bytes. A removal
   without `keepsLateText`, as when someone deletes a block, deletes the entry, and text typed there meanwhile stays hidden.
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.

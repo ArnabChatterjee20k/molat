@@ -1603,12 +1603,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return false;
   };
 
-  /**
-   * Where the text of a block that is put back (undo, redo) was, when its removal left that open for text still on
-   * its way: that text is then in the block again.
-   */
-  const keptPlaceOf = (block: Block, parent: BlockId | null): Located | undefined => {
-    if (block.content === undefined || !isHiddenJoin(block.id) || keepsFormerPlace(block, parent)) return undefined;
+  /** Whether a shown text block is the empty line of a former place. */
+  const isEmptyFormerPlace = (id: BlockId): boolean => {
+    if (segmentOf(id)?.segment.length !== 0) return false;
+    for (let around: BlockId | null = id; around !== null; around = shownParent.get(around) ?? null) if (suggestionOf(around)?.moved !== undefined) return true;
+    return false;
+  };
+
+  /** Where the text of a block that is put back (undo, redo) was, when its removal left that open: someone can still be typing there. */
+  const keptPlaceOf = (block: Block): Located | undefined => {
+    if (block.content === undefined || !isHiddenJoin(block.id)) return undefined;
     const at = readStoredText(storedEntries.get(block.id))?.place;
     const shared = at === undefined ? undefined : sharedTexts.get(at.text);
     const segment = shared?.segments.segmentOf(at!.token);
@@ -1620,7 +1624,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const writeBlock = (given: Block, parent: BlockId | null, index: number, order: string): void => {
     const block = withStoredForm(given);
     let textPlace: TextPlace | undefined;
-    const kept = keptPlaceOf(block, parent);
+    const kept = keptPlaceOf(block);
     if (kept !== undefined) {
       const { shared, segment } = kept;
       textPlace = { text: shared.key, token: segment.boundary!.token };
@@ -1750,6 +1754,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     entryOf(id);
     const staysStored = isStoredEmpty(id);
     const keptPlaces: [BlockId, StoredPosition][] = [];
+    // Nobody chose to remove what is typed there: such a line stays stored as a joined one does, so text someone else is typing in it shows it again.
+    const formerPlacesInside = new Set(isJoin || staysStored ? [] : shownSubtree(id).filter(isEmptyFormerPlace));
     for (const removed of shownSubtree(id).reverse()) {
       if (!staysStored) {
         for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
@@ -1759,12 +1765,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         noteWaitingType(removed);
         const entry = storedEntries.get(removed)!;
         const kind = kindNow(removed);
-        if ((isJoin || isKeepingLateText) && readKind(entry) === "text") {
+        if (isJoin && readKind(entry) === "text") entry.set(field.joined, true);
+        else if (formerPlacesInside.has(removed) || (isKeepingLateText && readKind(entry) === "text")) {
           entry.set(field.joined, true);
-          if (!isJoin) {
-            keptLines.push(removed);
-            if (suggestionOf(removed) !== undefined) writeSuggestion(entry, null);
-          }
+          keptLines.push(removed);
+          if (suggestionOf(removed) !== undefined) writeSuggestion(entry, null);
         } else if (kind === "container" && readKind(entry) === "container") {
           markRemoved(entry);
           keptPlaces.push([removed, { parent: readParent(entry), order: readOrder(entry) }]);
