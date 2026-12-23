@@ -191,13 +191,13 @@ test("an image that loads after the slide is shown is fitted again", async ({ pa
   expect(image.y + image.height).toBeLessThanOrEqual(slideBox.y + slideBox.height + 1);
 });
 
-test("Download PDF saves one page for each slide", async ({ page }) => {
+test("Download PDF saves one page for each slide, and more for one too long to read on a page", async ({ page }) => {
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download PDF" }).click()]);
   expect(download.suggestedFilename()).toBe("deck.pdf");
   const bytes = readFileSync((await download.path())!);
   expect(bytes.subarray(0, 5).toString("latin1")).toBe("%PDF-");
-  // The demo deck has four slides, and the PDF has a page for each.
-  expect(bytes.toString("latin1").match(/\/Type \/Page[^s]/g)).toHaveLength(4);
+  // The demo deck has four slides; the last, with 30 lines, takes two pages.
+  expect(bytes.toString("latin1").match(/\/Type \/Page[^s]/g)).toHaveLength(5);
 });
 
 test("Download PPTX saves one slide for each slide, with the speaker notes", async ({ page }) => {
