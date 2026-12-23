@@ -212,8 +212,6 @@ export class MolatSlashMenu extends SurfaceElement {
     if (this.controller) this.#updateItems(this.controller);
     const menu = this.#menu();
     menu.triggers = [{ char: "/" }];
-    // So the equation field is there by the time its entry is chosen.
-    menu.addEventListener("openchange", () => void this.#mathPopover().load().catch(() => {}));
     menu.addEventListener("itemselect", (event) => {
       const detail = (event as CustomEvent<{ value: string; match: { start: number; end: number }; preventDefault(): void }>).detail;
       const controller = this.controller;

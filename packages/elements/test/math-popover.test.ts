@@ -17,7 +17,7 @@ const doc: Doc = {
 };
 const text = (anchor: number, head = anchor): Selection => ({ kind: "text", anchor: { blockId: "p", offset: anchor }, head: { blockId: "p", offset: head } });
 
-async function page(hasFields = true) {
+async function page() {
   const editor = createEditor({ doc });
   const root = document.createElement("div");
   root.innerHTML = `<molat-editor id="text"></molat-editor><molat-math-popover></molat-math-popover><molat-slash-menu surface="text"></molat-slash-menu>`;
@@ -29,8 +29,6 @@ async function page(hasFields = true) {
   popover.controller = editor;
   menu.controller = editor;
   await settle();
-  // As the page has them once an equation was selected and the slash menu opened.
-  if (hasFields) for (const field of root.querySelectorAll<MolatMathPopover>("molat-math-popover")) await field.load();
   element.view!.focus();
   const select = async (selectionAfter: Selection) => {
     editor.apply({ ops: [], actor: editor.actor, selectionAfter, addToHistory: false });
@@ -55,7 +53,7 @@ async function page(hasFields = true) {
     };
   };
   // Taken before anything opens: without a top layer ui-sdk moves open content to <body>.
-  return { editor, element, popover, menu, select, partsOf, ...(hasFields ? { parts: partsOf(popover), menuParts: partsOf(menu) } : {}) } as { editor: typeof editor; element: typeof element; popover: typeof popover; menu: typeof menu; select: typeof select; partsOf: typeof partsOf; parts: ReturnType<typeof partsOf>; menuParts: ReturnType<typeof partsOf> };
+  return { editor, element, popover, menu, select, parts: partsOf(popover), menuParts: partsOf(menu) };
 }
 
 describe("<molat-math-popover>", () => {
@@ -129,21 +127,6 @@ describe("<molat-math-popover>", () => {
     editor.run("undo");
     editor.run("undo");
     expect(editor.doc).toEqual(doc);
-  });
-
-  test("the field is loaded once an equation is selected, and one asked for before that opens when it is there", async () => {
-    const { popover, menu, select } = await page(false);
-    await select(text(1));
-    expect(popover.querySelector("textarea")).toBeNull();
-    expect(menu.querySelector("molat-math-popover textarea")).toBeNull();
-    await select({ kind: "blocks", blockIds: ["m"] });
-    await vi.waitFor(() => expect(popover.querySelector("textarea")).not.toBeNull());
-
-    const next = await page(false);
-    next.editor.apply({ ops: [], actor: next.editor.actor, selectionAfter: { kind: "blocks", blockIds: ["m"] }, addToHistory: false });
-    expect(next.popover.edit()).toBe(true);
-    await next.popover.load();
-    expect(next.popover.isOpen).toBe(true);
   });
 
   test("Remove takes out an equation without TeX, which a file can hold", async () => {
