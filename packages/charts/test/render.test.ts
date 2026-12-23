@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ChartError, CHART_TYPES, chartSizeIn, readCsv, renderChart } from "../src/index.ts";
 import { gallery, monthlyCsv, regionsCsv, v } from "./fixtures.ts";
+import { LIGHT_THEME } from "../src/theme.ts";
 import { allText, readMarkup, walk } from "./markup-check.ts";
 
 describe("every chart type", () => {
@@ -276,6 +277,58 @@ describe("data edge cases", () => {
     const mixed = renderChart(rows([["a", 10], ["b", 9], ["c", 8], ["d", 7], ["e", 6], ["f", 5], ["g", 4], ["h", -4]]), { version: v, type: "pie", x: "k", y: ["v"] });
     expect(cellAfter(mixed.table, "Other")).toBe("9");
     expect(mixed.svg).toContain("1 value at or below zero left out.");
+  });
+
+  describe("a real name that reads as Other", () => {
+    const letters = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    const swatchOf = (svg: string, name: string) => new RegExp(`fill="(#[0-9a-f]{6})"/><text[^>]*>${name}</text>`).exec(svg)?.[1];
+
+    it.each(["Other", " other ", "OTHER"])("keeps its own colour in a pie, and the folded slice gets another name: %j", (real) => {
+      const table = readCsv(`k,v\n"${real}",50\n${letters.map((k, i) => `${k},${20 - i}`).join("\n")}\n`);
+      const name = String(table.columns[0]!.values[0]);
+      const { svg, table: html, alt, hover } = renderChart(table, { version: v, type: "pie", x: "k", y: ["v"], title: "T" });
+      expect(cellAfter(html, name)).toBe("50");
+      expect(cellAfter(html, "All others")).toBe("70");
+      expect(swatchOf(svg, name)).toBe(LIGHT_THEME.series[0]);
+      expect(swatchOf(svg, "All others")).toBe(LIGHT_THEME.muted);
+      expect(svg).toContain("<title>All others: 70 (");
+      expect(alt).toContain(`Largest: \u2068${name}\u2069`);
+      const marks = new Map(hover.marks.map((mark) => [mark.heading, mark.lines[0]!.color]));
+      expect(marks.get(name)).toBe(LIGHT_THEME.series[0]);
+      expect(marks.get("All others")).toBe(LIGHT_THEME.muted);
+      expect(marks.size).toBe(6);
+    });
+
+    it("keeps its own colour in a pie that folds nothing", () => {
+      const { svg } = renderChart(readCsv("k,v\nOther,3\na,2\n"), { version: v, type: "pie", x: "k", y: ["v"] });
+      expect(swatchOf(svg, "Other")).toBe(LIGHT_THEME.series[0]);
+    });
+
+    it("gives the folded slice another name when the real one is in it", () => {
+      const { table } = renderChart(readCsv(`k,v\n${letters.map((k, i) => `${k},${20 - i}`).join("\n")}\nOther,1\n`), { version: v, type: "pie", x: "k", y: ["v"] });
+      expect(cellAfter(table, "All others")).toBe("55");
+    });
+
+    it("keeps apart from the folded series in columns and scatter plots, in the legend, table, alt text and hover text", () => {
+      const names = ["Other", ...letters];
+      const columns = renderChart(readCsv(`x,s,y\n${names.map((name, i) => `1,${name},${i + 1}`).join("\n")}\n`), { version: v, type: "column", x: "x", y: ["y"], series: "s", title: "T" });
+      expect(swatchOf(columns.svg, "Other")).toBe(LIGHT_THEME.series[0]);
+      expect(swatchOf(columns.svg, "All others")).toBe(LIGHT_THEME.muted);
+      expect([...columns.table.matchAll(/<th scope="col"[^>]*>([^<]*)</g)].map((match) => match[1]).filter((name) => /other/i.test(name!))).toEqual(["Other", "All others"]);
+      expect(columns.alt).toContain("\u2068Other\u2069");
+      expect(columns.alt).toContain("\u2068All others\u2069");
+      const scatter = renderChart(readCsv(`x,s,y\n${names.map((name, i) => `${i},${name},${i + 1}`).join("\n")}\n`), { version: v, type: "scatter", x: "x", y: ["y"], series: "s", title: "T" });
+      expect(new Set(scatter.hover.marks.map((mark) => mark.heading))).toEqual(new Set(["Other", "a", "b", "All others"]));
+      expect(cellAfter(scatter.table, "0")).toBe("1");
+      expect(scatter.svg).toContain("<title>All others: x 3, y 4</title>");
+    });
+
+    it("takes the colour the spec gives its own name", () => {
+      const table = readCsv(`k,v\nOther,50\n${letters.map((k, i) => `${k},${20 - i}`).join("\n")}\n`);
+      const { svg } = renderChart(table, { version: v, type: "pie", x: "k", y: ["v"], colors: { Other: "#123456", "All others": "#654321" } });
+      expect(swatchOf(svg, "Other")).toBe("#123456");
+      expect(swatchOf(svg, "All others")).toBe("#654321");
+    });
   });
 
   it("reads filter values the way the column was read", () => {

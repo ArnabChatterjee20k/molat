@@ -142,16 +142,16 @@ export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOption
   return root.isChanged ? { ...doc, blocks: root.out } : doc;
 }
 
-/** The charts of a document that follow a table and the tables they name, from one walk with an explicit stack. */
+/** The charts of a document that follow a table and the tables they name, in document order, from one walk with an explicit stack. */
 function linkedCharts(doc: Doc): { block: Block; source: ChartTableSource }[] {
   const found: { block: Block; source: ChartTableSource }[] = [];
-  const stack: Block[] = [...doc.blocks];
+  const stack: Block[] = [...doc.blocks].reverse();
   while (stack.length > 0) {
     const block = stack.pop()!;
     const attr = block.type === "chart" ? block.attrs?.source : undefined;
     const source = attr !== undefined && isChartSource(attr) ? parseChartSource(attr) : undefined;
     if (source && !isChartUrlSource(source)) found.push({ block, source });
-    if (block.children) for (const child of block.children) stack.push(child);
+    if (block.children) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
   }
   return found;
 }
@@ -167,7 +167,7 @@ export interface KeptChartData {
 /**
  * The last data of the tables `before` held and `now` no longer has, for the charts of `now` that followed them. For
  * whoever applied the edit that removed the tables. Linear in the documents: each table is read once and the CSV written
- * is bounded as `createLinkedCsvReader` says. `maxCharts` caps the charts updated (default: no cap).
+ * is bounded as `createLinkedCsvReader` says. `maxCharts` caps the charts updated, the first ones in document order (default: no cap).
  */
 export function keptChartData(before: Doc, now: Doc, options: { readonly maxCharts?: number } = {}): KeptChartData {
   const maxCharts = options.maxCharts ?? Number.POSITIVE_INFINITY;
