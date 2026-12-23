@@ -430,16 +430,13 @@ export class SelectionMapping {
   }
 
   /**
-   * For a press: what makes the caret only a caret again when the browser, once it has handled the press, left it where
-   * it stood for the blocks selected before it, in text the person clicked. It returns whether it did.
+   * After a click: a caret the browser left where it was, in blocks with no more text than an empty line or in the text
+   * nearest to them, is only a caret again. Returns whether it stood for the blocks.
    */
-  leavingBlocksByClick(): () => boolean {
-    const held = this.#setRange;
-    return () => {
-      if (!held?.isInText || this.#setRange !== held || !this.#root.ownerDocument.getSelection()?.isCollapsed) return false;
-      this.#setRange = null;
-      return true;
-    };
+  forgetBlocksAtCaret(): boolean {
+    if (!this.#setRange?.isInText || !this.#root.ownerDocument.getSelection()?.isCollapsed) return false;
+    this.#setRange = null;
+    return true;
   }
 
   /**
