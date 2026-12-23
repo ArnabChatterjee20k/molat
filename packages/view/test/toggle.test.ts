@@ -70,6 +70,21 @@ describe("a toggle", () => {
     expect([isOpen("t"), isOpen("in")]).toEqual([false, false]);
   });
 
+  it("is marked when a selection takes all it hides", () => {
+    const { el, select } = mount({}, { blocks: [p("before"), toggle("t", p("title"), p("body")), toggle("u", p("title-u"), p("body-u")), p("after")] });
+    const marked = () => [...el.querySelectorAll<HTMLElement>(".molat-selected")].map((block) => block.dataset.blockId);
+    const from = (anchor: string, head: string, offset = 0): Selection => ({ kind: "text", anchor: { blockId: anchor, offset }, head: { blockId: head, offset: 1 } });
+    select(from("title", "after"));
+    expect(marked()).toEqual(["t", "u"]);
+    select(from("after", "title-u"));
+    expect(marked()).toEqual(["u"]);
+    select(from("before", "title"));
+    expect(marked()).toEqual([]);
+    select(from("title", "after"));
+    select(caret("after"));
+    expect(marked()).toEqual([]);
+  });
+
   it("closing it takes a caret inside to the end of the title", () => {
     const { editor, button, select } = mount();
     select(caret("in-body", 3));

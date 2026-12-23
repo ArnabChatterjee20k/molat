@@ -2,10 +2,11 @@
 // `baseUrl`: OpenAI, Azure OpenAI, Mistral, Groq, Ollama, vLLM.
 // Docs: https://developers.openai.com/api/reference/resources/chat
 
+import { cachedTokens } from "./cached-tokens.ts";
 import { ModelProviderError } from "./errors.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
-import { guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
+import { errorField, errorText, guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
 
 export const openAIDefaultModel = "gpt-6.3-astra";
 /** gpt-6.3-astra's documented maximum, which is also what a request without a limit may use. */
@@ -142,7 +143,7 @@ async function* translate(events: AsyncIterable<ServerSentEvent>, name: string, 
       throw new ModelProviderError({
         code: "stream_error",
         provider: name,
-        message: redact(String(chunk.error.message ?? chunk.error), apiKey),
+        message: errorText(errorField(chunk.error.message, errorField(chunk.error, "unknown error")), (text) => redact(text, apiKey)),
       });
     }
     for (const choice of chunk.choices ?? []) {
@@ -167,7 +168,13 @@ async function* translate(events: AsyncIterable<ServerSentEvent>, name: string, 
       }
     }
     if (chunk.usage) {
-      yield { type: "usage", inputTokens: chunk.usage.prompt_tokens ?? 0, outputTokens: chunk.usage.completion_tokens ?? 0 };
+      yield {
+        type: "usage",
+        inputTokens: chunk.usage.prompt_tokens ?? 0,
+        outputTokens: chunk.usage.completion_tokens ?? 0,
+        // Already part of prompt_tokens. The API reports no cache writes.
+        ...cachedTokens(chunk.usage.prompt_tokens_details?.cached_tokens),
+      };
     }
   }
   if (!finishReason) {

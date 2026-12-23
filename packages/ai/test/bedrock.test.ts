@@ -151,7 +151,7 @@ describe("Bedrock adapter", () => {
       converseEvent("metadata", { usage: { inputTokens: 10, outputTokens: "x", cacheReadInputTokens: 100, cacheWriteInputTokens: 5 } }),
     );
     const events = await collect(provider(stream).provider.stream(prompt));
-    expect(events[0]).toEqual({ type: "usage", inputTokens: 115, outputTokens: 0 });
+    expect(events[0]).toEqual({ type: "usage", inputTokens: 115, outputTokens: 0, cacheReadTokens: 100, cacheWriteTokens: 5 });
   });
 
   it("maps stop reasons, and keeps an unknown or built-in-looking one as other", async () => {
@@ -264,6 +264,15 @@ describe("Bedrock adapter", () => {
         expect(text).toContain("[redacted]");
         expect(text).not.toContain(sessionToken.slice(0, 10));
       }
+    });
+
+    it("masks a secret that crosses the cut of an exception's type", async () => {
+      const sessionToken = `tok${"Zq9".repeat(40)}`;
+      const key = encodeBedrockCredentials({ ...credentials, sessionToken });
+      const frame = concat(exceptionFrame(`${"x".repeat(80)}${sessionToken}`, { message: "no" }));
+      const failure = await collect(provider(frame, { key }).provider.stream(prompt)).catch((error: unknown) => error);
+      expect((failure as ModelProviderError).message).toContain("[redacted]");
+      expect((failure as ModelProviderError).message).not.toContain(sessionToken.slice(0, 10));
     });
 
     it("masks the session token and access key id when the response body breaks mid-stream", async () => {

@@ -8,24 +8,31 @@ import type { Block } from "@molat/engine";
  * different make-up, so only a paste made of dozens of odd combinations gets here.
  */
 const MAX_TRIES = 64;
+/** Most blocks, counting nested ones, all those times together may be about: a large paste is asked about less often. */
+const MAX_BLOCKS_TRIED = 320_000;
 
 /**
  * The blocks with each refused one replaced by what is in it: a container by its children, a text
  * block by a `defaultBlock` with its text, and an atom block by nothing. `fits` says whether the
- * editor takes a list of blocks. After MAX_TRIES, blocks not asked about yet give their text blocks.
+ * editor takes a list of blocks. Past MAX_TRIES or MAX_BLOCKS_TRIED, blocks not asked about yet give their text blocks.
  */
 export function fittingBlocks(blocks: readonly Block[], fits: (blocks: readonly Block[]) => boolean, defaultBlock: string): Block[] {
   let tries = 0;
+  let blocksTried = 0;
+  const isSpent = (): boolean => tries > MAX_TRIES || blocksTried > MAX_BLOCKS_TRIED;
   const fitting = new Set<Block>();
   const canPlace = (group: readonly Block[]): boolean => {
-    if (++tries > MAX_TRIES) return false;
+    tries++;
+    for (const block of group) blocksTried += sizes.get(block)!;
+    if (isSpent()) return false;
     // A text block on its own would join the caret's line whatever its type, so it is asked about after a line.
     const isFit = fits(group.length === 1 ? [{ id: "line-before", type: defaultBlock, content: [] }, ...group] : group);
     if (isFit) for (const block of group) fitting.add(block);
     return isFit;
   };
   const makeUps = new Map<Block, string>();
-  for (const block of blocks) readMakeUp(block, makeUps);
+  const sizes = new Map<Block, number>();
+  for (const block of blocks) readMakeUp(block, makeUps, sizes);
 
   let current: readonly Block[] = blocks;
   while (true) {
@@ -39,13 +46,13 @@ export function fittingBlocks(blocks: readonly Block[], fits: (blocks: readonly 
         const pending: (readonly Block[])[] = [alike.slice(1)];
         while (pending.length > 0) {
           const group = pending.pop()!;
-          if (canPlace(group) || group.length === 1 || tries > MAX_TRIES) continue;
+          if (canPlace(group) || group.length === 1 || isSpent()) continue;
           const middle = group.length >> 1;
           pending.push(group.slice(middle), group.slice(0, middle));
         }
       }
     }
-    const isOutOfTries = tries > MAX_TRIES;
+    const isOutOfTries = isSpent();
     current = current.flatMap((block): Block[] => {
       if (fitting.has(block)) return [block];
       const inside = isOutOfTries ? contentsOf([block], true) : block.children ? insideOf(block.children, block) : [block];
@@ -77,10 +84,10 @@ function groupBy(blocks: readonly Block[], keyOf: (block: Block) => string): Blo
 }
 
 /**
- * Notes for a block and all in it which types it is made of, and whether it is nested too deep to
- * insert: blocks that agree on these are refused or taken alike. Without recursion, children first.
+ * Notes for a block and all in it how many blocks it is, which types it is made of, and whether it is
+ * nested too deep to insert: blocks that agree on these are refused or taken alike. Without recursion, children first.
  */
-function readMakeUp(root: Block, makeUps: Map<Block, string>): void {
+function readMakeUp(root: Block, makeUps: Map<Block, string>, sizes: Map<Block, number>): void {
   const order: Block[] = [root];
   for (let i = 0; i < order.length; i++) order.push(...(order[i]!.children ?? []));
   const read = new Map<Block, { types: ReadonlySet<string>; depth: number }>();
@@ -88,11 +95,14 @@ function readMakeUp(root: Block, makeUps: Map<Block, string>): void {
     const block = order[i]!;
     const types = new Set([block.children?.length === 0 ? `empty ${block.type}` : block.type]);
     let depth = 1;
+    let size = 1;
     for (const child of block.children ?? []) {
       const inside = read.get(child)!;
       for (const type of inside.types) types.add(type);
       depth = Math.max(depth, inside.depth + 1);
+      size += sizes.get(child)!;
     }
+    sizes.set(block, size);
     read.set(block, { types, depth });
     makeUps.set(block, `${depth > MAX_INSERT_DEPTH ? "deep " : ""}${block.type}: ${[...types].sort().join(", ")}`);
   }

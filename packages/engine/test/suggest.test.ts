@@ -440,10 +440,6 @@ describe("deleting a range across blocks (#446)", () => {
 describe("edits suggestion mode does not turn into suggestions", () => {
   it("refuses structure edits it can't suggest yet with suggestion_unsupported and changes nothing", () => {
     const attempts: [string, string, Record<string, unknown>?][] = [
-      ["<ul><li><p>a</p></li><li><p>|b</p></li></ul>", "indent"],
-      ["<ul><li><p>a[</p></li><li><p>b</p></li><li><p>c]</p></li></ul>", "indent"],
-      ["<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li></ul></li></ul>", "outdent"],
-      ["<ul><li><p>a</p></li><li><p>b|</p></li><li><p>c</p></li></ul>", "outdent"],
       ["<p>a<b>b|</b></p>", "setBlockType", { type: "code_block" }],
     ];
     for (const [text, command, args] of attempts) {
@@ -455,17 +451,19 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     }
   });
 
-  it("refuses moving list items applied directly, and says what to do", () => {
-    const editor = suggesting("<ul><li><p>a</p></li><li><p>b</p></li></ul>");
-    const [first, second] = editor.doc.blocks[0]!.children!;
-    expect([first!.type, second!.type]).toEqual(["list_item", "list_item"]);
-    const result = editor.apply({ ops: [{ type: "move_block", blockId: second!.id, parentId: editor.doc.blocks[0]!.id, index: 0 }], actor: user });
+  it("refuses removing a table row applied directly, and says what to do", () => {
+    const cell = (id: string) => ({ id, type: "table_cell", children: [{ id: `${id}p`, type: "paragraph", content: [{ text: id }] }] });
+    const table = { id: "t", type: "table", children: [{ id: "r1", type: "table_row", children: [cell("a")] }, { id: "r2", type: "table_row", children: [cell("b")] }] };
+    const editor = createEditor({ doc: { blocks: [table] }, actor: user });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    const before = editor.doc;
+    const result = editor.apply({ ops: [{ type: "remove_block", blockId: "r2" }], actor: user });
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.code).toBe("suggestion_unsupported");
       expect(result.error.fix).toContain("setSuggesting");
     }
-    expect(outline(editor.doc)).toEqual(["a", "b"]);
+    expect(editor.doc).toBe(before);
   });
 
   it("suggests a paste of several blocks: text into the block, and inserted blocks", () => {
@@ -589,12 +587,12 @@ describe("edits suggestion mode does not turn into suggestions", () => {
   });
 
   it("can() says what would be refused", () => {
-    const editor = suggesting("<ul><li><p>a</p></li><li><p>|b</p></li></ul>");
+    const editor = suggesting("<p>a<b>b|</b></p>");
     expect(editor.can("insertText", { text: "x" })).toBe(true);
     expect(editor.can("toggleContainer", { type: "blockquote" })).toBe(true);
-    expect(editor.can("indent")).toBe(false);
+    expect(editor.can("setBlockType", { type: "code_block" })).toBe(false);
     expectOk(editor.run("setSuggesting", { on: false }));
-    expect(editor.can("indent")).toBe(true);
+    expect(editor.can("setBlockType", { type: "code_block" })).toBe(true);
   });
 
   it("never rewrites a remote transaction", () => {
@@ -730,7 +728,7 @@ describe("worst-case input", () => {
   const stretches = (): Inline[] => Array.from({ length: 999 }, (_, i) => (i % 2 === 0 ? t("a") : t("b", deletion(`s${i}`, agent))));
   const wholeStretches: Selection = { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 999 } };
 
-  it("suggests removing 999 separate stretches, just under the cap, within the time budget (#446)", () => {
+  it("suggests removing 999 separate stretches within the time budget (#446)", () => {
     const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: stretches() }] };
     const remove = () => {
       const editor = editorOn(doc, wholeStretches);
@@ -742,6 +740,26 @@ describe("worst-case input", () => {
     expectOk(value.result);
     // The 499 struck stretches keep their own suggestions; the 500 plain ones are one new deletion.
     expect(findSuggestions(value.editor.doc)).toHaveLength(500);
+  });
+
+  it("suggests removing a paragraph of 1,666 replaced words within the time budget, and undo brings it back (#792)", () => {
+    // Someone else's replacements: the new words and the spaces are struck, the old words are struck already.
+    const words: Inline[] = [];
+    for (let i = 0; i < 1666; i++) words.push(t("ab", insertion(`s${i}`, agent)), t("cd", deletion(`s${i}`, agent)), t(" "));
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: words }] };
+    const remove = () => {
+      const editor = editorOn(doc, { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 1666 * 5 } });
+      return { editor, result: editor.run("deleteSelection") };
+    };
+    remove(); // warm-up
+    const { ms, value } = timeFastest(remove);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expectOk(value.result);
+    const { content } = value.editor.doc.blocks[0]!;
+    expect(content!.map((inline) => ("text" in inline ? inline.text : "")).join("")).toBe("abcd ".repeat(1666));
+    expect(content!.every((inline) => inline.marks?.some((mark) => mark.type === "deletion"))).toBe(true);
+    expectOk(value.editor.run("undo"));
+    expect(value.editor.doc).toEqual(doc);
   });
 
   it("refuses the same stretches in a block with 100,000 other inlines quickly, with its own error (#446)", () => {

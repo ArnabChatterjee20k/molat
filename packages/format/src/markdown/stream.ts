@@ -5,6 +5,7 @@ import { unmatchedDetailsTags } from "./details.ts";
 import { ReadFailure } from "../draft.ts";
 import { type Block as ParsedBlock, BlockParser } from "./block-parser.ts";
 import { readMarkdownPart } from "./read.ts";
+import { append } from "../append.ts";
 import { own } from "../own.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
@@ -69,18 +70,22 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   let finished = false;
   let failure: MolatError | null = null;
 
+  const noteDetails = (html: string): void => {
+    if (hasToggles) for (const { isClosing } of unmatchedDetailsTags(html)) openBlocks = Math.max(0, openBlocks + (isClosing ? -1 : 1));
+  };
   /** Counts the comments and tags that open and close fallback blocks and toggles. Nothing else of a closed block is needed. */
   const noteClosed = (block: ParsedBlock): null => {
     if (block.kind !== "html" || block.parent?.kind !== "document") return null;
     const html = block.lines.join("\n").trim();
     if (block.level !== 2) {
-      if (hasToggles) for (const { isClosing } of unmatchedDetailsTags(html)) openBlocks = Math.max(0, openBlocks + (isClosing ? -1 : 1));
+      noteDetails(html);
       return null;
     }
     const opener = readBlockOpener(html);
     if (opener) {
       if (!opener.isSelfClosing) openBlocks++;
-    } else if (readBlockCloser(html) !== null && openBlocks > 0) openBlocks--;
+    } else if (readBlockCloser(html) !== null) openBlocks = Math.max(0, openBlocks - 1);
+    else noteDetails(html);
     return null;
   };
   let parser = new BlockParser(noteClosed);
@@ -242,7 +247,7 @@ function countBlocks(blocks: readonly Block[]): number {
   while (stack.length) {
     const block = stack.pop()!;
     count++;
-    if (block.children) stack.push(...block.children);
+    if (block.children) append(stack, block.children);
   }
   return count;
 }

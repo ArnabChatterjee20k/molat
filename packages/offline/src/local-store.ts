@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import type { RateLimit } from "./connection.ts";
+import { removeLeftText, textsLeft } from "./left-text.ts";
 import { batchUnderLimit, splitUnderLimit } from "./update-batches.ts";
 import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
 
@@ -8,8 +9,12 @@ export const databaseVersion = 1;
 export const defaultDatabaseName = "molat-offline";
 
 const documentsStore = "documents";
-const updatesStore = "updates";
-const byDocument = "byDocument";
+export const updatesStore = "updates";
+export const byDocument = "byDocument";
+
+/** Text a `DocumentStore` hasn't taken yet is kept under this id, apart from a realtime copy of the same document. */
+const unsavedTextPrefix = "unsaved:";
+export const unsavedTextId = (documentId: string): string => unsavedTextPrefix + documentId;
 
 /** How far the server has confirmed this document's edits, kept across reloads. */
 export interface SyncProgress {
@@ -42,13 +47,15 @@ interface DocumentRecord extends SyncProgress {
   canEdit?: boolean;
 }
 
-interface UpdateRecord extends StoredBytes {
+export interface UpdateRecord extends StoredBytes {
   documentId: string;
   /**
    * True once the backend confirmed it saved this update (or it came from the backend), false until then. Absent in
    * records of a provider, which counts what is confirmed in `SyncProgress`.
    */
   isSaved?: boolean;
+  /** For unsaved text: the draft its saves go to after a conflict. */
+  draftId?: string;
 }
 
 /** One stored update with the key it is stored under, and whether the backend has it. */
@@ -316,22 +323,6 @@ export class LocalStore {
     return key;
   }
 
-  /** Puts an unsaved update in the place of the one under `key` (either may be null), in one step. Returns the new key. */
-  async replaceRecord(key: IDBValidKey | null, update: Uint8Array | null): Promise<IDBValidKey | null> {
-    const stored = update && (await seal(update, this.key, this.documentId));
-    let newKey: IDBValidKey | null = null;
-    await this.write([updatesStore], (tx) => {
-      const store = tx.objectStore(updatesStore);
-      if (key !== null) store.delete(key);
-      if (!stored) return;
-      const request = store.add({ documentId: this.documentId, ...stored, isSaved: false } satisfies UpdateRecord);
-      request.onsuccess = () => {
-        newKey = request.result;
-      };
-    });
-    return newKey;
-  }
-
   /** Every stored update, decrypted, in storage order, with its key and whether the backend has it. */
   async loadRecords(): Promise<StoredUpdate[]> {
     const { keys, records } = await this.readAll();
@@ -582,6 +573,8 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
     new LocalStoreError("pending-changes", "the local copy has edits the server hasn't confirmed", {
       documentIds: [...pending].sort(),
     });
+  const left = textsLeft(databaseName).filter((text) => documentId === null || text.documentId === documentId);
+  if (!isForced) for (const text of left.slice(0, maxReportedDocuments)) pending.add(text.documentId);
   if (pending.size > 0) throw refuse();
   const db = await openDatabase(factory, databaseName);
   try {
@@ -605,20 +598,24 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
             updates.clear();
             return;
           }
-          documents.delete(documentId);
-          const keys = updates.index(byDocument).getAllKeys(documentId);
-          keys.onsuccess = () => {
-            for (const key of keys.result) updates.delete(key);
-          };
+          for (const id of [documentId, unsavedTextId(documentId)]) {
+            documents.delete(id);
+            const keys = updates.index(byDocument).getAllKeys(id);
+            keys.onsuccess = () => {
+              for (const key of keys.result) updates.delete(key);
+            };
+          }
         };
         if (isForced) clear();
-        else collectUnsent(updates, documentId, pending, clear);
+        else if (documentId === null) collectUnsent(updates, null, pending, clear);
+        else collectUnsent(updates, documentId, pending, () => collectUnsent(updates, unsavedTextId(documentId), pending, clear));
       };
     });
   } finally {
     db.close();
   }
   if (pending.size > 0) throw refuse();
+  for (const { key } of left) removeLeftText(databaseName, key);
   announce(databaseName, { type: "cleared", documentId });
 }
 
@@ -629,7 +626,10 @@ function collectUnsent(updates: IDBObjectStore, documentId: string | null, pendi
     const cursor = request.result;
     if (!cursor || pending.size >= maxReportedDocuments) return done();
     const record = cursor.value as UpdateRecord;
-    if (record.isSaved === false) pending.add(String(record.documentId));
+    if (record.isSaved === false) {
+      const id = String(record.documentId);
+      pending.add(id.startsWith(unsavedTextPrefix) ? id.slice(unsavedTextPrefix.length) : id);
+    }
     cursor.continue();
   };
 }
@@ -725,7 +725,7 @@ function announce(databaseName: string, message: ClearMessage): void {
   channel.close();
 }
 
-function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase> {
+export function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     let request: IDBOpenDBRequest;
     try {
@@ -758,7 +758,7 @@ function upgrade(db: IDBDatabase, oldVersion: number): void {
  * Runs `work` in one transaction and resolves when it commits, with whatever the function `work` returns
  * reads (requests only have results once the transaction is done). Rejects if it aborts.
  */
-function transact<T = void>(
+export function transact<T = void>(
   db: IDBDatabase,
   stores: string[],
   mode: IDBTransactionMode,
@@ -785,7 +785,7 @@ function transact<T = void>(
   });
 }
 
-function asStoreError(error: unknown): unknown {
+export function asStoreError(error: unknown): unknown {
   if (error instanceof LocalStoreError) return error;
   if (isQuotaError(error)) return new LocalStoreError("storage-full", "the browser's storage quota is used up", { cause: error });
   return error;

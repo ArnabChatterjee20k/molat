@@ -2,7 +2,7 @@ import { blockHash, contentText, createEditor, findSuggestions, textBlocks } fro
 import type { Actor, Block, BlockId, Doc, Editor } from "@molat/engine";
 import { toMarkdown } from "@molat/format";
 import { describe, expect, test } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyCheckEdits, checkLimits, parseCheckResult, type CheckEdit } from "../src/check-result.ts";
 
 const you: Actor = { kind: "user", id: "you" };
@@ -87,9 +87,8 @@ describe("reading a check answer", () => {
     };
     for (const [name, text] of Object.entries(cases)) {
       parseCheckResult(text); // warm-up
-      const start = performance.now();
-      const parsed = parseCheckResult(text);
-      expect(performance.now() - start, name).toBeLessThan(timeBudgetMs());
+      const { ms, value: parsed } = timeFastest(() => parseCheckResult(text));
+      expect(ms, name).toBeLessThan(timeBudgetMs());
       if (!parsed.ok) expect(["invalid_json", "invalid_shape", "too_deep", "too_large", "empty_answer"], name).toContain(parsed.error.code);
     }
   });
@@ -113,7 +112,7 @@ describe("applying check edits as suggestions", () => {
     expect(suggestion!.deletions).toEqual([{ blockId: "p1", from: 0, to: 11 }]);
     expect(suggestion!.insertions).toEqual([{ blockId: "p1", from: 11, to: 13 }]);
     expect(contentText(editor.doc.blocks[0]!.content!)).toBe("In order toTo win, we utilize tools.");
-    expect(saved.get(suggestion!.id)).toEqual({ reason: "Shorter: Shorter.", alternatives: ["So we can"], kind: "shorter" });
+    expect(saved.get(suggestion!.id)).toEqual({ kind: "shorter", reason: "Shorter.", alternatives: ["So we can"] });
     expect(finalText(editor)).toBe("To win, we utilize tools.");
   });
 

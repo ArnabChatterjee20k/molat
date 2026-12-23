@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createEditor, MAX_COLUMNS, validateDoc, withSuggestionsResolved } from "../src/index.ts";
+import { createEditor, createSchema, defaultSchemaSpec, MAX_COLUMNS, validateDoc, withSuggestionsResolved } from "../src/index.ts";
 import type { Block, Doc, Selection } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
@@ -187,6 +187,17 @@ describe("columns while suggesting", () => {
     expect(suggest(two(), caret("a", 1), ["insertText", { text: "!" }])).toBe("x [a! b | c d] y");
     expect(suggest(two(), range("a", 0, "d", 1), ["deleteSelection"])).toBe("x [- | -] y");
   });
+});
+
+it("leaves an app's own block named columns as it is", () => {
+  const own = (children: string[]) => createSchema({ ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, columns: { kind: "container", children } } });
+  const typed = (children: string[], ...held: Block[]) => {
+    const editor = createEditor({ doc: { blocks: [columns(...held)] }, schema: own(children), selection: caret("a") });
+    expect(editor.run("insertText", { text: "!" }).ok).toBe(true);
+    return editor.doc.blocks[0];
+  };
+  expect(typed(["paragraph"], p("a"), p("b"))).toEqual(columns(p("a", "!a"), p("b")));
+  expect(typed(["column"], col("c", p("a")))).toEqual(columns(col("c", p("a", "!a"))));
 });
 
 it("edits a document of hostile columns within budget", () => {

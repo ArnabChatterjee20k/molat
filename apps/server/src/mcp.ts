@@ -30,10 +30,11 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
-import { ChartError, chartBlock, isChartSource, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
+import { ChartError, chartBlock, chartSourceAttr, isChartSource, isChartUrlSource, parseChartSource, parseChartSourceInput, type ChartSource, type ChartTableSource, type ChartUrlSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc } from "@molat/sync";
 import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, chartsKeepingData, noCharts, type ChartAttrs } from "./mcp-charts.ts";
+import type { ChartUrls } from "./chart-urls.ts";
 import { canEdit, type Authorization, type Authorize } from "./auth.ts";
 import { createDocumentReads } from "./document-reads.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
@@ -79,6 +80,8 @@ export interface McpRouteOptions extends McpOptions {
   isDocumentId(id: string): boolean;
   /** Holds the document's room until `release` is called; null while the server is shutting down. */
   openRoom(documentId: string): { room: Promise<Room>; release(): void } | null;
+  /** Fetches charts that follow a URL. Without it, those are refused. */
+  readonly chartUrls?: Pick<ChartUrls, "read">;
   /** Called when a call is refused for its rate. */
   onRateLimited?(): void;
   /** Called each time a whole document is read out of its Yjs state. */
@@ -312,9 +315,8 @@ const csvSchema = { type: "string", description: "CSV text with a header row. At
 const chartSourceSchema = {
   type: "object",
   description:
-    "Draw from a table block of this document and follow it: { tableId, columns? }. The table's first row names the columns; columns lists the header names to draw (all when left out). The chart redraws when the table changes, and keeps its last data with a note if the table is deleted or no longer fits. Pass the table's hash in expectedBlocks. Give this, csv or tableId.",
-  properties: { tableId: { type: "string" }, columns: { type: "array", items: { type: "string" } } },
-  required: ["tableId"],
+    "Follow a table block of this document, { tableId, columns? }, or CSV at a public http(s) address, { url, refreshMinutes? }. A table's first row names the columns; columns lists the header names to draw (all when left out). The chart redraws when the table changes, and keeps its last data with a note if the table is deleted or no longer fits. Pass the table's hash in expectedBlocks. An address is fetched now, its first row names the columns, and again every refreshMinutes (5 to 10080, default 60) while the document is open; a fetch that fails keeps the last data. Everyone who can read the document can see the address, so don't put a secret in it. Give this, csv or tableId.",
+  properties: { tableId: { type: "string" }, columns: { type: "array", items: { type: "string" } }, url: { type: "string", maxLength: 2048 }, refreshMinutes: { type: "integer", minimum: 5, maximum: 10080 } },
 } as const;
 const chartSpecSchema = {
   type: "object",
@@ -380,7 +382,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
         } finally {
           binding.destroy();
         }
-      });
+      }, context.actor);
     } catch (error) {
       if (!(error instanceof RoomFailedError)) throw error;
       return failure({ code: "document_unavailable", message: "The document could not take this edit.", fix: "Read the document again before you retry: part of the edit may be in it." });
@@ -413,6 +415,31 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     }
     return success({ ...view, opCount: transaction.ops.length, saved: true });
   }
+
+  /**
+   * The CSV a tool's `source` names by address, fetched before the edit; undefined for a call that gives no such source,
+   * or gives other data too. `trial` is the edit as a dry run with other data: when it is refused, nothing is fetched.
+   */
+  async function fetchedSource(context: CallContext, args: Record<string, unknown>, trial: () => Promise<ToolReply>): Promise<FetchedSource | { readonly refusal: ToolReply } | undefined> {
+    const { source: given, csv, tableId } = args;
+    if (!isRecord(given) || !Object.hasOwn(given, "url") || csv !== undefined || tableId !== undefined) return undefined;
+    let source: ChartUrlSource;
+    try {
+      source = parseChartSourceInput(given) as ChartUrlSource;
+    } catch (error) {
+      if (error instanceof ChartError) return { refusal: failure({ code: error.code, message: error.message, fix: "Pass source: { url, refreshMinutes? }." }) };
+      throw error;
+    }
+    if (!options.chartUrls) return { refusal: failure({ code: "chart_urls_off", message: "This server does not fetch charts from URLs.", fix: "Fetch the data yourself and pass it as csv." }) };
+    const tried = await trial();
+    if (tried.isError) return { refusal: tried };
+    const csvThere = await options.chartUrls.read(context.actor.id, context.documentId, source);
+    return csvThere.ok ? { source, csv: csvThere.value } : { refusal: failure(csvThere.error) };
+  }
+
+  /** `context` with room for the data that was fetched, which is not in the request's own size. */
+  const withRoomFor = (context: CallContext, fetched: FetchedSource | undefined): CallContext =>
+    fetched ? { ...context, bodyBytes: context.bodyBytes + Buffer.byteLength(fetched.csv) } : context;
 
   /** The edit as a request of the engine, with the state it is made against. */
   const planOf =
@@ -570,7 +597,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     {
       name: "create_chart",
       description:
-        "Inserts a chart block next to a block (at.after or at.before) or at an index of a parent. Give the data as csv (a header row, then one line per row), as tableId (the data of a table block whose first row names the columns, taken once), or as source (a table block the chart follows: it redraws when the table changes). Leave out spec to get the best chart for the data. A csv, a table or a spec that does not draw fails with the chart error's code (for example unknown_column) and message.",
+        "Inserts a chart block next to a block (at.after or at.before) or at an index of a parent. Give the data as csv (a header row, then one line per row), as tableId (the data of a table block whose first row names the columns, taken once), or as source (a table block or a CSV address the chart follows). Leave out spec to get the best chart for the data. A csv, a table or a spec that does not draw fails with the chart error's code (for example unknown_column) and message.",
       access: "edit",
       inputSchema: {
         type: "object",
@@ -585,18 +612,21 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
         },
         required: ["at", "expectedBlocks"],
       },
-      call: (context, args) =>
-        edit(context, "create_chart", (doc) => {
-          const { at, csv, tableId, source, spec, ...rest } = args;
-          const made = chartFrom(doc, csv, tableId, source, spec, rest.expectedBlocks);
-          if (!made.ok) return made;
-          return { ok: true, value: { state: createState({ schema, doc }), request: { ...rest, kind: "insert", at, blocks: [{ type: "chart", attrs: made.value }] } } };
-        }),
+      call: async (context, args) => {
+        const { at, csv, tableId, source, spec, ...rest } = args;
+        const planWith = (attrs: ChartAttrs, doc: Doc, more: object = {}): Result<Planned> => ({ ok: true, value: { state: createState({ schema, doc }), request: { ...rest, ...more, kind: "insert", at, blocks: [{ type: "chart", attrs }] } } });
+        const fetched = await fetchedSource(context, args, () => edit(context, "create_chart", (doc) => planWith(anyChart, doc, { dryRun: true })));
+        if (fetched && "refusal" in fetched) return fetched.refusal;
+        return edit(withRoomFor(context, fetched), "create_chart", (doc) => {
+          const made = chartFrom(doc, csv, tableId, source, spec, rest.expectedBlocks, fetched);
+          return made.ok ? planWith(made.value, doc) : made;
+        });
+      },
     },
     {
       name: "update_chart",
       description:
-        "Changes a chart block's data (csv, tableId or source), its spec, or both, in one undoable step. What you leave out stays as it is (a chart that follows a table keeps following it and takes the table's current data), and the spec must still fit the data. Giving csv or tableId makes the chart stop following its table; source: null does the same and keeps the data. Pass the chart's hash in expectedBlocks. Fails with the chart error's code and message when the chart does not draw.",
+        "Changes a chart block's data (csv, tableId or source), its spec, or both, in one undoable step. What you leave out stays as it is (a chart that follows a table keeps following it and takes the table's current data; one that follows a URL keeps following it, without a new fetch), and the spec must still fit the data. Giving csv or tableId makes the chart stop following its source; source: null does the same and keeps the data. Pass the chart's hash in expectedBlocks. Fails with the chart error's code and message when the chart does not draw.",
       access: "edit",
       inputSchema: {
         type: "object",
@@ -611,8 +641,9 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
         },
         required: ["blockId", "expectedBlocks"],
       },
-      call: (context, args) =>
-        edit(context, "update_chart", (doc) => {
+      call: async (context, args) => {
+        /** The edit, or without `fetched` a dry run of it that leaves the data as it is. */
+        const planWith = (doc: Doc, fetched: FetchedSource | undefined, isTrial: boolean): Result<Planned> => {
           const { blockId, csv, tableId, source, spec, ...rest } = args;
           const stale = typeof blockId === "string" ? staleBlock(doc, blockId, rest.expectedBlocks) : undefined;
           if (stale) return { ok: false, error: stale };
@@ -629,8 +660,10 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
             // Data in an attached file is read by the editor's own chart, not here, so the spec can't be checked against it.
             return { ok: false, error: { code: "invalid_request", message: "This chart's data is an attached file, which this tool cannot read.", fix: "Pass csv, tableId or source to replace the file, or change the spec in the editor." } };
           }
-          if (csv !== undefined || tableId !== undefined || (source !== undefined && source !== null)) {
-            made = chartFrom(doc, csv, tableId, source ?? undefined, nextSpec, rest.expectedBlocks);
+          if (isTrial) {
+            made = { ok: true, value: anyChart };
+          } else if (replacesData) {
+            made = chartFrom(doc, csv, tableId, source ?? undefined, nextSpec, rest.expectedBlocks, fetched);
           } else {
             made = chartFromKept(doc, current?.csv, source === null ? undefined : current?.source, nextSpec);
           }
@@ -640,8 +673,12 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
           if (made.value.source === undefined) delete attrs.source;
           if (replacesData) delete attrs.file;
           const op = { type: "set_block", blockId: chart.id, attrs };
-          return { ok: true, value: { state: createState({ schema, doc }), request: { ...rest, kind: "patch", ops: [op] } } };
-        }),
+          return { ok: true, value: { state: createState({ schema, doc }), request: { ...rest, ...(isTrial ? { dryRun: true } : {}), kind: "patch", ops: [op] } } };
+        };
+        const fetched = await fetchedSource(context, args, () => edit(context, "update_chart", (doc) => planWith(doc, undefined, true)));
+        if (fetched && "refusal" in fetched) return fetched.refusal;
+        return edit(withRoomFor(context, fetched), "update_chart", (doc) => planWith(doc, fetched, false));
+      },
     },
   ];
 
@@ -712,14 +749,24 @@ function staleBlock(doc: Doc, id: string, expectedBlocks: unknown): MolatError |
   return { code: "version_conflict", message: `Block ${JSON.stringify(id.slice(0, 100))} changed since it was read.`, fix: "Read the block again and recompute the edit.", details: { blockId: id.slice(0, 100), expected, actual } };
 }
 
-/** The attrs of a chart from a tool's `csv` or `tableId` and `spec`, or the chart error that stops it: its code and message as the charts package gives them. */
-function chartFrom(doc: Doc, csv: unknown, tableId: unknown, source: unknown, spec: unknown, expectedBlocks: unknown): Result<ChartAttrs> {
+/** A chart to try an edit with before its data is fetched. */
+const anyChart: ChartAttrs = { csv: "Name,Value\nA,1\n", spec: { version: 1, type: "column", x: "Name", y: ["Value"] } };
+
+/** A source that names an address, and the CSV that was there. */
+interface FetchedSource {
+  readonly source: ChartUrlSource;
+  readonly csv: string;
+}
+
+/** The attrs of a chart from a tool's `csv`, `tableId` or `source` and `spec`, or the chart error that stops it: its code and message as the charts package gives them. */
+function chartFrom(doc: Doc, csv: unknown, tableId: unknown, source: unknown, spec: unknown, expectedBlocks: unknown, fetched?: FetchedSource): Result<ChartAttrs> {
   const invalid = (message: string, fix: string): Result<ChartAttrs> => ({ ok: false, error: { code: "invalid_request", message, fix } });
-  if ([csv, tableId, source].filter((value) => value !== undefined).length !== 1) return invalid("Give the data as csv, as tableId or as source: exactly one.", "Pass csv, or the id of a table block as tableId, or source: { tableId }.");
+  if ([csv, tableId, source].filter((value) => value !== undefined).length !== 1) return invalid("Give the data as csv, as tableId or as source: exactly one.", "Pass csv, or the id of a table block as tableId, or source: { tableId } or { url }.");
   if (spec !== undefined && !isRecord(spec)) return invalid("spec must be an object.", "Pass a chart spec object, or leave it out.");
   try {
+    if (fetched) return { ok: true, value: { ...chartAttrs(fetched.csv, spec, true), source: chartSourceAttr(fetched.source) } };
     if (source !== undefined) {
-      const followed = parseChartSourceInput(source);
+      const followed = parseChartSourceInput(source) as ChartTableSource;
       const checked = requireTableHash(doc, followed.tableId, expectedBlocks);
       if (checked) return checked;
       return chartAttrsFromSource(doc, followed, spec);
@@ -749,13 +796,14 @@ function requireTableHash(doc: Doc, tableId: string, expectedBlocks: unknown): R
 
 /**
  * The attrs of a chart whose data is left as it is and whose spec may change. A chart that follows a table takes the
- * table's data as it is now when the table can be read; when it cannot, the chart keeps its stored data and its source.
+ * table's data as it is now when the table can be read. When it cannot, or when the chart follows a URL, the chart keeps
+ * its stored data and its source.
  */
 function chartFromKept(doc: Doc, csv: unknown, keptSource: unknown, spec: unknown): Result<ChartAttrs> {
   try {
     let source: ChartSource | undefined;
     if (keptSource !== undefined && isChartSource(keptSource as JsonValue)) source = parseChartSource(keptSource);
-    if (source) {
+    if (source && !isChartUrlSource(source)) {
       const live = chartAttrsFromSource(doc, source, spec);
       if (live.ok) return live;
     }

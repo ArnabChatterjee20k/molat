@@ -60,14 +60,25 @@ describe("toggles in Markdown", () => {
       "<details>\n<summary>\nT\n</summary>\n\nbody\n\n</details>\n",
       "<DETAILS><SUMMARY>T</SUMMARY><p>body</p></DETAILS>\n",
     ]) {
-      const got = outline(read(markdown));
-      // Without a blank line before it, `</details>` is still in the paragraph, so nothing closes the toggle.
-      if (markdown.includes("body\n</details>\n") && markdown.includes("\n\nbody")) expect(got, markdown).toContain('toggle(paragraph"T"');
-      else expect(got, markdown).toBe(expected);
+      expect(outline(read(markdown)), markdown).toBe(expected);
+    }
+  });
+
+  test("a title written as Markdown", () => {
+    expect(outline(read("<details>\n<summary>\n\n## T\n\n</summary>\n\nbody\n\n</details>\n"))).toBe('toggle(heading"T" paragraph"body")');
+    expect(outline(read("<details>\nlead\n<summary>\n\nT\n\n</summary>\n\nbody\n\n</details>\n"))).toBe('toggle(paragraph"T" paragraph"lead" paragraph"body")');
+  });
+
+  test("a tag in an attribute or a script is not one", () => {
+    for (const html of ['<p title="<details>">x</p>', "<p title = '</p><details>'>x</p>", "<script>'<details>'</script><p>x</p>"]) {
+      expect(outline(read(`${html}\n\nmid\n\n</details>\n`)), html).toBe('paragraph"x" paragraph"mid"');
     }
   });
 
   test("toggles right after one another, with no blank line between them", () => {
+    for (const after of ["\n<!-- next -->\n<p>words</p>", " <!-- end --> words", "\n<!-- a --><!-- b -->\nwords"]) {
+      expect(outline(read(`<details>\n<summary>A</summary>\n\na\n\n</details>${after}\n`)), after).toBe('toggle(paragraph"A" paragraph"a") paragraph"words"');
+    }
     const markdown = "<details>\n<summary>A</summary>\n\na\n\n</details>\n<details>\n<summary>B</summary>\n\nb\n\n</details>\n";
     expect(outline(read(markdown))).toBe('toggle(paragraph"A" paragraph"a") toggle(paragraph"B" paragraph"b")');
   });
@@ -98,6 +109,9 @@ describe("toggles in Markdown", () => {
     const inputs = [
       "<details>\n<summary>a</summary>\n\nb\n\n</details>\n\n".repeat(8_000),
       "<details>\n\n".repeat(25_000),
+      `<div>${"<details a='".repeat(25_000)}`,
+      `<div>${"<script><details>".repeat(20_000)}`,
+      `<details>\n${"<summary ".repeat(30_000)}`,
       "</details>\n\n".repeat(25_000),
       "<details>".repeat(30_000),
       "</details>".repeat(30_000),

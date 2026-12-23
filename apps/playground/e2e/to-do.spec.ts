@@ -65,6 +65,17 @@ test("Mod+Enter ticks the item the caret is in, and Enter at its end starts an u
   await expect(box(page, "bread")).toBeChecked();
 });
 
+test("Enter at the start of a ticked item opens an unticked one above, and the caret and the tick stay with the text", async ({ page, inputMode }) => {
+  await openWithList(page, inputMode);
+  await box(page, "bread").click();
+  await select(page, ["bread-text", 0]);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("x");
+  expect(await docText(page)).toBe("buy milk\n\nxbuy bread\none\ntwo");
+  await expect(page.locator("#editor li > input").nth(1)).not.toBeChecked();
+  await expect(page.locator("#editor li > input").nth(2)).toBeChecked();
+});
+
 test("read-only, a box can't be changed", async ({ page, inputMode }) => {
   await openWithList(page, inputMode);
   await page.evaluate(() => window.molat.view.setReadOnly(true));
@@ -137,4 +148,25 @@ test("while suggesting, a tick is a suggestion that a second click takes back", 
   await box(page, "milk").click();
   await expect(box(page, "milk")).not.toBeChecked();
   await expect(page.locator('#editor [data-block-id="milk"]')).not.toHaveAttribute("data-suggested-change");
+});
+
+test("while suggesting, a refused tick says why in sight, wherever in a long list it was", async ({ page, inputMode }) => {
+  await page.goto(`/suggestions.html?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatSuggestions);
+  await page.evaluate((block) => {
+    const author = { kind: "user" as const, id: "ann" };
+    const { controller } = window.molatSuggestions;
+    controller.apply({
+      ops: [
+        { type: "insert_block", parentId: null, index: 0, block: JSON.parse(block) as Block },
+        { type: "set_block", blockId: "more1", attrs: { checked: true }, suggestion: { kind: "set", suggestion: "tick", author, previous: { blockType: "task_item" } } },
+      ],
+      actor: author,
+    });
+    controller.run("setSuggesting", { on: true });
+  }, JSON.stringify({ id: "long", type: "task_list", children: Array.from({ length: 60 }, (_, i) => item(`more${i}`, `item ${i}`)) }));
+  const tick = page.locator('[data-block-id="more1"] > input');
+  await tick.click();
+  await expect(page.getByText("This already has a suggested change.")).toBeInViewport({ ratio: 1 });
+  await expect(tick).toBeChecked();
 });

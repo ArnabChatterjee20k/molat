@@ -149,7 +149,7 @@ test("a selection across columns copies both and is deleted without breaking the
   await page.keyboard.press("ControlOrMeta+v");
   await expect.poll(() => written(page)).toEqual(["columns keep things side by side.", "Type "]);
 
-  // With text around them the columns come along.
+  // With text around them the columns come along. The line the selection only touches doesn't.
   for (let i = 0; i < 2; i++) await undo(page);
   await putCaret(page, "more-title", 10, "last", 0);
   await page.keyboard.press("ControlOrMeta+c");
@@ -158,7 +158,7 @@ test("a selection across columns copies both and is deleted without breaking the
   await page.keyboard.press("ControlOrMeta+v");
   const whole = [["Two columns keep things side by side."], ["Type /columns to make some. In a narrow window they stack."]];
   const toggle = ["toggle. Press the arrow to see what is under it.", "Each person opens and closes it for themselves. Type /toggle to make one."];
-  await expect.poll(() => written(page)).toEqual([toggle, "", whole, ""]);
+  await expect.poll(() => written(page)).toEqual([toggle, "", whole]);
 });
 
 test("one takes the columns away while the other types in one: both keep the text", async ({ page }) => {
