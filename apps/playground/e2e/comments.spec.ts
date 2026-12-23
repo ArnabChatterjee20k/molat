@@ -62,13 +62,17 @@ test("Ana comments on a word, replies and resolves with the keyboard, and Ben se
   await expect(reply).toBeHidden();
   await expect(anaText).toBeFocused();
 
-  // Choosing the thread in the panel selects its words.
+  // Choosing the thread in the panel selects its words and opens it, ready for a reply; Escape goes back to the text.
   await page.locator("#pane-a-panel .molat-comment-item").click();
   expect(await page.evaluate(() => window.molatDemo.a.selection)).toEqual({
     kind: "text",
     anchor: { blockId: "title", offset: 0 },
     head: { blockId: "title", offset: 7 },
   });
+  await expect(reply).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(reply).toBeHidden();
+  await expect(anaText).toBeFocused();
 
   // Mod+Alt+M with the caret in the words opens the thread again; Resolve closes it and un-highlights the words.
   await selectInAna(page, "title", 3);

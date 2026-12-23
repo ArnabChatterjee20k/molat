@@ -569,6 +569,16 @@ describe("input rules", () => {
     expect(docText(controller.doc)).toBe("");
   });
 
+  it("turns '> ' at a block start into a quote, and leaves it as typed inside one", () => {
+    const { el, controller } = mount(paragraphs(">"), at("p1", 1));
+    beforeInput(el, "insertText", { data: " " });
+    expect(controller.doc.blocks).toMatchObject([{ type: "blockquote", children: [{ id: "p1", type: "paragraph", content: [] }] }]);
+    expect(el.querySelector("blockquote")).not.toBeNull();
+    beforeInput(el, "insertText", { data: ">" });
+    beforeInput(el, "insertText", { data: " " });
+    expect(controller.doc.blocks).toMatchObject([{ type: "blockquote", children: [{ id: "p1", content: [{ text: "> " }] }] }]);
+  });
+
   it("does nothing when the controller can't run the rule's command", () => {
     const { el, controller } = mount(paragraphs("-"), at("p1", 1));
     vi.spyOn(controller, "can").mockImplementation((command) => command !== "toggleList");

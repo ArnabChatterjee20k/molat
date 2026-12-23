@@ -132,7 +132,16 @@ export function attachEditContext(host: InputHost): EditContextInput {
     host.root.ownerDocument.getSelection()?.collapse(pos.node, pos.offset);
   };
 
+  /** The word or line delete the next text update makes. Its `beforeinput` comes right before it. */
+  let deleting: string | null = null;
+  const onBeforeInput = (e: Event) => {
+    const { inputType } = e as InputEvent;
+    deleting = /^delete(Word|SoftLine|HardLine)(Backward|Forward)$/.test(inputType) ? inputType : null;
+  };
+
   const onTextUpdate = (e: Event) => {
+    const deleteType = deleting;
+    deleting = null;
     const event = e as TextUpdateEvent;
     if (composition) {
       showComposition(event.selectionStart - (textWindow.starts[0] ?? 0));
@@ -147,7 +156,7 @@ export function attachEditContext(host: InputHost): EditContextInput {
       Math.max(offsetOf(sel.anchor), offsetOf(sel.head)) === event.updateRangeEnd;
     if (from && to && !isSelectionRange) host.setSelection({ kind: "text", anchor: from, head: to });
     if (event.text) host.insertTyped(event.text);
-    else if (event.updateRangeStart !== event.updateRangeEnd) host.run("deleteSelection");
+    else if (event.updateRangeStart !== event.updateRangeEnd) deleteType && !isSelectionRange ? host.deleteBesideCaret(deleteType) : host.run("deleteSelection");
     sync();
   };
 
@@ -241,6 +250,7 @@ export function attachEditContext(host: InputHost): EditContextInput {
     [editContext, "compositionstart", onCompositionStart],
     [editContext, "compositionend", onCompositionEnd],
     [editContext, "characterboundsupdate", onCharacterBounds],
+    [root, "beforeinput", onBeforeInput],
     [root, "focus", () => sync()],
   ];
   for (const [target, type, fn] of listeners) target.addEventListener(type, fn);
