@@ -42,7 +42,7 @@ import { createDocumentReads } from "./document-reads.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import { readBody } from "./read-body.ts";
-import type { Room } from "./room.ts";
+import { RoomFailedError, type Room } from "./room.ts";
 
 /** An edit an agent made through MCP, reported to `McpOptions.onEdit`. */
 export interface McpEdit {
@@ -64,9 +64,14 @@ export interface McpOptions {
   rate?: Rate;
   /**
    * Documents kept between calls so an unchanged one is not read again, in bytes of their encoded size across rooms.
-   * Memory use is about four times that. Default `defaultLimits.keptDocumentBytes`.
+   * Memory use is up to about seven times that. The last document read is always kept, so 0 doesn't turn this off. Default `defaultLimits.keptDocumentBytes`.
    */
   maxKeptDocumentBytes?: number;
+  /**
+   * How long a call waits for its document, in ms; past it the answer is `document_unavailable`. A document that is being
+   * closed opens again only once its last edits are stored, so this is what a call meets while storage is down. Default 10 s.
+   */
+  documentWaitMs?: number;
   /** Called after each applied edit (not a dry run), for audit logs. A throw is logged and ignored. */
   onEdit?: (edit: McpEdit) => void;
 }
@@ -83,6 +88,19 @@ export interface McpRouteOptions extends McpOptions {
   onDocumentRead?(): void;
 }
 
+/** `result`, or a rejection when it takes longer than `ms`. */
+async function within<T>(ms: number, result: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`not ready within ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([result, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface McpRoute {
   handle(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void>;
 }
@@ -90,6 +108,7 @@ export interface McpRoute {
 /** The protocol versions this endpoint speaks, newest first. */
 const protocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const defaultMaxBodyBytes = 1024 * 1024;
+const defaultDocumentWaitMs = 10_000;
 /** The envelope (request, params, arguments) wraps what the engine allows, which it checks again exactly. */
 const maxRequestNesting = MAX_NESTING + 8;
 /** The key of the top level in `expectedBlocks`. */
@@ -242,7 +261,7 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
         try {
           let room: Room;
           try {
-            room = await held.room;
+            room = await within(options.documentWaitMs ?? defaultDocumentWaitMs, held.room);
           } catch (error) {
             logEvent("error", "mcp.document_load_failed", { documentId, error });
             return void send(response, 200, resultBody(requestId, failure({ code: "document_unavailable", message: "The document could not be loaded.", fix: "Retry later." })));
@@ -403,14 +422,20 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     if (dryRun) return success({ ...view, ops: transaction.ops });
     const ops = [...(seed === undefined ? [] : [seed]), ...transaction.ops, ...charts.ops];
     const origin = { mcp: context.actor };
-    const applied = await context.room.edit(origin, 2 * context.bodyBytes + charts.growth, (ydoc) => {
-      const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
-      try {
-        binding.applyOperations(ops, origin);
-      } finally {
-        binding.destroy();
-      }
-    });
+    let applied: { isApplied: boolean; isSaved: boolean };
+    try {
+      applied = await context.room.edit(origin, 2 * context.bodyBytes + charts.growth, (ydoc) => {
+        const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
+        try {
+          binding.applyOperations(ops, origin);
+        } finally {
+          binding.destroy();
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof RoomFailedError)) throw error;
+      return failure({ code: "document_unavailable", message: "The document could not take this edit.", fix: "Read the document again before you retry: part of the edit may be in it." });
+    }
     if (!applied.isApplied) {
       if (charts.growth > 0) {
         return failure({
@@ -429,7 +454,15 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     } catch (error) {
       logEvent("warn", "mcp.on_edit_failed", { documentId: context.documentId, error });
     }
-    return success({ ...view, opCount: transaction.ops.length, saved: applied.isSaved });
+    if (!applied.isSaved) {
+      return failure({
+        code: "not_saved",
+        message: "The edit is in the open document, but it could not be stored.",
+        fix: "Do not repeat it: the server keeps it and writes it when storage works again. Read the document later to check that it is there.",
+        details: { ...view, opCount: transaction.ops.length },
+      });
+    }
+    return success({ ...view, opCount: transaction.ops.length, saved: true });
   }
 
   /** The edit as a request of the engine, with the state it is made against. */
@@ -440,7 +473,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
   const tools: Tool[] = [
     {
       name: "read_document",
-      description: "Reads blocks with their hashes: the blocks named in blockIds, or a page of blocks in document order (after, limit; next is the cursor for the following page). rootHash goes in expectedBlocks as $root. A block with a pending suggested change to its structure carries it as suggestion: { kind (insert, split, join, remove or set), suggestion id, author, from (the block a split came from), previous (the type and attrs before a set) }.",
+      description: "Reads blocks with their hashes: the blocks named in blockIds, or a page of blocks in document order (after, limit; next is the cursor for the following page). rootHash goes in expectedBlocks as $root. A block with a pending suggested change to its structure carries it as suggestion: { kind (insert, split, join, remove, move or set), suggestion id, author, from (the block a split came from), previous (the type and attrs before a set) }.",
       access: "read",
       inputSchema: {
         type: "object",
@@ -704,7 +737,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
               made = command({ doc, selection, schema, createBlockId: () => createBlockId((candidate) => findBlock(doc, candidate) !== undefined) }, commandArgs);
             } catch (error) {
               logEvent("warn", "mcp.command_threw", { documentId: context.documentId, command: commandName, error });
-              return { ok: false, error: { code: "command_failed", message: `The command ${commandName} failed.`, fix: "Check its arguments." } };
+              return { ok: false, error: { code: "command_failed", message: `The command ${commandName} failed.`, fix: "Check its arguments. If they are right, tell the operator: a command returns operations and must not change context.doc." } };
             }
             if (!made.ok) return made;
             const ops: unknown = made.value?.ops;

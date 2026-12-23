@@ -278,8 +278,8 @@ function copyOf(value: unknown): unknown {
 }
 
 /** Deep equality of plain values as Yjs stores them: JSON-like values and Uint8Arrays. */
-function isSameValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
+export function isSameValue(a: unknown, b: unknown): boolean {
+  if (a === b || Object.is(a, b)) return true;
   if (a instanceof Uint8Array || b instanceof Uint8Array) {
     return a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, i) => byte === b[i]);
   }

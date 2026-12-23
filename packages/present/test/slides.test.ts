@@ -243,3 +243,9 @@ describe("toSlides on large documents", () => {
     }
   });
 });
+
+it("leaves out the empty blocks that keep the former places of blocks suggested to move (#543)", () => {
+  const spot = (id: string): Block => ({ ...p(id, ""), content: [], suggestion: { kind: "remove", suggestion: "s1", author: { kind: "user", id: "u1" }, moved: "m" } });
+  const moved: Block = { ...p("m"), suggestion: { kind: "move", suggestion: "s1", author: { kind: "user", id: "u1" }, from: "s" } };
+  expect(shape(toSlides(doc(h("a", 1), spot("s"), hr("r"), moved, { id: "q", type: "blockquote", children: [spot("t")] })))).toEqual(shape(toSlides(doc(h("a", 1), hr("r"), moved))));
+});

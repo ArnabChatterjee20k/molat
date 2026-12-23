@@ -7,60 +7,7 @@ import { createEditor, defaultSchemaSpec, type Block, type BlockId, type Doc, ty
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf } from "../src/layout.ts";
-
-const fromPeer = Symbol("peer");
-
-interface Side {
-  readonly name: string;
-  readonly ydoc: Y.Doc;
-  readonly editor: Editor;
-}
-
-/** Two editors on one document, with the updates each still has to get from the other. */
-class Pair {
-  readonly sides: readonly [Side, Side];
-  private readonly schema: SchemaSpec | undefined;
-  private readonly inFlight: { to: Y.Doc; update: Uint8Array }[] = [];
-
-  constructor(blocks: readonly Block[], schema?: SchemaSpec) {
-    this.schema = schema;
-    const withSchema = schema === undefined ? {} : { schema };
-    const ydocs = [new Y.Doc(), new Y.Doc()] as const;
-    ydocs.forEach((ydoc, i) => (ydoc.clientID = i + 1));
-    const seeding = bindYDoc(ydocs[0], { ...withSchema, onRemoteTransaction: () => {} });
-    seeding.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
-    seeding.destroy();
-    Y.applyUpdate(ydocs[1], Y.encodeStateAsUpdate(ydocs[0]), fromPeer);
-    const side = (i: 0 | 1): Side => {
-      const ydoc = ydocs[i];
-      const editor = createEditor({ doc: readDoc(ydoc, schema), actor: { kind: "user", id: `u${i}` } });
-      bindEditor(ydoc, editor, withSchema);
-      ydoc.on("update", (update: Uint8Array, origin: unknown) => {
-        if (origin !== fromPeer) this.inFlight.push({ to: ydocs[i === 0 ? 1 : 0], update });
-      });
-      return { name: `u${i}`, ydoc, editor };
-    };
-    this.sides = [side(0), side(1)];
-  }
-
-  /** Delivers one update: any of those in flight, so they can arrive out of order. */
-  deliver(pick: number): void {
-    const [message] = this.inFlight.splice(pick % Math.max(1, this.inFlight.length), 1);
-    if (message !== undefined) Y.applyUpdate(message.to, message.update, fromPeer);
-  }
-
-  settle(): void {
-    while (this.inFlight.length > 0) this.deliver(0);
-  }
-
-  /** While Yjs holds updates back an editor keeps values its Y.Doc has lost for the moment (see LAYOUT.md). */
-  expectEditorsMatch(): void {
-    for (const { name, ydoc, editor } of this.sides) {
-      if (ydoc.store.pendingStructs !== null || ydoc.store.pendingDs !== null) continue;
-      expect(editor.doc, `${name}'s editor`).toEqual(readDoc(ydoc, this.schema));
-    }
-  }
-}
+import { Pair } from "./support/editor-pair.ts";
 
 const p = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
 
@@ -254,5 +201,175 @@ describe("two editors in suggestion mode", () => {
       }),
       { numRuns: propertyRuns() },
     );
+  });
+});
+
+describe("two people suggest moving the same block at the same time (#543)", () => {
+  const original = (): Block[] => [p("a", "a"), { id: "q", type: "blockquote", children: [p("b", "b"), p("c", "c")] }, p("d", "d")];
+  const moveTo = (index: number): Operation => ({ type: "move_block", blockId: "b", parentId: null, index });
+
+  /** Both suggest a move of "b" before either hears of the other's, then everything arrives. */
+  function moved(): Pair {
+    const pair = new Pair(original());
+    for (const [i, { editor }] of pair.sides.entries()) {
+      expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+      expect(editor.apply({ ops: [moveTo(i === 0 ? 0 : 3)], actor: editor.actor }).ok).toBe(true);
+    }
+    pair.settle();
+    return pair;
+  }
+
+  it("the block has one place, and one by one in any order, accepting or rejecting both leaves no trace of the other", () => {
+    for (const command of ["acceptSuggestion", "rejectSuggestion"]) {
+      for (const isReversed of [false, true]) {
+        const pair = moved();
+        const [first, second] = pair.sides;
+        expect(first.editor.doc).toEqual(second.editor.doc);
+        const ids = suggestionIds(first.editor.doc);
+        expect(ids).toHaveLength(2);
+        for (const suggestion of isReversed ? ids.reverse() : ids) expect(first.editor.run(command, { suggestion }).ok).toBe(true);
+        pair.settle();
+        pair.expectEditorsMatch();
+        expect(second.editor.doc).toEqual(first.editor.doc);
+        const after = first.editor.doc.blocks.map((block) => block.id);
+        if (command === "rejectSuggestion") expect(first.editor.doc.blocks).toEqual(original());
+        else expect([["b", "a", "q", "d"], ["a", "q", "d", "b"]]).toContainEqual(after);
+      }
+    }
+  });
+
+  it("one accepts a move while the other rejects it: the block stays, in one place", () => {
+    const pair = new Pair(original());
+    const [first, second] = pair.sides;
+    expect(first.editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    expect(first.editor.apply({ ops: [moveTo(3)], actor: first.editor.actor }).ok).toBe(true);
+    pair.settle();
+    const [suggestion] = suggestionIds(first.editor.doc);
+    expect(first.editor.run("acceptSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+    expect(second.editor.run("rejectSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(second.editor.doc).toEqual(first.editor.doc);
+    expect(suggestionIds(first.editor.doc)).toEqual([]);
+    expect(placedBlocks(first.editor.doc).map(({ block }) => block.id).sort()).toEqual(["a", "b", "c", "d", "q"]);
+  });
+});
+
+describe("two people act on one block at the same time, and its text stays (#543)", () => {
+  const item = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children });
+  const textOf = (doc: Doc): string => placedBlocks(doc).flatMap(({ block }) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : ""))).join("|");
+  const caretIn = (editor: Editor, blockId: BlockId, offset = 0): void => {
+    const at = { blockId, offset };
+    expect(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: at, head: at } }).ok).toBe(true);
+  };
+  const suggesting = (blocks: Block[]): Pair => {
+    const pair = new Pair(blocks);
+    for (const { editor } of pair.sides) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    return pair;
+  };
+  const settled = (pair: Pair): Doc => {
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(pair.sides[1].editor.doc).toEqual(pair.sides[0].editor.doc);
+    return pair.sides[0].editor.doc;
+  };
+
+  for (const [name, container] of [
+    ["quote", { id: "c", type: "blockquote", children: [p("b", "b")] }],
+    ["list item", { id: "c", type: "bullet_list", children: [item("i", p("b", "b"))] }],
+  ] as const) {
+    it(`one accepts and the other rejects the move of the only block in a ${name}: the block stays`, () => {
+      for (const acceptor of [0, 1] as const) {
+        const pair = suggesting([p("a", "a"), container, p("d", "d")]);
+        const { editor } = pair.sides[0];
+        expect(editor.apply({ ops: [{ type: "move_block", blockId: "b", parentId: null, index: 0 }], actor: editor.actor }).ok).toBe(true);
+        const [suggestion] = suggestionIds(settled(pair));
+        expect(pair.sides[acceptor].editor.run("acceptSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+        expect(pair.sides[1 - acceptor]!.editor.run("rejectSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+        const doc = settled(pair);
+        expect(textOf(doc).split("|").sort()).toEqual(["a", "b", "d"]);
+        expect(suggestionIds(doc)).toEqual([]);
+      }
+    });
+  }
+
+  const others: [string, (editor: Editor) => boolean][] = [
+    ["heading", (editor) => editor.run("setBlockType", { type: "heading", attrs: { level: 1 } }).ok],
+    ["join", (editor) => editor.run("joinBackward").ok],
+    ["list", (editor) => editor.run("toggleList", { type: "bullet_list" }).ok],
+  ];
+  for (const [name, change] of others) {
+    it(`a quote and a ${name} suggested on one paragraph: rejecting them, together or one by one, keeps it`, () => {
+      for (const quoting of [0, 1] as const) {
+        for (const how of ["together", "in order", "reversed"]) {
+          const pair = suggesting([p("a", "a"), p("b", "b"), p("d", "d")]);
+          for (const { editor } of pair.sides) caretIn(editor, "b");
+          expect(pair.sides[quoting].editor.run("toggleContainer", { type: "blockquote" }).ok).toBe(true);
+          expect(change(pair.sides[1 - quoting]!.editor)).toBe(true);
+          const ids = suggestionIds(settled(pair));
+          const { editor } = pair.sides[0];
+          if (how === "together") expect(editor.run("rejectSuggestions", { suggestions: ids }).ok).toBe(true);
+          else for (const suggestion of how === "reversed" ? ids.reverse() : ids) expect(editor.run("rejectSuggestion", { suggestion }).ok).toBe(true);
+          const doc = settled(pair);
+          expect(textOf(doc), how).toBe("a|b|d");
+          expect(suggestionIds(doc), how).toEqual([]);
+        }
+      }
+    });
+  }
+
+  it("a block moved into a quote at the moment the quote is emptied and removed stays, in the quote", () => {
+    const pair = new Pair([p("a", "a"), { id: "q", type: "blockquote", children: [p("b", "b")] }, p("d", "d")]);
+    const [first, second] = pair.sides;
+    expect(first.editor.apply({ ops: [{ type: "move_block", blockId: "b", parentId: null, index: 0 }, { type: "remove_block", blockId: "q" }], actor: first.editor.actor }).ok).toBe(true);
+    expect(first.editor.doc.blocks.map((block) => block.id)).toEqual(["b", "a", "d"]);
+    expect(second.editor.apply({ ops: [{ type: "move_block", blockId: "a", parentId: "q", index: 1 }], actor: second.editor.actor }).ok).toBe(true);
+    const doc = settled(pair);
+    expect(textOf(doc).split("|").sort()).toEqual(["a", "b", "d"]);
+  });
+
+  for (const command of ["acceptSuggestion", "rejectSuggestion"]) {
+    for (const wasHeard of [true, false]) {
+      it(`${command} of a quote, while someone ${wasHeard ? "who sees it" : "who hasn't heard of it"} joins the paragraph below to the one before: that text stays, and undo works`, () => {
+        for (const [wrap, type] of [["toggleContainer", "blockquote"], ["toggleList", "bullet_list"]] as const) {
+          const pair = new Pair([p("a", "ab"), p("l", "tail")]);
+          const [first, second] = pair.sides.map((side) => side.editor) as [Editor, Editor];
+          expect(first.run("setSuggesting", { on: true }).ok).toBe(true);
+          caretIn(first, "a");
+          expect(first.run(wrap, { type }).ok).toBe(true);
+          if (wasHeard) pair.settle();
+          expect(first.run(command, { suggestion: suggestionIds(first.doc)[0]! }).ok).toBe(true);
+          caretIn(second, "l");
+          // Refused where the former place is in between: the text never goes in there.
+          expect(second.run("joinBackward").ok).toBe(!wasHeard);
+          expect(textOf(settled(pair)).replace("|", "")).toBe("abtail");
+          if (wasHeard) continue;
+          expect(second.run("undo").ok).toBe(true);
+          expect(textOf(settled(pair))).toBe("ab|tail");
+        }
+      });
+    }
+  }
+
+  it("undoing a move into a quote someone emptied works, and undoing that emptying is refused, and each leaves the earlier undo working", () => {
+    for (const undoer of [0, 1] as const) {
+      const pair = new Pair([p("x", "x"), { id: "q", type: "blockquote", children: [p("b", "b")] }, p("y", "y")]);
+      const [first, second] = pair.sides.map((side) => side.editor) as [Editor, Editor];
+      for (const [editor, text] of [[second, "2"], [first, "1"]] as const) {
+        caretIn(editor, "x");
+        expect(editor.run("insertText", { text }).ok).toBe(true);
+        pair.settle();
+      }
+      caretIn(second, "b");
+      expect(second.run("toggleContainer", { type: "blockquote" }).ok).toBe(true);
+      expect(first.apply({ ops: [{ type: "move_block", blockId: "y", parentId: "q", index: 1 }], actor: first.actor }).ok).toBe(true);
+      expect(textOf(settled(pair))).toBe("12x|y|b");
+      const { editor } = pair.sides[undoer];
+      // The quote is left empty when "y" goes back below "b", and goes with it.
+      expect(editor.run("undo").ok).toBe(undoer === 0);
+      expect(textOf(settled(pair))).toBe(undoer === 0 ? "12x|b|y" : "12x|y|b");
+      expect(editor.run("undo").ok).toBe(true);
+      expect(textOf(settled(pair))).toBe(undoer === 0 ? "2x|b|y" : "1x|y|b");
+    }
   });
 });

@@ -949,13 +949,7 @@ const touchedIds = new WeakMap<AppliedOperation, readonly string[]>();
  */
 export function isAffectedByLater(step: readonly ChainLink[], later: readonly ChainLink[]): boolean {
   if (later.length === 0 || step.length === 0) return false;
-  const ids = new Set<string>();
-  for (const link of step) {
-    for (const id of touchedBy(link.applied)) ids.add(id);
-    for (const id of link.applied.removedIds ?? []) ids.add(id);
-    // Undoing the insertion takes the blocks inside it too.
-    if (link.applied.op.type === "insert_block") subtreeIds(link.applied.op.block, ids);
-  }
+  const ids = blocksOfStep(step);
   const first = step[0]!.id;
   const last = step[step.length - 1]!.id;
   for (const link of later) {
@@ -964,6 +958,17 @@ export function isAffectedByLater(step: readonly ChainLink[], later: readonly Ch
     for (const id of link.applied.removedIds ?? []) if (ids.has(id)) return true;
   }
   return false;
+}
+
+/** The blocks and parents that the ops of a step touch, with the blocks inside those it inserted: undoing that takes them too. */
+function blocksOfStep(step: readonly ChainLink[]): Set<string> {
+  const ids = new Set<string>();
+  for (const { applied } of step) {
+    for (const id of touchedBy(applied)) ids.add(id);
+    for (const id of applied.removedIds ?? []) ids.add(id);
+    if (applied.op.type === "insert_block") subtreeIds(applied.op.block, ids);
+  }
+  return ids;
 }
 
 const addsContent = new Set<Operation["type"]>(["insert_inline", "insert_block", "move_block", "split_block", "merge_block"]);
@@ -1416,11 +1421,7 @@ export class LaterTextEdits {
 
   static of(step: readonly ChainLink[], later: readonly ChainLink[]): LaterTextEdits | null {
     if (step.length === 0) return null;
-    const ids = new Set<string>();
-    for (const link of step) {
-      for (const id of touchedBy(link.applied)) ids.add(id);
-      for (const id of link.applied.removedIds ?? []) ids.add(id);
-    }
+    const ids = blocksOfStep(step);
     const first = step[0]!.id;
     const last = step[step.length - 1]!.id;
     const edits: LaterEdit[] = [];
