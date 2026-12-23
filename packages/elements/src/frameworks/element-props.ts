@@ -30,6 +30,8 @@ export interface MolatEditorProps {
   /** People can read, select and copy the text but not change it. Can be switched at any time. */
   readOnly?: boolean;
   readonly?: boolean | "";
+  /** The document takes no edits from this person: read-only, whatever `readOnly` says. */
+  isLocked?: boolean;
   /** Where image files are uploaded (a backend's `assets`). The slash menu for this editor then offers a file and uploads pasted images. */
   assets?: ImageUploader | null;
   /** The document's id, passed to `assets` with each upload. */

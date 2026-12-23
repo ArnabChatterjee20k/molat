@@ -1,13 +1,15 @@
 // @vitest-environment happy-dom
 // connectBackend on a real <molat-editor>: which way a document is opened, when it can be edited, and what is left behind.
 import "fake-indexeddb/auto";
-import type { Backend, Identity } from "@molat/backend";
+import { BackendError, type Backend, type ChannelStatus, type Identity, type UpdateChannel } from "@molat/backend";
 import { createMemoryBackend } from "@molat/backend-conformance";
 import "@molat/elements";
 import type { MolatEditor } from "@molat/elements";
 import type { Doc, Editor, Selection } from "@molat/engine";
+import { clearLocalCopy, withLocalCopy } from "@molat/offline";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { connectBackend, openCollaborative, type ConnectedDocument } from "../../src/backend/index.ts";
+import { connectBackend, DocumentError, type ConnectedDocument } from "../../src/backend/index.ts";
+import { openRealtime } from "../../src/backend/open-realtime.ts";
 
 const ada: Identity = { actor: { kind: "user", id: "ada" } };
 const starter: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "Start" }] }] };
@@ -22,7 +24,7 @@ beforeEach(() => {
   documentId = `connected-${++documentCount}`;
 });
 afterEach(async () => {
-  for (const each of opened.splice(0)) await each.close();
+  for (const each of opened.splice(0)) await each.close().catch(() => {});
   element.remove();
 });
 
@@ -37,6 +39,7 @@ function type(editor: Editor, text: string): void {
   if (!result.ok) throw new Error(result.error.message);
 }
 
+const isEditable = (): boolean => element.querySelector("[role=textbox]")!.getAttribute("aria-readonly") !== "true";
 const shownText = (): string => element.querySelector("[data-block-id]")?.textContent ?? "";
 
 it("opens in realtime with updates, else saves with documents, else keeps the document in this browser", async () => {
@@ -59,39 +62,153 @@ it("without a starter, a new document is an empty paragraph to type in", async (
   expect(connected.editor.doc.blocks.map(({ type, content }) => [type, content])).toEqual([["paragraph", []]]);
 });
 
-it("is read-only while the backend takes no edits, and then as the page had it", async () => {
+it("can't be edited while the backend takes no edits, whatever the page sets, and then as the page set it", async () => {
   let access: "edit" | "read" = "edit";
   const memory = createMemoryBackend({ accessFor: () => access });
   await connect(memory.backend(ada));
-  access = "read";
-  await memory.restart();
-  await vi.waitFor(() => expect(element.readOnly).toBe(true));
-  access = "edit";
-  await memory.restart();
-  await vi.waitFor(() => expect(element.readOnly).toBe(false));
+  const setAccess = async (next: "edit" | "read") => {
+    access = next;
+    await memory.restart();
+    await vi.waitFor(() => expect(element.isLocked).toBe(next === "read"));
+  };
+  expect(isEditable()).toBe(true);
+  await setAccess("read");
+  expect(isEditable()).toBe(false);
+  element.readOnly = false;
+  expect(isEditable()).toBe(false);
 
-  // A page in a reading mode of its own stays in it.
+  // A page that turns on a reading mode of its own meanwhile stays in it.
   element.readOnly = true;
-  access = "read";
-  const another = await connect(memory.backend(ada));
-  await vi.waitFor(() => expect(another.isReadOnly).toBe(true));
-  access = "edit";
-  await memory.restart();
-  await vi.waitFor(() => expect(another.isReadOnly).toBe(false));
-  expect(element.readOnly).toBe(true);
+  await setAccess("edit");
+  expect(isEditable()).toBe(false);
+  element.readOnly = false;
+  expect(isEditable()).toBe(true);
+});
+
+/** A channel that connects when told to, as over a slow network. */
+function slowly(channel: UpdateChannel): { channel: UpdateChannel; connect(): void } {
+  let isConnected = false;
+  const listeners = new Set<(status: ChannelStatus) => void>();
+  const slow: UpdateChannel = {
+    get status() {
+      return isConnected ? channel.status : { state: "connecting" as const };
+    },
+    onStatus(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    send: (update) => (isConnected ? channel.send(update) : Promise.reject(new BackendError("offline", "not connected"))),
+    subscribe: (listener) => channel.subscribe(listener),
+    loadSince: (cursor) => channel.loadSince(cursor),
+    close: () => channel.close(),
+  };
+  const tell = (): void => {
+    if (isConnected) for (const listener of [...listeners]) listener(channel.status);
+  };
+  channel.onStatus(tell);
+  return {
+    channel: slow,
+    connect() {
+      isConnected = true;
+      tell();
+    },
+  };
+}
+
+it.each([
+  ["a reader", "read"],
+  ["someone who could edit last time", "edit"],
+] as const)("%s who comes back finds the document as it was for them, before the connection answers", async (_who, access) => {
+  const memory = createMemoryBackend({ accessFor: ({ id }) => (id === "ada" ? access : "edit") });
+  const grace = await connect(memory.backend({ actor: { kind: "user", id: "grace" } }));
+  await vi.waitFor(() => expect("pendingChanges" in grace && grace.pendingChanges).toBe(0));
+  await (await connect(memory.backend(ada))).close();
+
+  const connection = slowly(memory.backend(ada).updates!(documentId));
+  const again = await connect({ identity: ada, updates: () => connection.channel });
+  expect([shownText(), isEditable(), again.isReadOnly]).toEqual(["Start", access === "edit", access === "read"]);
+  if (access === "edit") type(again.editor, "offline ");
+  connection.connect();
+  await vi.waitFor(() => expect("status" in again && again.status).toBe("synced"));
+  expect(isEditable()).toBe(access === "edit");
+  if (access === "edit") await vi.waitFor(() => expect(JSON.stringify(grace.editor.doc)).toContain("offline Start"));
+});
+
+it("a document the backend never said this user may edit can't be edited until it does", async () => {
+  const memory = createMemoryBackend().backend(ada);
+  const first = await connect(memory);
+  await vi.waitFor(() => expect("status" in first && first.status).toBe("synced"));
+  await first.close();
+  // As a copy whose backend was never reached: the text is there, the access isn't.
+  const { updates } = await memory.updates!(documentId).loadSince(null);
+  await clearLocalCopy({ documentId }, { databaseName: "molat-user-ada" });
+  const unreached = slowly(memory.updates!(documentId));
+  const copy = await withLocalCopy(unreached.channel, { documentId, databaseName: "molat-user-ada" });
+  for (const update of updates) await copy.send(update).catch(() => {});
+  await copy.close();
+
+  const connection = slowly(memory.updates!(documentId));
+  await connect({ identity: ada, updates: () => connection.channel });
+  expect([shownText(), isEditable()]).toEqual(["Start", false]);
+  connection.connect();
+  await vi.waitFor(() => expect(isEditable()).toBe(true));
+});
+
+it("locks when a save is refused for lack of access, and tells the page once it is saved after all", async () => {
+  let isRefused = true;
+  const documents = { load: async () => ({ doc: starter, version: "1" }), save: async () => (isRefused ? Promise.reject(new BackendError("forbidden", "403")) : { version: "2" }) };
+  const connected = await connect({ identity: ada, documents });
+  if (connected.kind !== "saved") throw new Error(connected.kind);
+  type(connected.editor, "mine ");
+  await connected.save();
+  expect([isEditable(), connected.status, connected.error?.code]).toEqual([false, "waiting", "read-only"]);
+  isRefused = false;
+  await connected.save();
+  expect([isEditable(), connected.status, connected.error]).toEqual([true, "saved", null]);
+});
+
+it("rejects with a DocumentError, and closes the channel, when presence can't be opened", async () => {
+  const updates = createMemoryBackend().backend(ada).updates!(documentId);
+  const presence = () => {
+    throw new BackendError("forbidden", "no presence for you");
+  };
+  await expect(connect({ identity: ada, updates: () => updates, presence })).rejects.toMatchObject({ name: "DocumentError", code: "no-access" });
+  expect(updates.status.state).toBe("closed");
+});
+
+it("closing keeps a text that can't be saved in this browser, and says so; it is saved when the document is opened again", async () => {
+  const memory = createMemoryBackend().backend(ada).documents!;
+  let isDown = false;
+  const documents = { load: memory.load.bind(memory), save: ((id, doc, version) => (isDown ? Promise.reject(new BackendError("offline", "down")) : memory.save(id, doc, version))) as typeof memory.save };
+  const connected = await connect({ identity: ada, documents });
+  isDown = true;
+  type(connected.editor, "last ");
+  const failure = await connected.close().then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(DocumentError);
+  expect(failure).toMatchObject({ code: "offline", isKeptInBrowser: true });
+  expect(element.controller).toBeNull();
+
+  isDown = false;
+  const again = await connect({ identity: ada, documents });
+  expect(shownText()).toBe("last Start");
+  await again.close();
+  expect(JSON.stringify((await memory.load(documentId))!.doc)).toContain("last Start");
 });
 
 it("a reader's text is never editable, not even while it first shows", async () => {
   const documents = { load: async () => ({ doc: starter, version: "1", isReadOnly: true }), save: () => Promise.reject(new Error("no saves")) };
-  const readOnlyWhenShown: boolean[] = [];
+  const lockedWhenShown: boolean[] = [];
   const setController = vi.spyOn(element, "controller", "set");
   setController.mockImplementation(function (this: MolatEditor, controller) {
-    readOnlyWhenShown.push(this.readOnly);
+    lockedWhenShown.push(this.isLocked);
     setController.mockRestore();
     this.controller = controller;
   });
   await connect({ identity: ada, documents });
-  expect(readOnlyWhenShown).toEqual([true]);
+  expect(lockedWhenShown).toEqual([true]);
   expect(element.querySelector("[role=textbox]")!.getAttribute("aria-readonly")).toBe("true");
 });
 
@@ -137,7 +254,7 @@ it("of two documents asked for at once, shows the one asked for last, and closin
 it("shows someone's name when they move or type, not when this person's edit moves them, whichever order the two are heard in", async () => {
   const memory = createMemoryBackend();
   const connected = await connect(memory.backend(ada));
-  const grace = await openCollaborative(memory.backend({ actor: { kind: "user", id: "grace" } }), documentId);
+  const grace = await openRealtime(memory.backend({ actor: { kind: "user", id: "grace" } }), documentId);
   try {
     const peer = () => element.querySelector(".molat-peer")!;
     const forget = () => peer().removeAttribute("data-named");
@@ -193,7 +310,7 @@ it("leaves the element as it was when the document can't be opened", async () =>
 it("gives the element the other people here, with their caret and selection, until it is closed", async () => {
   const memory = createMemoryBackend();
   const connected = await connect(memory.backend(ada));
-  const grace = await openCollaborative(memory.backend({ actor: { kind: "user", id: "grace" } }), documentId);
+  const grace = await openRealtime(memory.backend({ actor: { kind: "user", id: "grace" } }), documentId);
   try {
     const select = (selection: Selection) => grace.editor.apply({ ops: [], actor: grace.editor.actor, selectionAfter: selection });
     const at = (offset: number) => ({ blockId: "p", offset });
@@ -221,4 +338,17 @@ it("gives the element the other people here, with their caret and selection, unt
     await grace.close();
   }
   await vi.waitFor(() => expect(element.peers).toEqual([]));
+});
+
+it("closing a document that is only in this browser rejects when the browser couldn't keep the last edit", async () => {
+  const connected = await connect({ identity: ada });
+  const add = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw new DOMException("no room", "QuotaExceededError");
+  });
+  try {
+    type(connected.editor, "lost ");
+    await expect(connected.close()).rejects.toMatchObject({ name: "DocumentError", code: "storage-full", isKeptInBrowser: false });
+  } finally {
+    add.mockRestore();
+  }
 });

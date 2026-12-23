@@ -11,11 +11,16 @@
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { createMolatBackend } from "@molat/backend-molat"; // or a Backend of your own
-import { connectBackend } from "@molat/sync/backend";
+import { connectBackend, type DocumentError } from "@molat/sync/backend";
 
 const backend = createMolatBackend({ url: "wss://collab.example.com", identity: { actor: { kind: "user", id: user.id }, token: fetchMolatToken } });
 const opened = await connectBackend(backend, "my-document", document.querySelector("molat-editor")!);
 document.querySelector("molat-toolbar")!.controller = opened.editor;
+
+// Before your app shows something else:
+await opened.close().catch((error: DocumentError) => {
+  if (!error.isKeptInBrowser) warnThatEditsAreLost(error.code);
+});
 ```
 
 To try it with no server at all, use `import type { Backend } from "@molat/backend"` and `const backend: Backend = { identity: { actor: { kind: "user", id: "me" } } }`: the document is then kept in this browser.
@@ -30,12 +35,12 @@ To try it with no server at all, use `import type { Backend } from "@molat/backe
 
 With each of them:
 
-- **Read-only.** `<molat-editor>` is read-only while the backend takes no edits from this user, also when that changes while the document is open. Afterwards `readOnly` is what your page had set. `opened.isReadOnly` says it too.
+- **Read-only.** Nobody can type while the backend takes no edits from them (`opened.isReadOnly`), also when that changes while the document is open. Until the backend answers, what it said the last time in this browser counts, so someone who could edit can still edit offline, and a reader can't. `readOnly` on `<molat-editor>` stays yours: `true` always makes it read-only, and `false` never opens a document the person may not edit.
 - **Images** are uploaded to `backend.assets`, if it has one.
 - **Other parts of the page** (the toolbar, the menus, the panels) take `opened.editor` as their `controller`. Comments, suggestion details, link previews and AI are not connected by this call.
 - **A new document** starts as an empty paragraph. Pass `{ starter }` for other content, and give its blocks fixed ids: two people who open a new document at the same moment then get it once, not twice.
-- **It rejects** with the backend's [`BackendError`](errors.md) when the document can't be opened, and leaves the element as it was. Offer to try again, or to sign in. In realtime, a document this browser has a copy of opens offline.
-- **Closing.** `await opened.close()` before you leave the document inside your app. It keeps or saves the last edit and empties the element.
+- **It rejects** with a `DocumentError` when the document can't be opened, and leaves the element as it was. Offer to try again, or to sign in, by its [`code`](#errors). In realtime, a document this browser has a copy of opens offline.
+- **Closing.** `await opened.close()` before you leave the document inside your app. It empties the element, then keeps or saves the last edit. When that fails, or isn't done after about 10 seconds, it rejects with a `DocumentError`. `isKeptInBrowser` says whether the edits are safe in this browser: they are saved when the document is opened here again. When they aren't, `opened.editor.doc` still has the text.
 - **Another document in the same element.** Close the first, then call `connectBackend` again. If two calls overlap, the element shows the document asked for last.
 
 In React, open it in an effect:
@@ -44,9 +49,27 @@ In React, open it in an effect:
 useEffect(() => {
   const opening = connectBackend(backend, documentId, ref.current!);
   opening.catch(showError);
-  return () => void opening.then((opened) => opened.close(), () => {});
+  return () => void opening.then((opened) => opened.close().catch(showError), () => {});
 }, [backend, documentId]);
 ```
+
+`showError` gets a `DocumentError` both times. One from `close()` with `isKeptInBrowser` can say "Your last edits are kept in this browser and will be saved when you open the document again".
+
+## Errors
+
+`opened.error`, and what `connectBackend` and `close()` reject with, is a `DocumentError` for every kind of document. Its `code` says what to do; the backend's own [`BackendError`](errors.md) is its `cause`.
+
+| `code` | What it means |
+|---|---|
+| `offline` | The backend can't be reached or can't answer now. An open document tries again by itself. |
+| `unauthorized` | Sign in again. |
+| `no-access` | This user may not open the document. |
+| `read-only` | This user may read it but not change it. Edits made before that was known wait in this browser or page. |
+| `not-found` | It doesn't exist, or nobody has written to it yet and this user may not. |
+| `conflict` | Someone else saved first, and your backend has no `create` to keep this version as a draft. |
+| `document-too-large` | The backend doesn't take a document or change of this size. |
+| `refused` | The backend, or the browser, can't use the document or the change. `message` says why. |
+| `storage-full`, `storage-unavailable`, `local-copy-unreadable`, `local-copy-cleared` | This browser can't keep the document, or its copy can't be used. |
 
 ## Realtime
 
@@ -57,7 +80,7 @@ if (opened.kind === "realtime") {
 }
 ```
 
-- **Lost access.** Over SSE the server states the access only when it connects, so until then a refused edit shows as `opened.error` with the code `read-only`. Edits made after that wait in this browser, and are sent if the access comes back.
+- **Lost access.** Edits that weren't sent yet wait in this browser, and `opened.error` is `read-only`. They are sent if the access comes back. A backend that states the access only when it connects (over SSE) shows it by refusing an edit: the editor locks then, and the edit is tried again every 30 seconds.
 - **Carets and selections** of the others are drawn in `<molat-editor>`, in each person's colour. Their name shows when they move or type, and under the mouse. It needs `@molat/elements/styles.css`. Someone who selects more blocks than fit in a presence state (`maxPresenceStateBytes`) is in the list without a caret.
 - **Sign-out.** The copy stays in IndexedDB, in a database per user (`molat-user-<actor id>`). After `close()`, delete it with `clearLocalCopy({ documentId }, { databaseName })` from `@molat/offline`, or the edits stay readable on that computer. It refuses with `pending-changes` while there are edits the backend doesn't have: ask the user, then pass `force: true` to lose them.
 - **Trust.** The backend relays bytes it doesn't read, so people who may edit a document trust each other's clients. A server that can run JavaScript should check each update with `isSafePeerUpdate` from `@molat/sync` before it stores it.
@@ -76,21 +99,20 @@ if (opened.kind === "saved") {
 }
 ```
 
-`close()` tries to save what isn't saved yet. If that fails the edits are lost, so to ask the user first:
+To ask the user before leaving, instead of keeping the edits in this browser:
 
 ```ts
 await opened.save();
-if (opened.status === "saved" || (await askToLoseEdits(opened.error))) await opened.close();
+if (opened.status !== "saved" && (await askToLoseEdits(opened.error))) await opened.discard();
+if (opened.status === "saved") await opened.close();
 ```
 
-When someone else saved first, their version stays, and this one is kept as a new document (`draftId`) that further edits go to. Let the user choose: open the document again to see theirs, or call `opened.replaceTheirs()`. A store without `create` can't keep a draft (`draftId` is null), so the version is only in the page until the user chooses.
+When someone else saved first, their version stays, and this one is kept as a new document (`draftId`) that further edits go to. Let the user choose: close the document and open it again to see theirs, or call `opened.replaceTheirs()`. A store without `create` can't keep a draft (`draftId` is null), so the version stays in the page, and in this browser after `close()`, until the user chooses. To show theirs then, call `opened.discard()` before you close.
+
+Edits kept in this browser are in the same database as a realtime copy (`molat-user-<actor id>`), so on sign-out delete them with `clearLocalCopy("all", { databaseName })`, as [for realtime](#realtime).
 
 ## No server
 
 Everyone who uses this browser profile sees the same document. `opened.error` is set when the browser can't keep it, for example when it has no room left.
-
-## Without `<molat-editor>`
-
-`openCollaborative`, `openSaved` and `openLocal`, from the same import, open a document one way each and give you its `editor`. Show it as you like, and make it read-only from `isReadOnly`, also when `onChange` says that changed. To draw the others' carets, set `peers` of a `<molat-editor>` to the document's `peers`, on `onChange` and when the editor changes.
 
 A whole page built on `connectBackend` is in [`examples/backends/editor`](../../examples/backends/editor/README.md).

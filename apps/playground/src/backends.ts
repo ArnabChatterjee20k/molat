@@ -1,12 +1,13 @@
 // <molat-editor> on each example backend in examples/backends, on the page examples/backends/editor describes.
 // ?backend=local works by itself. The others need their server, which e2e/backends.spec.ts starts.
-import type { Backend, Identity } from "@molat/backend";
+import { isBackendError, type Backend, type Identity } from "@molat/backend";
 import { createMolatBackend } from "@molat/backend-molat";
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { Doc } from "@molat/engine";
 import { createAppwriteBackend } from "@molat/example-backend-appwrite";
-import { openPage, type DocumentPage } from "@molat/example-backend-editor";
+import { openPage } from "@molat/example-backend-editor";
+import { openGitHubPage, type GitHubPage } from "@molat/example-backend-github";
 import { createRestDocumentStore } from "@molat/example-backend-rest";
 import { createSsePresenceChannel, createSseUpdateChannel } from "@molat/example-backend-rest-sse";
 import type { InputMode } from "@molat/view";
@@ -28,7 +29,7 @@ const identity: Identity = { actor: { kind: "user", id: user }, token: async () 
 const starter: Doc = { blocks: [{ id: "start", type: "paragraph", content: [{ text: "Start" }] }] };
 
 const byId = (id: string): HTMLElement => document.getElementById(id)!;
-const page: DocumentPage = {
+const page: GitHubPage = {
   editor: document.querySelector("molat-editor")!,
   toolbar: document.querySelector("molat-toolbar")!,
   syncStatus: document.querySelector("molat-sync-status")!,
@@ -38,6 +39,7 @@ const page: DocumentPage = {
   conflictText: byId("conflict-text"),
   openTheirs: byId("open-theirs"),
   replaceTheirs: byId("replace-theirs"),
+  history: document.querySelector("molat-history-panel")!,
 };
 
 function backendOf(kind: string): Backend {
@@ -60,9 +62,47 @@ function backendOf(kind: string): Backend {
   return { identity };
 }
 
+/** Where the tab keeps the GitHub token. No other backend on this page reads it. */
+const gitHubTokenKey = "github-token";
+
+/** ?endpoint= for the GitHub mode. The token goes there, so it may only be a path of this page's own server. */
+function gitHubEndpoint(): string | null {
+  const endpoint = query.get("endpoint");
+  if (endpoint === null) return null;
+  const url = new URL(endpoint, location.href);
+  if (url.origin !== location.origin) throw new Error("the endpoint must be on this page's own server");
+  return url.origin + url.pathname;
+}
+
+/** A file of ?owner= and ?repo=, on ?branch= (main) below ?folder=. With ?endpoint=, a test's GitHub answers instead of api.github.com. */
+async function openRepository(): ReturnType<typeof openGitHubPage> {
+  const endpoint = gitHubEndpoint();
+  const token = sessionStorage.getItem(gitHubTokenKey) ?? prompt("A GitHub token with Contents read and write on this repository. It stays in this tab.");
+  if (!token) throw new Error("this page needs a GitHub token: reload it to enter one");
+  const repository = {
+    owner: query.get("owner")!,
+    repo: query.get("repo")!,
+    branch: query.get("branch") ?? "main",
+    folder: query.get("folder") ?? "",
+    token,
+    actor: identity.actor,
+    ...(endpoint ? { fetch: (url: unknown, init?: RequestInit) => fetch(String(url).replace("https://api.github.com", endpoint), init) } : {}),
+  };
+  try {
+    const opened = await openGitHubPage(repository, documentId, page, { starter, ...(endpoint ? { saveAfterMs: 200 } : {}) });
+    // Kept only once it has worked, so a mistyped one is asked for again.
+    sessionStorage.setItem(gitHubTokenKey, token);
+    return opened;
+  } catch (error) {
+    if (isBackendError(error) && error.kind === "unauthorized") sessionStorage.removeItem(gitHubTokenKey);
+    throw error;
+  }
+}
+
 page.editor.viewOptions = { input };
 document.getElementById("backend")!.textContent = kind;
-openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 }).then(
+const opening = kind === "github" ? openRepository() : openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 });
+opening.then(
   (opened) => void (window.closeDocument = () => opened.close()),
   (error: unknown) => void (page.status.textContent = `error: ${error instanceof Error ? error.message : String(error)}`),
 );

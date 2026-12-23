@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 // A large document's first render draws only the blocks near the viewport (#515): the rest wait behind
 // placeholders until they come near the viewport or something needs their DOM.
-import type { Block, Doc } from "@molat/engine";
+import type { Block, Doc, Operation } from "@molat/engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { mountView, type EditorView } from "../src/index.ts";
-import { DEFERRED_ATTR, estimatedHeight } from "../src/render.ts";
+import { BlockTree, DEFERRED_ATTR, defaultAtomRenderers, defaultBlockRenderers, defaultMarkRenderers, estimatedHeight } from "../src/render.ts";
+import { SelectionMapping } from "../src/selection.ts";
 import { createTestEditor } from "./editor.ts";
 
 const BLOCK_COUNT = 3000;
@@ -377,6 +379,38 @@ describe("reading and editing across undrawn blocks", () => {
     expect(drawnIds(el)).toEqual(ids);
   });
 
+  it("reads each placeholder as its own blocks after blocks above all of them are added and removed", () => {
+    const { el, controller, view } = mount(words(BLOCK_COUNT));
+    const held = placeholders(el);
+    const added: Block[] = ["n1", "n2", "n3"].map((id) => ({ id, type: "paragraph", content: [{ text: id }] }));
+    const edits: Operation[][] = [added.map((block, index) => ({ type: "insert_block", parentId: null, index, block })), ["n1", "n2", "n3", "p1"].map((blockId) => ({ type: "remove_block", blockId }))];
+    for (const ops of edits) {
+      expect(controller.apply({ ops, actor: controller.actor }).ok).toBe(true);
+      expect(placeholders(el)).toEqual(held);
+      for (const placeholder of held) expect(view.pointFromDOM(placeholder, 0)).toEqual({ blockId: placeholder.getAttribute(DEFERRED_ATTR), offset: 0 });
+      document.getSelection()!.setBaseAndExtent(el, 0, el, el.childNodes.length);
+      expect(view.selectionFromDOM()).toEqual({ kind: "blocks", blockIds: controller.doc.blocks.map((block) => block.id) });
+    }
+  });
+
+  it("reads a block selection of 100,000 blocks across thousands of placeholders in linear time", () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const { blocks } = words(100_000);
+    const tree = new BlockTree(root, { blocks: defaultBlockRenderers, marks: defaultMarkRenderers, atoms: defaultAtomRenderers }, undefined);
+    // One block in ten is drawn, as after reading here and there, so each run between has its own placeholder.
+    tree.defer(blocks.filter((_, i) => i % 10 !== 0).map((block) => block.id));
+    tree.update(blocks);
+    expect(placeholders(root)).toHaveLength(10_000);
+    const mapping = new SelectionMapping(root, tree);
+    document.getSelection()!.setBaseAndExtent(root, 0, root, root.childNodes.length);
+    const read = () => mapping.selectionFromDOM();
+    read();
+    const { ms, value } = timeFastest(read);
+    expect(value).toEqual({ kind: "blocks", blockIds: blocks.map((block) => block.id) });
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
   it("draws undrawn images for a copy in a document with no window, so they don't start loading", () => {
     const blocks = [...words(BLOCK_COUNT).blocks];
     blocks[1499] = { id: "img", type: "image", attrs: { src: "https://example.test/a.png", alt: "" } };
@@ -421,7 +455,11 @@ describe("reading and editing across undrawn blocks", () => {
     el.focus();
     expect(placeholders(el).length).toBeGreaterThan(0);
     // The caret is put in the cell, and Mod+A comes before the selectionchange that would report it.
+    // A browser sends that event later; happy-dom sends it at once, so it is kept from the view.
+    const before = controller.selection;
+    window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
     document.getSelection()!.setBaseAndExtent(textNodeOf(el, "pa"), 1, textNodeOf(el, "pa"), 1);
+    expect(controller.selection).toEqual(before);
     const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true, cancelable: true });
     el.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);

@@ -12,6 +12,8 @@ export type SyncStatusErrorCode =
   | "read-only"
   | "unauthorized"
   | "invalid-token"
+  | "no-access"
+  | "not-found"
   | "refused"
   | "document-too-large"
   | "local-copy-unreadable"
@@ -58,6 +60,8 @@ const errorDetails = new Map<string, string>([
   ["read-only", "Read only, the server does not accept your edits"],
   ["unauthorized", "Signed out, sign in again to sync"],
   ["invalid-token", "Can't connect, the access token is not valid"],
+  ["no-access", "You don't have access to this document"],
+  ["not-found", "This document no longer exists"],
   ["refused", "The server refused this device"],
   ["document-too-large", "Too large to sync, changes are kept on this device"],
   ["local-copy-unreadable", "The copy saved on this device can't be read"],

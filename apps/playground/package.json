@@ -21,6 +21,7 @@
     "@molat/engine": "*",
     "@molat/example-backend-appwrite": "*",
     "@molat/example-backend-editor": "*",
+    "@molat/example-backend-github": "*",
     "@molat/example-backend-rest": "*",
     "@molat/example-backend-rest-sse": "*",
     "@molat/offline": "*",
