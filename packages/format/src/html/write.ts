@@ -1,16 +1,17 @@
 import { resolveChartSources } from "@molat/charts";
-import { isTextRun, withoutFormerPlaces, withSuggestionsResolved } from "@molat/engine";
+import { isTextRun, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, SuggestionsMode } from "@molat/engine";
+import { writtenSuggestion } from "../block-suggestion.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
 import { checkedRendition } from "./rendition.ts";
-import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
+import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, jsonAttribute, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
 export interface HtmlWriteOptions {
   /**
    * Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected,
-   * "accepted" as if all were accepted. "markup" writes blocks where they are now, whatever is suggested for them, and keeps both texts in
-   * `<ins data-suggestion>` and `<del data-suggestion>`, which `fromHTML` reads back with `keepReviewMarks`.
+   * "accepted" as if all were accepted. "markup" keeps both texts, in
+   * `<ins data-suggestion>` and `<del data-suggestion>`, and every block where it is now with what is suggested for it in `data-block-suggestion`, which `fromHTML` reads back with `keepReviewMarks`.
    */
   readonly suggestions?: SuggestionsMode;
   /**
@@ -21,12 +22,12 @@ export interface HtmlWriteOptions {
   readonly blocks?: readonly BlockDefinition[];
 }
 
-/** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly, comment anchors and (with "markup") suggested text only with `keepReviewMarks`. A chart that follows a table is written with the table's data as it is now. */
+/** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly, comment anchors and (with "markup") suggestions only with `keepReviewMarks`. A chart that follows a table is written with the table's data as it is now. */
 export function toHTML(doc: Doc, options: HtmlWriteOptions = {}): string {
   const customBlocks = new Map((options.blocks ?? []).filter((definition) => definition.toHTML !== undefined && definition.spec.kind === "atom").map((definition) => [definition.type, definition]));
   const suggestions = options.suggestions ?? "original";
-  const settled = suggestions === "markup" ? withoutFormerPlaces(doc) : withSuggestionsResolved(doc, suggestions);
-  return withSafeUrls(resolveChartSources(settled).blocks).map((block) => writeBlock(block, undefined, undefined, customBlocks)).join("");
+  const settled = suggestions === "markup" ? doc : withSuggestionsResolved(doc, suggestions);
+  return withSafeUrls(resolveChartSources(settled).blocks).map((block) => writeBlock(block, undefined, undefined, { customBlocks, writesSuggestions: suggestions === "markup" })).join("");
 }
 
 /** What a custom block's `toHTML` gives for the block, or null when it gives nothing the writer may keep. */
@@ -57,6 +58,18 @@ function unknownTagIn(parentType: string | undefined, isText: boolean): string {
     default:
       return isText ? "p" : "div";
   }
+}
+
+/** What holds for every block of one write. */
+interface WriteContext {
+  readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
+  /** Whether pending suggestions on blocks are written. */
+  readonly writesSuggestions: boolean;
+}
+
+function suggestionAttribute(block: Block, { writesSuggestions }: WriteContext): string {
+  const suggestion = writesSuggestions ? writtenSuggestion(block) : undefined;
+  return suggestion ? jsonAttribute("data-block-suggestion", suggestion as unknown as Attrs) : "";
 }
 
 /** What a table passes down to its rows and their cells. */
@@ -163,7 +176,7 @@ function elementOf(block: Block, parentType: string | undefined, table?: TableCo
   return { tag, attributes: ` data-type="${escapeHtmlAttr(type)}"${shape}`, rest: (block.attrs ?? {}) as Attrs };
 }
 
-function writeBlock(block: Block, parentType: string | undefined, table: TableContext | undefined, customBlocks: ReadonlyMap<string, BlockDefinition>): string {
+function writeBlock(block: Block, parentType: string | undefined, table: TableContext | undefined, context: WriteContext): string {
   if (block.type === "code_block" && block.content?.every(isTextRun) && (block.attrs?.language === undefined || typeof block.attrs.language === "string" || block.attrs.language === null)) {
     const { language, ...rest } = block.attrs ?? {};
     const code = block.content.map((run) => (run as { text: string }).text).join("");
@@ -172,17 +185,17 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
     const body = escapeHtmlText(code.startsWith("\n") ? `\n${code}` : code);
     const isPlain = block.content.every((run) => !run.marks?.length && !hasAttrs(run.extra));
     if (isPlain && !/\s/.test(typeof language === "string" ? language : "")) {
-      return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}><code${codeClass}>${body}</code></pre>`;
+      return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}><code${codeClass}>${body}</code></pre>`;
     }
   }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
-  const rendition = renditionOf(customBlocks.get(block.type), block);
-  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}>`;
+  const rendition = renditionOf(context.customBlocks.get(block.type), block);
+  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}${suggestionAttribute(block, context)}>`;
   if (tag === "img" || tag === "hr" || tag === "col") return open;
   let inner = rendition ?? "";
   if (block.content) inner = writeInlineHtml(block.content);
-  else if (block.type === "table" && block.children) inner = writeTableChildren(block.children, customBlocks);
-  else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type, block.type === "table_row" ? table : undefined, customBlocks)).join("");
+  else if (block.type === "table" && block.children) inner = writeTableChildren(block.children, context);
+  else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type, block.type === "table_row" ? table : undefined, context)).join("");
   if (block.type === "task_item") inner = `<input type="checkbox" disabled${block.attrs?.checked === true ? " checked" : ""}>${inner}`;
   return `${open}${inner}</${tag}>`;
 }
@@ -192,7 +205,7 @@ function writeBlock(block: Block, parentType: string | undefined, table: TableCo
  * row in a `<thead>`. Every row says whether it is a header row in its own attrs, so the groups
  * are for HTML readers; toHTML's reader takes the table as the children are ordered.
  */
-function writeTableChildren(children: readonly Block[], customBlocks: ReadonlyMap<string, BlockDefinition>): string {
+function writeTableChildren(children: readonly Block[], context: WriteContext): string {
   const columns = new Map<BlockId, Block>();
   for (const child of children) if (child.type === "table_column") columns.set(child.id, child);
   let out = "";
@@ -213,7 +226,7 @@ function writeTableChildren(children: readonly Block[], customBlocks: ReadonlyMa
       group = wanted;
     }
     if (child.type === "table_row" && !isHeaderRow) canHead = false;
-    out += writeBlock(child, "table", { columns, isHeaderRow }, customBlocks);
+    out += writeBlock(child, "table", { columns, isHeaderRow }, context);
   }
   closeGroup();
   return out;

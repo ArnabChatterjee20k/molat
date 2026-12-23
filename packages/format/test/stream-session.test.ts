@@ -1,4 +1,4 @@
-import { createEditor, defaultSchema, findSuggestions, validateDoc } from "@molat/engine";
+import { createEditor, defaultSchema, findBlockSuggestions, findSuggestions, validateDoc } from "@molat/engine";
 import type { Actor, Block, Doc, Editor, Selection } from "@molat/engine";
 import { describe, expect, test } from "vitest";
 import { fromMarkdown, startStreamSession } from "../src/index.ts";
@@ -219,11 +219,12 @@ describe("a stream session in suggestion mode", () => {
     expect(session.finish().ok).toBe(true);
     assertValid(editor);
     expect(session.state).toBe("finished");
-    const suggestions = findSuggestions(editor.doc);
-    expect(suggestions).toHaveLength(1);
+    const suggestions = findBlockSuggestions(editor.doc);
+    expect(suggestions.map(({ kind, blockId }) => [kind, blockId])).toEqual(session.blockIds.map((id) => ["insert", id]));
+    expect(new Set(suggestions.map(({ suggestion }) => suggestion)).size).toBe(1);
     expect(suggestions[0]!.author).toEqual(editor.actor);
-    expect(suggestions[0]!.insertions.length).toBeGreaterThanOrEqual(4);
-    expect(suggestions[0]!.deletions).toEqual([]);
+    // The text is new with its block, so it has no marks of its own.
+    expect(findSuggestions(editor.doc)).toEqual([]);
   });
 
   test("with asSuggestion the agent is the author, even when the editor is not suggesting", () => {
@@ -231,10 +232,22 @@ describe("a stream session in suggestion mode", () => {
     const session = start(editor, { asSuggestion: { author: agent } });
     expect(session.push("One\n\nTwo\n\n").ok).toBe(true);
     assertValid(editor);
-    const [suggestion] = findSuggestions(editor.doc);
-    expect(suggestion!.author).toEqual(agent);
-    expect(suggestion!.insertions.map((range) => range.blockId)).toEqual(session.blockIds);
+    const suggestions = findBlockSuggestions(editor.doc);
+    expect(suggestions.map(({ blockId, author }) => [blockId, author])).toEqual(session.blockIds.map((id) => [id, agent]));
     expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
+  });
+
+  test("accepting the answer keeps its blocks, and rejecting it leaves nothing of it", () => {
+    for (const [command, texts] of [["acceptSuggestion", ["Before", "One", "", "After"]], ["rejectSuggestion", ["Before", "After"]]] as const) {
+      const { editor, original } = setup();
+      const session = start(editor, { asSuggestion: { author: agent } });
+      session.push("One\n\n- two\n- three\n\n");
+      session.finish();
+      expect(editor.run(command, { suggestion: findBlockSuggestions(editor.doc)[0]!.suggestion }).ok).toBe(true);
+      expect(editor.doc.blocks.map(textOf)).toEqual(texts);
+      expect(findBlockSuggestions(editor.doc)).toEqual([]);
+      if (command === "rejectSuggestion") expect(editor.doc).toEqual(original);
+    }
   });
 
   test("cancel removes the blocks directly, not as a suggestion", () => {
@@ -243,7 +256,7 @@ describe("a stream session in suggestion mode", () => {
       editor.run("setSuggesting", { on: true });
       const session = start(editor, asSuggestion ? { asSuggestion } : {});
       session.push("One\n\nTwo\n\n");
-      expect(findSuggestions(editor.doc)).toHaveLength(1);
+      expect(findBlockSuggestions(editor.doc)).not.toHaveLength(0);
       expect(session.cancel().ok).toBe(true);
       expect(editor.doc).toEqual(original);
       expect(session.state).toBe("cancelled");
@@ -258,9 +271,9 @@ describe("a stream session in suggestion mode", () => {
       if (isSuggestingEditor) editor.run("setSuggesting", { on: true });
       const session = start(editor, { asSuggestion: { author: agent } });
       session.push("One\n\nTwo\n\n");
-      expect(findSuggestions(editor.doc)).toHaveLength(1);
+      expect(findBlockSuggestions(editor.doc)).not.toHaveLength(0);
       expect(session.cancel().ok).toBe(true);
-      expect(findSuggestions(editor.doc)).toHaveLength(0);
+      expect(findBlockSuggestions(editor.doc)).toHaveLength(0);
       expect(editor.doc.blocks.map(textOf)).toEqual(["Before!", "After"]);
       editor.run("setSuggesting", { on: false });
       editor.run("undo");
@@ -276,7 +289,7 @@ describe("a stream session in suggestion mode", () => {
     const session = start(editor, { actor: agent });
     session.push("One\n\nTwo\n\n");
     assertValid(editor);
-    expect(findSuggestions(editor.doc)).toHaveLength(0);
+    expect(findBlockSuggestions(editor.doc)).toHaveLength(0);
     expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
     editor.run("undo");
     expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
@@ -288,10 +301,10 @@ describe("a stream session in suggestion mode", () => {
     const { editor, original } = setup();
     const session = start(editor);
     session.push("Plain\n\n");
-    expect(findSuggestions(editor.doc)).toHaveLength(0);
+    expect(findBlockSuggestions(editor.doc)).toHaveLength(0);
     editor.run("setSuggesting", { on: true });
     session.push("Suggested\n\n");
-    expect(findSuggestions(editor.doc)).toHaveLength(1);
+    expect(findBlockSuggestions(editor.doc)).not.toHaveLength(0);
     editor.run("setSuggesting", { on: false });
     session.push("Plain again\n\n");
     assertValid(editor);

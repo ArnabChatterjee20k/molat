@@ -1,4 +1,4 @@
-import { createSchema, createState, runAgentEdit, undo, type Actor, type Block, type Doc, type EditorState, type Result } from "@molat/engine";
+import { createSchema, createState, readDoc, runAgentEdit, undo, type Actor, type Block, type BlockSuggestion, type Doc, type EditorState, type Result } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { maxSlideIds, planSlideUpdate, readSlide, slidesOutline, withSpeakerNotes } from "../src/index.ts";
@@ -313,15 +313,68 @@ describe("worst-case input", () => {
   });
 });
 
-it("replaces the body of a slide whose quote or list lost a block to a pending move (#543)", () => {
+describe("a deck with pending suggestions", () => {
   const author: Actor = { kind: "user", id: "u1" };
-  const spot: Block = { id: "s", type: "paragraph", content: [], suggestion: { kind: "remove", suggestion: "s1", author, moved: "m" } };
-  const moved: Block = { ...p("m"), suggestion: { kind: "move", suggestion: "s1", author, from: "s" } };
-  for (const container of [
-    { id: "c", type: "blockquote", children: [p("k"), spot] },
-    { id: "c", type: "bullet_list", children: [{ id: "ci", type: "list_item", children: [p("k"), spot] }] },
-  ] satisfies Block[]) {
-    const after = update(stateOf(h("a", 1), container, hr("r"), moved), 0, { body: [p("nb", "New body")] });
-    expect(value(readSlide(after.doc, { index: 0 })).body.map((block) => block.text), container.type).toEqual(["New body"]);
-  }
+  const suggestion = (kind: BlockSuggestion["kind"], more: Partial<BlockSuggestion> = {}): BlockSuggestion => ({ kind, suggestion: "s1", author, ...more });
+  const marked = (type: string, text: string) => ({ text, marks: [{ type, attrs: { suggestion: "s2", author } }] }) as unknown as NonNullable<Block["content"]>[number];
+
+  it("is the deck without them, and says which slides have some", () => {
+    const state = stateOf(
+      h("a", 1),
+      { ...p("a1"), content: [{ text: "kept" }, marked("insertion", " new"), marked("deletion", " old")] },
+      { ...h("b", 1), suggestion: suggestion("insert") },
+      h("c", 1),
+      p("c1", "one "),
+      { ...p("c2", "line"), suggestion: suggestion("split", { from: "c1" }) },
+      h("d", 1),
+      p("d1"),
+    );
+    const outline = value(slidesOutline(state.doc));
+    expect(outline.slides.map(({ title, blockIds, hasSuggestions }) => [title, blockIds, hasSuggestions])).toEqual([
+      ["a", ["a", "a1"], true],
+      ["c", ["c", "c1"], true],
+      ["d", ["d", "d1"], undefined],
+    ]);
+    const first = value(readSlide(state.doc, { index: 0 }));
+    expect(first.body.map((block) => block.text)).toEqual(["kept old"]);
+    expect(first.slide.hasSuggestions).toBe(true);
+    const second = value(readSlide(state.doc, { index: 1 }));
+    expect(second.body.map((block) => block.text)).toEqual(["one line"]);
+    // Hashes and places are those of the stored blocks, so an edit made with them applies.
+    const stored = value(readDoc(state.doc, { blockIds: ["c1"] })).blocks[0]!;
+    expect(second.body[0]).toMatchObject({ hash: stored.hash, index: stored.index });
+    expect(value(readSlide(state.doc, { index: 2 })).slide).not.toHaveProperty("hasSuggestions");
+  });
+
+  it("updates what has no suggestions, and refuses to replace what has", () => {
+    const state = stateOf(h("a", 1), { ...p("a1"), suggestion: suggestion("remove") }, h("b", 1), { ...p("new"), suggestion: suggestion("insert", { suggestion: "s3" }) }, h("c", 1), p("c1"));
+    // Another title and another slide stay free to change.
+    expect(value(slidesOutline(update(state, 0, { title: "A" }).doc)).slides[0]!.title).toBe("A");
+    const after = update(state, 2, { body: [p("c2")] });
+    expect(ids(after.doc)).toEqual(["a", "a1", "b", "new", "c", "c2"]);
+    for (const index of [0, 1]) expect(errorCode(planSlideUpdate(state.doc, { index, body: [p("x")], expectedBlocks: {} }))).toBe("suggestions_pending");
+    const split = stateOf(h("a", 1, "Two "), { ...h("a2", 1, "halves"), suggestion: suggestion("split", { from: "a" }) });
+    expect(value(readSlide(split.doc, { index: 0 })).title!.text).toBe("Two halves");
+    expect(errorCode(planSlideUpdate(split.doc, { index: 0, title: "x", expectedBlocks: {} }))).toBe("suggestions_pending");
+  });
+
+  it("shows a moved block where it was, and gives no place for a title before a body moved away", () => {
+    const spot: Block = { id: "s", type: "paragraph", content: [], suggestion: suggestion("remove", { moved: "m" }) };
+    const moved: Block = { ...p("m"), suggestion: suggestion("move", { from: "s" }) };
+    const quoted = stateOf(h("a", 1), { id: "q", type: "blockquote", children: [p("k"), spot] }, hr("r"), moved, p("z"));
+    expect(value(slidesOutline(quoted.doc)).slides.map((slide) => slide.bodyBlockIds)).toEqual([["q"], ["z"]]);
+    expect(value(readSlide(quoted.doc, { index: 0 })).body[0]!.children).toEqual(["k", "m"]);
+    expect(errorCode(planSlideUpdate(quoted.doc, { index: 0, body: [p("nb")], expectedBlocks: {} }))).toBe("suggestions_pending");
+    const away = stateOf(spot, h("a", 1), { id: "q", type: "blockquote", children: [p("k"), moved] });
+    expect(errorCode(planSlideUpdate(away.doc, { index: 0, title: "x", expectedBlocks: {} }))).toBe("suggestions_pending");
+  });
+
+  it("outlines, reads and plans against 8,000 suggested blocks within the time budget", () => {
+    const { doc } = stateOf(...Array.from({ length: 4000 }, (_, i) => [h(`h${i}`, 1), { ...p(`p${i}`), suggestion: suggestion("insert", { suggestion: `i${i}` }) }, { ...p(`q${i}`), suggestion: suggestion("set", { suggestion: `t${i}`, previous: { blockType: "heading", attrs: { level: 2 } } }) }]).flat());
+    const calls = [() => slidesOutline(doc), () => readSlide(doc, { index: 2000 }), () => planSlideUpdate(doc, { index: 2000, title: "x", expectedBlocks: {} })];
+    for (const call of calls) {
+      expect((call as () => Result<unknown>)().ok).toBe(true);
+      expect(timeFastest(call).ms).toBeLessThan(timeBudgetMs());
+    }
+  });
 });

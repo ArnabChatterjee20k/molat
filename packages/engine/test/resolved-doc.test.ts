@@ -1,8 +1,11 @@
 // The document with every suggestion settled, for exports (#541). That it equals what the editor's accept and reject
 // give is checked on random documents in suggested-and-direct.property.test.ts; here are the documents an editor doesn't make.
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { withSuggestionsResolved } from "../src/index.ts";
+import { createEditor, findBlockSuggestions, withSuggestionsResolved } from "../src/index.ts";
 import type { Block, BlockSuggestion, Doc } from "../src/index.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { handmadeSuggestedDocs } from "../../../test-support/handmade-suggestions.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
 const author = { kind: "user", id: "ann" } as const;
@@ -73,5 +76,38 @@ describe("withSuggestionsResolved", () => {
         expect(timeFastest(settle).ms).toBeLessThan(timeBudgetMs());
       }
     }
+  });
+});
+
+describe("suggestions that can't be resolved as they are", () => {
+  it("takes a split off itself as a split off nothing, in an export and in the editor", () => {
+    const doc: Doc = { blocks: [p("x"), p("y", { suggestion: suggestion("split", { from: "y" }) }), p("z", { suggestion: suggestion("insert", { suggestion: "s2" }) })] };
+    expect(withSuggestionsResolved(doc, "original")).toEqual({ blocks: [p("x"), p("y")] });
+    const editor = createEditor({ doc });
+    expect(editor.run("rejectSuggestion", { suggestion: "s1" })).toMatchObject({ ok: true });
+    expect(editor.doc.blocks.slice(0, 2)).toEqual([p("x"), p("y")]);
+  });
+
+  it.each(["remove", "set"] as const)("rejects a new list whose item, itself suggested to %s, holds a moved block without a former place", (kind) => {
+    const more = kind === "set" ? { previous: { blockType: "list_item" } } : {};
+    const item: Block = { id: "i", type: "list_item", suggestion: suggestion(kind, more), children: [p("m", { suggestion: suggestion("move", { from: "gone" }) })] };
+    const doc: Doc = { blocks: [p("a"), { id: "l", type: "bullet_list", suggestion: suggestion("insert"), children: [item] }, p("b")] };
+    expect(withSuggestionsResolved(doc, "original")).toEqual({ blocks: [p("a"), p("m"), p("b")] });
+    const editor = createEditor({ doc });
+    expect(editor.run("rejectSuggestion", { suggestion: "s1" })).toMatchObject({ ok: true });
+    expect(editor.doc).toEqual({ blocks: [p("a"), p("m"), p("b")] });
+  });
+
+  it("gives a document without suggestions for any document, and keeps the text nothing is suggested for", () => {
+    const textOf = (blocks: readonly Block[]): string => JSON.stringify(blocks);
+    const plainLines = (blocks: readonly Block[]): string[] => blocks.flatMap((block) => (block.suggestion ? [] : block.children ? plainLines(block.children) : block.content!.map((run) => (run as { text: string }).text)));
+    fc.assert(
+      fc.property(handmadeSuggestedDocs(), fc.constantFrom("original" as const, "accepted" as const), (doc, as) => {
+        const resolved = withSuggestionsResolved(doc, as);
+        expect(findBlockSuggestions(resolved)).toEqual([]);
+        for (const line of plainLines(doc.blocks)) expect(textOf(resolved.blocks)).toContain(line);
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });

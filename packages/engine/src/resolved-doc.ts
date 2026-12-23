@@ -1,6 +1,6 @@
 // The document as it would be with every pending suggestion rejected or accepted, for writers. The structure
 // is worked out by the same code that accepts and rejects in the editor, on a copy, so the two can't disagree.
-import { Abort } from "./command-draft.ts";
+import { Abort, step } from "./command-draft.ts";
 import { resolveBlockSuggestions } from "./commands.ts";
 import { createSchema } from "./create-schema.ts";
 import type { Schema } from "./create-schema.ts";
@@ -27,7 +27,8 @@ export type SuggestionsMode = "original" | "accepted" | "markup";
  * and so do comment anchors. Returns `doc` itself when nothing is suggested in it; never changes it.
  *
  * It needs no schema: a block type the default schema doesn't have is taken as the document shows it (text, a
- * container or an atom). Throws `too_deep` for a document with block suggestions that nests deeper than an editor holds.
+ * container or an atom). A suggestion that can't be resolved (a document put together by hand can hold one) is left
+ * out: its block stays where it is. Throws `too_deep` for a document with block suggestions that nests deeper than an editor holds.
  */
 export function withSuggestionsResolved(doc: Doc, as: Exclude<SuggestionsMode, "markup">): Doc {
   const settled = withTextSettled(doc, as === "accepted" ? DELETION_MARK : INSERTION_MARK);
@@ -40,7 +41,9 @@ export function withSuggestionsResolved(doc: Doc, as: Exclude<SuggestionsMode, "
   draft.origin = "remote";
   draft.isResolving = true;
   try {
-    resolveBlockSuggestions(draft, found, as === "accepted");
+    resolveBlockSuggestions(draft, found, as === "accepted", true);
+    // What a document put together by hand still suggests then has nothing left to resolve.
+    for (const { blockId } of findBlockSuggestions(draft.run.view.doc)) step(draft, { type: "set_block", blockId, suggestion: null });
   } catch (error) {
     if (error instanceof Abort) throw errorOf(error.error);
     throw error;
