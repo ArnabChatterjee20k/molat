@@ -218,6 +218,8 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   const rooms = new Map<string, PresenceRoom>();
   const documents = new Map<string, StoredDocument>();
   const threads = new Map<string, StoredThread>();
+  /** What `CommentStore.subscribe` registered: each sends its listener the threads of its document, called after a change to one of them. */
+  const threadSubscriptions = new Map<() => void, string>();
   const suggestionDetails = new Map<string, Map<string, SuggestionDetails>>();
   let threadCount = 0;
   let commentCount = 0;
@@ -661,6 +663,14 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     return structuredClone(thread);
   }
 
+  function threadsOf(documentId: string): CommentThread[] {
+    return [...threads.values()].filter((thread) => thread.documentId === documentId || has("thread-list-mixes-documents")).map(snapshot);
+  }
+
+  function threadsChanged(documentId: string): void {
+    for (const [report, subscribed] of [...threadSubscriptions]) if (subscribed === documentId) report();
+  }
+
   function checkLength(value: string, max: number, what: string): void {
     if (value.length > max) throw new BackendError("too-large", `${what} over ${max} characters`);
   }
@@ -678,7 +688,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         await tick();
         const refused = refusal(actor, documentId, "read");
         if (refused) throw refused;
-        return [...threads.values()].filter((thread) => thread.documentId === documentId || has("thread-list-mixes-documents")).map(snapshot);
+        return threadsOf(documentId);
       },
       async get(threadId) {
         await tick();
@@ -706,6 +716,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         checkBody(body);
         stored.comments.push(newComment(body));
         threads.set(id, stored);
+        threadsChanged(documentId);
         return snapshot(stored);
       },
       async reply(threadId, body) {
@@ -722,6 +733,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         const comment = newComment(body);
         if (has("thread-replies-newest-first")) thread.comments.unshift(comment);
         else thread.comments.push(comment);
+        threadsChanged(thread.documentId);
         return structuredClone(comment);
       },
       async resolve(threadId, isResolved) {
@@ -734,6 +746,15 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
           throw new BackendError("not-found", "no such thread");
         }
         thread.isResolved = isResolved;
+        threadsChanged(thread.documentId);
+      },
+      subscribe(documentId, listener) {
+        // Checked each time: someone who can't read the document hears nothing.
+        const report = () => {
+          if (!refusal(actor, documentId, "read")) listener(threadsOf(documentId));
+        };
+        threadSubscriptions.set(report, documentId);
+        return () => void threadSubscriptions.delete(report);
       },
     };
   }

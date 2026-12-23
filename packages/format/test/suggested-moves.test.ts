@@ -1,8 +1,9 @@
-// A block suggested to move is written once, where it is now: the empty block that keeps its former place never is (#543).
-import { createEditor } from "@molat/engine";
+// A block suggested to move is written once, where it was or where it is now. Only "markup" writes the empty block that
+// keeps its former place, so that reading it back gives the same document (#543, #541).
+import { createEditor, defaultSchemaSpec } from "@molat/engine";
 import type { Doc } from "@molat/engine";
 import { describe, expect, test } from "vitest";
-import { toHTML, toMarkdown } from "../src/index.ts";
+import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 
 const actor = { kind: "user", id: "u1" } as const;
 const text = (id: string) => ({ id, type: "paragraph", content: [{ text: id }] });
@@ -32,9 +33,16 @@ describe("a document with suggested moves", () => {
     expect(direct.blocks.map((block) => block.id)).toEqual(["d", "b", "c", "a", "e"]);
     expect(toMarkdown(doc)).toBe("a\n\n> b\n>\n> c\n\nd\n\ne\n");
     expect(toMarkdown(doc, { suggestions: "accepted" })).toBe("d\n\nb\n\nc\n\na\n\ne\n");
-    for (const suggestions of ["accepted", "markup"] as const) {
-      for (const ids of [true, false]) expect(toMarkdown(doc, { ids, suggestions })).toBe(toMarkdown(direct, { ids, suggestions }));
+    expect(toMarkdown(doc, { ids: true, suggestions: "accepted" })).toBe(toMarkdown(direct, { ids: true, suggestions: "accepted" }));
+    expect(toHTML(doc, { suggestions: "accepted" })).toBe(toHTML(direct));
+  });
+
+  test("reads back from markup as it was, and by default as if they were made", () => {
+    const doc = moved(true);
+    const direct = moved(false);
+    for (const [text, read] of [[toMarkdown(doc, { ids: true }), fromMarkdown], [toHTML(doc, { suggestions: "markup" }), fromHTML]] as const) {
+      expect(read(text, defaultSchemaSpec, { keepReviewMarks: true })).toEqual({ ok: true, value: doc });
+      expect(read(text, defaultSchemaSpec)).toEqual({ ok: true, value: direct });
     }
-    for (const suggestions of ["accepted", "markup"] as const) expect(toHTML(doc, { suggestions })).toBe(toHTML(direct));
   });
 });

@@ -23,6 +23,7 @@ export const defaultKeymap: Keymap = {
   "Shift-Mod-7": { command: "toggleList", args: { type: "ordered_list" } },
   "Shift-Mod-8": { command: "toggleList", args: { type: "bullet_list" } },
   "Shift-Mod-9": { command: "toggleList", args: { type: "task_list" } },
+  "Mod-Enter": { command: "toggleChecked", fallThrough: true },
   Tab: { command: "indent", fallThrough: true },
   "Shift-Tab": { command: "outdent", fallThrough: true },
 };
