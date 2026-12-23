@@ -223,12 +223,8 @@ test("copied, an equation is its TeX in plain text and an equation where it is p
   await expect.poll(() => written(page)).toEqual(["too: <E = mc^2>."]);
 });
 
-test.describe("in the built page", () => {
-  // The dev server gives every module of a package at once; only the build shows what loads when.
-  const preview = `http://localhost:${process.env.MOLAT_E2E_PREVIEW_PORT ?? 5197}`;
-  test.use({ serviceWorkers: "block" });
-
-  test("what reads TeX loads when an equation comes near, with no TeX flashing up and hardly any movement", async ({ page, inputMode }) => {
+test.describe("loading what reads TeX", () => {
+  test("it loads when an equation comes near, with no TeX flashing up and hardly any movement", async ({ page, inputMode }) => {
     await page.setViewportSize({ width: 1280, height: 400 });
     const asked: string[] = [];
     let release = (): void => {};
@@ -238,7 +234,7 @@ test.describe("in the built page", () => {
       await released;
       await route.continue();
     });
-    await page.goto(`${preview}/?input=${inputMode}`);
+    await page.goto(`/?input=${inputMode}`);
     await page.waitForFunction(() => !!window.molatDemo);
     const equation = page.locator("#pane-a [data-block-id=equation]");
     const after = page.locator("#pane-a [data-block-id=equation-text]");
@@ -259,7 +255,7 @@ test.describe("in the built page", () => {
 
   test("the slash menu loads it for a new equation, wherever the demo's own are", async ({ page, inputMode }) => {
     await page.setViewportSize({ width: 1280, height: 400 });
-    await page.goto(`${preview}/?input=${inputMode}`);
+    await page.goto(`/?input=${inputMode}`);
     await page.waitForFunction(() => !!window.molatDemo);
     await page.evaluate(() => {
       const editor = window.molatDemo.a;
