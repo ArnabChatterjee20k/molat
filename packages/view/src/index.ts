@@ -12,6 +12,7 @@ export {
 export { UNKNOWN_BLOCK_ATTR } from "./render.ts";
 export type { CustomBlockElement } from "./custom-blocks.ts";
 export type { DOMPosition } from "./selection.ts";
+export type { ShownMatches } from "./shown-matches.ts";
 export {
   blockCommandRule,
   defaultKeymap,

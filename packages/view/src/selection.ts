@@ -9,7 +9,7 @@ export interface DOMPosition {
   readonly offset: number;
 }
 
-const TEXT_NODE = 3;
+export const TEXT_NODE = 3;
 const ELEMENT_NODE = 1;
 
 function isElement(node: Node): node is HTMLElement {
@@ -24,7 +24,7 @@ function isAtom(node: Node): node is HTMLElement {
  * Visits the inline units of a text block's DOM in order: text nodes (their length) and atoms (1).
  * Stops when `visit` returns true, and at `stop`. Line fillers count as nothing.
  */
-function forEachLeaf(root: Node, visit: (leaf: Node, size: number) => boolean | void, stop?: Node): boolean {
+export function forEachLeaf(root: Node, visit: (leaf: Node, size: number) => boolean | void, stop?: Node): boolean {
   for (let child = root.firstChild; child; child = child.nextSibling) {
     if (child === stop) return true;
     if (child.nodeType === TEXT_NODE) {

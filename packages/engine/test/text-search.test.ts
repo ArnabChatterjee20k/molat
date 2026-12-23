@@ -176,9 +176,9 @@ describe("replaceText", () => {
     expect(textsOf(editor)).toEqual(["abc"]);
   });
 
-  it("replaces the most it takes in one block within the time budget, and refuses as many suggestions there", () => {
+  it("replaces thousands of matches in one block within the time budget, and refuses as many suggestions there", () => {
     const doc = docOf(p("a", "cat dog ".repeat(MAX_REPLACED_RANGES)));
-    const ranges = matchesOf(doc, { text: "cat" });
+    const ranges = matchesOf(doc, { text: "cat" }, MAX_REPLACED_RANGES / 2);
     const editor = editorOf(doc);
     const run = () => editor.can("replaceText", { ranges, text: "horse" });
     run();

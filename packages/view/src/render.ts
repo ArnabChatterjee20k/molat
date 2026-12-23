@@ -472,6 +472,11 @@ export class BlockTree {
     return this.#rendered.get(id);
   }
 
+  /** Every block drawn now. */
+  get drawn(): Iterable<RenderedBlock> {
+    return this.#rendered.values();
+  }
+
   /** Whether some top-level blocks are not drawn yet. */
   get hasDeferred(): boolean {
     return this.#deferred.size > 0;

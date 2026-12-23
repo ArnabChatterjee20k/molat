@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
-import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -33,6 +33,7 @@ import {
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
+import { bringIntoView, MatchHighlights, type ShownMatches } from "./shown-matches.ts";
 import { installStyles } from "./style.ts";
 import { cellsBetween, cellToward, gridOf, textEnds, type Direction } from "./table.ts";
 import { diffText, type TextChange } from "./text-change.ts";
@@ -93,6 +94,13 @@ export interface EditorView {
   readDOMSelection(): void;
   /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
+  /**
+   * Highlights text in the blocks that are drawn, and in others as they are drawn, without changing the document or
+   * the elements in it. Null takes the highlights away. Does nothing where the browser has no CSS highlights.
+   */
+  showMatches(matches: ShownMatches | null): void;
+  /** Scrolls, without motion, until this text is well inside the visible area, drawing its block first if it isn't yet. Stays put when it is there already. */
+  scrollToText(range: TextRange): void;
   focus(): void;
   /** Whether what people do in the text (typing, paste, cut, drop, undo, shortcuts) leaves the document as it is. */
   readonly isReadOnly: boolean;
@@ -242,6 +250,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   #selectedBlockEls: HTMLElement[] = [];
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
+  readonly #highlights: MatchHighlights;
   /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
   #clipboardDocument: Document | undefined;
 
@@ -272,6 +281,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       options.schema,
     );
     this.mapping = new SelectionMapping(element, this.tree);
+    this.#highlights = new MatchHighlights(this.tree, win);
 
     element.classList.add("molat-view");
     element.setAttribute("role", "textbox");
@@ -328,6 +338,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   destroy(): void {
     clearTimeout(this.#commitTimer);
     this.#stopDrawingDeferred();
+    this.#highlights.show(null);
     for (const fn of this.#cleanup.splice(0)) fn();
     this.root.removeAttribute("contenteditable");
     this.root.removeAttribute("role");
@@ -393,6 +404,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     if (this.tree.hasDeferred) this.#materializeSelection();
     this.tree.update(this.controller.doc.blocks, force, preview);
     this.#markSelectedBlocks();
+    this.#highlights.redraw(this.tree.lastRendered, preview?.blockId);
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
   }
 
@@ -603,6 +615,23 @@ class View implements EditorView, InputHost, TaskBoxHost {
   domFromPoint(point: Point): DOMPosition | null {
     this.#materializeNow(point.blockId);
     return this.mapping.domFromPoint(point);
+  }
+
+  showMatches(matches: ShownMatches | null): void {
+    this.#highlights.show(matches);
+  }
+
+  scrollToText(range: TextRange): void {
+    if (!this.root.isConnected) return;
+    const start = this.domFromPoint({ blockId: range.blockId, offset: range.from });
+    const end = this.domFromPoint({ blockId: range.blockId, offset: range.to });
+    const entry = this.tree.get(range.blockId);
+    if (!entry) return;
+    if (!start || !end) return bringIntoView(entry.dom, entry.dom);
+    const text = this.root.ownerDocument.createRange();
+    text.setStart(start.node, start.offset);
+    text.setEnd(end.node, end.offset);
+    bringIntoView(text, entry.contentDOM);
   }
 
   selectionFromDOM(): Selection | null {
