@@ -9,6 +9,28 @@ import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts"
 
 afterEach(cleanup);
 
+/** Addresses with a name (and maybe a password) before the host, in the spellings a page reads the same way. */
+const namesBeforeHost = [
+  "//ada@example.com/a.png",
+  "//example.com@other.example/a.png",
+  "/\\ada@example.com/a.png",
+  "\\/ada@example.com/a.png",
+  "\\\\ada@example.com/a.png",
+  "https://ada@example.com/a.png",
+  "https://ada:secret@example.com",
+  "HTTP://ada@example.com/a.png",
+  "https://@example.com/a.png",
+  "https:ada@example.com/a.png",
+  "https:/ada@example.com/a.png",
+  "https:\\\\ada@example.com/a.png",
+  "https:///ada@example.com/a.png",
+  "https://ada&commat;example.com/a.png",
+  "https://ada&#64;example.com/a.png",
+  "https:/&#9;/ada@example.com/a.png",
+];
+const nameBeforeHostMessage = "Remove the part before the @. It can hide which site this address goes to.";
+const tooLongMessage = "This address is too long. Enter a shorter one.";
+
 describe("normalizeHref", () => {
   test.each([
     ["example.com", "https://example.com"],
@@ -27,6 +49,15 @@ describe("normalizeHref", () => {
     ["//example.com", "https://example.com"],
     ["\\\\example.com/a", "https://example.com/a"],
     ["/\\example.com/a", "https://example.com/a"],
+    // An "@" past the host, or in an email address, names no one signing in.
+    ["https://example.com/@ada", "https://example.com/@ada"],
+    ["example.com/@ada", "https://example.com/@ada"],
+    ["https://example.com?to=ada@example.com", "https://example.com?to=ada@example.com"],
+    ["https://example.com/a#ada@example.com", "https://example.com/a#ada@example.com"],
+    ["//example.com/@ada", "https://example.com/@ada"],
+    ["/docs/@ada", "/docs/@ada"],
+    ["#@ada", "#@ada"],
+    ["mailto:ada@example.com?subject=Hi", "mailto:ada@example.com?subject=Hi"],
     ["", ""],
   ])("%j becomes %j", (typed, href) => {
     expect(normalizeHref(typed)).toBe(href);
@@ -58,6 +89,8 @@ describe("normalizeHref", () => {
     "//&#47;example.com",
     "//&#92;example.com",
     "//&#9;/example.com",
+    // A name before the host reads as the site but isn't it.
+    ...namesBeforeHost,
   ])("refuses %j", (typed) => {
     expect(normalizeHref(typed)).toBeNull();
   });
@@ -73,6 +106,9 @@ describe("normalizeHref on hostile input", () => {
     "a".repeat(length) + "@",
     "a.".repeat(length / 2) + ":",
     "1".repeat(length) + ":x",
+    "https:" + "/".repeat(length),
+    "https:" + "\\/".repeat(length / 2) + " ",
+    "https://" + "&#47".repeat(length / 4) + "@",
   ];
 
   test("a few hundred KB of worst case finishes within the time budget, and is refused", () => {
@@ -177,6 +213,46 @@ describe("<molat-link-popover>", () => {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     expect(error.hidden).toBe(true);
     expect(input.hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  test.each(["//example.com@other.example/a", "/\\ada@example.com", "https://ada:secret@example.com", "ada@example.com/a"])("%j shows what to take out, and is applied once it is", async (typed) => {
+    const { controller } = setup();
+    const { element, input, submit, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = typed;
+    submit();
+    await settle();
+    expect(controller.runs).toEqual([]);
+    expect(element.isEditing).toBe(true);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(content.querySelector(".molat-link-error")!.textContent).toBe(nameBeforeHostMessage);
+    input.value = "ada@example.com";
+    submit();
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "setMark", args: { type: "link", attrs: { href: "mailto:ada@example.com" } } });
+  });
+
+  test("an address over the length cap says it is too long", async () => {
+    const { controller } = setup();
+    const { element, input, submit, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = `https://example.com/${"a".repeat(20_000)}`;
+    submit();
+    await settle();
+    expect(controller.runs).toEqual([]);
+    expect(content.querySelector(".molat-link-error")!.textContent).toBe(tooLongMessage);
+  });
+
+  test("a saved link with a name before its host can still be opened", async () => {
+    const { controller } = setup([{ type: "link", attrs: { href: "https://ada@example.com/a" } }]);
+    const { element, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    const open = content.querySelector<HTMLAnchorElement>('a[data-action="open"]')!;
+    expect(open.hidden).toBe(false);
+    expect(open.getAttribute("href")).toBe("https://ada@example.com/a");
   });
 
   test("opens on an existing link with its href, and Open points at it", async () => {
@@ -454,6 +530,64 @@ describe("<molat-link-popover>", () => {
     element.edit();
     await settle();
     expect(content.hasAttribute("data-molat-instant")).toBe(true);
+  });
+});
+
+describe("a press in the text while the link preview shows", () => {
+  type Dialog = HTMLElement & { open: boolean };
+
+  /** An editor with the caret in its link and the preview showing, in a dialog that was already open when `isInDialog`. */
+  async function preview(isInDialog = false) {
+    const root = document.createElement("div");
+    root.innerHTML = `<ui-dialog><ui-dialog-content aria-label="Notes"></ui-dialog-content></ui-dialog><button>Elsewhere</button>`;
+    document.body.append(root);
+    const dialog = root.querySelector("ui-dialog") as Dialog;
+    const home = isInDialog ? root.querySelector("ui-dialog-content")! : root;
+    if (isInDialog) dialog.open = true;
+    await settle();
+    const editor = document.createElement("molat-editor");
+    editor.doc = { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "Read " }, { text: "the docs", marks: [{ type: "link", attrs: { href: "https://molat.dev" } }] }] }] };
+    const links = document.createElement("molat-link-popover");
+    home.append(editor, links);
+    const controller = editor.controller!;
+    links.controller = controller;
+    await settle();
+    editor.view!.focus();
+    controller.apply({ ops: [], actor: controller.actor, selectionAfter: caret("p1", 7) });
+    await settle();
+    const popover = links.querySelector("ui-popover") as HTMLElement & { open: boolean };
+    expect(popover.open).toBe(true);
+    const closes: string[] = [];
+    popover.addEventListener("openchange", (event) => {
+      if (!(event as CustomEvent).detail.value && !event.defaultPrevented) closes.push((event as CustomEvent).detail.reason);
+    });
+    return { text: editor.view!.dom.querySelector("a")!, elsewhere: root.querySelector("button")!, popover, closes };
+  }
+
+  /** One press: ui-sdk reads a mouse press at pointerdown and a tap at the click that follows it. */
+  async function press(target: Element, pointerType: "mouse" | "touch") {
+    const options = { bubbles: true, composed: true, cancelable: true, pointerType, detail: 1 };
+    target.dispatchEvent(new PointerEvent("pointerdown", options));
+    target.dispatchEvent(new PointerEvent("pointerup", options));
+    // A browser sends the click of a tap in a later task.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    target.dispatchEvent(new PointerEvent("click", options));
+    await settle();
+  }
+
+  test.each([
+    ["mouse", false],
+    ["mouse", true],
+    ["touch", false],
+    ["touch", true],
+  ] as const)("by %s keeps it open (in an open dialog: %s), and one elsewhere closes it", async (pointerType, isInDialog) => {
+    const { text, elsewhere, popover, closes } = await preview(isInDialog);
+    await press(text, pointerType);
+    expect(closes).toEqual([]);
+    expect(popover.open).toBe(true);
+    await press(elsewhere, pointerType);
+    expect(closes).toEqual(["outside-press"]);
+    expect(popover.open).toBe(false);
   });
 });
 
