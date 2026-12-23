@@ -120,7 +120,7 @@ import {
   suggestionUnsupported,
 } from "./suggest.ts";
 import { KeptSince } from "./kept-since.ts";
-import type { TextRange } from "./kept-since.ts";
+import type { TextRange as KeptRange } from "./kept-since.ts";
 import type { BlockWithSuggestion } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
@@ -3595,7 +3595,7 @@ function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly 
   const keptBlocks = new Set<BlockId>();
   // New ones that were put into something that is kept, with the suggested block they are new with.
   const newInKept = new Map<BlockId, BlockId>();
-  const keptTexts = new Map<BlockId, TextRange[]>();
+  const keptTexts = new Map<BlockId, KeptRange[]>();
   for (const id of again) {
     const container = peekBlock(view(draft), id)!;
     const stack = [{ block: container as Block, isInKept: false }];
@@ -3636,7 +3636,7 @@ function holdKeptAgain(draft: Draft, own: readonly ChainLink[], later: readonly 
 }
 
 /** Whether any text at `ranges` (in order) isn't marked as inserted. */
-function hasPlainText(line: Block, ranges: readonly TextRange[]): boolean {
+function hasPlainText(line: Block, ranges: readonly KeptRange[]): boolean {
   let at = 0;
   let next = 0;
   for (const inline of line.content ?? []) {

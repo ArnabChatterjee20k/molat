@@ -63,8 +63,8 @@ byId<MolatToolbar>("toolbar").controller = editor;
 byId<MolatFindBar>("find-bar").controller = editor;
 byId<MolatLinkPopover>("links").controller = editor;
 byId<MolatTableMenu>("table-menu").controller = editor;
-const panel = byId<MolatBlockMenu>("block-menu").controller = editor;
-byId<MolatSuggestionsPanel>("panel");
+byId<MolatBlockMenu>("block-menu").controller = editor;
+const panel = byId<MolatSuggestionsPanel>("panel");
 panel.controller = editor;
 // A press on the panel leaves the focus where it was. When that was nowhere, undo should work right after accepting.
 panel.addEventListener("click", () => {
