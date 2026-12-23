@@ -120,7 +120,9 @@ lands (#269).
 
 | Keys | Does |
 | --- | --- |
-| Arrow at the edge of the text beside an image | Selects the image. The next arrow goes on to the text on its other side |
+| Arrow at the edge of the text beside an image or a table of contents | Selects it. The next arrow goes on to the text on its other side |
+| Tab with a table of contents selected | Goes to its first line. Arrow Down and Up, Home and End move between lines, Enter goes to the heading, Escape back to the text. Read-only, each table of contents is one Tab stop |
+| Alt+F10 with a table of contents selected | Opens its options: how deep its headings go, Remove |
 | Alt+F10 with an image selected | Opens its options: alignment, caption, alt text, Resize, Replace, Remove |
 | Arrows on the "Image width" slider (Resize focuses it) | 10 px narrower or wider; with Shift, 50 px. Home and End: the narrowest, and the width of the text |
 | Enter, Escape on the slider | Saves the width, or takes it back, and returns to the text |
