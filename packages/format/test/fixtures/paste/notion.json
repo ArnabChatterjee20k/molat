@@ -197,20 +197,12 @@
       "type": "image",
       "attrs": {
         "src": "https://images.example.com/team.png",
-        "alt": "The team"
+        "alt": "The team",
+        "caption": "Offsite, 2026"
       }
     },
     {
       "id": "n21",
-      "type": "paragraph",
-      "content": [
-        {
-          "text": "Offsite, 2026"
-        }
-      ]
-    },
-    {
-      "id": "n22",
       "type": "paragraph",
       "content": [
         {
@@ -230,20 +222,26 @@
       ]
     },
     {
-      "id": "n23",
-      "type": "paragraph",
-      "content": [
+      "id": "n22",
+      "type": "toggle",
+      "children": [
         {
-          "text": "Toggle"
-        }
-      ]
-    },
-    {
-      "id": "n24",
-      "type": "paragraph",
-      "content": [
+          "id": "n23",
+          "type": "paragraph",
+          "content": [
+            {
+              "text": "Toggle"
+            }
+          ]
+        },
         {
-          "text": "Hidden detail"
+          "id": "n24",
+          "type": "paragraph",
+          "content": [
+            {
+              "text": "Hidden detail"
+            }
+          ]
         }
       ]
     },

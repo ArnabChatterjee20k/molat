@@ -73,7 +73,7 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
     for (const item of items) {
       const { fragment, top } = item;
       for (const id of fragment.anchors) if (!anchors.has(id)) anchors.set(id, { page: pageIndex, y: pdfY(top) });
-      if (fragment.heading) addOutlineEntry(outline, { ...fragment.heading, page: pageIndex, y: pdfY(top - item.space / 2), children: [] });
+      for (const { level, title, y } of fragment.headings ?? []) addOutlineEntry(outline, { level, title, page: pageIndex, y: pdfY(top + y - item.space / 2), children: [] });
       const bars: Paint[] = fragment.quoteBars.map((bar) => ({
         kind: "line",
         x1: bar.x,

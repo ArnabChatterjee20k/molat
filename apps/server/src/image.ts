@@ -196,6 +196,7 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
             return image;
           },
           waitLimit,
+          () => entry.waiters,
         ),
       };
       inFlight.set(key, entry);

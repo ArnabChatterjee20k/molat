@@ -116,13 +116,14 @@
 <table>
 <thead><tr><th scope="col"></th><th scope="col">Types</th></tr></thead>
 <tbody>
-<tr><td data-label="">Blocks</td><td data-label="Types">paragraph, heading (level 1–6), blockquote, callout (tone), bullet_list, ordered_list (start), list_item, task_list, task_item (checked), code_block (language), horizontal_rule, image (src, alt, width, height), table, table_caption, table_column, table_row, table_cell, table_header</td></tr>
+<tr><td data-label="">Blocks</td><td data-label="Types">paragraph, heading (level 1–6), blockquote, callout (tone), toggle (its first block is the title), column_layout (at the top level only; two to four layout_column), layout_column, bullet_list, ordered_list (start), list_item, task_list, task_item (checked), code_block (language), horizontal_rule, table_of_contents (depth: the deepest heading level listed), image (src, alt, width, height, align, caption), table, table_caption, table_column, table_row, table_cell, table_header</td></tr>
 <tr><td data-label="">Marks</td><td data-label="Types">bold, italic, underline, strike, code, link (href, title), highlight (color), subscript, superscript, comment, insertion, deletion</td></tr>
 <tr><td data-label="">Atoms</td><td data-label="Types">hard_break, mention (id, label)</td></tr>
 </tbody>
 </table>
 </div>
 <p>Link targets and image sources are kept as written; readers, writers and renderers check them with <code>isSafeLinkUrl</code> and <code>isSafeImageUrl</code> before they follow or show one.</p>
+<p>A <code>code_block</code>'s <code>language</code> is any name, as written after a Markdown fence. The view colors the code in the languages it knows by that name or a common short one (<code>js</code>, <code>py</code>, <code>sh</code>): Bash and other shells, C, C#, C++, CSS, Diff, Dockerfile, Go, HTML, Java, JavaScript, JSON, JSX, Kotlin, Markdown, PHP, Python, Ruby, Rust, SCSS, SQL, Swift, TOML, TypeScript, TSX, XML and YAML. Any other name is kept, and its code shows plain. The colors are only drawn, never stored. To change them, set <code>--molat-code-comment</code>, <code>--molat-code-keyword</code>, <code>--molat-code-string</code>, <code>--molat-code-constant</code>, <code>--molat-code-function</code>, <code>--molat-code-type</code> and <code>--molat-code-property</code> on the editor. <code>&lt;molat-block-menu&gt;</code> lets people pick the language.</p>
 </section>
 
 <section id="custom-blocks" class="prose">

@@ -320,7 +320,7 @@ test("blocks with an image, tasks, code, a table and a mention copied from the e
   expect(after).toEqual([
     { type: "heading", attrs: { level: 3 }, content: [{ text: "Title" }] },
     { type: "image", attrs: { src, alt: "A map", width: 20, height: 10 } },
-    { type: "task_list", attrs: {}, children: [{ type: "task_item", attrs: { checked: true }, children: [text("do")] }, { type: "task_item", attrs: {}, children: [text("do")] }] },
+    { type: "task_list", attrs: {}, children: [{ type: "task_item", attrs: { checked: true }, children: [text("do")] }, { type: "task_item", attrs: { checked: false }, children: [text("do")] }] },
     { type: "code_block", attrs: { language: "ts" }, content: [{ text: "if (a)\n  b();" }] },
     { type: "table", attrs: {}, children: [{ type: "table_column", attrs: { width: 120, header: true } }, { type: "table_column", attrs: {} }, { type: "table_row", attrs: {}, children: [cell, cell] }] },
     { type: "paragraph", attrs: {}, content: [{ text: "ask " }, { type: "mention", attrs: { id: "u1", label: "Ana" } }, { text: " now" }] },
@@ -428,4 +428,59 @@ test("a table can be changed after it is inserted", async ({ page }) => {
   await page.getByRole("button", { name: "Table options" }).click();
   await page.getByRole("menuitem", { name: "Insert row below" }).click();
   await expect(rows).toHaveCount(4);
+});
+
+test("a list pasted in the middle of a list item, while suggesting: accepting gives three items, rejecting the one there was", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const surface = page.locator(".molat-editor-surface");
+  const items = surface.locator("li").filter({ hasNot: page.locator("li") });
+  await page.evaluate(() => {
+    const editor = window.molatSuggestions.controller;
+    const blockIds = editor.doc.blocks.map((block) => block.id);
+    editor.run("acceptSuggestions", { blockIds });
+    const line = { id: "line", type: "paragraph", content: [{ text: "before " }, { text: "after", marks: [{ type: "bold" }] }] };
+    const list = { id: "list", type: "bullet_list", children: [{ id: "item", type: "list_item", children: [line] }] };
+    editor.apply({ ops: [...blockIds.map((blockId) => ({ type: "remove_block" as const, blockId })), { type: "insert_block", parentId: null, index: 0, block: list }], actor: editor.actor });
+  });
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await surface.getByText("before").click();
+  await page.keyboard.press("Home");
+  for (let i = 0; i < "before ".length; i++) await page.keyboard.press("ArrowRight");
+  await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob(["<ul><li>one</li></ul>"], { type: "text/html" }) })]));
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(items).toHaveText(["before ", "one", "after"]);
+  // The text after the caret moved: it was neither struck nor typed again.
+  await expect(surface.locator("del")).toHaveCount(0);
+  await expect(surface.locator("ins", { hasText: "after" })).toHaveCount(0);
+  await page.locator("#panel").getByRole("button", { name: "Reject all", exact: true }).click();
+  await expect(items).toHaveText(["before after"]);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(items).toHaveText(["before ", "one", "after"]);
+  await page.locator("#panel").getByRole("button", { name: "Accept all", exact: true }).click();
+  await expect(items).toHaveText(["before ", "one", "after"]);
+  await expect(surface.locator("strong")).toHaveText(["after"]);
+});
+
+test("a list pasted over a line, while suggesting: the line can be kept and the list accepted from the panel", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const surface = page.locator(".molat-editor-surface");
+  const panel = page.locator("#panel");
+  const last = surface.locator('[data-block-id="last"]');
+  const text = (await last.textContent())!;
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await last.click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+End");
+  await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob(["<ul><li>pasted item</li></ul>"], { type: "text/html" }) })]));
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(last.locator("del")).toHaveText(text);
+  // The line goes with its text, in one suggestion; the list is another.
+  const row = (words: string) => panel.locator("[data-suggestion]").filter({ hasText: words });
+  await expect(row("Remove empty line")).toContainText(text);
+  await expect(row("Remove empty line")).not.toContainText("Has content now");
+  await row("Remove empty line").getByRole("button", { name: "Reject", exact: true }).click();
+  await row("pasted item").getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(last).toHaveText(text);
+  await expect(last.locator("del")).toHaveCount(0);
+  await expect(surface.locator("li", { hasText: "pasted item" })).toHaveCount(1);
 });

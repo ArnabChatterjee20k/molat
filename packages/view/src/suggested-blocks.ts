@@ -19,6 +19,9 @@ const typeNames: ReadonlyMap<string, string> = new Map([
   ["code_block", "Code block"],
   ["blockquote", "Quote"],
   ["callout", "Callout"],
+  ["toggle", "Toggle"],
+  ["column_layout", "Columns"],
+  ["layout_column", "Column"],
   ["bullet_list", "Bulleted list"],
   ["ordered_list", "Numbered list"],
   ["task_list", "To-do list"],
@@ -27,6 +30,7 @@ const typeNames: ReadonlyMap<string, string> = new Map([
   ["horizontal_rule", "Divider"],
   ["image", "Image"],
   ["table", "Table"],
+  ["table_of_contents", "Table of contents"],
 ]);
 
 /** What a block type is called on screen: "Heading 1", "Quote", or a custom block's type as words. */

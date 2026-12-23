@@ -18,7 +18,7 @@ export interface Boundary {
 export type Unit =
   | { readonly kind: "text"; readonly text: string; readonly attributes: Attributes }
   | { readonly kind: "atom"; readonly embed: object; readonly attributes: Attributes }
-  | { readonly kind: "end" };
+  | { readonly kind: "end"; readonly block?: BlockId };
 
 export interface Segment {
   /** Null only for the first segment: text before any boundary, which no block shows. */
@@ -28,6 +28,12 @@ export interface Segment {
   readonly length: number;
   /** Length in the Y.Text: boundary, content and end markers. */
   readonly size: number;
+  /** The blocks its end markers name, in order (see `joinEmbed`). */
+  readonly named: readonly BlockId[];
+  /** Those of them with text after their marker. */
+  readonly joined: readonly BlockId[];
+  /** Whether it has text before the first of those markers. */
+  readonly startsWithText: boolean;
 }
 
 /** Where a content unit of a rebuilt segment was before the change: a segment and an offset in it. */
@@ -67,6 +73,11 @@ export interface BoundaryEmbed {
 /** Embed after a block's content. Insertions after a block go after it, typing at the end goes before it. */
 export const endEmbed = { end: true } as const;
 
+/** An end marker where the text of a joined block starts: it says whose text it was (see joined-text.ts). */
+export function joinEmbed(block: BlockId): { readonly end: true; readonly block: BlockId } {
+  return { end: true, block };
+}
+
 export function boundaryEmbed(boundary: Boundary): BoundaryEmbed {
   return { block: boundary.block, boundary: boundary.token };
 }
@@ -88,10 +99,10 @@ export function isMarker(insert: string | object): boolean {
 
 type Item =
   | { readonly kind: "boundary"; readonly boundary: Boundary }
-  | { readonly kind: "end" }
+  | { readonly kind: "end"; readonly block?: BlockId }
   | Piece;
 
-const emptyLead: Segment = { boundary: null, units: [], length: 0, size: 0 };
+const emptyLead: Segment = { boundary: null, units: [], length: 0, size: 0, named: [], joined: [], startsWithText: false };
 
 function sizeOf(item: Item | Unit): number {
   return item.kind === "text" ? item.text.length : 1;
@@ -139,12 +150,19 @@ function itemsOf(segment: Segment): Item[] {
 function buildSegment(boundary: Boundary | null, items: readonly Item[]): Segment {
   const units: Unit[] = [];
   let length = 0;
+  const named: BlockId[] = [];
+  // How many of them have text after them.
+  let followed = 0;
+  let startsWithText = false;
   for (const item of items) {
     if (item.kind === "boundary") continue;
     if (item.kind === "end") {
-      units.push({ kind: "end" });
+      units.push(item);
+      if (item.block !== undefined) named.push(item.block);
       continue;
     }
+    if (named.length === 0) startsWithText = true;
+    followed = named.length;
     length += sizeOf(item);
     const last = units[units.length - 1];
     if (item.kind === "text" && last?.kind === "text" && sameAttributes(last.attributes, item.attributes)) {
@@ -156,7 +174,7 @@ function buildSegment(boundary: Boundary | null, items: readonly Item[]): Segmen
     }
   }
   const markers = units.length - units.filter((unit) => unit.kind !== "end").length;
-  return { boundary, units, length, size: (boundary === null ? 0 : 1) + length + markers };
+  return { boundary, units, length, size: (boundary === null ? 0 : 1) + length + markers, named, joined: named.slice(0, followed), startsWithText };
 }
 
 /**
@@ -292,6 +310,40 @@ export class SegmentedText {
       remaining -= step;
     }
     return at;
+  }
+
+  /**
+   * Y.Text index where a boundary for `block` goes to take the text from a content offset on: after the end
+   * markers there, but before the names of the blocks whose text it takes. If one of them is `block` (an undone
+   * join), right before that. There is a name on each side of a joined block's old boundary (see joined-text.ts),
+   * so the new one comes before the old, and text someone types right after the old one at the same time after it.
+   * The name of `owner`, the block that has the segment, stays with it: it can be what makes the segment its own.
+   */
+  indexBefore(segment: Segment, offset: number, block: BlockId, owner: BlockId): number {
+    let at = this.indexIn(segment, offset);
+    let before = 0;
+    let firstName: number | undefined;
+    for (const unit of segment.units) {
+      if (before > offset) break;
+      if (unit.kind !== "end") before += sizeOf(unit);
+      else if (before === offset) {
+        if (unit.block === block) return at;
+        firstName = unit.block === undefined || unit.block === owner ? undefined : (firstName ?? at);
+        at++;
+      }
+    }
+    return firstName ?? at;
+  }
+
+  /** Whether an end marker of a segment before a Y.Text index names `block`. */
+  isNamedBefore(segment: Segment, index: number, block: BlockId): boolean {
+    let at = this.startOf(segment) + (segment.boundary === null ? 0 : 1);
+    for (const unit of segment.units) {
+      if (at >= index) return false;
+      if (unit.kind === "end" && unit.block === block) return true;
+      at += unit.kind === "end" ? 1 : sizeOf(unit);
+    }
+    return false;
   }
 
   /** Which segment a Y.Text index (a place between items) falls in, and the content offset there. An index right before a boundary belongs to the segment before it. */
@@ -591,6 +643,9 @@ function newItem(insert: string | object, attributes: Attributes | undefined): I
   if (typeof insert === "string") return { kind: "text", text: insert, attributes: cleanAttributes(attributes), origin: null };
   const boundary = asBoundary(insert);
   if (boundary !== undefined) return { kind: "boundary", boundary };
-  if (isEnd(insert)) return { kind: "end" };
+  if (isEnd(insert)) {
+    const { block } = insert as { block?: unknown };
+    return typeof block === "string" ? { kind: "end", block } : { kind: "end" };
+  }
   return { kind: "atom", embed: insert, attributes: cleanAttributes(attributes), origin: null };
 }

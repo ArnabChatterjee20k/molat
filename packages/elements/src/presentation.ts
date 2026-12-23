@@ -1,3 +1,4 @@
+import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { BlockDefinition, Doc, EditorChange, EditorController } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import "@ui-sdk/web/dialog";
@@ -8,6 +9,7 @@ import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts"
 import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
 import { isKeyOfControl, isOnControl } from "./slide-controls.ts";
 import { clampIndex as clamp, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
+import { linkedSlide } from "./slide-link.ts";
 
 type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
 type ListboxElement = HTMLElement & { value: string | null };
@@ -250,6 +252,7 @@ export class MolatPresentation extends EditorElement {
       blocks: slideBlocks(body, { customBlocks: this.#customBlocks, theme: this.getAttribute("theme") }),
     };
     const { dialog, content, stage, list } = this.#parts;
+    body.addEventListener("click", (event) => this.#followBlockLink(event));
 
     dialog.addEventListener("openchange", (event) => {
       const detail = (event as CustomEvent).detail as { value: boolean; reason: string };
@@ -387,7 +390,15 @@ export class MolatPresentation extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(doc, { headingLevel: headingLevel(this), notesType: notesType(this) });
+    this.#slides = toSlides(withContentsWritten(withSuggestionsResolved(doc, "original")), { headingLevel: headingLevel(this), notesType: notesType(this) });
+  }
+
+  /** A link to a block of the document, as in a table of contents, goes to the slide that shows it. */
+  #followBlockLink(event: MouseEvent): void {
+    const index = this.#doc ? linkedSlide(event, this.#doc, this.#slides) : null;
+    if (index === null) return;
+    event.preventDefault();
+    this.goTo(index, "pointer");
   }
 
   /** A slide index for an index or a slide id, or null if there is no such slide. */

@@ -65,17 +65,17 @@ describe.each(["forward", "backward"] as const)("concurrent edits, delivered %s"
     for (const replica of replicas) expect(replica.binding.isShown("q")).toBe(false);
   });
 
-  it("one side deletes a container the other adds to: the new child goes with it", () => {
+  it("one side deletes a container the other adds to: what they added shows in its place (#775)", () => {
     const { doc } = concurrently(
       [quote("q", [p("q1")]), p("y")],
       [
         [{ type: "remove_block", blockId: "q" }],
-        [{ type: "insert_block", parentId: "q", index: 1, block: p("new", "lost") }, { type: "move_block", blockId: "y", parentId: "q", index: 0 }],
+        [{ type: "insert_block", parentId: "q", index: 1, block: p("new", "kept") }, { type: "move_block", blockId: "y", parentId: "q", index: 0 }],
       ],
       order,
     );
-    // Nothing is left, so the document shows an empty paragraph (#737).
-    expect(doc.blocks).toEqual([{ id: expect.stringMatching(/^empty-/), type: "paragraph", content: [] }]);
+    // y has nothing in it, so it is not shown.
+    expect(ids(doc.blocks)).toEqual(["new"]);
   });
 
   it("two containers moved into each other: no cycle, nothing lost", () => {
@@ -360,7 +360,7 @@ describe("review follow-ups", () => {
 });
 
 describe("independent review follow-ups", () => {
-  it("re-inserting a removed block (undo) does not bring back a child a peer added meanwhile", () => {
+  it("re-inserting a removed container (undo) puts a child a peer added meanwhile back in it (#775)", () => {
     const { replicas, net } = concurrently(
       [quote("q", [p("q1", "kept")])],
       [[{ type: "remove_block", blockId: "q" }], [{ type: "insert_block", parentId: "q", index: 1, block: p("n1", "concurrent") }]],
@@ -372,7 +372,7 @@ describe("independent review follow-ups", () => {
       expect(storedDoc(replica)).toEqual(doc);
       expect(editorDoc(replica)).toEqual(doc);
     }
-    expect(ids(doc.blocks[0]!.children!)).toEqual(["q1"]);
+    expect(ids(doc.blocks[0]!.children!)).toEqual(["q1", "n1"]);
   });
 
   it("two replicas undo the same removal at once: one copy wins everywhere", () => {
@@ -438,9 +438,8 @@ describe("text lengths after a block is created and edited in one local transact
 });
 
 describe("a split delivered before the merge it was made after", () => {
-  // Yjs deletions carry no dependencies, so a reordering network can deliver B's split before
-  // B's earlier merge. See LAYOUT.md, Known limits: text order is not guaranteed then, but every
-  // character survives once and replicas converge. Over one ordered connection the order holds.
+  // A join writes whose text it takes over, so Yjs holds the split back until the join is there, also on a
+  // network that reorders one sender's updates.
   const setup = (inOrder: boolean): string => {
     const net = new Network();
     const r0 = net.add("r0", 1);
@@ -470,9 +469,8 @@ describe("a split delivered before the merge it was made after", () => {
     expect(setup(true)).toBe("DCabcdefghijklmnopXqrstuvwx");
   });
 
-  it("out of order: replicas converge and every character survives once, out of reading order", () => {
-    // The documented limit: r0's merge of p2 into p1 copies text past n0. If this changes, update LAYOUT.md.
-    expect(setup(false)).toBe("DCabcdefghiXqrstuvwxjklmnop");
+  it("out of order: the text keeps its reading order too", () => {
+    expect(setup(false)).toBe("DCabcdefghijklmnopXqrstuvwx");
   });
 });
 

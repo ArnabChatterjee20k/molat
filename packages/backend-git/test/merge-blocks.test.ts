@@ -144,6 +144,19 @@ describe("blocks both sides touched", () => {
 });
 
 describe("inside lists and tables", () => {
+  test("a block one side deleted and the other has in another container is a conflict, and stays", () => {
+    const item = (id: string): Block => ({ id, type: "list_item", children: [para(`${id}p`, id)] });
+    const list = (id: string, ...items: string[]): Block => ({ id, type: "bullet_list", children: items.map(item) });
+    const both = doc(para("a", "alpha"), list("l", "one", "two"));
+    const deleted = doc(para("a", "alpha"));
+    const inAnotherList = doc(para("a", "alpha"), list("n", "new", "one", "two"));
+    expect(merge(both, deleted, inAnotherList)).toEqual({ doc: inAnotherList, conflicts: [{ blockId: "n", kind: "edited-and-deleted", keptSide: "theirs" }] });
+    expect(merge(both, inAnotherList, deleted)).toEqual({ doc: inAnotherList, conflicts: [{ blockId: "n", kind: "edited-and-deleted", keptSide: "ours" }] });
+    // Moved by one side only, or deleted by both, it is no conflict.
+    expect(merge(both, both, inAnotherList)).toEqual({ doc: inAnotherList, conflicts: [] });
+    expect(merge(both, deleted, deleted)).toEqual({ doc: deleted, conflicts: [] });
+  });
+
   const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [para(`${id}-p`, text)] });
   const list = (...items: Block[]): Block => ({ id: "l", type: "bullet_list", children: items });
   const cell = (id: string, text: string): Block => ({ id, type: "table_cell", children: [para(`${id}-p`, text)] });

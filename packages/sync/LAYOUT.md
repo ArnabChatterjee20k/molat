@@ -18,7 +18,9 @@ Y.Doc
 │       ├── order:    string                    fractional order key among siblings
 │       ├── text:     string                    text blocks only: key of the shared text holding its content
 │       ├── boundary: string                    text blocks only: token of its boundary in that text
-│       └── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
+│       ├── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
+│       ├── joined: true                        only on a text block joined into another (see "Joined blocks")
+│       └── removed: true                       only on a container that was removed (see "Removed containers")
 ├── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
 └── getArray("reviewMarks"): Array<record>      comment and suggestion marks by character id (see "Review marks")
 ```
@@ -53,6 +55,7 @@ blocks per text, one **segment** per block:
 - An **end marker** `{ end: true }` closes a block's content. Typing at the end of a block goes
   before it; a block inserted after it goes after it. The two never compete for the same spot in
   Yjs, so concurrent typing at the end of a block never jumps into a block inserted after it.
+  One that starts the text of a joined block also names it, `{ end: true, block: "p2" }` (see "Joined blocks").
 - Text before the first boundary of a shared text shows nowhere.
 - If a token appears on two boundaries (only a broken or hostile peer writes that), the first in
   text order counts. A value in `texts` that is not a Y.Text is ignored; a shared text replaced or
@@ -68,19 +71,61 @@ no text moves, so concurrent typing ends up where its author put it.
 
 | Operation | What it writes in the shared text |
 |---|---|
-| `split_block` in the middle | `{end}` and the new block's boundary at the split offset |
+| `split_block` in the middle | `{end}` and the new block's boundary at the split offset, after the end markers there but before those that name the blocks whose text it takes (in an undone join: before the new block's own name). When it undoes a join that copied text, the text goes back to the block's former segment instead, under a new boundary |
 | `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
-| `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
-| `merge_block` of blocks in different texts, or with a shown block between their segments | copies the text (as before) and clears the merged block's content |
-| `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
+| `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary, and puts `{end, block}` on both sides of where that was; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
+| `merge_block` of blocks in different texts, or with a shown block between their segments | copies `{end, block}` and the text (as before) and clears the merged block's content |
+| `remove_block` | deletes the content and the markers that name joined blocks, **keeps the boundary and the other end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
+
+### Joined blocks
+
+A join leaves the joined block's text to whatever boundary comes before it. If someone else removed
+that block at the same time, or joined it elsewhere, or undid adding it, no entry names that boundary and
+the text would show nowhere (#848). So a join keeps the joined block's entry, marked `joined: true`, and
+the end marker where its text starts names it (`joined-text.ts`):
+
+- **The name is on both sides of the deleted boundary.** Someone can type at the start of the block, or add a block
+  before it, at the same time as the join. Yjs puts the typed text after the old boundary and the added block before it.
+  The first name is where an undo, or Enter at the same spot, puts its new boundary: before the old one, so before
+  the typed text, whoever's client id is lower. The second is where the text still starts when a block was added in between.
+- A joined block shows nowhere while an entry names the boundary its text is under. That block shows the text.
+- **Loose text** is a segment with text that no entry names. It goes whole to one block: the first one
+  named in it, with text after the name, that is joined and shows no other text. Shared texts are gone
+  through by key, segments in text order, so every replica and every fresh load picks the same block.
+  Showing it writes nothing.
+  - A segment whose own block was joined, and that holds text before any name (typed there while a join
+    copied the rest), goes to that block first. Without such text it goes to that block last, when no named
+    one takes it.
+  - A named block that isn't joined takes it too while it has no text of its own: its join was undone, but
+    its text had gone to a block someone added in between, or two people undid the join at once. If its
+    segment holds another joined block's text by then, that block shows it.
+- The block shows where its entry's `parent` and `order` say, with its own type and attrs.
+- The first local operation that names it makes it an ordinary block: its entry takes the `text` and
+  `boundary` of the segment it shows, and `joined` goes. That boundary embed keeps the other block's id.
+  So an entry's boundary is valid when the embed names the block **or an end marker in the segment does**.
+  If several entries name one segment that way, the first of them in the segment has it. When a split takes the
+  text such a name comes after, the original's part gets another name for it instead of a plain end marker.
+- Removing the block that shows a joined block's text also deletes the end marker that names it and its
+  entry, unless there is a single name with no text after it: a block added in between has the text. A join that copies
+  the text copies the names with it. Until then a join keeps about 260 bytes,
+  also when the joined block has no text or its text is deleted: someone can be typing in it at the same
+  time and remove the block it is joined into.
+- Known gap: text typed in a block at the same time as a join of it can stay hidden in a rare history (#1067).
+- A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
+  that isn't a string, or names no such block, is ignored.
+- Documents from before this have neither, and read as they did. A version from before this ignores both, so
+  it shows an empty block for each joined one: deploy server and clients together.
 
 **A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
 between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind
 the boundary of a block that was removed with the rest, where nothing shows it (#787). A binding that
 hears of such a change notes it, and `returnStrayText` deletes that boundary and what else lies between, as
 the join would have. The text is then where the join put it, and nothing is copied. `bindEditor`
-calls it when `canWrite` is set; replicas that do so at once delete the same items, and agree.
+calls it when `canWrite` is set; replicas that do so at once delete the same items, and agree. A block split off in a
+removed container shows in that one's place (see "Removed containers"). Its text goes back in the same way when a join put it in the
+block before. It has a joined block's name then, and only blocks split off like it lie between: a join deletes the
+boundaries it sees there, and removing a block keeps them.
 
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text
@@ -297,7 +342,8 @@ stored state into the same tree on every replica:
 
 | Stored state | Shown as | Why |
 |---|---|---|
-| Parent chain reaches a block that no longer exists | Not shown | A delete of a container wins over a concurrent insert or move into it (#775), unless it was empty by then (see "Containers left empty"). |
+| Parent chain reaches a block that no longer exists | Not shown | The document was stored before removed containers were kept (#775), or a broken or hostile peer deleted the entry. |
+| Stored under a removed container | Where the container was, if there is text or other content in the block or below it; otherwise not shown | Whoever removed the container can't have seen the block in it, so it was not theirs to remove. See "Removed containers". |
 | Block first seen without its `parent` key | Not shown until the key lands | An update that arrives before one it depends on can delete the old value while the new one waits. A block is always stored with a parent (`null` at the top), so a missing key is a value on its way, not the top level (where, for example, a table cell would be refused). A block already placed keeps its last position meanwhile. |
 | Parent pointers form a cycle (A moved into B while B moved into A) | The cycle's smallest id is shown at the top level; the rest hang below it | No block is lost, and every replica breaks the cycle at the same block. The next local edit writes `parent: null` for that block so storage matches what is shown. |
 | Deeper than `MAX_BLOCK_DEPTH` (the engine's limit; level 1 is the top) | Not shown | A block the local editor accepts shows on every replica, and a peer can store chains of any length without making the shown tree deeper. |
@@ -333,7 +379,7 @@ The binding uses the same rule when it removes a container: one that already hol
 were moved out or removed one by one, or it holds only such containers) keeps its entries, about 100 bytes for each block that held only blocks, and shows nowhere (putting a quote around two paragraphs and taking it off again adds 150 to 200 bytes to the document each time, a two-item list 390 to 490). A
 block that a peer puts back into it at that moment brings it back instead of being lost with it: one person accepting
 and another rejecting the move of a quote's only block does exactly that (#543). A container that
-still holds something when it is removed goes with all of it, as in the table above. Undoing the removal
+still holds something when it is removed is marked as removed instead (see "Removed containers"). Undoing the removal
 writes the same id again; once a peer's block has brought the container back, that undo is refused, and so is the peer's undo of the move that did.
 A refused undo is dropped, so the next one goes on to the edit before it.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
@@ -347,7 +393,26 @@ edit never needs the binding to hide a container; only a peer's change can. Plac
 level and its children's results (`createPlacer`), and the recursion goes only through blocks
 within the limit.
 
-Removing a block deletes its entry and the entries of everything shown below it.
+Removing a block deletes its entry and the entries of everything shown below it, except those of the
+containers among them (see "Removed containers"). Joining one into another keeps its entry (see "Joined blocks").
+
+**Removed containers.** One person removes a quote while another moves a paragraph into it: the paragraph is
+stored under the quote, and nobody removed it. So the entry of a removed container stays, with `removed: true`
+and only what places it: `type`, `kind`, `parent` and `order`. Its attrs, extra fields and suggestion are deleted. That
+is about 120 bytes for each removed container (#775).
+- A removed container is never shown, and with nothing stored under it nothing else about it is either. Only `true` counts,
+  and only on a container; any other value is ignored.
+- A block stored under one shows where the container was, in the nearest block around that place that takes one of
+  its type (by the schema, or the engine's default one), otherwise at the top level, in the form described in
+  "Blocks the schema doesn't allow". It sorts like a misplaced block (see above): by the container's key, then its own.
+- It shows only when it has text, or a block such as an image or a line, in it or below it. An empty paragraph
+  someone added, or the cells a new table column puts in a removed row, bring nothing back.
+- Opening and watching write nothing. The first local edit that names the block, or one inside it, stores it where it is shown,
+  so deleting its text later doesn't hide it.
+- Undoing the removal writes the container anew, without the mark, and what others put in it is in it again. So is a
+  block of its own that someone else removed at the same time and put back: the undo moves it in as it is by then.
+- Blocks that were in the container when it was removed are deleted. Text someone types into one of those at the same
+  time stays hidden: the removal wins.
 
 **Emptied documents.** People can together remove or move away the last blocks, and the engine
 refuses a document with none. When no block is shown, `readDoc` and every binding show a
@@ -379,9 +444,10 @@ placeholder instead (`placeholder.ts`, #737): one empty block of the schema's de
   starting content. The two are told apart by the keys of removed entries, which Yjs keeps.
 - Clients with different default blocks show different placeholders, and each one stored is a block.
 
-**Re-inserting a removed id** (undo of `remove_block` or `merge_block`): blocks a peer put under
-that id while it was removed are stored but hidden. The insert deletes them in the same
-transaction, so they do not come back on other replicas while the undoing editor never shows them.
+**Re-inserting a removed id** (undo of `remove_block` or `merge_block`): blocks a peer put under a removed
+container are in it again (see "Removed containers"). Under any other id, blocks stored there while it was removed are hidden,
+and the insert deletes them in the same transaction, so they do not come back on other replicas while the
+undoing editor never shows them.
 If two replicas re-insert the same id at once, one entry wins in Yjs; the other replica's editor
 gets `set_block` plus a full text replace for that block.
 
@@ -485,8 +551,8 @@ what is stored; `applyShown` translates the editor's operations before they are 
   the last 1000 removed blocks that had any).
 
 While a block's type is on its way, an open editor keeps the last one it saw (see "Out-of-order updates") and shows the
-blocks inside it to match, where `readDoc` has no type for it yet and shows them as stored. They agree again when the
-type arrives.
+blocks inside it to match, where `readDoc` has no type for it yet and shows them as stored. A block in a removed container's
+place can be somewhere else meanwhile too, as the types around it decide where it goes. They agree again when the type arrives.
 
 When a change gives a block another form, the operations for it follow in the same transaction, after those of
 the change: `set_block`, or removals and insertions in its text. The engine checks the schema at the end
@@ -565,15 +631,16 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   the schema's default block type if the parent allows it, else the parent's first allowed text
   type, else no type at all (the block is left as it is).
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
-  other from elsewhere in the document) copies the text, so text typed into the merged block at the same time is
-  lost with it. Within one shared text nothing is copied.
+  other from elsewhere in the document) copies the text, so text typed into the merged block at the same time
+  stays in that block, which then shows it next to the one it was joined into. Within one shared text nothing is copied.
 - A merge that deletes the boundary of a removed block lying between the two segments reveals
   text a third replica typed into that removed block at the same time, in the merged block.
 - Removed blocks leave their boundary embed behind (one item per removed text block), and every
   merge within a shared text leaves the original's end marker inside the result (one item per merge).
 - Intent assumes each replica's updates arrive in the order it sent them, as over one connection.
   Yjs deletions carry no dependencies, so a network that reorders one sender's updates can show a
-  split made after a merge before that merge; a merge done in that state copies text and can put
+  split made after a merge before that merge (only one of a block without text: any other writes whose
+  text it takes over, which the split waits for); a merge done in that state copies text and can put
   the split-off text out of reading order, and like any copying merge it can lose text typed into
   the merged block at the same time. Replicas still converge. One relay that holds the whole document
   and forwards each client's updates in order (a star, as apps/server) guarantees the order; peers that
@@ -604,6 +671,8 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - Replicas running a version from before `contentHash` (#722) read a removal that has one as no suggestion: the
   block shows as an ordinary one there, and they can neither accept nor reject its removal. Opening such a
   document as JSON is refused there. Deploy server and clients together.
+- Replicas running a version from before removed containers were kept (#775) ignore `removed`: they show such a container
+  again when a block is stored under it, without its attrs, and hide it when nothing is. Deploy server and clients together.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.

@@ -2,6 +2,7 @@
 // beside this file. Types only: nothing here runs.
 import type { CommentStore } from "@molat/backend";
 import type { Doc, EditorController, Schema } from "@molat/engine";
+import type { StreamSession } from "@molat/format";
 import type { AuthorNames, ViewOptions } from "@molat/view";
 import type { ImageUploader } from "../image-upload.ts";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
@@ -15,6 +16,7 @@ import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatMentionMenu, PeopleSource } from "../mention-menu.ts";
 import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
+import type { MolatStreamStatus } from "../stream-status.ts";
 import type { MolatBlockMenu } from "../block-menu.ts";
 import type { MolatTableMenu } from "../table-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
@@ -76,6 +78,12 @@ export interface SlashMenuProps extends ChromeProps {
   documentId?: string | null;
 }
 
+/** The status of an AI answer that is still arriving. `controller` is the editor it is written into. */
+export interface StreamStatusProps extends ChromeProps {
+  /** From `startStreamSession`; null when nothing is being written. */
+  session?: StreamSession | null;
+}
+
 export interface EmojiMenuProps extends ChromeProps {
   /** The element people type in, or its id. */
   surface?: HTMLElement | string | null;
@@ -118,6 +126,7 @@ export interface MolatElements {
   "molat-mention-menu": { element: MolatMentionMenu; props: MentionMenuProps; events: {} };
   "molat-block-menu": { element: MolatBlockMenu; props: ChromeProps; events: {} };
   "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
+  "molat-stream-status": { element: MolatStreamStatus; props: StreamStatusProps; events: {} };
   "molat-presentation": { element: MolatPresentation; props: PresentationProps; events: MolatPresentationEventMap };
 }
 

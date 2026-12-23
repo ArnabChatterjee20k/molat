@@ -1,3 +1,4 @@
+import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Block, BlockDefinition, Doc, EditorChange, EditorController } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
@@ -6,6 +7,7 @@ import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts"
 import { slideBlocks, type SlideBlocks } from "./slide-blocks.ts";
 import { isKeyOfControl } from "./slide-controls.ts";
 import { clampIndex, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
+import { linkedSlide } from "./slide-link.ts";
 
 /** How long the presenter window trusts its own move over what the deck last said. */
 const PENDING_MS = 1000;
@@ -196,6 +198,12 @@ export class MolatPresenter extends EditorElement {
       notes: slideBlocks(notesBody, { customBlocks: this.#customBlocks, theme: "dark", blocks: { notes: (_block, doc) => ({ dom: doc.createElement("div") }) } }),
       notesEmpty: this.querySelector<HTMLElement>(".molat-presenter-notes .molat-presenter-empty")!,
     };
+    this.#parts.root.addEventListener("click", (event) => {
+      const index = this.#doc ? linkedSlide(event, this.#doc, this.#slides) : null;
+      if (index === null) return;
+      event.preventDefault();
+      this.goTo(index);
+    });
     this.querySelector('[data-step="previous"]')!.addEventListener("click", () => this.previous());
     this.querySelector('[data-step="next"]')!.addEventListener("click", () => this.next());
     this.#parts.toggle.addEventListener("click", () => (this.isTimerRunning ? this.pauseTimer() : this.startTimer()));
@@ -246,7 +254,7 @@ export class MolatPresenter extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(doc, { headingLevel: headingLevel(this), notesType: notesType(this) });
+    this.#slides = toSlides(withContentsWritten(withSuggestionsResolved(doc, "original")), { headingLevel: headingLevel(this), notesType: notesType(this) });
   }
 
   #connectChannel(): void {

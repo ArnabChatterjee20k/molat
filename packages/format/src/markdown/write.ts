@@ -1,14 +1,17 @@
 import { resolveChartSources } from "@molat/charts";
-import { calloutTone, findBlockSuggestions, isCalloutTone, isTextRun, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, defaultSchema, findBlockSuggestions, isCalloutTone, isTextRun, partsOfToggle, TOGGLE, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { isPortableId, writeColumnsComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
-import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
+import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
+import { readHtmlDrafts } from "../html/read.ts";
+import { writeInlineHtml } from "../html/write.ts";
 import { blockTypeToken, idsToken, suggestionTokens } from "./block-comment.ts";
 import { calloutMarker, readCalloutMarker } from "./callout-marker.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
 import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
+import { contentsLine, contentsLineBlock, isPlainContents } from "./contents-line.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withoutCommentAnchors } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
@@ -65,6 +68,7 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   heading: ["level"],
   blockquote: noAttrs,
   callout: ["tone"],
+  toggle: noAttrs,
   bullet_list: noAttrs,
   ordered_list: ["start"],
   task_list: noAttrs,
@@ -72,7 +76,8 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   task_item: ["checked"],
   code_block: ["language"],
   horizontal_rule: noAttrs,
-  image: ["src", "alt", "title", "width", "height"],
+  table_of_contents: ["depth"],
+  image: ["src", "alt", "title", "width", "height", "align", "caption"],
   table: noAttrs,
 };
 
@@ -81,8 +86,8 @@ class MarkdownWriter {
   /** Whether review markup may be written, so a `{` that could start or end a span in text is escaped. */
   private readonly writesReviewMarkup: boolean;
 
-  /** Every custom block a reader may offer a line to. */
-  private readonly customBlocks: readonly BlockDefinition[];
+  /** Every block a reader may offer a line to. */
+  private readonly lineBlocks: readonly BlockDefinition[];
   private readonly customBlocksByType: ReadonlyMap<string, BlockDefinition>;
 
   /**
@@ -92,7 +97,7 @@ class MarkdownWriter {
   private readonly namedIds: ReadonlySet<BlockId> | null;
 
   constructor(withIds: boolean, namedIds: ReadonlySet<BlockId> | null, writesReviewMarkup: boolean, customBlocks: readonly BlockDefinition[]) {
-    this.customBlocks = customBlocks;
+    this.lineBlocks = [contentsLineBlock, ...customBlocks];
     this.customBlocksByType = new Map(customBlocks.map((definition) => [definition.type, definition]));
     this.withIds = withIds;
     this.namedIds = namedIds;
@@ -150,20 +155,21 @@ class MarkdownWriter {
     // A line doesn't name the block's type, so with ids, where a document reads back exactly, it isn't used, nor for a block a comment has to name.
     const definition = this.withIds ? undefined : this.customBlocksByType.get(block.type);
     if (definition && !this.idComment(path)) {
-      const line = blockLine(definition, block, this.customBlocks);
+      const line = blockLine(definition, block, this.lineBlocks);
       // A list item's first line that starts with a checkbox makes it a task item.
       const isCheckbox = line !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(line);
       if (line !== null && !isCheckbox && (isPlainLine(line) || readsAsParagraphLine(line))) return [line];
     }
-    if (!isNative(block, parentType)) return this.fallback(block, path);
+    // A suggestion on a toggle's title needs the comment that only the fallback syntax has room for.
+    if (!isNative(block, parentType) || (block.type === TOGGLE && this.namedIds && block.children![0]!.suggestion)) return this.fallback(block, path);
     const id = this.idComment(path);
     switch (block.type) {
       case "paragraph": {
         if (!block.content!.length) return [joinSpace("<p></p>", id)];
         const lines = writeInline(block.content!, "block", false, this.writesReviewMarkup).split("\n");
         // A line a custom block would read as itself is written so it reads back as this text.
-        if (lines.length === 1 && this.customBlocks.length > 0) {
-          const text = lineForText(this.customBlocks, lines[0]!, id);
+        if (lines.length === 1) {
+          const text = lineForText(this.lineBlocks, lines[0]!, id);
           const readsAsText = text !== null && (text === lines[0] || stableJson(readInlineMarkdown(text)) === stableJson(readInlineMarkdown(lines[0]!)));
           // A line with a tag in it is never offered, and readers ignore a `<wbr>`.
           lines[0] = readsAsText ? text : `${lines[0]}<wbr>`;
@@ -185,15 +191,19 @@ class MarkdownWriter {
       }
       case "horizontal_rule":
         return id ? [id, "---"] : ["---"];
+      case "table_of_contents":
+        return [joinSpace(contentsLine, id)];
       case "image": {
         const line = joinSpace(writeImage(block.attrs ?? {}), id);
         // An `<img>` tag is never offered to a custom block.
-        return [isTakenLine(this.customBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
+        return [isTakenLine(this.lineBlocks, line) ? joinSpace(writeImage(block.attrs ?? {}, true), id) : line];
       }
       case "blockquote":
         return this.quote(block, path);
       case "callout":
         return this.callout(block, path);
+      case "toggle":
+        return this.toggle(block, path);
       case "bullet_list":
       case "ordered_list":
       case "task_list":
@@ -219,6 +229,18 @@ class MarkdownWriter {
     // Right after the marker a line of plain words is a paragraph; anything else could join the marker's line into something else.
     const isPlainText = callout.children![0]!.type === "paragraph" && /^[\p{L}\p{N}]/u.test(lines[0]!);
     return [...(names ? [names] : []), ...quoted([calloutMarker(calloutTone(callout.attrs)), ...(isPlainText ? [] : [""]), ...lines])];
+  }
+
+  /**
+   * `<details>` with its title as `<summary>`, then the blocks under it as Markdown, each part ended by the blank line that
+   * ends an HTML block. The toggle's names go on a line before it, and the title's id on its own tag.
+   */
+  private toggle(toggle: Block, path: readonly Block[]): string[] {
+    const { title, body } = partsOfToggle(toggle);
+    const names = this.idComment(path);
+    const titleId = this.withIds || this.namedIds?.has(title!.id) ? title!.id : null;
+    const inside = this.blocks(body, toggle.type, []);
+    return [...(names ? [names] : []), "<details>", summaryOf(title!, titleId)!, "", ...inside, ...(inside.length ? [""] : []), "</details>"];
   }
 
   private list(list: Block, path: readonly Block[], alternate: boolean): string[] {
@@ -366,12 +388,16 @@ function isNative(block: Block, parentType: string | null): boolean {
       );
     case "horizontal_rule":
       return !block.content && !block.children;
+    case "table_of_contents":
+      return !block.content && !block.children && isPlainContents(attrs);
     case "image":
       return !block.content && !block.children && typeof attrs.src === "string";
     case "blockquote":
       return hasChildren(block);
     case "callout":
       return hasChildren(block) && (attrs.tone === undefined || isCalloutTone(attrs.tone));
+    case "toggle":
+      return hasChildren(block) && summaryOf(block.children![0]!) !== null;
     case "bullet_list":
     case "ordered_list":
     case "task_list":
@@ -390,6 +416,20 @@ function isNative(block: Block, parentType: string | null): boolean {
     default:
       return false;
   }
+}
+
+/** A toggle's title as the one-line `<summary>` that reads back as it, or null when it isn't text that can be one: the fallback syntax keeps that. */
+function summaryOf(title: Block, id: BlockId | null = null): string | null {
+  if ((title.type !== "paragraph" && title.type !== "heading") || !isNative(title, TOGGLE)) return null;
+  // Review marks are written in Molat Markdown's own syntax, which HTML can't hold.
+  if (title.content!.some((inline) => inline.marks?.some((mark) => reviewMarkHtml(mark) !== null))) return null;
+  const html = writeInlineHtml(title.content!);
+  if (html.includes("\n")) return null;
+  const level = title.type === "heading" ? headingLevelOf(title.attrs) : null;
+  const name = id === null ? "" : ` data-block-id="${escapeHtmlAttr(id)}"`;
+  const summary = level === null ? `<summary${name}>${html}</summary>` : `<summary><h${level}${name}>${html}</h${level}></summary>`;
+  const read = readHtmlDrafts(`<details>${summary}</details>`, defaultSchema.spec)[0]?.children?.[0];
+  return read?.type === title.type && stableJson(normalizeInlines(read.content ?? [])) === stableJson(normalizeInlines(title.content!)) ? summary : null;
 }
 
 function hasChildren(block: Block): boolean {

@@ -92,6 +92,20 @@ describe("PPTX export", () => {
     expect(slide).toMatch(/<a:rPr[^>]* b="1"[^>]*\/?>(?:(?!<a:t>).)*<a:t>Caution<\/a:t>/s);
   });
 
+  it("writes a toggle open, its title in bold and the rest set in", async () => {
+    const toggle: Block = { id: "t", type: "toggle", children: [p(text("Title")), p(text("Hidden")), ul(li(p(text("listed"))))] };
+    const slide = slidePart(unzipText(await exportPptx(doc(toggle, p(text("after"))))), 1);
+    expect(paragraphs(slide)).toEqual(["Title", "Hidden", "listed", "after"]);
+    expect(slide).toMatch(/<a:rPr[^>]* b="1"[^>]*\/?>(?:(?!<a:t>).)*<a:t>Title<\/a:t>/s);
+    const indents = slide.split("<a:p>").slice(1).map((paragraph) => /marL="(\d+)"/.exec(paragraph)?.[1] ?? "0");
+    expect(Number(indents.at(-3))).toBeGreaterThan(Number(indents.at(-4)));
+  });
+
+  it("writes the text of one column after the other", async () => {
+    const columns: Block = { id: "l", type: "column_layout", children: [{ id: "c1", type: "layout_column", children: [p(text("left")), ul(li(p(text("listed"))))] }, { id: "c2", type: "layout_column", children: [p(text("right"))] }] };
+    expect(paragraphs(slidePart(unzipText(await exportPptx(doc(columns, p(text("after"))))), 1))).toEqual(["left", "listed", "right", "after"]);
+  });
+
   it("puts the heading in the title placeholder", async () => {
     const slide = slidePart(unzipText(await exportPptx(doc(h(1, text("Title"), text(" here", bold)), p(text("x"))))), 1);
     const title = elements(parseXml(slide)).find((e) => e.name === "p:ph");
@@ -196,6 +210,30 @@ describe("PPTX export", () => {
     expect(rels).not.toMatch(/javascript|text\/html/);
     expect(slidePart(parts, 1).match(/<p:pic>/g)).toHaveLength(2);
     expect(parts["[Content_Types].xml"]).toContain('Extension="png" ContentType="image/png"');
+  });
+
+  it("puts a picture at its place on the slide, with its caption under it", async () => {
+    const placed = (attrs: Record<string, string>): Block => {
+      const block = image(pngDataUrl, "dot", 100, 50);
+      return { ...block, attrs: { ...block.attrs, ...attrs } };
+    };
+    const slideOf = async (attrs: Record<string, string>) => slidePart(unzipText(await exportPptx(doc(placed(attrs)))), 1);
+    const [left, none, center, right] = await Promise.all([{ align: "left" }, {}, { align: "center" }, { align: "right" }].map(async (attrs) => {
+      const picture = elements(parseXml(await slideOf(attrs as Record<string, string>))).find((e) => e.name === "p:pic")!;
+      const { cx, cy } = elements(picture).find((e) => e.name === "a:ext")!.attrs;
+      expect([Number(cx), Number(cy)]).toEqual([100 * 9525, 50 * 9525]);
+      return Number(elements(picture).find((e) => e.name === "a:off")!.attrs.x);
+    }));
+    expect(left).toBeLessThan(center!);
+    expect(center).toBeLessThan(right!);
+    expect(none).toBe(center);
+    expect(right! + 100 * 9525).toBeLessThanOrEqual(12192000);
+    const captioned = await slideOf({ caption: "1 < 2" });
+    expect(captioned).toContain("1 &lt; 2");
+    expect(captioned.indexOf("1 &lt; 2")).toBeGreaterThan(captioned.indexOf("<p:pic>"));
+    // A picture that can't be shown still leaves its caption.
+    const refused = slidePart(unzipText(await exportPptx(doc({ id: "r", type: "image", attrs: { src: "javascript:alert(1)", caption: "Kept" } }))), 1);
+    expect(refused).toContain("Kept");
   });
 
   it("uses loadImage, keeps pictures inside the slide, and survives a loader that throws", async () => {

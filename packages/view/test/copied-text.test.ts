@@ -2,6 +2,7 @@
 // What a copy, cut or drag of suggested and commented text carries: the text's own formatting only.
 import { createEditor, type Actor, type Block, type Mark } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BLOCKS_TYPE } from "../src/copied-blocks.ts";
 import { withoutTouchedBlocks } from "../src/copied-text.ts";
 import { mountView, type EditorView } from "../src/index.ts";
 
@@ -59,8 +60,7 @@ function mount(content: Block[] = blocks) {
 const block = (id: string) => `[data-block-id="${id}"]`;
 
 /** Dispatches the event and returns what the view put in its data (nothing when it left that to the browser). */
-function dispatch(target: Node, type: "copy" | "cut" | "dragstart") {
-  const data: Record<string, string> = {};
+function dispatch(target: Node, type: "copy" | "cut" | "dragstart", data: Record<string, string> = {}) {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, type === "dragstart" ? "dataTransfer" : "clipboardData", { value: { setData: (kind: string, value: string) => (data[kind] = value) } });
   target.dispatchEvent(event);
@@ -68,10 +68,10 @@ function dispatch(target: Node, type: "copy" | "cut" | "dragstart") {
 }
 
 describe("copying text under review", () => {
-  it("leaves text without suggestions or comments to the browser", () => {
+  it("writes text without suggestions or comments itself too", () => {
     const { el, select } = mount();
     select(block("plain"), 0, block("plain"), 7);
-    expect(dispatch(el, "copy")).toEqual({ html: undefined, text: undefined, isPrevented: false });
+    expect(dispatch(el, "copy")).toEqual({ html: "nothing", text: "nothing", isPrevented: true });
   });
 
   it("keeps the text and its own marks, without the suggestion and comment marks", () => {
@@ -162,7 +162,22 @@ describe("copying text under review", () => {
     select(block("lines"), 0, block("lines"), 2);
     expect(dispatch(el, "copy").html).toMatch(/^<pre [^>]*><code[^>]*>a\n<\/code><\/pre>$/);
     select(block("lines"), 0, block("lines"), 4);
-    expect(dispatch(el, "copy").isPrevented).toBe(false);
+    expect(dispatch(el, "copy").html).toMatch(/^<pre [^>]*><code[^>]*>a\n\nb<\/code><\/pre>$/);
+  });
+
+  it("puts a table row's cells on one line with tabs between them, as spreadsheets read them", () => {
+    const { el, select } = mount();
+    select(block("text-c1"), 0, block("p1"), 5);
+    expect(dispatch(el, "copy").text).toBe("in c1\tin c2\nnoted");
+  });
+
+  it("keeps the text around the editor in a selection that runs on into the page", () => {
+    const { el } = mount();
+    el.after(Object.assign(document.createElement("p"), { textContent: "footer" }));
+    document.getSelection()!.setBaseAndExtent(el.querySelector('[data-block-id="end"]')!.firstChild!, 0, el.nextElementSibling!.firstChild!, 6);
+    const { html, text } = dispatch(el, "copy");
+    expect(html).toContain("footer");
+    expect(text).toContain("footer");
   });
 
   it("puts an image's description in the plain text of a copy and a cut", () => {
@@ -203,7 +218,7 @@ describe("copying blocks the selection only touches", () => {
   /** The ids of the blocks in what is left of a selection. */
   const kept = (select: ReturnType<typeof mount>["select"], from: [string, number], to: [string, number]): string[] => {
     select(block(from[0]), from[1], block(to[0]), to[1]);
-    const copied = withoutTouchedBlocks(document.getSelection()!.getRangeAt(0), document.querySelector<HTMLElement>(".molat-view")!).cloneContents();
+    const copied = withoutTouchedBlocks(document.getSelection()!.getRangeAt(0), document.querySelector<HTMLElement>(".molat-view")!).range.cloneContents();
     return [...copied.querySelectorAll("[data-block-id]")].map((element) => element.getAttribute("data-block-id")!);
   };
 
@@ -239,6 +254,22 @@ describe("copying blocks the selection only touches", () => {
     expect(kept(select, ["i1-text", 3], ["end", 3])).toEqual(["outer", "i1", "i1-text", "inner", "i2", "i2-text", "end"]);
   });
 
+  it("leaves the same blocks out of the blocks on the clipboard, and a cut carries them there too", () => {
+    const { el, select } = mount(content);
+    const idsOn = (kind: "copy" | "cut", from: [string, number], to: [string, number]) => {
+      select(block(from[0]), from[1], block(to[0]), to[1]);
+      const data: Record<string, string> = {};
+      dispatch(el, kind, data);
+      const { blocks } = JSON.parse(data[BLOCKS_TYPE]!) as { blocks: Block[] };
+      const ids = (list: readonly Block[]): string[] => list.flatMap((it) => [it.id, ...ids(it.children ?? [])]);
+      return ids(blocks);
+    };
+    expect(idsOn("copy", ["a", 0], ["b", 0])).toEqual(["a"]);
+    expect(idsOn("copy", ["a", 5], ["i1-text", 0])).toEqual(["b"]);
+    expect(idsOn("copy", ["b", 0], ["i2-text", 0])).toEqual(["b", "list", "i1", "i1-text"]);
+    expect(idsOn("cut", ["a", 0], ["b", 0])).toEqual(["a", "b"]);
+  });
+
   it("carries the break in a cut, which removes it", () => {
     const { el, select } = mount(content);
     select(block("a"), 0, block("b"), 0);
@@ -252,8 +283,9 @@ describe("copying blocks the selection only touches", () => {
     const skipping = vi.spyOn(document.getSelection()!, "toString").mockReturnValue("first");
     try {
       expect(dispatch(el, "copy").text).toBe("first\nsecond\nthird");
+      // Whatever the browser's own text would be: one line per block.
       skipping.mockReturnValue("first\n\nsecond\n\nthird");
-      expect(dispatch(el, "copy").text).toBe("first\n\nsecond\n\nthird");
+      expect(dispatch(el, "copy").text).toBe("first\nsecond\nthird");
     } finally {
       skipping.mockRestore();
     }

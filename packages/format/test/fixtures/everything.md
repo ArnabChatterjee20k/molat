@@ -46,4 +46,27 @@ return a;
 > [!WARNING]
 > Heads up <!-- b:x1e -->
 
-<!-- block:embed b:x1g {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+<!-- b:x1k -->
+<details>
+<summary data-block-id="x1g">More <strong>here</strong></summary>
+
+- hidden <!-- b:x1j/x1i/x1h -->
+
+</details>
+
+<!-- block:embed b:x1l {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+
+<!-- block:column_layout b:x1t -->
+<!-- block:layout_column b:x1n -->
+On the left <!-- b:x1m -->
+
+<!-- /block:layout_column -->
+
+<!-- block:layout_column b:x1s -->
+On the right <!-- b:x1o -->
+
+- too <!-- b:x1r/x1q/x1p -->
+
+<!-- /block:layout_column -->
+
+<!-- /block:column_layout -->

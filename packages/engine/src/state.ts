@@ -84,6 +84,10 @@ export interface SuggestionMode {
   hasMoves?: boolean;
   /** Whether the document may hold a suggested join: looked up at the transaction's first move, and set when it suggests one. */
   mayHoldJoins?: boolean;
+  /** Set while the text after the caret moves on with all that follows it in its item: what joins it still joins the same text then. */
+  isMovingLineEnd?: boolean;
+  /** Lines removed because all their text was struck: they held nothing then. */
+  emptied?: Set<BlockId>;
   /** The blocks this transaction suggested removing. */
   removed?: Set<BlockId>;
   /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move, and suggested removals say what their blocks hold by then. */
@@ -212,6 +216,8 @@ export interface Draft {
   splitOrigins?: SplitOrigins;
   /** Set while accepting or rejecting suggestions: its edits put nothing new in a suggested new block. */
   isResolving?: boolean;
+  /** Set while putting in blocks copied from an editor: they may bring names neither the schema nor the document has. */
+  bringsUnknown?: boolean;
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
@@ -256,7 +262,7 @@ export function addOperation(draft: Draft, op: Operation): Result<AppliedOperati
   const result = runOperation(draft.run, op);
   if (!result.ok) return result;
   if (draft.origin !== "remote") {
-    const error = checkLocalOperation(draft.run.view, draft.state.schema, result.value, draft.origin === "restore", () => unknownNamesOf(draft.state.doc, draft.state.schema));
+    const error = checkLocalOperation(draft.run.view, draft.state.schema, result.value, draft.origin === "restore", draft.bringsUnknown ? null : () => unknownNamesOf(draft.state.doc, draft.state.schema));
     if (error) return { ok: false, error };
   }
   return result;

@@ -77,13 +77,16 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | heading (level 1-6) | `#` … `######` (ATX only when writing; setext is read) |
 | blockquote | `> ` |
 | callout (tone) | `> [!NOTE]` on the first line of a quote; see "Callout" below |
+| toggle | `<details>` with a `<summary>`; see "Toggle" below |
+| column_layout / layout_column | the fallback syntax, so other tools show the text of one column after the other; see "Columns" below |
 | bullet_list / list_item | `- ` |
 | ordered_list (start) / list_item | `1. ` (start from attrs.start) |
 | task_list / task_item (checked) | `- [ ] ` / `- [x] ` |
 | code_block (language) | fenced with backticks, info string = language |
 | horizontal_rule | `---` |
+| table_of_contents (depth) | `[TOC]`; see "Table of contents" below |
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
-| image (src, alt, title, width, height) | `![alt](src "title")`; `<img …>` when it has width/height |
+| image (src, alt, title, width, height, align, caption) | `![alt](src "title")`; `<img …>` when it has any of the others, with `align` ("left", "center", "right") and `caption` in `data-attrs`: `<img src="a.png" width="320" data-attrs='{"align":"center","caption":"A cat"}'>` |
 | table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
 
 **Callout.** A callout is a quote whose first line is `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or
@@ -98,6 +101,50 @@ only when the schema has a `callout` container:
 > Mind the **gap**.
 >
 > - Twice
+```
+
+**Toggle.** A toggle is a container whose first child is its title, whatever block that is; the rest is what it
+hides. It is written as `<details>`, with a text or heading title in `<summary>` as inline HTML, and Markdown between
+blank lines after it. With ids, the toggle's comment goes on the line before and the title's id is its element's
+`data-block-id`. A toggle whose title is another kind of block, or has review marks or a suggestion on it, uses the
+fallback syntax. Whether it is open is not in the document, so `open` is ignored. When reading, `<details>` goes with
+the next `</details>` that closes it among the same siblings, whether or not blank lines come between; one that is
+never closed holds only what its own HTML block does. It is read only when the schema has a `toggle` container:
+
+```md
+<details>
+<summary>How do I <strong>undo</strong>?</summary>
+
+Press **Ctrl+Z**.
+
+</details>
+```
+
+**Table of contents.** The block says where the list of headings goes, not what is in it, so Markdown holds only
+`[TOC]`, alone on its line, as several Markdown tools write it. `[toc]` and GitLab's `[[_TOC_]]` are read too, unless the text defines it as a link (`[toc]: https://…`).
+`depth` is the deepest heading level listed; 3 when it isn't set. Any other depth uses the fallback syntax. A
+paragraph that holds just that text is written `\[TOC]`. It is read only when the schema has the type. `toHTML` writes a
+`<nav data-type="table_of_contents" data-rendition>` with the list as it is then, and gives each heading it lists an
+`id` to link to; `fromHTML` ignores both and reads the block from its attributes.
+
+**Columns.** Markdown has no columns, so they are written in the fallback syntax: comments other tools don't show, around
+the blocks of each column in turn. A `column_layout` holds two to four `layout_column`s; another number, which two people editing at
+once can leave, is written and read as it is. A `layout_column` outside a `column_layout`, and columns anywhere but at the top level,
+read as the blocks in them. In HTML they are `<div>`s whose `style` puts them side by side:
+
+```md
+<!-- block:column_layout -->
+<!-- block:layout_column -->
+On the left.
+
+<!-- /block:layout_column -->
+
+<!-- block:layout_column -->
+On the right.
+
+<!-- /block:layout_column -->
+
+<!-- /block:column_layout -->
 ```
 
 **Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is
@@ -313,7 +360,7 @@ only as HTML does: a heading's level, a code block's language, the image in a `<
 `href`. `fromHTML` reads those too, takes `header` in `data-attrs` of a `<tr>` or `<col>` as that row or
 column being a header, and reads an inline atom without an attr its type requires as its text.
 A block without children that lacks a required attr is read by its tag, so its text stays, and text
-beside the image in a `<figure>`, such as a caption, follows the image. The spaces of inline elements
+beside the image in a `<figure>`, other than its caption, follows the image. The spaces of inline elements
 with `white-space: pre-wrap` are kept, as browsers copy part of a line. With the read option
 `readsUnknownByTag`, used for pastes, types the schema doesn't know are read by tag too.
 
@@ -329,6 +376,14 @@ document each must become, is in `test/fixtures/clipboard/`.
 A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
 from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
 as lower-case `#rrggbb` (or `#rrggbbaa`). White and fully transparent backgrounds are no highlight.
+
+**Images.** `toHTML` writes an image with a caption or a place in the column as
+`<figure style="text-align:center"><img …><figcaption>…</figcaption></figure>`, and any other as a bare
+`<img>`. The id and the other attrs are on the `<img>`. `fromHTML` reads a `<figure>` with exactly one image
+the same way, from any app: the place is its `text-align`, or a class such as `aligncenter` or
+`image-style-align-right`, and the caption is the text of its `<figcaption>`. A caption is plain text, so
+formatting and links in it are dropped. A `<figure>` holding anything else, or a caption holding more than
+lines of text (a list, another image), is read as its blocks in order.
 
 **Tables.** `toHTML` writes an anchored table as `<table>` with `<caption>`, a `<colgroup>` of
 `<col width align>` (one per column, with the column's id; `header` and any other attr in
