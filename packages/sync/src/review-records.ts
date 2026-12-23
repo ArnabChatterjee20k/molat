@@ -8,7 +8,7 @@ import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK } from "@molat/engine";
 import { canonicalJson, isMarkKey, markTypeOfKey, textsKey } from "./layout.ts";
 import { isHighSurrogate, isLowSurrogate, isPlainObject, reviewMarksKey, reviewRunsPerRecord } from "./peer-json.ts";
 import type { Attributes, DeltaOp, Segment } from "./segments.ts";
-import { isShownContent } from "./text-delta.ts";
+import { isShownContent, noteHidden } from "./text-delta.ts";
 
 export { reviewMarksKey };
 
@@ -306,7 +306,10 @@ export function readContent(text: Y.Text, index: ReviewIndex): ContentInsert[] {
       current = null;
       continue;
     }
-    if (!isShownContent(content)) continue;
+    if (!isShownContent(content)) {
+      noteHidden(text, item);
+      continue;
+    }
     items.push({ item, attributes: (current ??= Object.fromEntries(formatting)) });
   }
 

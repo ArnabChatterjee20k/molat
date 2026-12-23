@@ -99,7 +99,7 @@ export interface MentionMenuProps extends ChromeProps {
 
 /** The presentation: its editor, and the attributes that split and show the deck. */
 export interface PresentationProps extends ChromeProps {
-  /** Headings at this level or above start a slide: 1 to 6, default 1. */
+  /** Headings at this level or above start a slide: 1 to 6. Default: the highest level the document has more than once. */
   "heading-level"?: number | string;
   /** The top-level block type that holds speaker notes. Default "notes". */
   "notes-type"?: string;

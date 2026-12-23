@@ -41,6 +41,7 @@ import {
   type Result,
   type Selection,
 } from "@molat/engine";
+import { dropUnusedBytes } from "../../engine/src/block-id.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "../src/index.ts";
 
@@ -516,6 +517,7 @@ type Timing = "concurrent" | "turns";
  */
 function runRoom(profile: Profile, timing: Timing, count: number, steps: readonly Step[], finalPicks: readonly number[], idSeed: number): void {
   idPick = random(idSeed);
+  dropUnusedBytes();
   const ledger = new Ledger();
   const room = new Room(count, seedOps(ledger));
   try {
