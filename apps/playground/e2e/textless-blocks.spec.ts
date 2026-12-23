@@ -152,6 +152,103 @@ for (const kind of kinds) {
   }
 }
 
+const lines = [paragraph("a", "One"), paragraph("b", "Two words"), paragraph("c", "Three")];
+
+// Chromium takes a table of contents as it does an image.
+for (const kind of ["image", "divider"] as const) {
+  const start: Block = textless[kind];
+  const end: Block = { ...start, id: "y" };
+  const mark = `<${start.type}>`;
+  for (const [where, blocks] of [
+    ["first", [start, ...lines]],
+    ["last", [...lines, end]],
+    ["at both ends", [start, ...lines, end]],
+    ["the only thing", [start]],
+  ] as const) {
+    const hasText = where !== "the only thing";
+    // Under something without text that is alone, the editor keeps an empty paragraph.
+    const whole = hasText ? blocks.map((part) => part.content?.map((inline) => ("text" in inline ? inline.text : "")).join("") ?? mark) : [mark, ""];
+    const typedIn = (text: string, typed: string): string[] => whole.map((each) => (each === text ? typed : each));
+    const atStart = hasText ? typedIn("One", "QOne") : [mark, "Q"];
+    const atEnd = hasText ? typedIn("Three", "ThreeQ") : [mark, "Q"];
+
+    async function selectAll(page: Page, inputMode: string): Promise<void> {
+      await openWith(page, inputMode, blocks);
+      await block(page, hasText ? "b" : "x").click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await expect.poll(() => page.evaluate(() => { const { selection, doc } = window.molatDemo.a; return selection.kind === "blocks" && selection.blockIds.length === doc.blocks.length; })).toBe(true);
+      await settle(page);
+    }
+
+    test(`a click after Mod+A decides where typing goes, with a ${kind} ${where}`, async ({ page, inputMode }) => {
+      const surface = page.locator("#pane-a .molat-view");
+      /** Clicks at the height of a block: on what is in it, or right of it. */
+      const clickLine = async (id: string, side: "on" | "right of"): Promise<void> => {
+        const line = (await block(page, id).boundingBox())!;
+        const around = (await surface.boundingBox())!;
+        await page.mouse.click(side === "on" ? line.x + 1 : around.x + around.width - 30, line.y + line.height / 2);
+      };
+      const clicks: [name: string, click: () => Promise<void>, typed: string[]][] = [
+        ["below everything", async () => {
+          const around = (await surface.boundingBox())!;
+          await page.mouse.click(around.x + 60, around.y + around.height - 6);
+        }, atEnd],
+      ];
+      if (hasText) {
+        clicks.push(["on a word", () => clickLine("b", "on"), typedIn("Two words", "QTwo words")]);
+        clicks.push(["right of a line", () => clickLine("b", "right of"), typedIn("Two words", "Two wordsQ")]);
+        clicks.push(["right of the last line", () => clickLine("c", "right of"), atEnd]);
+      }
+      // On it or beside it, the click selects it alone, and typing goes in its place.
+      const id = where === "last" ? "y" : "x";
+      const replaced = where === "last" ? [...whole.slice(0, -1), "Q"] : ["Q", ...whole.slice(1)];
+      clicks.push([`on the ${kind}`, () => clickLine(id, "on"), replaced], [`beside the ${kind}`, () => clickLine(id, "right of"), replaced]);
+      for (const [name, click, typed] of clicks) {
+        await selectAll(page, inputMode);
+        await click();
+        await settle(page);
+        await page.keyboard.type("Q");
+        expect(await outline(page), name).toEqual(typed);
+      }
+    });
+
+    test(`arrows, Home, End and page keys leave everything selected with Mod+A, with a ${kind} ${where}`, async ({ page, inputMode }) => {
+      await selectAll(page, inputMode);
+      for (const [key, typed] of [["ArrowLeft", atStart], ["ArrowRight", atEnd], ["ArrowDown", atEnd], ["End", atEnd], ["PageUp", atStart], ["PageDown", atEnd], ["ArrowUp", null], ["Home", null]] as const) {
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.press(key);
+        await page.keyboard.type("Q");
+        const after = await outline(page);
+        // Up and Home go by lines from where the selection ends, as in any text.
+        if (typed) expect(after, key).toEqual(typed);
+        expect(after.join("|").replace("Q", ""), key).toBe(whole.join("|"));
+        expect(after.join("|"), key).toContain("Q");
+        await page.keyboard.press("ControlOrMeta+z");
+        expect(await outline(page), key).toEqual(whole);
+      }
+    });
+  }
+}
+
+test("Mod+A between two images copies both, and text selected by hand between them leaves them alone", async ({ page, inputMode }) => {
+  const [first, last] = [textless.image, { ...textless.image, id: "y" }];
+  await openWith(page, inputMode, [first, ...lines, last]);
+  await block(page, "b").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+c");
+  const html = await page.evaluate(async () => (await (await navigator.clipboard.read())[0]!.getType("text/html")).text());
+  expect(html.match(/<img/g)).toHaveLength(2);
+
+  // The same text the browser shows as selected for the whole document.
+  await block(page, "a").click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.press("Backspace");
+  expect(await outline(page)).toEqual(["<image>", "", "<image>"]);
+});
+
 test("Mod+A in a large document that ends with an image off screen selects the image too", async ({ page, inputMode }) => {
   await page.goto(`/bench.html?input=${inputMode}&blocks=3000`);
   await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0);

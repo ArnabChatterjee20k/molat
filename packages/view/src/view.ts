@@ -211,6 +211,12 @@ const READING_COMMAND = "selectAll";
 
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
+/** Keys that take the caret out of a selection, and the end of it they go to. */
+const LEAVING_KEYS: Readonly<Record<string, "start" | "end">> = {
+  ArrowLeft: "start", ArrowUp: "start", Home: "start", PageUp: "start",
+  ArrowRight: "end", ArrowDown: "end", End: "end", PageDown: "end",
+};
+
 /** Input types whose effect we can't express as one command: delete the browser's target range instead. */
 const RANGE_DELETES = new Set([
   "deleteWordBackward",
@@ -299,6 +305,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   readonly #customBlocks: readonly BlockDefinition[];
   /** Set from a mouse press until the browser has moved the focus and the caret for it. */
   #pressTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set from a key that leaves a selection of blocks until the selection is next read: puts the caret where the browser didn't. */
+  #finishLeaving: (() => void) | null = null;
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   readonly #onEditRefused: ((refused: RefusedEdit) => void) | undefined;
@@ -662,6 +670,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   /** Brings the model selection in line with the DOM selection (selectionchange fires late, so handlers call this first). */
   readDOMSelection(): void {
     if (this.isComposing) return;
+    this.#finishLeaving?.();
     const sel = this.mapping.selectionFromDOM();
     if (!sel) return;
     this.mapping.markDOMSelectionRead();
@@ -704,7 +713,9 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
       this.#pressTimer = setTimeout(() => {
         this.#pressTimer = undefined;
         // Not when a control inside a block has the focus: putting the selection back would take it away.
-        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement === this.root) this.#restoreSelection();
+        if ((this.root.getRootNode() as Document | ShadowRoot).activeElement !== this.root) return;
+        this.#restoreSelection();
+        if (this.mapping.forgetBlocksAtCaret()) this.readDOMSelection();
       });
     }
     if (event.button !== 0 || !(event.target instanceof Node)) return;
@@ -1366,6 +1377,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   // ---- Events -----------------------------------------------------------------------------
 
   #onKeyDown(event: KeyboardEvent): void {
+    // Before the browser acts on this key: from a caret it left on a divider, it would type nothing.
+    if (this.#finishLeaving) this.readDOMSelection();
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
@@ -1377,6 +1390,25 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
     this.#editContext?.onKeyDown(event);
+    this.#leaveBlocksWith(event);
+  }
+
+  /** An arrow, Home, End or a page key leaves a selection of several blocks also where the browser doesn't move for it. */
+  #leaveBlocksWith(event: KeyboardEvent): void {
+    const end = LEAVING_KEYS[event.key];
+    if (!end || event.shiftKey || this.#isReadOnly) return;
+    const leave = this.mapping.leavingBlocks(end);
+    if (!leave) return;
+    const finish = (): void => {
+      if (this.#finishLeaving !== finish) return;
+      this.#finishLeaving = null;
+      if (!event.defaultPrevented && !this.isComposing && this.root.ownerDocument.activeElement === this.root) leave();
+    };
+    this.#finishLeaving = finish;
+    // The browser moves the selection for a key before it runs a timer. A quick next key can still come before the timer.
+    setTimeout(() => {
+      if (this.#finishLeaving === finish) this.readDOMSelection();
+    });
   }
 
   /**
@@ -1468,8 +1500,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
 
   /** What a copy or drag takes of the selection, and the blocks it only touches, which are left out. */
   #selectedRange(): ReturnType<typeof withoutTouchedBlocks> | null {
-    const sel = this.root.ownerDocument.getSelection();
-    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? withoutTouchedBlocks(sel.getRangeAt(0), this.root) : null;
+    const range = this.mapping.selectedRange();
+    return range && withoutTouchedBlocks(range, this.root);
   }
 
   /**
@@ -1514,12 +1546,12 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
 
   #onCut(event: ClipboardEvent): void {
     if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
-    const sel = this.root.ownerDocument.getSelection();
-    if (!event.clipboardData || !sel || sel.isCollapsed) return;
+    const range = this.mapping.selectedRange();
+    if (!event.clipboardData || !range) return;
     event.preventDefault();
     this.readDOMSelection();
     // Content the schema doesn't know goes too, when a paste here can bring it back. Otherwise it stays, as with Backspace.
-    const written = this.#putCopy(sel.getRangeAt(0), event.clipboardData);
+    const written = this.#putCopy(range, event.clipboardData);
     const removesUnknown = !!written && readBlocks(written, this.root.ownerDocument.baseURI, this.#schema) !== null;
     this.run("deleteSelection", removesUnknown ? { removesUnknown } : undefined);
   }

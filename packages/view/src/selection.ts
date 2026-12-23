@@ -1,5 +1,5 @@
 import type { BlockId, GridCell, Point, Selection } from "@molat/engine";
-import { isTableCellType } from "@molat/engine";
+import { isTableCellType, isTableStructureType } from "@molat/engine";
 import { ATOM_ATTR, ATOM_CHAR, BLOCK_ATTR, DEFERRED_ATTR, FILLER_ATTR, type BlockTree, type RenderedBlock } from "./render.ts";
 import { cellsAround, cellsBetween, type CellPlace } from "./table.ts";
 
@@ -147,7 +147,7 @@ export class SelectionMapping {
    * The DOM range last set for a block selection. Blocks under different parents can't be told
    * apart from a text range by shape, so this range reads back as that selection.
    */
-  #blockRange: { selection: Selection; start: DOMPosition; end: DOMPosition } | null = null;
+  #blockRange: { selection: Selection & { kind: "blocks" }; start: DOMPosition; end: DOMPosition; isAroundText: boolean } | null = null;
   /** Where the DOM selection was when the model last had it. */
   #read: Pick<globalThis.Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset"> | null = null;
   /**
@@ -356,18 +356,87 @@ export class SelectionMapping {
     return ids;
   }
 
+  /** The blocks selection `range` was put in the DOM for, if it was. */
+  #blocksSetAs(range: Range): (Selection & { kind: "blocks" }) | null {
+    const set = this.#blockRange;
+    const isSame =
+      set &&
+      range.startContainer === set.start.node && range.startOffset === set.start.offset &&
+      range.endContainer === set.end.node && range.endOffset === set.end.offset;
+    return isSame ? set.selection : null;
+  }
+
+  /** The DOM range around the blocks from the first to the last, or null when they aren't rendered. */
+  #rangeAround({ blockIds }: Selection & { kind: "blocks" }): Range | null {
+    const first = this.#tree.get(blockIds[0]!);
+    const last = this.#tree.get(blockIds[blockIds.length - 1]!);
+    if (!first?.dom.parentNode || !last?.dom.parentNode) return null;
+    const range = this.#root.ownerDocument.createRange();
+    range.setStart(first.dom.parentNode, indexOf(first.dom));
+    range.setEnd(last.dom.parentNode, indexOf(last.dom) + 1);
+    return range;
+  }
+
+  /**
+   * The range from the first to the last drawn text in several blocks, or null for one block, cells, or blocks without
+   * text. Chromium can't go on from a range that starts or ends beside an image: a click or an arrow leaves it as it is.
+   */
+  #textIn({ blockIds }: Selection & { kind: "blocks" }, around: Range): Range | null {
+    if (blockIds.length < 2 || isTableStructureType(this.#tree.get(blockIds[0]!)?.block.type ?? "")) return null;
+    const first = this.#textBlockAfter(around.startContainer, around.startOffset);
+    const last = this.#textBlockBefore(around.endContainer, around.endOffset);
+    if (!first || !last || !around.intersectsNode(first.dom) || !around.intersectsNode(last.dom)) return null;
+    const start = positionInBlock(first.contentDOM, 0);
+    const end = positionInBlock(last.contentDOM, totalUnits(last.contentDOM));
+    const range = this.#root.ownerDocument.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    return range;
+  }
+
+  /** What the DOM selection covers: all of the blocks when it stands for whole blocks. Null when it is a caret or outside every document. */
+  selectedRange(): Range | null {
+    const sel = this.#root.ownerDocument.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    const blocks = this.#blocksSetAs(range);
+    return (blocks && this.#rangeAround(blocks)) ?? (range.collapsed ? null : range);
+  }
+
+  /**
+   * After a click: a caret the browser left where it was, in blocks with no more text than an empty line, is only a
+   * caret again. Returns whether it stood for the blocks.
+   */
+  forgetBlocksAtCaret(): boolean {
+    if (!this.#blockRange?.isAroundText || !this.#root.ownerDocument.getSelection()?.isCollapsed) return false;
+    this.#blockRange = null;
+    return true;
+  }
+
+  /**
+   * For a key that takes the caret out of a selection of several blocks: what puts it at that end of their text if the
+   * browser, once it has handled the key, left no caret in text, as Chromium does beside an image. Null when no such selection is held.
+   */
+  leavingBlocks(end: "start" | "end"): (() => void) | null {
+    const held = this.#blockRange;
+    if (!held?.isAroundText) return null;
+    return () => {
+      const sel = this.#root.ownerDocument.getSelection();
+      if (!sel) return;
+      const isInText = sel.isCollapsed && sel.focusNode && this.blockAt(sel.focusNode)?.kind === "text";
+      if (!isInText) sel.collapse(held[end].node, held[end].offset);
+      this.#blockRange = null;
+    };
+  }
+
   /** The Molat selection the DOM selection stands for, or null when the DOM selection is outside the view. */
   selectionFromDOM(): Selection | null {
     const sel = this.#root.ownerDocument.getSelection();
     if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null;
     if (!this.#root.contains(sel.anchorNode) || !this.#root.contains(sel.focusNode)) return null;
     const range = sel.getRangeAt(0);
-    const set = this.#blockRange;
-    if (
-      set &&
-      range.startContainer === set.start.node && range.startOffset === set.start.offset &&
-      range.endContainer === set.end.node && range.endOffset === set.end.offset
-    ) return set.selection;
+    const set = this.#blocksSetAs(range);
+    if (set) return set;
     if (sel.rangeCount > 1) return this.#cellRanges(sel);
     const blockIds = this.#blocksFromRange(range);
     if (blockIds) return { kind: "blocks", blockIds };
@@ -456,6 +525,8 @@ export class SelectionMapping {
   /** Remembers where the DOM selection is: the model has it, whether it was read from there or put there. */
   markDOMSelectionRead(): void {
     const sel = this.#root.ownerDocument.getSelection();
+    // Once the selection has moved, text selected by hand is only that, also where it is what blocks were put in the DOM as.
+    if (sel && sel.rangeCount > 0 && !this.#blocksSetAs(sel.getRangeAt(0))) this.#blockRange = null;
     this.#read = sel && { anchorNode: sel.anchorNode, anchorOffset: sel.anchorOffset, focusNode: sel.focusNode, focusOffset: sel.focusOffset };
   }
 
@@ -497,14 +568,15 @@ export class SelectionMapping {
       sel.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset);
       return;
     }
-    const first = this.#tree.get(selection.blockIds[0]!);
-    const last = this.#tree.get(selection.blockIds[selection.blockIds.length - 1]!);
-    if (!first?.dom.parentNode || !last?.dom.parentNode) return;
-    const start = { node: first.dom.parentNode, offset: indexOf(first.dom) };
-    const end = { node: last.dom.parentNode, offset: indexOf(last.dom) + 1 };
+    const around = this.#rangeAround(selection);
+    if (!around) return;
+    const text = this.#textIn(selection, around);
+    const range = text ?? around;
+    const set = { selection, isAroundText: text !== null, start: { node: range.startContainer, offset: range.startOffset }, end: { node: range.endContainer, offset: range.endOffset } };
     // Recorded first: a selectionchange that fires during the call must already read it back as this selection.
-    this.#blockRange = { selection, start, end };
-    sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    this.#blockRange = set;
+    sel.setBaseAndExtent(set.start.node, set.start.offset, set.end.node, set.end.offset);
+    this.#blockRange = set;
   }
 }
 
