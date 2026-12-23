@@ -19,6 +19,8 @@ export interface ChartPicture {
   readonly height: number;
   /** The text alternative, without the invisible direction marks the charts package wraps names in. */
   readonly alt: string;
+  /** Whether it keeps its own proportions (a KPI, a sparkline, a table) instead of being drawn to fill the space. */
+  readonly isFixedShape: boolean;
 }
 
 /** The chart a block holds drawn by the charts package, to fill `space` when given, or null when its data or spec can't be drawn. Other errors are not hidden. */
@@ -26,8 +28,9 @@ export function chartPicture(block: Block, space?: { readonly width: number; rea
   const { spec, csv } = block.attrs ?? {};
   if (typeof csv !== "string" || csv.length > MAX_INLINE_CSV_LENGTH) return null;
   try {
-    const rendered = renderChart(readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), spec, space ? chartSizeIn((spec as { type?: ChartType } | null | undefined)?.type, space) : {});
-    return { svg: rendered.svg, width: rendered.width, height: rendered.height, alt: rendered.alt.replace(/[⁨⁩]/g, "") };
+    const size = space ? chartSizeIn((spec as { type?: ChartType } | null | undefined)?.type, space) : {};
+    const rendered = renderChart(readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), spec, size);
+    return { svg: rendered.svg, width: rendered.width, height: rendered.height, alt: rendered.alt.replace(/[⁨⁩]/g, ""), isFixedShape: size.width === undefined };
   } catch (error) {
     if (error instanceof ChartError) return null;
     throw error;
@@ -80,19 +83,25 @@ function textPaints(line: DrawnText, scale: number, x: number, fonts: FontSet): 
   const size = line.size * scale;
   const px = line.x * scale;
   const py = line.y * scale;
-  // The arrow before a KPI's change: the standard fonts have no such character, so it is drawn.
+  // The arrow before a KPI's change, or in a name: the standard fonts have no such character, so it is drawn.
   const arrow = /^[▲▼] /.exec(line.text)?.[0];
+  const arrowWidth = arrow ? size : 0;
+  const [set] = layoutLines([{ text: line.text.slice(arrow?.length ?? 0) }], { size, lineHeight: 1, bold: line.isBold, italic: false, mono: false, color, wrap: "words" }, 0, Infinity, fonts);
+  const width = arrowWidth + (set?.width ?? 0);
+  const shift = line.anchor === "middle" ? -width / 2 : line.anchor === "end" ? -width : 0;
+  const paints: Paint[] = [];
   if (arrow) {
     const side = size * 0.75;
-    const [tip, base] = arrow[0] === "▲" ? [py - side, py] : [py, py - side];
-    const steps: ShapeStep[] = [["m", px + x, base], ["l", px + x + side, base], ["l", px + x + side / 2, tip], ["h"]];
-    return [{ kind: "shape", steps, fill: color, stroke: null, lineWidth: 1, isRound: false, isEvenOdd: false, isArtifact: false }, ...textPaints({ ...line, text: line.text.slice(arrow.length) }, scale, x + size, fonts)];
+    const [tip, base] = arrow[0] === "▲" ? [side, 0] : [0, side];
+    // `along` the line of text and `up` from its baseline; a vertical line runs up the page.
+    const at = (along: number, up: number): [number, number] => (line.isVertical ? [x + px - up, py - (shift + along)] : [x + px + shift + along, py - up]);
+    const steps: ShapeStep[] = [["m", ...at(0, base)], ["l", ...at(side, base)], ["l", ...at(side / 2, tip)], ["h"]];
+    paints.push({ kind: "shape", steps, fill: color, stroke: null, lineWidth: 1, isRound: false, isEvenOdd: false, isArtifact: false });
   }
-  const [set] = layoutLines([{ text: line.text }], { size, lineHeight: 1, bold: line.isBold, italic: false, mono: false, color, wrap: "words" }, 0, Infinity, fonts);
-  if (!set) return [];
-  const shift = line.anchor === "middle" ? -set.width / 2 : line.anchor === "end" ? -set.width : 0;
-  return set.paints.flatMap((paint): Paint[] => {
-    if (paint.kind !== "text") return [];
-    return [line.isVertical ? { ...paint, x: px + x, baseline: py - (shift + paint.x), isRotated: true } : { ...paint, x: x + px + shift + paint.x, baseline: py }];
-  });
+  for (const paint of set?.paints ?? []) {
+    if (paint.kind !== "text") continue;
+    const along = shift + arrowWidth + paint.x;
+    paints.push(line.isVertical ? { ...paint, x: px + x, baseline: py - along, isRotated: true } : { ...paint, x: x + px + along, baseline: py });
+  }
+  return paints;
 }

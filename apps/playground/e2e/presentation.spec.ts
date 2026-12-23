@@ -262,3 +262,20 @@ test("a chart shows on its slide, inside the frame, and a click on it moves the 
   await page.keyboard.press("ArrowRight");
   expect(await label(page)).toBe("Slide 3 of 6: Plan");
 });
+
+test("the audience sees commented text plain, and no button to edit a chart", async ({ page }) => {
+  await page.evaluate((json) => {
+    const [heading, ...rest] = JSON.parse(json) as Block[];
+    const commented: Block = { id: "commented", type: "paragraph", content: [{ text: "Sales went up", marks: [{ type: "comment", attrs: { thread: "t1" } }] }] };
+    const blocks = [heading!, commented, ...rest];
+    window.molatPresent.editor.apply({ ops: blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })), actor: { kind: "agent", id: "e2e" } });
+  }, JSON.stringify(chartSlide));
+  await present(page);
+  await page.keyboard.press("Home");
+  const mark = page.locator('.molat-slide-body [data-mark="comment"]');
+  await expect(mark).toHaveText("Sales went up");
+  await expect(mark).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const chart = page.locator(".molat-slide-body molat-chart");
+  await chart.hover();
+  await expect(chart.getByRole("button", { name: "Edit chart" })).toBeHidden();
+});

@@ -1463,6 +1463,8 @@ molat-editor figure img {
 
 .molat-slide-body {
   --molat-chart-data-display: none;
+  /* Comments are for the people writing: the audience sees plain text. */
+  --molat-comment-background: transparent;
 }
 
 .molat-slide-body molat-chart {
