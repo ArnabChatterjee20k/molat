@@ -99,13 +99,14 @@ panel.controller = editor;
 
 // The memory backend keeps what a suggestion carries beside the document.
 const store = createMemoryBackend().backend({ actor: you }).suggestionDetails!;
-await store.put(documentId, "s-leap", { reason: "\"Leaps\" is more vivid than \"jumps\" and matches the next paragraph.", alternatives: ["bounds", "springs"], skill: "polish" });
-await store.put(documentId, "s-tone", { reason: "Shorter and more direct.", alternatives: ["must", "will"], skill: "tighten" });
-await store.put(documentId, "s-filler", { reason: "\"Which is really\" adds nothing.", alternatives: [], skill: "tighten" });
+await store.put(documentId, "s-leap", { kind: "Word choice", reason: "\"Leaps\" is more vivid than \"jumps\" and matches the next paragraph.", alternatives: ["bounds", "springs"], skill: "polish" });
+await store.put(documentId, "s-tone", { kind: "Shorter", reason: "Shorter and more direct.", alternatives: ["must", "will"], skill: "tighten" });
+await store.put(documentId, "s-filler", { kind: "Shorter", reason: "\"Which is really\" adds nothing.", alternatives: [], skill: "tighten" });
 
 const card = document.getElementById("card") as MolatSuggestionCard;
 card.controller = editor;
 card.details = (id) => store.get(documentId, id);
+panel.kinds = new Map((await store.list(documentId)).flatMap(({ suggestion, kind }) => (kind === undefined ? [] : [[suggestion, kind] as const])));
 
 window.molatSuggestions = { controller: editor };
 document.getElementById("mode")!.textContent = element.view?.inputMode ?? input;

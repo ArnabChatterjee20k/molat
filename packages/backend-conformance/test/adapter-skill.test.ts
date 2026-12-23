@@ -95,7 +95,7 @@ describe("the backend adapter skill", () => {
   });
 
   it("names only functions the kit exports", () => {
-    for (const name of skill.match(/\bdescribe(?:UpdateChannel|PresenceChannel|DocumentStore)\b/g) ?? []) expect(kit, name).toHaveProperty(name);
+    for (const name of skill.match(/\bdescribe(?:UpdateChannel|PresenceChannel|DocumentStore|CommentStore|SuggestionDetailsStore)\b/g) ?? []) expect(kit, name).toHaveProperty(name);
   });
 
   it("links, with the kit's README, only to files of the package and to files of the repository", () => {
