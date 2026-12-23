@@ -4553,7 +4553,8 @@ export function runCommand(state: EditorState, name: string, args: unknown, acto
   }
   try {
     body(draft, (args ?? {}) as Record<string, unknown>);
-    if (draft.run.applied.length > 0) fixColumnsAround(draft);
+    // Undo can't take back what a command outside it changes, so those leave the columns as they are.
+    if (draft.run.applied.length > 0 && !outsideHistory.has(name)) fixColumnsAround(draft);
   } catch (error) {
     if (error instanceof Abort) return { ok: false, error: error.error };
     throw error;
