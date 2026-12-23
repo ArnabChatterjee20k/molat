@@ -154,6 +154,9 @@ export function isSuggestionKind(value: unknown): value is string {
  * - Resolves once the file is stored, with a URL that everyone who can read the document can load.
  * - The editor uses the URL only if it passes `isSafeImageUrl` (images) or `isSafeLinkUrl` (files) from
  *   `@molat/engine`; a backend returns http(s) URLs.
+ * - `context.kind` says what the file is for; without it, an image. A backend that takes no such file rejects with
+ *   `invalid`. It is the page's word, like the file's type: what is served to be shown or played is checked by its bytes,
+ *   and a `file` is best served as a download (`Content-Disposition: attachment`).
  * - Over the backend's size limit: `too-large`. The file's bytes and its name are untrusted on the backend.
  * - `remove` is optional. The editor calls it only for a file it has just uploaded and never put in a document. It
  *   deletes the file, and resolves too when the file is already gone. It needs the access `upload` needs.
@@ -162,10 +165,13 @@ export function isSuggestionKind(value: unknown): value is string {
  *   two uploads of the same bytes one address must leave `remove` out.
  */
 export interface AssetStore {
-  upload(file: Blob, context: { readonly documentId: string; readonly name: string }): Promise<{ readonly url: string }>;
+  upload(file: Blob, context: { readonly documentId: string; readonly name: string; readonly kind?: AssetKind }): Promise<{ readonly url: string }>;
   /** Deletes a file that was uploaded but never put in a document. Without it, such a file stays in the store. */
   remove?(url: string, context: { readonly documentId: string }): Promise<void>;
 }
+
+/** What an upload is for, as the person chose it: a picture, something to play, or a file to download. */
+export type AssetKind = "image" | "video" | "audio" | "file";
 
 /**
  * Link previews.

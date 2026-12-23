@@ -1,5 +1,5 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
-import { COLUMN, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
+import { COLUMN, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isMediaType, isReviewId, isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, BlockSuggestion, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { withoutBlockSuggestions } from "./block-suggestion.ts";
 import { isPortableId, randomBlockId } from "./ids.ts";
@@ -504,9 +504,9 @@ function fitHeld(draft: Draft, allowed: readonly string[] | null, schema: Schema
 function fitBlockOnce(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec, seen: FittedBlocks | undefined): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
   if (hasUnsafeUrl(draft.attrs)) {
-    const caption = draft.type === "image" ? own(draft.attrs, "caption") : undefined;
+    const caption = draft.type === "image" || isMediaType(draft.type) ? own(draft.attrs, "caption") : undefined;
     if (typeof caption !== "string" || !caption.trim()) return [];
-    // An image we refuse still leaves its caption.
+    // An image, a video, a sound or a file we refuse still leaves its caption.
     const held = fitBlock({ type: schema.defaultBlock, content: [{ text: caption }] }, allowed, schema);
     return held.every((child) => hasPlace(child, allowed, schema)) ? held : [];
   }

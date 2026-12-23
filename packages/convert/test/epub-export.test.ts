@@ -75,6 +75,16 @@ const body = (page: string): string => /<body>(.*)<\/body>/s.exec(page)![1]!;
 const cell = (content: string, attrs: Record<string, unknown> = {}): Block => ({ id: `c-${content}`, type: "table_cell", attrs: attrs as never, children: [p(text(content))] });
 
 describe("exportEpub", () => {
+  it("writes a video, a sound and a file as a line with a link, or only words when it can't be followed", async () => {
+    const { files } = await book(doc(
+      { id: "a", type: "audio_player", attrs: { src: "https://a.b/talk.mp3", name: "The <talk>", caption: "Part 1" } },
+      { id: "f", type: "file_download", attrs: { src: "local.pdf", size: 2000 } },
+    ));
+    const page = Object.entries(files).filter(([name]) => name.endsWith(".xhtml")).map(([, bytes]) => strFromU8(bytes)).join("");
+    expect(page).toContain('<p><a href="https://a.b/talk.mp3">Audio: The &lt;talk&gt;</a></p><p>Part 1</p>');
+    expect(page).toContain("<p>File: local.pdf · 2 KB</p>");
+  });
+
   it("writes the package document and table of contents of the sample document", async () => {
     const { page } = await book(sampleDoc, { author: "Ana & Ben", identifier: "urn:example:report" });
     await expect(prettyXml(page("package.opf"))).toMatchFileSnapshot("./golden/epub/package.opf");

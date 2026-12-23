@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
-import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { CodeColors } from "./code-colors.ts";
 import { columnToward, type ShownColumn } from "./columns.ts";
@@ -35,6 +35,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { isPlayer, isSelectingFile } from "./media.ts";
 import { FoundText, scrollToRange, type FindInBlock } from "./found-text.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { BLOCKS_TYPE, readBlocks, writeBlocks } from "./copied-blocks.ts";
@@ -405,10 +406,17 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
+    // Chrome can send these to the page instead when the selected block has no text, such as a video.
+    const { body } = element.ownerDocument;
+    this.#listen(element.ownerDocument, "cut", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCut(e as ClipboardEvent));
+    this.#listen(element.ownerDocument, "copy", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCopy(e as ClipboardEvent));
     this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
     this.#listen(element, "dragend", () => (this.#dragged = null));
     this.#listen(element, "drop", (e) => this.#onDrop(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
+    this.#listen(element, "click", (e) => {
+      if (!this.#isReadOnly && isSelectingFile(e.target)) e.preventDefault();
+    });
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
     if (customTypes.size > 0) {
@@ -754,13 +762,21 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (contentsEntryAt(event.target)) return event.preventDefault();
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
-    event.preventDefault();
-    if (!this.hasFocus()) this.root.focus({ preventScroll: true });
+    if (this.#isReadOnly && isPlayer(event.target)) return;
+    const { block: pressed } = block;
+    const select = () => {
+      if (!this.hasFocus() || isPlayer(this.root.ownerDocument.activeElement)) this.root.focus({ preventScroll: true });
+      this.setSelection({ kind: "blocks", blockIds: [pressed.id] });
+      this.syncDOMSelection();
+    };
+    // A player's own controls need the press (dragging its time or volume), which takes the focus: it comes back once let go.
+    if (isPlayer(event.target)) {
+      this.root.ownerDocument.addEventListener("mouseup", () => this.tree.get(pressed.id) && this.root.isConnected && select(), { capture: true, once: true });
+    } else event.preventDefault();
     // The press has selected the block: nothing is left to do for the caret.
     clearTimeout(this.#pressTimer);
     this.#pressTimer = undefined;
-    this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
-    this.mapping.setDOMSelection(this.controller.selection);
+    select();
   }
 
   /** A press on an empty slot of a table makes its cell and puts the caret there. */
@@ -1403,8 +1419,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   }
 
   /**
-   * An arrow at the edge of the text beside an image or a table of contents selects it, which the browser's caret would
-   * pass over. From one, it goes on to what is beside it.
+   * An arrow at the edge of the text beside an image, a video, a sound, a file or a table of contents selects it, which
+   * the browser's caret would pass over. From one, it goes on to what is beside it.
    */
   #arrowToAtom(event: KeyboardEvent): boolean {
     const arrow = ARROWS[event.key];
@@ -1518,6 +1534,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     // Something else on the page used the key, as a menu does Tab to choose.
     if (event.defaultPrevented) return;
+    // A player that was used has the focus, and keys of its own.
+    if (isPlayer(event.target)) return;
     this.#commitComposition();
     if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
@@ -1555,6 +1573,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
+  }
+
+  #hasBlocksInFocus(): boolean {
+    return this.root.ownerDocument.activeElement === this.root && this.controller.selection.kind === "blocks";
   }
 
   /**
@@ -2078,7 +2100,7 @@ function hasControlBefore(path: readonly EventTarget[], host: Element): boolean 
 }
 
 /** Blocks without text of their own that arrows stop at. */
-const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents"]);
+const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents", ...Object.keys(mediaTypes)]);
 
 /** The innermost block right after `id` in reading order, or right before it. */
 function blockBeside(doc: Doc, id: BlockId, isForward: boolean): Block | undefined {

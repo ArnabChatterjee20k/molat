@@ -195,6 +195,7 @@ export interface TrackedBreaks {
  */
 export function trackedBreaks(stories: readonly (readonly (Block | null)[])[], { changes, textBlocks }: TrackedDoc): TrackedBreaks {
   const breaks: TrackedBreaks = { inserted: new Map(), deleted: new Map(), partnerOf: new Map(), takenFrom: new Map(), moveStarts: new Map(), moveEnds: new Map() };
+  writeLonePlacesWithoutMove(stories, changes);
   /** Blocks split off one that isn't before them. No search goes past them, so many of them take no longer. */
   const apart = new Set<Block>();
   for (const story of stories) {
@@ -240,6 +241,21 @@ export function trackedBreaks(stories: readonly (readonly (Block | null)[])[], {
     });
   }
   return breaks;
+}
+
+/** A move with paragraphs at one of its places only isn't one to Word: they are new there, or removed. */
+function writeLonePlacesWithoutMove(stories: readonly (readonly (Block | null)[])[], changes: Map<Block, TrackedBlock>): void {
+  const written = { "w:moveFrom": new Set<string>(), "w:moveTo": new Set<string>() };
+  for (const story of stories) {
+    for (const block of story) {
+      const move = block && changes.get(block)?.move;
+      if (move) written[move.element].add(move.name);
+    }
+  }
+  for (const [block, { move, ...others }] of changes) {
+    if (!move || (written["w:moveFrom"].has(move.name) && written["w:moveTo"].has(move.name))) continue;
+    changes.set(block, move.element === "w:moveTo" ? { ...others, insertion: move.change } : { ...others, deletion: move.change });
+  }
 }
 
 /** The text as it was before what is suggested for it, without comments, which stay where the text is now. */

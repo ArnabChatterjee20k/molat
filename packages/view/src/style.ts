@@ -19,6 +19,7 @@ const CSS = `
 .molat-view .molat-callout-icon svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .molat-view [data-callout-tone] > div > :first-child { margin-block-start: 0; }
 .molat-view [data-callout-tone] > div > :last-child { margin-block-end: 0; }
+.molat-view .molat-file svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .molat-view [data-type="toggle"] { --molat-toggle-title-size: 1; position: relative; margin-block: 0.75em; padding-inline-start: 1.5em; }
 .molat-view [data-type="toggle"]:has(> div > h1:first-child) { --molat-toggle-title-size: 2; }
 .molat-view [data-type="toggle"]:has(> div > h2:first-child) { --molat-toggle-title-size: 1.5; }

@@ -45,11 +45,11 @@ const textOnlyOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "r
  * back, but changes listeners make in reply to it are, whatever actor they carry. This relies on
  * the editor telling listeners about changes in commit order, as `createEditor`'s editor does.
  *
- * With `canWrite`, it also has the editor repair tables, and gives back text that two changes at
- * once left in a block that is gone. Repair ids come from the table's, so replicas repairing the
+ * With `canWrite`, it also has the editor repair tables, gives back text that two changes at
+ * once left in a block that is gone, and keeps text they left in a block suggested as new. Repair ids come from the table's, so replicas repairing the
  * same doc at once write the same blocks and agree.
  */
-export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "doc" | "repairTables">>, options: EditorBindingOptions = {}): EditorBinding {
+export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "doc" | "repairTables" | "keepMovedText">>, options: EditorBindingOptions = {}): EditorBinding {
   const { onRemoteRefused, canWrite: canWriteAtFirst = false, actorOf, ...bindingOptions } = options;
   let canWrite = canWriteAtFirst;
   let isDestroyed = false;
@@ -71,6 +71,7 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
     onRemoteTransaction: (reported) => {
       const author = actorOf && yTransaction && authorOf(yTransaction, actorOf);
       const transaction = author ? { ...reported, actor: author } : reported;
+      const before = editor.doc;
       isAwaitingRemoteChange = true;
       let result;
       try {
@@ -80,7 +81,11 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
       }
       if (result.ok) {
         remoteTransactions.add(result.value);
-        if (canWrite && !isDestroyed) binding.returnStrayText();
+        if (canWrite && !isDestroyed) {
+          const moved = binding.takeMovedText();
+          if (before && moved.length > 0) editor.keepMovedText?.(before, moved);
+          binding.returnStrayText();
+        }
         repairAfter(result.value);
         return;
       }

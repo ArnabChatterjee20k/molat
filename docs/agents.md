@@ -41,7 +41,7 @@ if (!result.ok) console.log(result.error.code, result.error.message, result.erro
 - When you insert or move a block by index, guard its parent too. For the top level, the key is `$root` and the hash is `topLevelHash(editor.doc)`.
 - `editor.apply` returns a result and does not throw. When `ok` is false, read `error.code` and `error.message`, and follow `error.fix` when there is one. Never ignore a failure. `createEditor` throws when the document is not valid.
 - Undo is per actor: undoing the user's edits leaves yours in place, and the other way round.
-- Check every URL before you insert it: links with `isSafeLinkUrl`, images with `isSafeImageUrl`.
+- Check every URL before you insert it: links with `isSafeLinkUrl`, images with `isSafeImageUrl`, videos, sounds and files with `isSafeMediaSrc`.
 
 ## Editing over MCP
 
