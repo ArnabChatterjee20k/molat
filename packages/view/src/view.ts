@@ -855,6 +855,19 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return result.ok;
   }
 
+  /** Runs a key's command. Returns whether the browser may act on the key instead: not when only suggestion mode is in the way. */
+  #isLeftToBrowser({ command, args, fallThrough }: KeyBinding): boolean {
+    if (!fallThrough || (this.#isReadOnly && command !== READING_COMMAND)) {
+      this.run(command, args);
+      return fallThrough === true;
+    }
+    const result = this.controller.run(command, args);
+    if (result.ok) return false;
+    if (result.error.code !== "suggestion_unsupported") return true;
+    this.#tellRefused({ command, error: result.error });
+    return false;
+  }
+
   #tellRefused(refused: RefusedEdit): void {
     try {
       this.#onEditRefused?.(refused);
@@ -998,8 +1011,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const binding = this.#keymap.get(keyNameOf(event, this.#isApple));
     if (!binding) return false;
     this.readDOMSelection();
-    const ok = this.run(binding.command, binding.args, binding.fallThrough);
-    if (!ok && binding.fallThrough) return false;
+    if (this.#isLeftToBrowser(binding)) return false;
     event.preventDefault();
     return true;
   }
