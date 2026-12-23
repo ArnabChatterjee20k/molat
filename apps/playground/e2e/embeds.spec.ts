@@ -78,7 +78,7 @@ test("a molat-server with images turned off is not reported as missing, and stil
 
 test("a link card refused with 429 fills itself in after Retry-After", async ({ page }) => {
   const asked: number[] = [];
-  await page.route("**/image*", (route) => route.fulfill({ status: 404 }));
+  await page.route(/\/image(\?|$)/, (route) => route.fulfill({ status: 404 }));
   await page.route("**/unfurl*", (route) => {
     const target = new URL(route.request().url()).searchParams.get("url");
     if (target !== "https://en.wikipedia.org/wiki/Hypertext") return route.fulfill({ status: 400, contentType: "application/json", body: '{"error":"invalid-url"}' });
@@ -95,7 +95,7 @@ test("a link card refused with 429 fills itself in after Retry-After", async ({ 
 
 test("a focused link card keeps keyboard focus when its retry fills it in", async ({ page }) => {
   let asked = 0;
-  await page.route("**/image*", (route) => route.fulfill({ status: 404 }));
+  await page.route(/\/image(\?|$)/, (route) => route.fulfill({ status: 404 }));
   await page.route("**/unfurl*", (route) => {
     const target = new URL(route.request().url()).searchParams.get("url");
     if (target !== "https://en.wikipedia.org/wiki/Hypertext") return route.fulfill({ status: 400, contentType: "application/json", body: '{"error":"invalid-url"}' });
