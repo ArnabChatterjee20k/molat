@@ -1,5 +1,5 @@
 // Draws where the other people in a document are: a caret with their name, and a tint over what they have selected.
-import { mapSelection, type EditorChange, type EditorController, type Point, type Selection } from "@molat/engine";
+import { mapSelection, type Doc, type EditorChange, type EditorController, type Point, type Selection } from "@molat/engine";
 import type { EditorView } from "@molat/view";
 
 /** Someone else in the document. `peers` of an open realtime document has them in this form. */
@@ -40,6 +40,8 @@ interface DrawnPeer {
   /** The tint over their selected text, in browsers that can draw one. */
   readonly highlight: { readonly name: string; readonly ranges: Highlight } | null;
   selection: Selection | null;
+  /** Where they were before the edits being told about now, carried through those `follow` has heard. */
+  carried: Selection | null;
   hideName: ReturnType<typeof setTimeout> | undefined;
   /** Where the caret was drawn last, in the window. */
   caret: Box | null;
@@ -69,10 +71,15 @@ export class PeerCarets {
   readonly #sizeChanges: ResizeObserver | null;
   readonly #listening = new AbortController();
   #frame = 0;
+  /** The document everyone's place was last settled in. Another one now: an edit is being told to its listeners. */
+  #settledDoc: Doc;
+  /** The document the places last shown are in: edits up to it are already in them. */
+  #shownDoc: Doc | null = null;
 
   constructor(host: HTMLElement, view: EditorView, controller: EditorController) {
     this.#view = view;
     this.#controller = controller;
+    this.#settledDoc = controller.doc;
     const doc = host.ownerDocument;
     this.#layer = doc.createElement("div");
     this.#layer.className = "molat-peers";
@@ -94,9 +101,15 @@ export class PeerCarets {
     host.addEventListener("pointermove", (event) => this.#showNameAt(event), { passive: true, signal });
   }
 
-  /** Shows these people and nobody else. Someone who moved gets their name shown. */
+  /**
+   * Shows these people and nobody else, at their places in the document as it is now. Someone who moved gets their name
+   * shown, but not when an edit moved them: `follow` can tell who made it.
+   */
   show(peers: readonly EditorPeer[]): void {
     const present = new Set<string>();
+    this.#shownDoc = this.#controller.doc;
+    const isEditing = this.#shownDoc !== this.#settledDoc;
+    if (isEditing) this.#settle();
     for (const peer of peers.slice(0, MAX_DRAWN_PEERS)) {
       present.add(peer.peerId);
       const known = this.#drawn.get(peer.peerId);
@@ -106,29 +119,44 @@ export class PeerCarets {
       this.#paint(drawn, peer.color);
       const hasMoved = !isSameSelection(drawn.selection, selection);
       drawn.selection = selection;
-      if (hasMoved) this.#showName(drawn);
+      if (!isEditing) drawn.carried = selection;
+      if (hasMoved && (!isEditing || !known)) this.#showName(drawn);
     }
     for (const [peerId, drawn] of this.#drawn) if (!present.has(peerId)) this.#remove(peerId, drawn);
     this.#scheduleLayout();
   }
 
-  /** Carries everyone's place through an edit, so they stay on the same text until they are heard from again. */
+  /**
+   * Carries everyone's place through an edit, so they stay on the same text until they are heard from again. The edit can
+   * be in the places shown already: `show` may be called before or after this one.
+   */
   follow(change: EditorChange): void {
     const { ops } = change.transaction;
     if (!change.docChanged) return;
     const isOwn = change.actor.id === this.#controller.actor.id && change.actor.kind === this.#controller.actor.kind;
+    const isShown = this.#shownDoc === this.#controller.doc;
+    this.#settle();
     for (const drawn of this.#drawn.values()) {
       let isTyping = false;
       for (const op of ops) {
-        if (!drawn.selection) break;
-        const head = drawn.selection.kind === "text" ? drawn.selection.head : null;
+        if (!isShown && drawn.selection) drawn.selection = mapSelection(drawn.selection, { op });
+        if (!drawn.carried) continue;
+        const head = drawn.carried.kind === "text" ? drawn.carried.head : null;
         if (!isOwn && head && (op.type === "insert_inline" || op.type === "remove_inline") && op.blockId === head.blockId) {
           isTyping ||= head.offset === (op.type === "insert_inline" ? op.offset : op.offset + op.length);
         }
-        drawn.selection = mapSelection(drawn.selection, { op });
+        drawn.carried = mapSelection(drawn.carried, { op });
       }
       if (isTyping) this.#showName(drawn);
     }
+  }
+
+  /** Once every listener has heard of the edit. */
+  #settle(): void {
+    queueMicrotask(() => {
+      this.#settledDoc = this.#controller.doc;
+      for (const drawn of this.#drawn.values()) drawn.carried = drawn.selection;
+    });
   }
 
   destroy(): void {
@@ -152,7 +180,7 @@ export class PeerCarets {
     const highlights = doc.defaultView?.CSS?.highlights;
     const highlight = highlights ? { name: `molat-peer-${++highlightCount}`, ranges: new doc.defaultView!.Highlight() } : null;
     if (highlight) highlights!.set(highlight.name, highlight.ranges);
-    const drawn: DrawnPeer = { element, label, tints: [], highlight, selection: null, hideName: undefined, caret: null };
+    const drawn: DrawnPeer = { element, label, tints: [], highlight, selection: null, carried: null, hideName: undefined, caret: null };
     this.#drawn.set(peer.peerId, drawn);
     return drawn;
   }

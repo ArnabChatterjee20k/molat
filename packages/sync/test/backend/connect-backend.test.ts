@@ -134,6 +134,54 @@ it("of two documents asked for at once, shows the one asked for last, and closin
   expect([shownText(), element.controller === third.editor]).toEqual(["third", true]);
 });
 
+it("shows someone's name when they move or type, not when this person's edit moves them, whichever order the two are heard in", async () => {
+  const memory = createMemoryBackend();
+  const connected = await connect(memory.backend(ada));
+  const grace = await openCollaborative(memory.backend({ actor: { kind: "user", id: "grace" } }), documentId);
+  try {
+    const peer = () => element.querySelector(".molat-peer")!;
+    const forget = () => peer().removeAttribute("data-named");
+    const graceAt = (offset: number) => grace.editor.apply({ ops: [], actor: grace.editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "p", offset }, head: { blockId: "p", offset } } });
+    const typeAt = (editor: Editor, offset: number) => editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset, inlines: [{ text: "x" }] }], actor: editor.actor });
+    let offset = 3;
+    const graceMoves = async (to: number) => {
+      graceAt((offset = to));
+      await vi.waitFor(() => expect(element.peers).toMatchObject([{ caret: { offset: to } }]));
+    };
+    await graceMoves(3);
+    expect(peer().hasAttribute("data-named")).toBe(true);
+
+    const checkEdits = async () => {
+      for (const at of [0, "at their caret", 0] as const) {
+        forget();
+        const drawn = vi.spyOn(element.view!, "drawnRangeOf");
+        typeAt(connected.editor as Editor, at === 0 ? 0 : (element.peers[0] as { caret: { offset: number } }).caret.offset);
+        const { caret } = element.peers[0] as { caret: { blockId: string; offset: number } };
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        expect(peer().hasAttribute("data-named")).toBe(false);
+        expect(drawn.mock.calls[0]![0]).toEqual({ kind: "text", anchor: caret, head: caret });
+        drawn.mockRestore();
+        offset = caret.offset;
+      }
+      // Grace's own typing at her caret does show it.
+      await vi.waitFor(() => expect(grace.editor.doc).toEqual(connected.editor.doc));
+      await graceMoves(offset - 1);
+      forget();
+      typeAt(grace.editor, offset);
+      await vi.waitFor(() => expect(connected.editor.doc).toEqual(grace.editor.doc));
+      expect(peer().hasAttribute("data-named")).toBe(true);
+    };
+    await checkEdits();
+    // Back in the page, the element hears of an edit after the places that already hold it.
+    element.remove();
+    await Promise.resolve();
+    document.body.append(element);
+    await checkEdits();
+  } finally {
+    await grace.close();
+  }
+});
+
 it("leaves the element as it was when the document can't be opened", async () => {
   const documents = { load: () => Promise.reject(new Error("down")), save: () => Promise.reject(new Error("down")) };
   await connect({ identity: ada });
