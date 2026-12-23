@@ -380,6 +380,11 @@ gets `set_block` plus a full text replace for that block.
 
 - **Local:** `binding.applyOperations(ops)` writes ops the editor has already applied, in one Yjs
   transaction. Every `Operation` type is supported.
+  Text operations that follow one another on the same block are put together and written as one edit
+  of its shared text, so thousands of them cost one walk over it. What is stored reads the same as
+  writing them one at a time, but neighbouring review marks can share a record, and text or
+  formatting that a later operation of the run undoes is never written. An operation that cuts
+  or adds half of a character is written on its own.
 - **Remote:** for every Yjs transaction the binding did not make, it emits a `Transaction` with
   `addToHistory: false`. It works from the Yjs events only and an index of where every block sits,
   so a remote keystroke costs one Y.Text delta, not a re-read of the document. Remote structural
