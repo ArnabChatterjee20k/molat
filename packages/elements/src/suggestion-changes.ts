@@ -1,11 +1,11 @@
 // Draws what a suggestion does to blocks, for the card and the panel.
-import type { Doc } from "@molat/engine";
+import { defaultSchema, type EditorController } from "@molat/engine";
 import { blockChangesOf, type PendingSuggestion } from "./suggestion-reading.ts";
 
 /** Adds a line for each block the suggestion changes to `parent`, and how many more there are. Inline elements only, so it fits in a button. */
-export function appendBlockChanges(parent: HTMLElement, doc: Doc, suggestion: PendingSuggestion): void {
+export function appendBlockChanges(parent: HTMLElement, controller: EditorController, suggestion: PendingSuggestion): void {
   const owner = parent.ownerDocument;
-  const { lines, more, moreChanged } = blockChangesOf(doc, suggestion);
+  const { lines, more, moreChanged } = blockChangesOf(controller.doc, suggestion, controller.schema ?? defaultSchema);
   for (const { kind, label, text, note } of lines) {
     const line = owner.createElement("span");
     line.className = "molat-suggestion-block-change";

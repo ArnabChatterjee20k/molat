@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { exportPdf, PdfFontError } from "../src/index.ts";
-import { parseTrueType } from "../src/fonts/truetype.ts";
+import { parseFont } from "../src/fonts/opentype.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
 import { bold, code, doc, h, italic, p, text } from "./kit.ts";
 import { latin1, rawObjects, readPdf } from "./read-pdf.ts";
@@ -43,7 +43,7 @@ describe("fonts", () => {
     expect(font!.cidFont).toContain("/CIDToGIDMap /Identity");
 
     // The subset keeps glyph ids but empties every glyph that isn't drawn; é keeps the parts it is built from.
-    const original = parseTrueType(latin, "original");
+    const original = parseFont(latin, "original");
     const drawn = new Set([..."Café au lait"].map((char) => original.glyphOf(char.codePointAt(0)!)));
     const { kept, numGlyphs } = glyphsWithOutlines(font!.program);
     expect(numGlyphs).toBe(original.numGlyphs);
@@ -109,9 +109,9 @@ describe("fonts", () => {
   });
 
   it("names the option of a font that can't be read", async () => {
-    const cff = new Uint8Array(64);
-    cff.set([0x4f, 0x54, 0x54, 0x4f]);
-    await expect(exportPdf(doc(p(text("x"))), { fonts: { bold: cff } })).rejects.toThrow(/fonts\.bold: .*PostScript \(CFF\) outlines/);
+    const noTables = new Uint8Array(64);
+    noTables.set([0x4f, 0x54, 0x54, 0x4f]);
+    await expect(exportPdf(doc(p(text("x"))), { fonts: { bold: noTables } })).rejects.toThrow(/fonts\.bold: missing the 'head' table/);
     await expect(exportPdf(doc(p(text("x"))), { fonts: { fallback: [new Uint8Array(10)] } })).rejects.toThrow(/fonts\.fallback\[0\]/);
     const truncated = latin.slice(0, 200);
     await expect(exportPdf(doc(p(text("x"))), { fonts: { regular: truncated } })).rejects.toThrow(PdfFontError);
@@ -119,7 +119,7 @@ describe("fonts", () => {
 
   it("refuses a character map that maps more than every code point", () => {
     const overlapping = buildTestFont({ name: "Overlap", glyphs: asciiGlyphs(), cmapGroups: [[0, 0x10ffff, 1], [0, 0x10ffff, 1]] });
-    expect(() => parseTrueType(overlapping, "fonts.regular")).toThrow(/larger than Unicode/);
+    expect(() => parseFont(overlapping, "fonts.regular")).toThrow(/larger than Unicode/);
   });
 
   it("reads the first font of a collection", () => {
@@ -133,7 +133,7 @@ describe("fonts", () => {
     collection.set(latin, 16);
     const tables = new DataView(collection.buffer, 16);
     for (let i = 0; i < tables.getUint16(4); i++) tables.setUint32(12 + i * 16 + 8, tables.getUint32(12 + i * 16 + 8) + 16);
-    const font = parseTrueType(collection, "collection");
+    const font = parseFont(collection, "collection");
     expect(font.postScriptName).toBe("TestSans");
     expect(font.glyphOf(0x41)).toBe(0x41 - 0x20 + 1);
   });

@@ -2,7 +2,7 @@
 // `keepReviewMarks` and only when valid.
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
-import { defaultSchemaSpec as schema, findBlockSuggestions, withoutFormerPlaces } from "@molat/engine";
+import { createEditor, defaultSchema, defaultSchemaSpec as schema, findBlockSuggestions, hasChangedSinceMarked, withoutFormerPlaces } from "@molat/engine";
 import type { Block, BlockSuggestion, Doc } from "@molat/engine";
 import { handmadeSuggestedDocs } from "../../../test-support/handmade-suggestions.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
@@ -90,6 +90,20 @@ describe.each([formats[0], formats[2]])("%s with markup", (_name, write, read) =
       }),
       { numRuns: propertyRuns() },
     );
+  });
+});
+
+describe.each(formats)("%s with markup, after blocks were suggested for removal", (_name, write, read) => {
+  test("doesn't say they changed, though it leaves out attrs with their default value (#857)", () => {
+    const link = { type: "link", attrs: { href: "https://example.com/", title: null } };
+    const heading: Block = { id: "h", type: "heading", attrs: { level: 1 }, content: [{ text: "See " }, { text: "this", marks: [link] }] };
+    const list: Block = { id: "l", type: "ordered_list", attrs: { start: 1 }, children: [{ id: "i", type: "list_item", children: [{ id: "code", type: "code_block", attrs: { language: null }, content: [{ text: "x" }] }] }] };
+    const editor = createEditor({ doc: { blocks: [heading, { id: "q", type: "blockquote", children: [{ ...heading, id: "qh" }] }, list, p("z")] }, actor: author });
+    editor.run("setSuggesting", { on: true });
+    expect(editor.apply({ ops: ["h", "q", "l"].map((blockId) => ({ type: "remove_block", blockId })), actor: author }).ok).toBe(true);
+    const reread = unwrap(read(write(editor.doc), schema, keep));
+    expect(reread.blocks[0]!.attrs).toBeUndefined();
+    expect(reread.blocks.map((block) => [block.type, block.suggestion?.kind, hasChangedSinceMarked(block, defaultSchema)])).toEqual([["heading", "remove", false], ["blockquote", "remove", false], ["ordered_list", "remove", false], ["paragraph", undefined, false]]);
   });
 });
 

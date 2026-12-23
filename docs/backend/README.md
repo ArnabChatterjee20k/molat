@@ -3,7 +3,7 @@
 The editor defines what it needs from a backend as a few small contracts, in the types-only package `@molat/backend`. You pick how to provide them:
 
 - **Use Molat's server** (`molat-server`, over WebSocket) through the `@molat/backend-molat` adapter.
-- **Keep documents as Markdown in Git** (a working tree, an Obsidian vault, or a GitHub repository) with `@molat/backend-git`: see [Use a Git repo or an Obsidian vault](../git-repo-or-obsidian-vault.md).
+- **Keep documents as Markdown in Git** (a working tree, an Obsidian vault, or a GitHub repository) with `@molat/backend-git`: see [Use a Git repo or an Obsidian vault](../git-repo-or-obsidian-vault.md), and [a whole page on a GitHub repository](../../examples/backends/github/README.md).
 - **Bring your own:** Appwrite, Supabase, Firebase, Pusher or Ably, a plain JSON REST API, your own service in any language, or nothing at all.
 
 Every contract is optional except `identity`. The editor turns off what you leave out.
