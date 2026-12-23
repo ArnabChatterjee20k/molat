@@ -71,7 +71,8 @@ describe("fromTSV", () => {
     ["tabs only", "\t".repeat(500_000)],
     ["line breaks only", "\n".repeat(500_000)],
     ["as many lines as it takes", `a\tb\na\tb\n${"\n".repeat(19_990)}`],
-    ["as many tables of two rows as it takes", "a\tb\na\tb\n\n".repeat(6_600)],
+    // tsv-growth.test.ts reads as many as one read takes.
+    ["many tables of two rows", "a\tb\na\tb\n\n".repeat(2_200)],
     ["a wide row over many short ones", `${"a\t".repeat(900)}\n${"b\tc\n".repeat(100_000)}`],
     ["a quoted cell of many lines", `a\t"${"x\n".repeat(150_000)}"\nb\tc`],
   ])("reads or refuses %s within the time budget", (_name, text) => {

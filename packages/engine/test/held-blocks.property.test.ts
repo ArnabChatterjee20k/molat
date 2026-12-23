@@ -272,7 +272,8 @@ describe("documents, blocks and lists given out", () => {
     );
   });
 
-  it("leave every command doing what it does when each operation copies the lists it changes", () => {
+  // The parts share the runs, so each has a time limit of its own.
+  it.each([1, 2])("leave every command doing what it does when each operation copies the lists it changes, part %s", () => {
     fc.assert(
       fc.property(docArb, picksArb, (doc, picks) => {
         const choose = chooser(picks);
@@ -282,11 +283,11 @@ describe("documents, blocks and lists given out", () => {
           for (const isSuggesting of [false, true]) expect(outcomeOf(state, name, args, isSuggesting, false), name).toEqual(outcomeOf(state, name, args, isSuggesting, true));
         }
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 2) },
     );
   });
 
-  it("never change when read in the middle of a run, which ends where applying each operation alone does", () => {
+  it.each([1, 2])("never change when read in the middle of a run, which ends where applying each operation alone does, part %s", () => {
     fc.assert(
       fc.property(docArb, picksArb, (doc, picks) => {
         const keeper = createKeeper();
@@ -330,7 +331,7 @@ describe("documents, blocks and lists given out", () => {
         for (const block of blocksIn(alone.blocks)) expect(findBlock(alone, block.id)).toBe(block);
         keeper.expectUnchanged();
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 2) },
     );
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
+import { loadInEditor } from "../../../test-support/editor-load.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyOperation, applyTransaction, createEditor, createState, defaultSchema, findUnknownContent, normalizeDoc, validateDoc } from "../src/index.ts";
@@ -324,17 +325,13 @@ describe("random JSON-like documents", () => {
   it("either load, as a valid document, or fail with the engine's own coded error", () => {
     fc.assert(
       fc.property(doc, (value) => {
-        let loaded: Doc;
-        try {
-          loaded = createEditor({ doc: value as Doc }).doc;
-        } catch (error) {
-          expect(error).toBeInstanceOf(Error);
-          expect(error).not.toBeInstanceOf(TypeError);
-          expect(error).not.toBeInstanceOf(RangeError);
-          expect(typeof (error as { code?: unknown }).code).toBe("string");
+        const loaded = loadInEditor(value, defaultSchema);
+        if (!loaded.ok) {
+          // validateDoc takes a document's outer shape as given.
+          if (Array.isArray((value as Partial<Doc> | null)?.blocks)) expect(validateDoc(value as Doc, defaultSchema).ok).toBe(false);
           return;
         }
-        expect(validateDoc(loaded, defaultSchema)).toEqual({ ok: true });
+        expect(validateDoc(loaded.doc, defaultSchema)).toEqual({ ok: true });
       }),
       { numRuns: propertyRuns() },
     );

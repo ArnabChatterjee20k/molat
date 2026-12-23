@@ -2,7 +2,7 @@
 import { ATTRS_CHANGE_EVENT, createEditor, defineBlock, ok } from "@molat/engine";
 import type { Actor, Attrs, Block, Doc, Editor } from "@molat/engine";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { mountView, UNKNOWN_BLOCK_ATTR, type CustomBlockElement, type EditorView } from "../src/index.ts";
+import { mountView, renderReadOnly, UNKNOWN_BLOCK_ATTR, type CustomBlockElement, type EditorView } from "../src/index.ts";
 
 // A custom block for the tests: a counter whose text form is "+N" and which reads "+N" lines back.
 const counter = defineBlock({
@@ -461,5 +461,15 @@ describe("controls inside a text custom block's element", () => {
     element.firstChild!.dispatchEvent(pasted);
     expect(pasted.defaultPrevented).toBe(true);
     expect(editor.doc.blocks[0]!.content).toEqual([{ text: "aXb" }]);
+  });
+});
+
+describe("custom blocks shown without editing", () => {
+  it("are drawn by their element, with the block's attrs", () => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    renderReadOnly(el, { customBlocks: [counter] }).update([{ id: "c", type: "counter", attrs: { count: 7 } }]);
+    expect(counterEl(el)).toBeInstanceOf(TestCounter);
+    expect(counterEl(el).attrs).toEqual({ count: 7 });
   });
 });

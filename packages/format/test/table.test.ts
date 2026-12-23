@@ -1,8 +1,9 @@
 // Tables in Markdown and HTML: anchored tables read and written with every feature, GFM when it
 // fits, messy HTML laid out as a browser would, and the worst cases within budget (#270).
 import { describe, expect, test } from "vitest";
-import { createSchema, defaultSchemaSpec, tableGrid, validateDoc as validateForEngine } from "@molat/engine";
+import { createSchema, defaultSchemaSpec, tableGrid } from "@molat/engine";
 import type { Block, Doc, JsonValue, Mark } from "@molat/engine";
+import { loadInEditor } from "../../../test-support/editor-load.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 import { doc, unwrap } from "./docs.ts";
@@ -142,7 +143,7 @@ function tablesIn(blocks: readonly Block[]): Block[] {
 
 /** The engine loads the document, and every table in it covers each slot of its grid exactly once. */
 function expectWellFormed(d: Doc): void {
-  expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+  expect(loadInEditor(d, engineSchema).ok).toBe(true);
   for (const table of tablesIn(d.blocks)) {
     const grid = tableGrid(table);
     expect(grid.ok && grid.value.problems).toEqual([]);

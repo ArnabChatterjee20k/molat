@@ -1189,6 +1189,36 @@ describe("OfflineProvider", () => {
     expect(provider.pendingChanges).toBe(1);
   });
 
+  it("sends a large edit in messages of at most 512 KiB, live and after being offline", async () => {
+    const setup = newSetup();
+    const sizes: number[] = [];
+    const server = await serve({
+      onWrite: (update) => {
+        sizes.push(update.byteLength);
+        return null;
+      },
+    });
+    const network = new EventTarget();
+    let isOnline = true;
+    const provider = open({ ...setup, url: server.url, platform: { network, isOnline: () => isOnline } });
+    await waitFor(() => provider.status === "synced", "synced");
+    const paste = (from: number) =>
+      provider.doc.transact(() => {
+        for (let i = from; i < from + 15_000; i++) provider.doc.getMap("lines").set(`line-${i}`, "some text for the line");
+      });
+    paste(0);
+    await waitFor(() => provider.pendingChanges === 0, "the large edit to be saved");
+    isOnline = false;
+    network.dispatchEvent(new Event("offline"));
+    paste(15_000);
+    isOnline = true;
+    network.dispatchEvent(new Event("online"));
+    await waitFor(() => provider.status === "synced" && provider.pendingChanges === 0, "synced again");
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(512 * 1024);
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(1024 * 1024);
+    expect(provider.error).toBeNull();
+  });
+
   it("backs off after 4529 as after 4429", async () => {
     const setup = newSetup();
     const syncedAt: number[] = [];

@@ -31,8 +31,8 @@ export function paginate(input: readonly Fragment[], height: number): PlacedFrag
     if (fragment.tallRows) {
       const rest = height - used - space;
       const later = height - repeatedHeightAt(fragments, index);
-      // Rows that fit a page are not parted.
-      const pieces = isPageStart || fragment.height > later + 0.001 ? tallRowFragments(fragment, rest, later, isPageStart) : null;
+      // Rows that fit what is left come back as one piece. Rows that fit a page, but not here, move to the next one whole.
+      const pieces = isPageStart || fragment.height <= rest + 0.001 || fragment.height > later + 0.001 ? tallRowFragments(fragment, rest, later, isPageStart) : null;
       if (pieces) {
         fragments.pop();
         for (const piece of pieces) fragments.push(piece);
