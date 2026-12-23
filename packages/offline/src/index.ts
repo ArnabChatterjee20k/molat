@@ -7,4 +7,5 @@ export type { ClearLocalCopyOptions, LocalStoreErrorCode, ReencryptLocalDataOpti
 export { requestPersistentStorage } from "./platform.ts";
 export type { Platform, WebSocketConstructor } from "./platform.ts";
 export { withLocalCopy } from "./local-copy.ts";
+export { dropUnsavedText, keepUnsavedText, readUnsavedText, type UnsavedText, type UnsavedTextPlace } from "./unsaved-text.ts";
 export type { LocalCopyChannel, LocalCopyExport, LocalCopyOptions, LocalCopyStatus, RestoreRecovery } from "./local-copy.ts";

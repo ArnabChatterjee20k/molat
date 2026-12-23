@@ -1,7 +1,7 @@
 // Axes, gridlines and the shapes several chart types share: rounded bars and line paths.
 
 import { ChartError } from "../error.ts";
-import { decimalsForStep, formatDate, type ValueKind } from "../format.ts";
+import { decimalsForStep, distinctLabels, formatDate, type ValueKind } from "../format.ts";
 import { continuousScale, type ContinuousScale, linearTicks, logTicks, timeTicks } from "../scale.ts";
 import { el, fitText, num, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Box, ChartContext } from "./frame.ts";
@@ -56,7 +56,7 @@ export function valueTicks(min: number, max: number, length: number, kind: Value
   }
   const ticks = linearTicks(min, max, count, options.wholeNumbers);
   const compact = Math.max(Math.abs(ticks.min), Math.abs(ticks.max)) >= 10_000;
-  const labels = ticks.values.map((value) => context.formatValue(value, kind, compact ? { compact, compactFrom: 1_000 } : { decimals: decimalsForStep(ticks.step) }));
+  const labels = distinctLabels(ticks.values, ticks.step, (value, how) => context.formatValue(value, kind, how), compact ? { compact, compactFrom: 1_000 } : { decimals: decimalsForStep(ticks.step) });
   return { kind: "linear", ticks, labels, labelWidth: widest(labels) };
 }
 
@@ -83,12 +83,13 @@ export function horizontalGrid(ticks: ValueTicks, scale: ContinuousScale, plot: 
   return el("g", { "aria-hidden": "true" }, ...parts);
 }
 
-/** Vertical gridlines with value labels below, thinned so labels never overlap. */
+/** Vertical gridlines with value labels below, thinned so labels keep at least 8px between them. */
 export function verticalGrid(ticks: ValueTicks, scale: ContinuousScale, plot: Box, context: ChartContext, withLines = true): string {
   const { theme } = context;
   const parts: string[] = [];
   const positions = ticks.ticks.values.map((value) => scale.map(value));
   const every = thinning(ticks.labels, positions);
+  let labelledTo = -Infinity;
   ticks.ticks.values.forEach((value, i) => {
     const x = positions[i]!;
     if (x < plot.x - 1 || x > plot.x + plot.width + 1) return;
@@ -99,6 +100,10 @@ export function verticalGrid(ticks: ValueTicks, scale: ContinuousScale, plot: Bo
     const label = ticks.labels[i]!;
     const half = textWidth(label, AXIS_SIZE) / 2;
     const anchor = x - half < plot.x ? "start" : x + half > plot.x + plot.width ? "end" : "middle";
+    // Anchoring inward can put a long label on its neighbour's place: the later one is left out.
+    const left = Math.min(Math.max(x - half, plot.x), plot.x + plot.width - half * 2);
+    if (left < labelledTo + 8) return;
+    labelledTo = left + half * 2;
     const at = anchor === "start" ? Math.max(x - half, plot.x) : anchor === "end" ? Math.min(x + half, plot.x + plot.width) : x;
     parts.push(textEl(label, { x: at, y: plot.y + plot.height + 16, "text-anchor": anchor, "font-size": AXIS_SIZE, fill: theme.textSecondary, style: TABULAR }));
   });
