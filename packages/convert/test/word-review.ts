@@ -82,7 +82,7 @@ const written = (node: Node): string => (isElement(node) ? el(node.name, node.at
 
 /** Children of `w:pPr` and `w:rPr` in the order the schema wants (CT_PPr and CT_ParaRPr), those we write. */
 const orders: Readonly<Record<string, readonly string[]>> = {
-  "w:pPr": ["w:pStyle", "w:numPr", "w:pBdr", "w:ind", "w:rPr", "w:sectPr", "w:pPrChange"],
+  "w:pPr": ["w:pStyle", "w:keepNext", "w:numPr", "w:pBdr", "w:ind", "w:jc", "w:rPr", "w:sectPr", "w:pPrChange"],
   "w:rPr": ["w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rStyle", "w:rFonts", "w:b", "w:i", "w:strike", "w:highlight", "w:u", "w:shd", "w:vertAlign"],
   "w:trPr": ["w:tblHeader", "w:ins", "w:del"],
 };
