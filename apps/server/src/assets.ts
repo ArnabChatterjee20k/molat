@@ -1,5 +1,5 @@
-// Image uploads: `POST /assets/<documentId>` stores an image, `GET /assets/<documentId>/<name>` serves it back, and
-// `DELETE` takes back a recent upload that its document doesn't use.
+// Uploads: `POST /assets/<documentId>` stores an image (or, with `?kind=`, a video, a sound or any file),
+// `GET /assets/<documentId>/<name>` serves it back, and `DELETE` takes back a recent upload that its document doesn't use.
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
@@ -7,22 +7,33 @@ import { pipeline } from "node:stream/promises";
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { imageSizeOf, imageTypeOf } from "@molat/embeds/server";
 import { canEdit, type Authorize } from "./auth.ts";
+import { mediaName } from "@molat/engine";
 import { defaultImageLimits } from "./image.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
+import { playableExtensionOf, playableTypes } from "./media.ts";
 
-/** Where uploaded images are kept. Keys are `<documentId>/<name>`; the type is never stored, it follows from the name. */
+/** Where uploads are kept. Keys are `<documentId>/<name>`; the type is never stored, it follows from the name. */
 export interface AssetStorage {
   /** Stores `bytes`. `signal` aborts when the upload's deadline passes; a store that can't stop early may ignore it. */
   put(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
   /** The size in bytes of what is stored under `key`, or null when there is nothing. Reads none of the content. */
   sizeOf(key: string): Promise<number | null>;
-  /** The stored image as a stream, or null when there is none under `key`. Stopping the iteration early releases it. */
-  open(key: string): Promise<StoredAsset | null>;
+  /**
+   * What is stored under `key` as a stream, or null when there is nothing. Stopping the iteration early releases it.
+   * With `range`, only those bytes; a store that can't do that gives all of them.
+   */
+  open(key: string, range?: ByteRange): Promise<StoredAsset | null>;
   /** Deletes what is stored under `key`; nothing there is no error. Without it, uploads can't be taken back. */
   remove?(key: string): Promise<void>;
 }
 
-/** A stored image being read: its size, known before the first byte, and its content in order. */
+/** Part of a file: its first and its last byte, both included. */
+export interface ByteRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** A stored file being read: the size of what is read, known before the first byte, and its content in order. */
 export interface StoredAsset {
   readonly size: number;
   readonly body: AsyncIterable<Uint8Array>;
@@ -30,7 +41,7 @@ export interface StoredAsset {
 
 export interface AssetOptions {
   storage: AssetStorage;
-  /** Largest image accepted, in bytes. Default 10 MiB. */
+  /** Largest file accepted, in bytes. Default 10 MiB. */
   maxBytes?: number;
   /** Longest a body may take to arrive, in ms. Past it the upload is refused with 408. Default 30 s. */
   bodyTimeoutMs?: number;
@@ -64,15 +75,20 @@ export const defaultMaxAssetBytes = 10 * 1024 * 1024;
 const maxSide = 16_384;
 export const defaultAssetRate: Rate = { perSecond: 1, burst: 20 };
 
+/** What an uploader says a file is for. An image is the default. */
+const kinds: ReadonlySet<string | null> = new Set([null, "image", "video", "audio", "file"]);
+/** The extension of any other file: it is only ever downloaded. */
+const downloadExtension = "bin";
+
 /** How long after an upload its uploader may take it back, and how many uploads are remembered for that. */
 const removableForMs = 60 * 60_000;
 const maxRemovable = 10_000;
 
-/** The extension of each type served; the type of a stored image is read back from it. */
+/** The extension of each image type served; the type of a stored file is read back from it. */
 const extensionOf: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif" };
-const typeOf = new Map(Object.entries(extensionOf).map(([type, extension]) => [extension, type]));
+const typeOf = new Map([...Object.entries(extensionOf).map(([type, extension]): [string, string] => [extension, type]), ...Object.entries(playableTypes), [downloadExtension, "application/octet-stream"]]);
 /** What an upload is named: 128 random bits and the extension of its sniffed type. */
-const assetName = /^([0-9a-f]{32})\.(png|jpg|gif|webp|avif)$/;
+const assetName = new RegExp(`^([0-9a-f]{32})\\.(${[...typeOf.keys()].join("|")})$`);
 /** Where the route lives, and the part of it that names a file. */
 export const assetPath = /^\/assets\/([^/]+)(?:\/([^/]+))?$/;
 
@@ -128,12 +144,12 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
     if (uploaded?.actor !== actor || uploaded.until < Date.now()) return void refuseAndClose(request, response, 403, "Only a recent upload of yours can be removed.");
     const isUsed = await options.documentHolds(documentId, name);
     if (isUsed === null) return void refuseAndClose(request, response, 503, "The document could not be read; retry later.", { "retry-after": "1" });
-    if (isUsed) return void refuseAndClose(request, response, 403, "The document uses this image.");
-    if ((await within(putTimeoutMs, () => discard(key))) === "too-slow") return void refuseAndClose(request, response, 504, "Removing the image took too long; retry later.");
+    if (isUsed) return void refuseAndClose(request, response, 403, "The document uses this file.");
+    if ((await within(putTimeoutMs, () => discard(key))) === "too-slow") return void refuseAndClose(request, response, 504, "Removing the file took too long; retry later.");
     response.writeHead(204, { "cache-control": "no-store" }).end();
   }
 
-  async function upload(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void> {
+  async function upload(request: IncomingMessage, response: ServerResponse, documentId: string, kind: string | null): Promise<void> {
     // Every refusal ends the connection, so what the client still sends is not read.
     const actor = await editorOf(request, response, documentId);
     if (actor === null) return;
@@ -148,7 +164,7 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
     // Refused before any of the body is read.
     const declared = declaredLength(request);
     if (declared === "invalid") return void refuseAndClose(request, response, 400, "Content-Length must be a number of bytes.");
-    if (declared !== null && declared > maxBytes) return void refuseAndClose(request, response, 413, `The image is larger than ${maxBytes} bytes.`);
+    if (declared !== null && declared > maxBytes) return void refuseAndClose(request, response, 413, `The file is larger than ${maxBytes} bytes.`);
     if (running >= maxConcurrent) return void refuseAndClose(request, response, 503, "Too many uploads at once; retry later.", { "retry-after": "1" });
     running++;
     runningByActor.set(actor, (runningByActor.get(actor) ?? 0) + 1);
@@ -156,19 +172,13 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
       const body = await readCapped(request, maxBytes, bodyTimeoutMs);
       // Nobody is left to answer; this is not an error of ours.
       if (body === "client-gone") return;
-      if (body === "too-large") return void refuseAndClose(request, response, 413, `The image is larger than ${maxBytes} bytes.`);
-      if (body === "too-slow") return void refuseAndClose(request, response, 408, "The image took too long to arrive.");
-      const type = imageTypeOf(body);
-      if (type === null) return void refuseAndClose(request, response, 415, "Only PNG, JPEG, GIF, WebP and AVIF images can be uploaded.");
-      // The header's claim decides: a file that can't say how big it is, or says too big, is never kept.
-      const size = imageSizeOf(body, type);
-      if (size === null) return void refuseAndClose(request, response, 415, "The image's size can't be read; the file is damaged or cut short.");
-      if (size.width > maxSide || size.height > maxSide || size.width * size.height > maxPixels) {
-        return void refuseAndClose(request, response, 413, `The image is ${size.width}×${size.height} pixels, more than is accepted.`);
-      }
-      const name = `${randomBytes(16).toString("hex")}.${extensionOf[type]}`;
+      if (body === "too-large") return void refuseAndClose(request, response, 413, `The file is larger than ${maxBytes} bytes.`);
+      if (body === "too-slow") return void refuseAndClose(request, response, 408, "The file took too long to arrive.");
+      const accepted = kind === "file" ? downloadExtension : kind === "video" || kind === "audio" ? playable(body) : image(body);
+      if (typeof accepted !== "string") return void refuseAndClose(request, response, accepted.status, accepted.message);
+      const name = `${randomBytes(16).toString("hex")}.${accepted}`;
       if ((await within(putTimeoutMs, (signal) => storage.put(`${documentId}/${name}`, body, signal))) === "too-slow") {
-        return void refuseAndClose(request, response, 504, "Storing the image took too long; retry later.");
+        return void refuseAndClose(request, response, 504, "Storing the file took too long; retry later.");
       }
       recent.set(`${documentId}/${name}`, { actor, until: Date.now() + removableForMs });
       if (recent.size > maxRemovable) recent.delete(recent.keys().next().value!);
@@ -183,21 +193,43 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
     }
   }
 
-  async function serve(request: IncomingMessage, response: ServerResponse, documentId: string, name: string): Promise<void> {
+  /** The extension an image is stored under, or why it isn't. */
+  function image(body: Uint8Array): string | Refusal {
+    const type = imageTypeOf(body);
+    if (type === null) return { status: 415, message: "Only PNG, JPEG, GIF, WebP and AVIF images can be uploaded." };
+    // The header's claim decides: a file that can't say how big it is, or says too big, is never kept.
+    const size = imageSizeOf(body, type);
+    if (size === null) return { status: 415, message: "The image's size can't be read; the file is damaged or cut short." };
+    if (size.width > maxSide || size.height > maxSide || size.width * size.height > maxPixels) {
+      return { status: 413, message: `The image is ${size.width}×${size.height} pixels, more than is accepted.` };
+    }
+    return extensionOf[type]!;
+  }
+
+  async function serve(request: IncomingMessage, response: ServerResponse, documentId: string, name: string, savedAs: string | null): Promise<void> {
     const parts = assetName.exec(name);
     if (!parts) return void response.writeHead(404).end();
     const key = `${documentId}/${name}`;
     const isHead = request.method === "HEAD";
-    // HEAD asks the store for the size alone; GET streams the content, never holding the whole image.
-    const stored = isHead ? await sizeOnly(storage, key) : await storage.open(key);
+    // A player asks for the part it is about to play, so that someone can skip ahead.
+    const wanted = isHead ? undefined : request.headers.range;
+    const total = wanted === undefined ? null : await storage.sizeOf(key);
+    const range = wanted === undefined || total === null ? null : rangeOf(wanted, total);
+    if (range === "outside") return void refuse(response, 416, "The file has no such part.", { "content-range": `bytes */${total}` });
+    // HEAD asks the store for the size alone; GET streams the content, never holding the whole file.
+    const stored = isHead ? await sizeOnly(storage, key) : await storage.open(key, range ?? undefined);
     if (!stored) return void response.writeHead(404).end();
-    // An <img> sends no token: the 128-bit name is what grants reading. Type, disposition and name come from
-    // what was sniffed at upload (the extension), never from the uploader.
-    response.writeHead(200, {
+    const isPart = range !== null && stored.size === range.end - range.start + 1;
+    // An <img> sends no token: the 128-bit name is what grants reading. Type and disposition come from what was
+    // sniffed at upload (the extension), never from the uploader. A download may be saved under the name its link asks for.
+    const isDownload = parts[2] === downloadExtension;
+    response.writeHead(isPart ? 206 : 200, {
       "content-type": typeOf.get(parts[2]!)!,
       "content-length": String(stored.size),
+      "accept-ranges": "bytes",
+      ...(isPart ? { "content-range": `bytes ${range.start}-${range.end}/${total}` } : {}),
       "x-content-type-options": "nosniff",
-      "content-disposition": `inline; filename="${name}"`,
+      "content-disposition": isDownload ? `attachment; filename="${name}"${savedNameOf(savedAs)}` : `inline; filename="${name}"`,
       "content-security-policy": "default-src 'none'; sandbox",
       "cross-origin-resource-policy": "cross-origin",
       "cache-control": "public, max-age=31536000, immutable",
@@ -214,16 +246,45 @@ export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
 
   return {
     async handle(request, response, documentId, name) {
+      const query = new URL(request.url ?? "/", "http://localhost").searchParams;
       if (!options.isDocumentId(documentId)) return void response.writeHead(404).end();
       if (name === undefined) {
         if (request.method !== "POST") return void refuse(response, 405, "Use POST.", { allow: "POST" });
-        return upload(request, response, documentId);
+        const kind = query.get("kind");
+        if (!kinds.has(kind)) return void refuseAndClose(request, response, 400, "The kind of upload is image, video, audio or file.");
+        return upload(request, response, documentId, kind);
       }
       if (request.method === "DELETE" && storage.remove) return remove(request, response, documentId, name, (key) => storage.remove!(key));
       if (request.method !== "GET" && request.method !== "HEAD") return void refuse(response, 405, "Use GET.", { allow: storage.remove ? "GET, HEAD, DELETE" : "GET, HEAD" });
-      return serve(request, response, documentId, name);
+      return serve(request, response, documentId, name, query.get("name"));
     },
   };
+}
+
+interface Refusal {
+  readonly status: number;
+  readonly message: string;
+}
+
+/** The extension a video or a sound is stored under, or why it isn't. */
+function playable(body: Uint8Array): string | Refusal {
+  return playableExtensionOf(body) ?? { status: 415, message: "Only videos and sounds a browser plays can be uploaded: MP4, MOV, WebM, MP3, M4A, AAC, WAV, Ogg and FLAC." };
+}
+
+/** The part a Range header asks for: null for what isn't one range of bytes, "outside" when the file has no such part. */
+function rangeOf(header: string, total: number): ByteRange | "outside" | null {
+  const [, first, last] = /^bytes=(\d{0,15})-(\d{0,15})$/.exec(header) ?? [];
+  if (first === undefined || last === undefined || (first === "" && last === "")) return null;
+  const start = first === "" ? Math.max(0, total - Number(last)) : Number(first);
+  const end = first === "" || last === "" ? total - 1 : Math.min(Number(last), total - 1);
+  if (first !== "" && last !== "" && Number(last) < start) return null;
+  return start > end ? "outside" : { start, end };
+}
+
+/** The part of Content-Disposition that names what is saved, or "" for a link that asks for no name. */
+function savedNameOf(name: string | null): string {
+  const plain = name === null ? "" : mediaName({ name });
+  return plain && `; filename*=UTF-8''${encodeURIComponent(plain).replace(/['()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
 /** An S3-compatible bucket, under the `assets/` prefix. */
@@ -244,9 +305,9 @@ export function createS3AssetStorage(s3: S3Client, bucket: string): AssetStorage
         throw error;
       }
     },
-    async open(key) {
+    async open(key, range) {
       try {
-        const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: `assets/${key}` }));
+        const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: `assets/${key}`, ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}) }));
         if (!object.Body) return null;
         // In Node the body is a Readable, which is an async iterable of bytes.
         const body = object.Body as unknown as AsyncIterable<Uint8Array> & { destroy?(): void };
@@ -277,14 +338,15 @@ export function createMemoryAssetStorage(): AssetStorage & { readonly objects: M
     async sizeOf(key) {
       return objects.get(key)?.byteLength ?? null;
     },
-    async open(key) {
-      const bytes = objects.get(key);
+    async open(key, range) {
+      const stored = objects.get(key);
+      const bytes = range ? stored?.subarray(range.start, range.end + 1) : stored;
       return bytes === undefined ? null : { size: bytes.byteLength, body: (async function* () { yield bytes; })() };
     },
   };
 }
 
-/** The size of a stored image, shaped like an opened one but with no content to read. */
+/** The size of a stored file, shaped like an opened one but with no content to read. */
 async function sizeOnly(storage: AssetStorage, key: string): Promise<{ size: number; body: null } | null> {
   const size = await storage.sizeOf(key);
   return size === null ? null : { size, body: null };

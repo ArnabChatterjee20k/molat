@@ -28,7 +28,7 @@ import {
 } from "../reading.ts";
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
-import { equationText } from "./equation.ts";
+import { equationPieces } from "./equation.ts";
 import { LeftOut, plainTextOf, type DocxLeftOut } from "./left-out.ts";
 import { addParagraph, readBlockSuggestions, type ParagraphFlow, type Revision, type TrackedParagraph } from "./tracked-reading.ts";
 import {
@@ -1000,7 +1000,7 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
         break;
       case "m:oMathPara":
       case "m:oMath":
-        lines.push({ block: textBlock(ctx, "paragraph", undefined, [{ text: equationText(element) }]), role: "block" });
+        lines.push({ block: textBlock(ctx, "paragraph", undefined, equationInlines(element, ctx)), role: "block" });
         break;
       case "w:altChunk":
         ctx.leftOut.add("embedded_document", "");
@@ -1203,10 +1203,16 @@ function collectContentControl(sdt: XmlElement, ctx: ReadContext, quoteDepth: nu
   collectLines(content, ctx, quoteDepth, lines);
 }
 
+/** What is in the form for older programs, or in the newer one when that is empty, as LibreOffice writes some text boxes. */
 function alternateContent(element: XmlElement): XmlElement[] {
   const fallback = firstChild(element, "mc:Fallback");
-  const choice = fallback && fallback.children.length > 0 ? fallback : firstChild(element, "mc:Choice");
+  const choice = fallback && !isEmptyDrawing(fallback) ? fallback : firstChild(element, "mc:Choice");
   return (choice?.children ?? []).filter(isElement);
+}
+
+/** Whether nothing but the elements around a drawing is there. */
+function isEmptyDrawing(element: XmlElement): boolean {
+  return element.children.every((child) => typeof child === "string" || child.name === "w:rPr" || ((child.name === "w:r" || child.name === "w:pict") && isEmptyDrawing(child)));
 }
 
 function directIndent(pPr: XmlElement | undefined): string | undefined {
@@ -1261,7 +1267,7 @@ function readParagraphLines(p: XmlElement, pPr: XmlElement | undefined, ctx: Rea
   const styleId = val(firstChild(pPr, "w:pStyle"));
   const role = paragraphRole(ctx.styles, styleId, pPr);
   const indent = twips(directIndent(pPr));
-  const { inlines, segments, checked, isHorizontalRule } = readInlines(p, ctx);
+  const { inlines, segments, boxes, checked, isHorizontalRule } = readInlines(p, ctx);
 
   // Numbering set on the paragraph wins; numbering from the style only counts for non-headings (numbered headings stay headings).
   const own = readNumPr(pPr);
@@ -1271,10 +1277,10 @@ function readParagraphLines(p: XmlElement, pPr: XmlElement | undefined, ctx: Rea
   const numbering = numId !== undefined && numId !== "0" && ctx.numbering.nums.has(numId) ? { numId, ilvl: Math.min(Math.max(ilvl, 0), 8) } : undefined;
 
   const rule = (): Line => ({ block: { id: ctx.createId(), type: "horizontal_rule" }, role: "block", indent });
-  const isEmpty = segments.length === 0 && inlines.length === 0;
+  const isEmpty = segments.length === 0 && inlines.length === 0 && boxes.length === 0;
   if (isEmpty && (isHorizontalRule || (!numbering && hasBorder(pPr, "w:bottom")))) return [rule()];
-  // A rule drawn inside a paragraph that also has text comes after that text.
-  const withRule = (lines: Line[]): Line[] => (isHorizontalRule ? [...lines, rule()] : lines);
+  // A rule drawn inside a paragraph that also has text comes after that text, and so do text boxes.
+  const withRest = (lines: Line[]): Line[] => [...lines, ...(isHorizontalRule ? [rule()] : []), ...boxes.map((block): Line => ({ block, role: "block", ...(numbering ? { followsItem: true } : { indent }) }))];
 
   // With pictures in the paragraph, its text is split around them; a list paragraph keeps all its text together.
   const textOnly = segments.length === 0 ? inlines : normalizeInlines(segments.flatMap((segment) => (Array.isArray(segment) ? segment : [])));
@@ -1301,9 +1307,11 @@ function readParagraphLines(p: XmlElement, pPr: XmlElement | undefined, ctx: Rea
   if (numbering) {
     const line: Line & { numbering: NumberingRef } = { block: makeText(content), role: "block", numbering, ...(taskState !== undefined ? { checked: taskState } : {}) };
     const item: Line = { ...line, previousList: previousListOf(pPr, listTypeOf(ctx, line), ctx) };
-    return withRule([item, ...images.map((block): Line => ({ block, role: "block", followsItem: true }))]);
+    return withRest([item, ...images.map((block): Line => ({ block, role: "block", followsItem: true }))]);
   }
-  if (segments.length === 0) return withRule([{ block: makeText(content), role: lineRole, indent }]);
+  // A paragraph that only holds a text box is that box.
+  if (segments.length === 0 && inlines.length === 0 && boxes.length > 0) return withRest([]);
+  if (segments.length === 0) return withRest([{ block: makeText(content), role: lineRole, indent }]);
   const lines: Line[] = [];
   for (const segment of segments) {
     if (!Array.isArray(segment)) lines.push({ block: segment, role: "block", indent });
@@ -1312,7 +1320,7 @@ function readParagraphLines(p: XmlElement, pPr: XmlElement | undefined, ctx: Rea
       if (parts.length > 0) lines.push({ block: makeText(parts), role: lineRole, indent });
     }
   }
-  return withRule(lines);
+  return withRest(lines);
 }
 
 function textBlock(ctx: ReadContext, type: string, attrs: Record<string, JsonValue> | undefined, content: Inline[]): MutableBlock {
@@ -1348,13 +1356,15 @@ interface ParagraphInlines {
   inlines: Inline[];
   /** Only filled when the paragraph holds pictures: text runs and image blocks in order. */
   segments: (Inline[] | MutableBlock)[];
+  /** The blocks of text boxes, which follow the paragraph. */
+  boxes: MutableBlock[];
   /** Set when the paragraph starts with a checkbox content control. */
   checked: boolean | undefined;
   isHorizontalRule: boolean;
 }
 
 function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
-  const result: ParagraphInlines = { inlines: [], segments: [], checked: undefined, isHorizontalRule: false };
+  const result: ParagraphInlines = { inlines: [], segments: [], boxes: [], checked: undefined, isHorizontalRule: false };
   let current: Inline[] = [];
   const sink: InlineSink = {
     push(inline: Inline) {
@@ -1362,6 +1372,12 @@ function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
       current.push(inline);
     },
     block(block: MutableBlock) {
+      // A box beside a picture stays there, for it can hold the picture's caption: the text is split there anyway.
+      const isAfterPicture = current.length === 0 && result.segments.length > 0;
+      if (ctx.boxBlocks.has(block) && !isAfterPicture) {
+        result.boxes.push(block);
+        return;
+      }
       if (block.type === "horizontal_rule" && !ctx.boxBlocks.has(block)) {
         result.isHorizontalRule = true;
         return;
@@ -1421,11 +1437,9 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
         break;
       }
       case "m:oMath":
-      case "m:oMathPara": {
-        const text = equationText(element);
-        if (text) pushMarked({ text }, sink, ctx);
+      case "m:oMathPara":
+        for (const inline of equationInlines(element, ctx)) sink.push(inline);
         break;
-      }
       case "w:ins":
       case "w:moveTo":
       case "w:del":
@@ -1446,6 +1460,17 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
         break;
     }
   }
+}
+
+/** An equation as text, with the comments and suggestions open here and the changes tracked in it. */
+function equationInlines(element: XmlElement, ctx: ReadContext): Inline[] {
+  const inlines: Inline[] = [];
+  const sink: InlineSink = { push: (inline) => inlines.push(inline), block: () => undefined, checkbox: () => undefined };
+  for (const { text, changes } of equationPieces(element)) {
+    const push = changes.reduceRight<() => void>((read, change) => () => withRevision(change, ctx.review, read), () => pushMarked({ text }, sink, ctx));
+    push();
+  }
+  return inlines;
 }
 
 /** Pushes an inline with the comments and suggestions open here. */

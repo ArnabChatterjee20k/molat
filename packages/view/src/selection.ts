@@ -551,6 +551,11 @@ export class SelectionMapping {
     return !read || sel.anchorNode !== read.anchorNode || sel.anchorOffset !== read.anchorOffset || sel.focusNode !== read.focusNode || sel.focusOffset !== read.focusOffset;
   }
 
+  /** Whether the DOM selection was last put where it stands for whole blocks. */
+  wasSetToBlocks(): boolean {
+    return this.#setRange?.selection.kind === "blocks";
+  }
+
   /**
    * Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. A DOM range can map to a
    * caret (see `asShown`): it stays, so Shift+arrows go on from it, unless `isExact`, as before an edit made in the DOM.

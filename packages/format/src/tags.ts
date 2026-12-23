@@ -2,8 +2,8 @@
 // reading a single tag.
 import { parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, findAttrsProblem, isAuthor, isReviewId } from "@molat/engine";
-import type { Attrs, JsonValue, Mark } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, findAttrsProblem, isAuthor, isMediaType, isReviewId, isSafeMediaSrc, mediaName, mediaTypes } from "@molat/engine";
+import type { Attrs, Block, JsonValue, Mark } from "@molat/engine";
 import { hasAttrs, mark, runExtraMark, type Extra } from "./inline.ts";
 import { own } from "./own.ts";
 import { isSafeHref } from "./url.ts";
@@ -147,6 +147,30 @@ export function reviewMarkHtml(m: Mark): { open: string; close: string } | null 
     return { open: `<${tag} data-suggestion="${escapeHtmlAttr(suggestion)}"${jsonAttribute("data-author", author as unknown as Attrs)}>`, close: `</${tag}>` };
   }
   return null;
+}
+
+/** Whether a block is a video, a sound or a file with an address its element may name. */
+export function isMediaBlock(block: Block): boolean {
+  return isMediaType(block.type) && !block.content && !block.children && typeof block.attrs?.src === "string" && block.attrs.src !== "" && isSafeMediaSrc(block.attrs.src);
+}
+
+/**
+ * A media block (see isMediaBlock) as its element, on one line: `<video src controls>`, `<audio src controls>` or
+ * `<a href download>`. A player holds a link to its file, for where players aren't shown; readers skip it. What HTML has
+ * no attribute for goes in data-attrs. `identity` is what else its opening tag says.
+ */
+export function mediaHtml(block: Block, identity = ""): string {
+  const { src, name, ...rest } = block.attrs as { src: string; name?: JsonValue };
+  const address = escapeHtmlAttr(src);
+  // A name that could read as another is saved under its plain form; the exact one is kept beside it.
+  const plain = typeof name === "string" ? mediaName({ name }) : "";
+  const isWhole = name === undefined || (plain !== "" && plain === name);
+  const kept = dataAttrs((isWhole ? rest : { ...rest, name }) as Attrs);
+  const label = escapeHtmlText(mediaName(block.attrs) || mediaTypes[block.type as keyof typeof mediaTypes]);
+  const given = escapeHtmlAttr(plain);
+  if (block.type === "file_download") return `<a${identity} href="${address}" download${given && `="${given}"`} rel="noopener"${kept}>${label}</a>`;
+  const player = block.type === "audio_player" ? "audio" : "video";
+  return `<${player}${identity} src="${address}"${given && ` title="${given}"`} controls${kept}><a href="${address}">${label}</a></${player}>`;
 }
 
 /** Atom written as `<span data-atom>`: the text inside is its label, for readers only. */

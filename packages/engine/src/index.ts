@@ -51,6 +51,7 @@ export { copiedBlocks } from "./copied-blocks.ts";
 export { MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT } from "./insert-content.ts";
 // Comments and suggestions.
 export { skipDeletedText } from "./suggest.ts";
+export type { MovedText } from "./moved-text.ts";
 export { holdsOnlyFormerPlaces, isFormerPlace, withoutFormerPlaces } from "./former-place.ts";
 export { withSuggestionsResolved } from "./resolved-doc.ts";
 export type { SuggestionsMode } from "./resolved-doc.ts";
@@ -91,6 +92,8 @@ export type { CalloutTone } from "./callout.ts";
 // Images.
 export { imageAlign, imageAligns, imageCaption } from "./image.ts";
 export type { ImageAlign } from "./image.ts";
+export { isMediaType, isSafeMediaSrc, mediaAsText, mediaName, mediaSize, mediaSrc, mediaTypes } from "./media.ts";
+export type { MediaType } from "./media.ts";
 // Columns.
 export { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./columns.ts";
 // Custom blocks.

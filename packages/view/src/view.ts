@@ -1,6 +1,6 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { closedTogglesBetween, OpenToggles, setToggleButtonsReadOnly, showToggleOpen, toggleAround, type ToggleHost, toggleRenderer } from "./toggle.ts";
-import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, COLUMNS, contentLength, contentText, copiedBlocks, findBlock, findPlace, findText, isTableCellType, mapSelection, mediaTypes, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, Doc, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
 import { CodeColors } from "./code-colors.ts";
 import { columnToward, type ShownColumn } from "./columns.ts";
@@ -35,6 +35,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { isPlayer, isSelectingFile } from "./media.ts";
 import { FoundText, scrollToRange, type FindInBlock } from "./found-text.ts";
 import { fittingBlocks } from "./fitting-blocks.ts";
 import { BLOCKS_TYPE, readBlocks, writeBlocks } from "./copied-blocks.ts";
@@ -212,6 +213,9 @@ const ASSUMED_EM_PX = 16;
 /** The only command keys run in a read-only view: it moves the selection and nothing else. */
 const READING_COMMAND = "selectAll";
 
+/** Keys that move the selection by themselves. */
+const movingKeys = /^(?:Arrow|Home$|End$|Page)/;
+
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
 /** Keys that take the caret out of a selection, and the end of it they go to. */
@@ -344,6 +348,12 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   #transactionsDuringComposition: Transaction[] = [];
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
+  /** Whether the DOM selection isn't where the model's is, because Chrome moved it (see #wasDisplaced). */
+  #isSelectionDisplaced = false;
+  /** Whether someone may have moved the DOM selection, with a pointer or a key, since it was last set. */
+  #hasMovedSelection = false;
+  /** Whether the last key was pressed with blocks selected: Chrome may move the selection some time after it. */
+  #wasKeyOnBlocks = false;
   #selectedBlockEls: HTMLElement[] = [];
   /** The text being dragged from here, kept in place through others' edits, and the value the drag carries as `DRAG_TYPE`. */
   #dragged: { readonly selection: Selection; readonly key: string } | null = null;
@@ -402,13 +412,24 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.render();
 
     this.#listen(element, "keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
+    this.#listen(element, "pointerdown", () => {
+      this.#hasMovedSelection = true;
+      this.#wasKeyOnBlocks = false;
+    });
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "copy", (e) => this.#onCopy(e as ClipboardEvent));
+    // Chrome can send these to the page instead when the selected block has no text, such as a video.
+    const { body } = element.ownerDocument;
+    this.#listen(element.ownerDocument, "cut", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCut(e as ClipboardEvent));
+    this.#listen(element.ownerDocument, "copy", (e) => e.target === body && this.#hasBlocksInFocus() && this.#onCopy(e as ClipboardEvent));
     this.#listen(element, "dragstart", (e) => this.#onDragStart(e as DragEvent));
     this.#listen(element, "dragend", () => (this.#dragged = null));
     this.#listen(element, "drop", (e) => this.#onDrop(e as DragEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
+    this.#listen(element, "click", (e) => {
+      if (!this.#isReadOnly && isSelectingFile(e.target)) e.preventDefault();
+    });
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
     if (customTypes.size > 0) {
@@ -683,6 +704,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
   syncDOMSelection(isExact = false): void {
     if (this.isComposing || !this.hasFocus()) return;
+    this.#isSelectionDisplaced = false;
+    this.#hasMovedSelection = false;
     this.mapping.setDOMSelection(this.controller.selection, isExact);
   }
 
@@ -690,10 +713,31 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   readDOMSelection(): void {
     if (this.isComposing) return;
     this.#finishLeaving?.();
+    if (this.#isSelectionDisplaced && !this.mapping.hasUnreadDOMSelection()) return;
+    this.#isSelectionDisplaced = this.#wasDisplaced();
+    if (this.#isSelectionDisplaced) return this.mapping.markDOMSelectionRead();
     const sel = this.mapping.selectionFromDOM();
     if (!sel) return;
     this.mapping.markDOMSelectionRead();
     if (!sameSelection(sel, this.controller.selection)) this.setSelection(sel);
+  }
+
+  /**
+   * Whether Chrome took the selection off the selected blocks by itself. With no text right beside them, it puts a caret at the
+   * start of the text around any key, some time before or after the page hears of the key, even once the key took the blocks
+   * out. Nobody chose that place.
+   */
+  #wasDisplaced(): boolean {
+    if (this.#hasMovedSelection) return false;
+    const sel = this.root.ownerDocument.getSelection();
+    if (!sel?.isCollapsed || !this.mapping.hasUnreadDOMSelection()) return false;
+    // Once displaced, the DOM selection isn't around the blocks any more, and Chrome can move it again.
+    const wasOnBlocks = this.controller.selection.kind === "blocks" ? this.#isSelectionDisplaced || this.mapping.wasSetToBlocks() : this.#wasKeyOnBlocks;
+    if (!wasOnBlocks) return false;
+    const { anchorNode, anchorOffset } = sel;
+    const point = this.mapping.pointFromDOM(anchorNode!, anchorOffset);
+    const first = this.controller.doc.blocks.find((block) => textEnds(block));
+    return !point || !first || (point.offset === 0 && point.blockId === textEnds(first)!.first.id);
   }
 
   setSelection(selection: Selection): void {
@@ -709,6 +753,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const active = this.root.ownerDocument.activeElement;
     if (active && active !== this.root.ownerDocument.body && !this.hasFocus()) return;
     this.readDOMSelection();
+    // Not with contenteditable: around such blocks Chrome sends no input for a key, but it does from where it put the caret.
+    if (this.#isSelectionDisplaced && (this.#editContext || this.controller.selection.kind !== "blocks")) this.syncDOMSelection();
   }
 
   #onFocus(): void {
@@ -748,10 +794,18 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (contentsEntryAt(event.target)) return event.preventDefault();
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
-    event.preventDefault();
-    if (!this.hasFocus()) this.root.focus({ preventScroll: true });
-    this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
-    this.mapping.setDOMSelection(this.controller.selection);
+    if (this.#isReadOnly && isPlayer(event.target)) return;
+    const { block: pressed } = block;
+    const select = () => {
+      if (!this.hasFocus() || isPlayer(this.root.ownerDocument.activeElement)) this.root.focus({ preventScroll: true });
+      this.setSelection({ kind: "blocks", blockIds: [pressed.id] });
+      this.syncDOMSelection();
+    };
+    // A player's own controls need the press (dragging its time or volume), which takes the focus: it comes back once let go.
+    if (isPlayer(event.target)) {
+      this.root.ownerDocument.addEventListener("mouseup", () => this.tree.get(pressed.id) && this.root.isConnected && select(), { capture: true, once: true });
+    } else event.preventDefault();
+    select();
   }
 
   /** A press on an empty slot of a table makes its cell and puts the caret there. */
@@ -1394,8 +1448,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   }
 
   /**
-   * An arrow at the edge of the text beside an image or a table of contents selects it, which the browser's caret would
-   * pass over. From one, it goes on to what is beside it.
+   * An arrow at the edge of the text beside an image, a video, a sound, a file or a table of contents selects it, which
+   * the browser's caret would pass over. From one, it goes on to what is beside it.
    */
   #arrowToAtom(event: KeyboardEvent): boolean {
     const arrow = ARROWS[event.key];
@@ -1504,11 +1558,25 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     // Something else on the page used the key, as a menu does Tab to choose.
     if (event.defaultPrevented) return;
+    // A player that was used has the focus, and keys of its own.
+    if (isPlayer(event.target)) return;
+    if (this.#wasKeyOnBlocks) {
+      this.readDOMSelection();
+      if (this.#isSelectionDisplaced && this.controller.selection.kind !== "blocks") this.syncDOMSelection();
+    }
+    this.#wasKeyOnBlocks = this.controller.selection.kind === "blocks";
+    if (movingKeys.test(event.key)) {
+      this.readDOMSelection();
+      // A key that moves the selection starts from the selected blocks.
+      if (this.#isSelectionDisplaced) this.syncDOMSelection();
+      this.#hasMovedSelection = true;
+    }
     this.#commitComposition();
     if (this.#handleTableKey(event) || this.#handleToggleKey(event) || this.#arrowToAtom(event) || this.#tabIntoContents(event)) return;
     if (this.handleShortcut(event)) return;
     if (this.#selectAllInModel(event)) return;
     if (this.#isReadOnly && this.#extendFromCaret(event)) return;
+    if (this.#deleteBlocks(event)) return;
     this.#editContext?.onKeyDown(event);
     this.#leaveBlocksWith(event);
   }
@@ -1543,6 +1611,23 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     return true;
   }
 
+  #hasBlocksInFocus(): boolean {
+    return this.root.ownerDocument.activeElement === this.root && this.controller.selection.kind === "blocks";
+  }
+
+  /** Backspace or Delete on selected blocks. With contenteditable, Chrome sends no input for a key where no text is beside them. */
+  #deleteBlocks(event: KeyboardEvent): boolean {
+    if (this.#editContext || this.#isReadOnly || (event.key !== "Backspace" && event.key !== "Delete")) return false;
+    // Another key for Cut outside a Mac: the browser sends a cut event, which copies them first.
+    if (event.key === "Delete" && event.shiftKey && !this.#isApple) return false;
+    this.readDOMSelection();
+    if (this.controller.selection.kind !== "blocks") return false;
+    event.preventDefault();
+    this.run(event.key === "Backspace" ? "deleteBackward" : "deleteForward");
+    this.syncDOMSelection();
+    return true;
+  }
+
   /**
    * Shift+arrow from a caret in read-only text. Browsers only extend a range there, so this makes the first step
    * (a character or line, or a word with Ctrl or Alt) and the browser the ones after it.
@@ -1572,11 +1657,26 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   /** The view writes every copy itself: only that can carry the blocks, those not drawn yet, and the same plain text whether drawn or not. */
   #onCopy(event: ClipboardEvent): void {
     if (this.isComposing || this.#isFromCustomElement(event) || !event.clipboardData) return;
-    const selected = this.#selectedRange();
+    const blocks = this.#selectedBlocksRange();
+    const selected = blocks ? { range: blocks, leftOut: [] } : this.#selectedRange();
     if (!selected) return;
     event.preventDefault();
     this.readDOMSelection();
     this.#putCopy(selected.range, event.clipboardData, selected.leftOut);
+  }
+
+  /** Around the selected blocks, wherever Chrome left the DOM selection; null when text is selected. The browser copies nothing for a block without words. */
+  #selectedBlocksRange(): Range | null {
+    if (!this.hasFocus()) return null;
+    this.readDOMSelection();
+    const { selection } = this.controller;
+    if (selection.kind !== "blocks") return null;
+    const elements = selection.blockIds.flatMap((id) => this.tree.get(id)?.dom ?? []);
+    if (elements.length === 0) return null;
+    const range = this.root.ownerDocument.createRange();
+    range.setStartBefore(elements[0]!);
+    range.setEndAfter(elements[elements.length - 1]!);
+    return range;
   }
 
   /** A dragged selection carries what a copy of it would. Dragging something else (an image, a link) stays the browser's. */
@@ -1685,7 +1785,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
 
   #onCut(event: ClipboardEvent): void {
     if (this.#isReadOnly || this.isComposing || this.#isFromCustomElement(event)) return;
-    const range = this.#rangeTaken();
+    const range = this.#selectedBlocksRange() ?? this.#rangeTaken();
     if (!event.clipboardData || (!range && this.root.ownerDocument.getSelection()?.isCollapsed !== false)) return;
     event.preventDefault();
     if (!range) return;
@@ -2063,7 +2163,7 @@ function hasControlBefore(path: readonly EventTarget[], host: Element): boolean 
 }
 
 /** Blocks without text of their own that arrows stop at. */
-const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents"]);
+const arrowStops: ReadonlySet<string> = new Set(["image", "table_of_contents", ...Object.keys(mediaTypes)]);
 
 /** The innermost block right after `id` in reading order, or right before it. */
 function blockBeside(doc: Doc, id: BlockId, isForward: boolean): Block | undefined {
