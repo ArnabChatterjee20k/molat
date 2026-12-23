@@ -442,7 +442,7 @@ function summaryOf(title: Block, id: BlockId | null = null): string | null {
   if ((title.type !== "paragraph" && title.type !== "heading") || !isNative(title, TOGGLE)) return null;
   // Review marks are written in Molat Markdown's own syntax, which HTML can't hold.
   if (title.content!.some((inline) => inline.marks?.some((mark) => reviewMarkHtml(mark) !== null))) return null;
-  const html = writeInlineHtml(title.content!);
+  const html = writeInlineHtml(title.content!, null);
   if (html.includes("\n")) return null;
   const level = title.type === "heading" ? headingLevelOf(title.attrs) : null;
   const name = id === null ? "" : ` data-block-id="${escapeHtmlAttr(id)}"`;
