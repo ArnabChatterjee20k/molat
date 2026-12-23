@@ -194,10 +194,12 @@ function readNotes(ctx: ReadContext, pathOfType: (suffix: string) => string | un
     let part = parts.get(kind);
     if (!part) {
       const path = pathOfType(`/${kind}s`);
-      const root = path === undefined ? undefined : readXml(ctx.files, path);
+      const bytes = path === undefined ? undefined : fileAt(ctx.files, path);
+      const root = bytes && parseTolerantly(bytes);
+      if (bytes && !root) ctx.leftOut.add(`${kind}s`, "");
       const notes = new Map<string, XmlElement>();
       for (const note of root ? childElements(root, `w:${kind}`) : []) if (note.attrs["w:id"] !== undefined && !notes.has(note.attrs["w:id"])) notes.set(note.attrs["w:id"], note);
-      parts.set(kind, (part = { notes, rels: path === undefined ? new Map() : relationshipsOf(ctx.files, path) }));
+      parts.set(kind, (part = { notes, rels: path !== undefined && root ? noteRelationships(ctx.files, path) : new Map() }));
     }
     return part;
   };
@@ -218,6 +220,12 @@ function readNotes(ctx: ReadContext, pathOfType: (suffix: string) => string | un
   return blocks.length > 0 ? [{ id: ctx.createId(), type: "horizontal_rule" }, ...blocks] : [];
 }
 
+/** Notes whose links can't be read keep their text. */
+function noteRelationships(files: PackageFiles, path: string): ReadonlyMap<string, Relationship> {
+  const bytes = fileAt(files, relationshipsPath(path));
+  return bytes && !parseTolerantly(bytes) ? new Map() : relationshipsOf(files, path);
+}
+
 /** A note's text starts with a space or a tab after its number. */
 function withoutLeadingSpace([first, ...rest]: readonly Inline[]): Inline[] {
   if (!first) return [];
@@ -228,8 +236,9 @@ function withoutLeadingSpace([first, ...rest]: readonly Inline[]): Inline[] {
 function reportHeadersAndFooters(rels: ReadonlyMap<string, Relationship>, ctx: ReadContext): void {
   for (const { type, target, isExternal } of rels.values()) {
     const kind = type.endsWith("/header") ? "header" : type.endsWith("/footer") ? "footer" : undefined;
-    if (!kind || isExternal || !ctx.leftOut.isNewPart(target)) continue;
-    const text = partText(target, ctx);
+    const bytes = kind && !isExternal ? fileAt(ctx.files, target) : undefined;
+    if (!kind || !bytes || !ctx.leftOut.isNewPart(bytes)) continue;
+    const text = partText(bytes);
     if (text) ctx.leftOut.add(kind, text);
   }
 }
@@ -303,7 +312,11 @@ function readThreads(
 
 // ---- Package ----
 
-type PackageFiles = ReadonlyMap<string, Uint8Array>;
+interface PackageFiles {
+  readonly byName: ReadonlyMap<string, Uint8Array>;
+  /** Of names that differ only in case, the first. */
+  readonly byLowerCaseName: ReadonlyMap<string, Uint8Array>;
+}
 
 interface Relationship {
   readonly type: string;
@@ -319,7 +332,8 @@ const maxEntries = 10_000;
 
 function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
   try {
-    return readZip(bytes, { maxEntries, maxUnpackedBytes, isNeeded: (name) => neededPart.test(name) });
+    const byName = readZip(bytes, { maxEntries, maxUnpackedBytes, isNeeded: (name) => neededPart.test(name) });
+    return { byName, byLowerCaseName: new Map([...byName].reverse().map(([name, part]) => [name.toLowerCase(), part])) };
   } catch (error) {
     if (error instanceof ZipError && error.reason === "too_large") {
       throw new DocxImportError(
@@ -336,13 +350,9 @@ function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
   }
 }
 
-function fileAt(files: PackageFiles, path: string): Uint8Array | undefined {
-  const exact = files.get(path);
-  if (exact) return exact;
-  // Zip names are case-sensitive, but some writers disagree with their own relationship targets.
-  const lower = path.toLowerCase();
-  for (const [name, bytes] of files) if (name.toLowerCase() === lower) return bytes;
-  return undefined;
+/** Zip names are case-sensitive, but some writers disagree with their own relationship targets. */
+function fileAt({ byName, byLowerCaseName }: PackageFiles, path: string): Uint8Array | undefined {
+  return byName.get(path) ?? byLowerCaseName.get(path.toLowerCase());
 }
 
 function decodeText(bytes: Uint8Array): string {
@@ -385,22 +395,30 @@ function decodePathSegment(segment: string): string {
   }
 }
 
-/** The text of a part that is only reported. A broken one has none: it is no reason to refuse the document. */
-function partText(path: string, ctx: ReadContext): string {
-  const bytes = fileAt(ctx.files, path);
-  if (!bytes) return "";
+/** The text of a part that is only reported. A broken one has none. */
+function partText(bytes: Uint8Array): string {
+  const root = parseTolerantly(bytes);
+  return root ? plainTextOf(root) : "";
+}
+
+/** A part the document can do without, or undefined when its XML is broken: that is no reason to refuse the document. */
+function parseTolerantly(bytes: Uint8Array): XmlElement | undefined {
   try {
-    return plainTextOf(parseXml(decodeText(bytes)));
+    return parseXml(decodeText(bytes));
   } catch (error) {
-    if (error instanceof XmlSyntaxError) return "";
+    if (error instanceof XmlSyntaxError) return undefined;
     throw error;
   }
 }
 
 /** The relationships of a part, from the `.rels` file next to it. */
 function relationshipsOf(files: PackageFiles, path: string): Map<string, Relationship> {
-  const dir = path.slice(0, path.lastIndexOf("/") + 1);
-  return readRelationships(files, `${dir}_rels/${path.slice(dir.length)}.rels`, dir);
+  return readRelationships(files, relationshipsPath(path), path.slice(0, path.lastIndexOf("/") + 1));
+}
+
+function relationshipsPath(path: string): string {
+  const nameStart = path.lastIndexOf("/") + 1;
+  return `${path.slice(0, nameStart)}_rels/${path.slice(nameStart)}.rels`;
 }
 
 function readRelationships(files: PackageFiles, path: string, baseDir: string): Map<string, Relationship> {
@@ -656,6 +674,8 @@ interface OpenField {
   instruction: string;
   isShowingResult: boolean;
   href: string | undefined;
+  /** What an old form's field shows, until the file turns out to store that as its result. */
+  formValue: string;
 }
 
 interface ReadContext {
@@ -1450,7 +1470,11 @@ function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
   };
   readParagraphChildren(p.children.filter(isElement), ctx, undefined, sink);
   // Field instructions never cross a paragraph; a field still in its instruction here was never separated.
-  for (const field of ctx.fields) field.isShowingResult = true;
+  for (const field of ctx.fields) {
+    field.isShowingResult = true;
+    if (field.formValue) sink.push({ text: field.formValue });
+    field.formValue = "";
+  }
   if (result.segments.length > 0) result.segments.push(current);
   result.inlines = normalizeInlines(result.inlines);
   return result;
@@ -1573,6 +1597,7 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
     if (!text || isInstruction()) return;
     sink.push(marks.length > 0 ? { text, marks } : { text });
     afterUntrackedText(ctx.review);
+    if (text.trim()) for (const field of ctx.fields) field.formValue = "";
   };
   for (const child of run.children) {
     if (typeof child === "string") continue;
@@ -1604,15 +1629,17 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
       }
       case "w:fldChar": {
         const type = child.attrs["w:fldCharType"];
-        if (type === "begin") pushText(formFieldText(child));
-        if (type === "begin") ctx.fields.push({ instruction: "", isShowingResult: false, href: undefined });
+        if (type === "begin") ctx.fields.push({ instruction: "", isShowingResult: false, href: undefined, formValue: formFieldText(child) });
         else if (type === "separate") {
           const field = ctx.fields[ctx.fields.length - 1];
           if (field) {
             field.isShowingResult = true;
             field.href = safeHref(hyperlinkOf(field.instruction));
           }
-        } else if (type === "end") ctx.fields.pop();
+        } else if (type === "end") {
+          const field = ctx.fields.pop();
+          if (field) pushText(field.formValue);
+        }
         break;
       }
       case "w:instrText":
@@ -1690,8 +1717,9 @@ function reportDrawing(drawing: XmlElement, ctx: ReadContext): void {
   const diagram = chart ? undefined : findDescendant(drawing, "dgm:relIds");
   if (chart || diagram) {
     const rel = ctx.rels.get(chart?.attrs["r:id"] ?? diagram?.attrs["r:dm"] ?? "");
-    if (rel && !ctx.leftOut.isNewPart(rel.target)) return;
-    ctx.leftOut.add(chart ? "chart" : "diagram", rel && !rel.isExternal ? partText(rel.target, ctx) : "");
+    const bytes = rel && !rel.isExternal ? fileAt(ctx.files, rel.target) : undefined;
+    if (bytes && !ctx.leftOut.isNewPart(bytes)) return;
+    ctx.leftOut.add(chart ? "chart" : "diagram", bytes ? partText(bytes) : "");
     return;
   }
   const isPicture = findDescendant(drawing, "a:blip") ?? findDescendant(drawing, "v:imagedata");
