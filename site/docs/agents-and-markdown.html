@@ -157,7 +157,7 @@ else console.error(result.error.code, result.error.fix);</pre>
 <li><code>maxWork</code>: the most parsing work to accept, estimated in one pass over the text. Default 120,000, about 150 ms of parsing. For HTML it counts elements, attributes and pieces of text, and has no default.</li>
 <li>Past either limit, the reader returns a <code>too_large</code> error instead of working on.</li>
 </ul>
-<p>For AI answers that arrive in pieces, <code>createMarkdownStreamReader</code> turns streamed Markdown into whole blocks, and <code>startStreamSession</code> inserts them into an editor as they complete. Inserts are made as the editor's actor, so one undo removes the answer, and <code>cancel()</code> takes it back.</p>
+<p>For AI answers that arrive in pieces, <code>createMarkdownStreamReader</code> turns streamed Markdown into whole blocks, and <code>startStreamSession</code> inserts them into an editor as they complete, a list item by item. If the text can't be read any further, what was finished before stays. Inserts are made as the editor's actor, so one undo removes the answer, and <code>cancel()</code> takes it back.</p>
 <p class="note">The full format is in <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/format/SPEC.md">packages/format/SPEC.md</a>. HTML goes through <code>toHTML</code> and <code>fromHTML</code> in the same package.</p>
 </section>
 

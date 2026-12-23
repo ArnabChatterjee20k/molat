@@ -14,7 +14,7 @@ export class IdSource {
 }
 
 /** Small deterministic generator (mulberry32), so one fast-check seed drives many choices. */
-function random(seed: number): (n: number) => number {
+export function random(seed: number): (n: number) => number {
   let state = seed >>> 0;
   return (n) => {
     state = (state + 0x6d2b79f5) >>> 0;

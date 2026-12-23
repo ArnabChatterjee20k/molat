@@ -295,8 +295,27 @@ describe("<molat-table-menu>", () => {
       "Split cell",
       "Header row",
       "Header column",
+      "Add caption",
       "Delete table",
     ]);
+  });
+
+  test("the caption entry adds one, and removes the one there is", async () => {
+    const controller = tableEditor();
+    const { items, open, choose } = await mountMenu(controller);
+    const entry = () => items().find((item) => item.getAttribute("value") === "toggleCaption")!;
+    await open();
+    expect(entry().textContent).toBe("Add caption");
+    await choose("toggleCaption");
+    const caption = () => tableOf(controller).children!.find((child) => child.type === "table_caption");
+    expect(controller.selection).toMatchObject({ kind: "text", head: { blockId: caption()!.id } });
+
+    controller.apply({ ops: [], actor: controller.actor, selectionAfter: caret("p11", 0) });
+    await settle();
+    await open();
+    expect(entry().textContent).toBe("Remove caption");
+    await choose("toggleCaption");
+    expect(caption()).toBeUndefined();
   });
 
   test("each item is enabled exactly when controller.can() says so", async () => {

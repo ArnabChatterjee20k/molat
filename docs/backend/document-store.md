@@ -9,9 +9,14 @@ interface LoadedDocument {
   readonly isReadOnly?: boolean;  // this identity may read but not save
 }
 
+interface SavedVersion {
+  readonly version: string;
+  readonly merge?: { readonly doc: Doc };   // optional: only for a store that merges, see rule 4
+}
+
 interface DocumentStore {
   load(documentId: string): Promise<LoadedDocument | null>;   // null: doesn't exist
-  save(documentId: string, doc: Doc, baseVersion: string | null): Promise<{ readonly version: string }>;
+  save(documentId: string, doc: Doc, baseVersion: string | null): Promise<SavedVersion>;
   create?(doc: Doc): Promise<{ readonly documentId: string; readonly version: string }>;   // optional
 }
 ```
@@ -22,7 +27,8 @@ interface DocumentStore {
 2. **Versions are compared, never parsed.** `save` stores only when the current version equals `baseVersion`, then returns the new version. `baseVersion: null` means "create; the document must not exist yet". In any other case it rejects with `conflict`.
 3. **Check and write are one atomic step.** Two saves on the same base never both succeed. In SQL: `update … where id = $1 and version = $2`, and check one row changed. Over HTTP: `If-Match`, answering 412 on a mismatch.
 4. **Conflicts are resolved in the editor, and nothing is overwritten without the user.** On `conflict`, the editor loads the current version.
-   - **With a merge hook from the host**, it calls the hook with the base, its own document and the current one, then saves the result on the version it loaded.
+   - **With a merge hook from the host**, it calls the hook with the base, its own document and the current one, then saves the result on the version it loaded and shows it. When the hook has no clean merge, it goes on as without one.
+   - **A store may merge by itself** instead of rejecting, as the [Git stores](../git-repo-or-obsidian-vault.md#edits-made-outside-the-editor) can. Then `save` must return the document it stored as `merge.doc`, through every layer in between (a REST server too). The editor shows it and goes on from it. Without it, the editor's next save takes the other person's changes out again.
    - **Without a hook**, it never overwrites. It keeps the local version as a draft, in the first of these places that exists:
      1. `create(doc)`, when your store has it: a new document under an id your backend chooses, so it is listed and permissioned like any other;
      2. the local store, when the editor has one (@molat/offline);
@@ -40,4 +46,4 @@ interface DocumentStore {
 |---|---|---|---|
 | `load` | `GET /documents/:id` | 200 with `{ doc, version, isReadOnly? }`, or 404 (`load` returns null) | 401, 403, 429, 5xx |
 | `create` (optional) | `POST /documents` with the `Doc` as the body | 201 with `{ documentId, version }` | 401, 403, 413, 429, 5xx |
-| `save` | `PUT /documents/:id` with `If-Match: <baseVersion>` (or `If-None-Match: *` to create) and the `Doc` as the body | 200 with `{ version }` | 409 or 412 (`conflict`), 413, 401, 403, 404, 429, 5xx |
+| `save` | `PUT /documents/:id` with `If-Match: <baseVersion>` (or `If-None-Match: *` to create) and the `Doc` as the body | 200 with `{ version }`, and `merge: { doc }` if it merged | 409 or 412 (`conflict`), 413, 401, 403, 404, 429, 5xx |

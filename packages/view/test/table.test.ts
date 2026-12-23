@@ -211,6 +211,45 @@ describe("table rendering", () => {
   });
 });
 
+describe("an empty slot", () => {
+  /** Row 0 lacks its cells for c1 and c2. */
+  const gappy = () => docWith(table(3, [[["a", 0]], [["d", 0], ["e", 1], ["f", 2]]]));
+  const press = (el: HTMLElement) => {
+    const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    el.querySelector("[data-molat-gap]")!.dispatchEvent(event);
+    return event;
+  };
+
+  it("becomes a cell to type in when pressed", () => {
+    const { el, editor } = mount(gappy(), caret("above"));
+    expect(press(el).defaultPrevented).toBe(true);
+    editor.run("insertText", { text: "new" });
+    expect(rendered(el)).toEqual(["a new _", "d e f"]);
+  });
+
+  it("becomes a cell when Tab or Shift+Tab comes to it", () => {
+    const { el, editor } = mount(gappy(), caret("pa"));
+    key(el, "Tab");
+    editor.run("insertText", { text: "1" });
+    expect(rendered(el)).toEqual(["a 1 _", "d e f"]);
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: caret("pd") });
+    key(el, "Tab", { shiftKey: true });
+    editor.run("insertText", { text: "2" });
+    expect(rendered(el)).toEqual(["a 1 2", "d e f"]);
+  });
+
+  it("stays as it is while reading, and is passed over by Tab in suggestion mode", () => {
+    const { el, editor, view } = mount(gappy(), caret("pa"));
+    view.setReadOnly(true);
+    expect(press(el).defaultPrevented).toBe(false);
+    view.setReadOnly(false);
+    editor.run("setSuggesting", { on: true });
+    key(el, "Tab");
+    expect(editor.selection).toMatchObject({ kind: "text", head: { blockId: "pd" } });
+    expect(rendered(el)).toEqual(["a _:2", "d e f"]);
+  });
+});
+
 describe("table keyboard", () => {
   const selectionOf = (editor: Editor) => editor.selection;
 

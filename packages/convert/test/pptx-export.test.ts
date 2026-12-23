@@ -337,6 +337,19 @@ describe("PPTX export", () => {
     expect(await make()).toEqual(await make());
   });
 
+  it("stores very short parts and compresses the rest", async () => {
+    const file = await exportPptx(doc(p(...Array.from({ length: 50 }, () => text("Some words ")))));
+    const parts = unzipText(file);
+    const packed = new Map<string, number>();
+    unzipSync(file, { filter: ({ name, size, originalSize }) => (packed.set(name, size - originalSize), false) });
+    expect(packed.size).toBe(Object.keys(parts).length);
+    for (const [name, xml] of Object.entries(parts)) {
+      if (name === "[Content_Types].xml" || xml.length >= 512) expect(packed.get(name), name).toBeLessThan(0);
+      else expect(packed.get(name), name).toBe(0);
+    }
+    expect(packed.get("ppt/slides/_rels/slide1.xml.rels")).toBe(0);
+  });
+
   it("deep nesting and large documents finish in time, without overflowing the stack", async () => {
     // 20,000 nested lists and quotes, and 100 slides of heavily marked-up text (a few hundred KB).
     const nested = nestedBlock(20_000);

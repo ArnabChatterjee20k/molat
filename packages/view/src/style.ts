@@ -73,6 +73,7 @@ const CSS = `
 .molat-view .molat-table :is(td, th) { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); padding: 0.25em 0.5em; min-width: 2em; vertical-align: top; }
 .molat-view .molat-table th { font-weight: 600; text-align: start; background-color: color-mix(in srgb, currentColor 7%, transparent); }
 .molat-view .molat-table [hidden] { display: none !important; }
+.molat-view[role="textbox"]:not([aria-readonly]) .molat-table [data-molat-gap] { cursor: text; }
 .molat-view .molat-table [data-molat-gap] { background: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, currentColor 8%, transparent) 6px 7px); }
 .molat-view .molat-table :is(td, th).molat-selected { outline: none; background-color: color-mix(in srgb, Highlight 25%, transparent); }
 .molat-view { --molat-view-comment-background: light-dark(rgb(255 212 0 / 0.3), rgb(255 200 0 / 0.14)); --molat-view-insertion-color: light-dark(#176f31, #6bdd79); --molat-view-insertion-background: light-dark(rgb(23 111 49 / 0.05), rgb(107 221 121 / 0.08)); --molat-view-deletion-color: light-dark(#b42318, #ffa89a); --molat-view-deletion-background: light-dark(rgb(180 35 24 / 0.05), rgb(255 168 154 / 0.08)); }

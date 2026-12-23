@@ -294,6 +294,8 @@ test("clicking inside the link again keeps the preview open", async ({ page }) =
 });
 
 test("clicking twice in a link keeps the preview open in an editor put into a dialog that was already open", async ({ page, inputMode: mode }) => {
+  // A page with every element: the demo has no dialog.
+  await page.goto("/suggestions.html");
   await page.evaluate(async (input) => {
     const dialog = document.createElement("ui-dialog") as HTMLElement & { open: boolean };
     dialog.innerHTML = `<ui-dialog-content aria-label="Notes" style="width: 480px; height: 320px"></ui-dialog-content>`;

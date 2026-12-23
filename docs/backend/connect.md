@@ -108,11 +108,23 @@ if (opened.status !== "saved" && (await askToLoseEdits(opened.error))) await ope
 if (opened.status === "saved") await opened.close();
 ```
 
-When someone else saved first, their version stays, and this one is kept as a new document (`draftId`) that further edits go to. Let the user choose: close the document and open it again to see theirs, or call `opened.replaceTheirs()`. A store without `create` can't keep a draft (`draftId` is null), so the version stays in the page, and in this browser after `close()`, until the user chooses. To show theirs then, call `opened.discard()` before you close.
+### When someone else saved first
+
+By default their version stays, and this one is kept as a new document (`draftId`) that further edits go to. Let the user choose: close the document and open it again to see theirs, or call `opened.replaceTheirs()`. A store without `create` can't keep a draft (`draftId` is null), so the version stays in the page, and in this browser after `close()`, until the user chooses. To show theirs then, call `opened.discard()` before you close.
+
+To merge instead, so that two people can change different paragraphs, pass a merge hook:
+
+```ts
+import { mergeByBlock } from "@molat/backend-git/github"; // works with every store, and in a browser
+
+const opened = await connectBackend(backend, "my-document", document.querySelector("molat-editor")!, { merge: mergeByBlock });
+```
+
+The hook gets the version both started from, this one and theirs. What it returns is saved, and shown in the editor around the caret, with what was typed meanwhile. Undo takes back only this person's edits. A block both changed can't be merged, so then this version becomes a draft as above. The Git stores can merge by themselves (`mergeOutsideEdits: true`) and need no hook. Other people's changes show up when this person's next save meets them; to see them as they are typed, use a backend with `updates`.
 
 ### Edits kept in this browser
 
-While someone types, the edits that aren't saved yet are also written to this browser, at most once a second and when the page is hidden. After a reload, a crash or a failed `close()`, they come back when the document is opened again, and are saved then. If someone else saved the document meanwhile, the edits become a draft like after any other conflict.
+While someone types, the edits that aren't saved yet are also written to this browser, at most once a second and when the page is hidden. After a reload, a crash or a failed `close()`, they come back when the document is opened again, and are saved then. If someone else saved the document meanwhile, the edits become a draft like after any other conflict, unless the store merges by itself: the merge hook isn't used for them.
 
 - **What can be lost.** A reload or a closed tab loses nothing, unless the document is too big for `localStorage` (about 5 million characters). A crash can lose the last second of typing, and more in a document so big that writing it takes over 50 ms: up to 20 times as long as a write takes.
 - **After a conflict**, open the document they were typed in, not only the draft: the edits come back with `opened.conflict` set and are saved to the draft. Opening the draft itself brings them back too.

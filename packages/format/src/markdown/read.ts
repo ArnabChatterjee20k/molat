@@ -328,7 +328,8 @@ class MarkdownReader {
         return child;
       }),
     };
-    if (node.ordered && typeof node.start === "number" && node.start !== 1) draft.attrs = { start: node.start };
+    // A checklist has no numbers, so nowhere to start from.
+    if (type === "ordered_list" && typeof node.start === "number" && node.start !== 1) draft.attrs = { start: node.start };
     return draft;
   }
 
