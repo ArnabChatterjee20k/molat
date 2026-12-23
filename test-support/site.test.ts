@@ -27,6 +27,7 @@ const builtPages = new Map([
   ["playground/index.html", "apps/playground/index.html"],
   ["playground/offline.html", "apps/playground/offline.html"],
   ["playground/present.html", "apps/playground/present.html"],
+  ["playground/suggestions.html", "apps/playground/suggestions.html"],
 ]);
 
 describe("site", () => {
@@ -99,6 +100,17 @@ describe("site", () => {
       });
     });
   }
+
+  it("loads nothing from other sites", () => {
+    for (const [path, page] of pages) {
+      for (const tag of page.tags) {
+        const loaded = tag.name === "link" ? tag.attrs.get("href") : tag.attrs.get("src");
+        // The 404 page is served for any path, so it names its own files by their full address.
+        if (loaded !== undefined) expect(loaded.replace("https://arnabchatterjee20k.github.io/molat/", ""), `${tag.name} in ${path}`).not.toMatch(/^([a-z][a-z0-9+.-]*:|\/\/)/i);
+      }
+    }
+    for (const path of filesUnder(siteDir).filter((name) => name.endsWith(".css"))) expect(readFileSync(join(siteDir, path), "utf8"), path).not.toMatch(/url\(["']?(https?:|\/\/)|@import/i);
+  });
 
   it("marks the current page in every docs sidebar", () => {
     for (const [path, page] of pages) {
