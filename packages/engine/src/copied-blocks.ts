@@ -14,7 +14,7 @@ import { outermostUnknownBlock } from "./unknown.ts";
 /**
  * The selected blocks as they are, with everything on them the schema doesn't know, but without comments and
  * suggestions, which belong to this document, and without the blocks `leftOut` (ones the selection reaches but holds
- * nothing of). Part of the text of one block is a default block, as it is only text. A list item selected from start to
+ * nothing of; with nothing but empty lines between two of those, both are there as empty default blocks, which stand for the break). Part of the text of one block is a default block, as it is only text. A list item selected from start to
  * end stays one, with the lists in it, but a task's text alone is only text.
  * Null when nothing is selected, or what is selected can't stand on its own: cells or rows without their table, or part
  * of a block of unknown type. Null too for more than `insertContent` takes.
@@ -30,8 +30,12 @@ export function copiedBlocks(doc: Doc, selection: Selection, schema: Schema, lef
     const { from, to } = orderedRange(view, selection.anchor, selection.head);
     if (from.blockId === to.blockId && from.offset === to.offset) return null;
     if ([from, to].some(({ blockId }) => outermostUnknownBlock(view, schema, blockId) !== null)) return null;
-    blocks = contentBetween(doc.blocks, from, to, schema, (item) => item.children!.length > 1 || schema.blocks.get(item.type)?.attrs?.checked === undefined);
-    if (blocks && leftOut.length > 0) blocks = without(blocks, new Set(leftOut));
+    blocks = contentBetween(doc.blocks, from, to, schema, (item) => item.children!.length > 1 || schema.blocks.get(item.type)?.attrs?.checked === undefined, new Set(leftOut));
+    // Only the break between two blocks, or empty lines: a paste splits the line, whatever those two blocks are.
+    if (leftOut.length === 2 && blocks?.every(({ type, content }) => type === schema.defaultBlock && content?.length === 0)) {
+      const [before, after] = [from, to].map(({ blockId }): Block => ({ id: blockId, type: schema.defaultBlock, content: [] }));
+      blocks = [before!, ...blocks, after!];
+    }
     const only = blocks?.length === 1 ? blocks[0]! : undefined;
     if (only?.content && contentLength(only.content) < contentLength(blockOf(view, only.id)!.content!)) blocks = [{ id: only.id, type: schema.defaultBlock, content: only.content }];
   }
@@ -47,10 +51,6 @@ function canBeInserted(blocks: readonly Block[]): boolean {
     if (error instanceof Abort) return false;
     throw error;
   }
-}
-
-function without(blocks: readonly Block[], leftOut: ReadonlySet<BlockId>): Block[] {
-  return blocks.filter(({ id }) => !leftOut.has(id)).map((block) => (block.children ? { ...block, children: without(block.children, leftOut) } : block));
 }
 
 function withoutReview({ suggestion: _, ...block }: Block): Block {
