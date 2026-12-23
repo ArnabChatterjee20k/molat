@@ -123,6 +123,7 @@
 </table>
 </div>
 <p>Link targets and image sources are kept as written; readers, writers and renderers check them with <code>isSafeLinkUrl</code> and <code>isSafeImageUrl</code> before they follow or show one.</p>
+<p>A <code>code_block</code>'s <code>language</code> is any name, as written after a Markdown fence. The view colors the code in the languages it knows by that name or a common short one (<code>js</code>, <code>py</code>, <code>sh</code>): Bash and other shells, C, C#, C++, CSS, Diff, Dockerfile, Go, HTML, Java, JavaScript, JSON, JSX, Kotlin, Markdown, PHP, Python, Ruby, Rust, SCSS, SQL, Swift, TOML, TypeScript, TSX, XML and YAML. Any other name is kept, and its code shows plain. The colors are only drawn, never stored. To change them, set <code>--molat-code-comment</code>, <code>--molat-code-keyword</code>, <code>--molat-code-string</code>, <code>--molat-code-constant</code>, <code>--molat-code-function</code>, <code>--molat-code-type</code> and <code>--molat-code-property</code> on the editor. <code>&lt;molat-block-menu&gt;</code> lets people pick the language.</p>
 </section>
 
 <section id="custom-blocks" class="prose">

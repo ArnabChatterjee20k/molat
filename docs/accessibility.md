@@ -86,6 +86,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | `> ` | Quote |
 | ```` ``` ```` | Code block |
+| Alt+F10 in a code block | Opens the list of languages (when the page has a `<molat-block-menu>` for this editor). Type part of a name, or a short name such as `js`, then Enter; Escape goes back to the text |
 | `/` | Opens the slash menu |
 | `@` | Opens the list of people (when the page has a mention menu with `people` for this editor) |
 | `:` and two letters | Opens the emoji menu (when the page has one for this editor); `:name:` written in full becomes the emoji |

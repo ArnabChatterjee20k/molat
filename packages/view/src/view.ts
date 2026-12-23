@@ -1,6 +1,7 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, findText, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, SchemaSpec, Selection, TextRange, Transaction } from "@molat/engine";
+import { CodeColors } from "./code-colors.ts";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
@@ -305,6 +306,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
   readonly #ownDrawnBlocks: string;
   readonly #isApple: boolean;
+  readonly #codeColors: CodeColors;
   readonly #cleanup: (() => void)[] = [];
   /** Undefined in contenteditable mode, and while read-only. */
   #editContext: EditContextInput | undefined;
@@ -367,6 +369,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       },
       options.schema,
     );
+    this.#codeColors = new CodeColors(win, this.tree);
     this.mapping = new SelectionMapping(element, this.tree);
     this.#foundText = new FoundText(element.ownerDocument, this.tree);
 
@@ -431,6 +434,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     clearTimeout(this.#pressTimer);
     this.#stopDrawingDeferred();
     for (const fn of this.#cleanup.splice(0)) fn();
+    this.#codeColors.destroy();
     this.root.removeAttribute("contenteditable");
     this.root.removeAttribute("role");
     this.root.removeAttribute("aria-multiline");
@@ -506,6 +510,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#foundText.refresh(this.tree.lastRendered, preview?.blockId);
     this.#markSelectedBlocks();
     if (!this.tree.hasDeferred) this.#stopDrawingDeferred();
+    this.#codeColors.refresh(this.tree.lastRendered);
   }
 
   /**
@@ -1590,7 +1595,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   #onInput(_event: InputEvent): void {
-    if (this.isComposing) return;
+    if (this.isComposing) {
+      // The browser wrote the text itself, so nothing was drawn.
+      if (this.#compositionBlock) this.#codeColors.refresh([this.#compositionBlock]);
+      return;
+    }
     if (this.#blocksToRestore) {
       // The browser changed the DOM although we cancelled; put back what the model says.
       const force = this.#blocksToRestore;
