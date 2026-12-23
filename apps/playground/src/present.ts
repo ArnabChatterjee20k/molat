@@ -1,3 +1,4 @@
+import { chartBlock } from "@molat/charts";
 import { exportPptx } from "@molat/convert";
 import { createEditor, type Editor } from "@molat/engine";
 import "@molat/elements";
@@ -14,7 +15,7 @@ declare global {
   }
 }
 
-const editor = createEditor({ schema: deckSchema, doc: deck });
+const editor = createEditor({ schema: deckSchema, blocks: [chartBlock], doc: deck });
 const element = document.querySelector<MolatPresentation>("molat-presentation")!;
 const theme = new URLSearchParams(location.search).get("theme");
 if (theme) element.setAttribute("theme", theme);
