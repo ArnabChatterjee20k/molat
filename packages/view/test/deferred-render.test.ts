@@ -399,7 +399,11 @@ describe("reading and editing across undrawn blocks", () => {
     el.focus();
     expect(placeholders(el).length).toBeGreaterThan(0);
     // The caret is put in the cell, and Mod+A comes before the selectionchange that would report it.
+    // A browser sends that event later; happy-dom sends it at once, so it is kept from the view.
+    const before = controller.selection;
+    window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), { capture: true, once: true });
     document.getSelection()!.setBaseAndExtent(textNodeOf(el, "pa"), 1, textNodeOf(el, "pa"), 1);
+    expect(controller.selection).toEqual(before);
     const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true, cancelable: true });
     el.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
