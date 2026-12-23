@@ -129,6 +129,20 @@ describe("deleting a word in suggestion mode", () => {
     expect(controller.selection).toEqual(at("p1", 3));
   });
 
+  it("with suggesting off, deletes the struck word the browser picked, not the word before it", () => {
+    const { el, controller } = suggesting(paragraphs("hello world"), span("p1", 6, 11));
+    controller.run("deleteSelection");
+    controller.run("setSuggesting", { on: false });
+    const text = el.querySelector("del")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 5);
+    const event = new InputEvent("beforeinput", { inputType: "deleteWordBackward", bubbles: true, cancelable: true });
+    Object.defineProperty(event, "getTargetRanges", { value: () => [range] });
+    el.dispatchEvent(event);
+    expect(docText(controller.doc)).toBe("hello ");
+  });
+
   it("deleteWordForward strikes the word after the caret and leaves the caret after it", () => {
     const { el, controller } = suggesting(paragraphs("hello world"), at("p1", 6));
     beforeInputOver(el, "deleteWordForward", 6, 11);

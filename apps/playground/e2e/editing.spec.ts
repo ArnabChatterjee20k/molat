@@ -199,3 +199,46 @@ test("while suggesting, Ctrl+Backspace after struck text takes the word before i
   await page.keyboard.press(wordKeys.Backspace);
   await expect(page.locator("#editor del").first()).toHaveText(/^one/);
 });
+
+for (const [name, doc, caret, key, left] of [
+  ["Backspace", ["alpha beta ", "gamma"], 16, "Backspace", "alpha beta "],
+  ["Delete", ["", "gamma", " alpha beta"], 0, "Delete", " alpha beta"],
+] as const) {
+  test(`with suggesting off, Ctrl+${name} beside struck text deletes that text, as any other`, async ({ page, inputMode }) => {
+    test.skip(process.platform === "darwin", "Ctrl deletes a word on Windows and Linux only");
+    await openPlain(page, inputMode);
+    await page.evaluate((parts) => {
+      const struck = { type: "deletion", attrs: { suggestion: "s1", author: { kind: "user", id: "ann" } } };
+      const inlines = parts.flatMap((text, i) => (text ? [i === 1 ? { text, marks: [struck] } : { text }] : []));
+      window.molat.controller.apply({ ops: [{ type: "remove_inline", blockId: "p1", offset: 0, length: 3 }, { type: "insert_inline", blockId: "p1", offset: 0, inlines }], actor: { kind: "user", id: "e2e" } });
+    }, doc);
+    await select(page, ["p1", caret]);
+    await page.keyboard.press(wordKeys[key]);
+    expect(await docText(page)).toBe(`${left}\ntwo`);
+  });
+}
+
+test("while suggesting, each delete to the start of the line strikes one line of a wrapped paragraph", async ({ page, inputMode }) => {
+  // Chromium's own command only moves the caret in EditContext mode on Linux.
+  test.skip(inputMode !== "contenteditable", "contenteditable only");
+  const words = "some words that wrap over the lines of this paragraph ".repeat(6).trim();
+  const press = async (isSuggesting: boolean) => {
+    await openPlain(page, inputMode);
+    await page.evaluate(({ text, on }) => {
+      window.molat.controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 3, inlines: [{ text }] }], actor: { kind: "user", id: "e2e" } });
+      window.molat.controller.run("setSuggesting", { on });
+    }, { text: words, on: isSuggesting });
+    await select(page, ["p1", 3 + words.length]);
+    const keys = await page.context().newCDPSession(page);
+    const kept: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await keys.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, commands: ["deleteToBeginningOfLine"] });
+      await keys.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      kept.push(await page.evaluate(() => window.molat.controller.doc.blocks[0]!.content!.filter((inline) => !inline.marks?.some((mark) => mark.type === "deletion")).map((inline) => ("text" in inline ? inline.text : "")).join("")));
+    }
+    return kept;
+  };
+  const direct = await press(false);
+  expect(new Set(direct).size).toBeGreaterThan(1);
+  expect(await press(true)).toEqual(direct);
+});

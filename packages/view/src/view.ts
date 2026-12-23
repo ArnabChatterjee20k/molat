@@ -1,5 +1,5 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, findBlock, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
@@ -1213,6 +1213,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
       this.#selectTargetRange(event);
       const sel = this.controller.selection;
       if (!isCaret(sel)) isCaret(before) ? this.deleteBesideCaret(type) : this.run("deleteSelection");
+      else if (type === "deleteSoftLineBackward" && before === sel && this.#selectLineBeforeWrap()) this.deleteBesideCaret(type);
       else if (before === sel) this.run(type.endsWith("Forward") ? "deleteForward" : "deleteBackward");
     } else if (type in FORMAT_MARKS) {
       this.run("toggleMark", { type: FORMAT_MARKS[type] });
@@ -1230,7 +1231,8 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   deleteBesideCaret(inputType: string): void {
     const isBackward = inputType.endsWith("Backward");
-    if (isBackward || inputType.endsWith("Forward")) {
+    // Only suggesting leaves struck text behind; a direct edit deletes it like any other text.
+    if (this.controller.isActive("suggesting") && (isBackward || inputType.endsWith("Forward"))) {
       const edge = this.#pastStruckSelection(isBackward ? -1 : 1);
       if (edge) {
         this.setSelection({ kind: "text", anchor: edge, head: edge });
@@ -1259,6 +1261,25 @@ class View implements EditorView, InputHost, TaskBoxHost {
     const to = Math.max(sel.anchor.offset, sel.head.offset);
     const offset = skipDeletedText(content, direction === -1 ? to : from, direction);
     return offset < from || offset > to || offset === (direction === -1 ? from : to) ? { blockId, offset } : null;
+  }
+
+  /**
+   * A delete to the start of the line while suggesting, with the caret where the text wraps and the line after it
+   * struck: the browser finds nothing there. Without that line the caret would be at the end of the line above, so
+   * this selects that line, with the space it wraps at. False anywhere else.
+   */
+  #selectLineBeforeWrap(): boolean {
+    const sel = this.controller.selection;
+    if (!isCaret(sel) || !this.controller.isActive("suggesting")) return false;
+    const { blockId, offset } = sel.head;
+    const content = this.tree.get(blockId)?.block.content ?? [];
+    if (offset === 0 || skipDeletedText(content, offset, 1) === offset || contentText(content)[offset - 1] !== " ") return false;
+    const beforeSpace = { blockId, offset: offset - 1 };
+    this.setSelection({ kind: "text", anchor: beforeSpace, head: beforeSpace });
+    const isFound = this.#selectToward(beforeSpace, true, "deleteSoftLineBackward");
+    const { selection } = this.controller;
+    this.setSelection(isFound && selection.kind === "text" ? { kind: "text", anchor: sel.head, head: selection.head } : sel);
+    return isFound;
   }
 
   /** Selects what the browser would delete from the caret at `edge` for a word or line delete, in that block. False when there is nothing. */
