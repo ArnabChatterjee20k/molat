@@ -275,8 +275,9 @@ Keys are base-62 strings with a length-prefixed integer part and an optional fra
 (`src/order-key.ts`, our own, ~100 lines): appending or prepending only bumps the integer (4
 characters cover millions of appends), and there is always a key between two different keys.
 Inserts one after another before the same block (typed lines, a paste) count up in the fraction, so
-their keys stay short too. Only inserts each before the last one grow a key by about one character per
-five inserts, the known worst case of fractional keys.
+their keys stay short too. Inserts that keep landing inside the last gap grow the key, the known
+worst case of fractional keys: about one character per five or six inserts when each goes before the
+last one, and up to about one per two when they alternate between going forward and back.
 
 **Collisions.** Two replicas inserting at the same place at the same time pick the same key. Both
 blocks are kept, ordered by id. When a later insert has to land between two blocks with the same
@@ -381,6 +382,11 @@ gets `set_block` plus a full text replace for that block.
 
 - **Local:** `binding.applyOperations(ops)` writes ops the editor has already applied, in one Yjs
   transaction. Every `Operation` type is supported.
+  Text operations that follow one another on the same block are put together and written as one edit
+  of its shared text, so thousands of them cost one walk over it. What is stored reads the same as
+  writing them one at a time, but neighbouring review marks can share a record, and text or
+  formatting that a later operation of the run undoes is never written. An operation that cuts
+  or adds half of a character is written on its own.
 - **Remote:** for every Yjs transaction the binding did not make, it emits a `Transaction` with
   `addToHistory: false`. It works from the Yjs events only and an index of where every block sits,
   so a remote keystroke costs one Y.Text delta, not a re-read of the document. Remote structural

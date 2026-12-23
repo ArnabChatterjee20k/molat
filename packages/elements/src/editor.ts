@@ -2,7 +2,7 @@ import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, 
 import { mountView, type EditorView, type PasteLoss, type ViewOptions } from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
-import { pasteSchema, readPastedHtml } from "./paste-html.ts";
+import { pasteSchema, readPastedHtml, readPastedText } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
@@ -507,10 +507,12 @@ export class MolatEditor extends ElementBase {
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
-    // Pasted HTML is read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
+    // Pastes are read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
+    const schemaOfPastes = () => withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? []);
     const options: ViewOptions = {
       ...withSchema,
-      readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, withSchema.schema ?? pasteSchema(withSchema.customBlocks ?? []))),
+      readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, schemaOfPastes())),
+      readPastedText: withSchema.readPastedText ?? ((text) => readPastedText(text, schemaOfPastes())),
       onPasteLoss: withSchema.onPasteLoss ?? ((loss) => void (pasteNotice.textContent = PASTE_NOTICES[loss])),
     };
     this.#viewSchema = schema;

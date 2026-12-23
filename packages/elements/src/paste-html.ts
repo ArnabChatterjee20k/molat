@@ -1,6 +1,6 @@
-import { defaultSchemaSpec, isTextRun, schemaWithBlocks } from "@molat/engine";
+import { defaultSchemaSpec, isTextRun, MAX_INSERT_TEXT, schemaWithBlocks } from "@molat/engine";
 import type { Attrs, AttrSpec, Block, BlockDefinition, Inline, Mark, SchemaSpec } from "@molat/engine";
-import { fromHTML } from "@molat/format";
+import { fromHTML, fromTSV } from "@molat/format";
 
 const MAX_LEVELS = 200;
 
@@ -19,6 +19,14 @@ const MAX_PASTE_WORK = 400_000;
 export function readPastedHtml(html: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
   const result = fromHTML(html, schema, { readsUnknownByTag: true, maxLength: MAX_PASTED_LENGTH, maxWork: MAX_PASTE_WORK });
   return result.ok ? withoutUnknownNames(result.value.blocks, schema) : null;
+}
+
+/** The blocks of pasted plain text that holds a tab-separated table (see `fromTSV`). Null when it holds none, or one too large, so the view pastes it line by line. */
+export function readPastedText(text: string, schema: SchemaSpec = defaultSchemaSpec): readonly Block[] | null {
+  if (!text.includes("\t") || !has(schema.blocks, "table")) return null;
+  const result = fromTSV(text, schema, { maxLength: MAX_INSERT_TEXT });
+  if (!result.ok || !result.value.blocks.some((block) => block.type === "table")) return null;
+  return withoutUnknownNames(result.value.blocks, schema);
 }
 
 /** The default schema with an app's blocks, for reading what is pasted. A block named like another one is left out rather than refused with the rest. */
