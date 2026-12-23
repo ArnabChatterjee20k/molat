@@ -22,7 +22,7 @@ export interface Backend {
   presence?(documentId: string): PresenceChannel;
   /** @experimental See `CommentAnchor`. */
   readonly comments?: CommentStore;
-  /** @experimental See `CommentAnchor`. */
+  /** The reason, kind and other wordings of the document's suggestions. @experimental See `SuggestionDetailsStore`. */
   readonly suggestionDetails?: SuggestionDetailsStore;
   readonly assets?: AssetStore;
   readonly unfurl?: UnfurlService;

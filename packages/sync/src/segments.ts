@@ -612,7 +612,7 @@ export class SegmentedText {
  * `delta` with plain retains next to each other joined, and a trailing one left out (it changes
  * nothing). Every place a retain then ends is one the change cuts in the Y.Text too (see `splitItem`).
  */
-function joinedRetains(delta: readonly DeltaOp[]): DeltaOp[] {
+export function joinedRetains(delta: readonly DeltaOp[]): DeltaOp[] {
   const ops: DeltaOp[] = [];
   for (const op of delta) {
     const last = ops[ops.length - 1];

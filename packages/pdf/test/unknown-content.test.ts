@@ -24,7 +24,7 @@ describe("unknown content and extra fields", () => {
   });
 
   it("ticks a task checkbox for task items only, not for an unknown block's checked attr", async () => {
-    const unknown = { id: "u1", type: "callout", attrs: { checked: true }, content: [text("other")] };
+    const unknown = { id: "u1", type: "panel", attrs: { checked: true }, content: [text("other")] };
     const bytes = await exportPdf(doc(tasks(task(false, p(text("open"))), unknown)));
     const content = pageContents(bytes)[0]!;
     // Two boxes, no tick.

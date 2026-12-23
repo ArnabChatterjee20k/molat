@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Comment threads: the popover, the panel, the toolbar button and Mod+Alt+M, on the real engine and the memory backend's store.
-import { createMemoryBackend } from "@molat/backend-conformance/memory";
+import { createMemoryBackend } from "@molat/backend/memory";
 import { BackendError, type CommentStore } from "@molat/backend";
 import { createEditor, findCommentThreads, type Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";

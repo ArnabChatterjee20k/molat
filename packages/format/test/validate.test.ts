@@ -1,7 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { validateDoc, type SchemaProblem } from "../src/index.ts";
 import { everything } from "./docs.ts";
-import { schema } from "./schema.ts";
+import { schema as wholeSchema } from "./schema.ts";
+
+/** With a container that holds only some blocks, so a block it doesn't allow can be reported. */
+const schema = { ...wholeSchema, blocks: { ...wholeSchema.blocks, callout: { ...wholeSchema.blocks.callout!, children: ["paragraph", "bullet_list"] } } };
 
 const problems = (doc: unknown): Pick<SchemaProblem, "path" | "code">[] => {
   const result = validateDoc(doc, schema);

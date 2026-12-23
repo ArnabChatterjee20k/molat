@@ -18,6 +18,7 @@ The page asks for the token and keeps it in the tab's session storage. Ten secon
 
 - **Whose token?** This page holds the user's own token, so only run it where every script on the page is yours. For an app with accounts, use a GitHub App: your server keeps the app's key, runs `createGitHubStore` with an installation token, and gives the browser a store of its own, such as the one in [`examples/backends/rest`](../rest/README.md).
 - **One commit per pause.** GitHub limits how many writes a token may make in an hour. `saveAfterMs` is ten seconds here; the default of one second is meant for a database.
+- **Text that others read first.** Give the store a branch of its own, call `startBranch("main")` before the page opens the document, and `openPullRequest("main", { title })` when it is ready. The token then also needs **Pull requests: Read and write**.
 - **Someone else pushed.** Their version stays. Yours is kept as `draft-….md` in the same folder, and the page asks which one to continue with. Leave `mergeOutsideEdits` off with `connectBackend` for now ([#887](https://github.com/ArnabChatterjee20k/molat/issues/887)).
 
 ## Tests
