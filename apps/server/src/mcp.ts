@@ -3,6 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   contentLength,
+  contentText,
   createBlockId,
   createSchema,
   blockHash,
@@ -33,9 +34,10 @@ import {
 import { ChartError, chartBlock, chartSourceAttr, isChartSource, isChartUrlSource, parseChartSource, parseChartSourceInput, type ChartSource, type ChartTableSource, type ChartUrlSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc } from "@molat/sync";
+import { commentLimits, refusalKind, type AgentCommentStore } from "./agent-comments.ts";
 import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, chartsKeepingData, noCharts, type ChartAttrs } from "./mcp-charts.ts";
 import type { ChartUrls } from "./chart-urls.ts";
-import { canEdit, type Authorization, type Authorize } from "./auth.ts";
+import { allows, type Access, type Authorization, type Authorize } from "./auth.ts";
 import { createDocumentReads } from "./document-reads.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
@@ -70,6 +72,11 @@ export interface McpOptions {
    * closed opens again only once its last edits are stored, so this is what a call meets while storage is down. Default 10 s.
    */
   documentWaitMs?: number;
+  /**
+   * Where comment threads are kept, as one actor sees them. With it, agents get `add_comment`; the thread's author is the
+   * actor. Without it there is no such tool: this server keeps no threads of its own.
+   */
+  comments?: (actor: Actor) => AgentCommentStore;
   /** Called after each applied edit (not a dry run), for audit logs. A throw is logged and ignored. */
   onEdit?: (edit: McpEdit) => void;
 }
@@ -144,8 +151,10 @@ interface Tool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
-  /** What a principal needs to call it: reading, or editing (comment and suggest tools come with #348). */
-  readonly access: "read" | "edit";
+  /** What a principal needs to call it. */
+  readonly access: Access;
+  /** Whether a call with `suggest: true` needs only suggest access. */
+  readonly canSuggest?: true;
   call(context: CallContext, args: Record<string, unknown>): Promise<ToolReply> | ToolReply;
 }
 
@@ -231,13 +240,13 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "molat-server", version: "0.0.0" },
           instructions:
-            "Read blocks with read_document or search_document, which give each block's hash. Pass the hashes of every block an edit addresses in expectedBlocks. Use dryRun to check an edit first. On version_conflict, read again and retry.",
+            "Read blocks with read_document or search_document, which give each block's hash. Pass the hashes of every block an edit addresses in expectedBlocks. Use dryRun to check an edit first. On version_conflict, read again and retry. Pass suggest: true to propose an edit that someone accepts or rejects.",
         }));
       }
       case "ping":
         return void send(response, 200, resultBody(requestId, {}));
       case "tools/list": {
-        const listed = tools.filter((tool) => tool.access === "read" || canEdit(authorization.access));
+        const listed = tools.filter((tool) => allows(authorization.access, tool.canSuggest ? "suggest" : tool.access));
         return void send(response, 200, resultBody(requestId, { tools: listed.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) }));
       }
       case "tools/call": {
@@ -246,8 +255,10 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
         if (!tool) return void send(response, 200, errorBody(requestId, errorCode.invalidParams, `Unknown tool ${JSON.stringify(params.name.slice(0, 100))}.`));
         const args = params.arguments ?? {};
         if (!isRecord(args)) return void send(response, 200, errorBody(requestId, errorCode.invalidParams, "params.arguments must be an object."));
-        if (tool.access === "edit" && !canEdit(authorization.access)) {
-          return void send(response, 200, resultBody(requestId, failure({ code: "forbidden", message: `${tool.name} needs edit access.`, fix: "Use a token with edit access to this document." })));
+        const needed = tool.canSuggest && args.suggest === true ? "suggest" : tool.access;
+        if (!allows(authorization.access, needed)) {
+          const fix = tool.canSuggest && allows(authorization.access, "suggest") ? "Pass suggest: true to make the edit a suggestion, or use a token with edit access to this document." : `Use a token with ${needed} access to this document.`;
+          return void send(response, 200, resultBody(requestId, failure({ code: "forbidden", message: `${tool.name} needs ${needed} access.`, fix })));
         }
         const actor: Actor = {
           // The principal's own kind (a token with none is a user): a client cannot make itself an agent.
@@ -292,6 +303,10 @@ const expectedBlocksSchema = {
   additionalProperties: { type: "string" },
 } as const;
 const dryRunSchema = { type: "boolean", description: "Check the edit and return what it would do, without changing the document." } as const;
+const suggestSchema = {
+  type: "boolean",
+  description: "Make the edit a suggestion that someone accepts or rejects. Text and blocks suggested for removal stay in the document until then. Formatting can't be suggested.",
+} as const;
 const blockInputSchema = {
   type: "object",
   description: "A block: type, and as the type needs, attrs, content (inline runs { text, marks? } and atoms { type, attrs? }), children and extra. Leave out id to get a fresh one.",
@@ -365,17 +380,17 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
     }
     const planned = runAgentEdit(state.value.state, request, context.actor);
     if (!planned.ok) return failure(planned.error);
-    const { transaction, rootHash, dryRun } = planned.value;
+    const { transaction, rootHash, dryRun, suggestions } = planned.value;
     const charts = hasOwnCharts ? chartsKeepingData(state.value.state.doc, planned.value) : noCharts;
     const chartIds = new Set(charts.blocks.map((block) => block.id));
     const blocks = [...planned.value.blocks.filter((block) => !chartIds.has(block.id)), ...charts.blocks];
-    const view = { dryRun, actor: context.actor, blocks, rootHash, ...(charts.notRefreshed > 0 ? { chartsNotRefreshed: charts.notRefreshed } : {}) };
+    const view = { dryRun, actor: context.actor, blocks, rootHash, ...(suggestions ? { suggestions } : {}), ...(charts.notRefreshed > 0 ? { chartsNotRefreshed: charts.notRefreshed } : {}) };
     if (dryRun) return success({ ...view, ops: transaction.ops });
     const ops = [...(seed === undefined ? [] : [seed]), ...transaction.ops, ...charts.ops];
     const origin = { mcp: context.actor };
     let applied: { isApplied: boolean; isSaved: boolean };
     try {
-      applied = await context.room.edit(origin, 2 * context.bodyBytes + charts.growth, (ydoc) => {
+      applied = await context.room.edit(origin, 2 * context.bodyBytes + (suggestions ? suggestionGrowth(transaction.ops) : 0) + charts.growth, (ydoc) => {
         const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
         try {
           binding.applyOperations(ops, origin);
@@ -414,6 +429,47 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
       });
     }
     return success({ ...view, opCount: transaction.ops.length, saved: true });
+  }
+
+  /** Starts a comment thread in `store` and anchors it in the document. Nothing is stored unless the anchor fits the document as it is. */
+  async function comment(context: CallContext, store: AgentCommentStore, args: Record<string, unknown>): Promise<ToolReply> {
+    const { body, ...range } = args;
+    if (typeof body !== "string" || body.trim() === "") return failure({ code: "invalid_request", message: "body must be the text of the comment.", fix: "Pass body as non-empty plain text." });
+    const max = commentLimits.maxBodyChars;
+    if (body.length > max) return failure({ code: "too_large", message: `The comment is longer than ${max} characters.`, fix: `Write at most ${max} characters.`, details: { field: "body", max } });
+    let doc: Doc | undefined;
+    const trial = await edit(context, "add_comment", (current) => {
+      doc = current;
+      return planOf("comment", { ...range, thread: "new", dryRun: range.dryRun === undefined || range.dryRun === false || range.dryRun })(current);
+    });
+    if (trial.isError || args.dryRun === true) return trial;
+    // The trial has checked the block and the range.
+    const block = findBlock(doc!, range.blockId as string)!;
+    const text = contentText(block.content!).slice(range.from as number | undefined, range.to as number | undefined).replaceAll("\ufffc", "");
+    let thread: string;
+    try {
+      const anchor = { quote: cut(text, commentLimits.maxQuoteChars), blockId: cut(block.id, commentLimits.maxBlockIdChars) };
+      thread = (await within(options.documentWaitMs ?? defaultDocumentWaitMs, store.create(context.documentId, anchor, body.replace(/\p{Cs}/gu, "\ufffd")))).id;
+    } catch (error) {
+      const kind = refusalKind(error);
+      logEvent("error", "mcp.comment_not_stored", { documentId: context.documentId, error });
+      return failure({
+        code: "comment_not_stored",
+        message: kind === undefined ? "The comment store did not confirm the comment." : `The comment store refused the comment (${kind}).`,
+        fix: kind === undefined || kind === "offline" || kind === "unavailable" || kind === "rate-limited" ? "Retry later." : "Tell the operator, or the person you work for.",
+        ...(kind === undefined ? {} : { details: { kind } }),
+      });
+    }
+    const reply = await edit(context, "add_comment", planOf("comment", { ...range, thread }));
+    if (!reply.isError) return success({ thread, ...(reply.structuredContent as object) });
+    const { error } = reply.structuredContent as { readonly error: MolatError };
+    if (error.code === "not_saved") return failure({ ...error, details: { thread, ...error.details } });
+    return failure({
+      code: "comment_not_anchored",
+      message: "The comment is stored, but it could not be attached to the text.",
+      fix: "Do not repeat it: people see it among the comments, with the words it was about.",
+      details: { thread, cause: error.code },
+    });
   }
 
   /**
@@ -486,6 +542,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
       name: "insert_blocks",
       description: "Inserts blocks next to a block (at.after or at.before) or at an index of a parent (at.parentId, null for the top level, and at.index).",
       access: "edit",
+      canSuggest: true,
       inputSchema: {
         type: "object",
         properties: {
@@ -495,6 +552,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
             properties: { after: { type: "string" }, before: { type: "string" }, parentId: { type: ["string", "null"] }, index: { type: "integer" } },
           },
           blocks: { type: "array", items: blockInputSchema, minItems: 1 },
+          suggest: suggestSchema,
           expectedBlocks: expectedBlocksSchema,
           dryRun: dryRunSchema,
         },
@@ -506,6 +564,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
       name: "replace_text",
       description: "Replaces the range [from, to) of one text block (default: all of it) with text, or with content to give marks and atoms. Text takes the marks of the first replaced character, except suggestion marks (insertion, deletion). Offsets count UTF-16 units, as JavaScript string indexes do (most emoji take 2 or more), and each atom as 1; one inside an emoji is refused with the offsets around it.",
       access: "edit",
+      canSuggest: true,
       inputSchema: {
         type: "object",
         properties: {
@@ -514,12 +573,30 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
           to: { type: "integer", minimum: 0 },
           text: { type: "string", description: "Plain replacement. Pass this or content." },
           content: { type: "array", items: { type: "object" }, description: "Replacement inlines: { text, marks? } runs and { type, attrs? } atoms." },
+          suggest: suggestSchema,
           expectedBlocks: expectedBlocksSchema,
           dryRun: dryRunSchema,
         },
         required: ["blockId", "expectedBlocks"],
       },
       call: (context, args) => edit(context, "replace_text", planOf("replace", args)),
+    },
+    {
+      name: "resolve_suggestions",
+      description:
+        "Accepts or rejects pending suggestions by id, all in one step. The ids are in what read_document returns: the suggestion field of a block, and the attrs of the insertion and deletion marks on text. Pass the hash of every block the suggestions change.",
+      access: "edit",
+      inputSchema: {
+        type: "object",
+        properties: {
+          suggestions: { type: "array", items: { type: "string" }, minItems: 1, maxItems: agentLimits.expectedBlocks },
+          accept: { type: "boolean", description: "true accepts the suggestions, false rejects them." },
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["suggestions", "accept", "expectedBlocks"],
+      },
+      call: (context, args) => edit(context, "resolve_suggestions", planOf("resolve", args)),
     },
     {
       name: "slides_outline",
@@ -570,6 +647,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
       name: "patch_document",
       description: "Applies a list of Molat operations (insert_inline, remove_inline, add_mark, remove_mark, insert_block, remove_block, move_block, set_block, split_block, merge_block) in one step: all apply or none does. Offsets count UTF-16 units, as JavaScript string indexes do (most emoji take 2 or more), and each atom as 1; one inside an emoji is refused with the offsets around it.",
       access: "edit",
+      canSuggest: true,
       inputSchema: {
         type: "object",
         properties: {
@@ -587,6 +665,7 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
               required: ["type"],
             },
           },
+          suggest: suggestSchema,
           expectedBlocks: expectedBlocksSchema,
           dryRun: dryRunSchema,
         },
@@ -736,6 +815,28 @@ function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boole
       });
     }
   }
+  if (options.comments) {
+    const { comments } = options;
+    tools.push({
+      name: "add_comment",
+      description:
+        "Starts a comment thread on the range [from, to) of one text block (default: all of it). The document's text does not change. Offsets count as in replace_text. Returns the thread's id. A dry run shows the anchor with the thread id \"new\".",
+      access: "comment",
+      inputSchema: {
+        type: "object",
+        properties: {
+          blockId: { type: "string" },
+          from: { type: "integer", minimum: 0 },
+          to: { type: "integer", minimum: 0 },
+          body: { type: "string", minLength: 1, maxLength: commentLimits.maxBodyChars, description: "What the comment says, as plain text." },
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["blockId", "body", "expectedBlocks"],
+      },
+      call: (context, args) => comment(context, comments(context.actor), args),
+    });
+  }
   return tools;
 }
 
@@ -817,6 +918,24 @@ function chartFromKept(doc: Doc, csv: unknown, keptSource: unknown, spec: unknow
     if (error instanceof ChartError) return { ok: false, error: { code: error.code, message: error.message, fix: "Pass a CSV with a header row and a spec that follows the chart spec and names columns of the CSV." } };
     throw error;
   }
+}
+
+/**
+ * About how many bytes suggestions add to the document beyond what the request holds: one short removal can mark many
+ * stretches of text (about 15 bytes each), and every suggested block carries its author.
+ */
+function suggestionGrowth(ops: readonly Operation[]): number {
+  let bytes = 0;
+  for (const op of ops) {
+    const suggestion = op.type === "set_block" ? op.suggestion : op.type === "insert_block" ? op.block.suggestion : undefined;
+    bytes += suggestion ? Buffer.byteLength(JSON.stringify(suggestion)) : 24;
+  }
+  return bytes;
+}
+
+/** At most `max` UTF-16 units of `text`, without half a character at the end. */
+function cut(text: string, max: number): string {
+  return text.slice(0, max).replace(/\p{Cs}$/u, "");
 }
 
 // Replies
