@@ -11,6 +11,7 @@ const userOf = (token: string): string | undefined => /^token:(\w+)$/.exec(token
 
 /** The text of the document's blocks, as this page shows them. */
 const blocks = (page: Page) => page.locator("molat-editor [data-block-id]");
+const textbox = (page: Page) => page.locator("molat-editor [role=textbox]");
 const status = (page: Page) => page.locator("#status");
 
 /** Types at the end of the first block, or in front of it. */
@@ -109,12 +110,12 @@ test.describe("REST + SSE", () => {
     const ada = await openAs(browser, url("ada", inputMode));
     await expect(status(ada)).toHaveText("synced");
     const reader = await openAs(browser, url("reader", inputMode));
-    const shown = reader.locator("#read-only [data-block-id]");
-    await expect(shown).toHaveText(["Start"]);
-    await expect(reader.locator("molat-editor")).toBeHidden();
-    await expect(reader.locator("#read-only [contenteditable=true]")).toHaveCount(0);
+    await expect(blocks(reader)).toHaveText(["Start"]);
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
+    await type(reader, "nothing");
     await type(ada, " here");
-    await expect(shown).toHaveText(["Start here"]);
+    await expect(blocks(reader)).toHaveText(["Start here"]);
+    await expect(blocks(ada)).toHaveText(["Start here"]);
     for (const page of [ada, reader]) await page.context().close();
   });
 });
@@ -189,8 +190,9 @@ test.describe("plain REST, save and load only", () => {
     await expect(status(page)).toHaveText("saved", { timeout: 15_000 });
 
     const reader = await openAs(browser, url("reader", inputMode));
-    await expect(reader.locator("#read-only [data-block-id]")).toHaveText(["Start saved twice"]);
-    await expect(reader.locator("molat-editor")).toBeHidden();
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
+    await type(reader, "nothing");
+    await expect(blocks(reader)).toHaveText(["Start saved twice"]);
     await reader.context().close();
   });
 

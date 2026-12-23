@@ -3,22 +3,24 @@
 import { BackendError, isBackendError, type Backend, type ChannelStatus, type UpdatesSince } from "@molat/backend";
 import { createEditor, type Doc, type Editor } from "@molat/engine";
 import { withLocalCopy, type LocalCopyChannel, type SyncError, type SyncStatus } from "@molat/offline";
-import { bindEditor, readDoc } from "@molat/sync";
 import * as Y from "yjs";
+import { bindEditor } from "../bind-editor.ts";
+import { readDoc } from "../read-doc.ts";
 import { followPeers, type PeerCaret } from "./peers.ts";
-import { hasContent, writeStarter } from "./starter.ts";
+import { emptyDocument, hasContent, writeStarter } from "./starter.ts";
 
 export interface CollaborativeOptions {
-  /** What a document nobody has written to yet starts with. Give its blocks fixed ids. */
-  readonly starter: Doc;
+  /** What a document nobody has written to yet starts with. Give its blocks fixed ids. Default: an empty paragraph. */
+  readonly starter?: Doc;
   /** How often to ask for updates the live connection may have missed. Default 30 s. */
   readonly catchUpEveryMs?: number;
 }
 
 /** An open document. It has what `<molat-sync-status>` reads from its `provider`. */
 export interface CollaborativeDocument {
+  readonly kind: "realtime";
   readonly editor: Editor;
-  /** The backend takes no edits from this user: show the document with `renderReadOnly`, not in the editor. */
+  /** The backend takes no edits from this user. It can change while the document is open: `connectBackend` follows it, and otherwise set `readOnly` on `<molat-editor>` from it. */
   readonly isReadOnly: boolean;
   readonly status: SyncStatus;
   readonly pendingChanges: number;
@@ -40,7 +42,7 @@ const received = Symbol("received");
  * Opens a document. Rejects with the channel's `BackendError` when it can't be reached and this browser has no copy
  * of it yet; with a copy, it opens offline and catches up later.
  */
-export async function openCollaborative(backend: Backend, documentId: string, options: CollaborativeOptions): Promise<CollaborativeDocument> {
+export async function openCollaborative(backend: Backend, documentId: string, options: CollaborativeOptions = {}): Promise<CollaborativeDocument> {
   if (!backend.updates) throw new TypeError("openCollaborative needs backend.updates");
   const { actor } = backend.identity;
   // One local database per user, so nobody sends edits another user of this browser left behind.
@@ -161,7 +163,7 @@ export async function openCollaborative(backend: Backend, documentId: string, op
       await catchUp();
       if (!hasContent(ydoc)) {
         if (isReadOnly()) throw new BackendError("not-found", "nobody has written to this document yet");
-        writeStarter(ydoc, options.starter);
+        writeStarter(ydoc, options.starter ?? emptyDocument);
       }
     }
   } catch (error) {
@@ -189,6 +191,7 @@ export async function openCollaborative(backend: Backend, documentId: string, op
   const timer = setInterval(keepCaughtUp, options.catchUpEveryMs ?? 30_000);
 
   return {
+    kind: "realtime",
     editor,
     get isReadOnly() {
       return isReadOnly();

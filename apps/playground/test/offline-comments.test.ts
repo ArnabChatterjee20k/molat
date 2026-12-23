@@ -42,6 +42,27 @@ test("replies and resolving wait while offline, and are sent once and in order o
   expect(pushed).toEqual([1, 4]);
 });
 
+test("what Ben writes and resolves is pushed while online, and not while offline", async () => {
+  const { connection, comments, ben, id } = await anaAndBen();
+  const pushed: [number, boolean][] = [];
+  const stop = comments.subscribe(documentId, (threads) => pushed.push([threads[0]!.comments.length, threads[0]!.isResolved]));
+  await ben.reply(id, "From Ben");
+  await ben.resolve(id, true);
+  expect(pushed).toEqual([[2, false], [2, true]]);
+
+  connection.goOffline();
+  await vi.waitFor(() => expect(pushed).toHaveLength(3));
+  await ben.resolve(id, false);
+  expect(pushed.at(-1)).toEqual([2, true]);
+  connection.goOnline();
+  await vi.waitFor(() => expect(pushed.at(-1)).toEqual([2, false]));
+
+  const count = pushed.length;
+  stop();
+  await ben.resolve(id, true);
+  expect(pushed).toHaveLength(count);
+});
+
 /** The server Ana writes to, taking its time: each write waits for `letThrough`. */
 async function slowServer() {
   const backend = createMemoryBackend();

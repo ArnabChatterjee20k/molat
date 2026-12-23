@@ -456,3 +456,38 @@ describe("<molat-link-popover>", () => {
     expect(content.hasAttribute("data-molat-instant")).toBe(true);
   });
 });
+
+describe("the Link button without a link popover", () => {
+  const linkControls = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>("[data-link-control]")];
+
+  test("the toolbar's stays hidden, appears when a popover joins the page, and goes when it leaves", async () => {
+    const controller = createTestEditor({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
+    const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
+    expect(linkControls(root).map((control) => control.hidden)).toEqual([true]);
+
+    const popover = document.createElement("molat-link-popover");
+    popover.controller = controller;
+    root.append(popover);
+    await settle();
+    expect(linkControls(root).map((control) => control.hidden)).toEqual([false]);
+    button(root, "Link").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await settle();
+    expect(popover.isEditing).toBe(true);
+
+    popover.remove();
+    expect(linkControls(root).map((control) => control.hidden)).toEqual([true]);
+  });
+
+  test("a toolbar that names a popover the page doesn't have hides it too", async () => {
+    const controller = createTestEditor({ doc: { blocks: [paragraph("Hello")] } });
+    const root = await mount(`<molat-toolbar link-popover="missing"></molat-toolbar><molat-link-popover></molat-link-popover>`, controller);
+    expect(linkControls(root).map((control) => control.hidden)).toEqual([true]);
+  });
+
+  test("the bubble menu hides it with its separator", async () => {
+    const controller = createTestEditor({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
+    await mount(`<molat-bubble-menu></molat-bubble-menu>`, controller);
+    const bubble = document.querySelector<HTMLElement>(".molat-bubble-menu-content")!;
+    expect(linkControls(bubble).map((control) => control.hidden)).toEqual([true, true]);
+  });
+});

@@ -3,15 +3,23 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Keeps a Molat Doc and a Yjs Y.Doc in step, plus presence and remote cursors.",
-  "exports": { ".": "./src/index.ts" },
+  "description": "Keeps a Molat Doc and a Yjs Y.Doc in step, plus presence and remote cursors, and connects a Backend to the editor.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./backend": "./src/backend/index.ts"
+  },
   "sideEffects": false,
   "dependencies": {
+    "@molat/backend": "*",
     "@molat/engine": "*",
-    "yjs": "~13.6.9",
-    "y-protocols": "^1.0.6"
+    "@molat/offline": "*",
+    "y-protocols": "^1.0.6",
+    "yjs": "~13.6.9"
   },
   "devDependencies": {
+    "@molat/backend-conformance": "*",
+    "@molat/elements": "*",
+    "fake-indexeddb": "^6.0.0",
     "fast-check": "^4.0.0"
   }
 }

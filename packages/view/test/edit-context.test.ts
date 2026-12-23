@@ -120,7 +120,9 @@ describe("Enter with modifiers (EditContext)", () => {
       const { el, controller } = mount(paragraphs("ab"), at("p1", 1));
       const ran = controller.calls.length;
       el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...modifiers }));
-      expect(controller.calls.slice(ran).map((call) => call.command)).toEqual(command ? [command] : []);
+      // Mod+Enter ticks a to-do item; outside one that is refused, and it is Enter.
+      const applied = controller.calls.slice(ran).filter((call) => call.command !== "toggleChecked");
+      expect(applied.map((call) => call.command)).toEqual(command ? [command] : []);
     });
   }
 });

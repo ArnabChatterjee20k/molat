@@ -316,7 +316,7 @@ window.MOLAT_SEARCH_INDEX = [
    },
    {
     "id": "in-the-editor",
-    "text": "In the editor today"
+    "text": "Connect it to the editor"
    },
    {
     "id": "conformance",

@@ -1,3 +1,4 @@
+import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
@@ -196,7 +197,7 @@ export interface InputHost {
   rectOfSelection(): DOMRect | null;
 }
 
-class View implements EditorView, InputHost {
+class View implements EditorView, InputHost, TaskBoxHost {
   readonly dom: HTMLElement;
   readonly root: HTMLElement;
   readonly controller: EditorController;
@@ -259,11 +260,12 @@ class View implements EditorView, InputHost {
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
+    this.#isReadOnly = options.readOnly ?? false;
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
-        blocks: { ...defaultBlockRenderers, ...customBlockRenderers(this.#customBlocks), ...options.blocks },
+        blocks: { ...defaultBlockRenderers, task_item: taskItemRenderer(this), ...customBlockRenderers(this.#customBlocks), ...options.blocks },
         marks: { ...defaultMarkRenderers, ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
       },
@@ -303,7 +305,6 @@ class View implements EditorView, InputHost {
     }
     this.#listen(element.ownerDocument, "selectionchange", () => this.#onSelectionChange());
     this.#cleanup.push(() => this.#editContext?.detach());
-    this.#isReadOnly = options.readOnly ?? false;
     this.#applyReadOnly();
     if (this.inputMode === "contenteditable") {
       this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
@@ -349,6 +350,7 @@ class View implements EditorView, InputHost {
     if (this.hasFocus()) this.readDOMSelection();
     this.#isReadOnly = isReadOnly;
     this.#applyReadOnly();
+    setTaskBoxesDisabled(this.root, isReadOnly);
     this.syncDOMSelection();
   }
 
@@ -655,6 +657,11 @@ class View implements EditorView, InputHost {
   run(command: string, args?: Readonly<Record<string, unknown>>): boolean {
     if (this.#isReadOnly && command !== READING_COMMAND) return false;
     return this.controller.run(command, args).ok;
+  }
+
+  toggleTask(blockId: BlockId): boolean {
+    this.run("toggleChecked", { blockId });
+    return findBlock(this.controller.doc, blockId)?.attrs?.checked === true;
   }
 
   insertTyped(text: string): void {

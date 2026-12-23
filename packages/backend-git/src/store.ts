@@ -50,8 +50,10 @@ export interface GitDocumentStoreOptions {
   /** The schema files are read against. Default: the engine's default schema. */
   readonly schema?: SchemaSpec;
   /**
-   * Keep comment anchors and suggestions when reading a file. Default false: a file from a repo is untrusted input,
-   * so those marks are dropped (the text stays), and a document with pending suggestions loses them on its next save.
+   * Keep comment anchors and pending suggestions when reading a file. Default true: a file holds the document as it is,
+   * suggestions included, so a load gives back what was saved. Each is checked, but who a suggestion is by is what the
+   * file says, and anyone who can write to the repo can write that. With false they are dropped: the text and the blocks
+   * stay, also those that were only suggested, and a document with pending suggestions loses them on its next load and save.
    */
   readonly keepReviewMarks?: boolean;
   /**
@@ -280,7 +282,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     schema,
     maxLength: limits.maxFileBytes,
     maxWork: limits.maxMarkdownWork,
-    ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
+    ...(options.keepReviewMarks !== undefined ? { keepReviewMarks: options.keepReviewMarks } : {}),
   };
 
   function parse(bytes: Buffer): { readonly doc: Doc; readonly leading: string } {

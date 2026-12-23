@@ -1,28 +1,8 @@
-import type { BlockId } from "@molat/engine";
-
 /** Ids that can be written in Molat Markdown: 1-64 characters of A-Z a-z 0-9 _ -. */
 const portableId = /^[A-Za-z0-9_-]{1,64}$/;
 
 export function isPortableId(id: string): boolean {
   return portableId.test(id);
-}
-
-const idComment = /^<!--\s*b:\s*([A-Za-z0-9_-]{1,64}(?:\s*\/\s*[A-Za-z0-9_-]{1,64})*)\s*-->$/;
-
-/** The id path in `<!-- b:a/b/c -->`, outermost first, or null when `html` is not an id comment. */
-export function readIdComment(html: string): string[] | null {
-  const match = idComment.exec(html.trim());
-  return match ? match[1]!.split("/").map((id) => id.trim()) : null;
-}
-
-/**
- * `<!-- b:a/b/c -->`, or "" when the anchor's id is not portable. Only ids after the last
- * non-portable one are written: leaving one out of the middle would shift the outer ids by one.
- */
-export function writeIdComment(path: readonly BlockId[]): string {
-  const firstWritten = path.findLastIndex((id) => !isPortableId(id)) + 1;
-  const ids = path.slice(firstWritten);
-  return ids.length ? `<!-- b:${ids.join("/")} -->` : "";
 }
 
 /** Stands in for an id Markdown can't write, in a column list. */

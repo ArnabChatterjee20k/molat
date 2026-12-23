@@ -1,10 +1,11 @@
 // Save and load, no realtime: an editor on a DocumentStore. The rules it follows are in docs/backend/document-store.md.
 import { BackendError, isBackendError, recoveryFor, type Backend } from "@molat/backend";
 import { createEditor, type Doc, type Editor } from "@molat/engine";
+import { emptyDocument } from "./starter.ts";
 
 export interface SavedOptions {
-  /** What a document that doesn't exist yet starts with. It is stored on the first edit. */
-  readonly starter: Doc;
+  /** What a document that doesn't exist yet starts with. It is stored on the first edit. Default: an empty paragraph. */
+  readonly starter?: Doc;
   /** How long after an edit it is saved. Default 1 s. */
   readonly saveAfterMs?: number;
 }
@@ -18,8 +19,9 @@ export interface SavedOptions {
 export type SaveStatus = "saved" | "unsaved" | "waiting" | "stopped";
 
 export interface SavedDocument {
+  readonly kind: "saved";
   readonly editor: Editor;
-  /** This user may not save: show the document with `renderReadOnly`, not in the editor. */
+  /** This user may not save, so the editor should be read-only: `connectBackend` does that, and otherwise set `readOnly` on `<molat-editor>`. */
   readonly isReadOnly: boolean;
   readonly status: SaveStatus;
   readonly error: BackendError | null;
@@ -34,17 +36,17 @@ export interface SavedDocument {
   save(): Promise<void>;
   /** The user's explicit choice after a conflict: this version replaces the one saved meanwhile. Rejects when it can't be reached. */
   replaceTheirs(): Promise<void>;
-  /** Stops saving. Call `save()` first, and check `status`. */
-  close(): void;
+  /** Saves what isn't saved yet, then stops. If that save fails, the edits are lost: to ask the user first, call `save()` and check `status`. */
+  close(): Promise<void>;
 }
 
-export async function openSaved(backend: Backend, documentId: string, options: SavedOptions): Promise<SavedDocument> {
+export async function openSaved(backend: Backend, documentId: string, options: SavedOptions = {}): Promise<SavedDocument> {
   const store = backend.documents;
   if (!store) throw new TypeError("openSaved needs backend.documents");
   const saveAfterMs = options.saveAfterMs ?? 1000;
   const loaded = await store.load(documentId);
   const isReadOnly = loaded?.isReadOnly === true;
-  const editor = createEditor({ doc: loaded?.doc ?? options.starter, actor: backend.identity.actor });
+  const editor = createEditor({ doc: loaded?.doc ?? options.starter ?? emptyDocument, actor: backend.identity.actor });
   // Shows cells an outside merge hid. It is stored with the first edit.
   if (!isReadOnly) editor.repairTables();
 
@@ -149,6 +151,7 @@ export async function openSaved(backend: Backend, documentId: string, options: S
   });
 
   return {
+    kind: "saved",
     editor,
     isReadOnly,
     get status() {
@@ -177,7 +180,8 @@ export async function openSaved(backend: Backend, documentId: string, options: S
         await saveOnce();
       });
     },
-    close() {
+    async close() {
+      if (!isClosed) await save();
       isClosed = true;
       clearTimeout(timer);
       stopListening();

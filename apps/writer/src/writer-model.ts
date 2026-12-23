@@ -45,7 +45,7 @@ const draftSystem = [
 ].join("\n");
 
 const checkSystem = [
-  "You are a careful editor reviewing a document written in Molat Markdown. Each block ends with a comment like `<!-- b:ID -->` that names the block.",
+  "You are a careful editor reviewing a document written in Molat Markdown. Each block ends with a comment like `<!-- b:ID -->` that names the block. A comment may also hold `suggestion:{…}`: a change to that block someone suggested, which nobody has accepted yet.",
   "Find at most 30 improvements and reply with JSON only, no code fence and no commentary, shaped as:",
   '{"edits":[{"blockId":"ID","find":"exact words","replace":"better words","reason":"one short sentence","kind":"KIND","alternatives":["other wording","another wording"]}]}',
   `KIND is one of: ${checkKinds.join(", ")}.`,
