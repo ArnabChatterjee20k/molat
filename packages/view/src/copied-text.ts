@@ -46,6 +46,24 @@ export function contentOf(range: Range, root: HTMLElement, doc: Document, before
   return holder;
 }
 
+/** Table cells in the rows and the table they are in, without the cells between them that aren't among them, in a <div> of `doc`. */
+export function contentOfCells(cells: readonly Element[], root: HTMLElement, doc: Document): HTMLElement {
+  const holder = doc.createElement("div");
+  const copies = new Map<Element, Node>([[root, holder]]);
+  const copyOf = (element: Element): Node => {
+    let copy = copies.get(element);
+    if (!copy) {
+      copy = doc.importNode(element, false);
+      copies.set(element, copy);
+      const isTable = element.matches(`.molat-table[${BLOCK_ATTR}]`);
+      (isTable || !element.parentElement ? holder : copyOf(element.parentElement)).appendChild(copy);
+    }
+    return copy;
+  };
+  for (const cell of cells) copyOf(cell.parentElement!).appendChild(doc.importNode(cell, true));
+  return holder;
+}
+
 /**
  * A selection's range without the first and last block when it holds nothing of them, as after a triple-click, which
  * selects up to the start of the next block: a copy would carry them as empty ones. Not for a cut, which removes the

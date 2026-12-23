@@ -3,7 +3,7 @@ import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChart
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
 import { DrawnMath, texOf } from "@molat/engine/math";
-import { isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid, withContentsWritten } from "@molat/engine";
+import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid, withContentsWritten } from "@molat/engine";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { highlightNames } from "../docx/conventions.ts";
 import { extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, type ImageBytes } from "../image.ts";
@@ -99,7 +99,7 @@ export async function exportEpub(input: Doc, options: EpubExportOptions = {}): P
   checkExportSize(input.blocks);
   // A chart that follows a table is written with the table's data as it is now.
   const doc = withContentsWritten(resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original")));
-  const blocks = withCaptionParagraphs(withNestingCapped(doc.blocks));
+  const blocks = withCaptionParagraphs(withNestingCapped(doc.blocks), undefined, "media");
   const chapters = chaptersOf(blocks, headingLevelOption(options.headingLevel));
   const images = await loadImages(blocks, options.loadImage ?? fromDataUrl);
   const chartFiles = await loadChartFiles(blocks, options.loadChartFile);
@@ -306,12 +306,20 @@ function imageXml(block: Block, id: string | undefined, ctx: ExportContext): str
   const { src, alt, width, height } = block.attrs ?? {};
   const altText = typeof alt === "string" ? alt : "";
   const name = typeof src === "string" ? ctx.images.get(src) : undefined;
-  if (name) return element("p", { id }, element("img", { src: name, alt: altText, width: cssPixels(width), height: cssPixels(height) }));
+  const caption = visibleText(imageCaption(block.attrs));
+  const align = imageAlign(block.attrs);
+  /** What stands for the picture, where the picture was put, with its caption when it has one. */
+  const placed = (content: string) => {
+    const attrs = { id, style: align && `text-align: ${align}` };
+    return caption ? element("figure", attrs, content + element("figcaption", undefined, escapeText(caption))) : element("p", attrs, content);
+  };
+  if (name) return placed(element("img", { src: name, alt: altText, width: cssPixels(width), height: cssPixels(height) }));
   const label = visibleText(altText);
   const href = typeof src === "string" && /^https?:/i.test(src) ? hrefXml(src, ctx) : undefined;
-  if (href) return element("p", { id }, element("a", { href }, escapeText(label || "Image")));
+  if (href) return placed(element("a", { href }, escapeText(label || "Image")));
   // An image that can't be shown or linked still leaves its name, so the reader knows one was here.
-  if (label || src) return element("p", { id }, escapeText(label || "Image"));
+  if (label || src) return placed(escapeText(label || "Image"));
+  if (caption) return element("p", { id }, escapeText(caption));
   if (id) ctx.writtenIds.delete(id);
   return "";
 }
@@ -354,6 +362,10 @@ function blockXml(block: Block, ctx: ExportContext, prefix = ""): string {
       return tableXml(block, id, ctx);
     case "blockquote":
       return element("blockquote", { id }, blocksXml(block.children ?? [], ctx));
+    case "callout": {
+      const tone = calloutTone(block.attrs);
+      return element("div", { id, class: `callout ${tone}`, role: "note" }, element("p", undefined, element("strong", undefined, calloutTones[tone])) + blocksXml(block.children ?? [], ctx));
+    }
     case "bullet_list":
     case "ordered_list":
     case "task_list":

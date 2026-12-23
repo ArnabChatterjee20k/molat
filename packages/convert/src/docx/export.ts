@@ -1,12 +1,13 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
-import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, CalloutTone, Doc, ImageAlign, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
-import { COMMENT_MARK, DELETION_MARK, type GridCell, INSERTION_MARK, isAuthor, isBlockSuggestion, isReviewId, isTextRun, tableGrid, type TableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
+import { calloutTone, COMMENT_MARK, DELETION_MARK, type GridCell, imageAlign, imageCaption, INSERTION_MARK, isAuthor, isBlockSuggestion, isReviewId, isTextRun, tableGrid, type TableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { checkExportSize } from "../export-size.ts";
+import { calloutColors, calloutLabelType, withCalloutLabels } from "../callouts.ts";
 import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
@@ -42,7 +43,7 @@ import {
   type WrittenComment,
 } from "./review.ts";
 import { trackedBreaks, trackedDoc, withoutSuggestions, type Change, type TrackedBlock, type TrackedBreaks, type TrackedMove } from "./tracked-writing.ts";
-import { blockquoteTag, chartPictureName, commentKey, commentStretchName, maxTagLength, mentionTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
+import { blockquoteTag, calloutTag, chartPictureName, commentKey, commentStretchName, maxTagLength, mentionTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
   /**
@@ -96,6 +97,8 @@ interface ExportContext {
   readonly mediaExtensions: Map<string, string>;
   readonly lists: ListInstance[];
   readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
+  /** The image that each written caption belongs to. */
+  readonly captions: Map<Block, Block>;
   drawingCount: number;
   /** Charts written as pictures so far, and the relationship of the PNG stand-in they share (set by the first). */
   chartCount: number;
@@ -149,10 +152,12 @@ const stretchMarkerPattern = /<\?molat-stretch (\d+) (\d+)\?>/g;
 const endMarker = (index: number) => `<?molat-end ${index}?>`;
 const endMarkerPattern = /<\?molat-end (\d+)\?>/g;
 
-/** Where a block sits: how deep in blockquotes, and how far a list item's later blocks are indented. */
+/** Where a block sits: how deep in blockquotes and callouts, and how far a list item's later blocks are indented. */
 interface Placement {
   readonly quoteDepth: number;
   readonly listIndent: number;
+  /** The tone of the callout it is in, when that is closer than any blockquote. */
+  readonly callout?: CalloutTone | undefined;
 }
 
 /** The date of a range that needs one, when it isn't known. */
@@ -180,6 +185,7 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
     mediaExtensions: new Map(),
     lists: [],
     customBlocks: new Map((options.blocks ?? []).map((block) => [block.type, block])),
+    captions: new Map(),
     drawingCount: 0,
     chartCount: 0,
     chartStandInRelId: undefined,
@@ -205,11 +211,13 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
   };
   const capped = withLinesHoldingNothing(withNestingCapped(doc.blocks));
   const tracked = suggestionsAs === "markup" ? trackedDoc(capped, (current) => withLinesHoldingNothing(withNestingCapped(resolveChartSources(withoutSuggestions(current)).blocks))) : undefined;
-  // A caption is new, removed or moved with its image.
-  const blocks = withCaptionParagraphs(tracked?.blocks ?? capped, (made, from) => {
+  // A caption is new, removed or moved with its image, and the line that names a tone with its callout.
+  const replaced = (made: Block, from: Block) => {
     const change = tracked?.changes.get(from);
     if (change) tracked?.changes.set(made, change);
-  });
+    if (from.type === "image") ctx.captions.set(made, from);
+  };
+  const blocks = withCalloutLabels(withCaptionParagraphs(tracked?.blocks ?? capped, replaced), replaced);
   await loadImages(blocks, ctx, options.loadImage ?? fromDataUrl);
   if (tracked) {
     ctx.review.changes = tracked.changes;
@@ -489,9 +497,16 @@ function blocksXml(blocks: readonly Block[], place: Placement, ctx: ExportContex
   return xml;
 }
 
+/** A callout: the line that names its tone and its blocks, with a border in the tone's color. In a list item, `itemLevel` is the item's level. */
+function calloutXml(block: Block, place: Placement, ctx: ExportContext, itemLevel?: number): string {
+  const callout = calloutTone(block.attrs);
+  const inside = { ...place, quoteDepth: place.quoteDepth + 1, callout };
+  return sdtXml(`${calloutTag}:${callout}${itemLevel === undefined ? "" : `:${itemLevel}`}`, blocksXml(block.children ?? [], inside, ctx));
+}
+
 /** A blockquote. In a list item, `itemLevel` is the item's level. */
 function quoteXml(block: Block, place: Placement, ctx: ExportContext, itemLevel?: number): string {
-  const inside = { ...place, quoteDepth: place.quoteDepth + 1 };
+  const inside = { ...place, quoteDepth: place.quoteDepth + 1, callout: undefined };
   const inner = blocksXml(block.children ?? [], inside, ctx);
   return sdtXml(itemLevel === undefined ? blockquoteTag : `${blockquoteTag}:${itemLevel}`, inner || paragraphXml([], { style: styleIds.quote, place: inside }, ctx, block));
 }
@@ -499,9 +514,13 @@ function quoteXml(block: Block, place: Placement, ctx: ExportContext, itemLevel?
 function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
   switch (block.type) {
     case "paragraph": {
-      const style = place.quoteDepth > 0 ? styleIds.quote : place.listIndent > 0 ? styleIds.listParagraph : undefined;
-      return paragraphXml(block.content ?? [], { style, place }, ctx, block);
+      const picture = ctx.captions.get(block);
+      // Under a picture that isn't written it is text like any other, not the caption of what stands before it.
+      if (picture && ctx.images.has(String(picture.attrs?.src))) return paragraphXml(block.content ?? [], { style: styleIds.caption, place, keepsNext: false, align: imageAlign(picture.attrs) }, ctx, block);
+      return paragraphXml(block.content ?? [], { style: textStyle(place), place }, ctx, block);
     }
+    case calloutLabelType:
+      return paragraphXml(block.content ?? [], { style: textStyle(place), place, keepsNext: true }, ctx, block);
     case "heading":
       return paragraphXml(block.content ?? [], { style: styleIds.heading(headingLevel(block)), place }, ctx, block);
     case "code_block":
@@ -523,6 +542,8 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
     }
     case "blockquote":
       return quoteXml(block, place, ctx);
+    case "callout":
+      return calloutXml(block, place, ctx);
     case "bullet_list":
     case "ordered_list":
     case "task_list":
@@ -633,7 +654,7 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
   const isSwitched = set !== undefined && kind !== "task" && (set.previous!.blockType === "bullet_list" || set.previous!.blockType === "ordered_list");
   if (isSwitched) ctx.lists.push({ numId: numId + 1, kind: listKindOf(set.previous!.blockType) });
   const ilvl = Math.min(level, listLevels - 1);
-  const continuation: Placement = { quoteDepth: place.quoteDepth, listIndent: indentStep * (ilvl + 1) };
+  const continuation: Placement = { ...place, listIndent: indentStep * (ilvl + 1) };
   let xml = "";
   for (const item of list.children ?? []) {
     // A block of another type in a list (only an unknown type can be there) is written as an item holding it.
@@ -648,6 +669,7 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
     for (const child of firstIsText ? children.slice(1) : children) {
       if (isList(child)) xml += listXml(child, level + 1, place, ctx);
       else if (child.type === "blockquote") xml += quoteXml(child, continuation, ctx, ilvl);
+      else if (child.type === "callout") xml += calloutXml(child, continuation, ctx, ilvl);
       else xml += blockXml(child, continuation, ctx);
     }
   }
@@ -660,8 +682,16 @@ interface ParagraphShape {
   readonly numbering?: { readonly numId: number; readonly ilvl: number };
   readonly checked?: boolean | undefined;
   readonly hasBottomBorder?: boolean;
+  /** Whether it stays on one page with the next paragraph; as its style says when left out. */
+  readonly keepsNext?: boolean;
+  readonly align?: ImageAlign | undefined;
   /** What a tracked change of the list's numbering changed. */
   readonly previousNumbering?: { readonly numId: number; readonly ilvl: number; readonly change: Change } | undefined;
+}
+
+/** The style of plain text where it stands. */
+function textStyle(place: Placement): string | undefined {
+  return place.quoteDepth > 0 && !place.callout ? styleIds.quote : place.listIndent > 0 ? styleIds.listParagraph : undefined;
 }
 
 /** What `w:pPr` holds for a paragraph, before what is tracked for it. */
@@ -669,9 +699,10 @@ function paragraphProps(shape: ParagraphShape): string {
   const { place, numbering } = shape;
   let props = "";
   if (shape.style) props += el("w:pStyle", { "w:val": shape.style });
+  if (shape.keepsNext !== undefined) props += el("w:keepNext", shape.keepsNext ? undefined : { "w:val": 0 });
   if (numbering) props += el("w:numPr", undefined, el("w:ilvl", { "w:val": numbering.ilvl }) + el("w:numId", { "w:val": numbering.numId }));
   let borders = "";
-  if (place.quoteDepth > 0) borders += el("w:left", { "w:val": "single", "w:sz": 18, "w:space": 8, "w:color": "BFBFBF" });
+  if (place.quoteDepth > 0) borders += el("w:left", { "w:val": "single", "w:sz": 18, "w:space": 8, "w:color": place.callout ? calloutColors[place.callout] : "BFBFBF" });
   if (shape.hasBottomBorder) borders += el("w:bottom", { "w:val": "single", "w:sz": 6, "w:space": 1, "w:color": "auto" });
   if (borders) props += el("w:pBdr", undefined, borders);
   const quoteIndent = indentStep * place.quoteDepth;
@@ -681,6 +712,7 @@ function paragraphProps(shape: ParagraphShape): string {
   } else if (quoteIndent + place.listIndent > 0) {
     props += el("w:ind", { "w:left": quoteIndent + place.listIndent });
   }
+  if (shape.align) props += el("w:jc", { "w:val": shape.align });
   return props;
 }
 
@@ -721,7 +753,7 @@ function textStyleOf(previous: { readonly blockType: string; readonly attrs?: Bl
   if (previous.blockType === "heading") return styleIds.heading(headingLevel(previous));
   if (previous.blockType === "code_block") return styleIds.code;
   if (previous.blockType !== "paragraph") return null;
-  return numbering ? styleIds.listParagraph : place.quoteDepth > 0 ? styleIds.quote : place.listIndent > 0 ? styleIds.listParagraph : undefined;
+  return numbering ? styleIds.listParagraph : textStyle(place);
 }
 
 /** The paragraph written for `block`, with what is tracked for it. */
@@ -1017,8 +1049,10 @@ function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
   return drawingParagraph(block, place, inline, ctx);
 }
 
-/** A paragraph holding only a drawing. */
+/** A paragraph holding only a drawing. A picture stands where it was put, on one page with its caption. */
 function drawingParagraph(block: Block, place: Placement, inline: string, ctx: ExportContext): string {
   const run = el("w:r", undefined, el("w:drawing", undefined, inline));
-  return paragraphOf(block, { place }, () => changedRun(() => run, ctx.review.paragraph ?? {}, ctx.review), ctx);
+  const isCaptioned = block.type === "image" && imageCaption(block.attrs) !== "";
+  const shape: ParagraphShape = { place, ...(isCaptioned ? { keepsNext: true } : {}), align: block.type === "image" ? imageAlign(block.attrs) : undefined };
+  return paragraphOf(block, shape, () => changedRun(() => run, ctx.review.paragraph ?? {}, ctx.review), ctx);
 }
