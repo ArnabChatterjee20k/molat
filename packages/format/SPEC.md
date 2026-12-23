@@ -147,7 +147,7 @@ $$
 **Toggle.** A toggle is a container whose first child is its title, whatever block that is; the rest is what it
 hides. It is written as `<details>`, with a text or heading title in `<summary>` as inline HTML, and Markdown between
 blank lines after it. With ids, the toggle's comment goes on the line before and the title's id is its element's
-`data-block-id`. A toggle whose title is another kind of block, or has review marks or a suggestion on it, uses the
+`data-block-id`. An inline equation in the title is `<span data-atom="math">` with its TeX as code, not drawn. A toggle whose title is another kind of block, or has review marks or a suggestion on it, uses the
 fallback syntax. Whether it is open is not in the document, so `open` is ignored. When reading, `<details>` goes with
 the next `</details>` that closes it among the same siblings, whether or not blank lines come between; one that is
 never closed holds only what its own HTML block does. It is read only when the schema has a `toggle` container:

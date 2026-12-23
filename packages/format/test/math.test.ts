@@ -341,6 +341,17 @@ describe("math in HTML", () => {
     expect(unwrap(fromHTML(html, spec))).toEqual(written);
   });
 
+  test("in a toggle's title is drawn in HTML, and is its TeX in Markdown", () => {
+    for (const title of [p(t("Why "), math("a < b")), { ...p(math("x^2")), type: "heading", attrs: { level: 2 } }]) {
+      const written = doc({ id: "toggle", type: "toggle", children: [title, p(t("Because"))] });
+      expect(toHTML(written)).toContain("<math");
+      const markdown = toMarkdown(written, { ids: true });
+      expect(markdown).toContain("<summary");
+      expect(markdown).not.toContain("<math");
+      expect(unwrap(fromMarkdown(markdown, spec))).toEqual(written);
+    }
+  });
+
   test("TeX that can't be drawn is its source", () => {
     const written = doc(p(math("\\foo<script>")), mathBlock("\\foo", "n"));
     expect(toHTML(written)).toContain("<code>\\foo&lt;script&gt;</code>");
@@ -423,4 +434,10 @@ test("a document's formulas have a limit on what they add when drawn, then show 
   expect(html).toContain("<math");
   expect(html).toContain("<code>()");
   expect(unwrap(fromHTML(html, spec, { maxLength: html.length }))).toEqual(many);
+});
+
+test("those in the titles of toggles count towards it too", () => {
+  const tex = "()".repeat(4_000);
+  const many = doc(...Array.from({ length: 200 }, (_, i): Block => ({ id: `t${i}`, type: "toggle", children: [{ id: `p${i}`, type: "paragraph", content: [math(tex)] }, { id: `b${i}`, type: "paragraph", content: [] }] })));
+  expect(toHTML(many).length).toBeLessThan(200 * tex.length * 2 + 11_000_000);
 });
