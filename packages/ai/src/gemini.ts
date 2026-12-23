@@ -1,6 +1,7 @@
 // Google Gemini `streamGenerateContent` (alt=sse) over plain fetch.
 // Docs: https://aistudio.google.com/api-reference/generate-content
 
+import { cachedTokens } from "./cached-tokens.ts";
 import { ModelProviderError } from "./errors.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
@@ -145,6 +146,8 @@ async function* translate(events: AsyncIterable<ServerSentEvent>, apiKey: string
         type: "usage",
         inputTokens: usage.promptTokenCount ?? 0,
         outputTokens: (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0),
+        // Already part of promptTokenCount. Gemini reports no cache writes.
+        ...cachedTokens(usage.cachedContentTokenCount),
       };
     }
     if (candidate?.finishReason) finishReason = candidate.finishReason;
