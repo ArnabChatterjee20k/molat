@@ -58,12 +58,13 @@ export async function importOdt(file: Uint8Array | ArrayBuffer, options: OdtImpo
     nextNumberByStyle: new Map(),
     nextNumberByList: new Map(),
     waitingAnchors: [],
+    lastListIn: new WeakMap(),
     expansionLeft: maxExpansion,
     tableDepth: 0,
     tableCellCount: 0,
   };
   const blocks = readBlocks(text.children.filter(isElement), { depth: 1, isInQuote: false }, ctx);
-  blocks.push(...readNotes(ctx));
+  append(blocks, readNotes(ctx));
   await uploadImages(ctx.pendingImages, options.uploadImage ?? ((bytes, mime) => toDataUrl({ bytes, mime })));
   if (blocks.length === 0) blocks.push(textBlock("paragraph", [], ctx));
   pointLinksAtBlocks(ctx);
@@ -136,7 +137,9 @@ interface ReadContext {
   readonly nextNumberByStyle: Map<string, number>;
   readonly nextNumberByList: Map<string, number>;
   /** Bookmarks read in the paragraph at hand, waiting for its block. */
-  readonly waitingAnchors: string[];
+  waitingAnchors: string[];
+  /** Where the last list is in blocks someone goes on after, and how many of them were looked at to find it. */
+  readonly lastListIn: WeakMap<MutableBlock[], { readonly index: number; readonly count: number }>;
   /** What is left of maxExpansion. */
   expansionLeft: number;
   /** How many tables the reader is inside (a table in a cell is one deeper). */
@@ -195,7 +198,13 @@ class Flow {
     this.#place = place;
     this.#ctx = ctx;
     this.blocks = blocks;
-    const index = blocks.findLastIndex((block) => listTypes.has(block.type));
+    if (blocks.length === 0) return;
+    // An item can go on many times, so each time only the blocks added since are looked at.
+    const known = ctx.lastListIn.get(blocks) ?? { index: -1, count: 0 };
+    let index = blocks.length - 1;
+    while (index >= known.count && !listTypes.has(blocks[index]!.type)) index--;
+    if (index < known.count) index = known.index;
+    ctx.lastListIn.set(blocks, { index, count: blocks.length });
     if (index >= 0) this.#list = { styleName: ownStyleOf(blocks[index]!.type), index };
   }
 
@@ -251,9 +260,13 @@ class Flow {
     const isRightAfter = open.index === this.blocks.length - 1;
     if (!isRightAfter && !(isOwn && this.blocks[open.index + 1]?.type === "table")) return null;
     // The blocks go two levels down; ones that would pass the limit there stay where they are.
-    if (!isRightAfter && this.#place.depth + 1 + heightOf(this.blocks, open.index + 1) > MAX_BLOCK_DEPTH) return null;
+    if (!isRightAfter && this.#place.depth + 1 + heightOf(this.blocks, open.index + 1) > MAX_BLOCK_DEPTH) {
+      // Nor will they fit later, with more of them.
+      this.#list = null;
+      return null;
+    }
     const list = this.blocks[open.index]!;
-    list.children!.at(-1)!.children!.push(...this.blocks.splice(open.index + 1));
+    append(list.children!.at(-1)!.children!, this.blocks.splice(open.index + 1));
     return list;
   }
 
@@ -273,7 +286,8 @@ class Flow {
     const [first, ...rest] = this.#code;
     if (!first) return;
     for (const line of rest) {
-      first.content!.push({ text: "\n" }, ...line.content!);
+      first.content!.push({ text: "\n" });
+      append(first.content!, line.content!);
       // Links to a later line now lead to the whole block.
       line.id = first.id;
     }
@@ -281,6 +295,11 @@ class Flow {
     this.blocks.push(first);
     this.#code = [];
   }
+}
+
+/** Adds to the end. `push(...items)` fails on more items than a call can take. */
+function append<T>(list: T[], items: readonly T[]): void {
+  for (const item of items) list.push(item);
 }
 
 /** How many levels the blocks from an index on span. */
@@ -346,7 +365,7 @@ function readIndented(flow: Flow, element: XmlElement, place: Place, ctx: ReadCo
   const levels = element.name === "text:p" && indent >= listIndent / 2 ? Math.min(Math.max(1, Math.round(indent / listIndent)), MAX_BLOCK_DEPTH) : 0;
   const item = flow.lastItem(levels);
   const lines = readParagraph(element, item ? { depth: place.depth + 2 * levels, isInQuote: false } : place, ctx);
-  if (item) item.children!.push(...lines.map(({ block }) => block));
+  if (item) append(item.children!, lines.map(({ block }) => block));
   else for (const line of lines) flow.push(line);
 }
 
@@ -517,9 +536,11 @@ class ParagraphReader {
 }
 
 function outsideParagraph(ctx: ReadContext, read: () => MutableBlock[]): MutableBlock[] {
-  const own = ctx.waitingAnchors.splice(0);
+  const own = ctx.waitingAnchors;
+  ctx.waitingAnchors = [];
   const blocks = read();
-  ctx.waitingAnchors.push(...own);
+  append(own, ctx.waitingAnchors);
+  ctx.waitingAnchors = own;
   return blocks;
 }
 
@@ -571,7 +592,7 @@ function readNotes(ctx: ReadContext): MutableBlock[] {
     const first = body[0];
     if (first?.type === "paragraph") first.content = normalizeInlines([...label, ...first.content!]);
     else body.unshift(textBlock("paragraph", label, ctx));
-    blocks.push(...body);
+    append(blocks, body);
   }
   return blocks.length > 0 ? [{ id: ctx.createId(), type: "horizontal_rule" }, ...blocks] : [];
 }
@@ -684,7 +705,7 @@ function readList(flow: Flow, list: XmlElement, outerStyleName: string | undefin
     // Programs write a deeper level as an item that holds only a list.
     const isOnlyList = !isOwn && content.length > 0 && content.every((block) => listTypes.has(block.type));
     if (isOnlyList && previous) {
-      previous.children.push(...content);
+      append(previous.children, content);
       continue;
     }
     // Not so deep that its blocks would pass the limit: they were read for the level the file gives them.
@@ -692,7 +713,7 @@ function readList(flow: Flow, list: XmlElement, outerStyleName: string | undefin
     const host = levels > 0 ? flow.lastItem(levels) : null;
     if (host) {
       // A list that starts at a deeper level right after another belongs to that one's last item.
-      host.children!.push(...content);
+      append(host.children!, content);
       continued = flow.blocks.at(-1)!;
       continue;
     }
@@ -869,7 +890,8 @@ function readTable(flow: Flow, table: XmlElement, place: Place, ctx: ReadContext
     }
     const firstParagraph = firstChild(element, "text:p");
     if (row >= headerRowCount) isHeadingColumn[column] = isHeadingColumn[column] !== false && ctx.styles.paragraph(firstParagraph?.attrs["text:style-name"]).isTableHeading;
-    if (colspan === 1) (aligns[column] ??= new Set()).add(alignOf(element, ctx) ?? "");
+    const align = colspan === 1 ? alignOf(element, ctx) : null;
+    if (align !== null) (aligns[column] ??= new Set()).add(align);
   };
 
   ctx.tableDepth++;
@@ -913,9 +935,10 @@ function readTable(flow: Flow, table: XmlElement, place: Place, ctx: ReadContext
   flow.push({ block, role: "block" });
 }
 
-/** How a cell's text is aligned, if all its paragraphs are aligned the same way. */
-function alignOf(cell: XmlElement, ctx: ReadContext): string | undefined {
-  const paragraphs = childElements(cell).filter(({ name }) => name === "text:p" || name === "text:h");
-  const [align, ...others] = new Set(paragraphs.map((paragraph) => ctx.styles.paragraph(paragraph.attrs["text:style-name"]).align));
-  return others.length === 0 ? align : undefined;
+/** How all of a cell's paragraphs are aligned: "" when they differ or don't say, null when it holds only code and lists, which are never aligned. */
+function alignOf(cell: XmlElement, ctx: ReadContext): string | null {
+  const looks = childElements(cell).flatMap(({ name, attrs }) => (name === "text:p" || name === "text:h" ? [ctx.styles.paragraph(attrs["text:style-name"])] : []));
+  const aligns = new Set(looks.filter(({ role }) => role.kind !== "code" && role.kind !== "codeBlock").map(({ align }) => align ?? ""));
+  if (aligns.size === 0) return null;
+  return aligns.size === 1 ? [...aligns][0]! : "";
 }
