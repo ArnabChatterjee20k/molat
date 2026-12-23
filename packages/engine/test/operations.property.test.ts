@@ -252,7 +252,8 @@ describe("commands (property)", () => {
     setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     toggleContainer: () => ({ type: "blockquote" }),
-    insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
+    setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: { level: r.pick([1, 3, null]) } }),
+    insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "math", attrs: { tex: "x^2" } }, { type: "horizontal_rule" }, { type: "math_block", attrs: { tex: "x" } }]),
     moveContent: (r, doc) => {
       const point = () => {
         const block = r.pick(allBlocks(doc).filter((candidate) => candidate.content));
