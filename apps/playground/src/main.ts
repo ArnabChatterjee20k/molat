@@ -54,8 +54,8 @@ const welcome: Doc = {
       ],
     },
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
-    { id: "code", type: "code_block", attrs: { language: "typescript" }, content: [{ text: '// Click in the code to change its language.\nconst greet = (name: string) => `Hello, ${name}!`;\ngreet("Molat");' }] },
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
+    { id: "code", type: "code_block", attrs: { language: "typescript" }, content: [{ text: '// Click in the code to change its language.\nconst greet = (name: string) => `Hello, ${name}!`;\ngreet("Molat");' }] },
   ],
 };
 

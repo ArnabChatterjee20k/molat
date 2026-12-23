@@ -8,7 +8,7 @@ import { expect, test } from "./fixtures.ts";
 const colored = (page: Page, pane: "a" | "b", blockId?: string): Promise<string[]> =>
   page.evaluate(
     ([pane, blockId]) => {
-      const root = document.querySelector(`#pane-${pane} ${blockId ? `[data-block-id="${blockId}"]` : "pre:last-of-type"}`)!;
+      const root = document.querySelector(`#pane-${pane} ${blockId ? `[data-block-id="${blockId}"]` : "pre"}`)!;
       const parts: { from: Range; text: string }[] = [];
       for (const [name, highlight] of CSS.highlights)
         for (const one of highlight) {
@@ -23,9 +23,9 @@ const colored = (page: Page, pane: "a" | "b", blockId?: string): Promise<string[
     [pane, blockId] as const,
   );
 
-const lastCode = (page: Page, pane: "a" | "b"): Promise<{ language: unknown; text: string }> =>
+const firstCode = (page: Page, pane: "a" | "b"): Promise<{ language: unknown; text: string }> =>
   page.evaluate((pane) => {
-    const block = window.molatDemo[pane].doc.blocks.findLast((one: Block) => one.type === "code_block")!;
+    const block = window.molatDemo[pane].doc.blocks.find((one: Block) => one.type === "code_block")!;
     return { language: block.attrs?.language ?? null, text: (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("") };
   }, pane);
 
@@ -51,7 +51,7 @@ async function startCode(page: Page): Promise<void> {
 test("written with the keyboard: slash menu, language, and undone in one step", async ({ page }) => {
   await startCode(page);
   await page.keyboard.type("const a = 'b'");
-  await expect.poll(() => lastCode(page, "b")).toEqual({ language: null, text: "const a = 'b'" });
+  await expect.poll(() => firstCode(page, "b")).toEqual({ language: null, text: "const a = 'b'" });
   expect(await colored(page, "a")).toEqual([]);
 
   await page.keyboard.press("Alt+F10");
@@ -66,10 +66,10 @@ test("written with the keyboard: slash menu, language, and undone in one step", 
   // Typing goes on where it was, and each key has its color by the time it is on screen.
   await page.keyboard.type("; //");
   expect(await colored(page, "a")).toEqual(["keyword const", "string 'b'", "comment //"]);
-  await expect.poll(() => lastCode(page, "b")).toEqual({ language: "javascript", text: "const a = 'b'; //" });
+  await expect.poll(() => firstCode(page, "b")).toEqual({ language: "javascript", text: "const a = 'b'; //" });
 
   for (let i = 0; i < 2; i++) await page.keyboard.press("ControlOrMeta+z");
-  await expect.poll(() => lastCode(page, "b")).toEqual({ language: null, text: "const a = 'b'" });
+  await expect.poll(() => firstCode(page, "b")).toEqual({ language: null, text: "const a = 'b'" });
   for (const pane of ["a", "b"] as const) await expect.poll(() => colored(page, pane)).toEqual([]);
 });
 
@@ -96,7 +96,7 @@ test("keeps its colors while an input method composes", async ({ page }) => {
   await startCode(page);
   await page.evaluate(() => {
     const editor = window.molatDemo.a;
-    const block = editor.doc.blocks.findLast((one) => one.type === "code_block")!;
+    const block = editor.doc.blocks.find((one) => one.type === "code_block")!;
     editor.run("setBlockType", { type: "code_block", attrs: { language: "javascript" }, blockId: block.id });
   });
   await page.keyboard.type("''; let a");
