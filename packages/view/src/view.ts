@@ -733,10 +733,18 @@ class View implements EditorView, InputHost, TaskBoxHost {
       isTooLarge = result === "too large";
     }
     if (text) {
-      const pasted = this.controller.run("insertText", { text: text.replace(/\r\n?/g, "\n") });
+      const lines = text.replace(/\r\n?/g, "\n");
+      const pasted = this.controller.run("insertText", { text: lines });
+      if (!pasted.ok && pasted.error.code === "suggestion_unsupported" && this.#pasteLines(lines.split("\n"))) return;
       if (!pasted.ok) return this.#onPasteLoss?.(pasted.error.code === "too_large" ? "too large" : "refused");
     }
     if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
+  }
+
+  /** Pastes lines as blocks: while suggesting, that can go over a selection across list items, where typed line breaks can't. */
+  #pasteLines(lines: readonly string[]): boolean {
+    const type = this.#schema?.defaultBlock ?? "paragraph";
+    return lines.length > 1 && this.run("insertContent", { blocks: lines.map((line, i): Block => ({ id: `line-${i}`, type, content: line ? [{ text: line }] : [] })) });
   }
 
   /**

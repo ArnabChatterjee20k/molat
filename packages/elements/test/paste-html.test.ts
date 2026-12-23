@@ -235,14 +235,29 @@ describe("pasting a long document", () => {
     expect(pasteNotice(element).textContent).toContain("too large to paste at once");
   });
 
-  it("says so when the paste can't go in where the selection is, and changes nothing", () => {
+  it("puts lines over a selection across list items while suggesting", () => {
     const item = (id: string, value: string): Block => ({ id: `item-${id}`, type: "list_item", children: [{ id, type: "paragraph", content: [{ text: value }] }] });
     const doc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [item("p1", "one"), item("p2", "two")] }] };
-    for (const data of [{ "text/plain": "x\ny" }, { "text/plain": "x\ny", "text/html": "<p>x</p><p>y</p>" }]) {
-      const { element, controller } = mount({ doc, selection: { ...caretAt("p1", 1), head: { blockId: "p2", offset: 1 } } });
+    const { element, controller } = mount({ doc, selection: { ...caretAt("p1", 1), head: { blockId: "p2", offset: 1 } } });
+    controller.run("setSuggesting", { on: true });
+    paste(element, { "text/plain": "x\ny" });
+    const inserted = JSON.stringify(controller.doc);
+    expect(inserted).toContain('"text":"x"');
+    expect(inserted).toContain('"text":"y"');
+    expect(pasteNotice(element).textContent).toBe("");
+    expect(controller.run("undo").ok).toBe(true);
+    expect(controller.doc).toEqual(doc);
+  });
+
+  it("says so when the paste can't go in where the caret is, and changes nothing", () => {
+    const doc: Doc = { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "ab" }] }, { id: "p2", type: "paragraph", content: [{ text: "cd" }] }] };
+    for (const text of ["x", "x\ny"]) {
+      const { element, controller } = mount({ doc });
       controller.run("setSuggesting", { on: true });
-      paste(element, data);
-      expect(controller.doc).toEqual(doc);
+      expect(controller.apply({ ops: [{ type: "remove_block", blockId: "p1" }], actor: controller.actor }).ok).toBe(true);
+      const before = controller.doc;
+      paste(element, { "text/plain": text });
+      expect(controller.doc).toBe(before);
       expect(pasteNotice(element).textContent).toContain("can't be pasted here");
     }
   });
