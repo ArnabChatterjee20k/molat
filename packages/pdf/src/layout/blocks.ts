@@ -1,6 +1,7 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
-import { calloutTone, calloutTones, imageAlign, imageCaption, tableGrid, type GridCell, type TableGrid } from "@molat/engine";
+import { calloutTone, calloutTones, type GridCell, imageAlign, imageCaption, tableGrid, type TableGrid } from "@molat/engine";
+import { PdfExportError } from "../errors.ts";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
 import { colors, shifted, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
@@ -92,6 +93,10 @@ export interface BlockLayoutInput {
   readonly height: number;
   /** Body text size in points. */
   readonly fontSize: number;
+  /** Draws images and charts at this share of their size, so they shrink with the text on a slide that is too full. Default 1. */
+  readonly pictureScale?: number;
+  /** On a slide, a chart is drawn as wide as the column and this high, in points, with labels to match. By default it keeps its own size. */
+  readonly chartHeight?: number;
 }
 
 /** Where blocks go: their left edge, width, the quote bars beside them, and how they are set. */
@@ -135,6 +140,8 @@ interface Flow {
   chartSvgLength: number;
   /** Paints added so far to the later pages of tall table rows: repeated headers and the borders of cells that have ended. */
   repeatedPaints: number;
+  /** About how many pages the tall table rows so far take. */
+  tallRowPages: number;
 }
 
 /** Space around blocks, in multiples of the body size. */
@@ -173,9 +180,9 @@ const headingScale = [2, 1.6, 1.35, 1.15, 1.05, 1] as const;
 /** Points per CSS pixel. */
 const pointsPerPixel = 0.75;
 
-export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput): { fragments: Fragment[]; root: StructNode } {
+export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput): { fragments: Fragment[]; root: StructNode; tallRowPages: number } {
   const root: StructNode = { role: "Document", children: [] };
-  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0, chartCount: 0, chartSvgLength: 0, repeatedPaints: 0 };
+  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0, chartCount: 0, chartSvgLength: 0, repeatedPaints: 0, tallRowPages: 0 };
   const place: Place = {
     x: input.x,
     width: input.width,
@@ -187,7 +194,7 @@ export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput):
     isBold: false,
   };
   for (const block of blocks) layoutBlock(block, place, flow, root);
-  return { fragments: flow.fragments, root };
+  return { fragments: flow.fragments, root, tallRowPages: flow.tallRowPages };
 }
 
 function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode): void {
@@ -427,8 +434,9 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
   else if (givenWidth !== undefined) [width, height] = [givenWidth, (givenWidth * natural.height) / natural.width];
   else if (givenHeight !== undefined) [width, height] = [(givenHeight * natural.width) / natural.height, givenHeight];
   else [width, height] = [natural.width, natural.height];
-  width *= pointsPerPixel;
-  height *= pointsPerPixel;
+  const share = flow.input.pictureScale ?? 1;
+  width *= pointsPerPixel * share;
+  height *= pointsPerPixel * share;
   // Scale down to fit the column, keeping the aspect ratio.
   // The first line of the caption gets room on the same page.
   const captionRoom = imageCaption(attrs) ? flow.input.fontSize * (spacing.captionBefore + captionScale * bodyLineHeight) : 0;
@@ -478,7 +486,10 @@ function layoutCaption(block: Block, place: Place, flow: Flow, parent: StructNod
  * can't be drawn (a spec the data doesn't fit, past `maxCharts`) is written as its title instead.
  */
 function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode): void {
-  let picture = flow.chartCount < maxCharts ? chartPicture(block) : null;
+  const share = flow.input.pictureScale ?? 1;
+  const { chartHeight } = flow.input;
+  const space = chartHeight === undefined ? undefined : { width: place.width, height: chartHeight * share };
+  let picture = flow.chartCount < maxCharts ? chartPicture(block, space) : null;
   if (picture && flow.chartSvgLength + picture.svg.length > maxChartSvgLength) picture = null;
   if (!picture) {
     const text = chartFallbackText(block);
@@ -488,8 +499,8 @@ function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode)
   flow.chartCount++;
   flow.chartSvgLength += picture.svg.length;
   const size = flow.input.fontSize;
-  // A chart is drawn at its natural size in points (0.75 per CSS pixel), scaled down to fit the column and the page.
-  const scale = Math.min(pointsPerPixel, place.width / picture.width, flow.input.height / picture.height);
+  // Without a space to fill, a chart is drawn at its natural size in points (0.75 per CSS pixel). It is scaled down to fit the column and the page.
+  const scale = Math.min(space ? space.height / picture.height : pointsPerPixel * share, place.width / picture.width, flow.input.height / picture.height);
   const node = child(parent, "Figure", picture.alt);
   pushFragment(flow, place, {
     height: picture.height * scale,
@@ -551,6 +562,14 @@ function layoutPlaceholder(reason: ImageSkipReason, alt: string | undefined, box
 }
 
 // ---- Tables ----
+
+/** The most pages that rows taller than a page may take in one document: text in a very narrow column takes a page for every few words. */
+export const maxTallRowPages = 2_000;
+
+/** Throws `PdfExportError` when tall rows take more pages than an export writes. */
+export function checkTallRowPages(count: number): void {
+  if (count > maxTallRowPages) throw new PdfExportError("too_large", `Table rows taller than a page would take more than ${maxTallRowPages} pages`, "Give the column with the long text more width, or move the text out of the table.");
+}
 
 /** The most paints tall rows add to later pages of one document. Past it their pages have no repeated header, and only borders around cells with content. */
 const maxRepeatedPaints = 50_000;
@@ -628,12 +647,13 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       nesting: place.nesting + 1,
       isBold: isHeader,
     };
-    const inner: Flow = { input: { ...flow.input, x, width, height: cellRoom }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength, repeatedPaints: flow.repeatedPaints };
+    const inner: Flow = { input: { ...flow.input, x, width, height: cellRoom }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength, repeatedPaints: flow.repeatedPaints, tallRowPages: flow.tallRowPages };
     for (const block of cell.block.children ?? []) layoutBlock(block, cellPlace, inner, cellNode);
     flow.quoteCount = inner.quoteCount;
     flow.chartCount = inner.chartCount;
     flow.chartSvgLength = inner.chartSvgLength;
     flow.repeatedPaints = inner.repeatedPaints;
+    flow.tallRowPages = inner.tallRowPages;
     let top = 0;
     const items = inner.fragments.flatMap((fragment) => (fragment.tallRows ? tallRowFragments(fragment, cellRoom, cellRoom, true)! : [fragment])).map((fragment, index) => {
       const space = index === 0 ? 0 : fragment.spaceBefore;
@@ -677,6 +697,8 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       const isUnderHeader = isBody && isRepeating && cells.every((cell) => cell.items.every((item) => item.fragment.height + padY * 2 <= page - headerHeight));
       const headerPaints = isUnderHeader ? headerFragments.reduce((sum, header) => sum + header.layers.reduce((count, layer) => count + layer.paints.length, 0), 0) : 0;
       const pageCount = Math.ceil(whole.height / Math.max(page - headerHeight, size)) + 1;
+      flow.tallRowPages += pageCount;
+      checkTallRowPages(flow.tallRowPages);
       const cost = pageCount * (cells.length + headerPaints);
       const isAffordable = flow.repeatedPaints + cost <= maxRepeatedPaints;
       if (isAffordable) flow.repeatedPaints += cost;
