@@ -1021,8 +1021,14 @@ function mapRange(range: Range, link: ChainLink): Range[] {
   }
   // What goes in right at the end of a range that still holds text is after that text.
   const holdsText = !start.gone && !end.gone && start.blockId === end.blockId && start.offset < end.offset;
+  const isEmpty = !start.gone && !end.gone && start.blockId === end.blockId && start.offset === end.offset;
   mapText(start, link);
   mapText(end, link, holdsText);
+  // What goes in where nothing is left of the range is not in it: its start must not end up past its end (#863).
+  if (isEmpty && !start.gone && !end.gone && (start.blockId === end.blockId ? start.offset > end.offset : op.type === "split_block" && start.blockId === op.newBlockId && end.blockId === op.blockId)) {
+    start.blockId = end.blockId;
+    start.offset = end.offset;
+  }
   return [range];
 }
 

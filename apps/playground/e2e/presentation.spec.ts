@@ -228,6 +228,23 @@ test("Download PDF saves one page for each slide, and more for one too long to r
   expect(bytes.toString("latin1").match(/\/Type \/Page[^s]/g)).toHaveLength(6);
 });
 
+test("Download PDF draws emoji with the device's emoji font, a picture for each different one", async ({ page }) => {
+  const deckBytes = async () => {
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download PDF" }).click()]);
+    return readFileSync((await download.path())!).toString("latin1");
+  };
+  expect(await deckBytes()).not.toContain("/Subtype /Type3");
+  await page.evaluate(() => {
+    window.molatPresent.editor.apply({
+      ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "emoji", type: "paragraph", content: [{ text: "Launch 🚀, thumbs 👍🏽, again 🚀" }] } }],
+      actor: { kind: "agent", id: "e2e" },
+    });
+  });
+  const bytes = await deckBytes();
+  expect(bytes).toContain("/Subtype /Type3");
+  expect(bytes.match(/\/SMask /g)).toHaveLength(2);
+});
+
 test("Download PPTX saves one slide for each slide, with the speaker notes", async ({ page }) => {
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download PPTX" }).click()]);
   expect(download.suggestedFilename()).toBe("deck.pptx");

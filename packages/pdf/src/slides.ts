@@ -4,6 +4,7 @@ import { loadChartFiles, resolveChartSources } from "@molat/charts";
 import { withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { slideTitleText, toSlides, type Slide } from "@molat/present";
+import { loadEmojiPictures } from "./emoji.ts";
 import { createFontSet } from "./fonts/faces.ts";
 import { checkExportSize, imageAlts, loadImages, marginsOf, maxTextLength, pageText, type PdfExportOptions } from "./export.ts";
 import { fromDataUrl } from "./image.ts";
@@ -75,6 +76,7 @@ export async function exportSlidesPdf(input: Doc, options: SlidesPdfOptions = {}
   }
   const { sources, decoders, embedded } = await loadImages(pageContent.flatMap((content) => content.blocks), options.loadImage ?? fromDataUrl, reportSkipped);
   const chartFiles = await loadChartFiles(doc.blocks, options.loadChartFile);
+  await loadEmojiPictures(fonts, doc, chartFiles, [options.header, options.footer], options.loadEmoji);
 
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
   const root: StructNode = { role: "Document", children: [] };
