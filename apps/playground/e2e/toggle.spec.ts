@@ -173,6 +173,62 @@ test("a new title for a closed toggle keeps what it hides, whatever comes after 
   }
 });
 
+for (const action of ["type", "paste", "cut", "Delete", "Backspace", "Enter"]) {
+  test(`a closed toggle's title selected with a triple click, then ${action}: no hidden text goes, whatever is next`, async ({ page }) => {
+    const p = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+    const closed = (id: string, ...children: Block[]): Block => ({ id, type: "toggle", children });
+    const rule = (id: string): Block => ({ id, type: "horizontal_rule" });
+    const followers: Record<string, Block[]> = {
+      nothing: [],
+      divider: [rule("rule")],
+      "two dividers": [rule("rule"), rule("rule2")],
+      image: [{ id: "picture", type: "image", attrs: { src: "/x.png", alt: "x" } }],
+      table: [{ id: "table", type: "table", children: [{ id: "row", type: "table_row", children: [{ id: "cell", type: "table_cell", children: [p("words")] }] }] }],
+      toggle: [closed("u", p("title-u"), p("hidden-u"))],
+      "toggle that starts with a divider": [closed("u", rule("rule-u"), p("hidden-u"))],
+    };
+    const hidden = () => page.evaluate(() => {
+      const found: string[] = [];
+      const read = (block: Block): void => {
+        if (block.id.startsWith("hidden")) found.push(`${block.id} ${(block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")}`);
+        block.children?.forEach(read);
+      };
+      window.molatDemo.b.doc.blocks.forEach(read);
+      return found;
+    });
+    const shape = () => page.evaluate(() => JSON.stringify(window.molatDemo.b.doc.blocks));
+    // A toggle someone opened stays open by its id, and Enter in a title opens it: each case has its own ids.
+    let run = 0;
+    for (const [name, next] of Object.entries(followers)) {
+      for (const last of [[], [p("after")]]) {
+        for (const isNested of [false, true]) {
+          const toggle = closed(`t${++run}`, isNested ? closed(`in${run}`, p("title"), p("hidden-in")) : p("title"), p("hidden-1"), p("hidden-2"));
+          await page.evaluate((json) => {
+            const editor = window.molatDemo.b;
+            const blocks: Block[] = JSON.parse(json);
+            const removed = editor.doc.blocks.map(({ id }) => ({ type: "remove_block" as const, blockId: id }));
+            editor.apply({ ops: [...removed, ...blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))], actor: editor.actor });
+          }, JSON.stringify([p("before"), toggle, ...next, ...last]));
+          const what = `${isNested ? "in a toggle's title, " : ""}${name}${last.length ? ", then text" : ""}`;
+          const [was, before] = [await hidden(), await shape()];
+          await page.locator("#pane-a [data-block-id=title]").click({ clickCount: 3 });
+          if (action === "type") await page.keyboard.type("N");
+          else if (action === "cut") await page.keyboard.press("ControlOrMeta+x");
+          else if (action === "paste") {
+            await page.locator("#pane-a [role=textbox]").evaluate((el) => {
+              const clipboardData = new DataTransfer();
+              clipboardData.setData("text/plain", "N");
+              el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+            });
+          } else await page.keyboard.press(action);
+          await expect.poll(shape, what).not.toBe(before);
+          expect(await hidden(), what).toEqual(was);
+        }
+      }
+    }
+  });
+}
+
 test("deleting to the line's end before a closed toggle doesn't take its title apart", async ({ page }) => {
   await page.evaluate(() => {
     const editor = window.molatDemo.a;
