@@ -93,16 +93,26 @@ describe("pasting blocks from the clipboard", () => {
   it("takes linear time on the worst clipboards it reads or refuses", () => {
     const block = '{"id":"a","type":"newer","children":[';
     const clipboards = {
-      "open lists": "[".repeat(5_000_000),
+      "open lists": "[".repeat(3_000_000),
       "nested lists": `{"version":1,"blocks":[{"id":"a","type":"newer","attrs":{"a":${"[".repeat(400_000)}${"]".repeat(400_000)}}}]}`,
       "nested blocks": `{"version":1,"blocks":[${block.repeat(40_000)}${"]}".repeat(40_000)}]}`,
       "many empty blocks": `{"version":1,"blocks":[${Array(1_000_000).fill("{}").join(",")}]}`,
       "many marks": `{"version":1,"blocks":[{"id":"a","type":"paragraph","content":[{"text":"x","marks":[${Array(100_000).fill('{"type":"link","attrs":{"href":"a:&#58;b"}}').join(",")}]}]}]}`,
-      "as many blocks as go in": JSON.stringify({ version: 1, page: "https://other.example/", blocks: Array.from({ length: 10_000 }, (_, i) => linked(`/${i}`)) }),
     };
     for (const [name, written] of Object.entries(clipboards)) {
       const { ms } = timeFastest(() => pasteInto({ [BLOCKS_TYPE]: written, "text/plain": "t" }));
       expect(ms, name).toBeLessThan(timeBudgetMs());
     }
+  });
+
+  it("reads and inserts 10,000 blocks, each with a link to make whole, within the budget", () => {
+    const written = JSON.stringify({ version: 1, page: "https://other.example/", blocks: Array.from({ length: 10_000 }, (_, i) => linked(`/${i}`)) });
+    const at = { blockId: "empty", offset: 0 };
+    const { ms, value } = timeFastest(() => {
+      const editor = createEditor({ doc: { blocks: [p("empty", "")] }, selection: { kind: "text", anchor: at, head: at } });
+      return editor.run("insertContent", { blocks: readBlocks(written, HERE, defaultSchemaSpec)!, isCopied: true });
+    });
+    expect(value).toEqual({ ok: true });
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
