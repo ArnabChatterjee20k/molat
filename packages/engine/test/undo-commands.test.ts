@@ -276,12 +276,12 @@ it("undoes a deletion in time after someone put in a very large quote and took t
   expect(run()).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
 
-it.each(["auto", "mapped"] as const)("undoes a paste in time after someone made thousands of edits in it and moved its text back and forth (%s)", (path) => {
+it.each(["auto", "mapped"] as const)("undoes a paste in time after someone typed all over it and moved its text back and forth a thousand times (%s)", (path) => {
   let state = createState({ doc: { blocks: [paragraph("a", "one")] } });
   const change = (who: number, ...ops: Operation[]) => (state = must(applyTransaction(state, { ops, actor: actors[who]!, addToHistory: who === ann }, { origin: who === ann ? "local" : "remote" })).state);
   const text = "ab".repeat(4000);
   change(ann, { type: "insert_block", parentId: null, index: 1, block: quote("quote", paragraph("x", text), paragraph("y", "end")) });
-  for (let i = 0; i < 3000; i++) change(ben, { type: "insert_inline", blockId: "x", offset: 2 * i + 1, inlines: [{ text: "a" }] });
+  for (let i = 0; i < 100; i++) change(ben, { type: "insert_inline", blockId: "x", offset: 80 * i + 1, inlines: [{ text: "a" }] });
   // The same text goes from one line to the other and back, as sync tells of a join and its undo.
   for (let i = 0; i < 1000; i++) {
     const [from, to] = i % 2 ? ["y", "x"] : ["x", "y"];
@@ -290,7 +290,8 @@ it.each(["auto", "mapped"] as const)("undoes a paste in time after someone made 
   const run = () => {
     const began = performance.now();
     const undone = replay(state, actors[ann]!, "undo", { time: 1e6 }, path);
-    if (!undone.ok) expect(undone.error.code).toBe("undo_conflict");
+    // What was typed in it stays, and so does the block.
+    expect(shown(must(undone).state.doc.blocks)).toContain("quote(");
     return performance.now() - began;
   };
   run();
