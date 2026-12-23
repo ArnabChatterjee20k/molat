@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { el, escapeAttr, escapeText, parseXml, textOf, XmlSyntaxError } from "../src/xml.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { el, escapeAttr, escapeText, parseXml, textOf, type XmlElement, XmlSyntaxError } from "../src/xml.ts";
 
 describe("XML reader", () => {
   it("rewrites element and attribute prefixes to the canonical one for their namespace", () => {
@@ -29,6 +30,23 @@ describe("XML reader", () => {
   it("keeps namespace declarations scoped to their element", () => {
     const root = parseXml(`<r><x:a xmlns:x="http://schemas.openxmlformats.org/drawingml/2006/main"/><x:b/></r>`);
     expect(root.children.map((child) => (typeof child === "string" ? child : child.name))).toEqual(["a:a", "x:b"]);
+  });
+
+  it("gives a prefix back what it stood for around the element that declares it again", () => {
+    const [main, drawing] = ["wordprocessingml", "drawingml"].map((name) => `http://schemas.openxmlformats.org/${name}/2006/main`);
+    const names = (element: XmlElement): unknown[] => [element.name, ...element.children.map((child) => (typeof child === "string" ? child : names(child)))];
+    const root = parseXml(`<x:r xmlns:x="${main}" xmlns="${main}"><b xmlns="${drawing}"><x:c xmlns:x="${drawing}" xmlns:x="${main}"/><x:d xmlns:x="${drawing}"><c/></x:d></b><x:e/><f/><b xmlns=""/></x:r>`);
+    expect(names(root)).toEqual(["w:r", ["a:b", ["w:c"], ["a:d", ["a:c"]]], ["w:e"], ["w:f"], ["b"]]);
+  });
+
+  it("reads tens of thousands of namespace declarations in linear time", () => {
+    const declare = (count: number, from = 0) => Array.from({ length: count }, (_, i) => ` xmlns:n${from + i}="u${i}"`).join("");
+    const onChildren = `<r${declare(20_000)}>${Array.from({ length: 20_000 }, (_, i) => `<n${i}:c${declare(1, i)} n${i}:a=""/>`).join("")}</r>`;
+    const nested = `<r${declare(20_000)}>${Array.from({ length: 200 }, (_, i) => `<c${declare(100, i * 100)}>`).join("")}${`</c>`.repeat(200)}</r>`;
+    for (const [name, source] of Object.entries({ onChildren, nested })) {
+      const { ms } = timeFastest(() => parseXml(source));
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+    }
   });
 
   it("reports mismatched and unclosed tags", () => {

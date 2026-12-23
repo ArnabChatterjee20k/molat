@@ -60,12 +60,14 @@ export class XmlSyntaxError extends Error {
   }
 }
 
-type Scope = ReadonlyMap<string, string>;
+/** The namespace each prefix stands for at this place in the file. */
+type Scope = Map<string, string>;
 
 interface OpenElement {
   rawName: string;
   rawAttrs: [string, string][];
-  scope: Scope;
+  /** What the prefixes it declares stood for around it, in the order it declares them. */
+  outer: [prefix: string, namespace: string | undefined][];
   children: XmlNode[];
 }
 
@@ -82,7 +84,7 @@ export function parseXml(source: string): XmlElement {
   const length = source.length;
   const stack: OpenElement[] = [];
   let root: XmlElement | undefined;
-  const rootScope: Scope = new Map([["xml", "http://www.w3.org/XML/1998/namespace"]]);
+  const scope: Scope = new Map([["xml", "http://www.w3.org/XML/1998/namespace"]]);
 
   const pushNode = (node: XmlNode) => {
     const parent = stack[stack.length - 1];
@@ -109,13 +111,12 @@ export function parseXml(source: string): XmlElement {
       const rawName = source.slice(lt + 2, end).trim();
       const open = stack.pop();
       if (!open || open.rawName !== rawName) throw new XmlSyntaxError(`Unexpected </${rawName}>`, lt);
-      pushNode(finishElement(open));
+      pushNode(finishElement(open, scope));
       pos = end + 1;
     } else {
       const tag = readStartTag(source, lt);
-      const elementScope = withDeclarations(stack[stack.length - 1]?.scope ?? rootScope, tag.attrs);
-      const open: OpenElement = { rawName: tag.name, rawAttrs: tag.attrs, scope: elementScope, children: [] };
-      if (tag.selfClosing) pushNode(finishElement(open));
+      const open: OpenElement = { rawName: tag.name, rawAttrs: tag.attrs, outer: declare(tag.attrs, scope), children: [] };
+      if (tag.selfClosing) pushNode(finishElement(open, scope));
       else if (stack.length >= maxDepth) throw new XmlSyntaxError(`Elements nested deeper than ${maxDepth}`, lt);
       else stack.push(open);
       pos = tag.end;
@@ -172,15 +173,16 @@ function readStartTag(source: string, lt: number): { name: string; attrs: [strin
   }
 }
 
-function withDeclarations(parent: Scope, attrs: readonly [string, string][]): Scope {
-  let scope: Map<string, string> | undefined;
+/** Puts the namespaces an element declares in `scope`, and returns what they replace. One scope for all: a copy per element would take time for every declaration around it. */
+function declare(attrs: readonly [string, string][], scope: Scope): OpenElement["outer"] {
+  const outer: OpenElement["outer"] = [];
   for (const [name, value] of attrs) {
-    if (name === "xmlns" || name.startsWith("xmlns:")) {
-      scope ??= new Map(parent);
-      scope.set(name === "xmlns" ? "" : name.slice(6), value);
-    }
+    if (name !== "xmlns" && !name.startsWith("xmlns:")) continue;
+    const prefix = name.slice(6);
+    outer.push([prefix, scope.get(prefix)]);
+    scope.set(prefix, value);
   }
-  return scope ?? parent;
+  return outer;
 }
 
 function canonicalName(rawName: string, scope: Scope, isAttribute: boolean): string {
@@ -196,14 +198,22 @@ function canonicalName(rawName: string, scope: Scope, isAttribute: boolean): str
   return canonical === "" ? local : `${canonical}:${local}`;
 }
 
-function finishElement(open: OpenElement): XmlElement {
+/** The element once it is closed. What it declared is over with it. */
+function finishElement(open: OpenElement, scope: Scope): XmlElement {
   // No prototype: attribute names come from the file.
   const attrs: Record<string, string> = Object.create(null);
   for (const [name, value] of open.rawAttrs) {
     if (name === "xmlns" || name.startsWith("xmlns:")) continue;
-    attrs[canonicalName(name, open.scope, true)] = value;
+    attrs[canonicalName(name, scope, true)] = value;
   }
-  return { name: canonicalName(open.rawName, open.scope, false), attrs, children: open.children };
+  const name = canonicalName(open.rawName, scope, false);
+  // Backwards, for a prefix it declares twice.
+  for (let i = open.outer.length - 1; i >= 0; i--) {
+    const [prefix, namespace] = open.outer[i]!;
+    if (namespace === undefined) scope.delete(prefix);
+    else scope.set(prefix, namespace);
+  }
+  return { name, attrs, children: open.children };
 }
 
 const namedEntities: Readonly<Record<string, string>> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
