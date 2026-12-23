@@ -684,7 +684,7 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
 function removeSplit(d: Draft, mode: SuggestionMode, split: Block, origin: Block): Result {
   if (origin.suggestion?.kind === "remove" && !isOwnSuggestion(origin.suggestion, mode.actor)) return pendingChange(origin);
   mode.splitsTakenBack = (mode.splitsTakenBack ?? 0) + 1;
-  if (mode.splitsTakenBack > MAX_REMOVAL_PIECES) return fail("suggestion_unsupported", `The range holds more than ${MAX_REMOVAL_PIECES} blocks of your own suggested splits, more than one removal can take back.`, "Remove fewer blocks at once, or resolve some suggestions first.");
+  if (mode.splitsTakenBack > MAX_SPLITS_TAKEN_BACK) return fail("suggestion_unsupported", `The range holds more than ${MAX_SPLITS_TAKEN_BACK} blocks of your own suggested splits, more than one removal can take back.`, "Remove fewer blocks at once, or resolve some suggestions first.");
   mode.blockSuggestion ??= newSuggestionId();
   const struck = strikeAll(d, mode, split, mode.blockSuggestion);
   if (!struck.ok) return struck;
@@ -1142,14 +1142,17 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
   return pieces;
 }
 
-/** Most separate stretches (own insertions, struck text, plain text) one removal handles: each is its own edit. */
-export const MAX_REMOVAL_PIECES = 1000;
+/** Most separate stretches (own insertions, struck text, plain text) one removal handles in a block: each is its own edit. */
+const MAX_REMOVAL_PIECES = 5000;
 
 /**
- * Most inline visits one removal may cost: each stretch it marks or removes is an edit that rewrites
- * the whole block, so a long block allows fewer stretches.
+ * Most edits times runs that one removal, accept or reject may cost in a block. An edit costs a little for
+ * every run in its block, which only shows in a block of many thousand runs.
  */
-export const MAX_REMOVAL_WORK = 500_000;
+export const MAX_BLOCK_WORK = 50_000_000;
+
+/** Most blocks of the actor's own suggested splits one removal takes back. */
+const MAX_SPLITS_TAKEN_BACK = 1000;
 
 function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "remove_inline" }>): Result {
   const target = typeof op.blockId === "string" ? blockOf(d.run.view, op.blockId) : undefined;
@@ -1163,7 +1166,7 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
   }
   const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor, (type) => d.state.schema.atoms.has(type), ownInsertedAround(d, op.blockId, mode.actor) !== undefined);
   const edits = pieces.filter((piece) => piece.kind !== "skip").length;
-  if (pieces.length > MAX_REMOVAL_PIECES || edits * content.length > MAX_REMOVAL_WORK) {
+  if (pieces.length > MAX_REMOVAL_PIECES || edits * content.length > MAX_BLOCK_WORK) {
     return fail("suggestion_unsupported", "The range holds too many separate stretches of suggested and plain text for a block this long to suggest removing at once.", "Delete a smaller range, or resolve some suggestions first.", { pieces: pieces.length, inlines: content.length });
   }
   let deletion: string | undefined;

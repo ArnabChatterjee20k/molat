@@ -23,7 +23,7 @@ const firstText = (doc: Doc): string => (doc.blocks[0]!.content![0] as { text: s
 
 /** Opens a document as the page does, with only the parts of <molat-editor> that takes. */
 async function openSaved(backend: Backend, documentId: string): Promise<SavedDocument> {
-  const opened = await connectBackend(backend, documentId, { controller: null, isLocked: false, assets: null, documentId: "" });
+  const opened = await connectBackend(backend, documentId, { controller: null, isLocked: false, assets: null, documentId: "", peers: [] });
   if (opened.kind !== "saved") throw new TypeError(`opened as ${opened.kind}`);
   return opened;
 }

@@ -195,8 +195,9 @@ An opener pairs with the nearest following close of the same type that no inner 
 claimed, as brackets do. An opener with no close reads as the self-closing form: it never takes
 in the blocks after it.
 
-JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
-plus `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
+JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them
+(`3 * 4`, `[1]`, `a | b`, `-5` and `Done!` are written as they are; `*a*`, `[a](b)` and `- a` aren't), and writing what was read
+gives the same Markdown again. It uses `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
 is written `\|` in text, code spans and link targets, and `&#124;` in a tag's attributes. Code a span can't
 hold (a carriage return, or in a cell a `\` right before a `|`) is written with `<code>`. In a code fence a
 carriage return is a line ending, so it reads back as a line feed. A NUL character reads back as U+FFFD, as
@@ -304,7 +305,8 @@ with `white-space: pre-wrap` are kept, as browsers copy part of a line. With the
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
 `text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
-shading, so it is dropped), monospace font → code), Word list
+shading, so it is dropped), monospace font → code; of two marks that can't share text, the inner one
+stays, so code in bold text is code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
 the document, and comments, `<style>`, Office tags and NUL characters are dropped. What real apps copy, and the
 document each must become, is in `test/fixtures/clipboard/`.

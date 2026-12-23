@@ -1,8 +1,8 @@
 import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task-box.ts";
-import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, contentLength, contentText, findBlock, findPlace, isTableCellType, mapSelection, skipDeletedText } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, MolatError, Operation, Point, Rect, Result, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
-import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
+import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses, shownTextOf, withoutTouchedBlocks } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -87,7 +87,8 @@ export interface ViewOptions {
   /**
    * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
    * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
-   * don't fit at the caret. @molat/elements sets it to read tables with @molat/format.
+   * don't fit at the caret. Throw when it is too large to read: it is pasted line by line, and
+   * `onPasteLoss` is told. @molat/elements sets it to read tables with @molat/format.
    */
   readonly readPastedText?: (text: string) => readonly Block[] | null;
   /**
@@ -119,6 +120,12 @@ export interface EditorView {
   readDOMSelection(): void;
   /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
+  /**
+   * The DOM range a selection covers, without drawing anything: an end in a block of a large document that isn't drawn
+   * yet is put where its placeholder is. Null when nothing drawn is in it, and for a caret in a block that isn't drawn.
+   * Someone else's selection is measured with it, so that following them doesn't draw the document where they are.
+   */
+  drawnRangeOf(selection: Selection): Range | null;
   focus(): void;
   /** Whether what people do in the text (typing, paste, cut, drop, undo, shortcuts) leaves the document as it is. */
   readonly isReadOnly: boolean;
@@ -733,6 +740,48 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return toRect(rect);
   }
 
+  drawnRangeOf(selection: Selection): Range | null {
+    const isText = selection.kind === "text";
+    const anchor = this.#drawnEnd(isText ? selection.anchor : { blockId: selection.blockIds[0]!, offset: 0 }, isText);
+    const head = this.#drawnEnd(isText ? selection.head : { blockId: selection.blockIds[selection.blockIds.length - 1]!, offset: 0 }, isText);
+    // Both behind one placeholder: nothing between them is drawn.
+    if (!anchor || !head || (anchor.placeholder && anchor.placeholder === head.placeholder)) return null;
+    const range = this.root.ownerDocument.createRange();
+    range.setStart(anchor.before.node, anchor.before.offset);
+    range.setEnd(head.after.node, head.after.offset);
+    // An end set before the start takes the start along: the head comes first.
+    if (range.startContainer !== anchor.before.node || range.startOffset !== anchor.before.offset) {
+      range.setStart(head.before.node, head.before.offset);
+      range.setEnd(anchor.after.node, anchor.after.offset);
+    }
+    return range;
+  }
+
+  /** Where a selection's end is: at its point in drawn text, else around the block or the placeholder holding its place. */
+  #drawnEnd(point: Point, isText: boolean): { before: DOMPosition; after: DOMPosition; placeholder?: HTMLElement | undefined } | null {
+    const at = isText ? this.mapping.domFromPoint(point) : null;
+    if (at) return { before: at, after: at };
+    const drawn = this.tree.get(point.blockId)?.dom;
+    const placeholder = drawn ? undefined : this.#placeholderOf(point.blockId);
+    const el = drawn ?? placeholder;
+    if (!el?.parentNode) return null;
+    const around = this.root.ownerDocument.createRange();
+    around.selectNode(el);
+    return {
+      before: { node: around.startContainer, offset: around.startOffset },
+      after: { node: around.endContainer, offset: around.endOffset },
+      placeholder,
+    };
+  }
+
+  #placeholderOf(blockId: BlockId): HTMLElement | undefined {
+    if (!this.tree.hasDeferred) return undefined;
+    const { doc } = this.controller;
+    let place = findPlace(doc, blockId);
+    while (place && place.parentId !== null) place = findPlace(doc, place.parentId);
+    return place && this.tree.placeholderAt(doc.blocks, place.index);
+  }
+
   focus(): void {
     this.root.focus({ preventScroll: true });
     this.mapping.setDOMSelection(this.controller.selection);
@@ -806,11 +855,9 @@ class View implements EditorView, InputHost, TaskBoxHost {
       isTooLarge = result === "too large";
     }
     if (this.#readPastedText && !this.#isCaretInCode()) {
-      const blocks = this.#readPastedText(text);
-      if (blocks && this.run("insertContent", { blocks })) {
-        if (isTooLarge) this.#onPasteLoss?.("formatting");
-        return;
-      }
+      const result = this.#pasteTextBlocks(text);
+      if (result === "too large") isTooLarge = true;
+      if (result === "pasted") return isTooLarge ? this.#onPasteLoss?.("formatting") : undefined;
     }
     if (text) {
       const lines = text.replace(/\r\n?/g, "\n");
@@ -819,6 +866,26 @@ class View implements EditorView, InputHost, TaskBoxHost {
       if (!pasted.ok) return this.#onPasteLoss?.(pasted.error.code === "too_large" ? "too large" : "refused");
     }
     if (isTooLarge) this.#onPasteLoss?.(text ? "formatting" : "too large");
+  }
+
+  /** Inserts the blocks pasted plain text reads as, if it stands for more than lines. Unless "pasted", the document is untouched. */
+  #pasteTextBlocks(text: string): "pasted" | "too large" | "only lines" {
+    let blocks: readonly Block[] | null;
+    try {
+      blocks = this.#readPastedText!(text);
+    } catch {
+      return "too large";
+    }
+    const first = blocks?.[0];
+    if (!blocks || !first) return "only lines";
+    // Plain text takes the look of the block it goes into, so an empty heading stays one.
+    const { selection } = this.controller;
+    const target = selection?.kind === "text" ? this.tree.get(selection.head.blockId)?.block : undefined;
+    const isPlainLine = first.type === (this.#schema?.defaultBlock ?? "paragraph") && first.attrs === undefined;
+    if (isPlainLine && target?.content?.length === 0) blocks = [{ ...first, type: target.type }, ...blocks.slice(1)];
+    const pasted = this.controller.run("insertContent", { blocks });
+    if (pasted.ok) return "pasted";
+    return pasted.error.code === "too_large" ? "too large" : "only lines";
   }
 
   /** Pastes lines as blocks: while suggesting, that can go over a selection across list items, where typed line breaks can't. */
@@ -1171,7 +1238,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   /**
-   * The browser copies the DOM selection itself, unless it runs across placeholders, blocks an app
+   * The browser copies the DOM selection itself, unless it runs across several blocks, blocks an app
    * draws itself, or text shown as suggested or commented on, or is code ending in a line break: then `#ownCopyOf` is put on the clipboard.
    */
   #onCopy(event: ClipboardEvent): void {
@@ -1224,7 +1291,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
 
   #selectedRange(): Range | null {
     const sel = this.root.ownerDocument.getSelection();
-    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+    return sel && sel.rangeCount > 0 && !sel.isCollapsed ? withoutTouchedBlocks(sel.getRangeAt(0), this.root) : null;
   }
 
   /** Puts `#ownCopyOf` a range in `data`. False, with `data` untouched, when the browser's copy is right. */
@@ -1245,10 +1312,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
   }
 
-  /** Whether the browser's copy of a range would differ from the document: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
+  /** Whether the browser's copy of a range could differ from the document: several top-level blocks (those off screen that were drawn after they were selected are left out, #1017), undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
   #needsOwnCopy(range: Range): boolean {
     const coversOwnDrawn = [...this.root.querySelectorAll(this.#ownDrawnBlocks)].some((block) => range.intersectsNode(block));
-    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
+    return range.commonAncestorContainer === this.root || coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
   }
 
   /**
@@ -1272,9 +1339,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return { content, text: this.#coversPlaceholder(range) || hasLeftOut ? plainTextOf(content) : this.#selectedText(range, content) };
   }
 
-  /** The browser's text of the selection leaves images out: with one that has a description, the text is read from `content`. */
+  /** The browser's text of the selection, or that of `content` when the browser leaves something out: an image's description, or blocks off screen. */
   #selectedText(range: Range, content: HTMLElement): string {
-    return coversDescribedImage(range, this.root) ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString();
+    if (coversDescribedImage(range, this.root)) return plainTextOf(content);
+    const text = this.root.ownerDocument.getSelection()!.toString();
+    return lettersIn(text) < lettersIn(shownTextOf(content)) ? plainTextOf(content) : text;
   }
 
   #onCut(event: ClipboardEvent): void {
