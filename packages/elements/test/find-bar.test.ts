@@ -212,7 +212,8 @@ describe("replacing", () => {
   });
 
   test("read-only, it finds and doesn't replace, also when it becomes read-only while open", async () => {
-    const { editor, element, surface, bar, field, count, type } = await open(three(), { readOnly: true });
+    const { editor, element, pane, surface, bar, field, count, type } = await open(three(), { readOnly: true });
+    expect(button(pane, "Find").getAttribute("aria-disabled")).not.toBe("true");
     const isReplaceShown = () => !bar.querySelector<HTMLElement>("[data-replace]")!.hidden;
     press(surface, "mod+alt+f");
     await settle();

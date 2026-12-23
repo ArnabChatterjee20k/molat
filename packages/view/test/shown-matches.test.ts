@@ -91,6 +91,15 @@ describe("showMatches", () => {
     expect(shown("molat-current-match")).toEqual(["two"]);
   });
 
+  it("highlights a limited number in one block, and always the current one", () => {
+    const { view, editor } = mount(p("a", { text: "a".repeat(3000) }), p("b", { text: "a" }));
+    const search = createTextSearch({ text: "a" });
+    view.showMatches({ matchesIn: search.matchesIn, current: { blockId: "a", from: 2999, to: 3000 } });
+    expect(shown("molat-match")).toHaveLength(1001);
+    expect([...highlights.get("molat-current-match")!][0]).toMatchObject({ startOffset: 2999, endOffset: 3000 });
+    expect(editor.doc.blocks).toHaveLength(2);
+  });
+
   it("does nothing where the browser has no CSS highlights", () => {
     delete win.Highlight;
     const { view, editor } = mount(p("a", { text: "cat" }));

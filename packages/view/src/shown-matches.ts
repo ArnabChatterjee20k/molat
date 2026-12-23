@@ -13,6 +13,9 @@ export interface ShownMatches {
 
 type BrowserWindow = Window & typeof globalThis;
 
+/** Most matches highlighted in one block, which an edit in it draws again. The current match is always highlighted. */
+const MAX_DRAWN_IN_BLOCK = 1_000;
+
 const MATCH = "molat-match";
 const CURRENT_MATCH = "molat-current-match";
 
@@ -66,7 +69,7 @@ export class MatchHighlights {
     if (known?.matches === matches && known.contentDOM === contentDOM) return;
     if (known) this.#erase(block.id);
     if (matches.length === 0) return;
-    const ranges = this.#rangesOf(contentDOM, matches);
+    const ranges = this.#rangesOf(contentDOM, matches.slice(0, MAX_DRAWN_IN_BLOCK));
     this.#drawn.set(block.id, { matches, contentDOM, ranges });
     const highlight = this.#highlight(MATCH);
     for (const range of ranges) highlight.add(range);
