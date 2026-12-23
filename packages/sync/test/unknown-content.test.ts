@@ -542,7 +542,8 @@ const textLength = (block: Block): number => (block.content ?? []).reduce((sum, 
 describe("property: edits next to extra keep it, and undo restores it", () => {
   const schema = createSchema(testSchema);
 
-  it("add_mark and remove_mark over partial ranges, split, merge, typing, removal and undo", () => {
+  // The parts share the runs, so each has a time limit of its own.
+  it.each([1, 2])("add_mark and remove_mark over partial ranges, split, merge, typing, removal and undo, part %s", () => {
     fc.assert(
       fc.property(fc.array(fc.oneof(leafBlock, containerBlock), { minLength: 1, maxLength: 3 }), fc.array(editStep, { maxLength: 12 }), fc.integer({ min: 2, max: 4 }), (generated, steps, capacity) => {
         const net = new Network(capacity);
@@ -621,7 +622,7 @@ describe("property: edits next to extra keep it, and undo restores it", () => {
         Y.applyUpdate(joiner, Y.encodeStateAsUpdate(b.ydoc));
         expect(canonicalDoc(readDoc(joiner, b.schema))).toEqual(editorDoc(a));
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: Math.ceil(propertyRuns() / 2) },
     );
   });
 });
