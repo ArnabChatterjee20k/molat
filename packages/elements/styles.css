@@ -575,6 +575,87 @@ molat-toolbar .molat-bar {
   gap: 6px;
 }
 
+/* Find bar: right before the editor, at the top of it while the page scrolls. It never animates. */
+
+molat-find-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: block;
+}
+
+/* Closed, or not built yet: no box, so no gap in a flex or grid column either. */
+molat-find-bar:not(:has(> .molat-find:not([hidden]))) {
+  display: none;
+}
+
+.molat-find {
+  padding: 4px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  color: var(--molat-text);
+  box-shadow: var(--molat-shadow);
+  font: 500 13px/1.3 var(--molat-font);
+}
+
+.molat-find-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.molat-find-row[hidden],
+.molat-find ui-toggle[hidden],
+.molat-find-problem:empty {
+  display: none;
+}
+
+.molat-find-row + .molat-find-row {
+  margin-top: 4px;
+}
+
+.molat-find-input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--molat-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 400 13px/1 var(--molat-font);
+}
+
+.molat-find-input:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -1px;
+}
+
+.molat-find-count {
+  flex: none;
+  padding: 0 6px;
+  color: var(--molat-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.molat-find-count:empty {
+  padding: 0;
+}
+
+.molat-find-text-button {
+  flex: none;
+  padding: 0 10px;
+  border: 1px solid var(--molat-border);
+}
+
+.molat-find-problem {
+  margin: 4px 4px 0;
+  color: var(--molat-danger);
+  font-size: 12px;
+}
+
 /* Link popover */
 
 .molat-link-form,
@@ -1149,10 +1230,11 @@ molat-comment-panel {
   opacity: 0.6;
 }
 
-/* The Comment button and its separator stay out until comments are set up, and the Link button until there is a link popover. */
+/* The Comment button and its separator stay out until comments are set up, and the Link and Find buttons until there is a link popover or a find bar. */
 
 [data-comment-control][hidden],
-[data-link-control][hidden] {
+[data-link-control][hidden],
+[data-find-control][hidden] {
   display: none !important;
 }
 

@@ -107,6 +107,12 @@ export const COMMENTS_CHANGE_EVENT = "molat-comments-change";
 /** Fired on a page or shadow root when a `<molat-link-popover>` joins or leaves it, so Link buttons can show or hide. */
 export const LINK_POPOVER_CHANGE_EVENT = "molat-link-popover-change";
 
+/** Fired on a page or shadow root when a `<molat-find-bar>` joins or leaves it, so Find buttons can show or hide. */
+export const FIND_BAR_CHANGE_EVENT = "molat-find-bar-change";
+
+/** The find bar as the editor's chrome sees it. */
+type FindBar = Element & { open(options?: { replace?: boolean }): void; openAtCaret(direction: "next" | "previous"): void; controller?: unknown };
+
 type LinkPopover = Element & { edit(): void; controller?: unknown };
 
 /** The comment popover as the editor's chrome sees it: whether comments are set up, how to start one, and how to get back to a reply that wasn't sent. */
@@ -146,6 +152,15 @@ export function findLinkPopover(
   fallBackToFirst = true,
 ): LinkPopover | null {
   return findPopover<LinkPopover>(element, controller, fallBackToFirst, "molat-link-popover", "link-popover", (candidate) => "edit" in candidate);
+}
+
+/** The find bar for an element, found the way `findLinkPopover` finds the link popover (`find-bar="id"`). */
+export function findBarOf(
+  element: Element,
+  controller: unknown = (element as { controller?: unknown }).controller,
+  fallBackToFirst = true,
+): FindBar | null {
+  return findPopover<FindBar>(element, controller, fallBackToFirst, "molat-find-bar", "find-bar", (candidate) => "openAtCaret" in candidate);
 }
 
 /** The comment popover for an element, found the way `findLinkPopover` finds the link popover (`comment-popover="id"`). */

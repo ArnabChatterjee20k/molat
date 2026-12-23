@@ -15,6 +15,7 @@ we check both. Tracking issue: #93.
 | Block type select | `combobox` named "Block type", controlling a `listbox` | Selected option, `aria-expanded`. | ui-sdk `ui-select` |
 | `<molat-bubble-menu>` | `dialog` named "Text formatting", holding a `toolbar` of the same name | Opens without taking focus, so focus stays in the text. | ui-sdk `ui-popover`, `ui-toolbar` |
 | `<molat-link-popover>` | `dialog` named "Link"; the field is named "Link address" | A refused address sets `aria-invalid` and `aria-describedby` on the field (announcement: #207). | ui-sdk `ui-popover` |
+| `<molat-find-bar>` | `search` landmark named "Find in document"; the fields are named "Find" and "Replace with" | The place among the matches ("3 of 12", "No results") is a polite status, a refused replacement an `alert`. The options are toggle buttons with `aria-pressed`. | `<molat-find-bar>`, ui-sdk `ui-toggle` |
 | `<molat-slash-menu>` | `listbox` named "Blocks" of `option`s | The text box keeps its `textbox` role, gets `aria-haspopup="listbox"` and, while open, `aria-controls` the list; after an arrow key `aria-activedescendant` names the highlighted option. Counts are read from a polite status. | ui-sdk `ui-trigger-menu` |
 | Slash menu value prompt | `dialog` named after the entry (such as "Image"); the field is named after what it asks for | Errors use `role="alert"` and `aria-describedby`. | `<molat-slash-menu>`, ui-sdk `ui-popover` |
 | Tables (`@molat/view`) | Native `table` with `caption`; header cells are `th`, with `scope="col"` in a header row and `scope="row"` in a header column | Merged cells carry `colspan`/`rowspan`. An empty slot (left by two people inserting a row and a column at once) is an empty, non-editable cell. Selected cells are marked `.molat-selected`. | `mountView`, `renderReadOnly` |
@@ -73,6 +74,9 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Shift+9 | To-do list |
 | Mod+Enter | Ticks or unticks the to-do item the caret is in, or all the selected ones. Outside a to-do list: Enter |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
+| Mod+F | Opens the find bar, looking for the selected text (when the page has one for this editor; otherwise the browser's own find) |
+| Mod+Alt+F | Opens the find bar with the replace field |
+| Mod+G, Mod+Shift+G | Next or previous match of what was looked for last, from the caret on |
 | Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
@@ -211,7 +215,7 @@ with evidence (a test, a PR) or an issue.
 | A.3.2 | Enough time | ⬜ | No time limits known |
 | A.3.3 | No flashing | ✅ | Only `transform` and `opacity` transitions; none on keyboard-opened UI |
 | A.3.4 | Navigation by structure (headings, blocks) | ⬜ | |
-| A.3.5 | Text search in the editing view | ⬜ | |
+| A.3.5 | Text search in the editing view | ✅ | `<molat-find-bar>`: matches in text, case and whole word options, in document order |
 | A.3.6 | Preferences are kept (e.g. reduced motion) | 🟨 | `prefers-reduced-motion` honoured |
 | A.3.7 | Previews are accessible (presentation mode) | 🟨 | Slide status announcements |
 | A.4.1 | Mistakes can be undone and are hard to make | 🟨 | Undo and redo; refused input explained |

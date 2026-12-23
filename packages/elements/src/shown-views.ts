@@ -1,7 +1,7 @@
 // The views each controller is shown in. A controller a host made itself (createEditor, bound to
 // Yjs) can't measure or focus; the <molat-editor> showing it can, so menus ask through here.
-import type { BlockId, EditorController, Rect, Selection } from "@molat/engine";
-import type { EditorView } from "@molat/view";
+import type { BlockId, EditorController, Rect, Selection, TextRange } from "@molat/engine";
+import type { EditorView, ShownMatches } from "@molat/view";
 
 interface Showing {
   /** Every view showing the controller, oldest first. */
@@ -92,6 +92,16 @@ function viewOf(controller: EditorController): EditorView | undefined {
 export function screenRectOf(controller: EditorController, target: Selection | BlockId): Rect | null {
   const view = viewOf(controller);
   return view ? view.rectOf(target) : controller.rectOf(target);
+}
+
+/** Highlights search matches in every view showing the controller; null takes them away. */
+export function showMatches(controller: EditorController, matches: ShownMatches | null): void {
+  for (const view of showings.get(controller)?.views ?? []) view.showMatches(matches);
+}
+
+/** Scrolls to a stretch of text in the view answering for the controller. */
+export function scrollToText(controller: EditorController, range: TextRange): void {
+  viewOf(controller)?.scrollToText(range);
 }
 
 /** Gives the text box focus back: the view answering for the controller's, else whatever the controller does. */

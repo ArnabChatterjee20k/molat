@@ -14,6 +14,7 @@ declare module "svelte/elements" {
     "molat-toolbar": ElementProps<"molat-toolbar">;
     "molat-bubble-menu": ElementProps<"molat-bubble-menu">;
     "molat-link-popover": ElementProps<"molat-link-popover">;
+    "molat-find-bar": ElementProps<"molat-find-bar">;
     "molat-comment-popover": ElementProps<"molat-comment-popover">;
     "molat-comment-panel": ElementProps<"molat-comment-panel">;
     "molat-slash-menu": ElementProps<"molat-slash-menu">;

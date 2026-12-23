@@ -8,6 +8,7 @@ import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatCommentPanel } from "../comment-panel.ts";
 import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
+import type { MolatFindBar } from "../find-bar.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
@@ -42,11 +43,13 @@ export interface ChromeProps {
 
 /**
  * The toolbar and bubble menu: `link-popover` is the id of the `<molat-link-popover>` their link button opens,
- * and `comment-popover` the id of the `<molat-comment-popover>` their comment button opens.
+ * `comment-popover` the id of the `<molat-comment-popover>` their comment button opens, and `find-bar` the id of the
+ * `<molat-find-bar>` the toolbar's Find button opens.
  */
 export interface LinkingChromeProps extends ChromeProps {
   "link-popover"?: string;
   "comment-popover"?: string;
+  "find-bar"?: string;
 }
 
 /** The comment popover and panel: where the document's comment threads are read and written. */
@@ -85,6 +88,7 @@ export interface MolatElements {
   "molat-toolbar": { element: MolatToolbar; props: LinkingChromeProps; events: {} };
   "molat-bubble-menu": { element: MolatBubbleMenu; props: LinkingChromeProps; events: {} };
   "molat-link-popover": { element: MolatLinkPopover; props: ChromeProps; events: {} };
+  "molat-find-bar": { element: MolatFindBar; props: ChromeProps; events: {} };
   "molat-comment-popover": { element: MolatCommentPopover; props: CommentsProps; events: {} };
   "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };

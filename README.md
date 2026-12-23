@@ -18,7 +18,7 @@ The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.i
 ### How Molat works
 
 - **Its own engine.** `@molat/engine` holds the document model, operations, transactions, undo history and commands. It has no DOM and no framework, so the same code runs in browsers, Node, Bun and workers.
-- **Web components.** The editor UI (`<molat-toolbar>`, `<molat-slash-menu>`, `<molat-bubble-menu>`, `<molat-link-popover>`, `<molat-table-menu>`) is built on [ui-sdk](https://ui-sdk.dev). Custom elements work in plain HTML and inside any framework, so there are no per-framework wrapper packages.
+- **Web components.** The editor UI (`<molat-toolbar>`, `<molat-slash-menu>`, `<molat-bubble-menu>`, `<molat-link-popover>`, `<molat-find-bar>`, `<molat-table-menu>`) is built on [ui-sdk](https://ui-sdk.dev). Custom elements work in plain HTML and inside any framework, so there are no per-framework wrapper packages.
 - **Built for agents.** Every block has a stable ID, every change is a transaction attributed to an actor, and undo is per actor: undoing your own edits leaves what an agent wrote in place.
 - **Collaboration and offline.** Documents sync through Yjs. Edits made offline are kept in IndexedDB and sent when the connection comes back, with one connection shared across tabs.
 - **Your backend or ours.** The editor states what it needs from a backend as a few small contracts in `@molat/backend`. The goal is that you can use `molat-server` (Postgres and any S3-compatible store) or connect your own: Appwrite, a REST API, a server in Go, or nothing at all. `connectBackend` puts any of them behind the editor: see [Connect a backend](#connect-a-backend).

@@ -1,6 +1,6 @@
 # Molat in React, Vue, Svelte, Angular and plain HTML
 
-Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-table-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
+Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-find-bar>`, `<molat-table-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
 
 Every React, Vue and Svelte example below is copied from a test fixture in `packages/elements/test/frameworks/fixtures/`. A test fails if this page and the fixture drift apart.
 
@@ -207,17 +207,18 @@ This example isn't tested in this repo: Angular isn't one of its dependencies.
 
 ```html
 <molat-toolbar link-popover="links"></molat-toolbar>
+<molat-find-bar></molat-find-bar>
 <molat-editor id="notes" aria-label="Notes" value="" doc-change-delay="500"></molat-editor>
 <molat-slash-menu surface="notes"></molat-slash-menu>
 <molat-link-popover id="links"></molat-link-popover>
 <script type="module">
   import "@molat/elements";
   const editor = document.querySelector("molat-editor");
-  for (const element of document.querySelectorAll("molat-toolbar, molat-slash-menu, molat-link-popover")) {
+  for (const element of document.querySelectorAll("molat-toolbar, molat-slash-menu, molat-link-popover, molat-find-bar")) {
     element.controller = editor.controller; // the editor's own, made from its value
   }
   editor.addEventListener("molat-doc-change", (event) => save(event.detail.doc));
 </script>
 ```
 
-A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. The toolbar and bubble menu show their Link button only while the page has a `<molat-link-popover>`. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward. When two `<molat-editor>` elements show the same controller, the one the user last focused places the menus and gets focus back after a toolbar or menu press. Before either has had focus, the element that made the controller (its own editor) answers, and otherwise the newest one does. Both elements show the same document and selection, so the menus act on the same content whichever element answers.
+A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. The toolbar and bubble menu show their Link button only while the page has a `<molat-link-popover>`. In the same way, Mod+F and the toolbar's Find button need a `<molat-find-bar>`, placed right before the editor; without one, Mod+F is the browser's own find. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward. When two `<molat-editor>` elements show the same controller, the one the user last focused places the menus and gets focus back after a toolbar or menu press. Before either has had focus, the element that made the controller (its own editor) answers, and otherwise the newest one does. Both elements show the same document and selection, so the menus act on the same content whichever element answers.
