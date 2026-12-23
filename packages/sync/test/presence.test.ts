@@ -111,12 +111,12 @@ describe("presence and hidden blocks", () => {
     const [a, b] = room([alice, agent]);
     const bindingA = a!.binding;
     bindingA.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "quote", children: [{ id: "i", type: "image", attrs: { src: "i.png" } }] } }]);
-    // A removes q while an offline copy of B adds a paragraph inside it; then A receives that.
+    // A removes q while an offline copy of B adds an empty paragraph inside it; then A receives that.
     const stateA = Y.encodeStateVector(a!.ydoc);
     const offline = new Y.Doc();
     Y.applyUpdate(offline, Y.encodeStateAsUpdate(b!.ydoc));
     const bindingOffline = bindYDoc(offline, { onRemoteTransaction: () => {} });
-    bindingOffline.applyOperations([{ type: "insert_block", parentId: "q", index: 0, block: { id: "n1", type: "paragraph", content: [{ text: "hi" }] } }]);
+    bindingOffline.applyOperations([{ type: "insert_block", parentId: "q", index: 0, block: { id: "n1", type: "paragraph", content: [] } }]);
     bindingA.applyOperations([{ type: "remove_block", blockId: "q" }]);
     Y.applyUpdate(a!.ydoc, Y.encodeStateAsUpdate(offline, stateA));
     b!.presence.setSelection({ kind: "blocks", blockIds: ["n1"] });
