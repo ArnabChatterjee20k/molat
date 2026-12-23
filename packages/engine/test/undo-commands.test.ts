@@ -297,6 +297,17 @@ it.each(["auto", "mapped"] as const)("undoes a paste in time after someone made 
   expect(run()).toBeLessThan(4 * timeBudgetMs());
 }, 60_000);
 
+it.each(ways)("keeps what someone typed in a pasted list after they deleted as much from another item (%s, %s)", (path, sharing) => {
+  const session = new Session(path, sharing, paragraph("a", "one"), paragraph("b", "end"));
+  session.run(ann, "insertContent", { blocks: [list("new", "AA", "BBB")] }, [0, 3]);
+  const [first, second] = session.lineLengths[0] === 3 ? [1, 2] : [0, 1];
+  session.run(ben, "insertText", { text: "x" }, [first!, 2]);
+  session.run(ben, "deleteBackward", undefined, [second!, 2]);
+  session.undo(ann);
+  expect(session.shown).toContain("x");
+  expect(session.shown).not.toMatch(/[AB]/);
+});
+
 describe("undo of a suggested quote that someone else pressed Enter in", () => {
   const [annSuggests, benSuggests] = actors.map((actor) => createSuggestionMode(actor, null));
   const start: readonly Block[] = [paragraph("a", "ab"), paragraph("b", "tail")];

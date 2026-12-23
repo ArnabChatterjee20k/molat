@@ -189,6 +189,7 @@ describe("linear undo and redo (property)", () => {
           [483233787, 16],
           [814952453, 23],
           [1379245753, 25],
+          [-2111769045, 20], // text put in one line of an inserted list, and as much taken out of another (#741)
           [-754973703, 15], // a list that moved a line above an empty one, typed in since (#741)
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
           [1251397349, 14], // text put back where a later edit typed, after a merge's join point moved it (#647)
