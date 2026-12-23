@@ -5,7 +5,8 @@ import { createMolatBackend } from "@molat/backend-molat";
 import "@molat/elements";
 import type { Doc } from "@molat/engine";
 import { createAppwriteBackend } from "@molat/example-backend-appwrite";
-import { openPage, type DocumentPage } from "@molat/example-backend-editor";
+import { openPage } from "@molat/example-backend-editor";
+import { openGitHubPage, type GitHubPage } from "@molat/example-backend-github";
 import { createRestDocumentStore } from "@molat/example-backend-rest";
 import { createSsePresenceChannel, createSseUpdateChannel } from "@molat/example-backend-rest-sse";
 import type { InputMode } from "@molat/view";
@@ -27,7 +28,7 @@ const identity: Identity = { actor: { kind: "user", id: user }, token: async () 
 const starter: Doc = { blocks: [{ id: "start", type: "paragraph", content: [{ text: "Start" }] }] };
 
 const byId = (id: string): HTMLElement => document.getElementById(id)!;
-const page: DocumentPage = {
+const page: GitHubPage = {
   editor: document.querySelector("molat-editor")!,
   toolbar: document.querySelector("molat-toolbar")!,
   syncStatus: document.querySelector("molat-sync-status")!,
@@ -37,6 +38,7 @@ const page: DocumentPage = {
   conflictText: byId("conflict-text"),
   openTheirs: byId("open-theirs"),
   replaceTheirs: byId("replace-theirs"),
+  history: document.querySelector("molat-history-panel")!,
 };
 
 function backendOf(kind: string): Backend {
@@ -59,9 +61,27 @@ function backendOf(kind: string): Backend {
   return { identity };
 }
 
+/** A file of ?owner= and ?repo=, on ?branch= (main) below ?folder=. With ?endpoint=, a test's GitHub answers instead of api.github.com. */
+function openRepository(): ReturnType<typeof openGitHubPage> {
+  const endpoint = query.get("endpoint");
+  const token = sessionStorage.getItem("credential") ?? prompt("A GitHub token with Contents read and write on this repository. It stays in this tab.") ?? "";
+  sessionStorage.setItem("credential", token);
+  const repository = {
+    owner: query.get("owner")!,
+    repo: query.get("repo")!,
+    branch: query.get("branch") ?? "main",
+    folder: query.get("folder") ?? "",
+    token,
+    actor: identity.actor,
+    ...(endpoint ? { fetch: (url: unknown, init?: RequestInit) => fetch(String(url).replace("https://api.github.com", endpoint), init) } : {}),
+  };
+  return openGitHubPage(repository, documentId, page, { starter, ...(endpoint ? { saveAfterMs: 200 } : {}) });
+}
+
 page.editor.viewOptions = { input };
 document.getElementById("backend")!.textContent = kind;
-openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 }).then(
+const opening = kind === "github" ? openRepository() : openPage(backendOf(kind), documentId, page, { starter, saveAfterMs: 200 });
+opening.then(
   (opened) => void (window.closeDocument = () => opened.close()),
   (error: unknown) => void (page.status.textContent = `error: ${error instanceof Error ? error.message : String(error)}`),
 );

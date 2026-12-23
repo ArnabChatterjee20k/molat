@@ -3,8 +3,9 @@ import type { Browser, Page } from "@playwright/test";
 import { createRestServer } from "@molat/example-backend-rest/server";
 import { createSyncServer } from "@molat/example-backend-rest-sse/server";
 import { startProject } from "../../../examples/backends/appwrite/test/project.ts";
+import { gitHubWithVault } from "../../../examples/backends/github/test/vault.ts";
 import { startServer } from "../../../packages/backend-molat/test/molat-server.ts";
-import { serveSameOrigin, type SameOrigin } from "./backend-servers.ts";
+import { createGitHubServer, serveSameOrigin, type SameOrigin } from "./backend-servers.ts";
 import { expect, test } from "./fixtures.ts";
 
 const userOf = (token: string): string | undefined => /^token:(\w+)$/.exec(token)?.[1];
@@ -221,6 +222,45 @@ test.describe("plain REST, save and load only", () => {
     await expect(blocks(ada)).toHaveText(["Start together Grace's"]);
     for (const page of [ada, grace, draft]) await page.context().close();
   });
+});
+
+test("GitHub: a vault file is edited, each save is a commit in the history, and an old version is restored", async ({ browser, baseURL, inputMode }) => {
+  const github = gitHubWithVault();
+  const site = await serveSameOrigin(baseURL!, () => createGitHubServer(github));
+  try {
+    const { owner, repo, token } = github;
+    const url = (user: string) => `${site.origin}/backends.html?${new URLSearchParams({ backend: "github", endpoint: "/molat", owner, repo, folder: "vault", doc: "Welcome", user, input: inputMode })}`;
+    const versions = (page: Page) => page.locator("molat-history-panel .molat-history-subject");
+    const ada = await openAs(browser, url("ada"), token);
+    await expect(blocks(ada).first()).toHaveText("Welcome");
+    await expect(versions(ada)).toHaveText(["Add Welcome.md"]);
+
+    await type(ada, " Ada");
+    await expect(status(ada)).toHaveText("saved");
+    await expect(versions(ada)).toHaveText(["Add block ids to Welcome", "Add Welcome.md"]);
+    expect(github.commits[0]!.authorName).toBe("ada");
+
+    await ada.getByRole("button", { name: /^Restore the version from/ }).last().click();
+    await ada.getByRole("alertdialog").getByRole("button", { name: "Restore" }).click();
+    await expect(versions(ada)).toHaveText([/^Restore Welcome to /, "Add block ids to Welcome", "Add Welcome.md"]);
+    await expect(blocks(ada).first()).toHaveText("Welcome");
+
+    // Someone pushes while the page is open: their version stays, and hers is kept as a draft in the folder.
+    github.commitFile("vault/Welcome.md", "# Pushed\n", "Push");
+    await type(ada, " again");
+    await expect(ada.locator("#conflict")).toBeVisible();
+    expect(new TextDecoder().decode(github.files.get("vault/Welcome.md"))).toBe("# Pushed\n");
+    const draft = [...github.files.keys()].find((path) => path.startsWith("vault/draft-"))!;
+    expect(new TextDecoder().decode(github.files.get(draft))).toContain("Welcome again");
+
+    github.access = { permissions: { pull: true, push: false } };
+    const reader = await openAs(browser, url("reader"), token);
+    await expect(blocks(reader)).toHaveText(["Pushed"]);
+    await expect(textbox(reader)).toHaveAttribute("aria-readonly", "true");
+    for (const page of [ada, reader]) await page.context().close();
+  } finally {
+    await site.close();
+  }
 });
 
 test("local only: two tabs share the document and it is there again later, with no server asked", async ({ context, inputMode }) => {

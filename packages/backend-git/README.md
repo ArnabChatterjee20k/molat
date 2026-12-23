@@ -44,10 +44,10 @@ An id can't leave the workspace or pass a symbolic link, and a path component ca
 
 ## GitHub mode
 
-`createGitHubStore` is the same store over the GitHub REST API, for a repository you don't have a clone of (a server, a worker, a browser). It uses the global `fetch` (or the one you pass) and needs no other dependency.
+`createGitHubStore` is the same store over the GitHub REST API, for a repository you don't have a clone of (a server, a worker, a browser). It uses the global `fetch` (or the one you pass) and needs no other dependency. Import it from `@molat/backend-git/github`: the package root also holds the local store, which needs Node.
 
 ```ts
-import { createGitHubStore } from "@molat/backend-git";
+import { createGitHubStore } from "@molat/backend-git/github";
 
 const store = createGitHubStore({
   owner: "acme",
@@ -64,10 +64,11 @@ const store = createGitHubStore({
 - **Merging outside edits.** With `mergeOutsideEdits: true` (and `blockConflicts`), a save on a stale version merges block by block, inside lists and tables too, exactly as the local store does, and the caller must adopt `merge.doc`. The base text is the blob the version names: from the store's last 32 loaded or saved files, else one `GET /git/blobs/{version}` (same size, base64 and blob-id checks as a file). When that blob isn't there (404, 422), is over `maxFileBytes`, or has no block ids, the save is a `conflict`. The merged file is written with the current blob id, so GitHub still refuses it (409) if the file moved again. `restore` never merges.
 - **One commit per save**, on the branch, with the actor as the commit author and the same `Molat-Actor`, `Model` and `Run-Id` trailers as the local store. The committer is the token's owner (GitHub signs those commits when the token is an App's); setting a different committer would turn that off.
 - **History.** `listHistory` reads the commits API for the file (at most 100 entries), `loadAt` reads the file at a commit, and `restore` saves an old version as a new commit on the current version. `listDocuments` lists the Markdown files in `folder` from the branch's file tree.
+- **Read-only.** A load asks `GET /repos/{owner}/{repo}` for the access, at most once a minute. `isReadOnly` is true when the repository is archived, or its `permissions` say the token's user can pull but not push. For an app's installation token (`ghs_…`) the permissions are ignored, because they describe a user. They also don't show what a token was granted, so a save refused with 403 makes loads read-only for a minute. When the access can't be read, the document is editable.
 - **Errors.** 401 is `unauthorized`; 403 is `forbidden`, except when GitHub says the rate limit was reached (`x-ratelimit-remaining: 0`, `retry-after`, or a rate-limit message), which is `rate-limited` with `retryAfterMs` from `retry-after` or `x-ratelimit-reset` (at most an hour; 60 s when GitHub gives no hint), as is every 429. 404 is `not-found` for a save, and `null` for a load, after a second request confirms the branch exists (a missing file and a missing repository are both 404). 409 is `conflict` only when the file's version changed; when a 409 comes back and the file is still the version the save sent (the branch moved because of a commit to another file), the save is `unavailable` with a 500 ms `retryAfterMs` and the caller saves again (the store doesn't retry itself). Saves of one store instance run one at a time. A missing-file load asks the branch each time, so a deleted branch is `not-found`. Branch names with a part starting with `.` or ending in `.lock` are refused. 413 `too-large`, 5xx `unavailable`, a connection that fails or times out `offline`, and any other 4xx `invalid`. Messages hold the status only, never the server's text or the token.
 - **The token** goes only in the `Authorization` header, only to the API's own origin (`https://api.github.com`, or `apiBaseUrl` for GitHub Enterprise Server, which must be https). Redirects are followed only within that origin, at most 3 times, and a write is repeated only for 307 and 308.
 - **Answers are untrusted.** Each is read up to `limits.maxResponseBytes` (8 MiB) and cut off as soon as it is longer, JSON nesting is capped before parsing, file content must be strict base64 of the size the API reports, and its Git blob id must match the id reported. Every request has a deadline (`limits.requestTimeoutMs`).
 
 Tests run the conformance kit against an in-memory fake of the endpoints at the HTTP level (`test/github-fake.ts`).
 
-Not in GitHub mode yet: `isReadOnly` for a token without write access (a save is `forbidden`), branches and pull requests, and a list of every file's total size (the workspace file and byte caps of the local store don't apply; GitHub's own limits do).
+Not in GitHub mode yet: branches and pull requests, and a list of every file's total size (the workspace file and byte caps of the local store don't apply; GitHub's own limits do).
