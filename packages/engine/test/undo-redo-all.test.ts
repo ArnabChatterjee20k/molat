@@ -400,6 +400,30 @@ describe("changes that were taken back", () => {
     expect(linesOf(session.state).map(textOf)).toEqual(["Call the bank"]);
   });
 
+  it.each([
+    { name: "before what Ann typed ends", start: "Buy milk today", bens: [4, 9], typed: "Please ", at: 0, anns: [0, 11], texts: ["today", "milk today", "Please Buy milk today", "Buy milk today"] },
+    { name: "right after what Ann deleted", start: "Buy tea today", bens: [7, 13], typed: "green ", at: 4, anns: [4, 13], texts: ["Buy ", "Buy  today", "Buy green tea today", "Buy tea today"] },
+  ])("takes typing back after someone's deletion came back $name", ({ start, bens, typed, at, anns, texts }) => {
+    for (const path of ["auto", "mapped", "shortened"] as const) {
+      const session = new Session([paragraph("p", start)]);
+      const said: string[] = [];
+      session.caret(ben, "p", bens[0]!, bens[1]!);
+      session.run(ben, "deleteBackward", undefined, 1000);
+      session.caret(ann, "p", at);
+      session.run(ann, "insertText", { text: typed }, 1000);
+      session.caret(ann, "p", anns[0]!, anns[1]!);
+      session.run(ann, "deleteBackward", undefined, 1000);
+      said.push(textOf(linesOf(session.state)[0]!));
+      for (const who of [ben, ann, ann]) {
+        const result = replay(session.state, who, "undo", { time: (session.time += 1000) }, path);
+        if (!result.ok) throw new Error(result.error.message);
+        session.state = result.value.state;
+        said.push(textOf(linesOf(session.state)[0]!));
+      }
+      expect(said, path).toEqual(texts);
+    }
+  });
+
   it("gives what mapping around everything gives, or a refusal, with ordinary words", () => {
     const words = ["Write ", "the ", "report ", "please ", "Friday "];
     const step = fc.record({ who: fc.constantFrom(ann, ben), what: fc.constantFrom("undo", "undo", "redo", "redo", "type", "type", "type", "enter", "join", "cut"), line: fc.nat(), from: fc.nat(), to: fc.nat(), word: fc.constantFrom(...words) });

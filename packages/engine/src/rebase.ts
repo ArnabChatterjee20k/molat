@@ -989,6 +989,29 @@ function textHeld(start: TextPos, end: TextPos, blockId: BlockId, offset: number
   return pieces.map(([from, to]) => ({ start: seamPos(start, blockId, from!, 1), end: seamPos(end, blockId, to!, -1) }));
 }
 
+function isEmptyRange({ start, end }: Range): boolean {
+  return start.gone || end.gone || (start.blockId === end.blockId && start.offset >= end.offset);
+}
+
+/** Whether text of the range comes back with this link, not only text that was right next to it. */
+function waitsFor({ start, end }: Range, { mirror }: ChainLink): boolean {
+  if (mirror === undefined) return false;
+  const waits = (r: Recovery): r is Extract<Recovery, { kind: "inline" }> => r.kind === "inline" && r.link === mirror;
+  const first = start.recoveries.find(waits);
+  const last = end.recoveries.find(waits);
+  return (first !== undefined || last !== undefined) && (first?.delta ?? 0) < (last?.delta ?? first!.length);
+}
+
+/** Brings the edges of a range together where its own text comes back, when other text came between them. */
+function closeRange({ start, end }: Range): void {
+  const from = start.offset;
+  const to = end.offset;
+  start.offset = end.offset = from;
+  for (const { recoveries } of [start, end]) for (const r of recoveries) {
+    if (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === start.blockId && r.at.offset >= from && r.at.offset <= to) start.offset = end.offset = r.at.offset;
+  }
+}
+
 /** Whether two ranges share text. */
 function overlaps(a: Range, b: Range): boolean {
   if (a.start.gone || a.end.gone || a.start.blockId !== b.start.blockId || a.end.blockId !== b.end.blockId) return false;
@@ -1288,7 +1311,12 @@ class Tracked {
     else for (const pos of this.texts) mapText(pos, link);
     if (this.ranges.length) {
       const back = link.mirror === undefined ? [] : this.ranges.flatMap((range) => textLeftBehind(range, link));
-      this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
+      this.ranges = this.ranges.flatMap((range) => {
+        const staysEmpty = link.applied.op.type === "insert_inline" && isEmptyRange(range) && !waitsFor(range, link);
+        const pieces = mapRange(range, link);
+        if (staysEmpty) for (const piece of pieces) if (!isEmptyRange(piece)) closeRange(piece);
+        return pieces;
+      });
       for (const part of back) {
         spendWork(this.ranges.length);
         if (!this.ranges.some((range) => overlaps(range, part))) this.ranges.push(part);
