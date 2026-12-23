@@ -17,6 +17,7 @@ we check both. Tracking issue: #93.
 | `<molat-link-popover>` | `dialog` named "Link"; the field is named "Link address" | A refused address sets `aria-invalid` and `aria-describedby` on the field (announcement: #207). | ui-sdk `ui-popover` |
 | `<molat-slash-menu>` | `listbox` named "Blocks" of `option`s | The text box keeps its `textbox` role, gets `aria-haspopup="listbox"` and, while open, `aria-controls` the list; after an arrow key `aria-activedescendant` names the highlighted option. Counts are read from a polite status. | ui-sdk `ui-trigger-menu` |
 | `<molat-emoji-menu>` | `listbox` named "Emoji" of `option`s named by the emoji's name | As the slash menu. When both follow one text box, `aria-controls` names the list of the one that is open. Enter and Tab stay the editor's when nothing matches. | ui-sdk `ui-trigger-menu` |
+| `<molat-mention-menu>` | `listbox` named "People" of `option`s named by the person's name | As the emoji menu. Pictures are decorative. | ui-sdk `ui-trigger-menu` |
 | Slash menu value prompt | `dialog` named after the entry (such as "Image"); the field is named after what it asks for | Errors use `role="alert"` and `aria-describedby`. | `<molat-slash-menu>`, ui-sdk `ui-popover` |
 | Tables (`@molat/view`) | Native `table` with `caption`; header cells are `th`, with `scope="col"` in a header row and `scope="row"` in a header column | Merged cells carry `colspan`/`rowspan`. An empty slot (left by two people inserting a row and a column at once) is an empty, non-editable cell. Selected cells are marked `.molat-selected`. | `mountView`, `renderReadOnly` |
 | `<molat-presentation>` | `dialog` named "Presentation"; each slide a `group` with `aria-roledescription="slide"` | The slide position ("Slide 2 of 4: Title") is read from a polite status. | `<molat-presentation>` |
@@ -79,6 +80,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | ```` ``` ```` | Code block |
 | `/` | Opens the slash menu |
+| `@` | Opens the list of people (when the page has a mention menu with `people` for this editor) |
 | `:` and two letters | Opens the emoji menu (when the page has one for this editor); `:name:` written in full becomes the emoji |
 
 A click on a to-do item's box ticks it too, and leaves the focus and the caret where they are. The boxes are named

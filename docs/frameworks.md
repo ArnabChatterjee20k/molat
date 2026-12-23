@@ -1,6 +1,6 @@
 # Molat in React, Vue, Svelte, Angular and plain HTML
 
-Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-emoji-menu>`, `<molat-link-popover>`, `<molat-table-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
+Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-emoji-menu>`, `<molat-mention-menu>`, `<molat-link-popover>`, `<molat-table-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
 
 Every React, Vue and Svelte example below is copied from a test fixture in `packages/elements/test/frameworks/fixtures/`. A test fails if this page and the fixture drift apart.
 
@@ -215,6 +215,31 @@ Add `<molat-emoji-menu>` beside the slash menu, with the same `surface` and `con
 Typing `:` and at least two letters at the start of a word lists the emoji whose name or keywords match; the arrow keys and Enter (or Tab, or a click) put one in place of what was typed, and one undo brings that back. A name written in full with both colons, such as `:tada:` or `:+1:`, becomes its emoji at once. `:)`, `10:30`, `http://` and `a:b` are left alone, and nothing happens in code. While the page has this menu, the slash menu also lists "Emoji", which opens it.
 
 An emoji is plain text in the document, so every format and older client reads it. The list of about 1,400 emoji is a separate chunk that loads the first time the menu opens. Names are in English.
+
+## Mention menu
+
+`<molat-mention-menu>` lists people when someone types `@` at the start of a word. Set `people` from your code; until then the menu never opens and the slash menu doesn't offer it.
+
+```ts
+const mentions = document.querySelector("molat-mention-menu")!;
+mentions.controller = controller;
+mentions.surface = "notes";
+
+// Everyone, when the list is short.
+mentions.people = [{ id: "u1", label: "Ada Lovelace", description: "Engineering", avatar: "/ada.png" }];
+
+// Or a lookup, called with what was typed after the "@".
+mentions.people = async (query, { signal }) => {
+  const response = await fetch(`/people?q=${encodeURIComponent(query)}`, { signal });
+  return response.json();
+};
+```
+
+A list is searched by name and description, without case or accents. A function is called at once when the menu opens and then whenever typing pauses; `signal` is aborted when its answer is no longer wanted, and a late answer is dropped. The menu says so while it waits, when no one matches and when the lookup fails. At most 20 people are listed.
+
+Choosing someone puts a `mention` atom, `{ id, label }`, and a space in place of what was typed. Only the id and the name are kept in the document, so a mention keeps the name it was written with when the person is renamed. Names are shown as text, and a picture whose address isn't safe is left out. Style mentions with `--molat-mention-color` and `--molat-mention-background`.
+
+The menu only writes the mention. Telling the person is up to your app.
 
 ## Plain HTML
 

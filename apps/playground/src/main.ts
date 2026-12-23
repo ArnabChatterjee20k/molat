@@ -8,7 +8,7 @@ import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
 import type { CommentStore } from "@molat/backend";
 import { createMolatAssetStore } from "@molat/backend-molat";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
-import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource } from "@molat/elements";
+import { startStreamSession, type MolatEditor, type MolatMentionMenu, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type Person, type SyncStatusSource } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import type { InputMode } from "@molat/view";
@@ -73,6 +73,25 @@ const documentId = "playground-welcome";
 const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
 const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
 
+/** A made-up picture: a plain square of one color, so nothing is loaded from elsewhere. */
+function picture(color: string): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 8;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = color;
+  context.fillRect(0, 0, 8, 8);
+  return canvas.toDataURL("image/png");
+}
+
+/** The people "@" offers in both panes. */
+const samplePeople: readonly Person[] = [
+  { id: "ana", label: "Ana Pereira", description: "Design" },
+  { id: "ben", label: "Ben Okafor", description: "Engineering" },
+  { id: "chitra", label: "Chitra Nair", description: "Product", avatar: picture("#7c5cff") },
+  { id: "jose", label: "José Martín", description: "Support" },
+  { id: "mei", label: "Mei Lin", description: "Engineering", avatar: picture("#12a37f") },
+];
+
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
@@ -85,9 +104,11 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
   element.assets = assets;
   element.documentId = documentId;
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;
   }
+  // Typing "@" lists these people. An app would pass a function that asks its server instead.
+  pane.querySelector<MolatMentionMenu>("molat-mention-menu")!.people = samplePeople;
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).
   pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
   for (const control of pane.querySelectorAll<MolatCommentPopover | MolatCommentPanel>("molat-comment-popover, molat-comment-panel")) {

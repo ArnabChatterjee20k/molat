@@ -47,7 +47,7 @@
     </header>
     <p class="intro">
       Two editors on one document. Each keeps its own Yjs copy, and the copies send each other every change, as two people would through a server.
-      Select text for the bubble menu, press <kbd>Ctrl/⌘ Alt M</kbd> on it to comment, type <kbd>/</kbd> for blocks and <kbd>:</kbd> for emoji, and undo with <kbd>Ctrl/⌘ Z</kbd>: each pane undoes only its own edits.
+      Select text for the bubble menu, press <kbd>Ctrl/⌘ Alt M</kbd> on it to comment, type <kbd>/</kbd> for blocks, <kbd>:</kbd> for emoji and <kbd>@</kbd> to mention someone, and undo with <kbd>Ctrl/⌘ Z</kbd>: each pane undoes only its own edits.
       <em>Go offline</em> cuts Ana's connection: each copy keeps its edits to itself, her comment replies wait, and the two merge when she is back online.
       Uploading an image needs molat-server, which the copy on the website doesn't have. With the server running and <code>#token=&lt;token for playground-welcome&gt;</code> in the address, an image chosen from the Image popover or pasted is uploaded to the server and inserted.
     </p>
@@ -69,6 +69,7 @@
         <molat-bubble-menu link-popover="pane-a-links" comment-popover="pane-a-comments"></molat-bubble-menu>
         <molat-slash-menu surface="pane-a"></molat-slash-menu>
         <molat-emoji-menu surface="pane-a"></molat-emoji-menu>
+        <molat-mention-menu surface="pane-a"></molat-mention-menu>
         <molat-table-menu></molat-table-menu>
         <molat-link-popover id="pane-a-links"></molat-link-popover>
         <molat-comment-popover id="pane-a-comments"></molat-comment-popover>
@@ -82,6 +83,7 @@
         <molat-bubble-menu link-popover="pane-b-links" comment-popover="pane-b-comments"></molat-bubble-menu>
         <molat-slash-menu surface="pane-b"></molat-slash-menu>
         <molat-emoji-menu surface="pane-b"></molat-emoji-menu>
+        <molat-mention-menu surface="pane-b"></molat-mention-menu>
         <molat-table-menu></molat-table-menu>
         <molat-link-popover id="pane-b-links"></molat-link-popover>
         <molat-comment-popover id="pane-b-comments"></molat-comment-popover>
