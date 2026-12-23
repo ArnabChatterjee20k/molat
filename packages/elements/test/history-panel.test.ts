@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { BackendError } from "@molat/backend";
+import type { Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
 import { HISTORY_RESTORE_EVENT, MAX_LISTED_VERSIONS, type DocumentHistory, type HistoryEntry, type HistoryRestoreDetail, type MolatHistoryPanel } from "../src/index.ts";
@@ -244,5 +245,80 @@ describe("<molat-history-panel>", () => {
     await settled();
     expect(history.listed).toHaveLength(2);
     expect(textOf(rows(panel)[0]!, ".molat-history-subject")).toBe("Edited in Obsidian");
+  });
+
+  describe("what a version changed", () => {
+    const text = (value: string): Doc => ({ blocks: [{ id: "a", type: "paragraph", content: [{ text: value }] }] });
+    /** A store that can also read a past version. */
+    class ReadableHistory extends FakeHistory {
+      docs = new Map<string, Doc>([[commit(1), text("one")], [commit(2), text("one two")], [commit(3), text("one two <b>three</b>")]]);
+      loaded: string[] = [];
+      loadFailure: unknown = null;
+      async loadAt(_documentId: string, wanted: string): Promise<{ readonly doc: Doc } | null> {
+        this.loaded.push(wanted);
+        if (this.loadFailure) throw this.loadFailure;
+        const doc = this.docs.get(wanted);
+        return doc ? { doc } : null;
+      }
+    }
+    const button = (row: HTMLElement) => row.querySelector<HTMLButtonElement>(".molat-history-changes-button")!;
+    const changes = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>(".molat-history-change")].map((change) => change.innerHTML.replace(/<\/?span[^>]*>/g, "|"));
+    const message = (row: HTMLElement) => textOf(row, ".molat-history-changes-status");
+    async function press(row: HTMLElement): Promise<void> {
+      button(row).click();
+      await settled();
+    }
+
+    test("Changes compares a version with the one before it, once, and shows its text as text", async () => {
+      const history = new ReadableHistory();
+      const [newest, , first] = rows(await mountPanel(history));
+      expect(button(newest!).getAttribute("aria-label")).toMatch(/^Changes in the version from /);
+      await press(newest!);
+      expect(button(newest!).getAttribute("aria-expanded")).toBe("true");
+      expect(history.loaded).toEqual([commit(2), commit(3)]);
+      expect(changes(newest!)).toEqual(["|Changed Text||one two<ins> &lt;b&gt;three&lt;/b&gt;</ins>|"]);
+      await press(newest!);
+      await press(newest!);
+      expect(history.loaded).toHaveLength(2);
+
+      await press(first!);
+      expect(changes(first!)).toEqual(["|Added Text||<ins>one</ins>|"]);
+    });
+
+    test("a store that can't read past versions has no Changes button", async () => {
+      expect(button(rows(await mountPanel(new FakeHistory()))[0]!)).toBeNull();
+    });
+
+    test("a failure says so, and opening it again tries again", async () => {
+      const history = new ReadableHistory();
+      history.loadFailure = new BackendError("offline", "away");
+      const [newest] = rows(await mountPanel(history));
+      await press(newest!);
+      expect(message(newest!)).toMatch(/^The changes can't be loaded right now/);
+      history.loadFailure = null;
+      await press(newest!);
+      await press(newest!);
+      expect(message(newest!)).toBe("");
+      expect(changes(newest!)).toHaveLength(1);
+    });
+
+    test("says when nothing visible changed, the document was deleted, or there is nothing listed to compare with", async () => {
+      const history = new ReadableHistory();
+      history.docs.set(commit(3), text("one two"));
+      history.docs.delete(commit(2));
+      const [newest, middle] = rows(await mountPanel(history));
+      await press(middle!);
+      expect(message(middle!)).toBe("The document was deleted in this version.");
+      history.docs.set(commit(2), text("one two"));
+      await press(newest!);
+      expect(message(newest!)).toBe("No visible changes.");
+
+      const full = new ReadableHistory();
+      full.entries = Array.from({ length: MAX_LISTED_VERSIONS }, (_, n) => entry(n + 1, `v${n}`));
+      const oldest = rows(await mountPanel(full)).at(-1)!;
+      await press(oldest);
+      expect(message(oldest)).toMatch(/^This is the oldest version listed/);
+      expect(full.loaded).toEqual([]);
+    });
   });
 });

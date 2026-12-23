@@ -491,7 +491,7 @@ molat-toolbar .molat-bar {
 
 .molat-history-connector {
   grid-column: 1;
-  grid-row: 2 / span 2;
+  grid-row: 2 / span 3;
   justify-self: center;
   width: 1px;
   background: var(--molat-border);
@@ -524,6 +524,55 @@ molat-toolbar .molat-bar {
   grid-column: 3;
   grid-row: 1 / span 3;
   align-self: start;
+}
+
+.molat-history-changes {
+  grid-column: 2 / -1;
+  grid-row: 4;
+  min-width: 0;
+}
+
+.molat-history-changes-button {
+  margin-left: -8px;
+  color: var(--molat-text-muted);
+}
+
+.molat-history-changes-status {
+  margin: 4px 0;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+}
+
+.molat-history-changes-status:empty {
+  display: none;
+}
+
+.molat-history-changes-list {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.molat-history-change-label {
+  display: block;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+}
+
+.molat-history-change-text {
+  overflow-wrap: anywhere;
+}
+
+.molat-history-change-text del {
+  color: var(--molat-deletion-color);
+  background: var(--molat-deletion-background);
+}
+
+.molat-history-change-text ins {
+  color: var(--molat-insertion-color);
+  background: var(--molat-insertion-background);
 }
 
 .molat-history-backdrop {

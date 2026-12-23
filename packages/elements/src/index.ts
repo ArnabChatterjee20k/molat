@@ -8,6 +8,7 @@ export { MolatCommentPopover } from "./comment-popover.ts";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatHistoryPanel, HISTORY_RESTORE_EVENT, MAX_LISTED_VERSIONS, type DocumentHistory, type HistoryEntry, type HistoryRestoreDetail } from "./history-panel.ts";
+export { versionChanges, MAX_LISTED_CHANGES, type VersionChange, type VersionChangeKind, type VersionChanges } from "./version-changes.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
 export { MolatPresentation, type MolatPresentationEventMap, type SlideChangeDetail, type SlideNavigation } from "./presentation.ts";
 export { MolatPresenter, formatElapsed, type AudienceState } from "./presenter.ts";
