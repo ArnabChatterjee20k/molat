@@ -1552,6 +1552,9 @@ molat-editor figure img {
 .molat-slide-body img {
   max-width: 100%;
   max-height: 70cqh;
+  /* A crowded slide lays its content out wider while the height stays capped. */
+  object-fit: contain;
+  object-position: left top;
 }
 
 /* A slide that is only an image shows it as large as the frame allows. */
