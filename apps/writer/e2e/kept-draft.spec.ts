@@ -29,10 +29,11 @@ test("a reload keeps the draft, the person's own words and the check's suggestio
   await reload(page);
   await expect(surface(page).locator('[data-block-id="notes"]')).toHaveText("My notes: call Ana");
   expect(await page.evaluate(() => JSON.stringify(window.molatWriter.controller.doc))).toBe(before);
-  await expect(page.locator("#kinds")).toContainText("Grammar (2)");
+  await expect(page.getByRole("list", { name: "By kind" })).toContainText("Grammar (2)");
   await surface(page).locator("ins", { hasText: /^use$/ }).hover();
   const card = page.locator(".molat-suggestion-card-content");
-  await expect(card).toContainText("Clearer: The plain word is easier to read.");
+  await expect(card.locator(".molat-suggestion-kind")).toHaveText("Clearer");
+  await expect(card).toContainText("The plain word is easier to read.");
   await expect(card.getByRole("button", { name: /keep/ })).toBeVisible();
 });
 
