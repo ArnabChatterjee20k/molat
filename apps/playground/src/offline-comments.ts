@@ -1,6 +1,6 @@
 // One person's comments in the demo, usable while their connection is cut: threads stay readable, and
 // replies and resolving wait here, in order, until the connection is back.
-import { BackendError, commentLimits, type Comment, type CommentAnchor, type CommentStore, type CommentThread } from "@molat/backend";
+import { BackendError, commentLimits, isBackendError, type Comment, type CommentAnchor, type CommentStore, type CommentThread } from "@molat/backend";
 import type { Actor } from "@molat/engine";
 
 /** What the store needs to know about the connection: `CopyConnection` is one. */
@@ -82,10 +82,10 @@ export class OfflineComments implements CommentStore {
 
   async create(documentId: string, anchor: CommentAnchor, body: string): Promise<CommentThread> {
     // Refused as asked: a thread asked for offline isn't started when the connection returns.
-    if (!this.#connection.isOnline) throw needsConnection();
+    if (!this.#connection.isOnline) throw needsConnection("a new thread");
     return this.#reach<CommentThread>(
       () => {
-        throw needsConnection();
+        throw needsConnection("a new thread");
       },
       () => this.#write(() => this.#server.create(documentId, anchor, body)),
     );
@@ -111,6 +111,18 @@ export class OfflineComments implements CommentStore {
     return this.#reach<void>(
       (kept) => this.#wait(kept, { threadId, change: (thread) => ({ ...thread, isResolved }), send }),
       () => this.#write(send),
+    );
+  }
+
+  /** Deleting needs the connection, so nobody is told a thread is gone while others still answer it. */
+  async delete(threadId: string, isDeleted: boolean): Promise<void> {
+    const needed = () => needsConnection("deleting a thread");
+    if (!this.#connection.isOnline) throw needed();
+    return this.#reach<void>(
+      () => {
+        throw needed();
+      },
+      () => this.#write(async () => this.#server.delete?.(threadId, isDeleted)),
     );
   }
 
@@ -169,10 +181,14 @@ export class OfflineComments implements CommentStore {
     return threads;
   }
 
-  /** Sends what waits, in order. Nothing here is refused later: bodies were checked, and the demo never deletes a thread. */
+  /** Sends what waits, in order. Bodies were checked, so only a thread deleted meanwhile refuses: what was for it is dropped. */
   async #send(): Promise<void> {
     while (this.#waiting.length > 0 && this.#connection.isOnline) {
-      await this.#waiting[0]!.send();
+      try {
+        await this.#waiting[0]!.send();
+      } catch (error) {
+        if (!isBackendError(error) || error.kind !== "not-found") throw error;
+      }
       this.#waiting.shift();
       this.#notifyCount();
     }
@@ -189,8 +205,8 @@ export class OfflineComments implements CommentStore {
   }
 }
 
-function needsConnection(): BackendError {
-  return new BackendError("offline", "a new thread needs the connection");
+function needsConnection(what: string): BackendError {
+  return new BackendError("offline", `${what} needs the connection`);
 }
 
 /** Makes a waiting change in its thread. Returns false when the thread isn't among `threads`. */

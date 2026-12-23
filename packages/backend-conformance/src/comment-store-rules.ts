@@ -1,7 +1,7 @@
 // The CommentStore rules from docs/backend/optional-stores.md, as checks. Experimental, like the store.
 import { commentLimits, isAnchorId, type CommentAnchor, type CommentStore, type CommentThread } from "@molat/backend";
 import { canOpen, type CommentStoreSubject, type Rule, type RuleContext } from "./subject.ts";
-import { describe, expectBackendError, expectHiddenOrRefused, expectThat, succeeds } from "./support.ts";
+import { describe, expectBackendError, expectHiddenOrRefused, expectThat, skipRule, succeeds } from "./support.ts";
 
 type CommentRule = Rule<CommentStoreSubject>;
 
@@ -104,6 +104,42 @@ const repliesAndResolves: CommentRule = {
   },
 };
 
+const deletesAndRestores: CommentRule = {
+  id: "deletes-and-restores",
+  title: "delete takes a thread out of get and list, refuses replies to it, and brings it back as it was; twice is no error; a thread that never was is not-found",
+  async check(subject, context) {
+    const store = await subject.open("editor");
+    if (!store.delete) skipRule("the store has no delete");
+    const remove = (threadId: string, isDeleted: boolean) => store.delete!(threadId, isDeleted);
+    const documentId = context.documentId();
+    const thread = await threadOf(store, documentId, "first", context);
+    const other = await threadOf(store, documentId, "other", context);
+    await succeeds(store.reply(thread.id, "second"), "reply", context.timeoutMs);
+    await succeeds(store.resolve(thread.id, true), "resolve", context.timeoutMs);
+    const before = (await succeeds(store.get(thread.id), "get", context.timeoutMs))!;
+
+    await succeeds(remove(thread.id, true), "delete", context.timeoutMs);
+    expectThat((await succeeds(store.get(thread.id), "get of a deleted thread", context.timeoutMs)) === null, "get still returns a deleted thread");
+    const left = await succeeds(store.list(documentId), "list", context.timeoutMs);
+    expectThat(left.length === 1 && left[0]!.id === other.id, `list returned ${left.length} thread(s) after one of two was deleted`);
+    await expectBackendError(store.reply(thread.id, "late"), "not-found", "reply to a deleted thread", context.timeoutMs);
+    await expectBackendError(store.resolve(thread.id, false), "not-found", "resolve of a deleted thread", context.timeoutMs);
+    // Asked again when the first answer got lost.
+    await succeeds(remove(thread.id, true), "a second delete", context.timeoutMs);
+
+    await succeeds(remove(thread.id, false), "bringing a deleted thread back", context.timeoutMs);
+    await succeeds(remove(thread.id, false), "bringing it back a second time", context.timeoutMs);
+    const after = await succeeds(store.get(thread.id), "get", context.timeoutMs);
+    const told = (each: CommentThread | null) => each && JSON.stringify([each.anchor.quote, each.anchor.blockId, each.isResolved, each.comments.map(({ id, author, body, createdAt }) => [id, author.kind, author.id, body, createdAt])]);
+    expectThat(told(after) === told(before), `a thread that was brought back is ${describe(after)}, not as it was`);
+    expectThat((await succeeds(store.list(documentId), "list", context.timeoutMs)).length === 2, "list doesn't show a thread that was brought back");
+
+    for (const id of ["no-such-thread", "constructor"]) {
+      for (const isDeleted of [true, false]) await expectBackendError(remove(id, isDeleted), "not-found", `delete(${JSON.stringify(id)}, ${isDeleted}) of a missing thread`, context.timeoutMs);
+    }
+  },
+};
+
 async function expectNothingStored(store: CommentStore, documentId: string, threadId: string | undefined, context: RuleContext, what: string): Promise<void> {
   const listed = await succeeds(store.list(documentId), "list", context.timeoutMs);
   expectThat(listed.length === (threadId === undefined ? 0 : 1), `${what} was refused, but it was stored anyway`);
@@ -144,7 +180,7 @@ async function sharedThread(subject: CommentStoreSubject, context: RuleContext) 
 
 const readOnly: CommentRule = {
   id: "read-only",
-  title: "a reader can list and get threads, but create, reply and resolve are refused with forbidden and change nothing",
+  title: "a reader can list and get threads, but create, reply, resolve and delete are refused with forbidden and change nothing",
   appliesTo: (subject) => canOpen(subject, "reader"),
   async check(subject, context) {
     const { documentId, thread, editor } = await sharedThread(subject, context);
@@ -154,6 +190,7 @@ const readOnly: CommentRule = {
     await expectBackendError(reader.create(documentId, anchor, "x"), "forbidden", "a reader's create", context.timeoutMs);
     await expectBackendError(reader.reply(thread.id, "x"), "forbidden", "a reader's reply", context.timeoutMs);
     await expectBackendError(reader.resolve(thread.id, true), "forbidden", "a reader's resolve", context.timeoutMs);
+    if (reader.delete) await expectBackendError(reader.delete(thread.id, true), "forbidden", "a reader's delete", context.timeoutMs);
     const after = await succeeds(editor.list(documentId), "list", context.timeoutMs);
     expectThat(
       after.length === 1 && after[0]!.comments.length === 1 && after[0]!.isResolved === false,
@@ -164,7 +201,7 @@ const readOnly: CommentRule = {
 
 const noAccess: CommentRule = {
   id: "no-access",
-  title: "a signed-in client without access can't read or change a document's threads: list, create, reply and resolve are refused with forbidden (or not-found), get is refused or returns null, and nothing changes",
+  title: "a signed-in client without access can't read or change a document's threads: list, create, reply, resolve and delete are refused with forbidden (or not-found), get is refused or returns null, and nothing changes",
   appliesTo: (subject) => canOpen(subject, "outsider"),
   async check(subject, context) {
     const { documentId, thread, editor } = await sharedThread(subject, context);
@@ -175,6 +212,7 @@ const noAccess: CommentRule = {
     await expectBackendError(store.create(documentId, anchor, "x"), refused, "create by a signed-in client without access", context.timeoutMs);
     await expectBackendError(store.reply(thread.id, "x"), refused, "reply by a signed-in client without access", context.timeoutMs);
     await expectBackendError(store.resolve(thread.id, true), refused, "resolve by a signed-in client without access", context.timeoutMs);
+    if (store.delete) await expectBackendError(store.delete(thread.id, true), refused, "delete by a signed-in client without access", context.timeoutMs);
     const after = await succeeds(editor.list(documentId), "list", context.timeoutMs);
     expectThat(
       after.length === 1 && after[0]!.comments.length === 1 && after[0]!.isResolved === false,
@@ -196,6 +234,7 @@ const signedOut: CommentRule = {
     await expectBackendError(store.create(documentId, anchor, "x"), "unauthorized", `create ${what}`, context.timeoutMs);
     await expectBackendError(store.reply(thread.id, "x"), "unauthorized", `reply ${what}`, context.timeoutMs);
     await expectBackendError(store.resolve(thread.id, true), "unauthorized", `resolve ${what}`, context.timeoutMs);
+    if (store.delete) await expectBackendError(store.delete(thread.id, true), "unauthorized", `delete ${what}`, context.timeoutMs);
     const after = await succeeds(editor.list(documentId), "list", context.timeoutMs);
     expectThat(after.length === 1 && after[0]!.comments.length === 1 && after[0]!.isResolved === false, `a write ${what} was refused, but the thread changed anyway`);
   },
@@ -208,6 +247,7 @@ export const commentStoreRules: readonly CommentRule[] = [
   missingThread,
   mutatesMissingThread,
   repliesAndResolves,
+  deletesAndRestores,
   capsStrings,
   readOnly,
   noAccess,

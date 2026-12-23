@@ -2,12 +2,12 @@
 // The histories are in moved-into-removed.test.ts.
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { Block, Doc, Editor } from "@molat/engine";
+import type { Block, Doc, Editor, Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf } from "../src/layout.ts";
 import { LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
 import { Pair } from "./support/editor-pair.ts";
-import { paragraph, Session, shown } from "./support/session.ts";
+import { paragraph, Session, shown, textOf } from "./support/session.ts";
 
 const counted = await loadCounted(() => import("../src/index.ts"));
 
@@ -217,4 +217,96 @@ describe("someone removes part of a container and undoes it while someone else r
       }
     });
   });
+});
+
+describe("two people each remove one of the two lines a container has (#1180)", () => {
+  const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [paragraph(`${id}1`, text)] });
+  describe.each<[string, Block]>([
+    ["quote", quote("q", paragraph("x", "one"), paragraph("y", "two"))],
+    ["list", { id: "q", type: "ordered_list", attrs: { start: 4 }, children: [item("x", "one"), item("y", "two")] }],
+    ["quote in a quote", quote("out", quote("q", paragraph("x", "one"), paragraph("y", "two")))],
+  ])("%s", (_, container) => {
+    it.each([["the first", [0, 1]], ["the second", [1, 0]], ["both at once", null]] as const)("both lines are back once both undo, %s before the other", (_, order) => {
+      const pair = new Pair([paragraph("a", "A"), container, paragraph("z", "Z")]);
+      const editors = pair.sides.map(({ editor }) => editor);
+      const start = editors[0]!.doc;
+      const settle = (): void => {
+        pair.settle();
+        pair.expectEditorsMatch();
+      };
+      ["x", "y"].forEach((blockId, i) => editors[i]!.apply({ ops: [{ type: "remove_block", blockId }], actor: editors[i]!.actor }));
+      settle();
+      expect(shape(editors[0]!.doc)).toEqual(["a", "z"]);
+      for (const i of order ?? [0, 1]) {
+        expect(editors[i]!.run("undo")).toMatchObject({ ok: true });
+        if (order) settle();
+      }
+      settle();
+      expect(editors[0]!.doc).toEqual(start);
+      expect(editors[1]!.doc).toEqual(start);
+    });
+  });
+});
+
+describe("someone changes a line after putting it back, and the one who removed its quote undoes that", () => {
+  const cut = (offset: number, length: number): Operation => ({ type: "remove_inline", blockId: "x", offset, length });
+  const linesIn = (block: Block): unknown => block.children?.map(linesIn) ?? textOf(block);
+  const typed = (offset: number, text: string): Operation => ({ type: "insert_inline", blockId: "x", offset, inlines: [{ text }] });
+  describe.each([["before", true], ["after", false]])("changed %s they have each other's changes", (_, isBefore) => {
+    it.each<[string, Operation[], string[]]>([
+      ["types over it", [cut(0, 7), typed(0, "hello")], ["hello"]],
+      ["changes letters in it", [cut(4, 1), cut(0, 1), typed(0, "t")], ["tne wo"]],
+      ["deletes its end", [cut(3, 4)], ["one"]],
+      ["splits it", [{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n" }], ["one", " two"]],
+    ])("%s", (_, changes, expected) => {
+      const pair = new Pair([paragraph("a", "A"), quote("q", paragraph("x", "one two"), paragraph("y", "three")), paragraph("z", "Z")]);
+      const [ann, ben] = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+      const settle = (): void => {
+        pair.settle();
+        pair.expectEditorsMatch();
+      };
+      const change = (): void => changes.forEach((op) => expect(ann.apply({ ops: [op], actor: ann.actor })).toMatchObject({ ok: true }));
+      ann.apply({ ops: [{ type: "remove_block", blockId: "x" }], actor: ann.actor });
+      ann.run("undo");
+      ben.apply({ ops: [{ type: "remove_block", blockId: "q" }], actor: ben.actor });
+      if (isBefore) change();
+      settle();
+      if (!isBefore) change();
+      settle();
+      expect(ben.run("undo")).toMatchObject({ ok: true });
+      settle();
+      const texts = JSON.stringify(ben.doc.blocks.map(linesIn));
+      for (const text of ["A", ...expected, "three", "Z"]) expect(texts.split(text)).toHaveLength(2);
+      if (expected.length === 1) expect(texts).not.toMatch(/one two|hellone/);
+    });
+  });
+});
+
+it("brings all of a list back when one removed a line and the other a selection from above it to a deeper item", () => {
+  const item = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children });
+  const list = (id: string, ...children: Block[]): Block => ({ id, type: "bullet_list", children });
+  const pair = new Pair([
+    quote("q", paragraph("b", "cd"), quote("r", paragraph("c", "ef"), paragraph("d", "gh"))),
+    list("l", item("i", paragraph("e", "ij")), item("j", paragraph("f", "kl"), list("m", item("k", paragraph("g", "mn"))))),
+  ]);
+  const [ann, ben] = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
+  const settle = (): void => {
+    pair.settle();
+    pair.expectEditorsMatch();
+  };
+  ann.apply({ ops: [{ type: "remove_block", blockId: "f" }], actor: ann.actor });
+  const selectionAfter = { kind: "text", anchor: { blockId: "b", offset: 2 }, head: { blockId: "g", offset: 1 } } as const;
+  expect(ben.run("deleteSelection", undefined, { before: { ops: [], selectionAfter } })).toMatchObject({ ok: true });
+  settle();
+  for (const editor of [ann, ben]) {
+    expect(editor.run("undo")).toMatchObject({ ok: true });
+    settle();
+  }
+  const texts: string[] = [];
+  const visit = (block: Block): void => {
+    if (block.content) texts.push(textOf(block));
+    block.children?.forEach(visit);
+  };
+  ann.doc.blocks.forEach(visit);
+  expect(texts.sort()).toEqual(["cd", "ef", "gh", "ij", "kl", "mn"]);
 });

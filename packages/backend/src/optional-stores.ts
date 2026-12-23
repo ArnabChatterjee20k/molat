@@ -43,6 +43,7 @@ export interface CommentThread {
  * - `create` and `reply` resolve once stored; ids are made by the backend and match `isAnchorId`.
  * - `get` returns null for a thread that doesn't exist: an anchor in the document can outlive its thread, so a
  *   missing thread is "no thread", not an error. `reply` and `resolve` on a missing thread reject with `not-found`.
+ * - A deleted thread is a missing thread everywhere, except that `delete` can bring it back.
  * - Strings are capped (`commentLimits`, in UTF-16 code units, as `String.length` counts). Over a cap: `too-large`,
  *   and nothing is stored. An empty body: `invalid`.
  * - Other errors are `BackendError`s (`forbidden` when this identity may not comment, `unauthorized` without valid
@@ -56,6 +57,12 @@ export interface CommentStore {
   create(documentId: string, anchor: CommentAnchor, body: string): Promise<CommentThread>;
   reply(threadId: string, body: string): Promise<Comment>;
   resolve(threadId: string, isResolved: boolean): Promise<void>;
+  /**
+   * Optional: deletes a thread, or with `isDeleted` false brings a deleted one back as it was (the editor's Undo).
+   * Doing it twice is no error; `not-found` when there never was such a thread, or it can't be brought back any more.
+   * Without it, the editor offers no Delete.
+   */
+  delete?(threadId: string, isDeleted: boolean): Promise<void>;
   /** Optional: the document's full thread list whenever it changes. */
   subscribe?(documentId: string, listener: (threads: readonly CommentThread[]) => void): Unsubscribe;
 }
