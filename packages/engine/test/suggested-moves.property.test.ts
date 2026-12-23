@@ -230,7 +230,7 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
   return editor;
 }
 
-const itemsWithoutLine = (doc: Doc): number => all(doc.blocks).filter((block) => (block.type === "list_item" || block.type === "task_item") && block.children![0]!.type.endsWith("_list")).length;
+const hasItemWithoutLine = (doc: Doc): boolean => all(doc.blocks).some((block) => (block.type === "list_item" || block.type === "task_item") && block.children![0]!.type.endsWith("_list"));
 
 const textsOf = (doc: Doc): string[] => all(doc.blocks).flatMap((block) => (block.content?.length ? [contentText(block.content)] : []));
 
@@ -244,14 +244,16 @@ function suggestEdits(original: Doc, edits: readonly Edit[]): Doc {
     const actor = authors[edit.author]!;
     const direct = run(accepted, edit, accepted, actor, false);
     if (!direct) continue;
-    // A range deleted directly can leave an item without a line (#659), where taking back the author's own Enter in the range doesn't.
-    if (edit.command === "deleteSelection" && itemsWithoutLine(direct.doc) > itemsWithoutLine(accepted) && all(doc.blocks).some((block) => block.suggestion?.kind === "split")) continue;
     const suggesting = run(doc, edit, accepted, actor, true);
     if (!suggesting) continue;
     expect(validateDoc(suggesting.doc, suggesting.schema).ok).toBe(true);
-    // An item left without a line (#659) can end up at another depth than when edited directly: the text is the same.
-    const shown = itemsWithoutLine(accepted) > 0 ? textsOf : withoutIds;
-    expect(shown(resolveAll(suggesting.doc, true)), `accepted after ${edit.command}`).toEqual(shown(direct.doc));
+    const resolved = resolveAll(suggesting.doc, true);
+    // Removing lines can leave an item with only its sub-list (#659), directly or once accepted. Where the other way doesn't,
+    // the sub-list is at another depth, with the same text.
+    const removesLines = edit.command === "deleteSelection" || edit.command === "removeBlock";
+    const isAtOtherDepth = hasItemWithoutLine(accepted) || hasItemWithoutLine(direct.doc) || (removesLines && hasItemWithoutLine(resolved));
+    const shown = isAtOtherDepth ? textsOf : withoutIds;
+    expect(shown(resolved), `accepted after ${edit.command}`).toEqual(shown(direct.doc));
     expect(resolveAll(suggesting.doc, false), `rejected after ${edit.command}`).toEqual(original);
     doc = suggesting.doc;
   }
@@ -286,6 +288,7 @@ describe("suggested moves (property)", () => {
     ["Enter in an item left empty, beside text that joined a block outside the list", [p("a"), list("l", [p("b"), { id: "e", type: "paragraph", content: [] }]), p("z")], [{ author: 0, at: 0, to: 4, offset: 0, command: "deleteSelection" }, { author: 0, at: 4, to: 0, offset: 0, command: "splitBlock" }]],
     ["a list moved into a quote whose former place is in one of its own items, moved by another author", [list("l", [quote("q", p("a"), p("b")), p("c")], [p("d")], [p("e")]), p("f"), p("z")], [{ author: 0, at: 3, to: 0, offset: 0, command: "deleteBackward" }, { author: 1, at: 0, to: 0, offset: 0, command: "outdent" }, { author: 0, at: 6, to: 3, offset: 0, command: "move" }]],
     ["a line joined up that the line of an item with a sub-list is to join", [p("a"), p("b"), list("l", [p("c"), list("m", [p("d")])]), p("z")], [{ author: 0, at: 2, to: 0, offset: 0, command: "outdent" }, { author: 0, at: 1, to: 1, offset: 0, command: "deleteSelection" }, { author: 0, at: 1, to: 0, offset: 0, command: "deleteBackward" }]],
+    ["a range removed over the line of an item whose next item was suggested to move under it", [p("a"), p("b"), p("z")], [{ author: 0, at: 16, to: 1, offset: 0, command: "toggleList" }, { author: 0, at: 7, to: 0, offset: 1, command: "move" }, { author: 0, at: 11, to: 0, offset: 0, command: "indent" }, { author: 0, at: 0, to: 16, offset: 0, command: "deleteSelection" }]],
     ["the type of a list changed that an item of another type moved into", [{ id: "t", type: "task_list", children: [{ id: "i", type: "task_item", children: [p("a"), list("l", [p("b")])] }] }, p("z")], [{ author: 0, at: 1, to: 0, offset: 0, command: "deleteBackward" }, { author: 0, at: 0, to: 0, offset: 0, command: "toggleList" }]],
   ];
   for (const [name, blocks, edits] of recorded) it(name, () => check({ blocks }, edits, [], [false]));
