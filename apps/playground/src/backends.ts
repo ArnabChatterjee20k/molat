@@ -3,6 +3,7 @@
 import type { Backend, Identity } from "@molat/backend";
 import { createMolatBackend } from "@molat/backend-molat";
 import "@molat/elements";
+import "@molat/elements/styles.css";
 import type { Doc } from "@molat/engine";
 import { createAppwriteBackend } from "@molat/example-backend-appwrite";
 import { openPage, type DocumentPage } from "@molat/example-backend-editor";

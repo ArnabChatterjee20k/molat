@@ -50,6 +50,8 @@ async function editTogether(ada: Page, grace: Page): Promise<void> {
   // Each sees where the other's caret is.
   await expect(ada.locator("#peers")).toHaveText("grace at start:10");
   await expect(grace.locator("#peers")).toHaveText("ada at start:25");
+  await expect(ada.locator(".molat-peer:not([data-away]) .molat-peer-name")).toHaveAttribute("data-name", "grace");
+  await expect(grace.locator(".molat-peer:not([data-away]) .molat-peer-name")).toHaveAttribute("data-name", "ada");
 
   // Undo takes back only one's own typing. Ada's keys can land between Grace's and split hers into up to three steps.
   let steps = 0;

@@ -9,6 +9,7 @@
 
 ```ts
 import "@molat/elements";
+import "@molat/elements/styles.css";
 import { createMolatBackend } from "@molat/backend-molat"; // or a Backend of your own
 import { connectBackend } from "@molat/sync/backend";
 
@@ -23,7 +24,7 @@ To try it with no server at all, use `import type { Backend } from "@molat/backe
 
 | The backend has | `opened.kind` | What happens |
 |---|---|---|
-| `updates`, and maybe `presence` | `"realtime"` | Realtime editing, undo of your own edits only, everyone's caret position, and a copy in the browser, so edits made offline are sent later. |
+| `updates`, and maybe `presence` | `"realtime"` | Realtime editing, undo of your own edits only, everyone's caret and selection drawn in the text, and a copy in the browser, so edits made offline are sent later. |
 | `documents` only | `"saved"` | Loads the document, saves it a second after each edit, retries, and never overwrites someone else's version. |
 | neither | `"local"` | Keeps the document in this browser, in step between its tabs. |
 
@@ -52,12 +53,12 @@ useEffect(() => {
 ```ts
 if (opened.kind === "realtime") {
   document.querySelector("molat-sync-status")!.provider = opened; // "Synced", "Offline", …
-  opened.onChange(() => showPeople(opened.peers)); // [{ peerId, name, color, caret: { blockId, offset } | null }]
+  opened.onChange(() => showPeople(opened.peers)); // [{ peerId, name, color, caret: { blockId, offset } | null, selection }]
 }
 ```
 
 - **Lost access.** Over SSE the server states the access only when it connects, so until then a refused edit shows as `opened.error` with the code `read-only`. Edits made after that wait in this browser, and are sent if the access comes back.
-- **Carets** come as positions. Drawing them over the text is up to your app ([#862](https://github.com/ArnabChatterjee20k/molat/issues/862)): `view.rectOf(...)` of `<molat-editor>` gives the place. They move with the text, so also look at `opened.peers` when `opened.editor` changes.
+- **Carets and selections** of the others are drawn in `<molat-editor>`, in each person's colour. Their name shows when they move or type, and under the mouse. It needs `@molat/elements/styles.css`. Someone who selects more blocks than fit in a presence state (`maxPresenceStateBytes`) is in the list without a caret.
 - **Sign-out.** The copy stays in IndexedDB, in a database per user (`molat-user-<actor id>`). After `close()`, delete it with `clearLocalCopy({ documentId }, { databaseName })` from `@molat/offline`, or the edits stay readable on that computer. It refuses with `pending-changes` while there are edits the backend doesn't have: ask the user, then pass `force: true` to lose them.
 - **Trust.** The backend relays bytes it doesn't read, so people who may edit a document trust each other's clients. A server that can run JavaScript should check each update with `isSafePeerUpdate` from `@molat/sync` before it stores it.
 
@@ -90,6 +91,6 @@ Everyone who uses this browser profile sees the same document. `opened.error` is
 
 ## Without `<molat-editor>`
 
-`openCollaborative`, `openSaved` and `openLocal`, from the same import, open a document one way each and give you its `editor`. Show it as you like, and make it read-only from `isReadOnly`, also when `onChange` says that changed.
+`openCollaborative`, `openSaved` and `openLocal`, from the same import, open a document one way each and give you its `editor`. Show it as you like, and make it read-only from `isReadOnly`, also when `onChange` says that changed. To draw the others' carets, set `peers` of a `<molat-editor>` to the document's `peers`, on `onChange` and when the editor changes.
 
 A whole page built on `connectBackend` is in [`examples/backends/editor`](../../examples/backends/editor/README.md).

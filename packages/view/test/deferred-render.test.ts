@@ -158,6 +158,28 @@ describe("first render of a large document", () => {
     expect(isDrawn(el, "p2600")).toBe(true);
   });
 
+  it("measures someone else's selection without drawing anything (drawnRangeOf)", () => {
+    const { el, view } = mount(words(BLOCK_COUNT));
+    const before = drawnIds(el);
+    const at = (blockId: string, offset = 0) => ({ blockId, offset });
+    expect(view.drawnRangeOf({ kind: "text", anchor: at("p2000", 1), head: at("p2000", 1) })).toBeNull();
+    expect(view.drawnRangeOf({ kind: "text", anchor: at("p1501"), head: at("p1502") })).toBeNull();
+    expect(view.drawnRangeOf({ kind: "blocks", blockIds: ["p2000"] })).toBeNull();
+    expect(view.drawnRangeOf({ kind: "text", anchor: at("gone"), head: at("p1") })).toBeNull();
+    // From drawn text to a block that isn't: up to the placeholder standing for it, whichever end comes first.
+    for (const [anchor, head] of [[at("p2", 1), at("p2000", 1)], [at("p2000", 1), at("p2", 1)]] as const) {
+      const range = view.drawnRangeOf({ kind: "text", anchor, head })!;
+      expect([range.startContainer, range.startOffset]).toEqual([textNodeOf(el, "p2"), 1]);
+      const placeholder = range.endContainer.childNodes[range.endOffset - 1] as Element;
+      const first = Number(placeholder.getAttribute(DEFERRED_ATTR)!.slice(1));
+      expect(first).toBeLessThanOrEqual(2000);
+      expect(first).toBeGreaterThan(1900);
+    }
+    expect(String(view.drawnRangeOf({ kind: "text", anchor: at("p2", 2), head: at("p2", 0) }))).toBe("w2".slice(0, 2));
+    expect(String(view.drawnRangeOf({ kind: "blocks", blockIds: ["p1"] }))).toBe("w1");
+    expect(drawnIds(el)).toEqual(before);
+  });
+
   it("selects the whole document through the model on Mod+A, drawing its ends", () => {
     const { el, controller } = mount(words(BLOCK_COUNT));
     const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true, cancelable: true });

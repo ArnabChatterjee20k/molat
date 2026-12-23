@@ -1,8 +1,8 @@
 // Who else is in the document, and where their caret is, over a PresenceChannel.
-import type { JsonValue, Editor, Point } from "@molat/engine";
-import type { PresenceChannel, PresencePeer } from "@molat/backend";
+import type { JsonValue, Editor, Point, Selection } from "@molat/engine";
+import { maxPresenceStateBytes, type PresenceChannel, type PresencePeer, type PresenceState } from "@molat/backend";
 import type { YDocBinding } from "../binding.ts";
-import { colorFor } from "../presence.ts";
+import { colorFor, resolveSelection, shareSelection } from "../presence.ts";
 
 export interface PeerCaret {
   readonly peerId: string;
@@ -10,6 +10,8 @@ export interface PeerCaret {
   readonly color: string;
   /** Where their caret is in this editor's document now; null when they have none here. */
   readonly caret: Point | null;
+  /** What they have selected, when it is more than a caret; else null. */
+  readonly selection: Selection | null;
 }
 
 export interface Peers {
@@ -20,17 +22,24 @@ export interface Peers {
 /** At most this often: carets and edits can share one rate limit on the backend. */
 const publishEveryMs = 200;
 
-/** Publishes this editor's caret, and reads the others'. Carets are tied to the text, so they follow edits. */
+/** The caret, and with it the selection when there is more than a caret and it fits in a presence state. */
+function stateOf(selection: Selection, binding: YDocBinding): PresenceState {
+  const isText = selection.kind === "text";
+  const caret = isText ? (binding.anchorPoint(selection.head) as JsonValue) : null;
+  if (isText && selection.anchor.blockId === selection.head.blockId && selection.anchor.offset === selection.head.offset) return { caret };
+  const state = { caret, selection: shareSelection(binding, selection) as JsonValue };
+  return new TextEncoder().encode(JSON.stringify(state)).length <= maxPresenceStateBytes ? state : { caret };
+}
+
+/** Publishes this editor's caret and selection, and reads the others'. Carets are tied to the text, so they follow edits. */
 export function followPeers(channel: PresenceChannel, editor: Editor, binding: YDocBinding, onChange: () => void): Peers {
   let peers: readonly PresencePeer[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function publish(): void {
     timer = undefined;
-    const { selection } = editor;
-    const caret = selection?.kind === "text" ? (binding.anchorPoint(selection.head) as JsonValue) : null;
     // The channel publishes the latest state again when it reconnects.
-    void channel.publish({ caret }).catch(() => {});
+    void channel.publish(stateOf(editor.selection, binding)).catch(() => {});
   }
 
   const stopListening = editor.subscribe(() => {
@@ -51,6 +60,7 @@ export function followPeers(channel: PresenceChannel, editor: Editor, binding: Y
         color: peer.color ?? colorFor(peer.actor.id),
         // `resolveAnchor` checks what it is given, so a malformed caret is null.
         caret: binding.resolveAnchor(peer.state.caret),
+        selection: resolveSelection(binding, peer.state.selection),
       })),
     close() {
       clearTimeout(timer);

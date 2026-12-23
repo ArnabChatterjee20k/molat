@@ -5,9 +5,9 @@ import type { Backend, Identity } from "@molat/backend";
 import { createMemoryBackend } from "@molat/backend-conformance";
 import "@molat/elements";
 import type { MolatEditor } from "@molat/elements";
-import type { Doc, Editor } from "@molat/engine";
+import type { Doc, Editor, Selection } from "@molat/engine";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { connectBackend, type ConnectedDocument } from "../../src/backend/index.ts";
+import { connectBackend, openCollaborative, type ConnectedDocument } from "../../src/backend/index.ts";
 
 const ada: Identity = { actor: { kind: "user", id: "ada" } };
 const starter: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "Start" }] }] };
@@ -140,4 +140,37 @@ it("leaves the element as it was when the document can't be opened", async () =>
   const before = element.controller;
   await expect(connect({ identity: ada, documents }, "other")).rejects.toThrow("down");
   expect([element.controller, element.documentId, element.readOnly]).toEqual([before, documentId, false]);
+});
+
+it("gives the element the other people here, with their caret and selection, until it is closed", async () => {
+  const memory = createMemoryBackend();
+  const connected = await connect(memory.backend(ada));
+  const grace = await openCollaborative(memory.backend({ actor: { kind: "user", id: "grace" } }), documentId);
+  try {
+    const select = (selection: Selection) => grace.editor.apply({ ops: [], actor: grace.editor.actor, selectionAfter: selection });
+    const at = (offset: number) => ({ blockId: "p", offset });
+    const shown = () => element.peers.map(({ caret, selection }) => ({ caret, selection }));
+
+    select({ kind: "text", anchor: at(1), head: at(4) });
+    await vi.waitFor(() => expect(shown()).toEqual([{ caret: at(4), selection: { kind: "text", anchor: at(1), head: at(4) } }]));
+    type(connected.editor as Editor, "Hi ");
+    expect(shown()).toEqual([{ caret: at(7), selection: { kind: "text", anchor: at(4), head: at(7) } }]);
+    await vi.waitFor(() => expect(grace.editor.doc.blocks[0]!.content).toEqual([{ text: "Hi Start" }]));
+    select({ kind: "text", anchor: at(5), head: at(5) });
+    await vi.waitFor(() => expect(shown()).toEqual([{ caret: at(5), selection: null }]));
+    select({ kind: "blocks", blockIds: ["p"] });
+    await vi.waitFor(() => expect(shown()).toEqual([{ caret: null, selection: { kind: "blocks", blockIds: ["p"] } }]));
+
+    // More selected blocks than a presence state can hold: they are still in the list.
+    const blockIds = Array.from({ length: 200 }, (_, index) => `a-block-with-a-long-id-${index}`);
+    grace.editor.apply({
+      ops: blockIds.map((id, index) => ({ type: "insert_block" as const, parentId: null, index: index + 1, block: { id, type: "paragraph", content: [] } })),
+      actor: grace.editor.actor,
+      selectionAfter: { kind: "blocks", blockIds },
+    });
+    await vi.waitFor(() => expect(shown()).toEqual([{ caret: null, selection: null }]));
+  } finally {
+    await grace.close();
+  }
+  await vi.waitFor(() => expect(element.peers).toEqual([]));
 });

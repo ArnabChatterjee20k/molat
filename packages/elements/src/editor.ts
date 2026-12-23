@@ -6,6 +6,7 @@ import { pasteSchema, readPastedHtml } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing, tellReadOnlyChange } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
+import { PeerCarets, type EditorPeer } from "./peer-carets.ts";
 import { trackInput } from "./input-modality.ts";
 import { listenForCommentShortcut } from "./comment-shortcut.ts";
 import { listenForLinkShortcut } from "./link-shortcut.ts";
@@ -130,6 +131,9 @@ export class MolatEditor extends ElementBase {
   #sourceBeforeConnect: { readonly doc: Doc } | { readonly value: string } | null = null;
   #assets: ImageUploader | null = null;
   #documentId = "";
+  #peers: readonly EditorPeer[] = [];
+  /** Draws `#peers` over the text; null while there are none. */
+  #peerCarets: PeerCarets | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
   /** The schema the mounted view reads the document with; the notice uses the same one. */
@@ -335,6 +339,31 @@ export class MolatEditor extends ElementBase {
     this.#documentId = documentId ?? "";
   }
 
+  /**
+   * The other people in the document: each one's caret is drawn in the text with their name and colour, and what they
+   * selected is tinted. Set a new list whenever one of them joins, moves or leaves; edits in between move the carets
+   * along. `connectBackend` sets it. Anyone whose caret is in a block that is gone isn't drawn.
+   */
+  get peers(): readonly EditorPeer[] {
+    return this.#peers;
+  }
+
+  set peers(peers: readonly EditorPeer[] | null | undefined) {
+    this.#peers = peers ?? [];
+    this.#showPeers();
+  }
+
+  #showPeers(): void {
+    if (this.#peers.length === 0) {
+      this.#peerCarets?.destroy();
+      this.#peerCarets = null;
+      return;
+    }
+    if (!this.#view || !this.#controller) return;
+    this.#peerCarets ??= new PeerCarets(this, this.#view, this.#controller);
+    this.#peerCarets.show(this.#peers);
+  }
+
   /** The mounted view, or null while there's no controller or the element is out of the page. */
   get view(): EditorView | null {
     return this.#view;
@@ -342,7 +371,7 @@ export class MolatEditor extends ElementBase {
 
   connectedCallback(): void {
     trackInput();
-    adoptEarlyProperties(this, ["viewOptions", "readOnly", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
+    adoptEarlyProperties(this, ["viewOptions", "readOnly", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId", "peers"]);
     if (!this.#hasConnected) {
       // The schema is in now, whatever order a framework set things in: load the last doc or value.
       this.#hasConnected = true;
@@ -508,6 +537,7 @@ export class MolatEditor extends ElementBase {
     listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#chartSources = followChartSources(surface, controller);
+    this.#showPeers();
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }
 
@@ -543,6 +573,8 @@ export class MolatEditor extends ElementBase {
     if (!this.#view) return null;
     this.#unsubscribe?.();
     this.#unsubscribe = null;
+    this.#peerCarets?.destroy();
+    this.#peerCarets = null;
     this.#chartSources?.stop();
     this.#chartSources = null;
     if (this.#controller) stopShowing(this.#controller, this.#view);
@@ -564,6 +596,7 @@ export class MolatEditor extends ElementBase {
 
   #onChange(change: EditorChange): void {
     this.#announce?.(change);
+    this.#peerCarets?.follow(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
       this.#chartSources?.update(change);

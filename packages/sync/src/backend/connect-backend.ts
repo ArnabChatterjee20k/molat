@@ -5,6 +5,7 @@ import type { EditorController } from "@molat/engine";
 import { openCollaborative, type CollaborativeDocument, type CollaborativeOptions } from "./open-collaborative.ts";
 import { openLocal, type LocalDocument } from "./open-local.ts";
 import { openSaved, type SavedDocument, type SavedOptions } from "./open-saved.ts";
+import type { PeerCaret } from "./peers.ts";
 
 /** What `<molat-editor>` is to `connectBackend`. */
 export interface BackendEditorElement {
@@ -13,6 +14,9 @@ export interface BackendEditorElement {
   set readOnly(isReadOnly: boolean);
   assets: Pick<AssetStore, "upload"> | null;
   documentId: string;
+  /** The other people it draws in the text. */
+  get peers(): readonly object[];
+  set peers(peers: readonly PeerCaret[]);
 }
 
 export type ConnectOptions = CollaborativeOptions & SavedOptions;
@@ -79,12 +83,25 @@ function show(opened: ConnectedDocument, documentId: string, element: BackendEdi
   element.documentId = documentId;
   element.controller = opened.editor;
   const stopFollowing = opened.onChange(() => lock(opened.isReadOnly));
+  const stopShowingPeers = opened.kind === "realtime" ? showPeers(opened, element) : undefined;
 
   return () => {
     stopFollowing();
+    stopShowingPeers?.();
     if (element.controller === opened.editor) element.controller = null;
     lock(false);
     if (assets && element.assets === assets) element.assets = before.assets;
     if (element.documentId === documentId) element.documentId = before.documentId;
+  };
+}
+
+/** Draws the others' carets, also again after an edit: someone's caret can arrive before the text it is in. */
+function showPeers(opened: CollaborativeDocument, element: BackendEditorElement): () => void {
+  const show = (): void => void (element.peers = opened.peers);
+  const stops = [opened.onChange(show), opened.editor.subscribe(show)];
+  show();
+  return () => {
+    for (const stop of stops) stop();
+    element.peers = [];
   };
 }
