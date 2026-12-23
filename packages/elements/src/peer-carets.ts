@@ -135,7 +135,8 @@ export class PeerCarets {
   follow(change: EditorChange): void {
     const { ops } = change.transaction;
     if (!change.docChanged) return;
-    const isOwn = change.actor.id === this.#controller.actor.id && change.actor.kind === this.#controller.actor.kind;
+    // Someone's other tab has the same actor, but its caret is another one.
+    const isOwn = !change.isRemote && change.actor.id === this.#controller.actor.id && change.actor.kind === this.#controller.actor.kind;
     const isShown = this.#shownDoc === this.#controller.doc;
     this.#settle();
     for (const drawn of this.#drawn.values()) {

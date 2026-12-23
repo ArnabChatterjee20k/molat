@@ -2,7 +2,7 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, withoutFormerPlaces, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isBlockSuggestion, isTextRun, tableGrid, textFormOf, withSuggestionsResolved, type GridCell, type TableGrid } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, imageSourcesOf, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { withNestingCapped } from "../nesting.ts";
@@ -37,8 +37,8 @@ import {
   type PeopleWritten,
   type WrittenComment,
 } from "./review.ts";
-import { withBlockSuggestionsOnText } from "./suggested-blocks.ts";
-import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
+import { trackedBreaks, trackedDoc, withoutSuggestions, type Change, type TrackedBlock, type TrackedBreaks, type TrackedMove } from "./tracked-writing.ts";
+import { blockquoteTag, chartPictureName, commentKey, commentStretchName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
   /**
@@ -59,8 +59,9 @@ export interface DocxExportOptions {
   readonly threads?: readonly DocxThread[];
   /**
    * Pending suggestions, on text and on blocks: "original" (the default) writes the document as if all were rejected,
-   * "accepted" as if all were accepted. "markup" writes suggested text as tracked changes, with the text of new and
-   * removed blocks. Splits, joins, moves and type changes have none yet (#598): those blocks are written as they are now.
+   * "accepted" as if all were accepted. "markup" writes them as Word's tracked changes, so accepting or rejecting them all
+   * in Word gives the same: suggested text, new and removed blocks, splits, joins, moves, and changes between text,
+   * headings and code or between bulleted and numbered lists. Any other change to a block is written as it is now.
    */
   readonly suggestionsAs?: SuggestionsMode;
   /** When each suggestion was made, written with `suggestionsAs: "markup"` as the date of its tracked changes. `SuggestionDetailsStore.list()` returns these. */
@@ -104,9 +105,33 @@ interface ReviewWriting {
   /** For each started thread, the end marker after its last run so far. */
   readonly lastEndMarker: Map<string, number>;
   endMarkerCount: number;
+  /** The stretches of text each thread is on. A Word comment covers one range, so when there are more, hidden bookmarks keep them. */
+  readonly stretches: Map<string, CommentStretches>;
+  /** The threads of the text written last. */
+  openStretches: ReadonlySet<string>;
+  /** Changes to whole blocks and to paragraph marks. */
+  changes: Map<Block, TrackedBlock>;
+  breaks: TrackedBreaks | null;
+  /** The changes to the paragraph being written. */
+  paragraph: TrackedBlock | undefined;
+  /** The properties written for the paragraphs that a split or a join refers to. */
+  readonly propsOf: Map<Block, string>;
+  /** The ids of the ranges of moves that have started. */
+  readonly moveRangeIds: Map<TrackedMove, number>;
   /** Ids of comments and tracked changes, one sequence for both. */
   annotationCount: number;
 }
+
+interface CommentStretches {
+  /** Which thread it is, for the bookmark names. */
+  readonly group: number;
+  /** The end marker of each stretch; the last one is still open while its thread is in `openStretches`. */
+  readonly ends: number[];
+}
+
+/** Placeholder where a stretch of a thread starts; it becomes a bookmark when the thread has more than one. */
+const stretchMarker = (group: number, index: number) => `<?molat-stretch ${group} ${index}?>`;
+const stretchMarkerPattern = /<\?molat-stretch (\d+) (\d+)\?>/g;
 
 /** Placeholder after a run with comment marks; only the last one of a thread becomes its range end. Escaped text never holds "<". */
 const endMarker = (index: number) => `<?molat-end ${index}?>`;
@@ -118,13 +143,16 @@ interface Placement {
   readonly listIndent: number;
 }
 
+/** The date of a range that needs one, when it isn't known. */
+const noDate = "1970-01-01T00:00:00Z";
+
 const topLevel: Placement = { quoteDepth: 0, listIndent: 0 };
 
 /** Writes a Molat document as a .docx file. */
 export async function exportDocx(input: Doc, options: DocxExportOptions = {}): Promise<Uint8Array> {
   // A chart that follows a table is written with the table's data as it is now.
   const suggestionsAs = options.suggestionsAs ?? "original";
-  const doc = resolveChartSources(suggestionsAs === "markup" ? withoutFormerPlaces(input) : withSuggestionsResolved(input, suggestionsAs));
+  const doc = resolveChartSources(suggestionsAs === "markup" ? input : withSuggestionsResolved(input, suggestionsAs));
   const ctx: ExportContext = {
     relationships: [
       { id: "rId1", type: relTypes.styles, target: "styles.xml" },
@@ -150,12 +178,24 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
       startedThreads: new Map(),
       lastEndMarker: new Map(),
       endMarkerCount: 0,
+      stretches: new Map(),
+      openStretches: new Set(),
+      changes: new Map(),
+      breaks: null,
+      paragraph: undefined,
+      propsOf: new Map(),
+      moveRangeIds: new Map(),
       annotationCount: 0,
     },
   };
   const capped = withNestingCapped(doc.blocks);
-  const blocks = suggestionsAs === "markup" ? withBlockSuggestionsOnText(capped) : capped;
+  const tracked = suggestionsAs === "markup" ? trackedDoc(capped, (current) => withNestingCapped(resolveChartSources(withoutSuggestions(current)).blocks)) : undefined;
+  const blocks = tracked?.blocks ?? capped;
   await loadImages(blocks, ctx, options.loadImage ?? fromDataUrl);
+  if (tracked) {
+    ctx.review.changes = tracked.changes;
+    ctx.review.breaks = trackedBreaks(storiesOf(blocks, ctx), tracked);
+  }
   const parts = writeDocxParts({ ...doc, blocks }, ctx);
 
   const files: Zippable = {};
@@ -229,6 +269,15 @@ function threadsById(threads: readonly DocxThread[]): Map<string, DocxThread> {
 function withCommentEnds(xml: string, review: ReviewWriting): string {
   if (review.endMarkerCount === 0) return xml;
   const endsAt = new Map<number, string>();
+  const bookmarkIds = new Map<number, number>();
+  const keys = new Map<number, string>();
+  for (const [thread, { group, ends }] of review.stretches) {
+    if (review.openStretches.has(thread)) ends.push(review.lastEndMarker.get(thread)!);
+    if (ends.length === 1) continue;
+    bookmarkIds.set(group, review.annotationCount);
+    keys.set(group, commentKey(review.threads.get(thread)!.comments[0]!.body));
+    for (const marker of ends) endsAt.set(marker, (endsAt.get(marker) ?? "") + el("w:bookmarkEnd", { "w:id": review.annotationCount++ }));
+  }
   for (const [thread, marker] of review.lastEndMarker) {
     let ends = endsAt.get(marker) ?? "";
     for (const wordId of review.startedThreads.get(thread)!) {
@@ -236,7 +285,12 @@ function withCommentEnds(xml: string, review: ReviewWriting): string {
     }
     endsAt.set(marker, ends);
   }
-  return xml.replace(endMarkerPattern, (_, index: string) => endsAt.get(Number(index)) ?? "");
+  return xml
+    .replace(stretchMarkerPattern, (_, group: string, index: string) => {
+      const firstId = bookmarkIds.get(Number(group));
+      return firstId === undefined ? "" : el("w:bookmarkStart", { "w:id": firstId + Number(index), "w:name": commentStretchName(Number(group), Number(index), keys.get(Number(group))!) });
+    })
+    .replace(endMarkerPattern, (_, index: string) => endsAt.get(Number(index)) ?? "");
 }
 
 /** The name written for an author, remembered with the actor for `people.xml`. */
@@ -270,11 +324,32 @@ function startThread(thread: DocxThread, review: ReviewWriting): string {
   return wordIds.map((wordId) => el("w:commentRangeStart", { "w:id": wordId })).join("");
 }
 
-function revisionAttrs(mark: Mark, review: ReviewWriting): Record<string, string | number | undefined> {
-  const suggestion = mark.attrs?.suggestion;
+/**
+ * Starts the threads on the text about to be written and notes which stretches start and end there. The first stretch
+ * starts right after its comment does: that tells the reader whose it is when the text of the comment doesn't.
+ */
+function startStretches(threads: readonly string[], review: ReviewWriting): string {
+  const here = new Set(threads);
+  for (const thread of review.openStretches) if (!here.has(thread)) review.stretches.get(thread)!.ends.push(review.lastEndMarker.get(thread)!);
+  let starts = "";
+  for (const thread of here) {
+    if (!review.startedThreads.has(thread)) starts += startThread(review.threads.get(thread)!, review);
+    if (review.openStretches.has(thread)) continue;
+    let known = review.stretches.get(thread);
+    if (!known) review.stretches.set(thread, (known = { group: review.stretches.size, ends: [] }));
+    starts += stretchMarker(known.group, known.ends.length);
+  }
+  review.openStretches = here;
+  return starts;
+}
+
+/** The change an insertion or deletion mark stands for. */
+const changeOf = (mark: Mark | undefined): { readonly suggestion?: unknown; readonly author?: unknown } | undefined => mark && (mark.attrs ?? {});
+
+function revisionAttrs({ suggestion, author }: { readonly suggestion?: unknown; readonly author?: unknown }, review: ReviewWriting): Record<string, string | number | undefined> {
   return {
     "w:id": review.annotationCount++,
-    "w:author": authorNameOf(mark.attrs?.author, review),
+    "w:author": authorNameOf(author, review),
     "w:date": wordDate(typeof suggestion === "string" ? review.suggestionDates.get(suggestion) : undefined),
   };
 }
@@ -340,13 +415,54 @@ async function loadImages(
   });
 }
 
+/**
+ * The paragraphs that are written for the blocks, one list for the body and one per table cell: each as the block it is
+ * written for (a list item or a quote when it has no block of its own), with null where a table stands. Follows blockXml.
+ */
+function storiesOf(blocks: readonly Block[], ctx: ExportContext): (Block | null)[][] {
+  const stories: (Block | null)[][] = [];
+  const read = (list: readonly Block[], story: (Block | null)[]): void => {
+    for (const block of list) {
+      if (block.type === "table") {
+        const cells = (block.children ?? []).flatMap((row) => (row.type === "table_row" ? (row.children ?? []) : []));
+        for (const cell of cells) {
+          const own: (Block | null)[] = [];
+          stories.push(own);
+          read(cell.children ?? [], own);
+        }
+        story.push(null);
+      } else if (isList(block)) {
+        for (const item of block.children ?? []) {
+          const children = isListItem(item) ? (item.children ?? []) : [item];
+          if (children[0]?.type !== "paragraph" && children[0]?.type !== "heading") story.push(item);
+          read(children, story);
+        }
+      } else if (block.type === "image") {
+        if (ctx.images.has(String(block.attrs?.src))) story.push(block);
+      } else if (block.type === "blockquote" && !block.children?.length) story.push(block);
+      else if (block.children) read(block.children, story);
+      else if (block.content || block.type === "horizontal_rule") story.push(block);
+      else if (block.type === "chart") story.push(block, null);
+      else if (customBlockInlines(block, ctx)) story.push(block);
+    }
+  };
+  const body: (Block | null)[] = [];
+  stories.push(body);
+  read(blocks, body);
+  return stories;
+}
+
 function blocksXml(blocks: readonly Block[], place: Placement, ctx: ExportContext): string {
   let xml = "";
+  // Asking the text so far would copy all of it for every block.
+  let endsInTable = false;
   for (const block of blocks) {
     const next = blockXml(block, place, ctx);
+    if (!next) continue;
     // Word joins two tables with nothing between them into one.
-    if (xml.endsWith("</w:tbl>") && next.startsWith("<w:tbl>")) xml += el("w:p");
+    if (endsInTable && next.startsWith("<w:tbl>")) xml += el("w:p");
     xml += next;
+    endsInTable = next.endsWith("</w:tbl>");
   }
   return xml;
 }
@@ -355,14 +471,14 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
   switch (block.type) {
     case "paragraph": {
       const style = place.quoteDepth > 0 ? styleIds.quote : place.listIndent > 0 ? styleIds.listParagraph : undefined;
-      return paragraphXml(block.content ?? [], { style, place }, ctx);
+      return paragraphXml(block.content ?? [], { style, place }, ctx, block);
     }
     case "heading":
-      return paragraphXml(block.content ?? [], { style: styleIds.heading(headingLevel(block)), place }, ctx);
+      return paragraphXml(block.content ?? [], { style: styleIds.heading(headingLevel(block)), place }, ctx, block);
     case "code_block":
       return codeBlockXml(block, place, ctx);
     case "horizontal_rule":
-      return el("w:p", undefined, paragraphPropsXml({ place, hasBottomBorder: true }));
+      return paragraphOf(block, { place, hasBottomBorder: true }, () => "", ctx);
     case "image":
       return imageXml(block, place, ctx);
     case "chart":
@@ -375,7 +491,7 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
     }
     case "blockquote": {
       const inner = blocksXml(block.children ?? [], { ...place, quoteDepth: place.quoteDepth + 1 }, ctx);
-      return sdtXml(blockquoteTag, inner || paragraphXml([], { style: styleIds.quote, place: { ...place, quoteDepth: place.quoteDepth + 1 } }, ctx));
+      return sdtXml(blockquoteTag, inner || paragraphXml([], { style: styleIds.quote, place: { ...place, quoteDepth: place.quoteDepth + 1 } }, ctx, block));
     }
     case "bullet_list":
     case "ordered_list":
@@ -383,9 +499,9 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
       return listXml(block, 0, place, ctx);
     default: {
       const custom = customBlockInlines(block, ctx);
-      if (custom) return paragraphXml(custom, { place }, ctx);
+      if (custom) return paragraphXml(custom, { place }, ctx, block);
       // Unknown types: keep their text, or their children's.
-      if (block.content) return paragraphXml(block.content, { place }, ctx);
+      if (block.content) return paragraphXml(block.content, { place }, ctx, block);
       if (block.children) return blocksXml(block.children, place, ctx);
       return "";
     }
@@ -430,7 +546,7 @@ function tableXml(table: Block, ctx: ExportContext): string | null {
 
   let xml = "";
   const caption = grid.caption;
-  if (caption) xml += paragraphXml(caption.content ?? [], { style: styleIds.caption, place: topLevel }, ctx);
+  if (caption) xml += paragraphXml(caption.content ?? [], { style: styleIds.caption, place: topLevel }, ctx, caption);
   const props = el(
     "w:tblPr",
     undefined,
@@ -470,8 +586,9 @@ function tableXml(table: Block, ctx: ExportContext): string | null {
       }
       column = cell.column + cell.colspan;
     }
-    const header = row.attrs?.header === true ? el("w:trPr", undefined, el("w:tblHeader")) : "";
-    rows += el("w:tr", undefined, header + cells);
+    const header = row.attrs?.header === true ? el("w:tblHeader") : "";
+    const rowProps = header + changeElements(ctx.review.changes.get(row), ctx.review);
+    rows += el("w:tr", undefined, (rowProps ? el("w:trPr", undefined, rowProps) : "") + cells);
   });
   xml += el("w:tbl", undefined, props + tblGrid + rows);
   return xml;
@@ -483,7 +600,7 @@ function customBlockInlines(block: Block, ctx: ExportContext): readonly Inline[]
   return definition ? textFormOf(definition, block) : null;
 }
 
-function headingLevel(block: Block): number {
+function headingLevel(block: Pick<Block, "attrs">): number {
   const level = block.attrs?.level;
   return typeof level === "number" && level >= 1 && level <= 6 ? Math.floor(level) : 1;
 }
@@ -504,6 +621,10 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
   const kind = listKindOf(list.type);
   const numId = ctx.lists.length + 1;
   ctx.lists.push({ numId, kind });
+  // The numbering of a list suggested to change between bulleted and numbered, before that.
+  const set = isBlockSuggestion(list.suggestion) && list.suggestion.kind === "set" ? list.suggestion : undefined;
+  const isSwitched = set !== undefined && kind !== "task" && (set.previous!.blockType === "bullet_list" || set.previous!.blockType === "ordered_list");
+  if (isSwitched) ctx.lists.push({ numId: numId + 1, kind: listKindOf(set.previous!.blockType) });
   const ilvl = Math.min(level, listLevels - 1);
   const continuation: Placement = { quoteDepth: place.quoteDepth, listIndent: indentStep * (ilvl + 1) };
   let xml = "";
@@ -515,7 +636,8 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
     // The item's first paragraph or heading carries the number; anything else follows an empty numbered paragraph.
     const firstIsText = first !== undefined && (first.type === "paragraph" || first.type === "heading");
     const style = firstIsText && first.type === "heading" ? styleIds.heading(headingLevel(first)) : styleIds.listParagraph;
-    xml += paragraphXml(firstIsText ? first.content! : [], { style, place, numbering: { numId, ilvl }, checked }, ctx);
+    const previousNumbering = isSwitched ? { numId: numId + 1, ilvl, change: set } : undefined;
+    xml += paragraphXml(firstIsText ? (first.content ?? []) : [], { style, place, numbering: { numId, ilvl }, checked, previousNumbering }, ctx, firstIsText ? first : item);
     for (const child of firstIsText ? children.slice(1) : children) {
       if (isList(child)) xml += listXml(child, level + 1, place, ctx);
       // A blockquote inside a list item is written as its content.
@@ -532,9 +654,12 @@ interface ParagraphShape {
   readonly numbering?: { readonly numId: number; readonly ilvl: number };
   readonly checked?: boolean | undefined;
   readonly hasBottomBorder?: boolean;
+  /** What a tracked change of the list's numbering changed. */
+  readonly previousNumbering?: { readonly numId: number; readonly ilvl: number; readonly change: Change } | undefined;
 }
 
-function paragraphPropsXml(shape: ParagraphShape): string {
+/** What `w:pPr` holds for a paragraph, before what is tracked for it. */
+function paragraphProps(shape: ParagraphShape): string {
   const { place, numbering } = shape;
   let props = "";
   if (shape.style) props += el("w:pStyle", { "w:val": shape.style });
@@ -550,17 +675,106 @@ function paragraphPropsXml(shape: ParagraphShape): string {
   } else if (quoteIndent + place.listIndent > 0) {
     props += el("w:ind", { "w:left": quoteIndent + place.listIndent });
   }
-  return props ? el("w:pPr", undefined, props) : "";
+  return props;
 }
 
-function paragraphXml(content: readonly Inline[], shape: ParagraphShape, ctx: ExportContext): string {
-  let runs = "";
-  if (shape.checked !== undefined) runs += checkboxXml(shape.checked) + textRunXml(" ", []);
-  runs += inlinesXml(content, ctx);
-  return el("w:p", undefined, paragraphPropsXml(shape) + runs);
+/** `w:ins` and `w:del` elements without content, as a paragraph mark or a table row carries them. */
+function changeElements(change: { readonly insertion?: Change | undefined; readonly deletion?: Change | undefined } | undefined, review: ReviewWriting): string {
+  return (change?.insertion ? el("w:ins", revisionAttrs(change.insertion, review)) : "") + (change?.deletion ? el("w:del", revisionAttrs(change.deletion, review)) : "");
 }
 
-function checkboxXml(checked: boolean): string {
+/** `w:pPr` with the changes tracked for the paragraph written for `block`: to its mark, and to its style or numbering. */
+function trackedPropsXml(block: Block | undefined, shape: ParagraphShape, review: ReviewWriting): string {
+  let props = paragraphProps(shape);
+  let previous: { readonly props: string; readonly change: Change } | undefined;
+  let mark = "";
+  if (block && review.breaks) {
+    const { inserted, deleted, partnerOf } = review.breaks;
+    if (inserted.has(block) || deleted.has(block)) review.propsOf.set(block, props);
+    const change = review.changes.get(block);
+    mark = changeElements({ insertion: change?.insertion ?? inserted.get(block), deletion: change?.deletion ?? deleted.get(block) }, review);
+    if (change?.move) mark += el(change.move.element, revisionAttrs(change.move.change, review));
+    const partner = partnerOf.get(block);
+    const partnerProps = partner && review.propsOf.get(partner.block);
+    const set = isBlockSuggestion(block.suggestion) && block.suggestion.kind === "set" ? block.suggestion : undefined;
+    // The paragraph that is left of two joined ones looks as the last of them does.
+    if (partner?.kind === "split" && partnerProps !== undefined) previous = { props: partnerProps, change: partner.change };
+    else if (partner?.kind === "join" && partnerProps !== undefined) {
+      previous = { props, change: partner.change };
+      props = partnerProps;
+    } else if (set && textStyleOf(set.previous!, shape) !== null) previous = { props: paragraphProps({ ...shape, style: textStyleOf(set.previous!, shape)! }), change: set };
+    else if (shape.previousNumbering) previous = { props: paragraphProps({ ...shape, numbering: shape.previousNumbering }), change: shape.previousNumbering.change };
+  }
+  if (mark) mark = el("w:rPr", undefined, mark);
+  const change = previous && previous.props !== props ? el("w:pPrChange", revisionAttrs(previous.change, review), el("w:pPr", undefined, previous.props)) : "";
+  return props || mark || change ? el("w:pPr", undefined, props + mark + change) : "";
+}
+
+/** The style a block of an earlier type had where the paragraph stands; null for a type that isn't written as one paragraph. */
+function textStyleOf(previous: { readonly blockType: string; readonly attrs?: Block["attrs"] }, { place, numbering }: ParagraphShape): string | undefined | null {
+  if (previous.blockType === "heading") return styleIds.heading(headingLevel(previous));
+  if (previous.blockType === "code_block") return styleIds.code;
+  if (previous.blockType !== "paragraph") return null;
+  return numbering ? styleIds.listParagraph : place.quoteDepth > 0 ? styleIds.quote : place.listIndent > 0 ? styleIds.listParagraph : undefined;
+}
+
+/** The paragraph written for `block`, with what is tracked for it. */
+function paragraphOf(block: Block | undefined, shape: ParagraphShape, runs: () => string, ctx: ExportContext): string {
+  const { review } = ctx;
+  const props = trackedPropsXml(block, shape, review);
+  review.paragraph = block && review.changes.get(block);
+  const start = block && review.breaks?.moveStarts.get(block);
+  const end = block && review.breaks?.moveEnds.get(block);
+  let body = "";
+  if (start) {
+    const attrs = revisionAttrs(start.change, review);
+    review.moveRangeIds.set(start, attrs["w:id"] as number);
+    // Word requires a date on the range of a move.
+    body += el(`${start.element}RangeStart`, { ...attrs, "w:date": attrs["w:date"] ?? noDate, "w:name": start.name });
+  }
+  body += runs();
+  if (end) body += el(`${end.element}RangeEnd`, { "w:id": review.moveRangeIds.get(end) });
+  review.paragraph = undefined;
+  return el("w:p", undefined, props + body);
+}
+
+function paragraphXml(content: readonly Inline[], shape: ParagraphShape, ctx: ExportContext, block?: Block): string {
+  return paragraphOf(block, shape, () => (shape.checked === undefined ? "" : checkboxRuns(shape.checked, block, ctx)) + inlinesXml(content, ctx) + takenXml(block, ctx), ctx);
+}
+
+/** Text that was split off a block and is elsewhere now, as removed from it. */
+function takenXml(block: Block | undefined, ctx: ExportContext): string {
+  const taken = block && ctx.review.breaks?.takenFrom.get(block);
+  if (!taken) return "";
+  const { paragraph } = ctx.review;
+  let xml = "";
+  for (const { content, change } of taken) {
+    ctx.review.paragraph = { ...paragraph, deletion: change };
+    xml += inlinesXml(content, ctx);
+  }
+  ctx.review.paragraph = paragraph;
+  return xml;
+}
+
+/** The checkbox of a to-do item and the space after it; the box of an item that is split off or joined comes and goes with that. */
+function checkboxRuns(checked: boolean, block: Block | undefined, ctx: ExportContext): string {
+  const { review } = ctx;
+  const partner = block && review.breaks?.partnerOf.get(block);
+  const change: TrackedBlock = partner ? (partner.kind === "split" ? { insertion: partner.change } : { deletion: partner.change }) : (review.paragraph ?? {});
+  return changedRun((isDeleted) => checkboxXml(checked, isDeleted) + textRunXml(" ", [], isDeleted), change, review);
+}
+
+/** Runs inside the elements of the changes tracked for them. Text that is new where it was moved to is only new. */
+function changedRun(runs: (isDeleted: boolean) => string, change: { readonly insertion?: Parameters<typeof revisionAttrs>[0] | undefined; readonly deletion?: Parameters<typeof revisionAttrs>[0] | undefined; readonly move?: TrackedBlock["move"] }, review: ReviewWriting): string {
+  let xml = runs(change.deletion !== undefined);
+  if (!xml) return "";
+  if (change.deletion) xml = el("w:del", revisionAttrs(change.deletion, review), xml);
+  if (change.insertion) xml = el("w:ins", revisionAttrs(change.insertion, review), xml);
+  else if (change.move) xml = el(change.move.element, revisionAttrs(change.move.change, review), xml);
+  return xml;
+}
+
+function checkboxXml(checked: boolean, isDeleted: boolean): string {
   const glyphFont = { "w:ascii": "MS Gothic", "w:eastAsia": "MS Gothic", "w:hAnsi": "MS Gothic" };
   const props = el(
     "w:sdtPr",
@@ -573,7 +787,7 @@ function checkboxXml(checked: boolean): string {
         el("w14:uncheckedState", { "w14:val": "2610", "w14:font": "MS Gothic" }),
     ),
   );
-  const glyph = el("w:r", undefined, el("w:rPr", undefined, el("w:rFonts", glyphFont)) + el("w:t", undefined, checked ? "☒" : "☐"));
+  const glyph = el("w:r", undefined, el("w:rPr", undefined, el("w:rFonts", glyphFont)) + el(isDeleted ? "w:delText" : "w:t", undefined, checked ? "☒" : "☐"));
   return el("w:sdt", undefined, props + el("w:sdtContent", undefined, glyph));
 }
 
@@ -592,7 +806,7 @@ function codeBlockXml(block: Block, place: Placement, ctx: ExportContext): strin
     const marks = (inline.marks ?? []).filter((mark) => isReviewMarkType(mark.type));
     return text ? [marks.length > 0 ? { text, marks } : { text }] : [];
   });
-  const paragraph = el("w:p", undefined, paragraphPropsXml({ style: styleIds.code, place }) + inlinesXml(content, ctx));
+  const paragraph = paragraphOf(block, { style: styleIds.code, place }, () => inlinesXml(content, ctx) + takenXml(block, ctx), ctx);
   return sdtXml(typeof language === "string" && language ? `${codeBlockTag}:${language}` : codeBlockTag, paragraph);
 }
 
@@ -632,22 +846,21 @@ function hyperlinkXml(href: string, runs: string, ctx: ExportContext): string {
 function inlineXml(inline: Inline, ctx: ExportContext): string {
   const marks = inline.marks ?? [];
   const review = ctx.review;
-  let starts = "";
   const threads: string[] = [];
   for (const mark of marks) {
     const thread = mark.type === COMMENT_MARK ? mark.attrs?.thread : undefined;
     if (typeof thread !== "string" || !review.threads.has(thread)) continue;
     threads.push(thread);
-    if (!review.startedThreads.has(thread)) starts += startThread(review.threads.get(thread)!, review);
   }
-  const deletion = marks.find((mark) => mark.type === DELETION_MARK);
-  const insertion = marks.find((mark) => mark.type === INSERTION_MARK);
-  let run = runXml(inline, deletion !== undefined);
-  if (run && deletion) run = el("w:del", revisionAttrs(deletion, review), run);
-  if (run && insertion) run = el("w:ins", revisionAttrs(insertion, review), run);
+  // What is suggested for the text itself counts before what is suggested for its block.
+  const deletion = changeOf(marks.find((mark) => mark.type === DELETION_MARK)) ?? review.paragraph?.deletion;
+  const insertion = changeOf(marks.find((mark) => mark.type === INSERTION_MARK)) ?? review.paragraph?.insertion;
+  const run = changedRun((isDeleted) => runXml(inline, isDeleted), { insertion, deletion, move: review.paragraph?.move }, review);
+  const starts = run ? startStretches(threads, review) : threads.map((thread) => (review.startedThreads.has(thread) ? "" : startThread(review.threads.get(thread)!, review))).join("");
   if (threads.length === 0) return starts + run;
   const marker = ++review.endMarkerCount;
-  for (const thread of threads) review.lastEndMarker.set(thread, marker);
+  // A thread on text that isn't written has no stretch to end there.
+  for (const thread of threads) if (run || !review.lastEndMarker.has(thread)) review.lastEndMarker.set(thread, marker);
   return starts + run + endMarker(marker);
 }
 
@@ -711,7 +924,7 @@ function highlightXml(color: unknown): { name?: string; fill?: string } {
  */
 function chartXml(block: Block, place: Placement, ctx: ExportContext): string {
   const chart = ctx.chartCount < maxCharts ? chartForDocx(block) : null;
-  if (!chart) return paragraphXml([{ text: chartTitle(block) }], { place }, ctx);
+  if (!chart) return paragraphXml([{ text: chartTitle(block) }], { place }, ctx, block);
   ctx.chartCount++;
   const addMedia = (bytes: Uint8Array, extension: string, mime: string): string => {
     const relId = nextRelId(ctx);
@@ -747,8 +960,12 @@ function chartXml(block: Block, place: Placement, ctx: ExportContext): string {
       el("wp:cNvGraphicFramePr", undefined, el("a:graphicFrameLocks", { noChangeAspect: 1 })) +
       el("a:graphic", undefined, el("a:graphicData", { uri: ns.pic }, picture)),
   );
-  let xml = el("w:p", undefined, paragraphPropsXml({ place }) + el("w:r", undefined, el("w:drawing", undefined, inline)));
-  if (chart.table) xml += blocksXml([chart.table], place, ctx);
+  let xml = drawingParagraph(block, place, inline, ctx);
+  if (chart.table) {
+    const change = ctx.review.changes.get(block);
+    if (change) for (const row of chart.table.children ?? []) if (row.type === "table_row") ctx.review.changes.set(row, change);
+    xml += blocksXml([chart.table], place, ctx);
+  }
   if (chart.omittedRows > 0) xml += paragraphXml([{ text: `and ${chart.omittedRows} more ${chart.omittedRows === 1 ? "row" : "rows"}` }], { place }, ctx);
   return xml;
 }
@@ -800,5 +1017,11 @@ function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
       el("wp:cNvGraphicFramePr", undefined, el("a:graphicFrameLocks", { noChangeAspect: 1 })) +
       el("a:graphic", undefined, el("a:graphicData", { uri: ns.pic }, picture)),
   );
-  return el("w:p", undefined, paragraphPropsXml({ place }) + el("w:r", undefined, el("w:drawing", undefined, inline)));
+  return drawingParagraph(block, place, inline, ctx);
+}
+
+/** A paragraph holding only a drawing. */
+function drawingParagraph(block: Block, place: Placement, inline: string, ctx: ExportContext): string {
+  const run = el("w:r", undefined, el("w:drawing", undefined, inline));
+  return paragraphOf(block, { place }, () => changedRun(() => run, ctx.review.paragraph ?? {}, ctx.review), ctx);
 }

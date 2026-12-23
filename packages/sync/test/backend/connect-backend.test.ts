@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // connectBackend on a real <molat-editor>: which way a document is opened, when it can be edited, and what is left behind.
 import "fake-indexeddb/auto";
-import { BackendError, type Backend, type ChannelStatus, type Identity, type UpdateChannel } from "@molat/backend";
+import { BackendError, type Backend, type ChannelStatus, type Identity, type PresenceState, type UpdateChannel } from "@molat/backend";
 import { createMemoryBackend } from "@molat/backend-conformance";
 import "@molat/elements";
 import type { MolatEditor } from "@molat/elements";
@@ -296,6 +296,47 @@ it("shows someone's name when they move or type, not when this person's edit mov
     await checkEdits();
   } finally {
     await grace.close();
+  }
+});
+
+it("shows the name when this person types in another tab, and tells its client id with a selection of any size", async () => {
+  const memory = createMemoryBackend();
+  const connected = await connect(memory.backend(ada));
+  const published: PresenceState[] = [];
+  const backend = memory.backend(ada);
+  const presence: Backend["presence"] = (id) => {
+    const channel = backend.presence!(id);
+    const publish = channel.publish.bind(channel);
+    channel.publish = (state) => {
+      if (state) published.push(state);
+      return publish(state);
+    };
+    return channel;
+  };
+  const tab = await openRealtime({ ...backend, presence }, documentId);
+  try {
+    const select = (selection: Selection) => tab.editor.apply({ ops: [], actor: tab.editor.actor, selectionAfter: selection });
+    select({ kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 0 } });
+    await vi.waitFor(() => expect(element.peers).toMatchObject([{ caret: { offset: 0 } }]));
+    const peer = element.querySelector(".molat-peer")!;
+    peer.removeAttribute("data-named");
+    type(tab.editor, "x");
+    await vi.waitFor(() => expect(connected.editor.doc).toEqual(tab.editor.doc));
+    expect(peer.hasAttribute("data-named")).toBe(true);
+
+    const { clientId } = published[0]!;
+    expect(clientId).toEqual(expect.any(Number));
+    select({ kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 3 } });
+    await vi.waitFor(() => expect(published.at(-1)).toMatchObject({ clientId, selection: expect.anything() }));
+    const blockIds = Array.from({ length: 200 }, (_, index) => `a-block-with-a-long-id-${index}`);
+    tab.editor.apply({
+      ops: blockIds.map((id, index) => ({ type: "insert_block" as const, parentId: null, index: index + 1, block: { id, type: "paragraph", content: [] } })),
+      actor: tab.editor.actor,
+      selectionAfter: { kind: "blocks", blockIds },
+    });
+    await vi.waitFor(() => expect(published.at(-1)).toEqual({ caret: null, clientId }));
+  } finally {
+    await tab.close();
   }
 });
 

@@ -18,6 +18,11 @@ export interface Presence {
   setSelection(selection: Selection | null): void;
   /** Everyone else currently present. */
   peers(): Peer[];
+  /**
+   * The actor present under a Yjs client id, for `bindEditor`'s `actorOf`. It is what that participant says about itself,
+   * unless the server sets it from its own check, as molat-server does.
+   */
+  actorOf(clientId: number): Actor | undefined;
   /** Called when anyone's presence changes. Returns an unsubscribe function. */
   onChange(listener: () => void): () => void;
   /** Clears this participant's presence and stops listening. */
@@ -89,6 +94,10 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
         });
       }
       return peers;
+    },
+    actorOf(clientId) {
+      const shared = awareness.getStates().get(clientId)?.[presenceField] as SharedPresence | null | undefined;
+      return readActor(shared?.actor);
     },
     onChange(listener) {
       listeners.add(listener);
