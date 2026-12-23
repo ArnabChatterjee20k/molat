@@ -7,7 +7,8 @@ import type { Schema } from "./create-schema.ts";
 import { defaultSchema } from "./default-schema.ts";
 import { blockOf, entryOf, findBlock, firstTextIn, nextTextBlock, previousTextBlock } from "./doc-index.ts";
 import { addDirectEdit } from "./direct-edit.ts";
-import { createHistory, recordHistory } from "./history.ts";
+import { createHistory, logRange, recordHistory } from "./history.ts";
+import { followElsewhere } from "./undone-elsewhere.ts";
 import type { History, HistoryMode } from "./history.ts";
 import { contentLength, normalizeContent } from "./inline.ts";
 import type { Actor, Block, BlockId, Doc, Mark, Point, Selection } from "./model.ts";
@@ -374,8 +375,14 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const time = options.time ?? Date.now();
   const selectionBefore = base?.selectionBefore ?? state.selection;
   const lead = mode === "record" ? Math.min(draft.unrecordedOps ?? 0, run.applied.length) : 0;
+  const isFromElsewhere = mode === "skip" && options.origin === "remote" && ops.length > 0 && !options.dryRun;
+  const elsewhere = isFromElsewhere
+    ? followElsewhere(state.history.elsewhere, run.applied, state.doc, doc, state.schema, state.history.length, (from) => logRange(state.history, from))
+    : null;
   const history = options.dryRun
     ? state.history
+    : elsewhere
+    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors), elsewhere: elsewhere.changes }
     : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors, base?.joinPreviousStep === true);
 
 
