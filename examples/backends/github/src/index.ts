@@ -1,5 +1,5 @@
 // A page on a GitHub repository: a Markdown file in the editor, and its commits in the history panel.
-import { BackendError, type DocumentStore } from "@molat/backend";
+import { BackendError, isBackendError, type DocumentStore } from "@molat/backend";
 import { createGitHubStore, type GitHubDocumentStore, type GitHubStoreOptions } from "@molat/backend-git/github";
 import type { DocumentHistory, MolatHistoryPanel } from "@molat/elements";
 import { openPage, type DocumentPage } from "@molat/example-backend-editor";
@@ -76,7 +76,11 @@ export function historyOf(documents: GitHubDocumentStore, opened: SavedDocument,
     async restore(documentId, commit) {
       await opened.save();
       if (opened.conflict) throw new BackendError("conflict", "someone else changed the document first");
-      if (opened.status !== "saved") throw opened.error ?? new BackendError("unavailable", "the last edits are not saved yet");
+      if (opened.status !== "saved") {
+        // The panel words a backend's own error for people.
+        const cause = opened.error?.cause;
+        throw isBackendError(cause) ? cause : new BackendError("unavailable", "the last edits are not saved yet");
+      }
       return documents.restore(documentId, commit, versionShown(documentId));
     },
   };
