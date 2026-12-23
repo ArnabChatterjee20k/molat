@@ -115,6 +115,23 @@ describe("other edits at the same time as a mark is removed (#788)", () => {
     }
   });
 
+  it("a link stays on both sides of a line break that two people take out at once (#931)", () => {
+    // The author of a link holds one value for all its markers, and Yjs then deletes one of them as the lines join. It
+    // leaves the marker for everyone who got the link from someone else. So who joins first must not matter.
+    for (const [author, other] of [[0, 1], [1, 0]] as const) {
+      for (const mark of [link("new"), { type: "font", attrs: { name: "mono" } }]) {
+        const { sides, sync } = open([p("a", { text: "see " }, { text: "this", marks: [colour("red")] }, { text: " after" })], 2);
+        apply(sides[author]!.editor, add(mark, 0, 8));
+        apply(sides[other]!.editor, { type: "split_block", blockId: "a", offset: 4, newBlockId: "b" });
+        sync();
+        for (const { editor } of sides) apply(editor, { type: "merge_block", blockId: "b", intoBlockId: "a" });
+        const name = nameOf(mark);
+        const both = ["highlight:red", name].sort().join(" ");
+        expect(shown(sync())).toEqual([`see <${name}>|this<${both}>| after`]);
+      }
+    }
+  });
+
   it("keeps bold on text after what two people deleted", () => {
     const { sides, sync } = open([p("a", { text: "A", marks: [{ type: "bold" }] }, { text: "bc" }, { text: "def", marks: [{ type: "bold" }] })], 2);
     apply(sides[0]!.editor, { type: "remove_inline", blockId: "a", offset: 1, length: 4 });
@@ -183,6 +200,19 @@ describe("two and three people formatting and editing overlapping text at once",
     /** Everyone edits from the same state for this many steps, then syncs. Null: updates arrive now and then, in any order. */
     round: fc.option(fc.integer({ min: 3, max: 5 }), { freq: 5 }),
   });
+  type Step = typeof step extends fc.Arbitrary<infer T> ? T : never;
+  /** A step at places where formatting changes, counted from the start of the block. */
+  const one = (who: number, kind: Step["kind"], from = 0, to = from, mark = 0, block = 0): Step => ({ who, kind, block, from: { pick: from, isAtEdge: true }, to: { pick: to, isAtEdge: true }, mark, deliveries: [] });
+  const nothing = one(0, "add");
+  const run = (length: number, mark: number | null = null) => ({ length, mark });
+  /** What CI found (#931), without the steps that do nothing. */
+  const recorded: [typeof session extends fc.Arbitrary<infer T> ? T : never][] = [
+    // Both join the lines that one of them split in someone's link.
+    [{ count: 2, palette: palettes[4]!, paragraphs: [[run(1), run(1, 2), run(3)]], steps: [one(0, "add", 0, 2), one(1, "split", 1), nothing, one(0, "merge", 0, 0, 0, 1), one(1, "merge", 0, 0, 0, 1)], round: 3 }],
+    // A linked character is taken out and put back at the end of a link that someone else shortens, or deletes.
+    [{ count: 2, palette: palettes[0]!, paragraphs: [[run(3)]], steps: [one(1, "insert", 1, 1, 1), one(0, "add", 0, 1, 1), nothing, one(1, "undo"), one(1, "redo"), { ...one(0, "add"), to: { pick: 1, isAtEdge: false } }], round: 3 }],
+    [{ count: 3, palette: palettes[0]!, paragraphs: [[run(2), run(1, 0)]], steps: [one(0, "insert"), one(2, "insert"), nothing, one(0, "undo"), one(2, "undo"), one(2, "redo")], round: 3 }],
+  ];
   const characters = (doc: Doc): Map<string, readonly string[]> =>
     new Map(doc.blocks.flatMap((block) => (block.content ?? []).flatMap((inline) => ("text" in inline ? [...inline.text].map((c) => [c, (inline.marks ?? []).map(nameOf)] as const) : []))));
 
@@ -233,7 +263,11 @@ describe("two and three people formatting and editing overlapping text at once",
           const start = Math.min(offsetOf(from), offsetOf(to));
           const end = Math.max(offsetOf(from), offsetOf(to));
           if (kind === "undo" || kind === "redo") {
+            const shownBefore = characters(editor.doc);
             editor.run(kind);
+            const shownNow = characters(editor.doc);
+            // Undoing an insert deletes it, and redo puts it back as new text too.
+            for (const c of shownBefore.keys()) if (!shownNow.has(c)) everDeleted.add(c);
             for (const [c, kinds] of everTouched) touch(touched, c, kinds);
             for (const c of everDeleted) deleted.add(c);
           }
@@ -257,7 +291,7 @@ describe("two and three people formatting and editing overlapping text at once",
         });
         syncAndCompare();
       }),
-      { numRuns: propertyRuns() },
+      { numRuns: propertyRuns(), examples: recorded },
     );
   }, 60_000);
 });
