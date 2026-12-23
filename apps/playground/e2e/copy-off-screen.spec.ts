@@ -1,0 +1,133 @@
+// The browser leaves blocks off screen out of its own copy when they were drawn after they were selected:
+// what a copy, cut or drag carries must still be everything the selection covers (#1017).
+import type { Page } from "@playwright/test";
+import type { Selection } from "@molat/engine";
+import { test, expect, type InputModeOption } from "./fixtures.ts";
+
+const LARGE = 10_000;
+
+test.skip(({ browserName }) => browserName !== "chromium", "Only Chromium lets tests read the system clipboard");
+test.beforeEach(({ context }) => context.grantPermissions(["clipboard-read", "clipboard-write"]));
+
+async function open(page: Page, inputMode: InputModeOption["inputMode"], blocks: number): Promise<void> {
+  await page.goto(`/bench.html?input=${inputMode}&blocks=${blocks}`);
+  await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0);
+}
+
+/** Selects from the first block to the last, as whole blocks or as text. Returns how many parts of the document were not drawn yet. */
+function selectAll(page: Page, kind: "blocks" | "text"): Promise<number> {
+  return page.evaluate((kind) => {
+    const { editor, view } = window.bench;
+    const ids = editor.doc.blocks.map((block) => block.id);
+    const last = ids.at(-1)!;
+    view.focus();
+    const selection: Selection = kind === "blocks" ? { kind, blockIds: ids } : { kind, anchor: { blockId: ids[0]!, offset: 0 }, head: { blockId: last, offset: window.bench.textLength(last) } };
+    editor.apply({ ops: [], selection });
+    return document.querySelectorAll("#editor [data-molat-deferred]").length;
+  }, kind);
+}
+
+/** Scrolls to each part that is not drawn yet, until none is left. */
+async function drawAll(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () => {
+      const placeholder = document.querySelector("#editor [data-molat-deferred]");
+      placeholder?.scrollIntoView();
+      return !placeholder;
+    },
+    undefined,
+    { polling: 20, timeout: 30_000 },
+  );
+}
+
+/** What a collaborator does: a paragraph with a word, and a picture, far below what is on screen. */
+function addBelow(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const { editor } = window.bench;
+    const index = editor.doc.blocks.length - 5;
+    const added = editor.apply({
+      ops: [
+        { type: "insert_block", parentId: null, index, block: { id: "added", type: "paragraph", content: [{ text: "added" }] } },
+        { type: "insert_block", parentId: null, index: index + 1, block: { id: "picture", type: "image", attrs: { src: "/none.png", alt: "" } } },
+      ],
+      actor: { kind: "user", id: "someone-else" },
+    });
+    if (!added.ok) throw new Error(added.error.message);
+  });
+}
+
+const documentLines = (page: Page): Promise<string[]> =>
+  page.evaluate(() => window.bench.editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")).filter((text) => text !== ""));
+
+async function clipboard(page: Page): Promise<{ lines: string[]; html: string }> {
+  const { text, html } = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    return { text: await (await item!.getType("text/plain")).text(), html: await (await item!.getType("text/html")).text() };
+  });
+  return { lines: linesOf(text), html };
+}
+
+const linesOf = (text: string): string[] => text.split(/\n+/).filter((line) => line !== "");
+const paragraphsIn = (html: string): number => html.match(/<p[ >]/g)?.length ?? 0;
+
+for (const kind of ["blocks", "text"] as const) {
+  test(`copy and cut of a ${kind} selection hold every block, those drawn after it was made too`, async ({ page, inputMode }) => {
+    await open(page, inputMode, LARGE);
+    expect(await selectAll(page, kind)).toBeGreaterThan(0);
+    await drawAll(page);
+    const expected = await documentLines(page);
+    expect(expected).toHaveLength(LARGE);
+
+    await page.keyboard.press("ControlOrMeta+c");
+    const copied = await clipboard(page);
+    expect(copied.lines).toEqual(expected);
+    expect(paragraphsIn(copied.html)).toBe(LARGE);
+
+    await page.evaluate(() => navigator.clipboard.writeText(""));
+    await page.keyboard.press("ControlOrMeta+x");
+    const cut = await clipboard(page);
+    expect(cut.lines).toEqual(expected);
+    expect(paragraphsIn(cut.html)).toBe(LARGE);
+    expect(await documentLines(page)).toEqual([]);
+  });
+
+  test(`in a document of a few screens, copy, drag, cut and paste of a ${kind} selection keep what was added off screen meanwhile`, async ({ page, inputMode }) => {
+    await open(page, inputMode, 150);
+    await selectAll(page, kind);
+    await addBelow(page);
+    const expected = await documentLines(page);
+    expect(expected).toHaveLength(151);
+
+    await page.keyboard.press("ControlOrMeta+c");
+    const copied = await clipboard(page);
+    expect(copied.lines).toEqual(expected);
+    expect(paragraphsIn(copied.html)).toBe(151);
+    expect(copied.html).toContain("/none.png");
+
+    // A real drag of the selected text, given up with Escape: only what it carries matters here.
+    await page.evaluate(() => {
+      document.addEventListener("dragstart", (event) => Object.assign(window, { dragged: [event.dataTransfer!.getData("text/plain"), event.dataTransfer!.getData("text/html")] }), { once: true });
+    });
+    const word = await page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector("#editor [data-block-id]")!);
+      const box = range.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    });
+    await page.mouse.move(word.x, word.y);
+    await page.mouse.down();
+    await page.mouse.move(word.x + 30, word.y + 40, { steps: 6 });
+    const [text, html] = await page.evaluate(() => (window as unknown as { dragged: [string, string] }).dragged);
+    expect(linesOf(text)).toEqual(expected);
+    expect(paragraphsIn(html)).toBe(151);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    expect(await documentLines(page)).toEqual(expected);
+
+    await selectAll(page, kind);
+    await page.keyboard.press("ControlOrMeta+x");
+    expect(await documentLines(page)).toEqual([]);
+    await page.keyboard.press("ControlOrMeta+v");
+    expect(await documentLines(page)).toEqual(expected);
+  });
+}

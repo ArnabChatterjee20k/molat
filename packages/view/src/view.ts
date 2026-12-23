@@ -2,7 +2,7 @@ import { setTaskBoxesDisabled, taskItemRenderer, type TaskBoxHost } from "./task
 import { ATTRS_CHANGE_EVENT, findBlock, isTableCellType, mapSelection } from "@molat/engine";
 import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
-import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
+import { contentOf, coversDescribedImage, coversHeaderCell, htmlOf, isCodeEndingInLineBreak, isUnderReview, lettersIn, plainTextOf, removeReviewMarking, resolveAddresses } from "./copied-text.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -1068,7 +1068,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   }
 
   /**
-   * The browser copies the DOM selection itself, unless it runs across placeholders, blocks an app
+   * The browser copies the DOM selection itself, unless it runs across several blocks, blocks an app
    * draws itself, or text shown as suggested or commented on, or is code ending in a line break: then `#ownCopyOf` is put on the clipboard.
    */
   #onCopy(event: ClipboardEvent): void {
@@ -1107,10 +1107,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return this.tree.hasDeferred && [...this.root.querySelectorAll(`[${DEFERRED_ATTR}]`)].some((placeholder) => range.intersectsNode(placeholder));
   }
 
-  /** Whether the browser's copy of a range would differ from the document: undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
+  /** Whether the browser's copy of a range could differ from the document: several top-level blocks (those off screen that were drawn after they were selected are left out, #1017), undrawn blocks, attrs of blocks an app draws itself, text without review marking, or the line break code ends in, or would write a header cell's font weight as bold text. */
   #needsOwnCopy(range: Range): boolean {
     const coversOwnDrawn = [...this.root.querySelectorAll(this.#ownDrawnBlocks)].some((block) => range.intersectsNode(block));
-    return coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
+    return range.commonAncestorContainer === this.root || coversOwnDrawn || this.#coversPlaceholder(range) || isUnderReview(range, this.root) || isCodeEndingInLineBreak(range) || coversHeaderCell(range, this.root);
   }
 
   /**
@@ -1134,9 +1134,11 @@ class View implements EditorView, InputHost, TaskBoxHost {
     return { content, text: this.#coversPlaceholder(range) || hasLeftOut ? plainTextOf(content) : this.#selectedText(range, content) };
   }
 
-  /** The browser's text of the selection leaves images out: with one that has a description, the text is read from `content`. */
+  /** The browser's text of the selection, or that of `content` when the browser leaves something out: an image's description, or blocks off screen. */
   #selectedText(range: Range, content: HTMLElement): string {
-    return coversDescribedImage(range, this.root) ? plainTextOf(content) : this.root.ownerDocument.getSelection()!.toString();
+    if (coversDescribedImage(range, this.root)) return plainTextOf(content);
+    const text = this.root.ownerDocument.getSelection()!.toString();
+    return lettersIn(text) < lettersIn(content.textContent) ? plainTextOf(content) : text;
   }
 
   #onCut(event: ClipboardEvent): void {

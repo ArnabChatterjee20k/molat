@@ -101,6 +101,11 @@ export function plainTextOf(holder: HTMLElement): string {
   return lines.join("\n");
 }
 
+/** How many characters a text has, spaces and line breaks aside: those differ between ways to write the same blocks as text. */
+export function lettersIn(text: string): number {
+  return text.replace(/\s+/g, "").length;
+}
+
 /** Whether any of a range inside `root` is shown as suggested or commented on. */
 export function isUnderReview(range: Range, root: HTMLElement): boolean {
   for (const marked of root.querySelectorAll(`${REVIEW_MARKS}, [${SUGGESTED_CHANGE_ATTR}]`)) if (range.intersectsNode(marked)) return true;
