@@ -1149,9 +1149,10 @@ molat-comment-panel {
   opacity: 0.6;
 }
 
-/* The Comment button and its separator stay out until comments are set up. */
+/* The Comment button and its separator stay out until comments are set up, and the Link button until there is a link popover. */
 
-[data-comment-control][hidden] {
+[data-comment-control][hidden],
+[data-link-control][hidden] {
   display: none !important;
 }
 

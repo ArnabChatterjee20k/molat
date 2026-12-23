@@ -50,7 +50,7 @@ export class MolatBubbleMenu extends EditorElement {
           initial-focus="none" final-focus="none" side="top" side-offset="8" collision-padding="8">
           <ui-toolbar class="molat-bar" aria-label="Text formatting">
             ${markTogglesHtml(tooltipId)}
-            <ui-toolbar-separator></ui-toolbar-separator>
+            <ui-toolbar-separator data-link-control hidden></ui-toolbar-separator>
             ${linkButtonHtml(tooltipId)}
             ${commentButtonHtml(tooltipId)}
           </ui-toolbar>
