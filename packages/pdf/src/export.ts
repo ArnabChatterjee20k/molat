@@ -2,6 +2,7 @@
 import { loadChartFiles, type LoadChartFile, resolveChartSources } from "@molat/charts";
 import type { Block, Doc } from "@molat/engine";
 import { isMediaType, isSafeImageUrl, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
+import { loadEmojiPictures, type LoadEmoji } from "./emoji.ts";
 import { PdfExportError } from "./errors.ts";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
 import { decodeImage, fromDataUrl, maxJpegPixels, maxPixels, maxPngExpansion, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
@@ -54,6 +55,13 @@ export interface PdfExportOptions {
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
   /**
+   * Returns a picture (PNG or JPEG) of an emoji, which is copied and searched as the emoji it is. Square ones fit best; they
+   * are drawn a little higher than the text. The default, `drawEmoji`, uses the device's own emoji font in a browser or
+   * worker. Elsewhere pass one that reads your own pictures, or an emoji font with outlines as `fonts.fallback`. For an
+   * emoji it returns null for, the fonts are tried; without a glyph they draw "?" or a box.
+   */
+  readonly loadEmoji?: LoadEmoji;
+  /**
    * Loads the data of a chart that keeps it in an uploaded file, such as `fetchChartData` from `@molat/charts`. By
    * default nothing is fetched, and such a chart is written as its title; so is one whose file fails to load, or past
    * `MAX_CHART_FILES`, `MAX_CHART_FILES_LENGTH` or `CHART_FILES_TIMEOUT_MS`.
@@ -95,6 +103,7 @@ export async function exportPdf(input: Doc, options: PdfExportOptions = {}): Pro
   const reportSkipped = (src: string, reason: ImageSkipReason) => options.onImageSkipped?.({ src, alt: alts.get(src), reason });
   const { sources, decoders, embedded } = await loadImages(doc.blocks, options.loadImage ?? fromDataUrl, reportSkipped);
   const chartFiles = await loadChartFiles(doc.blocks, options.loadChartFile);
+  await loadEmojiPictures(fonts, doc, chartFiles, [options.header, options.footer], options.loadEmoji);
 
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
   const { fragments, root } = layoutBlocks(doc.blocks, { fonts, images: sources, chartFiles, ...column, fontSize });

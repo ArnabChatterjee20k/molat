@@ -1,6 +1,7 @@
 // Breaking a text block's inlines into lines that fit a width, with each mark turned into paint.
 import type { Inline, Mark } from "@molat/engine";
 import { isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { splitAtEmoji } from "../emoji.ts";
 import type { FaceChoice, FontSet } from "../fonts/faces.ts";
 import type { LinkTarget, Paint, Rgb } from "./paint.ts";
 import { colors, highlightColor } from "./paint.ts";
@@ -44,6 +45,8 @@ interface InlineLook {
 
 interface Glyph {
   readonly char: string;
+  /** What is written for it when that isn't `char`: a picture's character in its face. */
+  readonly written?: string;
   readonly look: InlineLook;
   readonly choice: FaceChoice;
   readonly width: number;
@@ -166,32 +169,40 @@ function shape(content: readonly Inline[], style: TextBlockStyle, fonts: FontSet
     const size = style.size * look.scale;
     const pick = fonts.pickerFor(look);
     const text = inlineText(inline).replace(/\r\n?/g, "\n").replace(/\t/g, " ".repeat(tabSpaces));
-    for (const char of text) {
-      const codePoint = char.codePointAt(0)!;
-      if (char === "\n") {
-        glyphs.push({ char, look, choice: pick(0x20).choice, width: 0, isSpace: true, isHardBreak: true, breaksAfter: true });
-        continue;
-      }
-      // Other control characters have no glyph and no width.
-      if (codePoint < 0x20 || (codePoint >= 0x7f && codePoint < 0xa0)) continue;
-      if (codePoint === 0xad) {
-        const hyphen = pick(0x2d);
-        glyphs.push({ char, look, choice: hyphen.choice, width: 0, isSpace: false, isHardBreak: false, hyphenWidth: (hyphen.advance * size) / 1000, breaksAfter: true });
-        continue;
-      }
-      const isZeroWidthSpace = codePoint === 0x200b;
-      if (!isZeroWidthSpace && codePoint > 0x7f && isDefaultIgnorable(char)) continue;
-      const { choice, advance } = pick(codePoint);
-      const width = isZeroWidthSpace ? 0 : (advance * size) / 1000;
-      const isSpace = codePoint === 0x20 || codePoint === 0x3000 || isZeroWidthSpace;
-      glyphs.push({ char, look, choice, width, isSpace, isHardBreak: false, breaksAfter: isAnywhere || isSpace });
+    for (const part of splitAtEmoji(text, fonts)) {
+      const picture = part.isPicture ? fonts.pictureOf(part.text) : undefined;
+      if (picture) glyphs.push({ char: part.text, written: picture.char, look, choice: picture.choice, width: (picture.advance * size) / 1000, isSpace: false, isHardBreak: false, breaksAfter: isAnywhere });
+      else shapeText(part.text, look, size, pick, isAnywhere, glyphs);
     }
   }
   if (!isAnywhere) markWordBreaks(glyphs);
   return glyphs;
 }
 
-/** Ideographic and kana characters may break on either side, except before closing punctuation. Hyphens break after. */
+function shapeText(text: string, look: InlineLook, size: number, pick: ReturnType<FontSet["pickerFor"]>, isAnywhere: boolean, glyphs: Glyph[]): void {
+  for (const char of text) {
+    const codePoint = char.codePointAt(0)!;
+    if (char === "\n") {
+      glyphs.push({ char, look, choice: pick(0x20).choice, width: 0, isSpace: true, isHardBreak: true, breaksAfter: true });
+      continue;
+    }
+    // Other control characters have no glyph and no width.
+    if (codePoint < 0x20 || (codePoint >= 0x7f && codePoint < 0xa0)) continue;
+    if (codePoint === 0xad) {
+      const hyphen = pick(0x2d);
+      glyphs.push({ char, look, choice: hyphen.choice, width: 0, isSpace: false, isHardBreak: false, hyphenWidth: (hyphen.advance * size) / 1000, breaksAfter: true });
+      continue;
+    }
+    const isZeroWidthSpace = codePoint === 0x200b;
+    if (!isZeroWidthSpace && codePoint > 0x7f && isDefaultIgnorable(char)) continue;
+    const { choice, advance } = pick(codePoint);
+    const width = isZeroWidthSpace ? 0 : (advance * size) / 1000;
+    const isSpace = codePoint === 0x20 || codePoint === 0x3000 || isZeroWidthSpace;
+    glyphs.push({ char, look, choice, width, isSpace, isHardBreak: false, breaksAfter: isAnywhere || isSpace });
+  }
+}
+
+/** Ideographic and kana characters may break on either side, except before closing punctuation. So may a line between two pictures. Hyphens break after. */
 function markWordBreaks(glyphs: Glyph[]): void {
   for (let i = 0; i < glyphs.length - 1; i++) {
     const here = glyphs[i]!;
@@ -201,7 +212,8 @@ function markWordBreaks(glyphs: Glyph[]): void {
     const b = next.char.codePointAt(0)!;
     const isHyphenBreak = (a === 0x2d || a === 0x2010 || a === 0x2013 || a === 0x2014) && i > 0 && isLetterLike(glyphs[i - 1]!.char) && isLetterLike(next.char);
     const isCjkBreak = (isIdeographic(a) || isIdeographic(b)) && !isNoBreakBefore(b) && !isNoBreakAfter(a);
-    if (isHyphenBreak || isCjkBreak) here.breaksAfter = true;
+    const isPictureBreak = here.written !== undefined && next.written !== undefined;
+    if (isHyphenBreak || isCjkBreak || isPictureBreak) here.breaksAfter = true;
   }
 }
 
@@ -248,7 +260,7 @@ function buildLine(glyphs: readonly Glyph[], start: number, end: number, style: 
           run += "-";
           runWidth += glyph.hyphenWidth;
         }
-      } else if (glyph.char.codePointAt(0) !== 0x200b) run += glyph.char;
+      } else if (glyph.char.codePointAt(0) !== 0x200b) run += glyph.written ?? glyph.char;
       runWidth += glyph.width;
       j++;
     }

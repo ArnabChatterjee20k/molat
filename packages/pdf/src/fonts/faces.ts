@@ -1,4 +1,5 @@
 // Picking a font for each character: the app's fonts first, then its fallbacks, then the PDF standard fonts.
+import type { PdfImage } from "../image.ts";
 import { parseFont, type OpenTypeFont } from "./opentype.ts";
 import { standardWidth, winAnsiByte, type StandardFontName } from "./standard.ts";
 
@@ -18,7 +19,7 @@ export interface PdfFonts {
 }
 
 /** One font as a PDF resource. Records which characters were drawn so only those are embedded. */
-export type Face = EmbeddedFace | StandardFace;
+export type Face = EmbeddedFace | StandardFace | PictureFace;
 
 export interface EmbeddedFace {
   readonly kind: "embedded";
@@ -34,6 +35,28 @@ export interface StandardFace {
   readonly baseFont: StandardFontName;
   isUsed: boolean;
 }
+
+/** A picture that stands for a piece of text, such as an emoji. */
+export interface GlyphPicture {
+  readonly text: string;
+  readonly image: PdfImage;
+}
+
+/** A font of up to 255 pictures. In text set in it, each picture is the character of its number, counting from 1. */
+export interface PictureFace {
+  readonly kind: "pictures";
+  readonly resourceName: string;
+  readonly pictures: readonly GlyphPicture[];
+  /** The numbers of the pictures that were drawn. */
+  readonly used: Set<number>;
+}
+
+/** Height of a picture, and how far of it is below the baseline, in 1/1000 em. */
+export const pictureHeight = 1150;
+export const pictureDescent = 220;
+
+/** Width of a picture in 1/1000 em, with its own proportions. */
+export const pictureAdvance = ({ image }: GlyphPicture): number => (pictureHeight * image.width) / image.height;
 
 /** A face plus how to draw it when the style's own font is missing: thicker strokes for bold, slanted for italic. */
 export interface FaceChoice {
@@ -54,16 +77,24 @@ export interface FontSet {
    * 1/1000 em. Always returns a face: the last resort draws a missing-glyph box or "?".
    */
   pickerFor(style: TextStyle): (codePoint: number) => { readonly choice: FaceChoice; readonly advance: number };
+  /** Whether any of the app's fonts, or any font at all, has a glyph for the code point. */
+  hasAppGlyph(codePoint: number): boolean;
+  hasGlyph(codePoint: number): boolean;
+  /** Pictures to draw their text with from now on. */
+  addPictures(pictures: readonly GlyphPicture[]): void;
+  readonly hasPictures: boolean;
+  /** The picture for exactly this text: the character it is in its face, that face, and its width in 1/1000 em. */
+  pictureOf(text: string): { readonly char: string; readonly choice: FaceChoice; readonly advance: number } | undefined;
   /** Every face, in the order resources are named. */
   readonly faces: readonly Face[];
 }
 
-export function hasGlyph(face: Face, codePoint: number): boolean {
+export function hasGlyph(face: EmbeddedFace | StandardFace, codePoint: number): boolean {
   return face.kind === "embedded" ? face.font.glyphOf(codePoint) !== 0 : winAnsiByte(codePoint) !== undefined;
 }
 
 /** Advance width in 1/1000 em. */
-export function advanceOf(face: Face, codePoint: number): number {
+export function advanceOf(face: EmbeddedFace | StandardFace, codePoint: number): number {
   if (face.kind === "standard") return standardWidth(face.baseFont, winAnsiByte(codePoint) === undefined ? 0x3f : codePoint);
   const glyph = face.font.glyphOf(codePoint);
   return (face.font.advanceOf(glyph) * 1000) / face.font.unitsPerEm;
@@ -72,6 +103,13 @@ export function advanceOf(face: Face, codePoint: number): number {
 /** The string operand that shows `text` in `face`, as PDF hex, and records the glyphs as used. */
 export function encodeText(face: Face, text: string): string {
   let hex = "";
+  if (face.kind === "pictures") {
+    for (let i = 0; i < text.length; i++) {
+      face.used.add(text.charCodeAt(i));
+      hex += hex2(text.charCodeAt(i));
+    }
+    return hex;
+  }
   if (face.kind === "standard") {
     face.isUsed = true;
     for (const char of text) hex += hex2(winAnsiByte(char.codePointAt(0)!) ?? 0x3f);
@@ -88,6 +126,8 @@ export function encodeText(face: Face, text: string): string {
 
 const hexBytes = Array.from({ length: 256 }, (_, n) => n.toString(16).padStart(2, "0"));
 const hex2 = (n: number) => hexBytes[n & 0xff]!;
+
+type TextFaceChoice = FaceChoice & { readonly face: EmbeddedFace | StandardFace };
 
 type Slot = "regular" | "bold" | "italic" | "boldItalic" | "mono";
 
@@ -123,14 +163,14 @@ export function createFontSet(fonts: PdfFonts = {}): FontSet {
     return face;
   };
 
-  const chains = new Map<string, FaceChoice[]>();
-  const chainFor = (style: TextStyle): FaceChoice[] => {
+  const chains = new Map<string, TextFaceChoice[]>();
+  const chainFor = (style: TextStyle): TextFaceChoice[] => {
     const key = `${+style.bold}${+style.italic}${+style.mono}`;
     let chain = chains.get(key);
     if (chain) return chain;
     chain = [];
     // A face given for exactly this style needs no faking; any other face fakes what it lacks.
-    const add = (face: Face | undefined, isBold: boolean, isItalic: boolean) => {
+    const add = (face: TextFaceChoice["face"] | undefined, isBold: boolean, isItalic: boolean) => {
       if (face) chain!.push({ face, fakeBold: style.bold && !isBold, fakeItalic: style.italic && !isItalic });
     };
     if (style.mono) {
@@ -159,8 +199,24 @@ export function createFontSet(fonts: PdfFonts = {}): FontSet {
   };
 
   const pickers = new Map<string, (codePoint: number) => { choice: FaceChoice; advance: number }>();
+  const pictureGlyphs = new Map<string, { char: string; choice: FaceChoice; advance: number }>();
+  const hasAppGlyph = (codePoint: number) => [...embedded.values()].some((face) => hasGlyph(face, codePoint));
   return {
     faces,
+    hasAppGlyph,
+    hasGlyph: (codePoint) => winAnsiByte(codePoint) !== undefined || hasAppGlyph(codePoint),
+    addPictures(pictures) {
+      for (let i = 0; i < pictures.length; i += 255) {
+        const face: PictureFace = { kind: "pictures", resourceName: nextName(), pictures: pictures.slice(i, i + 255), used: new Set() };
+        faces.push(face);
+        const choice: FaceChoice = { face, fakeBold: false, fakeItalic: false };
+        face.pictures.forEach((picture, at) => pictureGlyphs.set(picture.text, { char: String.fromCharCode(at + 1), choice, advance: pictureAdvance(picture) }));
+      }
+    },
+    get hasPictures() {
+      return pictureGlyphs.size > 0;
+    },
+    pictureOf: (text) => pictureGlyphs.get(text),
     pickerFor(style) {
       const key = `${+style.bold}${+style.italic}${+style.mono}`;
       let picker = pickers.get(key);
