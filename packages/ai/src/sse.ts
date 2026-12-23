@@ -79,15 +79,92 @@ export async function* readServerSentEvents(body: ReadableStream<Uint8Array>): A
   }
 }
 
-/** The most provider text one error message carries. Cut only after the secrets are masked. */
-export const maxErrorTextChars = 500;
+/** The most of a failed response's body that is read, in bytes. */
+const maxErrorBodyBytes = 8 * 1024;
+/** The most provider text one error message carries. */
+const maxErrorTextChars = 500;
+
+/** Provider text for an error message: masked first and then cut, so no part of a secret is left at the cut. */
+export function errorText(text: string, scrub: (text: string) => string): string {
+  // Not half of an emoji at the cut.
+  return scrub(text).slice(0, maxErrorTextChars).replace(/[\uD800-\uDBFF]$/, "");
+}
+
+/** A field of a provider's error as text. Providers send objects where a text is documented; those are shown as JSON. */
+export function errorField(value: unknown, fallback: string): string {
+  if (value === undefined || value === null || value === "") return fallback;
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    // Nested too deep to write out.
+    return fallback;
+  }
+}
+
+/**
+ * Reads the start of a failed response's body as text and cancels the rest. A body that was cut or broke off
+ * can end inside a secret, which `redact` would not recognize, so that piece is removed here.
+ */
+export async function readErrorBody(response: Response, secrets: Secrets): Promise<string> {
+  const { text, isWhole } = await readCapped(response, maxErrorBodyBytes);
+  // Whole secrets are masked first: one can end with the characters it starts with.
+  return isWhole ? text : withoutSplitSecret(redact(text, secrets), secrets);
+}
+
+/** Removes the longest end of the text that is the start of a secret. */
+function withoutSplitSecret(text: string, secrets: Secrets): string {
+  let split = 0;
+  for (const secret of secretsIn(secrets)) {
+    for (let length = Math.min(secret.length - 1, text.length); length > split; length--) {
+      if (text.endsWith(secret.slice(0, length))) split = length;
+    }
+  }
+  return text.slice(0, text.length - split);
+}
+
+/** Reads at most `limit` bytes of a body as text and cancels the rest. `isWhole` when the body ended before that. */
+async function readCapped(response: Response, limit: number): Promise<{ text: string; isWhole: boolean }> {
+  if (!response.body) return { text: "", isWhole: true };
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let isWhole = false;
+  try {
+    while (size < limit) {
+      const { done, value } = await reader.read();
+      if (done) {
+        isWhole = true;
+        break;
+      }
+      chunks.push(value.subarray(0, limit - size));
+      size += chunks.at(-1)!.length;
+    }
+  } catch {
+    // Use what arrived.
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return { text: new TextDecoder().decode(bytes), isWhole };
+}
+
+type Secrets = string | undefined | ReadonlyArray<string | undefined>;
+
+/** Longest first, so a secret that contains another is masked whole. */
+function secretsIn(secrets: Secrets): string[] {
+  const list = typeof secrets === "string" || secrets === undefined ? [secrets] : secrets;
+  return list.filter((secret): secret is string => !!secret).sort((a, b) => b.length - a.length);
+}
 
 /** Replaces every occurrence of a secret with a mask, so provider error text is safe to show or log. */
-export function redact(text: string, secrets: string | undefined | ReadonlyArray<string | undefined>): string {
-  const list = typeof secrets === "string" || secrets === undefined ? [secrets] : secrets;
-  // Longest first, so a secret that contains another is masked whole.
-  const found = list.filter((secret): secret is string => !!secret).sort((a, b) => b.length - a.length);
-  return found.reduce((masked, secret) => masked.split(secret).join("[redacted]"), text);
+export function redact(text: string, secrets: Secrets): string {
+  return secretsIn(secrets).reduce((masked, secret) => masked.split(secret).join("[redacted]"), text);
 }
 
 /**
@@ -103,6 +180,7 @@ export async function postForEvents(options: {
   signal: AbortSignal | undefined;
   fetch: typeof fetch | undefined;
 }): Promise<AsyncGenerator<ServerSentEvent>> {
+  const scrub = (text: string): string => redact(text, options.apiKey);
   const doFetch = options.fetch ?? globalThis.fetch;
   options.signal?.throwIfAborted();
   let response: Response;
@@ -118,16 +196,16 @@ export async function postForEvents(options: {
     throw new ModelProviderError({
       code: "stream_interrupted",
       provider: options.provider,
-      message: redact(`request failed: ${error instanceof Error ? error.message : String(error)}`, options.apiKey),
+      message: errorText(`request failed: ${error instanceof Error ? error.message : String(error)}`, scrub),
     });
   }
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
+    const text = await readErrorBody(response, options.apiKey);
     throw new ModelProviderError({
       code: codeForStatus(response.status),
       provider: options.provider,
       status: response.status,
-      message: `HTTP ${response.status}: ${redact(errorMessageFrom(text), options.apiKey).slice(0, maxErrorTextChars)}`,
+      message: `HTTP ${response.status}: ${errorText(errorMessageFrom(text), scrub)}`,
     });
   }
   if (!response.body) {
@@ -152,7 +230,7 @@ export function errorMessageFrom(text: string): string {
 }
 
 /** Wraps a stream body read so an abort surfaces as the signal's reason, not a generic stream error. */
-export async function* guardAbort<T>(events: AsyncIterable<T>, signal: AbortSignal | undefined, provider: string, secrets: string | undefined | ReadonlyArray<string | undefined>): AsyncGenerator<T> {
+export async function* guardAbort<T>(events: AsyncIterable<T>, signal: AbortSignal | undefined, provider: string, secrets: Secrets): AsyncGenerator<T> {
   try {
     for await (const event of events) {
       signal?.throwIfAborted();
@@ -164,7 +242,7 @@ export async function* guardAbort<T>(events: AsyncIterable<T>, signal: AbortSign
     throw new ModelProviderError({
       code: "stream_interrupted",
       provider,
-      message: redact(`stream failed: ${error instanceof Error ? error.message : String(error)}`, secrets),
+      message: errorText(`stream failed: ${error instanceof Error ? error.message : String(error)}`, (text) => redact(text, secrets)),
     });
   }
 }
