@@ -1,4 +1,4 @@
-import { contentText, findBlock, findText, mapPoint, MAX_FIND_LENGTH, type Block, type Doc, type EditorChange, type EditorController, type Point, type TextRange } from "@molat/engine";
+import { contentText, findBlock, findText, mapPoint, MAX_FIND_LENGTH, type Block, type Doc, type EditorChange, type EditorController, type Point, type Selection, type TextRange } from "@molat/engine";
 import "@ui-sdk/web/button";
 import "@ui-sdk/web/input";
 import "@ui-sdk/web/toggle";
@@ -99,7 +99,7 @@ export class MolatFindBar extends EditorElement {
     const { query, showsReplace } = this.#parts;
     const selected = selectedText(controller);
     if (selected) query.value = selected;
-    if (!this.isOpen || selected) this.#from = selectionStart(controller.selection);
+    if (!this.isOpen || selected) this.#from = searchStart(controller.selection);
     if (replace && !isReadOnly(controller)) showsReplace.pressed = true;
     this.#show(controller);
   }
@@ -136,7 +136,7 @@ export class MolatFindBar extends EditorElement {
     const controller = this.controller;
     if (!controller || !this.#parts) return;
     if (!this.isOpen) {
-      const caret = selectionStart(controller.selection);
+      const caret = searchStart(controller.selection);
       this.#from = caret;
       this.#show(controller);
       const match = this.#matches[this.#current];
@@ -317,7 +317,7 @@ export class MolatFindBar extends EditorElement {
 
   #showCurrent(): void {
     const match = this.#matches[this.#current];
-    if (match && this.controller) shownView(this.controller)?.scrollToText(match);
+    if (match && this.controller) shownView(this.controller)?.scrollToText(match, this.#parts.bar);
   }
 
   /** Replaces the match stepped to, and goes to the next one after the new text. */
@@ -372,6 +372,13 @@ function firstAtOrAfter(matches: readonly TextRange[], point: Point, doc: Doc): 
   }
   const index = matches.findIndex((match) => (match.blockId === point.blockId ? match.from >= point.offset : !before.has(match.blockId)));
   return Math.max(index, 0);
+}
+
+/** Where a search from this selection starts: at the start of selected text, or at the first selected block. */
+function searchStart(selection: Selection): Point | null {
+  if (selection.kind === "text") return selectionStart(selection);
+  const [first] = selection.blockIds;
+  return first === undefined ? null : { blockId: first, offset: 0 };
 }
 
 /** The selected text, when it is some text of one block and short enough to be something to find. */

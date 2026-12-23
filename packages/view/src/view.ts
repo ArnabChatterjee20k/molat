@@ -111,8 +111,8 @@ export interface EditorView {
    * without it, the block loses its marks until this is called again. A block with thousands of matches shows the first 1,000 and `current`.
    */
   showFoundText(matches: readonly TextRange[], current?: TextRange, findInBlock?: (block: Block) => readonly TextRange[]): void;
-  /** Scrolls text into sight, drawing its block first if it isn't yet. */
-  scrollToText(range: TextRange): void;
+  /** Scrolls text into sight, drawing its block first if it isn't yet. Text under `cover`, such as a bar over the document, isn't in sight. */
+  scrollToText(range: TextRange, cover?: Element): void;
   focus(): void;
   /** Whether what people do in the text (typing, paste, cut, drop, undo, shortcuts) leaves the document as it is. */
   readonly isReadOnly: boolean;
@@ -686,14 +686,14 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#foundText.show(matches, current, (id) => findBlock(this.controller.doc, id)?.content, findInBlock);
   }
 
-  scrollToText({ blockId, from, to }: TextRange): void {
+  scrollToText({ blockId, from, to }: TextRange, cover?: Element): void {
     const start = this.domFromPoint({ blockId, offset: from });
     const end = this.domFromPoint({ blockId, offset: to });
     if (!start || !end) return;
     const range = this.root.ownerDocument.createRange();
     range.setStart(start.node, start.offset);
     range.setEnd(end.node, end.offset);
-    scrollToRange(range);
+    scrollToRange(range, cover);
   }
 
   focus(): void {

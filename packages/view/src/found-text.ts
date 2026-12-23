@@ -114,8 +114,8 @@ export class FoundText {
 /** How much of a scrolling box, from its top and bottom edge, counts as out of sight: a bar or toolbar may cover it. */
 const EDGE = 0.15;
 
-/** Scrolls every scrolling box around `range`, and the window, so that it shows, about in the middle. One already in sight isn't moved. */
-export function scrollToRange(range: Range): void {
+/** Scrolls every scrolling box around `range`, and the window, so that it shows, about in the middle. One already in sight, and not under `cover`, isn't moved. */
+export function scrollToRange(range: Range, cover?: Element): void {
   const doc = range.startContainer.ownerDocument!;
   const view = doc.defaultView;
   if (!view) return;
@@ -130,19 +130,24 @@ export function scrollToRange(range: Range): void {
     const { overflowX, overflowY } = view.getComputedStyle(box);
     const edge = box.getBoundingClientRect();
     const target = range.getBoundingClientRect();
-    if (canScrollDown && scrolls(overflowY)) box.scrollTop += distanceToShow(target.top, target.bottom, edge.top + box.clientTop, box.clientHeight);
+    if (canScrollDown && scrolls(overflowY)) box.scrollTop += distanceToShow(target.top, target.bottom, edge.top + box.clientTop, box.clientHeight, isUnder(cover, target));
     if (canScrollAcross && scrolls(overflowX)) box.scrollLeft += distanceToShow(target.left, target.right, edge.left + box.clientLeft, box.clientWidth);
   }
   const target = range.getBoundingClientRect();
-  view.scrollBy({ top: distanceToShow(target.top, target.bottom, 0, view.innerHeight), left: target.left < 0 || target.right > view.innerWidth ? distanceToShow(target.left, target.right, 0, view.innerWidth) : 0, behavior: "instant" });
+  view.scrollBy({ top: distanceToShow(target.top, target.bottom, 0, view.innerHeight, isUnder(cover, target)), left: target.left < 0 || target.right > view.innerWidth ? distanceToShow(target.left, target.right, 0, view.innerWidth) : 0, behavior: "instant" });
 }
 
 function scrolls(overflow: string): boolean {
   return overflow === "auto" || overflow === "scroll";
 }
 
-/** How far to scroll a box from `edge`, `size` long, to bring `from..to` to its middle; 0 when it is in sight. */
-function distanceToShow(from: number, to: number, edge: number, size: number): number {
-  if (from >= edge + size * EDGE && to <= edge + size * (1 - EDGE)) return 0;
+function isUnder(cover: Element | undefined, target: DOMRect): boolean {
+  const box = cover?.getBoundingClientRect();
+  return !!box && target.top < box.bottom && target.bottom > box.top && target.left < box.right && target.right > box.left;
+}
+
+/** How far to scroll a box from `edge`, `size` long, to bring `from..to` to its middle; 0 when it is in sight, unless it is covered there. */
+function distanceToShow(from: number, to: number, edge: number, size: number, isCovered = false): number {
+  if (!isCovered && from >= edge + size * EDGE && to <= edge + size * (1 - EDGE)) return 0;
   return (from + to) / 2 - (edge + size / 2);
 }

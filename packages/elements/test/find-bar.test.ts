@@ -151,6 +151,14 @@ describe("<molat-find-bar>", () => {
     expect(count(bar)).toBe("2 of 2");
   });
 
+  test("starts at a selected block, such as a divider", async () => {
+    const { editor, bar } = await show(paragraph("one cat", undefined, "a"), { id: "line", type: "horizontal_rule" }, paragraph("two cat", undefined, "b"));
+    editor.select({ kind: "blocks", blockIds: ["line"] });
+    bar.open();
+    type(field(bar, "query"), "cat");
+    expect(count(bar)).toBe("2 of 2");
+  });
+
   test("closing selects the match and leaves nothing to undo", async () => {
     const { editor, element, bar } = await show(paragraph("one two", undefined, "a"));
     bar.open();

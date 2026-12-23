@@ -100,6 +100,30 @@ test("covers no match in the first line, also on a phone", async ({ page }) => {
   expect(box.top).toBeGreaterThan(y + height);
 });
 
+test("covers no match with the replace row in a low window, stepping either way", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  await show(page, paragraphs(...Array.from({ length: 60 }, (_, i) => `Paragraph ${i} is long enough to go on under the bar: ${"word ".repeat(i % 5)}cat here cat cat`)));
+  await page.keyboard.press("ControlOrMeta+Alt+f");
+  await field(page, "Find").fill("cat");
+  await field(page, "Find").focus();
+  for (const key of ["Enter", "Shift+Enter"]) {
+    for (let i = 0; i < 45; i++) {
+      await page.keyboard.press(key);
+      const { match, cover } = await page.evaluate(() => {
+        const [mark] = [...CSS.highlights.get("molat-found-current")!];
+        const range = document.createRange();
+        range.setStart(mark!.startContainer, mark!.startOffset);
+        range.setEnd(mark!.endContainer, mark!.endOffset);
+        const cover = document.querySelector("section:has(#pane-a) .molat-find-bar")!.getBoundingClientRect();
+        const box = range.getBoundingClientRect();
+        return { match: { top: box.top, left: box.left, right: box.right }, cover: { bottom: cover.bottom, left: cover.left, right: cover.right } };
+      });
+      const isClear = match.top >= cover.bottom - 1 || match.left > cover.right || match.right < cover.left;
+      expect(isClear, `${key} ${i}: ${JSON.stringify({ match, cover })}`).toBe(true);
+    }
+  }
+});
+
 test("Escape gives the text the focus with the match selected, so typing goes on there", async ({ page }) => {
   await show(page, paragraphs("one two", "two three"));
   await page.keyboard.press("ControlOrMeta+f");

@@ -32,6 +32,18 @@ describe("findText", () => {
     expect(starts("xa a a", "a a")).toEqual([3]);
   });
 
+  it("matches no part of a character: a letter without its separate accent, or an emoji without its skin tone or the rest of a family", () => {
+    const starts = (content: string, query: string) => findText(text(content), query).map(({ from }) => from);
+    expect(starts("The cafe\u0301 is a cafe", "cafe")).toEqual([15]);
+    expect(starts("The cafe\u0301 is open", "cafe\u0301")).toEqual([4]);
+    expect(starts("cafe\u0301", "\u0301")).toEqual([]);
+    expect(starts("\u{1F44D}\u{1F3FD} \u{1F44D}", "\u{1F44D}")).toEqual([5]);
+    expect(starts("\u{1F468}\u200D\u{1F469} \u{1F469}", "\u{1F469}")).toEqual([6]);
+    // These go on with a letter, or a part of the word, of their own.
+    expect(starts("हिन्दी", "हिन्द")).toEqual([0]);
+    expect(starts("می\u200Cخواهم", "می")).toEqual([0]);
+  });
+
   it("keeps offsets right after letters whose lower case is longer, and matches every sigma", () => {
     expect(findText(text("İİ end"), "END")).toEqual([range("p", 3, 6)]);
     expect(findText(text("ΟΔΟΣ οδος"), "οδοσ")).toHaveLength(2);

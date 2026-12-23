@@ -88,6 +88,19 @@ function splitsWord(text: string, at: number): boolean {
   return isWordAt(at) && isWordAt(isPairBefore ? at - 2 : at - 1);
 }
 
+/** What joins the character before it: a separate accent, a variation selector, a skin tone, the joiner in an emoji. */
+const joinsCharacterBefore = /[\p{Script=Inherited}\p{Emoji_Modifier}]/u;
+const JOINER = "\u200D";
+/** Joins nothing: Persian writes it between two parts of a word. */
+const NON_JOINER = "\u200C";
+
+/** Whether `at` is inside what people see as one character, such as between a letter and its separate accent. */
+function splitsCharacter(text: string, at: number): boolean {
+  if (at <= 0 || at >= text.length) return false;
+  if (text[at - 1] === JOINER) return true;
+  return text[at] !== NON_JOINER && joinsCharacterBefore.test(String.fromCodePoint(text.codePointAt(at)!));
+}
+
 /** A text block's text with a gap for each atom and for text suggested for removal. Offsets match the content. */
 function searchableText(content: readonly Inline[]): string {
   if (!content.some((inline) => inline.marks?.some((mark) => mark.type === DELETION_MARK))) return contentText(content);
@@ -96,7 +109,7 @@ function searchableText(content: readonly Inline[]): string {
 
 /**
  * Where `query` occurs in the document's text blocks, in document order. A match lies within one block and holds
- * only text. Curly quotes count as straight ones and no-break spaces as spaces. Text and blocks suggested for
+ * only text, never part of a character such as a letter without its accent. Curly quotes count as straight ones and no-break spaces as spaces. Text and blocks suggested for
  * removal count as gone. Linear in the document's text.
  */
 export function findText(doc: Doc, query: string, options: FindTextOptions = {}): TextRange[] {
@@ -113,8 +126,8 @@ export function findText(doc: Doc, query: string, options: FindTextOptions = {})
     if (pendingSuggestion(block)?.kind === "remove" || leavesOut?.(block)) continue;
     if (block.content) {
       const text = searchableText(block.content);
-      const isWhole = (from: number) => !splitsWord(text, from) && !splitsWord(text, from + pattern.length);
-      for (const from of startsIn(fold(text), wholeWord ? isWhole : undefined)) found.push({ blockId: block.id, from, to: from + pattern.length });
+      const splits = (at: number) => splitsCharacter(text, at) || (wholeWord && splitsWord(text, at));
+      for (const from of startsIn(fold(text), (start) => !splits(start) && !splits(start + pattern.length))) found.push({ blockId: block.id, from, to: from + pattern.length });
     }
     const children = block.children ?? [];
     for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!);
