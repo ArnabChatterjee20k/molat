@@ -71,6 +71,7 @@ describe("from elsewhere", () => {
     ["a file alone", `<p> <a class="x" href="r.pdf" download="Report.pdf">Get <b>it</b></a> </p>`, [["file", { src: "r.pdf", name: "Report.pdf" }]]],
     ["a file named by its text", `<div><a href="/f?id=3" download>The report</a></div>`, [["file", { src: "/f?id=3", name: "The report" }]]],
     ["a file among words", `<p>Get <a href="r.pdf" download>it</a> now</p><h2><a href="r.pdf" download>A title</a></h2>`, [["paragraph", "Get it now"], ["heading", "A title"]]],
+    ["a file inside a file", `<h2><a href="r.pdf" download>A <a href="q.pdf" download>title</a></a></h2>`, [["heading", "A title"]]],
     ["an ordinary link", `<p><a href="r.pdf">it</a></p>`, [["paragraph", "it"]]],
     ["addresses that can hold a page", `<video src="data:text/html,<p>x"></video><audio src="java&#115;cript:x"></audio><p><a href="data:text/html,x" download>it</a></p><video src="//x.y/a.mp4"></video>`, [["paragraph", "it"]]],
   ])("%s", (_name, html, expected) => {

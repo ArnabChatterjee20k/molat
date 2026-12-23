@@ -311,7 +311,7 @@ describe("commands (property)", () => {
           if (!moved.ok) throw new Error(moved.error.message);
           state = moved.value.state;
           const name = r.pick(commandNames.filter((n) => n !== "undo" && n !== "redo"));
-          const args = argsFor[name]?.(r);
+          const args = name === "setBlockAttrs" ? { blockId: r.pick(allBlocks(state.doc)).id, attrs: { note: r.pick(["kept", null]) } } : argsFor[name]?.(r);
           const possible = canRunCommand(state, name, args, user);
           time += 1000;
           const result = runCommand(state, name, args, user, { time });

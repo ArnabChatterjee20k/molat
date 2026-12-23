@@ -364,7 +364,7 @@ class HtmlReader {
       if (whiteSpace !== undefined) this.isExact = /^(pre|pre-wrap|break-spaces)$/.test(whiteSpace);
       node.children.forEach((child) => this.inline(child, inner, target));
       this.isExact = wasExact;
-      if (file) pieces.push({ block: file, asText: target });
+      if (file) pieces.push({ block: file, asText: target.flatMap(asTextPieces) });
     }
   }
 

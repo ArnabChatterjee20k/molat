@@ -105,7 +105,7 @@ describe("text commands around tables (property)", () => {
           if (!moved.ok) throw new Error(moved.error.message);
           state = moved.value.state;
           const name = r.pick(names);
-          const args = argsFor[name]?.(r);
+          const args = name === "setBlockAttrs" ? { blockId: r.pick(allBlocks(state.doc)).id, attrs: { note: r.pick(["kept", null]) } } : argsFor[name]?.(r);
           const possible = canRunCommand(state, name, args, user);
           const result = runCommand(state, name, args, user, { time: i * 1000 });
           const detail = `${name} ${JSON.stringify(args)} on ${JSON.stringify(state.selection)}`;
