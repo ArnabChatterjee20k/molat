@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { SegmentedText, boundaryEmbed, endEmbed, type Attributes, type DeltaOp, type Segment } from "../src/segments.ts";
+import { SegmentedText, boundaryEmbed, endEmbed, holdEmbed, joinEmbed, type Attributes, type DeltaOp, type Segment } from "../src/segments.ts";
 
 const boundary = (block: string) => ({ insert: boundaryEmbed({ block, token: `t-${block}` }) });
 const end = { insert: endEmbed };
@@ -98,6 +98,44 @@ describe("segmented shared text", () => {
           expect(misplaced).toEqual([]);
           const tokens = [...whole.segmentsByToken()].map(([token, segment]) => [token, whole.ordinal(segment)]);
           expect([...text.segmentsByToken()].map(([token, segment]) => [token, text.ordinal(segment)]).sort()).toEqual(tokens.sort());
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("an edit leaves the same segments as the same change by a peer", () => {
+    const attributes = fc.constantFrom<Attributes>({}, {}, { bold: true });
+    const insert: fc.Arbitrary<DeltaOp> = fc.oneof(
+      fc.record({ insert: fc.constantFrom("a", "bc", "\u{1f600}", "d\u{1f600}e"), attributes }),
+      fc.nat(12).map((id) => boundary(`${id}`)),
+      fc.constant(end),
+      fc.nat(4).map((id) => ({ insert: joinEmbed(`${id}`) })),
+      fc.nat(4).map((id) => ({ insert: holdEmbed({ block: `${id}`, token: `h${id}` }) })),
+      fc.record({ insert: fc.constant({ type: "atom" }), attributes }),
+    );
+    const step = fc.oneof(insert, fc.record({ retain: fc.integer({ min: 1, max: 12 }) }), fc.record({ delete: fc.integer({ min: 1, max: 6 }) }), fc.record({ retain: fc.integer({ min: 1, max: 4 }), attributes: fc.constantFrom({ bold: true }, { bold: null }) }));
+    const places = (text: SegmentedText) => [...text.segmentsByToken()].map(([token, segment]) => [token, text.ordinal(segment)]).sort();
+    fc.assert(
+      fc.property(fc.array(insert, { maxLength: 40 }), fc.array(fc.tuple(fc.nat(40), fc.array(step, { maxLength: 5 })), { maxLength: 6 }), (start, changes) => {
+        const [edited, applied] = [SegmentedText.from(start), SegmentedText.from(start)];
+        for (const [at, steps] of changes) {
+          // Cut short where it would go past the end.
+          let left = applied.size;
+          const delta: DeltaOp[] = [];
+          for (const op of [{ retain: at }, ...steps]) {
+            if ("insert" in op) delta.push(op);
+            else {
+              const size = Math.min("retain" in op ? op.retain : op.delete, left);
+              left -= size;
+              if (size > 0) delta.push("retain" in op ? { ...op, retain: size } : { delete: size });
+            }
+          }
+          const { from, to } = applied.apply(delta);
+          expect(edited.edit(delta)).toMatchObject({ from, to });
+          expect(edited.all()).toEqual(applied.all());
+          expect(edited.size).toBe(applied.size);
+          expect(places(edited)).toEqual(places(applied));
         }
       }),
       { numRuns: propertyRuns() },
