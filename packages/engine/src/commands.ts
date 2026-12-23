@@ -1,34 +1,133 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { characterAround } from "./edit-content.ts";
-import { blockOf, childIdsOf, compareBlocks, findBlock, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, peekBlock, peekSiblings, placeOf, previousTextBlock, shellOf, siblingsOf, textBlocks } from "./doc-index.ts";
+import {
+  blockOf,
+  childIdsOf,
+  compareBlocks,
+  findBlock,
+  firstTextIn,
+  isWithin,
+  lastTextIn,
+  nextBlock,
+  nextTextBlock,
+  outermostOf,
+  peekBlock,
+  peekSiblings,
+  placeOf,
+  previousTextBlock,
+  shellOf,
+  siblingsOf,
+  textBlocks,
+} from "./doc-index.ts";
 import { isFormerPlace } from "./former-place.ts";
 import type { BlockShell, DocView } from "./doc-index.ts";
 import { withoutCancelled } from "./cancelled.ts";
 import { dropNext, logEntry, logRange, nextStep, setNextAside } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
-import { followTogether, insertionsAddedTo, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, blockOps, spendWork, stated, subtreeIds, withReplayLimits } from "./rebase.ts";
+import {
+  blockOps,
+  followTogether,
+  insertionsAddedTo,
+  isAffectedByLater,
+  LaterTextEdits,
+  PointRebase,
+  Rebase,
+  spendWork,
+  stated,
+  subtreeIds,
+  withReplayLimits,
+} from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
-import { contentLength, contentText, inlineAt, inlineLength, markEqual, sliceContent } from "./inline.ts";
+import {
+  contentLength,
+  contentText,
+  inlineAt,
+  inlineLength,
+  markEqual,
+  sliceContent,
+} from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
-import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point, Selection } from "./model.ts";
+import type {
+  Actor,
+  Attrs,
+  Block,
+  BlockId,
+  BlockSuggestion,
+  Doc,
+  Inline,
+  Mark,
+  Point,
+  Selection,
+} from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, pendingSuggestion, reviewSpans, withoutSuggestionMarks } from "./review.ts";
+import {
+  COMMENT_MARK,
+  DELETION_MARK,
+  findBlockSuggestions,
+  INSERTION_MARK,
+  isReviewId,
+  pendingSuggestion,
+  reviewSpans,
+  withoutSuggestionMarks,
+} from "./review.ts";
 import type { ReviewSpan, SuggestedBlock } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
-import { caret, checkSelectionIn, mapPoint, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
+import {
+  caret,
+  checkSelectionIn,
+  mapPoint,
+  orderedRange,
+  pointsEqual,
+  wholeDocSelection,
+} from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { contentBetween, someBlock } from "./content-between.ts";
-import { copiedTail, insertContentAt, MAX_INSERT_BLOCKS, MAX_INSERT_TEXT, readSlice, tooLarge } from "./insert-content.ts";
-import { checkReviewedTextEdit, directCommands, endRangeDeletion, fitItems, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import {
+  copiedTail,
+  insertContentAt,
+  MAX_INSERT_BLOCKS,
+  MAX_INSERT_TEXT,
+  readSlice,
+  tooLarge,
+} from "./insert-content.ts";
+import {
+  checkReviewedTextEdit,
+  directCommands,
+  endRangeDeletion,
+  fitItems,
+  holdKept,
+  holdsOnlyRemoved,
+  insertedAround,
+  isGone,
+  isOwnSuggestion,
+  joinHost,
+  joinsFormerPlace,
+  keepText,
+  keptTextNear,
+  liftOut,
+  notNewIn,
+  otherInsertionIn,
+  putBack,
+  removedAround,
+  skipDeletedText,
+  startRangeDeletion,
+  suggestionUnsupported,
+} from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
-import type { AppliedTransaction, ApplyOptions, Draft, EditorState, SuggestionMode } from "./state.ts";
+import type {
+  AppliedTransaction,
+  ApplyOptions,
+  Draft,
+  EditorState,
+  SuggestionMode,
+} from "./state.ts";
 import { TextOrigin } from "./text-origin.ts";
 
 /** Arguments of every built-in command. */
@@ -3549,6 +3648,13 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     }
   }
   if (undone.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  // Everything else was removed since, by others: an empty line is left, as when someone removes the last block.
+  if (siblingsOf(view(draft), null).length === 0) {
+    const applied = addOperation(draft, { type: "insert_block", parentId: null, index: 0, block: { id: newBlockId(draft), type: state.schema.defaultBlock, content: [] } });
+    if (!applied.ok) return conflict(applied.error);
+    undone.push({ id: history.length + undone.length, applied: applied.value });
+    mirrors.push(undefined);
+  }
   const held = holdKeptAgain(draft, undone.map((link) => link.applied.op));
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {

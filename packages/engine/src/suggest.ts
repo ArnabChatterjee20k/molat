@@ -39,7 +39,13 @@ import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from
 import type { BlockPlace, Operation, Result } from "./operation.ts";
 import { matchesRemovalHash, removalHash } from "./removal-changes.ts";
 import { fail, ok } from "./result.ts";
-import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
+import {
+  DELETION_MARK,
+  findBlockSuggestions,
+  INSERTION_MARK,
+  pendingSuggestion,
+  withoutSuggestionMarks,
+} from "./review.ts";
 import { SplitOrigins } from "./split-origins.ts";
 import { isTableStructureType } from "./table.ts";
 import { addOperation } from "./state.ts";

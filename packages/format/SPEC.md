@@ -195,8 +195,9 @@ An opener pairs with the nearest following close of the same type that no inner 
 claimed, as brackets do. An opener with no close reads as the self-closing form: it never takes
 in the blocks after it.
 
-JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
-plus `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
+JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them
+(`3 * 4`, `[1]`, `a | b`, `-5` and `Done!` are written as they are; `*a*`, `[a](b)` and `- a` aren't), and writing what was read
+gives the same Markdown again. It uses `&#32;` for a leading or trailing space and `&#13;` for a carriage return. In a GFM table cell a `|`
 is written `\|` in text, code spans and link targets, and `&#124;` in a tag's attributes. Code a span can't
 hold (a carriage return, or in a cell a `\` right before a `|`) is written with `<code>`. In a code fence a
 carriage return is a line ending, so it reads back as a line feed. A NUL character reads back as U+FFFD, as
