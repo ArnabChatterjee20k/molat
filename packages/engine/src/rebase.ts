@@ -993,10 +993,9 @@ function isEmptyRange({ start, end }: Range): boolean {
   return start.gone || end.gone || (start.blockId === end.blockId && start.offset >= end.offset);
 }
 
-/** Whether text of the range comes back with this link, not only text that was right next to it. */
-function waitsFor({ start, end }: Range, { mirror }: ChainLink): boolean {
-  if (mirror === undefined) return false;
-  const waits = (r: Recovery): r is Extract<Recovery, { kind: "inline" }> => r.kind === "inline" && r.link === mirror;
+/** Whether undoing this removal brings back text of the range, not only text that was right next to it. */
+function waitsFor({ start, end }: Range, removal: number | undefined): boolean {
+  const waits = (r: Recovery): r is Extract<Recovery, { kind: "inline" }> => r.kind === "inline" && r.link === removal;
   const first = start.recoveries.find(waits);
   const last = end.recoveries.find(waits);
   return (first !== undefined || last !== undefined) && (first?.delta ?? 0) < (last?.delta ?? first!.length);
@@ -1004,12 +1003,19 @@ function waitsFor({ start, end }: Range, { mirror }: ChainLink): boolean {
 
 /** Brings the edges of a range together where its own text comes back, when other text came between them. */
 function closeRange({ start, end }: Range): void {
-  const from = start.offset;
-  const to = end.offset;
-  start.offset = end.offset = from;
-  for (const { recoveries } of [start, end]) for (const r of recoveries) {
-    if (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === start.blockId && r.at.offset >= from && r.at.offset <= to) start.offset = end.offset = r.at.offset;
+  spendWork(start.recoveries.length + end.recoveries.length);
+  // From where to where in each removed text the range was. Without text of its own there, that says nothing.
+  const waited = new Map<number, { from: number; to: number; at: TextPos }>();
+  for (const [edge, isStart] of [[start, true], [end, false]] as const) for (const r of edge.recoveries) {
+    if (r.kind !== "inline" || !r.at) continue;
+    const { from, to } = waited.get(r.link) ?? { from: 0, to: r.length };
+    waited.set(r.link, { from: isStart ? r.delta : from, to: isStart ? to : r.delta, at: r.at });
   }
+  let offset = start.offset;
+  for (const { from, to, at } of waited.values()) {
+    if (from < to && !at.gone && at.blockId === start.blockId && at.offset >= start.offset && at.offset <= end.offset) offset = at.offset;
+  }
+  start.offset = end.offset = offset;
 }
 
 /** Whether two ranges share text. */
@@ -1312,7 +1318,7 @@ class Tracked {
     if (this.ranges.length) {
       const back = link.mirror === undefined ? [] : this.ranges.flatMap((range) => textLeftBehind(range, link));
       this.ranges = this.ranges.flatMap((range) => {
-        const staysEmpty = link.applied.op.type === "insert_inline" && isEmptyRange(range) && !waitsFor(range, link);
+        const staysEmpty = link.applied.op.type === "insert_inline" && isEmptyRange(range) && !waitsFor(range, link.mirror);
         const pieces = mapRange(range, link);
         if (staysEmpty) for (const piece of pieces) if (!isEmptyRange(piece)) closeRange(piece);
         return pieces;

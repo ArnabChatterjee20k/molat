@@ -424,6 +424,36 @@ describe("changes that were taken back", () => {
     }
   });
 
+  // Text that Ben deleted comes back between what Ann typed and deleted in several steps, or beside what she deleted next to it.
+  it.each([
+    { start: "abcd", anns: [[1, 3], [0, 1]] },
+    { start: "abcd", anns: [[0, 3], [0, 1]] },
+    { start: "abc", anns: [[1, 3], [0, 1], [0, 1]] },
+    { start: "abc", anns: [[2, 3], [0, 2], [0, 1]] },
+  ])("takes typing back after it was deleted in $anns.length steps and someone's deletion came back in $start", ({ start, anns }) => {
+    for (const path of ["auto", "mapped", "shortened"] as const) {
+      const session = new Session([paragraph("p", start)]);
+      const deleted = (who: Actor, from: number, to: number): void => {
+        session.caret(who, "p", from, to);
+        session.run(who, "deleteBackward", undefined, 1000);
+      };
+      deleted(ben, 1, 2);
+      session.caret(ann, "p", 0);
+      session.run(ann, "insertText", { text: "XY" }, 1000);
+      session.time += 5000;
+      for (const [from, to] of anns) {
+        deleted(ann, from!, to!);
+        session.time += 5000;
+      }
+      for (const who of [ben, ann, ...anns.map(() => ann)]) {
+        const result = replay(session.state, who, "undo", { time: (session.time += 1000) }, path);
+        if (!result.ok) throw new Error(result.error.message);
+        session.state = result.value.state;
+      }
+      expect(linesOf(session.state).map(textOf), path).toEqual([start]);
+    }
+  });
+
   it("gives what mapping around everything gives, or a refusal, with ordinary words", () => {
     const words = ["Write ", "the ", "report ", "please ", "Friday "];
     const step = fc.record({ who: fc.constantFrom(ann, ben), what: fc.constantFrom("undo", "undo", "redo", "redo", "type", "type", "type", "enter", "join", "cut"), line: fc.nat(), from: fc.nat(), to: fc.nat(), word: fc.constantFrom(...words) });
