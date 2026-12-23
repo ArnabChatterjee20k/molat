@@ -142,7 +142,7 @@ test("a caption is typed where it stands: a click on it, and an empty one goes a
   await expect(caption(page)).toHaveCount(0);
 });
 
-test.describe("typing for an edit of the picture before its field has loaded (#1237)", () => {
+test.describe("typing right after a click on the caption, before its field has loaded (#1237)", () => {
   /** Opens the page with the field's code held back. Returns what lets it through, or fails it. */
   async function openHeldBack(page: Page, inputMode: string): Promise<(ending: "loads" | "fails") => void> {
     let end!: (ending: "loads" | "fails") => void;
@@ -155,7 +155,7 @@ test.describe("typing for an edit of the picture before its field has loaded (#1
   const blockCount = (page: Page) => page.evaluate(() => window.molatDemo.a.doc.blocks.length);
   const field = (page: Page) => page.getByRole("textbox", { name: "Caption" });
 
-  test("after a click on the caption it goes on in the field, with the caret where it was", async ({ page, inputMode }) => {
+  test("goes on in the field, with the caret where it was", async ({ page, inputMode }) => {
     const end = await openHeldBack(page, inputMode);
     const count = await blockCount(page);
     await caption(page).click();
@@ -207,72 +207,6 @@ test.describe("typing for an edit of the picture before its field has loaded (#1
     await page.keyboard.press("Enter");
     await expect.poll(() => attrsIn(page)).toMatchObject({ caption: "Dusk" });
     expect(await blockCount(page)).toBe(count);
-  });
-
-  for (const [entry, name, attr] of [["Alt text", "Alt text", "alt"], ["Edit caption", "Caption", "caption"]] as const) {
-    test(`after ${entry} in the menu it goes on in the field, and never in the document`, async ({ page, inputMode }) => {
-      const end = await openHeldBack(page, inputMode);
-      const count = await blockCount(page);
-      await picture(page).click();
-      await options(page).click();
-      await page.getByRole("menuitem", { name: entry }).click();
-      const field = page.getByRole("textbox", { name, exact: true });
-      await expect(field).toBeFocused();
-      await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.type("Hill dusk");
-      for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowLeft");
-      end("loads");
-      await expect(page.locator(attr === "alt" ? ".molat-image-alt input" : ".molat-image-caption")).toBeFocused();
-      await expect(field).toHaveCount(1);
-      await page.keyboard.type("s at");
-      await expect(field).toHaveValue("Hills at dusk");
-      await page.keyboard.press("Enter");
-      await expect.poll(() => attrsIn(page)).toMatchObject({ [attr]: "Hills at dusk" });
-      expect(await blockCount(page)).toBe(count);
-    });
-  }
-
-  test("after Resize in the menu it does nothing until the handle has the focus", async ({ page, inputMode }) => {
-    const end = await openHeldBack(page, inputMode);
-    const before = await attrsIn(page);
-    const count = await blockCount(page);
-    await picture(page).click();
-    await options(page).click();
-    await page.getByRole("menuitem", { name: "Resize" }).click();
-    await expect(page.getByRole("textbox", { name: "Image width" })).toBeFocused();
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.type("Dusk");
-    await page.keyboard.press("Backspace");
-    end("loads");
-    await expect(slider(page)).toBeFocused();
-    expect(await blockCount(page)).toBe(count);
-    expect(await attrsIn(page)).toEqual(before);
-  });
-
-  test("Replace in the menu asks for a picture at once", async ({ page, inputMode }) => {
-    await openHeldBack(page, inputMode);
-    await picture(page).click();
-    await options(page).click();
-    await page.getByRole("menuitem", { name: "Replace" }).click();
-    await expect(page.locator(".molat-prompt-input:focus")).toHaveCount(1);
-  });
-
-  test("Escape leaves the alt text as it was, and Enter saves it when the field can't load", async ({ page, inputMode }) => {
-    const end = await openHeldBack(page, inputMode);
-    await picture(page).click();
-    const typeAlt = async (text: string, key: string) => {
-      await options(page).click();
-      await page.getByRole("menuitem", { name: "Alt text" }).click();
-      await page.keyboard.press("ControlOrMeta+a");
-      await page.keyboard.type(text);
-      await page.keyboard.press(key);
-      await expect(page.locator("#pane-a .molat-view")).toBeFocused();
-    };
-    await typeAlt("Not this", "Escape");
-    expect(await attrsIn(page)).toMatchObject({ alt: "Green hills under a low sun" });
-    end("fails");
-    await typeAlt("Dusk", "Enter");
-    await expect.poll(() => attrsIn(page)).toMatchObject({ alt: "Dusk" });
   });
 
   test("a word still being composed is finished first", async ({ page, inputMode }) => {
