@@ -202,8 +202,8 @@ export async function exportDocx(input: Doc, options: DocxExportOptions = {}): P
       annotationCount: 0,
     },
   };
-  const capped = withNestingCapped(doc.blocks);
-  const tracked = suggestionsAs === "markup" ? trackedDoc(capped, (current) => withNestingCapped(resolveChartSources(withoutSuggestions(current)).blocks)) : undefined;
+  const capped = withLinesHoldingNothing(withNestingCapped(doc.blocks));
+  const tracked = suggestionsAs === "markup" ? trackedDoc(capped, (current) => withLinesHoldingNothing(withNestingCapped(resolveChartSources(withoutSuggestions(current)).blocks))) : undefined;
   // A caption is new, removed or moved with its image.
   const blocks = withCaptionParagraphs(tracked?.blocks ?? capped, (made, from) => {
     const change = tracked?.changes.get(from);
@@ -411,6 +411,29 @@ async function loadImages(
       ctx.images.set(src, { kind: "linked", relId });
     }
   });
+}
+
+/** Blocks written as one paragraph, a picture or a chart: nothing in them would be written. */
+const lineTypes: ReadonlySet<string> = new Set(["paragraph", "heading", "code_block", "horizontal_rule", "image", "chart"]);
+
+/**
+ * The blocks with every line that holds blocks, as no editor makes them, turned into a block of no known type, which is
+ * written as what it holds. Undoing a suggested type that never fit gives such a line. The nesting is capped before.
+ */
+function withLinesHoldingNothing(blocks: readonly Block[]): readonly Block[] {
+  let isChanged = false;
+  const next = blocks.map((block) => {
+    if (!block.children) return block;
+    let children = withLinesHoldingNothing(block.children);
+    const isLine = lineTypes.has(block.type) && children.length > 0;
+    if (!isLine && children === block.children) return block;
+    isChanged = true;
+    if (!isLine) return { ...block, children };
+    const { content, attrs, suggestion, ...rest } = block;
+    if (content?.length) children = [{ id: `${block.id}-text`, type: block.type, content, ...(attrs ? { attrs } : {}) }, ...children];
+    return { ...rest, type: "line_holding_blocks", ...(suggestion ? { suggestion } : {}), children };
+  });
+  return isChanged ? next : blocks;
 }
 
 /**

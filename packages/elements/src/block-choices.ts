@@ -1,4 +1,4 @@
-import { calloutTones, isSafeSrc } from "@molat/engine";
+import { calloutTones, isSafeMediaSrc, isSafeSrc } from "@molat/engine";
 import type { Attrs, BlockDefinition, BlockMenuInput, EditorController, RunOptions } from "@molat/engine";
 import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
@@ -149,6 +149,9 @@ export const slashChoices: readonly BlockChoice[] = [
     accepts: isImageLink,
     refusedValueMessage: "Enter an image link, like example.com/cat.png.",
   },
+  linkedFile("video_player", "Video", "▷", ["movie", "clip", "film", "mp4"], "Paste a link to a video file", "Enter a link to a video file, like example.com/clip.mp4."),
+  linkedFile("audio_player", "Audio", "♪", ["sound", "music", "recording", "podcast", "mp3"], "Paste a link to an audio file", "Enter a link to an audio file, like example.com/talk.mp3."),
+  linkedFile("file_download", "File", "⇩", ["attachment", "download", "document", "pdf", "upload"], "Paste a link to a file", "Enter a link to a file, like example.com/report.pdf."),
   columnsChoice(2),
   columnsChoice(3),
   // Chosen in the slash menu, it opens the table size grid; the args are the grid's starting size.
@@ -161,6 +164,11 @@ export const slashChoices: readonly BlockChoice[] = [
     args: { rows: 3, columns: 3, headerRow: true },
   },
 ];
+
+/** A block that shows the file at a link, asked for in a field. */
+function linkedFile(value: string, label: string, glyph: string, keywords: string[], inputLabel: string, refusedValueMessage: string): BlockChoice {
+  return { ...inserted(value, label, glyph, keywords), input: { name: "src", label: inputLabel }, inputIsAttr: true, accepts: (typed) => isImageLink(typed) && isSafeMediaSrc(typed), refusedValueMessage };
+}
 
 /** Choices the slash menu offers while the page has the menu they open. */
 export const caretMenuChoices: readonly BlockChoice[] = [

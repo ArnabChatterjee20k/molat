@@ -1,6 +1,6 @@
 // The clipboard's own form for Molat blocks: copied from one editor, they are pasted in another one as they were,
 // also what HTML can't say (a custom block's attrs, blocks of a type this editor doesn't know).
-import { defaultSchemaSpec, isSafeHref, isSafeSrc, MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH } from "@molat/engine";
+import { defaultSchemaSpec, isMediaType, isSafeHref, isSafeMediaSrc, isSafeSrc, MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH } from "@molat/engine";
 import type { Attrs, Block, Inline, SchemaSpec } from "@molat/engine";
 
 export const BLOCKS_TYPE = "application/x-molat-blocks+json";
@@ -15,8 +15,9 @@ export function writeBlocks(blocks: readonly Block[], page: string): string | nu
 }
 
 /**
- * The blocks on a clipboard, which any page can have written: links and images with an unsafe address are left out,
- * and from a page elsewhere, relative addresses are made absolute. The engine checks the rest when they are inserted.
+ * The blocks on a clipboard, which any page can have written: links, images, videos, sounds and files with an unsafe
+ * address are left out, and from a page elsewhere, relative addresses are made absolute. The engine checks the rest
+ * when they are inserted.
  * Null when it can't be read, holds too much, or holds a standard block, mark or atom that `schema` leaves out: such an
  * editor is meant to be without, so it gets the HTML's version of it, and no block it can't display.
  */
@@ -52,9 +53,10 @@ export function readBlocks(written: string, page: string, schema: SchemaSpec | u
     for (const block of source) {
       if (!isRecord(block) || isLeftOut("blocks", block.type)) return null;
       const { src } = isRecord(block.attrs) ? block.attrs : ({} as Attrs);
-      const isImage = block.type === "image" && typeof src === "string";
-      if (isImage && !isSafeSrc(src)) continue;
-      const copy: Record<string, unknown> = isImage ? { ...block, attrs: { ...(block.attrs as Attrs), src: addressOf(src) } } : { ...block };
+      const isSafe = block.type === "image" ? isSafeSrc : typeof block.type === "string" && isMediaType(block.type) ? isSafeMediaSrc : null;
+      const hasAddress = isSafe !== null && typeof src === "string";
+      if (hasAddress && !isSafe(src)) continue;
+      const copy: Record<string, unknown> = hasAddress ? { ...block, attrs: { ...(block.attrs as Attrs), src: addressOf(src) } } : { ...block };
       if (Array.isArray(block.content)) {
         const content: unknown[] = [];
         for (const inline of block.content) {
