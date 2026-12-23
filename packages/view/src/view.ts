@@ -70,6 +70,12 @@ export interface ViewOptions {
    * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
    */
   readonly readPastedHtml?: (html: string) => readonly Block[] | null;
+  /**
+   * Turns pasted plain text into blocks, for text that stands for more than lines, such as a
+   * tab-separated table. Return `null` to paste it line by line, which also happens when the blocks
+   * don't fit at the caret. @molat/elements sets it to read tables with @molat/format.
+   */
+  readonly readPastedText?: (text: string) => readonly Block[] | null;
   /** Starts the view read-only; `EditorView.setReadOnly` changes it later. Default: false. */
   readonly readOnly?: boolean;
 }
@@ -215,6 +221,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
   readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
+  readonly #readPastedText: ((text: string) => readonly Block[] | null) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   /** Matches blocks an app draws itself, whose attrs their element doesn't show: a copy adds them. */
@@ -259,6 +266,7 @@ class View implements EditorView, InputHost, TaskBoxHost {
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
     this.#readPastedHtml = options.readPastedHtml;
+    this.#readPastedText = options.readPastedText;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     const plainTypes = Object.keys(defaultBlockRenderers).filter((type) => !Object.hasOwn(options.blocks ?? {}, type));
     this.#ownDrawnBlocks = `[data-type]:not(${plainTypes.map((type) => `[data-type="${type}"]`).join(", ")})`;
@@ -719,6 +727,10 @@ class View implements EditorView, InputHost, TaskBoxHost {
       return;
     }
     if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html)) return;
+    if (this.#readPastedText && !this.#isCaretInCode()) {
+      const blocks = this.#readPastedText(text);
+      if (blocks && this.run("insertContent", { blocks })) return;
+    }
     // Stops at the first refused command: what follows would land somewhere unintended (or, over a
     // selection the editor won't replace, take its place another way).
     const lines = text.replace(/\r\n?/g, "\n").split("\n");

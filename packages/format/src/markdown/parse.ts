@@ -19,6 +19,8 @@ export interface MarkdownParseOptions {
   readonly prepareInline?: (text: string) => string;
   /** Reads a quote that opens with a line like `[!NOTE]` as a callout. Off by default. */
   readonly hasCallouts?: boolean;
+  /** Undoes what `prepareInline` did to a piece of text, so a reference link's label still finds its definition. */
+  readonly restoreInline?: (text: string) => string;
 }
 
 /** Reads `markdown`. Throws `too_deep` (a ReadFailure) when blocks nest more than maxDepth levels. */
@@ -68,31 +70,31 @@ class TreeBuilder {
 
   /** The inlines of the text of a paragraph or heading. */
   private inline(text: string): PhrasingNode[] {
-    const { prepareInline, hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
+    const { prepareInline, restoreInline: labelAsWritten, hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
     const prepared = prepareInline ? prepareInline(text) : text;
     try {
-      return parseInlines(prepared, { definitions: this.definitions, hasAutolinkLiterals, maxDelimiters }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, maxDelimiters }).nodes;
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return parseInlines(prepared, { definitions: this.definitions, hasAutolinkLiterals, isEmphasisOff: true }).nodes;
+      return parseInlines(prepared, { definitions: this.definitions, labelAsWritten, hasAutolinkLiterals, isEmphasisOff: true }).nodes;
     }
   }
 
   /** The inlines of the texts of a table row's cells: the delimiter cap counts the whole row. */
   private inlines(texts: readonly string[]): PhrasingNode[][] {
     const prepared = this.options.prepareInline ? texts.map(this.options.prepareInline) : texts;
-    const { hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
+    const { restoreInline: labelAsWritten, hasAutolinkLiterals, maxDelimiters = Infinity } = this.options;
     const definitions = this.definitions;
     let count = 0;
     try {
       return prepared.map((text) => {
-        const result = parseInlines(text, { definitions, hasAutolinkLiterals, maxDelimiters: maxDelimiters - count });
+        const result = parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, maxDelimiters: maxDelimiters - count });
         count += result.delimiterCount;
         return result.nodes;
       });
     } catch (error) {
       if (!(error instanceof TooManyDelimiters)) throw error;
-      return prepared.map((text) => parseInlines(text, { definitions, hasAutolinkLiterals, isEmphasisOff: true }).nodes);
+      return prepared.map((text) => parseInlines(text, { definitions, labelAsWritten, hasAutolinkLiterals, isEmphasisOff: true }).nodes);
     }
   }
 
