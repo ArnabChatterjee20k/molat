@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { el, escapeAttr, parseXml, textOf, XmlSyntaxError } from "../src/xml.ts";
+import { el, escapeAttr, escapeText, parseXml, textOf, XmlSyntaxError } from "../src/xml.ts";
 
 describe("XML reader", () => {
   it("rewrites element and attribute prefixes to the canonical one for their namespace", () => {
@@ -42,6 +42,11 @@ describe("XML writer", () => {
   it("escapes attribute values, keeps whitespace and leaves out undefined attributes", () => {
     expect(el("x", { a: 'q"<&\n', b: undefined, c: 1 })).toBe('<x a="q&quot;&lt;&amp;&#10;" c="1"/>');
     expect(escapeAttr("\ttab")).toBe("&#9;tab");
+    // Each character that is escaped or left out, alone among plain ones: text without any is written as it is.
+    for (const [char, inText, inAttr] of [["&", "&amp;", "&amp;"], ["<", "&lt;", "&lt;"], [">", "&gt;", "&gt;"], ['"', '"', "&quot;"], ["\n", "\n", "&#10;"], ["\r", "\r", "&#13;"], ["\t", "\t", "&#9;"], ["\0", "", ""], ["\b", "", ""], ["\v", "", ""], ["\f", "", ""], ["\x1f", "", ""], ["\ufffe", "", ""], ["\uffff", "", ""], ["\ud800", "", ""], ["\udfff", "", ""], ["😀", "😀", "😀"], ["é\u2028", "é\u2028", "é\u2028"]] as const) {
+      expect(escapeText(`a${char}b`), JSON.stringify(char)).toBe(`a${inText}b`);
+      expect(escapeAttr(`a${char}b`), JSON.stringify(char)).toBe(`a${inAttr}b`);
+    }
     expect(parseXml(el("x", { a: " two\nlines\t" })).attrs.a).toBe(" two\nlines\t");
   });
 });

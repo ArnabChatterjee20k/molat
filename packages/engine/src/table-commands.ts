@@ -560,6 +560,35 @@ function toggleCaptionCommand(d: Draft, args: Record<string, unknown>): void {
   return notApplicable("The selection is not in a table.", "Put the caret in a table, or pass cellId.");
 }
 
+/**
+ * Makes the missing cell of an empty slot and puts the caret in it. Two people doing it at once make two cells: were
+ * they one block, sync would show the text of only one of them. Repair shows the second in a new column when it holds
+ * content. It is not an undo step: an empty cell reads as the empty slot did.
+ */
+function insertCellCommand(d: Draft, args: Record<string, unknown>): void {
+  const { tableId, row, column } = args;
+  if (typeof tableId !== "string" || !Number.isInteger(row) || !Number.isInteger(column)) {
+    return badArgs("insertCell", "tableId must be a block id, and row and column whole numbers.", "Pass { tableId, row, column }, counted from 0 as tableGrid does.");
+  }
+  if (!blockOf(view(d), tableId)) return abort("block_not_found", `No block with id "${tableId}".`);
+  const [r, c] = [row as number, column as number];
+  const found = gridOf(d, tableId);
+  if (r < 0 || r >= found.rows.length || c < 0 || c >= found.columnCount) return notApplicable("The table has no such row and column.");
+  if (found.cellAt(r, c)) return notApplicable("There is a cell in this place already.");
+  const grid = anchoredGrid(d, tableId);
+  // A line without the flag is a header while all its cells are header cells: a plain cell would end that.
+  // One that is a header cell for its other line says nothing about this one.
+  const headerRows = headerLines(grid, "row");
+  const headerColumns = headerLines(grid, "column");
+  const allHeaders = (cells: readonly GridCell[]): boolean => cells.length > 0 && cells.every((cell) => cell.block.type === "table_header");
+  const isHeaderCell = allHeaders(grid.cells.filter((cell) => cell.row === r && !headerColumns[cell.column])) || allHeaders(grid.cells.filter((cell) => cell.column === c && !headerRows[cell.row]));
+  const cell = emptyCell(d, idSource(d), grid.columns[c]!.id, isHeaderCell);
+  const rowId = grid.rows[r]!.id;
+  step(d, { type: "insert_block", parentId: rowId, index: cellIndex(d, grid, rowId, c), block: cell });
+  d.unrecordedOps = d.run.applied.length;
+  caretIn(d, cell);
+}
+
 /** Bodies of the table commands, by command name. */
 export const tableCommands = {
   insertRowBefore: (d: Draft, args: Record<string, unknown>) => insertRow(d, args, "before"),
@@ -575,6 +604,7 @@ export const tableCommands = {
   toggleHeaderColumn: (d: Draft, args: Record<string, unknown>) => toggleHeader(d, args, "column"),
   setColumnWidth: setColumnWidthCommand,
   toggleCaption: toggleCaptionCommand,
+  insertCell: insertCellCommand,
 };
 
 // Repair. Concurrent edits can leave orphans (cells of a deleted column), overlaps (a cell inserted

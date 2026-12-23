@@ -64,3 +64,36 @@ it("tracks the caption with its image in Word: new, removed and moved", async ()
   expect(await linesIn(true)).toEqual(["start", "[image]", "NEW", "one", "two", "[image]", "MOVED", "end"]);
   expect(await linesIn(false)).toEqual(["start", "one", "[image]", "GONE", "[image]", "MOVED", "two", "end"]);
 });
+
+describe.each(["docx", "epub", "odt", "pptx"] as const)("videos, sounds and files in %s", (format) => {
+  it("writes what each is, its name, size and caption once, in cells, quotes and lists too", async () => {
+    const media = (type: string, attrs: Record<string, string | number>): Block => ({ id: `m-${type}`, type, attrs });
+    const video = media("video_player", { src: "https://a.b/clip.mp4", caption: "TAKE-TWO" });
+    const sound = media("audio_player", { src: "javascript:alert(1)", name: "Talk", caption: "PART-ONE" });
+    const file = media("file_download", { src: "https://a.b/1", name: "Plan.pdf", size: 2000 });
+    const cell: Block = { id: "c", type: "table_cell", children: [file] };
+    const input = doc(video, quote(sound), ul(li(p(text("item")), { ...file, id: "again", attrs: { ...file.attrs, name: "Listed.pdf" } })), { id: "t", type: "table", children: [{ id: "r", type: "table_row", children: [cell] }] });
+    const written = await partText(format, input);
+    for (const part of ["Video: clip.mp4", "TAKE-TWO", "Audio: Talk", "PART-ONE", "File: Plan.pdf · 2 KB", "File: Listed.pdf · 2 KB"]) expect(count(written, part), part).toBe(1);
+    expect(written.indexOf("Video: clip.mp4")).toBeLessThan(written.indexOf("TAKE-TWO"));
+    const parts = Object.values(unzipSync(await exporters[format](input))).map((part) => strFromU8(part)).join("\n");
+    expect(parts).toContain("https://a.b/clip.mp4");
+    expect(parts).not.toContain("javascript:");
+  });
+});
+
+it("writes a video in speaker notes as text, with its caption as a paragraph", async () => {
+  const notes: Block = { id: "n", type: "notes", children: [p(text("say this")), { id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "NOTECAP" } }] };
+  const parts = unzipText(await exportPptx(doc({ id: "h", type: "heading", attrs: { level: 1 }, content: [{ text: "T" }] }, notes)));
+  expect(textOf(parseXml(parts["ppt/notesSlides/notesSlide1.xml"]!))).toContain("say thisVideo: clip.mp4NOTECAP");
+});
+
+it("tracks a video and its caption in Word when it is suggested", async () => {
+  const author = { kind: "user", id: "ann" } as const;
+  const video: Block = { id: "v", type: "video_player", attrs: { src: "https://a.b/clip.mp4", caption: "CAP" }, suggestion: { kind: "insert", suggestion: "s1", author } };
+  const file = await exportDocx(doc(p(text("start")), video, p(text("end"))), { suggestionsAs: "markup" });
+  expect(trackedChangeProblems(file)).toEqual([]);
+  const linesIn = async (isAccepting: boolean) => (await importDocx(resolvedInWord(file, isAccepting))).blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+  expect(await linesIn(true)).toEqual(["start", "Video: clip.mp4", "CAP", "end"]);
+  expect(await linesIn(false)).toEqual(["start", "end"]);
+});

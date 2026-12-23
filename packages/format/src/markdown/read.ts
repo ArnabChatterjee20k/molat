@@ -1,3 +1,4 @@
+import { isMediaType } from "@molat/engine";
 import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { TOGGLE } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
@@ -8,7 +9,7 @@ import type { ReviewToken } from "./review-markup.ts";
 import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { parseMarkdown } from "./parse.ts";
-import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
+import type { FlowNode, ListNode, ParagraphNode, PhrasingNode, RootNode, TableNode, TextNode } from "./syntax.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { endsInOpenSummary, pairDetails } from "./details.ts";
@@ -17,7 +18,7 @@ import { readBlockCloser, readBlockOpener, readNameComment, type BlockNames } fr
 import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
-import { canReadLine, offeredLine, readBlockLine } from "./custom-block.ts";
+import { canReadLine, offeredLine, readBlockLine, withoutNames } from "./custom-block.ts";
 import { contentsLineBlock } from "./contents-line.ts";
 
 /**
@@ -233,7 +234,7 @@ class MarkdownReader {
   private block(node: FlowNode): Draft[] {
     switch (node.type) {
       case "paragraph":
-        return this.customBlock(node) ?? this.paragraph("paragraph", undefined, node.children);
+        return this.media(node) ?? this.customBlock(node) ?? this.paragraph("paragraph", undefined, node.children);
       case "heading":
         return this.paragraph("heading", { level: node.depth }, node.children);
       case "thematicBreak":
@@ -271,6 +272,32 @@ class MarkdownReader {
     return node.type !== "paragraph" || node.sourceLine === null ? null : offeredLine(node.sourceLine);
   }
 
+  /** A paragraph of one line that is a `<video>`, an `<audio>` or an `<a download>` and nothing else, as that block; null for any other. */
+  private media(node: ParagraphNode): Draft[] | null {
+    if (this.linesOff > 0 || node.mediaLine === null) return null;
+    const { line, names } = withoutNames(node.mediaLine);
+    let drafts: Draft[];
+    try {
+      drafts = readHtmlDrafts(line, this.schema, this.budget, false, undefined, names !== undefined);
+    } catch {
+      // Nested too deep to be one: read as any other paragraph.
+      return null;
+    }
+    const [draft] = drafts;
+    if (!draft || drafts.length !== 1 || !isMediaType(draft.type) || (draft.type === "file_download" && !this.isNamedAsShown(node, draft))) return null;
+    return [nameDraft(draft, names)];
+  }
+
+  /** Whether the name of a file is in its tag, or is its words as Markdown shows them: with formatting, code or a picture they are more than a name. */
+  private isNamedAsShown(node: ParagraphNode, { attrs }: Draft): boolean {
+    if (attrs?.name === undefined) return true;
+    const [tag] = node.children;
+    if (tag?.type === "html" && readHtmlDrafts(tag.value, this.schema, this.budget, false, undefined, true)[0]?.attrs?.name !== undefined) return true;
+    const isPlain = node.children.every((child) => child === tag || child.type !== "html" || /^<(?:\/a\s*>|!--)/i.test(child.value));
+    const words = node.children.filter(({ type }) => type !== "html");
+    return isPlain && words.every(({ type }) => type === "text") && words.map((word) => (word as TextNode).value).join("").replace(/\s+/g, " ").trim() === attrs.name;
+  }
+
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */
   private customBlock(node: FlowNode): Draft[] | null {
     if (this.lineBlocks.length === 0 || this.linesOff > 0) return null;
@@ -301,7 +328,8 @@ class MarkdownReader {
         return child;
       }),
     };
-    if (node.ordered && typeof node.start === "number" && node.start !== 1) draft.attrs = { start: node.start };
+    // A checklist has no numbers, so nowhere to start from.
+    if (type === "ordered_list" && typeof node.start === "number" && node.start !== 1) draft.attrs = { start: node.start };
     return draft;
   }
 

@@ -17,6 +17,7 @@ import { addEdit, applyTransaction, createState, finishDraft, startDraft } from 
 import type { AppliedTransaction, Draft, EditorState, SuggestionMode, SuggestionRun } from "./state.ts";
 import { createSuggestionMode, directCommands, isSameActor, runAfter } from "./suggest.ts";
 import { repairTables } from "./table-commands.ts";
+import { keepMovedText, type MovedText } from "./moved-text.ts";
 
 export interface EditorOptions {
   readonly schema?: Schema;
@@ -48,6 +49,12 @@ export interface Editor extends EditorController {
    * calls it for a shared one, on the clients that can write to it.
    */
   repairTables(): Result;
+  /**
+   * After a remote change moved text that was there `before` it into a line suggested as new, keeps that text when the
+   * suggestion is rejected. A change by `system:suggestion-repair` that undo leaves alone; none, and no listener told,
+   * when nothing needs it. `bindEditor` calls it on the clients that can write.
+   */
+  keepMovedText(before: Doc, moved: readonly MovedText[]): Result;
   /** Typed form of `run`. */
   command<N extends CommandName>(name: N, ...args: undefined extends CommandArgs[N] ? [CommandArgs[N]?] : [CommandArgs[N]]): Result;
 }
@@ -291,6 +298,13 @@ export function createEditor(options: EditorOptions = {}): Editor {
       const repaired = repairTables(previous);
       if (!repaired.ok) return repaired;
       if (repaired.value.transaction.ops.length > 0) commit(previous, repaired.value);
+      return ok();
+    },
+    keepMovedText(before: Doc, moved: readonly MovedText[]): Result {
+      const previous = state;
+      const kept = keepMovedText(previous, before, moved);
+      if (!kept.ok) return kept;
+      if (kept.value.transaction.ops.length > 0) commit(previous, kept.value);
       return ok();
     },
     subscribe(listener) {

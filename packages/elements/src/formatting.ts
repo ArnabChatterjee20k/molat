@@ -3,6 +3,7 @@
 import type { EditorController } from "@molat/engine";
 import { ariaKeyshortcuts, formatShortcut } from "@ui-sdk/web";
 import { choose, containerChoices } from "./block-choices.ts";
+import { commentedText } from "./comment-text.ts";
 import { COMMENTS_CHANGE_EVENT, FIND_BAR_CHANGE_EVENT, findCommentPopover, findFindBar, findLinkPopover, LINK_POPOVER_CHANGE_EVENT } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
@@ -240,7 +241,12 @@ export function syncCommentControl(root: Element, controller: EditorController, 
   const isAvailable = findCommentPopover(host, controller, false)?.isAvailable === true;
   for (const control of controls) setIfChanged(control, "hidden", !isAvailable);
   const button = root.querySelector<HTMLElement>('ui-toolbar-button[data-action="comment"]');
-  button?.toggleAttribute("disabled", !canEdit(controller, "addComment", { thread: "new-thread" }));
+  button?.toggleAttribute("disabled", !canComment(controller));
+}
+
+/** Whether a comment can go on the selection: it takes the comment's mark, and has text to quote. */
+export function canComment(controller: EditorController): boolean {
+  return canEdit(controller, "addComment", { thread: "new-thread" }) && commentedText(controller.doc, controller.selection) !== null;
 }
 
 /**

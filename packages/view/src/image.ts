@@ -1,5 +1,5 @@
 // An image: the picture at its size and place in the column, and its caption under it.
-import { imageAlign, imageCaption, isSafeImageUrl, type Block } from "@molat/engine";
+import { imageAlign, imageCaption, isSafeImageUrl, type Attrs, type Block } from "@molat/engine";
 import type { BlockRenderer } from "./render.ts";
 
 /** The margins that put a picture at the end or in the middle of the column. */
@@ -31,15 +31,21 @@ export const renderImage: BlockRenderer = (block, document) => {
     dom.style.textAlign = align === "left" ? "" : align;
     img.style.display = align === "left" ? "" : "block";
     img.style.setProperty("margin-inline", margins[align]);
-    const text = imageCaption(attrs);
-    let caption = dom.querySelector("figcaption");
-    if (!text) caption?.remove();
-    else {
-      if (!caption) dom.append((caption = document.createElement("figcaption")));
-      caption.textContent = text;
-    }
+    showCaption(dom, attrs);
     return true;
   };
   update(block);
   return { dom, update };
 };
+
+/** Puts a block's caption under what its `<figure>` shows, or takes it away. */
+export function showCaption(figure: HTMLElement, attrs: Attrs | undefined): void {
+  const text = imageCaption(attrs);
+  let caption = figure.querySelector("figcaption");
+  if (!text) {
+    caption?.remove();
+    return;
+  }
+  if (!caption) figure.append((caption = figure.ownerDocument.createElement("figcaption")));
+  caption.textContent = text;
+}

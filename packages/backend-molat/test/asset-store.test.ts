@@ -51,6 +51,16 @@ async function kindOf(promise: Promise<unknown>): Promise<string> {
 }
 
 describe("createMolatAssetStore", () => {
+  it("says what the file is for, and asks for a file's own name in its address", async () => {
+    const { received, url } = await fakeServer((_request, response) => created(response, "/assets/doc-1/0123456789abcdef0123456789abcdef.bin"));
+    const store = createMolatAssetStore({ url, identity: identity() });
+    const addressOf = async (kind: "image" | "video" | "file", name: string) => (await store.upload(file(8), { documentId: "doc-1", name, kind })).url.slice(url.length);
+    expect(await addressOf("image", "a.png")).toBe("/assets/doc-1/0123456789abcdef0123456789abcdef.bin");
+    expect(await addressOf("video", "a.mp4")).toBe("/assets/doc-1/0123456789abcdef0123456789abcdef.bin");
+    expect(await addressOf("file", "a&b \ud800é.pdf")).toBe("/assets/doc-1/0123456789abcdef0123456789abcdef.bin?name=a%26b%20%C3%A9.pdf");
+    expect(received.map((request) => request.url)).toEqual(["/assets/doc-1", "/assets/doc-1?kind=video", "/assets/doc-1?kind=file"]);
+  });
+
   it("removes an upload by its address, and sends the token nowhere else", async () => {
     let status = 204;
     const { received, url } = await fakeServer((_request, response) => response.writeHead(status).end());

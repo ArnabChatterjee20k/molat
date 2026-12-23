@@ -135,3 +135,21 @@ test("a table menu open from the keyboard closes when its table is scrolled away
   await page.waitForTimeout(100);
   expect(await page.evaluate(() => window.scrollY)).toBe(scrolledTo);
 });
+
+test("add a caption from the table menu, type in it, and remove it", async ({ page }) => {
+  await longPageWithTable(page);
+  const pane = page.locator("section.pane:has(#pane-a)");
+  const caption = page.locator("#pane-a table > caption");
+  await page.locator("#pane-a table").scrollIntoViewIfNeeded();
+  await pane.getByRole("button", { name: "Table options" }).click();
+  await page.getByRole("menuitem", { name: "Add caption" }).click();
+  await page.keyboard.type("Sales by month");
+  await expect(caption).toHaveText("Sales by month");
+
+  await page.locator("#pane-a table td").first().click();
+  await pane.getByRole("button", { name: "Table options" }).click();
+  await page.getByRole("menuitem", { name: "Remove caption" }).click();
+  await expect(caption).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(caption).toHaveText("Sales by month");
+});
