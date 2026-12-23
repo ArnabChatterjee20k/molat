@@ -3,9 +3,11 @@ import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
 import { blockHash, contentText, createBlockId, createEditor, findBlock, textBlocks } from "@molat/engine";
-import type { Actor, Block, BlockId, Doc, Editor, Result } from "@molat/engine";
+import type { Actor, Block, BlockId, Doc, Editor, Point, Result } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
 import type { InputMode } from "@molat/view";
+import { caretAfter, endOfBlock } from "./agent-caret.ts";
+import { createAgentText } from "./agent-text.ts";
 import { mountActionMenu } from "./action-menu.ts";
 import { blocksToConvert, maxConversionChars, readConvertedBlock, suggestConversion, type ConvertedType } from "./block-conversion.ts";
 import { maxDocumentFileBytes, readOpenedDocument } from "./opened-document.ts";
@@ -44,6 +46,8 @@ const documentId = "molat-writer";
 const params = new URLSearchParams(location.search);
 const input = (params.get("input") as InputMode | null) ?? "auto";
 const tryItBrief = "A launch post for the offline-sync feature, 600 words, for developers";
+/** Reads on the light and on the dark page. */
+const agentColor = "#7c3aed";
 /** The most Markdown one check sends to a model. */
 const MAX_CHECK_MARKDOWN = 100_000;
 
@@ -111,6 +115,26 @@ kept.onNoteFromOtherTab((suggestion, note) => void showNotes([[suggestion, note]
 const changes: Window["molatWriter"]["changes"] = [];
 editor.subscribe((change) => {
   if (changes.length < 10_000) changes.push({ actor: change.actor, docChanged: change.docChanged });
+});
+
+// ---- What the agent wrote, and where it is.
+
+const agentText = createAgentText();
+for (const [blockId, ranges] of kept.agentText()) agentText.set(blockId, ranges);
+kept.onAgentTextFromOtherTab(agentText.set);
+/** The agent at work: its caret shows in the text like another person's. */
+let writer: Actor | null = null;
+function showAgentCaret(caret: Point | null): void {
+  element.peers = writer ? [{ peerId: "agent", name: `Molat Writer (${writer.model})`, color: agentColor, caret }] : [];
+}
+editor.subscribe((change) => {
+  if (!change.docChanged) return;
+  const changed = agentText.follow(change);
+  // The other tab keeps what it changed.
+  if (!change.isRemote) for (const blockId of changed) kept.keepAgentText(blockId, agentText.in(blockId));
+  // Between its own edits the caret stays on its words: the editor moves it along with everyone else's.
+  const caret = writer && change.actor.runId === writer.runId ? caretAfter(change.transaction.ops) : null;
+  if (caret) showAgentCaret(caret);
 });
 
 // ---- The model. The key is only in this variable: never stored, never logged.
@@ -187,8 +211,11 @@ function say(text: string): void {
   statusLine.textContent = text;
 }
 
-function begin(label: string, run: ActiveRun): void {
+/** `place` is where the agent starts writing, when it writes in the text. */
+function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = null): void {
   active = run;
+  writer = by;
+  showAgentCaret(place);
   partialSession = null;
   removePartialButton.hidden = true;
   // The buttons stay enabled (a disabled button drops keyboard focus); a press while the agent works does nothing.
@@ -199,6 +226,8 @@ function begin(label: string, run: ActiveRun): void {
 
 function end(message: string): void {
   active = null;
+  writer = null;
+  showAgentCaret(null);
   streamStatus.session = null;
   for (const button of agentButtons) button.removeAttribute("aria-busy");
   // Cancel hides itself when the run ends: focus goes back to the text instead of the page.
@@ -234,6 +263,13 @@ function agentActor(model: WriterModel): Actor {
 
 // ---- Draft from a brief or an outline, and continue or expand: whole blocks streamed into the document.
 
+/** The end of the block the agent's text goes after. */
+function placeToStart(at: StreamPlace): Point | null {
+  if (at === "caret") return null;
+  const block = findBlock(editor.doc, at.after);
+  return block ? endOfBlock(block) : null;
+}
+
 async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "learn" }>, at: StreamPlace, mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
   const actor = agentActor(model);
   const on = skills.active();
@@ -246,7 +282,7 @@ async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "le
   const stopWatching = session.subscribe(() => {
     if (session.state === "cancelled") abort.abort();
   });
-  begin(`${label}${skillNote(on)}`, { cancel: () => void session.cancel(), usesStatus: true });
+  begin(`${label}${skillNote(on)}`, { cancel: () => void session.cancel(), usesStatus: true }, actor, placeToStart(at));
   let message = "";
   try {
     const result = await session.consume(model.run({ ...task, skills: on }, abort.signal), abort.signal);
@@ -351,7 +387,7 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
   const replacement = started.value;
   const isWritten = kept.startWriting(replacement.suggestion);
   const abort = new AbortController();
-  begin(`${label}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false });
+  begin(`${label}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false }, actor, { blockId: target.blockId, offset: target.to });
   let message = "";
   try {
     for await (const piece of model.run({ ...task, skills: on }, abort.signal)) {
@@ -386,16 +422,17 @@ async function turnInto(to: ConvertedType): Promise<void> {
   const target = blocksToConvert(editor.doc, editor.selection, to);
   if (!target.ok) return say(target.error.message);
   const model = chooseModel();
+  const actor = agentActor(model);
   const on = skills.active();
   const abort = new AbortController();
-  begin(`Turning it into a ${to}…${skillNote(on)}`, { cancel: () => abort.abort(), usesStatus: false });
+  begin(`Turning it into a ${to}…${skillNote(on)}`, { cancel: () => abort.abort(), usesStatus: false }, actor, placeToStart({ after: target.value.blockIds.at(-1)! }));
   let message = "";
   try {
     const answer = await collectAnswer(model.run({ kind: "convert", to, markdown: target.value.markdown, skills: on }, abort.signal), maxConversionChars);
     if (abort.signal.aborted) message = "Cancelled.";
     else {
       const block = readConvertedBlock(answer, to, editor.schema.spec);
-      const suggested = block.ok ? suggestConversion(editor, target.value, block.value, agentActor(model)) : block;
+      const suggested = block.ok ? suggestConversion(editor, target.value, block.value, actor) : block;
       if (suggested.ok) await saveNote(suggested.value, askedFor(to === "list" ? "A list" : "A table", on)).catch(() => undefined);
       message = suggested.ok ? "Suggested. Accept or reject it in the panel." : suggested.error.message;
     }
@@ -406,38 +443,51 @@ async function turnInto(to: ConvertedType): Promise<void> {
   }
 }
 
-// ---- Check: a review pass over the document or the selection, applied as suggestions.
+// ---- Check: a review pass over the document, the selection or what the agent wrote, applied as suggestions.
 
-/** The text blocks the check looks at: those the selection covers, else every text block. */
-function blocksToCheck(): { readonly blocks: readonly Block[]; readonly scope: "selection" | "document" } {
+type CheckScope = "document" | "selection" | "agent";
+const scopeNames: Record<CheckScope, string> = { document: "the document", selection: "the selection", agent: "what the agent wrote" };
+
+/** The text blocks the selection covers; none when it is only a caret. */
+function selectedTextBlocks(): readonly Block[] {
   const selection = editor.selection;
+  if (selection.kind !== "text") return [];
+  const { anchor, head } = selection;
+  if (anchor.blockId === head.blockId) {
+    const only = anchor.offset === head.offset ? undefined : findBlock(editor.doc, head.blockId);
+    return only?.content ? [only] : [];
+  }
   const all = [...textBlocks(editor.doc)];
-  if (selection.kind === "text" && selection.anchor.blockId !== selection.head.blockId) {
-    const first = all.findIndex((block) => block.id === selection.anchor.blockId);
-    const last = all.findIndex((block) => block.id === selection.head.blockId);
-    if (first !== -1 && last !== -1) return { blocks: all.slice(Math.min(first, last), Math.max(first, last) + 1), scope: "selection" };
-  }
-  if (selection.kind === "text" && selection.anchor.blockId === selection.head.blockId && selection.anchor.offset !== selection.head.offset) {
-    const only = findBlock(editor.doc, selection.head.blockId);
-    if (only?.content) return { blocks: [only], scope: "selection" };
-  }
-  return { blocks: all, scope: "document" };
+  const first = all.findIndex((block) => block.id === anchor.blockId);
+  const last = all.findIndex((block) => block.id === head.blockId);
+  return first === -1 || last === -1 ? [] : all.slice(Math.min(first, last), Math.max(first, last) + 1);
 }
 
-async function runCheck(): Promise<void> {
+/** The text blocks with words of the agent in them. */
+function agentTextBlocks(): readonly Block[] {
+  return [...textBlocks(editor.doc)].filter((block) => {
+    const text = contentText(block.content!);
+    return agentText.in(block.id).some(({ from, to }) => text.slice(from, to).trim() !== "");
+  });
+}
+
+async function runCheck(asked?: CheckScope): Promise<void> {
   if (active) return;
-  const { blocks, scope } = blocksToCheck();
+  const selected = selectedTextBlocks();
+  const scope = asked ?? (selected.length > 0 ? "selection" : "document");
+  const blocks = scope === "document" ? [...textBlocks(editor.doc)] : scope === "selection" ? selected : agentTextBlocks();
+  if (blocks.length === 0 && scope !== "document") return say(scope === "agent" ? "The agent has not written anything here yet." : "Select some text first.");
   const shown = new Map<BlockId, string>(blocks.map((block) => [block.id, blockHash(block)]));
   const checked = blocks.filter((block) => contentText(block.content!).trim() !== "");
   if (checked.length === 0) return say("There is nothing to check yet.");
-  // Whole document: the Markdown as it is. A selection: only its text blocks, each still named by its id.
+  // Whole document: the Markdown as it is. Else only the text blocks asked for, each still named by its id.
   const markdown = scope === "document" ? toMarkdown(editor.doc, { ids: true }) : toMarkdown({ blocks }, { ids: true });
   if (markdown.length > MAX_CHECK_MARKDOWN) return say("The document is too long to check at once. Select a part of it.");
   const model = chooseModel();
   const actor = agentActor(model);
   const on = skills.active();
   const abort = new AbortController();
-  begin(`${scope === "selection" ? "Checking the selection…" : "Checking the document…"}${skillNote(on)}`, { cancel: () => abort.abort(), usesStatus: false });
+  begin(`Checking ${scopeNames[scope]}…${skillNote(on)}`, { cancel: () => abort.abort(), usesStatus: false }, actor);
   let message = "";
   try {
     const answer = await collectAnswer(model.run({ kind: "check", markdown, skills: on }, abort.signal), checkLimits.maxChars);
@@ -449,12 +499,15 @@ async function runCheck(): Promise<void> {
         const outcome = await applyCheckEdits(editor, parsed.value.edits, {
           actor,
           shown,
+          // The model reads whole blocks, and may have something to say about the person's own words in them.
+          ...(scope === "agent" ? { mayChange: agentText.covers } : {}),
           saveDetails: saveNote,
         });
         await showKinds();
-        const skipped = outcome.skipped.length + parsed.value.dropped;
+        const ownWords = outcome.skipped.filter(({ why }) => why === "not_asked").length;
+        const skipped = outcome.skipped.length - ownWords + parsed.value.dropped;
         const count = outcome.applied.length;
-        message = `Checked the ${scope}: ${count} suggestion${count === 1 ? "" : "s"}${skipped > 0 ? `, ${skipped} skipped (the words were not found once, or the text changed)` : ""}.${skillNote(on)}`;
+        message = `Checked ${scopeNames[scope]}: ${count} suggestion${count === 1 ? "" : "s"}${ownWords > 0 ? `, ${ownWords} about your own words left out` : ""}${skipped > 0 ? `, ${skipped} skipped (the words were not found once, or the text changed)` : ""}.${skillNote(on)}`;
       }
     }
   } catch (error) {
@@ -542,6 +595,10 @@ mountActionMenu(byId("tone-menu"), (value) => {
   if (tone) void changeTone(tone);
 }, focusText);
 mountActionMenu(byId("convert-menu"), (value) => void turnInto(value === "table" ? "table" : "list"), focusText);
+mountActionMenu(byId("check-menu"), (value) => {
+  const scope = (Object.keys(scopeNames) as CheckScope[]).find((known) => known === value);
+  if (scope) void runCheck(scope);
+}, focusText);
 
 window.molatWriter = {
   controller: editor,

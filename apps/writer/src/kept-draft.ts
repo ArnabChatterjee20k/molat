@@ -1,8 +1,10 @@
 // The document and its writing skills, kept in this browser by @molat/offline: a reload shows them again, and other tabs with Writer open follow along.
-import type { Doc, Editor } from "@molat/engine";
+import { contentText, textBlocks } from "@molat/engine";
+import type { BlockId, Doc, Editor } from "@molat/engine";
 import { clearLocalCopy, OfflineProvider, type SyncErrorCode } from "@molat/offline";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import * as Y from "yjs";
+import { readWordRanges, type WordRange } from "./agent-text.ts";
 import type { ShelvedSkill } from "./skill-shelf.ts";
 import { parseSkill, skillLimits } from "./skill.ts";
 import { checkKinds, kindLabels, type CheckKind } from "./check-result.ts";
@@ -28,6 +30,11 @@ export interface KeptDraft {
   keepSkills(shelved: readonly ShelvedSkill[]): void;
   /** Calls `listener` after another tab changes the skills. */
   onSkillsFromOtherTab(listener: () => void): void;
+  /** Which words of each block the agent wrote. */
+  agentText(): ReadonlyMap<BlockId, readonly WordRange[]>;
+  keepAgentText(blockId: BlockId, ranges: readonly WordRange[]): void;
+  /** Calls `listener` with each block for which another tab keeps other words. */
+  onAgentTextFromOtherTab(listener: (blockId: BlockId, ranges: readonly WordRange[]) => void): void;
   /** Calls `listener` now, and whenever what the page should say about keeping the draft may have changed. */
   onStateChange(listener: (state: string) => void): void;
   /** Notes that a suggestion is being written, so a page that opens after this one closed midway can take it out. Call the result when the writing is over. */
@@ -78,6 +85,8 @@ export async function openKeptDraft(documentId: string, initial: Doc): Promise<K
   // The text of each skill by id, and one list with their order and which are on, so turning one on doesn't write every text again.
   const skillTexts = ydoc.getMap<unknown>("writer-skill-texts");
   const skillList = ydoc.getMap<unknown>("writer-skill-list");
+  // Offsets in pairs, by block: [from, to, from, to].
+  const agentWords = ydoc.getMap<unknown>("writer-agent-text");
   const writing = ydoc.getMap<unknown>("writer-unfinished-suggestions");
   const cutOff = [...writing.keys()];
   const lockOf = (suggestion: string): string => `${documentId}/writing/${suggestion}`;
@@ -100,6 +109,16 @@ export async function openKeptDraft(documentId: string, initial: Doc): Promise<K
     onSkillsFromOtherTab(listener) {
       skillList.observe((event) => {
         if (!event.transaction.local) listener();
+      });
+    },
+    agentText: () => new Map([...textBlocks(readDoc(ydoc))].map((block) => [block.id, readWordRanges(agentWords.get(block.id), contentText(block.content!).length)])),
+    keepAgentText(blockId, ranges) {
+      if (ranges.length === 0) agentWords.delete(blockId);
+      else agentWords.set(blockId, ranges.flatMap(({ from, to }) => [from, to]));
+    },
+    onAgentTextFromOtherTab(listener) {
+      agentWords.observe((event) => {
+        if (!event.transaction.local) for (const blockId of event.keysChanged) listener(blockId, readWordRanges(agentWords.get(blockId), Number.MAX_SAFE_INTEGER));
       });
     },
     startWriting(suggestion) {
