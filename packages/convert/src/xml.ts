@@ -28,6 +28,8 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
   "urn:schemas-microsoft-com:vml": "v",
   "urn:schemas-microsoft-com:office:office": "o",
   "http://www.w3.org/XML/1998/namespace": "xml",
+  "http://www.w3.org/2000/svg": "svg",
+  "http://www.w3.org/1999/xlink": "xlink",
   "http://schemas.openxmlformats.org/package/2006/content-types": "ct",
   "urn:oasis:names:tc:opendocument:xmlns:office:1.0": "office",
   "urn:oasis:names:tc:opendocument:xmlns:text:1.0": "text",
@@ -37,7 +39,6 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
   "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0": "fo",
   "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0": "svg",
   "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0": "manifest",
-  "http://www.w3.org/1999/xlink": "xlink",
 };
 
 /** Deeper nesting than any real document part; the walkers that read the tree recurse once per level. */
@@ -255,8 +256,11 @@ export function textOf(element: XmlElement): string {
 // XML 1.0 forbids most C0 control characters, lone surrogates and U+FFFE/U+FFFF.
 const invalidXmlChars = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
+/** The text without the characters XML can't hold, which is what gets written of it. */
+export const writableText = (text: string): string => text.replace(invalidXmlChars, "");
+
 export function escapeText(text: string): string {
-  return text.replace(invalidXmlChars, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return writableText(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function escapeAttr(text: string): string {

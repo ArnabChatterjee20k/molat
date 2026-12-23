@@ -15,7 +15,7 @@ import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
 import { OfflineComments } from "./offline-comments.ts";
-import { saveFile } from "./save-file.ts";
+import { offerFile } from "./save-file.ts";
 
 declare global {
   interface Window {
@@ -205,14 +205,8 @@ document.getElementById("stream-sample")!.addEventListener("click", () => {
 });
 
 // The converters are loaded when a file is asked for: the page doesn't need them to open.
-document.getElementById("download-epub")!.addEventListener("click", async () => {
-  const { exportEpub } = await import("@molat/convert");
-  saveFile(await exportEpub(window.molatDemo.a.doc), "application/epub+zip", "document.epub");
-});
-document.getElementById("download-odt")!.addEventListener("click", async () => {
-  const { exportOdt } = await import("@molat/convert");
-  saveFile(await exportOdt(window.molatDemo.a.doc, { blocks: [chartBlock] }), "application/vnd.oasis.opendocument.text", "document.odt");
-});
+offerFile("download-epub", "document.epub", "application/epub+zip", async () => (await import("@molat/convert")).exportEpub(window.molatDemo.a.doc));
+offerFile("download-odt", "document.odt", "application/vnd.oasis.opendocument.text", async () => (await import("@molat/convert")).exportOdt(window.molatDemo.a.doc, { blocks: [chartBlock] }));
 
 // "Open ODT": the file's document takes the place of this one, as one edit of Ana's: Ben sees it, and one undo brings the old one back.
 const odtFile = document.getElementById("odt-file") as HTMLInputElement;
@@ -224,8 +218,8 @@ odtFile.addEventListener("change", async () => {
   odtFile.value = "";
   if (!file) return;
   fileStatus.textContent = `Opening ${file.name}…`;
-  const { importOdt, OdtImportError } = await import("@molat/convert");
   try {
+    const { importOdt } = await import("@molat/convert");
     const { blocks } = await importOdt(await file.arrayBuffer());
     if (readOnlyToggle.checked) {
       fileStatus.textContent = "";
@@ -238,6 +232,6 @@ odtFile.addEventListener("change", async () => {
     });
     fileStatus.textContent = result.ok ? `Opened ${file.name}` : `${result.error.message} ${result.error.fix}`;
   } catch (error) {
-    fileStatus.textContent = error instanceof OdtImportError ? `${error.message} ${error.fix}` : `${file.name} could not be opened.`;
+    fileStatus.textContent = error instanceof Error && "fix" in error ? `${error.message} ${error.fix}` : `${file.name} could not be opened.`;
   }
 });

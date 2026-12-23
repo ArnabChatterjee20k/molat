@@ -1,48 +1,13 @@
 // Which images may go in a book: the formats every EPUB reader must show, told apart by their bytes.
 import type { ImageBytes } from "../image.ts";
 import { canonicalMime, pictureMimeOfBytes } from "../image.ts";
-import { parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
+import { bookSvg } from "./svg.ts";
 
-/** Longest SVG kept, in bytes: it is parsed to check it. */
-const maxSvgBytes = 2 * 1024 * 1024;
-
-/** The image's type by its own bytes, whatever its loader called it; null when a book can't hold it. */
-export function bookImageMime(image: ImageBytes): string | null {
+/** The image as the book holds it, its type told by its own bytes, whatever its loader called it; null when a book can't hold it. */
+export function bookImage(image: ImageBytes): ImageBytes | null {
   const { bytes } = image;
-  const picture = pictureMimeOfBytes(bytes);
-  if (picture) return picture;
-  return canonicalMime(image.mime) === "image/svg+xml" && isStillSvg(bytes) ? "image/svg+xml" : null;
-}
-
-/** Whether an SVG is well formed and only draws: no script, no HTML inside, nothing loaded from outside the file. */
-function isStillSvg(bytes: Uint8Array): boolean {
-  if (bytes.length > maxSvgBytes) return false;
-  let root: XmlElement;
-  try {
-    const source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    if (/<!DOCTYPE|<\?xml-stylesheet/i.test(source) || !source.includes('http://www.w3.org/2000/svg')) return false;
-    root = parseXml(source);
-  } catch (error) {
-    // TextDecoder throws a TypeError for bytes that are not UTF-8.
-    if (error instanceof XmlSyntaxError || error instanceof TypeError) return false;
-    throw error;
-  }
-  const localName = (name: string) => name.slice(name.indexOf(":") + 1).toLowerCase();
-  if (localName(root.name) !== "svg") return false;
-  const open: XmlElement[] = [root];
-  while (open.length > 0) {
-    const element = open.pop()!;
-    if (["script", "foreignobject", "iframe"].includes(localName(element.name))) return false;
-    for (const [name, value] of Object.entries(element.attrs)) {
-      const local = localName(name);
-      if (local.startsWith("on")) return false;
-      if ((local === "href" || local === "src") && !/^\s*(#|data:image\/(png|jpeg|gif|webp)[;,])/i.test(value)) return false;
-      if (/url\(\s*["']?(?!["'#\s])/i.test(value)) return false;
-    }
-    for (const child of element.children) {
-      if (typeof child !== "string") open.push(child);
-      else if (localName(element.name) === "style" && /@import|url\(\s*["']?(?!["'#\s])/i.test(child)) return false;
-    }
-  }
-  return true;
+  const mime = pictureMimeOfBytes(bytes);
+  if (mime) return { bytes, mime };
+  const svg = canonicalMime(image.mime) === "image/svg+xml" ? bookSvg(bytes) : null;
+  return svg && { bytes: svg, mime: "image/svg+xml" };
 }
