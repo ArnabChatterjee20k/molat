@@ -1,6 +1,6 @@
 // The document's content between two points, as blocks that can be put somewhere else.
 import { contentLength, sliceContent } from "./inline.ts";
-import type { Block, Point } from "./model.ts";
+import type { Block, BlockId, Point } from "./model.ts";
 import type { Schema } from "./create-schema.ts";
 
 /** A block of the content between two points. `isPart`: one of them is in it. `isWhole`: nothing in it is outside them. */
@@ -16,20 +16,40 @@ interface Taken {
  * containers around the ends with only their covered children. A container that holds all of it is left out, except
  * around list items, which only a list can hold. Null when an end is in a table and the other outside that cell:
  * part of a table can't stand on its own. The blocks keep their ids. `keepsItem`: whether one list item that is there
- * from start to end stays an item, in its list.
+ * from start to end stays an item, in its list. Without the blocks `leftOut`, which the points only touch.
  */
-export function contentBetween(blocks: readonly Block[], from: Point, to: Point, schema: Schema, keepsItem: (item: Block) => boolean = () => false): Block[] | null {
+export function contentBetween(
+  blocks: readonly Block[],
+  from: Point,
+  to: Point,
+  schema: Schema,
+  keepsItem: (item: Block) => boolean = () => false,
+  leftOut: ReadonlySet<BlockId> = new Set(),
+): Block[] | null {
   const reader: Reader = { from, to, place: "before" };
   let taken: readonly Taken[] = take(blocks, reader);
+  let isKeepingItems = true;
   for (;;) {
+    // From the end of one block into a quote or an item: the text there, as when it is selected by itself.
+    if (taken.length > 1 && leftOut.has(taken[0]!.block.id)) {
+      taken = taken.slice(1);
+      isKeepingItems = false;
+      if (taken.length === 1 && leftOut.has(taken[0]!.block.id)) return [];
+    }
     const only: Taken | undefined = taken.length === 1 ? taken[0] : undefined;
     if (!only?.isPart || !only.children) break;
     const isAroundItems = only.children.some(({ block }) => !schema.topLevel.has(block.type));
     const item = isAroundItems && only.children.length === 1 ? only.children[0]! : undefined;
-    if (isAroundItems && (!item?.isPart || (item.isWhole && keepsItem(item.block)))) break;
+    if (isAroundItems && (!item?.isPart || (item.isWhole && isKeepingItems && keepsItem(item.block)))) break;
     taken = only.children;
   }
-  return taken.some(cutsTable) ? null : taken.map(({ block }) => block);
+  if (taken.some(cutsTable)) return null;
+  const between = taken.map(({ block }) => block);
+  return leftOut.size > 0 ? without(between, leftOut) : between;
+}
+
+function without(blocks: readonly Block[], leftOut: ReadonlySet<BlockId>): Block[] {
+  return blocks.filter(({ id }) => !leftOut.has(id)).map((block) => (block.children ? { ...block, children: without(block.children, leftOut) } : block));
 }
 
 interface Reader {
