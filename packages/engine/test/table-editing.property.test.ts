@@ -36,7 +36,7 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
   toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list"]) }),
   toggleContainer: () => ({ type: "blockquote" }),
-  setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: { level: r.pick([1, 3, null]) } }),
+  setBlockAttrs: (r, doc) => ({ blockId: r.pick(allBlocks(doc)).id, attrs: r.pick([{ level: 1 }, { level: 3 }, { level: null }, { note: "kept" }, { note: null }]) }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "math", attrs: { tex: "x^2" } }, { type: "horizontal_rule" }, { type: "math_block", attrs: { tex: "x" } }]),
   setColumns: (r) => ({ count: 1 + r.int(3) }),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
@@ -50,6 +50,7 @@ const argsFor: Record<string, (r: Random, doc: Doc) => Record<string, unknown> |
   },
   insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
+  insertCell: (r, doc) => ({ tableId: r.pick(allBlocks(doc).filter((block) => block.type === "table").concat({ id: "gone", type: "table" })).id, row: r.int(3), column: r.int(3) }),
   acceptSuggestion: () => ({ suggestion: "s1" }),
   rejectSuggestion: () => ({ suggestion: "s1" }),
   acceptSuggestions: () => ({ suggestions: ["s1"] }),
@@ -122,7 +123,7 @@ describe("text commands around tables (property)", () => {
           const detail = `${name} ${JSON.stringify(args)} on ${JSON.stringify(state.selection)}`;
           expect(result.ok, `${detail}: ${result.ok ? "" : result.error.code + " " + result.error.message}`).toBe(possible);
           if (!result.ok) {
-            expect(["command_not_applicable", "schema_violation", "suggestion_not_found", "thread_not_found"], detail).toContain(result.error.code);
+            expect(["command_not_applicable", ...(name === "insertCell" ? ["block_not_found"] : []), "schema_violation", "suggestion_not_found", "thread_not_found"], detail).toContain(result.error.code);
             continue;
           }
           state = result.value.state;

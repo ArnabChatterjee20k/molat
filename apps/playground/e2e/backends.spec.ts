@@ -391,13 +391,26 @@ test("GitHub: a vault file is edited, each save is a commit in the history, and 
     await expect(versions(ada)).toHaveText([/^Restore Welcome to /, "Add block ids to Welcome", "Add Welcome.md"]);
     await expect(blocks(ada).first()).toHaveText("Welcome");
 
-    // Someone pushes while the page is open: their version stays, and hers is kept as a draft in the folder.
+    // Someone pushes to another paragraph: it shows after the next save, and typing goes on where it was.
+    const welcomeFile = (): string => new TextDecoder().decode(github.files.get("vault/Welcome.md"));
+    await type(ada, " to");
+    await expect.poll(welcomeFile).toContain("Welcome to <!-- b:");
+    await expect(status(ada)).toHaveText("saved");
+    github.commitFile("vault/Welcome.md", welcomeFile().replace("a small vault", "their small vault"), "Push");
+    await ada.keyboard.type(" our");
+    await expect(blocks(ada).nth(1)).toContainText("their small vault");
+    await ada.keyboard.type(" vault");
+    await expect.poll(welcomeFile).toContain("Welcome to our vault <!-- b:");
+    expect(welcomeFile()).toContain("their small vault");
+    await expect(ada.locator("#conflict")).toBeHidden();
+
+    // Someone replaces all of it: their version stays, and hers is kept as a draft in the folder.
     github.commitFile("vault/Welcome.md", "# Pushed\n", "Push");
     await type(ada, " again");
     await expect(ada.locator("#conflict")).toBeVisible();
     expect(new TextDecoder().decode(github.files.get("vault/Welcome.md"))).toBe("# Pushed\n");
     const draft = [...github.files.keys()].find((path) => path.startsWith("vault/draft-"))!;
-    expect(new TextDecoder().decode(github.files.get(draft))).toContain("Welcome again");
+    expect(new TextDecoder().decode(github.files.get(draft))).toContain("Welcome to our vault again");
 
     github.access = { permissions: { pull: true, push: false } };
     const reader = await openAs(browser, url("reader"), token, "github-token");

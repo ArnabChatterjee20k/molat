@@ -271,6 +271,7 @@ describe("commands (property)", () => {
     rejectSuggestions: (r) => ({ suggestions: [r.pick(["s1", "s2", "s3"]), r.pick(["s1", "s2", "s3"])] }),
     addComment: (r) => ({ thread: r.pick(["t1", "t2"]) }),
     removeComment: (r) => ({ thread: r.pick(["t1", "t2"]) }),
+    insertCell: (r, doc) => ({ tableId: allBlocks(doc).find((block) => block.type === "table")?.id ?? "none", row: r.int(3), column: r.int(3) }),
     setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
   };
 
@@ -329,7 +330,7 @@ describe("commands (property)", () => {
           const result = runCommand(state, name, args, user, { time });
           expect(result.ok, `${name} ${JSON.stringify(args)}: ${result.ok ? "" : result.error.code + " " + result.error.message}`).toBe(possible);
           if (!result.ok) {
-            expect(["command_not_applicable", "schema_violation", "suggestion_not_found", "thread_not_found"]).toContain(result.error.code);
+            expect(["command_not_applicable", ...(name === "insertCell" ? ["block_not_found"] : []), "schema_violation", "suggestion_not_found", "thread_not_found"]).toContain(result.error.code);
             continue;
           }
           state = result.value.state;

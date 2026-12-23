@@ -9,7 +9,7 @@ import { gitHubWithVault } from "./vault.ts";
 function setup() {
   const github = gitHubWithVault();
   const actor = { kind: "user", id: "ann" } as const;
-  const documents = createGitHubStore({ owner: github.owner, repo: github.repo, branch: github.branch, folder: "vault", token: github.token, actor, fetch: github.fetch });
+  const documents = createGitHubStore({ owner: github.owner, repo: github.repo, branch: github.branch, folder: "vault", token: github.token, actor, fetch: github.fetch, mergeOutsideEdits: true });
   const fileText = (path: string): string => new TextDecoder().decode(github.files.get(path));
   const seen = followingVersion(documents);
   /** Restores as the page does. */
@@ -45,6 +45,37 @@ it("the example vault opens, and its first save changes only what was edited", a
     expect(fileText(path)).toContain("<!-- b:");
     expect(withoutIds(fileText(path))).toBe(before.replace("# ", "# My "));
   }
+});
+
+it("two people who change different parts of a document both see both changes after their next save", async () => {
+  const { documents, backend, fileText } = setup();
+  const setUpIds = await openSaved(backend, "Welcome");
+  type(setUpIds.editor, "Our ");
+  await setUpIds.close();
+
+  const editIn = (opened: SavedDocument, index: number, text: string): void => {
+    const blockId = opened.editor.doc.blocks[index]!.id;
+    expect(opened.editor.apply({ actor: { kind: "user", id: "ann" }, ops: [{ type: "insert_inline", blockId, offset: 0, inlines: [{ text }] }] }).ok).toBe(true);
+  };
+  const ann = await openSaved(backend, "Welcome");
+  const bo = await openSaved({ identity: { actor: { kind: "user", id: "bo" } }, documents }, "Welcome");
+  editIn(bo, 1, "Bo was here. ");
+  await bo.save();
+  for (const text of ["First ", "Second "]) {
+    editIn(ann, 0, text);
+    await ann.save();
+    expect([ann.status, ann.conflict]).toEqual(["saved", null]);
+    expect(fileText("vault/Welcome.md")).toContain("Bo was here. ");
+  }
+  editIn(bo, 1, "Again: ");
+  await bo.save();
+  const stored = (await documents.load("Welcome"))!.doc;
+  expect(firstText(stored)).toBe("Second First Our Welcome");
+  expect(bo.editor.doc).toEqual(stored);
+  editIn(ann, 0, "Third ");
+  await ann.save();
+  expect(ann.editor.doc).toEqual((await documents.load("Welcome"))!.doc);
+  expect(fileText("vault/Welcome.md")).toContain("Again: Bo was here. ");
 });
 
 it("a restore first saves what was typed, so both are commits", async () => {

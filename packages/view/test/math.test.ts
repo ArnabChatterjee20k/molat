@@ -34,8 +34,9 @@ async function freshPage(load?: () => Promise<never>) {
   const fresh = await import("../src/index.ts");
   const el = document.createElement("div");
   document.body.append(el);
-  fresh.renderReadOnly(el).update([line({ text: "so " }, math("x^2")), equation("\\frac{a}{b}")]);
-  return { el, comeNear: (isIntersecting: boolean) => near([{ isIntersecting }]), drawMath: fresh.drawMath };
+  const shown = fresh.renderReadOnly(el);
+  shown.update([line({ text: "so " }, math("x^2")), equation("\\frac{a}{b}")]);
+  return { el, shown, comeNear: (isIntersecting: boolean) => near([{ isIntersecting }]), drawMath: fresh.drawMath };
 }
 
 async function mount(...blocks: Block[]) {
@@ -127,9 +128,12 @@ describe("equations", () => {
   });
 
   it("show their TeX when what draws them doesn't load", async () => {
-    const { el, comeNear } = await freshPage(() => Promise.reject(new Error("offline")));
+    const { el, shown, comeNear } = await freshPage(() => Promise.reject(new Error("offline")));
     comeNear(true);
     await vi.waitFor(() => expect(el.querySelectorAll(".molat-math-slow")).toHaveLength(2));
     expect([...el.querySelectorAll(".molat-math-source")].map((source) => source.textContent)).toEqual(["x^2", "\\frac{a}{b}"]);
+    // Also one that is changed after that: nothing would show it otherwise.
+    shown.update([equation("z")]);
+    expect(el.querySelector(".molat-math-slow")?.textContent).toBe("z");
   });
 });

@@ -9,6 +9,17 @@ export interface LoadedDocument {
   readonly isReadOnly?: boolean;
 }
 
+/** What a save made. */
+export interface SavedVersion {
+  readonly version: string;
+  /**
+   * Optional, for a store that merges changes made elsewhere instead of rejecting with `conflict`: the document it
+   * stored, when that isn't the one it was given. The editor shows it and goes on from it. A store that merges must
+   * return it: the next save is on `version`, so it would take the other changes out again.
+   */
+  readonly merge?: { readonly doc: Doc };
+}
+
 /**
  * Load and save whole documents as plain JSON (the Molat `Doc`). The simplest backend: a REST endpoint,
  * a database row or a file. No realtime: the editor saves on change (debounced) and detects conflicts by version.
@@ -19,6 +30,7 @@ export interface LoadedDocument {
  * - **Versions.** `save` stores only when the current version equals `baseVersion`, and returns the new version.
  *   `baseVersion: null` means "create; the document must not exist yet". Otherwise it rejects with `conflict`.
  *   The check and the write are one atomic step: two saves on the same base never both succeed.
+ *   A store may merge instead of rejecting, if it returns what it stored (see `SavedVersion`).
  * - **Conflicts** are resolved in the editor, not the backend, and never by silently overwriting. On `conflict` the
  *   editor loads the current version. With the host's merge hook it saves the merge on that version. Without one it
  *   keeps the local version as a draft: through `create` when the store has it; else in the local store (@molat/offline)
@@ -34,7 +46,7 @@ export interface LoadedDocument {
 export interface DocumentStore {
   /** The document, or null when it doesn't exist. */
   load(documentId: string): Promise<LoadedDocument | null>;
-  save(documentId: string, doc: Doc, baseVersion: string | null): Promise<{ readonly version: string }>;
+  save(documentId: string, doc: Doc, baseVersion: string | null): Promise<SavedVersion>;
   /**
    * Optional. Creates a new document under an id the backend chooses (so it is listed and permissioned like any
    * other), and returns the id and version. The editor uses it to keep a conflict's local version as a draft.

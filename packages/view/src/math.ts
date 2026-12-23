@@ -12,6 +12,9 @@ type MathDrawing = typeof import("./math-drawing.ts");
 let drawing: MathDrawing | null = null;
 let loading: Promise<MathDrawing> | null = null;
 
+/** Whether loading failed, or took so long that formulas show their TeX: one drawn after that shows it at once. */
+let isTexShown = false;
+
 /** How long a formula stays blank while what draws it loads. After that its TeX shows. */
 const slowAfterMs = 2_000;
 
@@ -39,6 +42,7 @@ function loadMath(): Promise<MathDrawing> {
 }
 
 function showTexOfBlanks(): void {
+  isTexShown = true;
   for (const host of waiting()) host.querySelector(BLANK)!.classList.add("molat-math-slow");
 }
 
@@ -86,6 +90,7 @@ const BLANK = ".molat-math-blank";
 function showBlank(host: HTMLElement, tex: string, isBlock: boolean): void {
   const blank = host.ownerDocument.createElement("code");
   blank.className = "molat-math-source molat-math-blank";
+  blank.classList.toggle("molat-math-slow", isTexShown);
   blank.textContent = tex;
   const { width, height } = roughSize(tex);
   if (isBlock) blank.style.height = `${height.toFixed(2)}em`;

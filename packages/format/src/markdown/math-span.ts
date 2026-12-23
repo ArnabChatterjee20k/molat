@@ -58,7 +58,11 @@ export function mathBlockOpening(line: string, at: number, isInParagraph: boolea
 }
 
 /** What a line of TeX never has: a block's id at its end, as in a file saved with ids, or the end of a suggestion or comment. */
-const isOtherMarkup = (line: string): boolean => /<!-- (?:b:|block:|suggestion)[^>]*-->$/.test(line) || line.includes("<<}");
+function isOtherMarkup(line: string): boolean {
+  if (line.includes("<<}")) return true;
+  // The comment at the end starts somewhere after the `>` before it: looked for once, not from every `<!--` in the line.
+  return line.endsWith("-->") && /<!-- (?:b:|block:|suggestion)/.test(line.slice(line.lastIndexOf(">", line.length - 2) + 1));
+}
 
 /** Whether no TeX has a line like `line` from `at`, so no `$$` is closed past it: a code fence starts there, or it has other markup. */
 export const endsMathSearch = (line: string, at: number): boolean => line.startsWith("```", at) || line.startsWith("~~~", at) || isOtherMarkup(line.trimEnd());

@@ -31,7 +31,8 @@ export interface MarkdownStreamOptions {
  * Reads Markdown that arrives in pieces. Each call returns only blocks that are finished and valid
  * for the schema, never a partial one; the rest waits in `pending`. A call never throws: it returns
  * the same failures as `fromMarkdown`, plus `stream_too_large`, `stream_too_long` and `stream_finished`.
- * After a failure every later call returns that failure.
+ * After a failure every later call returns that failure. A call that fails returns no blocks, also not those it had
+ * finished; `startStreamSession` keeps them.
  */
 export interface MarkdownStreamReader {
   /** Adds the next piece of text and returns the blocks it finished, in order. */
@@ -39,6 +40,34 @@ export interface MarkdownStreamReader {
   /** Ends the stream and returns the rest: an unclosed code fence is closed and the last block is finished. */
   finish(): Result<readonly Block[]>;
   /** The text received but not yet part of a returned block, as it was written. */
+  readonly pending: string;
+}
+
+/** Text that is finished but not read yet; `isListOpen` when it ends in a list that goes on after it. */
+interface ReadyText {
+  readonly text: string;
+  readonly isListOpen: boolean;
+}
+
+/** What a call has finished so far. */
+interface Finished {
+  readonly items: Block[];
+  readonly blocks: Block[];
+}
+
+/** What a call of a parts reader finished, in the order of the text: the items first, then the blocks. */
+export interface StreamedPart {
+  /** Further items of the list that the last block returned before was, when that list goes on. */
+  readonly items: readonly Block[];
+  readonly blocks: readonly Block[];
+  /** Why the text can't be read any further. What was finished before is in `items` and `blocks`. */
+  readonly error: MolatError | null;
+}
+
+/** Reads like a `MarkdownStreamReader`, but gives a top-level list item by item, and a failing call still gives what it had finished. */
+export interface MarkdownPartsReader {
+  push(text: string): StreamedPart;
+  finish(): StreamedPart;
   readonly pending: string;
 }
 
@@ -50,6 +79,19 @@ export interface MarkdownStreamReader {
  * received, and the unfinished tail never passes `maxPendingLength`.
  */
 export function createMarkdownStreamReader(schema: SchemaSpec, options: MarkdownStreamOptions = {}): MarkdownStreamReader {
+  const reader = createPartsReader(schema, options, false);
+  const blocksOf = ({ blocks, error }: StreamedPart): Result<readonly Block[]> => (error ? { ok: false, error } : ok(blocks));
+  return {
+    push: (text) => blocksOf(reader.push(text)),
+    finish: () => blocksOf(reader.finish()),
+    get pending() {
+      return reader.pending;
+    },
+  };
+}
+
+/** The reader behind `createMarkdownStreamReader`; the items of a top-level list come one by one when `splitsLists`. */
+export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOptions, splitsLists: boolean): MarkdownPartsReader {
   const maxPending = options.maxPendingLength ?? DEFAULT_MAX_PENDING_LENGTH;
   const maxBlocks = options.maxBlocks ?? DEFAULT_MAX_STREAM_BLOCKS;
   const issued = new Set<BlockId>();
@@ -66,8 +108,11 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   let isTooDeep = false;
   // The last, unfinished line.
   let tail = "";
-  // Finished units not read yet.
-  let ready = "";
+  // Finished units, and finished items of a list that goes on, not read yet.
+  let ready: ReadyText[] = [];
+  let readyLength = 0;
+  // Whether the last block returned is a list that the next text read goes on with.
+  let isInList = false;
   let finished = false;
   let failure: MolatError | null = null;
 
@@ -95,32 +140,66 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   let held: string[] = [];
   let heldLength = 0;
 
-  const stop = (error: MolatError): Result<readonly Block[]> => {
+  const stop = (error: MolatError, out: Finished = { items: [], blocks: [] }): StreamedPart => {
     failure = error;
-    unit = tail = ready = "";
+    unit = tail = "";
+    ready = [];
     held = [];
-    return { ok: false, error };
+    return { ...out, error };
   };
 
-  const readReady = (out: Block[]): MolatError | null => {
-    if (ready === "") return null;
-    const text = ready;
-    ready = "";
+  const isList = (block: Block | undefined): boolean => block !== undefined && own(schema.blocks, block.type)?.list === true;
+
+  const readText = ({ text, isListOpen }: ReadyText, out: Finished): MolatError | null => {
     const read = readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] });
     if (!read.ok) return read.error;
-    produced += countBlocks(read.value.blocks);
-    if (produced > maxBlocks) {
-      return { code: "stream_too_long", message: `The stream produced more than ${maxBlocks} blocks.`, fix: "Ask for a shorter answer, or raise maxBlocks.", details: { maxBlocks } };
+    const { blocks } = read.value;
+    const goesOn = isInList && isList(blocks[0]);
+    isInList = isListOpen && isList(blocks[blocks.length - 1]);
+    // The first list only holds further items of the one before.
+    const items = goesOn ? (blocks[0]!.children ?? []) : [];
+    const starts = goesOn ? blocks.slice(1) : blocks;
+    for (const [i, block] of [...items, ...starts].entries()) {
+      produced += countBlocks([block]);
+      if (produced > maxBlocks) {
+        return { code: "stream_too_long", message: `The stream produced more than ${maxBlocks} blocks.`, fix: "Ask for a shorter answer, or raise maxBlocks.", details: { maxBlocks } };
+      }
+      const fresh = withFreshIds(block, issued, options.isIdTaken);
+      const list = i < items.length ? out.blocks.length - 1 : null;
+      if (list === null) out.blocks.push(fresh);
+      else if (list === -1) out.items.push(fresh);
+      else out.blocks[list] = withItem(out.blocks[list]!, fresh);
     }
-    for (const block of read.value.blocks) out.push(withFreshIds(block, issued, options.isIdTaken));
     return null;
+  };
+
+  const readReady = (out: Finished): MolatError | null => {
+    if (ready.length === 0) return null;
+    const parts = ready;
+    ready = [];
+    readyLength = 0;
+    const wasInList = isInList;
+    const error = readText({ text: parts.map(({ text }) => text).join(""), isListOpen: parts[parts.length - 1]!.isListOpen }, out);
+    if (error === null || error.code === "stream_too_long") return error;
+    // One of them can't be read. Those before it are finished, and nothing is read after it.
+    isInList = wasInList;
+    for (const part of parts) {
+      const partError = readText(part, out);
+      if (partError) return partError;
+    }
+    return error;
+  };
+
+  const release = (text: string, isListOpen: boolean): void => {
+    if (text !== "") ready.push({ text, isListOpen });
+    readyLength += text.length;
+    unit = "";
+    unitLength = 0;
   };
 
   const endUnit = (): void => {
     // A blank line keeps the unit apart from the next one. At the end of the text it would be a line of an unclosed fence.
-    ready += unit === "" || isAfterBlank || finished ? unit : unit + "\n";
-    unit = "";
-    unitLength = 0;
+    release(unit === "" || isAfterBlank || finished ? unit : unit + "\n", false);
     isAfterBlank = false;
     openBlocks = 0;
     isTooDeep = false;
@@ -194,7 +273,10 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     const top = parser.openTop;
     // After a blank line, a list or indented code ends when a line doesn't go on with it.
     const mayEnd = isAfterBlank && openBlocks === 0 && (top?.kind === "list" || top?.kind === "indentedCode");
+    const item = splitsLists && openBlocks === 0 && top?.kind === "list" ? top.lastChild : null;
     follow(line, upcoming);
+    // The line starts the list's next item, so the ones before it are finished.
+    if (item && !isTooDeep && parser.openTop === top && top!.lastChild !== item) release(unit, true);
     if (mayEnd && parser.openTop !== top) {
       endUnit();
       follow(line, upcoming);
@@ -214,7 +296,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     return null;
   };
 
-  const takeLines = (text: string, out: Block[]): MolatError | null => {
+  const takeLines = (text: string, out: Finished): MolatError | null => {
     let from = 0;
     for (;;) {
       const newline = text.indexOf("\n", from);
@@ -223,7 +305,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
       tail = "";
       const error = readLines(line);
       if (error) return error;
-      if (ready.length >= READ_BATCH_LENGTH) {
+      if (readyLength >= READ_BATCH_LENGTH) {
         const readError = readReady(out);
         if (readError) return readError;
       }
@@ -235,18 +317,19 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
 
   return {
     push(text) {
-      if (failure) return { ok: false, error: failure };
+      if (failure) return stop(failure);
       if (finished) return stop(streamFinished());
       if (typeof text !== "string") return stop({ code: "invalid_arguments", message: "A stream piece is a string.", fix: "Pass the text the model sent." });
-      const out: Block[] = [];
-      const error = takeLines(text, out) ?? readReady(out);
-      return error ? stop(error) : ok(out);
+      const out: Finished = { items: [], blocks: [] };
+      const error = takeLines(text, out);
+      const readError = readReady(out);
+      return error || readError ? stop((error ?? readError)!, out) : { ...out, error: null };
     },
     finish() {
-      if (failure) return { ok: false, error: failure };
+      if (failure) return stop(failure);
       if (finished) return stop(streamFinished());
       finished = true;
-      const out: Block[] = [];
+      const out: Finished = { items: [], blocks: [] };
       let error: MolatError | null = null;
       if (tail !== "") {
         const line = tail;
@@ -254,9 +337,9 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
         error = readLines(line);
       }
       error ??= followHeld(held.length);
-      endUnit();
-      error ??= readReady(out);
-      return error ? stop(error) : ok(out);
+      if (!error) endUnit();
+      const readError = readReady(out);
+      return error || readError ? stop((error ?? readError)!, out) : { ...out, error: null };
     },
     get pending() {
       return unit + held.map((line) => `${line}\n`).join("") + tail;
@@ -280,6 +363,19 @@ function streamFinished(): MolatError {
 function isBlank(line: string): boolean {
   for (let i = 0; i < line.length; i++) if (line[i] !== " " && line[i] !== "\t") return false;
   return true;
+}
+
+/** An item as an item of a task list, which all items are once one has a check box. */
+export function asTaskItem(item: Block): Block {
+  return item.type === "task_item" ? item : { ...item, type: "task_item", attrs: { checked: false } };
+}
+
+/** The list, which nothing else holds yet, with one more item. */
+function withItem(list: Block, item: Block): Block {
+  const isTask = item.type === "task_item";
+  if (isTask && list.type !== "task_list") return { id: list.id, type: "task_list", children: [...(list.children ?? []).map(asTaskItem), item] };
+  (list.children as Block[]).push(isTask || list.type !== "task_list" ? item : asTaskItem(item));
+  return list;
 }
 
 function countBlocks(blocks: readonly Block[]): number {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createState, findBlock, runCommand, undo, validateDoc } from "../src/index.ts";
+import { createState, findBlock, redo, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, EditorState, Selection } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { anchoredTable, docWith, expectWellFormed, layout, mustGrid } from "./table-doc.ts";
@@ -200,5 +200,54 @@ describe("headers, widths and caption", () => {
     const removed = run(added, "toggleCaption");
     expect(mustGrid(findBlock(removed.doc, "t")!).caption).toBeNull();
     expect(removed.selection).toEqual(caretIn("a"));
+  });
+});
+
+describe("insertCell", () => {
+  /** A state whose table lacks the cells named `gone`. */
+  function lacking(gone: string[], table = anchoredTable([["a", "b"], ["c", "d"]])): EditorState {
+    const without = (block: Block): Block => (block.children ? { ...block, children: block.children.filter((child) => !gone.includes(child.id)).map(without) } : block);
+    return createState({ doc: docWith(without(table)), selection: caretIn("a") });
+  }
+  const slot = (row: unknown, column: unknown) => ({ tableId: "t", row, column });
+
+  it("makes the missing cell with the caret in it, and is no undo step", () => {
+    let state = run(lacking(["b"]), "insertCell", slot(0, 1));
+    const cell = mustGrid(findBlock(state.doc, "t")!).cellAt(0, 1)!.block;
+    expect(cell).toMatchObject({ type: "table_cell", attrs: { column: "c1" }, children: [{ type: "paragraph", content: [] }] });
+    expect(state.selection).toMatchObject({ kind: "text", head: { blockId: cell.children![0]!.id, offset: 0 } });
+    expect(undo(state, user).ok).toBe(false);
+
+    state = run(state, "insertText", { text: "x" });
+    const undone = undo(state, user);
+    expect(undone.ok && findBlock(undone.value.state.doc, cell.id)!.children![0]!.content).toEqual([]);
+  });
+
+  it("leaves what can be redone", () => {
+    const typed = runCommand(lacking(["b"]), "insertText", { text: "x" }, user);
+    const undone = typed.ok ? undo(typed.value.state, user) : typed;
+    if (!undone.ok) throw new Error(undone.error.message);
+    const redone = redo(run(undone.value.state, "insertCell", slot(0, 1)), user);
+    expect(redone.ok && texts(redone.value.state, "a")).toEqual(["xa"]);
+  });
+
+  it("keeps a row of header cells a header row", () => {
+    const table = anchoredTable([["a", "b"], ["c", "d"]]);
+    const asHeaders = { ...table, children: table.children!.map((child) => (child.id === "tr0" ? { ...child, children: child.children!.map((cell) => ({ ...cell, type: "table_header" })) } : child)) };
+    const state = run(lacking(["b"], asHeaders), "insertCell", slot(0, 1));
+    expect(mustGrid(findBlock(state.doc, "t")!).cellAt(0, 1)!.block.type).toBe("table_header");
+
+    // Under a header row, the column's header cell doesn't make the new cell one.
+    const below = run(lacking(["d"], asHeaders), "insertCell", slot(1, 1));
+    expect(mustGrid(findBlock(below.doc, "t")!).cellAt(1, 1)!.block.type).toBe("table_cell");
+  });
+
+  it("refuses a place that has a cell, one outside the table, and arguments it can't read", () => {
+    const state = lacking(["b"]);
+    expect(refused(state, "insertCell", slot(0, 0))).toBe("command_not_applicable");
+    for (const [row, column] of [[2, 0], [0, 2], [-1, 0], [0, -1]]) expect(refused(state, "insertCell", slot(row, column))).toBe("command_not_applicable");
+    expect(refused(state, "insertCell", { ...slot(0, 1), tableId: "gone" })).toBe("block_not_found");
+    expect(refused(state, "insertCell", { ...slot(0, 1), tableId: "pa" })).toBe("not_a_table");
+    for (const args of [undefined, slot("0", 1), slot(0.5, 1), { row: 0, column: 1 }]) expect(refused(state, "insertCell", args)).toBe("invalid_arguments");
   });
 });

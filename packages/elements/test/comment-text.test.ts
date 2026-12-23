@@ -28,8 +28,18 @@ describe("quoteSelection", () => {
     expect(quoteSelection(doc, backwards)).toEqual({ quote: "brave world\nSecond block\nThird", blockId: "p1" });
   });
 
-  test("a selection of whole blocks, or of a block that isn't there, has no quote", () => {
-    expect(quoteSelection(doc, { kind: "blocks", blockIds: ["p1"] })).toBeNull();
+  test("quotes the text in selected blocks, and leaves out what has none", () => {
+    const mixed: Doc = { blocks: [{ id: "rule", type: "horizontal_rule" }, ...doc.blocks, { id: "quote", type: "blockquote", children: [paragraph("Inside", undefined, "in")] }] };
+    expect(quoteSelection(doc, { kind: "blocks", blockIds: ["p1"] })).toEqual({ quote: "Hello brave world", blockId: "p1" });
+    expect(quoteSelection(mixed, { kind: "blocks", blockIds: ["rule", "p1", "p2", "p3", "quote"] })).toEqual({ quote: "Hello brave world\nSecond block\nThird block\nInside", blockId: "p1" });
+    expect(quoteSelection(mixed, { kind: "blocks", blockIds: ["quote"] })).toEqual({ quote: "Inside", blockId: "in" });
+  });
+
+  test("blocks without text, with other text between them, or that aren't there have no quote", () => {
+    const blank: Doc = { blocks: [{ id: "rule", type: "horizontal_rule" }, paragraph("", undefined, "empty")] };
+    expect(quoteSelection(blank, { kind: "blocks", blockIds: ["rule", "empty"] })).toBeNull();
+    expect(quoteSelection(doc, { kind: "blocks", blockIds: ["p1", "p3"] })).toBeNull();
+    expect(quoteSelection(doc, { kind: "blocks", blockIds: ["missing"] })).toBeNull();
     expect(quoteSelection(doc, range("missing", 0, 2))).toBeNull();
   });
 

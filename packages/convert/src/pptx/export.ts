@@ -225,10 +225,16 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
   // Fixed timestamps make the same document produce the same bytes; content types go first.
   const mtime = new Date(1980, 0, 1);
   files["[Content_Types].xml"] = [strToU8(parts["[Content_Types].xml"]!), { mtime }];
-  for (const [path, xml] of Object.entries(parts)) if (path !== "[Content_Types].xml") files[path] = [strToU8(xml), { mtime }];
+  for (const [path, xml] of Object.entries(parts)) {
+    if (path === "[Content_Types].xml") continue;
+    // A very short part, such as a slide's list of links, costs as much time to compress as a slide and saves about 150 bytes.
+    files[path] = [strToU8(xml), xml.length < minCompressedLength ? { mtime, level: 0 } : { mtime }];
+  }
   for (const [path, bytes] of ctx.media) files[path] = [bytes, { level: 0, mtime }];
   return zipSync(files);
 }
+
+const minCompressedLength = 512;
 
 interface Frame {
   readonly block: Block;

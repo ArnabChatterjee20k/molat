@@ -5,6 +5,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { createMarkdownStreamReader, fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 import { doc, li, p, t, ul, unwrap } from "./docs.ts";
+import { createPartsReader } from "../src/markdown/stream.ts";
 import { randomDoc, seeded } from "./random.ts";
 import { schema } from "./schema.ts";
 
@@ -26,6 +27,22 @@ const streamed = (markdown: string, size: number, readSchema: SchemaSpec = spec)
   const add = (read: ReturnType<typeof reader.push>): void => {
     if (!read.ok) throw new Error(read.error.message);
     blocks.push(...read.value);
+  };
+  for (let at = 0; at < markdown.length; at += size) add(reader.push(markdown.slice(at, at + size)));
+  add(reader.finish());
+  return blocks;
+};
+/** The same, from the reader that gives a list item by item. */
+const streamedByItem = (markdown: string, size: number): Block[] => {
+  const reader = createPartsReader(spec, {}, true);
+  const blocks: Block[] = [];
+  const add = (part: ReturnType<typeof reader.push>): void => {
+    if (part.error) throw new Error(part.error.message);
+    if (part.items.length > 0) {
+      const list = blocks.pop()!;
+      blocks.push({ ...list, children: [...list.children!, ...part.items] } as Block);
+    }
+    blocks.push(...part.blocks);
   };
   for (let at = 0; at < markdown.length; at += size) add(reader.push(markdown.slice(at, at + size)));
   add(reader.finish());
@@ -292,6 +309,15 @@ describe("$$ in Markdown", () => {
     for (const tex of ["", "a\n\nb", "a{++b++}{>>s:s<<}", "a$$", " x", "a\r", "a\n```\nb", "a\n  ~~~"]) expect(toMarkdown(doc(mathBlock(tex)))).toContain("<!-- block:math_block");
   });
 
+  test("a stream of lists that hold equations, given item by item, reads as the whole text", () => {
+    const pieces = ["- a", "- $$ x", "- $$", "  $$", "  $$ y $$", "- b $$", "  x", "$$", "$$ z", "z $$", "", "", "text", "1. $$ q $$", "  - $$", "    $$"];
+    for (let run = 0; run < propertyRuns() * 10; run++) {
+      const random = seeded(run + 1);
+      const markdown = Array.from({ length: 2 + Math.floor(random() * 9) }, () => pieces[Math.floor(random() * pieces.length)]!).join("\n");
+      expect(withoutIds(streamedByItem(markdown, 1 + Math.floor(random() * 9))), JSON.stringify(markdown)).toEqual(withoutIds(streamed(markdown, 1_000)));
+    }
+  });
+
   test("streams as blocks", () => {
     const reader = createMarkdownStreamReader(spec);
     const finished = (read: ReturnType<typeof reader.push>): readonly Block[] => {
@@ -354,6 +380,13 @@ describe("hostile input", () => {
     const run = (): void => {
       for (const result of [fromMarkdown(text, schema), fromHTML(text, schema), wholeStream(text)]) if (!result.ok) expect(["too_large", "too_deep", "stream_too_large", "stream_too_long"]).toContain(result.error.code);
     };
+    run();
+    expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
+  });
+
+  test("reads a line of comments that never close after a $$ in time", () => {
+    const text = `$$ ${"<!-- b:".repeat(size / 7)}`;
+    const run = (): void => void (fromMarkdown(text, schema), wholeStream(text));
     run();
     expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });
