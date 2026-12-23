@@ -359,3 +359,39 @@ describe("an undo or redo step the document can't take any more", () => {
     expect(textOf(editor, "y")).toBe("end!");
   });
 });
+
+describe("a container that loses its last child in a transaction (#897)", () => {
+  const actor = { kind: "user", id: "me" } as const;
+  const doc: Doc = {
+    blocks: [
+      { id: "a", type: "paragraph", content: [{ text: "one" }] },
+      { id: "q", type: "blockquote", children: [{ id: "q1", type: "paragraph", content: [{ text: "quoted" }] }] },
+    ],
+  };
+
+  it.each<[string, Block]>([
+    ["a text block", { id: "q", type: "paragraph", content: [{ text: "new" }] }],
+    ["an atom block", { id: "q", type: "image", attrs: { src: "https://example.com/a.png" } }],
+  ])("can come back under its id as %s, also through undo and redo", (_name, block) => {
+    const editor = createEditor({ doc, actor });
+    const ops: Operation[] = [
+      { type: "remove_block", blockId: "q1" },
+      { type: "remove_block", blockId: "q" },
+      { type: "insert_block", parentId: null, index: 1, block },
+    ];
+    expect(editor.apply({ ops, actor })).toMatchObject({ ok: true });
+    expect(editor.doc.blocks).toEqual([doc.blocks[0], block]);
+    expect(editor.run("undo")).toMatchObject({ ok: true });
+    expect(editor.doc).toEqual(doc);
+    expect(editor.run("redo")).toMatchObject({ ok: true });
+    expect(editor.doc.blocks).toEqual([doc.blocks[0], block]);
+  });
+
+  it("is still refused when it stays, or comes back, with no children", () => {
+    const editor = createEditor({ doc, actor });
+    const removed: Operation = { type: "remove_block", blockId: "q1" };
+    const back: Operation[] = [{ type: "remove_block", blockId: "q" }, { type: "insert_block", parentId: null, index: 1, block: { id: "q", type: "blockquote", children: [] } }];
+    for (const ops of [[removed], [removed, ...back]]) expect(editor.apply({ ops, actor })).toMatchObject({ ok: false, error: { code: "schema_violation" } });
+    expect(editor.doc).toEqual(doc);
+  });
+});
