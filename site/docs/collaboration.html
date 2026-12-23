@@ -120,7 +120,9 @@ presence.onChange(() =&gt; {
 <p>With <code>actorOf</code>, a remote change arrives with the actor who made it. <code>connectBackend</code> does this by itself when the backend verifies its presence peers. With a Yjs awareness, presence knows the actors:</p>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">who.ts</span><button type="button" class="copy-button" data-copy-target="code-who" data-js-only hidden>Copy</button></div>
-<pre id="code-who">let presence;
+<pre id="code-who">import { bindEditor, createPresence, type Presence } from &quot;@molat/sync&quot;;
+
+let presence: Presence | undefined;
 const binding = bindEditor(ydoc, editor, { canWrite: true, actorOf: (clientId) =&gt; presence?.actorOf(clientId) });
 presence = createPresence(awareness, { actor: editor.actor, binding });
 

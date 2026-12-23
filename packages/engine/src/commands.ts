@@ -22,7 +22,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, mapPoint, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { contentBetween, someBlock } from "./content-between.ts";
-import { copiedTail, insertContentAt, readSlice } from "./insert-content.ts";
+import { copiedTail, insertContentAt, MAX_INSERT_BLOCKS, MAX_INSERT_TEXT, readSlice, tooLarge } from "./insert-content.ts";
 import { checkReviewedTextEdit, directCommands, endRangeDeletion, holdKept, holdsOnlyRemoved, insertedAround, isGone, isOwnSuggestion, joinHost, joinsFormerPlace, keepText, keptTextNear, liftOut, notNewIn, otherInsertionIn, putBack, removedAround, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { wasEmptyWhenMarked } from "./removal-changes.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
@@ -1179,6 +1179,7 @@ function focusPoint(d: Draft): Point {
 function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const text = args.text;
   if (typeof text !== "string" || text.length === 0) return badArgs("insertText", "text must be a non-empty string.", 'Pass { text: "..." }.');
+  if (text.length > MAX_INSERT_TEXT) return tooLarge(`text is longer than ${MAX_INSERT_TEXT} characters.`);
   replaceSelectionWithCaret(d);
   let point = requireCaret(d);
   const target = block(d, point.blockId);
@@ -1188,17 +1189,57 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const marks = typingMarks(d, point);
   // A caption is one line: pasted line breaks become spaces.
   const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
-  lines.forEach((line, i) => {
-    if (i > 0) {
-      setCaret(d, point);
-      splitBlockCommand(d, false);
-      point = requireCaret(d);
-    }
+  if (lines.length > MAX_INSERT_BLOCKS) return tooLarge(`text has more than ${MAX_INSERT_BLOCKS} lines.`);
+  const insertLine = (line: string): void => {
     if (line.length === 0) return;
-    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [marks.length ? { text: line, marks } : { text: line }] });
+    step(d, { type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: [textRun(line, marks)] });
     point = { blockId: point.blockId, offset: point.offset + line.length };
-  });
+  };
+  insertLine(lines[0]!);
+  if (lines.length > 1) {
+    // Split at the caret once, so the text after it isn't moved again for every line.
+    setCaret(d, point);
+    splitBlockCommand(d, false);
+    const rest = requireCaret(d);
+    // Enter at the start of a block puts an empty one above it instead of splitting it.
+    const place = placeOf(view(d), rest.blockId)!;
+    const above = rest.blockId === point.blockId ? peekSiblings(view(d), place.parentId)[place.index - 1]!.id : point.blockId;
+    insertLinesAfter(d, above, block(d, rest.blockId), lines.slice(1, -1), marks);
+    point = rest;
+    insertLine(lines[lines.length - 1]!);
+  }
   setCaret(d, point);
+}
+
+const textRun = (text: string, marks: readonly Mark[]): Inline => (marks.length > 0 ? { text, marks } : { text });
+
+/**
+ * Puts each line in a text block of its own after the block `id`, of the type of `like`; in a list, each in an
+ * item of its own. Each block is split off the end of the one before, as when the lines are typed, so an undo
+ * joins them again with what others typed in them since.
+ */
+function insertLinesAfter(d: Draft, id: BlockId, like: Block, lines: readonly string[], marks: readonly Mark[]): void {
+  if (lines.length === 0) return;
+  const { parentId } = placeOf(view(d), id)!;
+  const itemId = isItem(d, parentId) ? parentId! : null;
+  const itemType = itemId === null ? null : shellOf(view(d), itemId)!.type;
+  const listId = itemId === null ? null : parentOf(d, itemId);
+  let itemIndex = itemId === null ? 0 : placeOf(view(d), itemId)!.index;
+  let above = block(d, id);
+  let offset = contentLength(above.content!);
+  for (const line of lines) {
+    const newId = newBlockId(d);
+    const typeChange = above.type === like.type && attrsEqual(above.attrs, like.attrs) ? {} : { newBlockType: like.type, newBlockAttrs: like.attrs ?? {} };
+    step(d, { type: "split_block", blockId: above.id, offset, newBlockId: newId, ...typeChange });
+    if (itemType !== null) {
+      const newItemId = newBlockId(d);
+      step(d, { type: "insert_block", parentId: listId, index: ++itemIndex, block: { id: newItemId, type: itemType, children: [] } });
+      step(d, { type: "move_block", blockId: newId, parentId: newItemId, index: 0 });
+    }
+    if (line.length > 0) step(d, { type: "insert_inline", blockId: newId, offset: 0, inlines: [textRun(line, marks)] });
+    above = { id: newId, type: like.type, ...(like.attrs ? { attrs: like.attrs } : {}) };
+    offset = line.length;
+  }
 }
 
 function refuseWhileSuggesting(what: string): never {

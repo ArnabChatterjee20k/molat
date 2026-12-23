@@ -1,5 +1,5 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
-import { mountView, type AuthorNames, type EditorView, type ViewOptions } from "@molat/view";
+import { mountView, type AuthorNames, type EditorView, type PasteLoss, type ViewOptions } from "@molat/view";
 import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
 import { pasteSchema, readPastedHtml, readPastedText } from "./paste-html.ts";
@@ -36,6 +36,13 @@ export const DEFAULT_SURFACE_LABEL = "Editor";
  * inserted is often missed, so screen readers get time to register it empty first.
  */
 const NOTICE_FILL_DELAY = 150;
+
+/** Said when a paste doesn't go in as it was copied, by what it lost. */
+const PASTE_NOTICES: Readonly<Record<PasteLoss, string>> = {
+  formatting: "What you pasted is too large or complex to keep its formatting, so it was pasted as plain text. To keep the formatting, undo and paste it in smaller parts.",
+  "too large": "What you copied is too large to paste at once. Paste it in smaller parts.",
+  refused: "This can't be pasted here. Put the cursor in another line of text, without selecting anything, and paste again.",
+};
 
 /** Shown below the text box while the document holds content the schema doesn't know. */
 const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
@@ -142,6 +149,8 @@ export class MolatEditor extends ElementBase {
   #viewSchema: Schema | undefined;
   /** Says, as a polite live region, that the document holds content the schema doesn't know. */
   #notice: HTMLElement | null = null;
+  /** Says, as a polite live region, what of a paste was left out, until the next edit. */
+  #pasteNotice: HTMLElement | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** The document the view was mounted in: its listeners and styles live there. */
   #mountedIn: Document | null = null;
@@ -561,7 +570,11 @@ export class MolatEditor extends ElementBase {
     this.#notice = notice;
     const announcements = createAnnouncementRegion(this.ownerDocument);
     // Below the text box: appearing or going moves none of the text being read or typed.
-    this.replaceChildren(surface, notice, announcements);
+    const pasteNotice = this.ownerDocument.createElement("p");
+    pasteNotice.className = "molat-paste-notice";
+    pasteNotice.setAttribute("role", "status");
+    this.#pasteNotice = pasteNotice;
+    this.replaceChildren(surface, notice, announcements, pasteNotice);
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
@@ -571,6 +584,7 @@ export class MolatEditor extends ElementBase {
       ...withSchema,
       readPastedHtml: withSchema.readPastedHtml ?? ((html) => readPastedHtml(html, schemaOfPastes())),
       readPastedText: withSchema.readPastedText ?? ((text) => readPastedText(text, schemaOfPastes())),
+      onPasteLoss: withSchema.onPasteLoss ?? ((loss) => void (pasteNotice.textContent = PASTE_NOTICES[loss])),
     };
     this.#viewSchema = schema;
     const names = this.#namesForView();
@@ -636,6 +650,8 @@ export class MolatEditor extends ElementBase {
     this.#noticeTimer = undefined;
     this.#notice?.remove();
     this.#notice = null;
+    this.#pasteNotice?.remove();
+    this.#pasteNotice = null;
     const isPending = this.#docChangeTimer !== undefined;
     clearTimeout(this.#docChangeTimer);
     this.#docChangeTimer = undefined;
@@ -647,6 +663,8 @@ export class MolatEditor extends ElementBase {
     this.#peerCarets?.follow(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
+      // A collaborator's edit leaves it up: the person may not have read it yet.
+      if (this.#pasteNotice?.textContent && change.transaction.addToHistory !== false) this.#pasteNotice.textContent = "";
       this.#chartSources?.update(change);
       // Checked once the document settles, not on every keystroke: it reads the whole document.
       this.#scheduleNotice(this.docChangeDelay);

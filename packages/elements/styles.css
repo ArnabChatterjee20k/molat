@@ -1984,6 +1984,28 @@ molat-editor {
   border: 0;
 }
 
+/* What of a paste was left out: kept in sight in a long document until the next edit. No motion. */
+.molat-paste-notice {
+  position: sticky;
+  bottom: 8px;
+  z-index: 1;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  box-shadow: var(--molat-shadow);
+  color: var(--molat-text);
+  font: 13px/1.4 var(--molat-font);
+}
+
+.molat-paste-notice:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
 /* The answer still arriving: the unfinished text and a Cancel button, under the editor. No motion. */
 .molat-stream-status-body {
   display: flex;
