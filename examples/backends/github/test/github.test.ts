@@ -1,6 +1,7 @@
+import type { Backend } from "@molat/backend";
 import { createGitHubStore } from "@molat/backend-git/github";
 import type { Doc } from "@molat/engine";
-import { openSaved, type SavedDocument } from "@molat/sync/backend";
+import { connectBackend, type SavedDocument } from "@molat/sync/backend";
 import { expect, it } from "vitest";
 import { followingVersion, historyOf } from "../src/index.ts";
 import { gitHubWithVault } from "./vault.ts";
@@ -20,7 +21,14 @@ function setup() {
 const withoutIds = (markdown: string): string => markdown.replace(/^<!-- (?:b|cols):[^>]*-->\n+/gm, "").replace(/ ?<!-- b:[^>]*-->/g, "");
 const firstText = (doc: Doc): string => (doc.blocks[0]!.content![0] as { text: string }).text;
 
-function type(editor: Awaited<ReturnType<typeof openSaved>>["editor"], text: string): void {
+/** Opens a document as the page does, with only the parts of <molat-editor> that takes. */
+async function openSaved(backend: Backend, documentId: string): Promise<SavedDocument> {
+  const opened = await connectBackend(backend, documentId, { controller: null, isLocked: false, assets: null, documentId: "" });
+  if (opened.kind !== "saved") throw new TypeError(`opened as ${opened.kind}`);
+  return opened;
+}
+
+function type(editor: SavedDocument["editor"], text: string): void {
   const result = editor.apply({ actor: { kind: "user", id: "ann" }, ops: [{ type: "insert_inline", blockId: editor.doc.blocks[0]!.id, offset: 0, inlines: [{ text }] }] });
   if (!result.ok) throw new Error(result.error.message);
 }
