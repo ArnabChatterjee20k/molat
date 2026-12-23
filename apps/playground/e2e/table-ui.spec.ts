@@ -38,6 +38,8 @@ test("insert a 3 × 3 table, add a row, merge two cells and resize a column", as
 
   // Select two cells of the second row and merge them.
   const second = table.locator("tr").nth(1).locator("td");
+  // The mouse only reaches what is on screen.
+  await second.first().scrollIntoViewIfNeeded();
   const [a, b] = [await second.nth(0).boundingBox(), await second.nth(1).boundingBox()];
   await page.mouse.move(a!.x + 4, a!.y + 4);
   await page.mouse.down();
