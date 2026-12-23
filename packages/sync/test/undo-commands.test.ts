@@ -259,6 +259,17 @@ describe("undo after someone else's command", () => {
     });
   });
 
+  it("removes all of a paste after someone typed over parts of two of its lines and took that back", () => {
+    const session = new Session(paragraph("a", "0123"), paragraph("b", "4567"));
+    session.run(ann, "insertContent", { blocks: [list("l", "milk and tea", "the bank")] }, [0, 4]);
+    // "note" and "the" end in the same letter.
+    session.run(ben, "insertText", { text: "note" }, [1, 0], [2, 3]);
+    session.undo(ben);
+    expect(session.shown).toBe("0123 list(item(milk and tea) item(the bank)) 4567");
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("0123 4567");
+  });
+
   it("removes a pasted list after someone joined two of its items and took that back", () => {
     const session = new Session(paragraph("a", "one"));
     session.run(ann, "insertContent", { blocks: [list("l", "AA", "BC")] }, [0, 3]);

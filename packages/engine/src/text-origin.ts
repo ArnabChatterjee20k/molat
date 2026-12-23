@@ -130,7 +130,9 @@ export class TextOrigin {
         if (length > (best?.length ?? 0)) best = { from, length, isEnd };
       }
     }
-    if (best) {
+    // All of what was taken out of this very line says more than a letter or two in common with other text.
+    const ofLine = this.byLine.get(blockId)?.get(text);
+    if (best && (!ofLine || best.length === text.length)) {
       const { from, length, isEnd } = best;
       const others = moved.filter((other) => other !== from);
       const run: Run = { length, origin: from, at: isEnd ? from.text.length - length : 0 };
@@ -141,7 +143,6 @@ export class TextOrigin {
     const line = returned.has(blockId) ? this.removedLines.get(blockId) : undefined;
     if (line?.text.startsWith(text)) return [{ length: text.length, origin: line, at: 0 }];
     if (line?.text.endsWith(text)) return [{ length: text.length, origin: line, at: line.text.length - text.length }];
-    const ofLine = this.byLine.get(blockId)?.get(text);
     const known = ofLine ?? this.byText.get(text);
     if (known && !ofLine && text.length < RETURNED_LENGTH && known.blockId !== blockId) return [{ length: text.length, origin: "since", at: 0 }];
     return [{ length: text.length, origin: known ?? "since", at: 0 }];
