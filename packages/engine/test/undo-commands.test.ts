@@ -17,9 +17,10 @@ const ways = (["auto", "mapped"] as const).flatMap((path) => (["one shared histo
 
 const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+const numbered = (id: string, ...texts: string[]): Block => ({ ...list(id, ...texts), type: "ordered_list" });
 const list = (id: string, ...texts: string[]): Block => ({ id, type: "bullet_list", children: texts.map((text, i) => ({ id: `${id}-item${i}`, type: "list_item", children: [paragraph(`${id}-line${i}`, text)] })) });
 
-const short: Readonly<Record<string, string>> = { bullet_list: "list", list_item: "item", blockquote: "quote" };
+const short: Readonly<Record<string, string>> = { bullet_list: "list", ordered_list: "numbered", list_item: "item", blockquote: "quote" };
 /** The document in one line: text as it is, containers by name, `_` for an empty line. */
 const shown = (blocks: readonly Block[]): string =>
   blocks.map((block) => (block.children ? `${short[block.type]}(${shown(block.children)})` : block.content ? block.content.map((inline) => ("text" in inline ? inline.text : "*")).join("") || "_" : `[${block.type}]`)).join(" ");
@@ -184,6 +185,42 @@ describe.each(ways)("undo after someone else's command (%s, %s)", (path, sharing
     expect(session.shown).toBe("01B B23");
     expect(session.undo(ben)).toBe("done");
     expect(session.shown).toBe("0123");
+  });
+
+  // Pasting a list into a list item puts the rest of the line in an item of its own.
+  it.each([
+    { where: "at the start of an item", first: [1, 0], second: [4, 0], between: "item(0123) item(_) item(B) item(B) item(4567)" },
+    { where: "in the middle of an item", first: [1, 2], second: [4, 0], between: "item(0123) item(45) item(B) item(B) item(67)" },
+    { where: "in the middle of an item, and again in the rest", first: [1, 2], second: [4, 1], between: "item(0123) item(456) item(B) item(B) item(7)" },
+  ] as const)("leaves the rest of a line where a second paste $where put it", ({ first, second, between }) => {
+    for (const [kind, make] of [["list", list], ["numbered", numbered]] as const) {
+      const lines = make("l", "0123", "4567");
+      const pasted = (letter: string) => ({ blocks: [make("new", letter, letter)] });
+      const session = start(lines, paragraph("c", "89"));
+      session.run(ann, "insertContent", pasted("A"), first);
+      const once = session.shown;
+      session.run(ben, "insertContent", pasted("B"), second);
+      expect(session.undo(ann)).toBe("done");
+      expect(session.shown).toBe(`${kind}(${between}) 89`);
+
+      const other = start(lines, paragraph("c", "89"));
+      other.run(ann, "insertContent", pasted("A"), first);
+      other.run(ben, "insertContent", pasted("B"), second);
+      expect(other.undo(ben)).toBe("done");
+      expect(other.shown).toBe(once);
+      expect(other.undo(ann)).toBe("done");
+      expect(other.shown).toBe(`${kind}(item(0123) item(4567)) 89`);
+    }
+  });
+
+  it("leaves the rest of a line where a second list pasted at its start put it", () => {
+    const session = start(paragraph("a", "0123"), paragraph("b", "4567"));
+    session.run(ann, "insertContent", { blocks: [list("new", "A", "A")] }, [1, 0]);
+    session.run(ben, "insertContent", { blocks: [list("new", "B", "B")] }, [4, 0]);
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe("0123 _ list(item(B) item(B)) 4567");
+    expect(session.undo(ben)).toBe("done");
+    expect(session.shown).toBe("0123 4567");
   });
 
   it("puts the rest of a line back after the Enter above a paste was undone (#811)", () => {
