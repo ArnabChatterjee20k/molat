@@ -57,6 +57,9 @@ const welcome: Doc = {
     { id: "note", type: "callout", attrs: { tone: "tip" }, children: [{ id: "note-text", type: "paragraph", content: [{ text: "This is a callout. Click in it, then use the button in its corner to change its style." }] }] },
     { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
     { id: "photo", type: "image", attrs: { src: "./hills.svg", alt: "Green hills under a low sun", width: 320, height: 180, align: "center", caption: "Click the picture to resize it, align it or change this caption." } },
+    { id: "clip", type: "video", attrs: { src: "./dusk.webm", name: "Dusk", caption: "A video plays when you press play, never before." } },
+    { id: "sound", type: "audio", attrs: { src: "./chime.mp3", name: "Chime" } },
+    { id: "list", type: "file", attrs: { src: "./packing-list.txt", name: "Packing list.txt", size: 71 } },
     { id: "end", type: "paragraph", content: [] },
   ],
 };
@@ -72,8 +75,8 @@ function seed(ydoc: Y.Doc, doc: Doc): void {
 const memoryBackend = createMemoryBackend();
 const documentId = "playground-welcome";
 
-// With `#token=<token for playground-welcome>` in the address, images chosen or pasted are uploaded to molat-server
-// (proxied at /assets by the dev and preview servers) and inserted. Without it the Image popover takes a link only.
+// With `#token=<token for playground-welcome>` in the address, images, videos, sounds and files are uploaded to molat-server
+// (proxied at /assets by the dev and preview servers) and inserted. Without it they take a link only.
 const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
 const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
 

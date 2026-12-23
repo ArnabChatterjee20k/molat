@@ -33,10 +33,12 @@ export const renderPlayer: BlockRenderer = (block, document) => {
   const update = ({ type, attrs }: Block): boolean => {
     const src = mediaSrc(attrs);
     // Setting the same address again would stop what is playing.
-    if (player.getAttribute("src") !== src) {
-      dom.toggleAttribute(UNPLAYABLE_ATTR, src === null);
-      if (src === null) player.removeAttribute("src");
-      else player.setAttribute("src", src);
+    if (src === null) {
+      dom.setAttribute(UNPLAYABLE_ATTR, "");
+      player.removeAttribute("src");
+    } else if (player.getAttribute("src") !== src) {
+      dom.removeAttribute(UNPLAYABLE_ATTR);
+      player.setAttribute("src", src);
     }
     const name = mediaName(attrs);
     player.setAttribute("aria-label", name || (isMediaType(type) ? mediaTypes[type] : type));

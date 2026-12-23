@@ -7,9 +7,10 @@ import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts"
 import { followBlock, type BlockFollower } from "./block-follower.ts";
 import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
+import { fileRules } from "./file-rules.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
-import { fitWidth, imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader, type PictureSize } from "./image-upload.ts";
+import { fitWidth, sizeLinkedImage, uploadFile, type ImageUploader } from "./image-upload.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { addressProblem, isNetworkPath, linkProblem, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
@@ -51,8 +52,8 @@ const messages = {
  * An entry with an `input` (an embed's URL) asks for it in a small field at the caret, also unanimated.
  * The typed "/query" is removed by the chosen command itself, as the controller's actor, so one
  * undo takes back both. For an entry that asks for a value it stays until the value is submitted.
- * Image also takes a file, by choosing one or pasting one, when `assets` is set: the file is uploaded
- * there and the block is inserted with its pixel size, so the page doesn't move when it loads.
+ * Image, Video, Audio and File also take a file when `assets` is set: it is uploaded there. An image can be
+ * pasted too, and is inserted with its pixel size, so the page doesn't move when it loads.
  */
 export class MolatSlashMenu extends EditorElement {
   protected static override readonly earlyProperties = ["controller", "surface", "blocks", "assets", "documentId"];
@@ -67,8 +68,8 @@ export class MolatSlashMenu extends EditorElement {
   #asking: BlockChoice | null = null;
   /** The "/query" typed for the choice being asked about, removed when its value is submitted. */
   #askedQuery: TypedQuery | null = null;
-  /** The image block the picture asked for goes in, instead of a new one. */
-  #replacedImage: BlockId | null = null;
+  /** The block the file asked for goes in, instead of a new one. */
+  #replaced: BlockId | null = null;
   readonly #anchor = selectionAnchor(() => this.controller);
   readonly #errorId = uniqueId("molat-slash-prompt-error");
   #assets: ImageUploader | null = null;
@@ -80,8 +81,8 @@ export class MolatSlashMenu extends EditorElement {
   #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement; file: HTMLElement; status: HTMLElement };
 
   /**
-   * Where image files are uploaded (a backend's `assets`). Without it, and without `assets` on the
-   * `<molat-editor>` this menu is pointed at, Image takes a link only. A value set here wins over the editor's.
+   * Where files are uploaded (a backend's `assets`). Without it, and without `assets` on the
+   * `<molat-editor>` this menu is pointed at, Image, Video, Audio and File take a link only. A value set here wins over the editor's.
    */
   get assets(): ImageUploader | null {
     return this.#assets ?? this.#editorElement()?.assets ?? null;
@@ -146,12 +147,12 @@ export class MolatSlashMenu extends EditorElement {
     if (this.controller && this.isConnected) this.#connectEditor(this.controller);
   }
 
-  /** Asks for another picture for the image block `blockId`, by link or file. The block keeps its width, caption and alt text. */
-  replaceImage(blockId: BlockId): void {
-    const choice = this.#choices.find((candidate) => candidate.value === "image");
-    if (!choice) return;
-    this.#ask({ ...choice, label: "Replace image" }, null);
-    this.#replacedImage = blockId;
+  /** Asks for another picture, video, sound or file for `block`, by link or file. The block keeps its caption, and an image its width and alt text. */
+  replaceSource(block: Block): void {
+    const choice = this.#choices.find((candidate) => candidate.value === block.type);
+    if (!choice || !fileRules.has(block.type)) return;
+    this.#ask({ ...choice, label: `Replace ${choice.label.toLowerCase()}` }, null);
+    this.#replaced = block.id;
   }
 
   protected build(): void {
@@ -171,9 +172,9 @@ export class MolatSlashMenu extends EditorElement {
           </form>
           <p class="molat-prompt-error" id="${this.#errorId}" role="alert" hidden></p>
           <div class="molat-image-file" hidden>
-            <ui-file-input accept="${imageFileTypes.join(",")}" max-size="${maxImageFileBytes}">
+            <ui-file-input>
               <ui-file-input-dropzone class="molat-image-dropzone" paste-target=".molat-prompt-input">
-                <ui-file-input-trigger><button type="button" class="molat-image-choose">Upload an image</button></ui-file-input-trigger>
+                <ui-file-input-trigger><button type="button" class="molat-image-choose"></button></ui-file-input-trigger>
                 <span class="molat-image-hint">or drop or paste one here</span>
               </ui-file-input-dropzone>
             </ui-file-input>
@@ -201,7 +202,8 @@ export class MolatSlashMenu extends EditorElement {
     });
     fileInput.addEventListener("reject", (event) => {
       const rejected = (event as CustomEvent<{ value?: readonly { reasons?: readonly string[] }[] }>).detail?.value?.[0];
-      this.#showError(rejected?.reasons?.includes("file-type") ? imageFileMessages.type : imageFileMessages.size);
+      const messages = fileRules.get(this.#asking?.value ?? "")?.messages;
+      if (messages) this.#showError(rejected?.reasons?.includes("file-type") ? messages.type : messages.size);
     });
     this.#updateImageFile();
     this.querySelector("form")!.addEventListener("submit", (event) => {
@@ -292,7 +294,7 @@ export class MolatSlashMenu extends EditorElement {
     const label = choice.input!.label;
     this.#asking = choice;
     this.#askedQuery = query;
-    this.#replacedImage = null;
+    this.#replaced = null;
     // A popover opened to report a background failure leaves focus in the text.
     if (keepsFocus) content.setAttribute("initial-focus", "none");
     else content.removeAttribute("initial-focus");
@@ -302,8 +304,8 @@ export class MolatSlashMenu extends EditorElement {
     input.inputMode = isAddress(choice) ? "url" : "text";
     input.value = "";
     this.#showError(null);
-    // Image's popover grows from its trigger; a field for any other entry follows the menu, so never moves.
-    content.toggleAttribute("data-image", choice.value === "image");
+    // A popover that takes a file grows from its trigger; a field for any other entry follows the menu, so never moves.
+    content.toggleAttribute("data-image", fileRules.has(choice.value));
     markInstant(content);
     this.#cancelUpload();
     this.#updateImageFile();
@@ -315,11 +317,18 @@ export class MolatSlashMenu extends EditorElement {
     if (!keepsFocus && (wasOpen || lastInputWasKeyboard())) input.focus({ preventScroll: true });
   }
 
-  /** Shows the file option for Image while there is somewhere to upload to. */
+  /** Shows the file option for a block that shows a file, while there is somewhere to upload to. */
   #updateImageFile(): void {
     const prompt = this.#prompt;
     if (!prompt) return;
-    prompt.file.hidden = !(this.assets && this.#asking?.value === "image");
+    const rule = fileRules.get(this.#asking?.value ?? "");
+    prompt.file.hidden = !(this.assets && rule);
+    if (!rule) return;
+    const field = prompt.file.querySelector("ui-file-input")!;
+    if (rule.accept.length > 0) field.setAttribute("accept", rule.accept.join(","));
+    else field.removeAttribute("accept");
+    field.setAttribute("max-size", String(rule.maxBytes));
+    prompt.file.querySelector(".molat-image-choose")!.textContent = rule.uploadLabel;
   }
 
   /** Forgets the upload in flight: its answer is dropped, and the status clears. */
@@ -340,7 +349,7 @@ export class MolatSlashMenu extends EditorElement {
   }
 
   /**
-   * Uploads an image file and inserts the block with its size; a problem shows in the popover, which stays open.
+   * Uploads a file and inserts the block that shows it; a problem shows in the popover, which stays open.
    * A chosen file is dropped when the popover closes before the upload finishes (and removed from the store
    * when the uploader can). A pasted image (`pasted` follows its block) keeps uploading and goes in at that
    * place, even after the popover closed; a problem then reopens the popover with the message.
@@ -348,16 +357,18 @@ export class MolatSlashMenu extends EditorElement {
   async #insertFile(file: File, asked: TypedQuery | null, pasted: BlockFollower | null = null): Promise<void> {
     const controller = this.controller;
     const assets = this.assets;
-    if (!controller || !assets) {
+    const type = this.#asking?.value ?? "";
+    const rule = fileRules.get(type);
+    if (!controller || !assets || !rule) {
       pasted?.stop();
       return;
     }
     const documentId = this.documentId;
-    const replaced = this.#replacedImage;
+    const replaced = this.#replaced;
     const count = ++this.#uploadCount;
     this.#showError(null);
     this.#setUploading(true);
-    const result = await uploadImage(assets, documentId, file);
+    const result = await uploadFile(assets, documentId, file, type, rule);
     const anchorId = pasted?.blockId ?? null;
     pasted?.stop();
     // Whether the popover still waits for this upload.
@@ -368,15 +379,14 @@ export class MolatSlashMenu extends EditorElement {
       else if (pasted) this.#reportBackgroundFailure(result.message);
       return;
     }
-    const { src, width, height } = result.image;
+    const { attrs } = result;
     if (!isShown && !pasted) {
-      forgetUpload(assets, src, documentId);
+      forgetUpload(assets, attrs.src, documentId);
       return;
     }
-    const attrs = { src, width, height };
-    const isInserted = replaced ? replacePicture(controller, replaced, src, result.image) : pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
+    const isInserted = replaced ? replaceFile(controller, replaced, { ...rule.outdated, ...attrs }) : pasted ? this.#insertPasted(controller, anchorId, attrs) : runEdit(controller, "insertAtom", { type, attrs }, removing(this.#queryStillThere(controller, asked))).ok;
     if (!isInserted) {
-      forgetUpload(assets, src, documentId);
+      forgetUpload(assets, attrs.src, documentId);
       if (isShown) this.#showError(messages.refused);
       else this.#reportBackgroundFailure(messages.refused);
       return;
@@ -453,15 +463,16 @@ export class MolatSlashMenu extends EditorElement {
     if (!controller || !choice?.input) return;
     const typed = this.#prompt.input.value.trim();
     // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = choice.value === "image" ? imageSource(typed) : isAddress(choice) ? normalizeHref(typed) : typed;
+    const rule = fileRules.get(choice.value);
+    const value = rule ? imageSource(typed) : isAddress(choice) ? normalizeHref(typed) : typed;
     // An address the link rules refuse never reaches the command, which may not check it again.
     if (value === null) {
       this.#showError(linkProblem(typed) ?? messages.invalid);
       return;
     }
-    const imageProblem = choice.value === "image" ? addressProblem(typed, value) : null;
-    if (imageProblem !== null) {
-      this.#showError(imageProblem);
+    const problem = rule ? addressProblem(typed, value) : null;
+    if (problem !== null) {
+      this.#showError(problem);
       return;
     }
     if (value !== "") {
@@ -473,10 +484,10 @@ export class MolatSlashMenu extends EditorElement {
       // The "/query" goes with the value, unless someone changed it while the field was open.
       const query = this.#queryStillThere(controller, this.#askedQuery);
       const insertedImage = choice.value === "image" ? watchInsertedImage(controller) : null;
-      const replaced = this.#replacedImage;
+      const replaced = this.#replaced;
       const width = replaced ? findBlock(controller.doc, replaced)?.attrs?.width : undefined;
-      const result = replaced ? runEdit(controller, "setBlockAttrs", { blockId: replaced, attrs: { src: value, width: null, height: null } }) : runEdit(controller, choice.command, args, removing(query));
-      const imageId = insertedImage?.stop() ?? replaced;
+      const result = replaced ? runEdit(controller, "setBlockAttrs", { blockId: replaced, attrs: { ...rule?.outdated, src: value } }) : runEdit(controller, choice.command, args, removing(query));
+      const imageId = insertedImage && (insertedImage.stop() ?? replaced);
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
         return;
@@ -542,9 +553,9 @@ export class MolatSlashMenu extends EditorElement {
   }
 }
 
-/** Whether the value a choice asks for is an address: an input marked `isAddress` or named "url", or the built-in Image's source. */
+/** Whether the value a choice asks for is an address: an input marked `isAddress` or named "url", or the source of a built-in block that shows a file. */
 function isAddress(choice: BlockChoice): boolean {
-  return choice.input?.isAddress === true || choice.input?.name === "url" || choice.value === "image";
+  return choice.input?.isAddress === true || choice.input?.name === "url" || fileRules.has(choice.value);
 }
 
 /**
@@ -606,10 +617,12 @@ function watchInsertedImage(controller: EditorController): { stop(): BlockId | n
   };
 }
 
-/** Puts another picture in an image block. Returns whether it did. */
-function replacePicture(controller: EditorController, blockId: BlockId, src: string, size: PictureSize): boolean {
-  const width = findBlock(controller.doc, blockId)?.attrs?.width;
-  return runEdit(controller, "setBlockAttrs", { blockId, attrs: { src, ...fitWidth(size, typeof width === "number" ? width : undefined) } }).ok;
+/** Puts another file in a block; a picture keeps the width it is shown at. Returns whether it did. */
+function replaceFile(controller: EditorController, blockId: BlockId, attrs: Attrs): boolean {
+  const shown = findBlock(controller.doc, blockId)?.attrs?.width;
+  const { width, height } = attrs;
+  const size = typeof width === "number" && typeof height === "number" ? fitWidth({ width, height }, typeof shown === "number" ? shown : undefined) : {};
+  return runEdit(controller, "setBlockAttrs", { blockId, attrs: { ...attrs, ...size } }).ok;
 }
 
 /** Inserts an image block after the block `anchorId` (or after its nearest ancestor that takes one), else at the end of the document. */

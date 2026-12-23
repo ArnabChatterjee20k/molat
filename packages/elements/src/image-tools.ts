@@ -1,5 +1,6 @@
 // What works on a selected image itself: the handles that resize it, the line its caption is typed in, and the
-// field for its alt text. Loaded when an image is first selected.
+// field for its alt text. A video, a sound and a file share the caption line, and a file the field, for its name.
+// Loaded when one of them is first selected.
 //
 // It imports types only, and is handed what it shares with the rest: importing it here would make the bundler split
 // those modules out of the main file, which costs every page more than this file saves.
@@ -13,10 +14,16 @@ const MIN_WIDTH = 48;
 const STEP = 10;
 const LARGE_STEP = 50;
 
+/** What the field beside the block can be asked for: the attr it sets, and its words. */
+const fields: Readonly<Record<string, { readonly label: string; readonly placeholder: string; readonly hint: string }>> = {
+  alt: { label: "Alt text", placeholder: "Describe the image", hint: "Read out to people who can't see the image." },
+  name: { label: "File name", placeholder: "Name the file", hint: "The name shown for the file." },
+};
+
 type Popover = HTMLElement & { open: boolean; api: { open(options: { anchor: Element }): unknown; close(): unknown } };
 
 export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): BlockTools {
-  const { closeForReading, focusText, icons, imageAlign, imageCaption, markInstant, runEdit, setMarkup, slashMenuFor } = parts;
+  const { closeForReading, focusText, icons, imageAlign, imageCaption, markInstant, mediaName, runEdit, setMarkup, slashMenuFor } = parts;
   const box = menu.ownerDocument.createElement("div");
   box.className = "molat-image-tools";
   setMarkup(box, `
@@ -26,12 +33,12 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
     </div>
     <textarea class="molat-image-caption" rows="1" aria-label="Caption" placeholder="Write a caption" hidden></textarea>
     <ui-popover>
-      <ui-popover-content class="molat-popup molat-slash-prompt-content molat-image-alt" data-image side="bottom" side-offset="6" collision-padding="8" final-focus="none" aria-label="Alt text">
+      <ui-popover-content class="molat-popup molat-slash-prompt-content molat-image-alt" data-image side="bottom" side-offset="6" collision-padding="8" final-focus="none">
         <form class="molat-prompt-form">
-          <input class="molat-prompt-input" autocomplete="off" aria-label="Alt text" placeholder="Describe the image" />
+          <input class="molat-prompt-input" autocomplete="off" />
           <button type="submit" class="molat-button" aria-label="Save">${icons.check}</button>
         </form>
-        <p class="molat-image-hint">Read out to people who can't see the image.</p>
+        <p class="molat-image-hint"></p>
       </ui-popover-content>
     </ui-popover>
   `);
@@ -41,13 +48,13 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
   const field = box.querySelector("textarea")!;
   const popover = box.querySelector("ui-popover") as Popover;
   const popup = box.querySelector("ui-popover-content") as HTMLElement;
-  const altInput = box.querySelector("input")!;
+  const textInput = box.querySelector("input")!;
 
   let at: ShownBlock | null = null;
   /** The size being tried out on the picture, before it is saved. */
   let sizing: { readonly id: BlockId; readonly img: HTMLElement; readonly before: number; readonly shape: number; width: number } | null = null;
   let captioning: { readonly id: BlockId; readonly before: string } | null = null;
-  let describing: BlockId | null = null;
+  let writing: { readonly id: BlockId; readonly attr: string } | null = null;
 
   const set = (blockId: BlockId, attrs: Attrs) => {
     if (menu.controller) runEdit(menu.controller, "setBlockAttrs", { blockId, attrs });
@@ -168,7 +175,7 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
     backToText();
   });
 
-  // ---- Alt text ----
+  // ---- Alt text and a name ----
 
   popover.addEventListener("openchange", (event) => {
     const { value, reason } = (event as CustomEvent).detail;
@@ -177,7 +184,7 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
   });
   box.querySelector("form")!.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (describing) set(describing, { alt: altInput.value.trim() || null });
+    if (writing) set(writing.id, { [writing.attr]: textInput.value.trim() || null });
     popover.api.close();
     backToText();
   });
@@ -193,9 +200,11 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
         if (hadFocus) backToText();
       }
       at = shown;
-      frame.hidden = !shown;
+      const img = shown?.element.querySelector("img");
+      frame.hidden = !img;
       if (!shown) return;
-      const { left, top, width, height } = shown.element.querySelector("img")!.getBoundingClientRect();
+      if (!img) return drawCaption();
+      const { left, top, width, height } = img.getBoundingClientRect();
       Object.assign(frame.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
       const most = shown.element.clientWidth;
       for (const [name, value] of [["min", Math.min(MIN_WIDTH, most)], ["max", most], ["now", Math.round(width)]] as const) slider.setAttribute(`aria-value${name}`, String(value));
@@ -204,9 +213,15 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
     },
     start(edit) {
       if (!at) return;
-      const { block } = at;
+      const { block, element } = at;
       if (edit === "size") slider.focus({ preventScroll: true });
-      else if (edit === "replace") slashMenuFor(menu, menu.controller)?.replaceImage(block.id);
+      else if (edit === "replace") slashMenuFor(menu, menu.controller)?.replaceSource(block);
+      else if (edit === "play") {
+        const player = element.querySelector<HTMLMediaElement>("video, audio");
+        // One that can't be played says so itself.
+        if (player?.paused) player.play().catch(() => {});
+        else player?.pause();
+      } else if (edit === "download") element.querySelector<HTMLElement>(".molat-file-download")?.click();
       else if (edit === "caption") {
         endCaption(true);
         captioning = { id: block.id, before: imageCaption(block.attrs) };
@@ -215,10 +230,15 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
         drawCaption();
         field.focus();
       } else {
-        describing = block.id;
-        altInput.value = typeof block.attrs?.alt === "string" ? block.attrs.alt : "";
+        const { label, placeholder, hint } = fields[edit]!;
+        writing = { id: block.id, attr: edit };
+        const text = edit === "name" ? mediaName(block.attrs) : block.attrs?.[edit];
+        textInput.value = typeof text === "string" ? text : "";
+        textInput.placeholder = placeholder;
+        for (const named of [popup, textInput]) named.setAttribute("aria-label", label);
+        box.querySelector(".molat-image-hint")!.textContent = hint;
         markInstant(popup);
-        void popover.api.open({ anchor: frame });
+        void popover.api.open({ anchor: element.querySelector(".molat-file") ?? frame });
       }
     },
   };

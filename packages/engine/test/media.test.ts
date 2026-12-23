@@ -39,7 +39,7 @@ describe("the name of a media block", () => {
 
 it("says a size in words", () => {
   expect([0, 1, 999, 1000, 1550, 999_499, 999_500, 25_400_000, 3e12, 3e18].map((size) => mediaSize({ size }))).toEqual(["0 bytes", "1 byte", "999 bytes", "1 KB", "1.6 KB", "999 KB", "1 MB", "25 MB", "3 TB", "3000000 TB"]);
-  expect([{}, { size: null }, { size: -1 }, { size: "3" }, undefined].map((attrs) => mediaSize(attrs))).toEqual(["", "", "", "", ""]);
+  expect([{}, { size: null }, { size: -1 }, { size: "3" }, undefined].map((attrs) => mediaSize(attrs as Attrs | undefined))).toEqual(["", "", "", "", ""]);
 });
 
 it("is a line of text where nothing plays, linked only when the address can be followed", () => {

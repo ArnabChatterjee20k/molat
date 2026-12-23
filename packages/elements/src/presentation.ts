@@ -398,7 +398,7 @@ export class MolatPresentation extends EditorElement {
     const label = `Slide ${this.#index + 1} of ${total}${title ? `: ${title}` : ""}`;
     section.setAttribute("aria-label", label);
     section.dataset.slideId = slide.id;
-    section.classList.toggle("molat-slide-media", !slide.title && slide.body.length === 1 && slide.body[0]!.type === "image");
+    section.classList.toggle("molat-slide-media", !slide.title && slide.body.length === 1 && /^(?:image|video)$/.test(slide.body[0]!.type));
     counter.textContent = `${this.#index + 1} / ${total}`;
     if (announce) {
       status.textContent = label;

@@ -5,6 +5,7 @@ import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { imageOptions } from "./image-options.ts";
 import { markInstant } from "./input-modality.ts";
+import { mediaOptions } from "./media-options.ts";
 import { canEdit, closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 import { blockElement, focusText, isInText, screenRectOf } from "./shown-views.ts";
 
@@ -13,11 +14,14 @@ export interface BlockOptions {
   /** The menu's name: "Callout options". */
   readonly label: string;
   /** Settings of which one is always chosen, such as a callout's tone. */
-  readonly choices: { readonly label: string; readonly values: readonly { readonly value: string; readonly label: string }[] };
-  /** The value `block` has now. */
-  chosen(block: Block): string;
-  /** The command that gives `block` the value. */
-  choose(block: Block, value: string): BlockAction;
+  readonly choices?: {
+    readonly label: string;
+    readonly values: readonly { readonly value: string; readonly label: string }[];
+    /** The value `block` has now. */
+    chosen(block: Block): string;
+    /** The command that gives `block` the value. */
+    choose(block: Block, value: string): BlockAction;
+  };
   /** What is changed on the block itself or in a field of its own, such as an image's caption. */
   readonly edits?: readonly BlockEdit[];
   /** Loads what does those edits, the first time a block of the kind is selected. */
@@ -57,14 +61,17 @@ export interface BlockTools {
 
 const calloutOptions: BlockOptions = {
   label: "Callout options",
-  choices: { label: "Style", values: Object.entries(calloutTones).map(([value, label]) => ({ value, label })) },
-  chosen: (block) => calloutTone(block.attrs),
-  choose: (block, tone) => ({ command: "toggleContainer", args: { type: "callout", attrs: { tone }, containerId: block.id } }),
+  choices: {
+    label: "Style",
+    values: Object.entries(calloutTones).map(([value, label]) => ({ value, label })),
+    chosen: (block) => calloutTone(block.attrs),
+    choose: (block, tone) => ({ command: "toggleContainer", args: { type: "callout", attrs: { tone }, containerId: block.id } }),
+  },
   remove: { label: "Remove callout, keep text", action: (block) => ({ command: "toggleContainer", args: { type: "callout", containerId: block.id } }) },
 };
 
 /** The kinds of block with an options menu. */
-const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["image", imageOptions]]);
+const optionsOfType: ReadonlyMap<string, BlockOptions> = new Map([["callout", calloutOptions], ["image", imageOptions], ...mediaOptions]);
 
 /** The innermost block around the selection that has options, or null. Walks up from the selection, so it costs the selection's depth. */
 export function blockWithOptions(doc: Doc, selection: Selection): { readonly block: Block; readonly options: BlockOptions } | null {
@@ -144,7 +151,8 @@ export class MolatBlockMenu extends EditorElement {
       (event) => {
         const value = String((event as CustomEvent).detail.value);
         const at = this.#current;
-        if (at?.options.choices.values.some((choice) => choice.value === value)) this.#run(at.options.choose(at.block, value));
+        const choices = at?.options.choices;
+        if (at && choices?.values.some((choice) => choice.value === value)) this.#run(choices.choose(at.block, value));
       },
       { capture: true },
     );
@@ -243,25 +251,26 @@ export class MolatBlockMenu extends EditorElement {
     const at = this.#current;
     if (!controller || !at) return;
     const { block, options } = at;
+    const { choices } = options;
     if (this.#written !== options) {
       this.#written = options;
-      const values = options.choices.values
+      const values = choices?.values
         .map(({ value, label }) => `<ui-menu-radio-item value="${escapeHtml(value)}" close-on-select>${escapeHtml(label)}<ui-menu-item-indicator>${icons.check}</ui-menu-item-indicator></ui-menu-radio-item>`)
         .join("");
-      setMarkup(this.#content, `
-        <ui-menu-radio-group value="${escapeHtml(options.chosen(block))}">
-          <ui-menu-group-label>${escapeHtml(options.choices.label)}</ui-menu-group-label>${values}
+      setMarkup(this.#content, `${choices ? `
+        <ui-menu-radio-group value="${escapeHtml(choices.chosen(block))}">
+          <ui-menu-group-label>${escapeHtml(choices.label)}</ui-menu-group-label>${values}
         </ui-menu-radio-group>
-        <ui-menu-separator></ui-menu-separator>
+        <ui-menu-separator></ui-menu-separator>` : ""}
         ${(options.edits ?? []).map(({ value }) => `<ui-menu-item value="${value}"></ui-menu-item>`).join("")}
         <ui-menu-item value="remove">${escapeHtml(options.remove.label)}</ui-menu-item>
       `);
       this.#content.setAttribute("aria-label", options.label);
       this.querySelector(".molat-block-menu-button")!.setAttribute("aria-label", options.label);
     }
-    this.#content.querySelector("ui-menu-radio-group")!.setAttribute("value", options.chosen(block));
+    if (choices) this.#content.querySelector("ui-menu-radio-group")!.setAttribute("value", choices.chosen(block));
     for (const item of this.#content.querySelectorAll("ui-menu-radio-item")) {
-      const { command, args } = options.choose(block, item.getAttribute("value")!);
+      const { command, args } = choices!.choose(block, item.getAttribute("value")!);
       item.toggleAttribute("disabled", !canEdit(controller, command, args));
     }
     for (const { value, label, isOffered } of options.edits ?? []) {
@@ -288,10 +297,10 @@ export class MolatBlockMenu extends EditorElement {
   #layout(controller: EditorController, { block, options }: { readonly block: Block; readonly options: BlockOptions }): void {
     const { id } = block;
     let rect: Rect | null = screenRectOf(controller, id);
-    if (rect && options.drawnIn) {
+    if (rect && options.loadTools) {
       if (!isInText(controller, this.#element) || this.#element?.dataset.blockId !== id) this.#element = blockElement(controller, id);
-      const drawn = this.#element?.querySelector(options.drawnIn)?.getBoundingClientRect();
-      if (drawn?.width) rect = drawn;
+      const drawn = options.drawnIn && this.#element?.querySelector(options.drawnIn)?.getBoundingClientRect();
+      if (drawn && drawn.width) rect = drawn;
     }
     const tools = this.#tools.get(options);
     tools?.show(rect && this.#element?.dataset.blockId === id ? { block, element: this.#element } : null);
@@ -305,7 +314,8 @@ export class MolatBlockMenu extends EditorElement {
     const end = Math.min(rect.x + rect.width, window.innerWidth);
     this.#anchorBox.dataset.block = block.type;
     this.#anchorBox.style.left = `${Math.max(0, end - BUTTON_SIZE - INSET)}px`;
-    this.#anchorBox.style.top = `${rect.y + INSET}px`;
+    // In the middle of a block one line high, such as a file.
+    this.#anchorBox.style.top = `${rect.y + (rect.height < 2 * BUTTON_SIZE ? Math.max(0, (rect.height - BUTTON_SIZE) / 2) : INSET)}px`;
   }
 }
 
