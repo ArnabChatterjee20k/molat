@@ -129,33 +129,53 @@ describe("any combination", () => {
     );
   });
 
+  const change = fc.option(fc.constantFrom("ins", "del"), { nil: undefined, freq: 2 });
+  const paragraph = fc.record({ style: fc.constantFrom("", "Heading1", "Heading2"), list: fc.boolean(), runs: fc.array(change, { maxLength: 3 }), mark: change });
+  const items = fc.array(fc.oneof({ weight: 8, arbitrary: paragraph }, { weight: 1, arbitrary: fc.record({ cells: fc.array(fc.array(paragraph, { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 2 }), row: change }) }), { minLength: 1, maxLength: 8 });
+  type Item = typeof items extends fc.Arbitrary<(infer T)[]> ? T : never;
+
+  /** Checks a file of these paragraphs and tables. `days` is how many different dates the changes have: those with one date are one suggestion. */
+  const expectAsInWord = async (content: readonly Item[], days = 3): Promise<readonly [Doc, Uint8Array]> => {
+    let count = 0;
+    const attrs = () => `w:id="${++count}" w:author="Jane" w:date="2024-01-0${1 + (count % days)}T00:00:00Z"`;
+    const written = (p: { style: string; list: boolean; runs: (string | undefined)[]; mark: string | undefined }): string => {
+      const props = (p.style ? `<w:pStyle w:val="${p.style}"/>` : "") + (p.list ? `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>` : "") + (p.mark ? `<w:rPr><w:${p.mark} ${attrs()}/></w:rPr>` : "");
+      const runs = p.runs.map((kind) => {
+        const name = kind === "del" ? "delText" : "t";
+        const run = `<w:r><w:${name}>&lt;${++count}&gt;</w:${name}></w:r>`;
+        return kind ? `<w:${kind} ${attrs()}>${run}</w:${kind}>` : run;
+      });
+      return `<w:p><w:pPr>${props}</w:pPr>${runs.join("")}</w:p>`;
+    };
+    const body = content.map((item) => ("cells" in item ? `<w:tbl><w:tr>${item.row ? `<w:trPr><w:${item.row} ${attrs()}/></w:trPr>` : ""}${item.cells.map((cell) => `<w:tc>${cell.map(written).join("")}</w:tc>`).join("")}</w:tr></w:tbl>` : written(item))).join("");
+    const file = buildDocx({ body, numbering: `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>` });
+    const back = await importDocx(file);
+    for (const { suggestion } of everyBlock(back.blocks)) if (suggestion) expect(isBlockSuggestion(suggestion)).toBe(true);
+    expect(untyped(withSuggestionsResolved(back, "original"))).toEqual(untyped(await importDocx(resolvedInWord(file, false))));
+    expect(untyped(withSuggestionsResolved(back, "accepted"))).toEqual(untyped(await importDocx(resolvedInWord(file, true))));
+    return [back, file];
+  };
+
   it("reads tracked paragraphs so that rejecting and accepting give what Word gives", async () => {
-    const change = fc.option(fc.constantFrom("ins", "del"), { nil: undefined, freq: 2 });
-    const paragraph = fc.record({ style: fc.constantFrom("", "Heading1", "Heading2"), list: fc.boolean(), runs: fc.array(change, { maxLength: 3 }), mark: change });
-    const items = fc.array(fc.oneof({ weight: 8, arbitrary: paragraph }, { weight: 1, arbitrary: fc.record({ cells: fc.array(fc.array(paragraph, { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 2 }), row: change }) }), { minLength: 1, maxLength: 8 });
     await fc.assert(
-      fc.asyncProperty(items, async (content) => {
-        let count = 0;
-        const attrs = () => `w:id="${++count}" w:author="Jane" w:date="2024-01-0${1 + (count % 3)}T00:00:00Z"`;
-        const written = (p: { style: string; list: boolean; runs: (string | undefined)[]; mark: string | undefined }): string => {
-          const props = (p.style ? `<w:pStyle w:val="${p.style}"/>` : "") + (p.list ? `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>` : "") + (p.mark ? `<w:rPr><w:${p.mark} ${attrs()}/></w:rPr>` : "");
-          const runs = p.runs.map((kind) => {
-            const name = kind === "del" ? "delText" : "t";
-            const run = `<w:r><w:${name}>&lt;${++count}&gt;</w:${name}></w:r>`;
-            return kind ? `<w:${kind} ${attrs()}>${run}</w:${kind}>` : run;
-          });
-          return `<w:p><w:pPr>${props}</w:pPr>${runs.join("")}</w:p>`;
-        };
-        const body = content.map((item) => ("cells" in item ? `<w:tbl><w:tr>${item.row ? `<w:trPr><w:${item.row} ${attrs()}/></w:trPr>` : ""}${item.cells.map((cell) => `<w:tc>${cell.map(written).join("")}</w:tc>`).join("")}</w:tr></w:tbl>` : written(item))).join("");
-        const file = buildDocx({ body, numbering: `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>` });
-        const back = await importDocx(file);
-        for (const { suggestion } of everyBlock(back.blocks)) if (suggestion) expect(isBlockSuggestion(suggestion)).toBe(true);
-        expect(untyped(withSuggestionsResolved(back, "original"))).toEqual(untyped(await importDocx(resolvedInWord(file, false))));
-        expect(untyped(withSuggestionsResolved(back, "accepted"))).toEqual(untyped(await importDocx(resolvedInWord(file, true))));
+      fc.asyncProperty(items, fc.integer({ min: 1, max: 3 }), async (content, days) => {
+        await expectAsInWord(content, days);
       }),
       { numRuns: Math.ceil(propertyRuns() / 4) },
     );
   });
+
+  // The inserted row with deleted marks and inserted text is what the property found with seed -1191246033.
+  it.each(
+    (["ins", "del", undefined] as const).flatMap((row) => (["ins", "del"] as const).flatMap((mark) => (["ins", "del", undefined] as const).map((run) => [row, mark, run] as const))),
+  )("joins lines in a row that is %s, whose marks are %s and whose first text is %s, as Word does", async (row, mark, run) => {
+    const line = (runs: (typeof run)[], own: typeof run) => ({ style: "" as const, list: false, runs, mark: own });
+    const [back, file] = await expectAsInWord([{ row, cells: [[line([run, run], mark), line([], mark), line([undefined], undefined)]] }], 1);
+    // Empty lines too, which the property leaves out.
+    const lineCount = ({ blocks }: Doc) => everyBlock(blocks).filter((block) => block.content).length;
+    for (const way of ["original", "accepted"] as const) expect(lineCount(withSuggestionsResolved(back, way)), way).toBe(lineCount(await importDocx(resolvedInWord(file, way === "accepted"))));
+  });
+
 });
 
 it("writes thousands of suggestions that depend on each other in bounded time", async () => {

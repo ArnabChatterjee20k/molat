@@ -263,6 +263,17 @@ describe("a stream session in suggestion mode", () => {
     }
   });
 
+  test("the person's undo leaves a suggested answer, whole and still suggested", () => {
+    const { editor } = setup();
+    expect(editor.run("insertText", { text: "!" }).ok).toBe(true);
+    const session = start(editor, { asSuggestion: { author: agent } });
+    session.push("One\n\nTwo\n\n");
+    session.finish();
+    editor.run("undo");
+    expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
+    expect(findBlockSuggestions(editor.doc).map(({ blockId }) => blockId)).toEqual(session.blockIds);
+  });
+
   test("cancel of a suggested answer is not an undo step: undo does not bring it back (#479)", () => {
     for (const isSuggestingEditor of [false, true]) {
       const { editor, original } = setup();

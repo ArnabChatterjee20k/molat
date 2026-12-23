@@ -46,6 +46,11 @@ export interface HistoryRestoreDetail {
 /** Fired on the panel (bubbling, composed) once a version is restored. The host loads the document again. */
 export const HISTORY_RESTORE_EVENT = "molat-history-restore";
 
+export interface MolatHistoryPanelEventMap {
+  /** A version was restored and saved as the newest one. */
+  "molat-history-restore": CustomEvent<HistoryRestoreDetail>;
+}
+
 /** The most versions the panel asks for and shows. */
 export const MAX_LISTED_VERSIONS = 50;
 
@@ -343,6 +348,15 @@ export class MolatHistoryPanel extends ElementBase {
     // The question closes now; the new version joins the list when it comes.
     void this.refresh();
   }
+}
+
+export interface MolatHistoryPanel {
+  addEventListener<K extends keyof MolatHistoryPanelEventMap>(type: K, listener: (this: MolatHistoryPanel, event: MolatHistoryPanelEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
+  addEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: MolatHistoryPanel, event: HTMLElementEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;
+  removeEventListener<K extends keyof MolatHistoryPanelEventMap>(type: K, listener: (this: MolatHistoryPanel, event: MolatHistoryPanelEventMap[K]) => unknown, options?: boolean | EventListenerOptions): void;
+  removeEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: MolatHistoryPanel, event: HTMLElementEventMap[K]) => unknown, options?: boolean | EventListenerOptions): void;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions): void;
 }
 
 define("molat-history-panel", MolatHistoryPanel);
