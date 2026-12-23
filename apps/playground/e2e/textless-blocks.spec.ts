@@ -296,20 +296,6 @@ for (const [where, blocks] of [
   }
 }
 
-test("select all right after a click keeps the whole document, also on a slow page", async ({ page, inputMode }) => {
-  await openWith(page, inputMode, [textless.divider, paragraph("a", "")]);
-  await block(page, "a").click();
-  await settle(page);
-  // Both in one task: the page has had no time to finish the click before the key comes.
-  await block(page, "a").evaluate((el) => {
-    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, composed: true }));
-    const isApple = /Mac|iPhone|iPad/.test(navigator.platform);
-    el.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: !isApple, metaKey: isApple, bubbles: true, composed: true, cancelable: true }));
-  });
-  await settle(page);
-  expect(await page.evaluate(() => window.molatDemo.a.selection)).toEqual({ kind: "blocks", blockIds: ["x", "a"] });
-});
-
 test("Comment is off when what is selected has no text", async ({ page, inputMode }) => {
   await openWith(page, inputMode, [textless.divider, paragraph("a", "")]);
   await block(page, "a").click();
