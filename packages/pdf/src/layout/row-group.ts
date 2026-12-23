@@ -22,6 +22,8 @@ export interface RowGroup {
   readonly emptyRowHeight: number;
   /** Space above and below a cell's content. */
   readonly padding: number;
+  /** Cells have no borders: the columns of a layout. */
+  readonly isBorderless?: boolean;
 }
 
 /** The part of a row group that one page holds, positioned from its own top. */
@@ -30,6 +32,8 @@ export interface RowGroupPiece {
   readonly layers: Layer[];
   readonly links: Fragment["links"];
   readonly anchors: readonly string[];
+  /** Headings in the columns of a layout. */
+  readonly headings: NonNullable<Fragment["headings"]>;
 }
 
 /** A cell that has started and not ended, and how far its content is drawn. */
@@ -89,7 +93,7 @@ export function rowGroupPieces(group: RowGroup, room: PieceRoom): RowGroupPiece[
       }
       y += need;
       const ended = row;
-      for (const cell of open) if (cell.lastRow === ended) drawCell(piece, cell, y, cell.content.items.length, padding, isFirst || room.hasEmptyCells);
+      for (const cell of open) if (cell.lastRow === ended) drawCell(piece, cell, y, cell.content.items.length, group, isFirst || room.hasEmptyCells);
       open = open.filter((cell) => cell.lastRow !== ended);
       row++;
       isRowStarted = false;
@@ -100,9 +104,9 @@ export function rowGroupPieces(group: RowGroup, room: PieceRoom): RowGroupPiece[
       if (isStuck && isFirst && !room.isPageStart && cell.content.cell.row === group.start) return null;
       // No page has more room than this one, so an item too tall for it is drawn past its end.
       if (isStuck && cell.top === 0 && y >= limit && (!isFirst || room.isPageStart)) end++;
-      drawCell(piece, cell, y, end, padding, isFirst || room.hasEmptyCells);
+      drawCell(piece, cell, y, end, group, isFirst || room.hasEmptyCells);
     }
-    pieces.push({ height: y, layers: [{ node: null, paints: [...piece.backgrounds, ...piece.borders] }, ...piece.layers], links: piece.links, anchors: piece.anchors });
+    pieces.push({ height: y, layers: [{ node: null, paints: [...piece.backgrounds, ...piece.borders] }, ...piece.layers], links: piece.links, anchors: piece.anchors, headings: piece.headings });
   }
   return pieces;
 }
@@ -130,17 +134,18 @@ interface PieceParts {
   readonly layers: Layer[];
   readonly links: Fragment["links"][number][];
   readonly anchors: string[];
+  readonly headings: NonNullable<Fragment["headings"]>[number][];
 }
 
-const newPiece = (): PieceParts => ({ backgrounds: [], borders: [], layers: [], links: [], anchors: [] });
+const newPiece = (): PieceParts => ({ backgrounds: [], borders: [], layers: [], links: [], anchors: [], headings: [] });
 
 /** Draws the cell from its top in the piece to `bottom`, with its items up to `end`. */
-function drawCell(piece: PieceParts, cell: OpenCell, bottom: number, end: number, padding: number, isDrawnEmpty: boolean): void {
+function drawCell(piece: PieceParts, cell: OpenCell, bottom: number, end: number, { padding, isBorderless }: RowGroup, isDrawnEmpty: boolean): void {
   const { isHeader, x, width, items } = cell.content;
   const height = bottom - cell.top;
   if (height <= 0 || (end === cell.next && !isDrawnEmpty)) return;
   if (isHeader) piece.backgrounds.push({ kind: "rect", x, y: cell.top, width, height, color: colors.codeBackground, isArtifact: true });
-  piece.borders.push({ kind: "box", x, y: cell.top, width, height, lineWidth: 0.5, color: colors.tableBorder, isArtifact: true });
+  if (!isBorderless) piece.borders.push({ kind: "box", x, y: cell.top, width, height, lineWidth: 0.5, color: colors.tableBorder, isArtifact: true });
   const first = cell.next;
   for (let index = first; index < end; index++) {
     const { fragment, top, space } = items[index]!;
@@ -161,6 +166,7 @@ function drawCell(piece: PieceParts, cell: OpenCell, bottom: number, end: number
     }
     for (const link of fragment.links) piece.links.push({ ...link, y: link.y + dy });
     for (const anchor of fragment.anchors) piece.anchors.push(anchor);
+    if (isBorderless) for (const heading of fragment.headings ?? []) piece.headings.push({ ...heading, y: heading.y + dy });
   }
   cell.next = end;
 }

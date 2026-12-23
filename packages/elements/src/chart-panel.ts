@@ -381,6 +381,8 @@ export class MolatChartPanel extends EditorElement {
   }
 
   protected override release(): void {
+    // The draft is of the old controller's chart, and its upload goes, so Apply must not stay possible.
+    if (this.#blockId !== null) this.#parts.popover.api.close();
     this.#opening++;
     this.#dropUpload();
     this.#unbind();
@@ -847,6 +849,7 @@ export class MolatChartPanel extends EditorElement {
       this.#paint({});
       return;
     }
+    this.#dropUpload();
     this.#unsavedUpload = { assets, url, documentId };
     this.#csv = "";
     this.#readFile();

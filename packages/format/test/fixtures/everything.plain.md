@@ -43,3 +43,18 @@ return a;
 > Heads up
 
 <!-- block:embed {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+
+<!-- block:column_layout -->
+<!-- block:layout_column -->
+On the left
+
+<!-- /block:layout_column -->
+
+<!-- block:layout_column -->
+On the right
+
+- too
+
+<!-- /block:layout_column -->
+
+<!-- /block:column_layout -->

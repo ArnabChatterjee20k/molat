@@ -47,3 +47,18 @@ return a;
 > Heads up <!-- b:x1e -->
 
 <!-- block:embed b:x1g {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+
+<!-- block:column_layout b:x1o -->
+<!-- block:layout_column b:x1i -->
+On the left <!-- b:x1h -->
+
+<!-- /block:layout_column -->
+
+<!-- block:layout_column b:x1n -->
+On the right <!-- b:x1j -->
+
+- too <!-- b:x1m/x1l/x1k -->
+
+<!-- /block:layout_column -->
+
+<!-- /block:column_layout -->
