@@ -606,7 +606,8 @@ export function writeInline(inlines: readonly Inline[], context: InlineContext, 
     escapesDollars = true;
     markdown = writeInlineWith(content, context, false, false, writesReviewMarkup, true);
   }
-  if (hasLostMath(markdown.text)) {
+  const isSafeBesideMath = context === "block" && (escapesDollars || !markdown.hasTextDollar) && !content.some(mayTakeMath);
+  if (!isSafeBesideMath && hasLostMath(markdown.text)) {
     writesMathTags = true;
     markdown = writeInlineWith(content, context, false, false, writesReviewMarkup, escapesDollars, true);
   }
@@ -619,6 +620,16 @@ export function writeInline(inlines: readonly Inline[], context: InlineContext, 
 }
 
 const isMath = (inline: Inline): boolean => !isTextRun(inline) && inline.type === "math";
+
+/** What a link, a tag, code, an escape, review markup or an address has in it. */
+const takesMath = /[[\]<>(){}`\\@:&]|www\./i;
+
+/** Whether an inline could take a formula next to it, or be one that something takes: only then is the text read back to look. */
+function mayTakeMath(inline: Inline): boolean {
+  if (inline.marks?.length || hasAttrs(inline.extra)) return true;
+  if (isTextRun(inline)) return takesMath.test(inline.text);
+  return inline.type !== "math" || (typeof inline.attrs?.tex === "string" && takesMath.test(inline.attrs.tex));
+}
 
 /** The text and atoms alone: emphasis that doesn't read back is another check's. */
 function withoutMarks(inlines: readonly Inline[]): Inline[] {
