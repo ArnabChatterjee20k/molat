@@ -23,3 +23,20 @@ test("a long list with a different item changed on each side merges in steps tha
   const growth = measureGrowth(() => mergeByBlock(...small), () => mergeByBlock(...large));
   expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
 });
+
+/** The same list with a new item after every tenth one, on each side. */
+const bothAdded = (count: number): [Doc, Doc, Doc] => {
+  const list = (side: string): Doc => ({
+    blocks: [{ id: "l", type: "bullet_list", children: Array.from({ length: count }, (_, index) => [`i${index}`, ...(side !== "" && index % 10 === 0 ? [`${side}${index}`] : [])]).flat().map((id) => ({ id, type: "list_item", children: [para(`p${id}`, id)] })) }],
+  });
+  return [list(""), list("o"), list("t")];
+};
+
+test("a long list both sides added items to merges in steps that grow linearly", () => {
+  const small = bothAdded(2_500);
+  const large = bothAdded(20_000);
+  const merged = mergeByBlock(...large)!;
+  expect([merged.conflicts.length, merged.doc.blocks[0]!.children!.length]).toEqual([0, 24_000]);
+  const growth = measureGrowth(() => mergeByBlock(...small), () => mergeByBlock(...large));
+  expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+});

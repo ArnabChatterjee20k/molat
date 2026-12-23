@@ -1,5 +1,7 @@
-import type { Block, Doc } from "@molat/engine";
+import { defaultSchemaSpec, type Block, type Doc } from "@molat/engine";
+import fc from "fast-check";
 import { describe, expect, test } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { mergeByBlock } from "../src/merge-blocks.ts";
 
@@ -218,10 +220,85 @@ describe("inside lists and tables", () => {
     }
   });
 
-  test("items added to the same list on both sides are a conflict, with both additions kept", () => {
-    const result = merge(listBase, doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two"), item("i3", "three"), item("x", "ours new"))), doc(para("a", "alpha"), list(item("y", "theirs new"), item("i1", "one"), item("i2", "two"), item("i3", "three"))));
+  const items = (...found: Block[]): Doc => doc(para("a", "alpha"), list(...found));
+  const [one, two, three] = [item("i1", "one"), item("i2", "two"), item("i3", "three")];
+
+  test("items added to the same list on both sides are all kept, each after the item it followed", () => {
+    const ours = items(one, two, three, item("x", "ours last"));
+    const theirs = items(item("y", "theirs first"), one, item("z", "theirs second"), two, three);
+    for (const sides of [[ours, theirs], [theirs, ours]] as const) {
+      const result = merge(listBase, ...sides);
+      expect(result.conflicts).toEqual([]);
+      expect(allTexts(result.doc)).toEqual(["alpha", "theirs first", "one", "theirs second", "two", "three", "ours last"]);
+    }
+  });
+
+  test("items both sides added at the same place stay together, one side's after the other's", () => {
+    const result = merge(listBase, items(one, two, three, item("x1", "ours 1"), item("x2", "ours 2")), items(one, two, three, item("y1", "theirs 1"), item("y2", "theirs 2")));
+    expect(result.conflicts).toEqual([]);
+    expect(allTexts(result.doc)).toEqual(["alpha", "one", "two", "three", "theirs 1", "theirs 2", "ours 1", "ours 2"]);
+  });
+
+  test("an item added on one side, one deleted and one changed on the other all go through", () => {
+    const result = merge(listBase, items(one, item("x", "ours new"), two, three), items(item("i1", "one theirs"), two, item("y", "theirs new")));
+    expect(result.conflicts).toEqual([]);
+    expect(allTexts(result.doc)).toEqual(["alpha", "one theirs", "ours new", "two", "theirs new"]);
+  });
+
+  test("items moved on one side and added on the other merge; moved differently on both sides is a conflict", () => {
+    const moved = items(three, one, two);
+    expect(allTexts(merge(listBase, moved, items(one, two, three, item("y", "theirs new"))).doc)).toEqual(["alpha", "three", "theirs new", "one", "two"]);
+    const result = merge(listBase, moved, items(two, one, three));
     expect(result.conflicts.map((conflict) => conflict.blockId)).toEqual(["l"]);
-    expect(allTexts(result.doc)).toEqual(expect.arrayContaining(["ours new", "theirs new"]));
+  });
+
+  test("lists that still conflict when both sides change their items", () => {
+    const added = items(one, two, three, item("x", "ours new"));
+    const cases: readonly (readonly [string, Doc, Doc, readonly string[]])[] = [
+      ["an item changed on one side and deleted on the other", items(one, item("i2", "two ours"), three, item("x", "ours new")), items(one, three, item("y", "theirs new")), ["two ours", "ours new", "theirs new"]],
+      ["the same new id with other text", added, items(item("x", "theirs new"), one, two, three), ["ours new", "theirs new"]],
+      ["every item deleted, some by each side", items(one), items(two, three), []],
+    ];
+    for (const [name, ours, theirs, kept] of cases) {
+      const result = merge(listBase, ours, theirs);
+      expect(result.conflicts.map((conflict) => conflict.blockId), name).toEqual(["l"]);
+      expect(allTexts(result.doc), name).toEqual(expect.arrayContaining([...kept]));
+    }
+  });
+
+  test("only blocks the schema calls lists take additions from both sides", () => {
+    const quote = (...children: Block[]): Doc => doc({ id: "q", type: "blockquote", children });
+    const [p, x, y] = [para("p", "said"), para("x", "ours"), para("y", "theirs")];
+    expect(merge(quote(p), quote(p, x), quote(y, p)).conflicts).toHaveLength(1);
+    const schema = { ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, bullet_list: { ...defaultSchemaSpec.blocks.bullet_list!, list: false } } };
+    expect(mergeByBlock(listBase, items(one, two, three, item("x", "ours")), items(item("y", "theirs"), one, two, three), schema)!.conflicts).toHaveLength(1);
+  });
+
+  test("whatever both sides do to one list, no new or changed text is lost and no id repeats", () => {
+    const edits = fc.array(fc.record({ kind: fc.constantFrom("add", "delete", "change", "move"), at: fc.nat(8), to: fc.nat(8) }), { maxLength: 6 });
+    const edited = (side: string, steps: readonly { kind: string; at: number; to: number }[]): Doc => {
+      const found = [one, two, three, item("i4", "four")];
+      steps.forEach(({ kind, at, to }, step) => {
+        const index = at % (found.length + 1);
+        if (kind === "add") found.splice(index, 0, item(`${side}${step}`, `${side} new ${step}`));
+        else if (index === found.length) return;
+        else if (kind === "delete") found.splice(index, 1);
+        else if (kind === "change") found[index] = item(found[index]!.id, `${side} change ${step}`);
+        else found.splice(to % (found.length + 1), 0, ...found.splice(index, 1));
+      });
+      return items(...found);
+    };
+    fc.assert(
+      fc.property(edits, edits, (ourSteps, theirSteps) => {
+        const [ours, theirs] = [edited("ours", ourSteps), edited("theirs", theirSteps)];
+        const { doc: merged } = merge(edited("", []), ours, theirs);
+        const shown = allTexts(merged);
+        for (const text of [...allTexts(ours), ...allTexts(theirs)]) if (/ours|theirs/.test(text)) expect(shown).toContain(text);
+        const ids = merged.blocks.flatMap((block) => [block.id, ...(block.children ?? []).map((child) => child.id)]);
+        expect(new Set(ids).size).toBe(ids.length);
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 
   test("the list's own attrs changed differently on both sides are a conflict", () => {

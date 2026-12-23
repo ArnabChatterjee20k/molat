@@ -13,7 +13,7 @@ export function mergeIntoFile(baseText: string, ours: Doc, currentText: string, 
   try {
     // The editor's document is put in the form a file gives, so a block that only differs in detail (an empty `attrs`, split text runs) isn't a change.
     const normalisedOurs = writeMarkdownFile(ours, "", readOptions).doc;
-    return mergeByBlock(readMarkdownFile(baseText, readOptions).doc, normalisedOurs, readMarkdownFile(currentText, readOptions).doc);
+    return mergeByBlock(readMarkdownFile(baseText, readOptions).doc, normalisedOurs, readMarkdownFile(currentText, readOptions).doc, readOptions.schema);
   } catch (error) {
     // A file that can't be read is no base for a merge.
     if (isBackendError(error) && (error.kind === "invalid" || error.kind === "too-large")) return null;
