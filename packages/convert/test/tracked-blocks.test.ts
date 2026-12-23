@@ -33,7 +33,8 @@ describe.each(suggestedEdits)("%s", (name, suggested, direct) => {
   });
 });
 
-const textOf = (content: readonly Inline[]): string => content.map((inline) => ("text" in inline ? inline.text : "")).join("");
+/** A line break counts the same as a newline in the text, which is what one typed in a code block becomes in a heading. */
+const textOf = (content: readonly Inline[]): string => content.map((inline) => ("text" in inline ? inline.text : inline.type === "hard_break" ? "\n" : "")).join("");
 
 /** The text of each block that has any, in order, with its type. Line breaks at the ends of a line aren't kept in a file. */
 const linesOf = (doc: Doc): string[] => {
@@ -151,6 +152,27 @@ describe("a move with something to write at one of its places only", () => {
     expect(editor.apply({ actor: author, ops: [{ type: "move_block", blockId: "q", parentId: null, index: 1 }] }).ok).toBe(true);
     expect(findBlockSuggestions(editor.doc).map(({ kind }) => kind)).toContain("move");
     await expectWhole(editor.doc);
+  });
+});
+
+describe("a line split in a list item that is then moved", () => {
+  const edit = (from: number, kind: number): Edit => ({ at: { from, to: 0, start: 0, end: 0 }, kind, index: 0 });
+
+  it.each([
+    // The line is split before its first letter, then the list is turned off for the half with the text.
+    ["with the text left behind", [edit(5, 0), edit(6, 7)]],
+    // From a random run (seed -232315988).
+    ["with other changes around it", [edit(7, 10), edit(6, 0), edit(7, 7), edit(0, 0)]],
+  ])("comes back once when the changes are rejected, %s", async (_name, edits) => {
+    const suggested = editedInSuggestionMode(edits);
+    expect(findBlockSuggestions(suggested).map(({ kind }) => kind)).toEqual(expect.arrayContaining(["move", "split"]));
+    const file = await exportDocx(suggested, { suggestionsAs: "markup" });
+    expect(trackedChangeProblems(file)).toEqual([]);
+    for (const way of ["original", "accepted"] as const) {
+      const expected = untyped(withSuggestionsResolved(suggested, way));
+      expect(untyped(await importDocx(resolvedInWord(file, way === "accepted")))).toEqual(expected);
+      expect(untyped(withSuggestionsResolved(await importDocx(file), way))).toEqual(expected);
+    }
   });
 });
 
