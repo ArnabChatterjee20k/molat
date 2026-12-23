@@ -18,7 +18,14 @@ export interface Boundary {
 export type Unit =
   | { readonly kind: "text"; readonly text: string; readonly attributes: Attributes }
   | { readonly kind: "atom"; readonly embed: object; readonly attributes: Attributes }
-  | { readonly kind: "end"; readonly block?: BlockId };
+  | { readonly kind: "end"; readonly block?: BlockId; readonly holds?: Hold };
+
+/** On an end marker: the text of another block is shown here (see line-places.ts). */
+export interface Hold {
+  readonly block: BlockId;
+  /** Tells this marker apart from others that hold the same block: its entry names the one that counts. */
+  readonly token: string;
+}
 
 export interface Segment {
   /** Null only for the first segment: text before any boundary, which no block shows. */
@@ -34,6 +41,8 @@ export interface Segment {
   readonly joined: readonly BlockId[];
   /** Whether it has text before the first of those markers. */
   readonly startsWithText: boolean;
+  /** What its end markers hold, in order: nearly always none. */
+  readonly holds: readonly Hold[];
 }
 
 /** Where a content unit of a rebuilt segment was before the change: a segment and an offset in it. */
@@ -78,6 +87,11 @@ export function joinEmbed(block: BlockId): { readonly end: true; readonly block:
   return { end: true, block };
 }
 
+/** An end marker where the text of a block joined from elsewhere is shown (see line-places.ts). */
+export function holdEmbed({ block, token }: Hold): { readonly end: true; readonly holds: BlockId; readonly at: string } {
+  return { end: true, holds: block, at: token };
+}
+
 export function boundaryEmbed(boundary: Boundary): BoundaryEmbed {
   return { block: boundary.block, boundary: boundary.token };
 }
@@ -99,10 +113,12 @@ export function isMarker(insert: string | object): boolean {
 
 type Item =
   | { readonly kind: "boundary"; readonly boundary: Boundary }
-  | { readonly kind: "end"; readonly block?: BlockId }
+  | { readonly kind: "end"; readonly block?: BlockId; readonly holds?: Hold }
   | Piece;
 
-const emptyLead: Segment = { boundary: null, units: [], length: 0, size: 0, named: [], joined: [], startsWithText: false };
+const noHolds: readonly Hold[] = [];
+
+const emptyLead: Segment = { boundary: null, units: [], length: 0, size: 0, named: [], joined: [], startsWithText: false, holds: noHolds };
 
 function sizeOf(item: Item | Unit): number {
   return item.kind === "text" ? item.text.length : 1;
@@ -154,11 +170,13 @@ function buildSegment(boundary: Boundary | null, items: readonly Item[]): Segmen
   // How many of them have text after them.
   let followed = 0;
   let startsWithText = false;
+  let holds: Hold[] | undefined;
   for (const item of items) {
     if (item.kind === "boundary") continue;
     if (item.kind === "end") {
       units.push(item);
       if (item.block !== undefined) named.push(item.block);
+      if (item.holds !== undefined) (holds ??= []).push(item.holds);
       continue;
     }
     if (named.length === 0) startsWithText = true;
@@ -174,7 +192,7 @@ function buildSegment(boundary: Boundary | null, items: readonly Item[]): Segmen
     }
   }
   const markers = units.length - units.filter((unit) => unit.kind !== "end").length;
-  return { boundary, units, length, size: (boundary === null ? 0 : 1) + length + markers, named, joined: named.slice(0, followed), startsWithText };
+  return { boundary, units, length, size: (boundary === null ? 0 : 1) + length + markers, named, joined: named.slice(0, followed), startsWithText, holds: holds ?? noHolds };
 }
 
 /**
@@ -644,8 +662,12 @@ function newItem(insert: string | object, attributes: Attributes | undefined): I
   const boundary = asBoundary(insert);
   if (boundary !== undefined) return { kind: "boundary", boundary };
   if (isEnd(insert)) {
-    const { block } = insert as { block?: unknown };
-    return typeof block === "string" ? { kind: "end", block } : { kind: "end" };
+    const { block, holds, at } = insert as { block?: unknown; holds?: unknown; at?: unknown };
+    return {
+      kind: "end",
+      ...(typeof block === "string" ? { block } : {}),
+      ...(typeof holds === "string" && typeof at === "string" ? { holds: { block: holds, token: at } } : {}),
+    };
   }
   return { kind: "atom", embed: insert, attributes: cleanAttributes(attributes), origin: null };
 }

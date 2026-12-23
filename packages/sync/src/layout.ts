@@ -2,7 +2,7 @@
 import * as Y from "yjs";
 import type { StoredText } from "./joined-text.ts";
 import { defaultSchemaSpec, type Attrs, type Block, type BlockId, type BlockSuggestion, type Inline, type InlineAtom, type JsonValue, type Mark, type SchemaSpec, type TextRun } from "@molat/engine";
-import type { Segment } from "./segments.ts";
+import type { Segment, Unit } from "./segments.ts";
 import { canonicalJson, isPlainObject, readPeerAttrs, readPeerSuggestion } from "./peer-json.ts";
 import { isOrderKey } from "./order-key.ts";
 
@@ -35,6 +35,8 @@ export const field = {
   sortsByText: "sortsByText",
   /** `true` on a text block joined into another: shown only when that one is gone (see joined-text.ts). */
   joined: "joined",
+  /** On a text block joined into one its text isn't next to: the token of the end marker that shows its text (see line-places.ts). */
+  joinedAt: "joinedAt",
   /** `true` on a container that was removed: never shown, but blocks others put in it meanwhile show in its place (see placement.ts). */
   removed: "removed",
 } as const;
@@ -223,6 +225,13 @@ export function hasOwnContent(kind: BlockKind, type: string, textLength: number,
 export function readStoredText(entry: unknown): StoredText | undefined {
   if (!(entry instanceof Y.Map)) return undefined;
   return { place: readTextPlace(entry), isJoined: isJoined(entry) };
+}
+
+/** The token of the end marker that shows a joined block's text, for a text block that still has its text itself. */
+export function readJoinedAt(entry: unknown): string | undefined {
+  if (!(entry instanceof Y.Map) || readKind(entry) !== "text" || isJoined(entry)) return undefined;
+  const token = entry.get(field.joinedAt);
+  return typeof token === "string" ? token : undefined;
 }
 
 export function writeTextPlace(entry: Y.Map<unknown>, place: TextPlace): void {
@@ -529,8 +538,13 @@ export function inlinesToDelta(inlines: readonly Inline[], encoding: MarkEncodin
 
 /** The inlines a segment holds, with runs of equal marks joined. */
 export function segmentInlines(segment: Segment | undefined, encoding: MarkEncoding = noMarkRules): Inline[] {
+  return unitInlines(segment?.units ?? [], encoding);
+}
+
+/** The inlines of units that follow each other, also from more than one segment. */
+export function unitInlines(units: Iterable<Unit>, encoding: MarkEncoding = noMarkRules): Inline[] {
   const inlines: Inline[] = [];
-  for (const unit of segment?.units ?? []) {
+  for (const unit of units) {
     if (unit.kind === "end") continue;
     const marks = attributesToMarks(unit.attributes, encoding);
     if (unit.kind === "atom") {
