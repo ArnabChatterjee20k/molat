@@ -293,6 +293,57 @@ test.describe("typing for an edit of the picture before its field has loaded (#1
     await expect.poll(() => attrsIn(page)).toMatchObject({ caption: "日本!" });
   });
 
+  test("starts at the end of the caption", async ({ page, inputMode }) => {
+    const end = await openHeldBack(page, inputMode);
+    await caption(page).click();
+    await page.keyboard.type(" Or");
+    end("loads");
+    await expect(page.locator(".molat-image-caption")).toBeFocused();
+    await page.keyboard.type(" not.");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => attrsIn(page)).toMatchObject({ caption: "Click the picture to resize it, align it or change this caption. Or not." });
+  });
+
+  test("a second word started right after the first is finished too", async ({ page, inputMode }) => {
+    const end = await openHeldBack(page, inputMode);
+    await caption(page).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    const early = page.getByRole("textbox", { name: "Caption" });
+    // The events of an input method alone: the next word starts in the same moment the first one ends.
+    await early.evaluate((field) => field.dispatchEvent(new CompositionEvent("compositionstart")));
+    const loaded = page.waitForResponse(/image-tools/);
+    end("loads");
+    await loaded;
+    await page.waitForTimeout(300);
+    await early.evaluate((field) => {
+      field.dispatchEvent(new CompositionEvent("compositionend"));
+      field.dispatchEvent(new CompositionEvent("compositionstart"));
+    });
+    await page.waitForTimeout(100);
+    await expect(page.locator(".molat-image-caption")).toBeHidden();
+    await early.evaluate((field) => field.dispatchEvent(new CompositionEvent("compositionend")));
+    await expect(page.locator(".molat-image-caption")).toBeFocused();
+  });
+
+  for (const [entry, name, attr] of [["Edit caption", "Caption", "caption"], ["Alt text", "Alt text", "alt"]] as const) {
+    test(`${entry}: someone else's change stays when nothing was typed`, async ({ page, inputMode }) => {
+      const end = await openHeldBack(page, inputMode);
+      await picture(page).click();
+      await options(page).click();
+      await page.getByRole("menuitem", { name: entry }).click();
+      const field = page.getByRole("textbox", { name, exact: true });
+      await expect(field).toBeFocused();
+      await page.evaluate((attr) => window.molatDemo.b.run("setBlockAttrs", { blockId: "photo", attrs: { [attr]: "Ben's" } }), attr);
+      await expect.poll(() => attrsIn(page, "a")).toMatchObject({ [attr]: "Ben's" });
+      end("loads");
+      await expect(page.locator(attr === "alt" ? ".molat-image-alt input" : ".molat-image-caption")).toBeFocused();
+      await expect(field).toHaveValue("Ben's");
+      await page.keyboard.press("Enter");
+      await expect(field).toHaveCount(0);
+      for (const pane of ["a", "b"] as const) expect(await attrsIn(page, pane)).toMatchObject({ [attr]: "Ben's" });
+    });
+  }
+
   test("is let go when someone else takes the picture away", async ({ page, inputMode }) => {
     const end = await openHeldBack(page, inputMode);
     const count = await blockCount(page);

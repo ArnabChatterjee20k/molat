@@ -220,6 +220,8 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
     start(edit, typed) {
       if (!at) return;
       const { block, element } = at;
+      // Without a change to it, the text is the one it had then, and someone else may have changed it since.
+      const early = typed && typed.value !== typed.defaultValue ? typed.value : null;
       if (edit === "size") slider.focus({ preventScroll: true });
       else if (edit === "play") {
         const player = element.querySelector<HTMLMediaElement>("video, audio");
@@ -230,7 +232,7 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
       else if (edit === "caption") {
         endCaption(true);
         captioning = { id: block.id, before: imageCaption(block.attrs) };
-        field.value = typed?.value ?? captioning.before;
+        field.value = early ?? captioning.before;
         field.hidden = false;
         drawCaption();
         field.focus();
@@ -245,7 +247,7 @@ export function imageTools(menu: MolatBlockMenu, parts: typeof imageToolParts): 
         box.querySelector(".molat-image-hint")!.textContent = hint;
         markInstant(popup);
         typed?.addEventListener("blur", () => {
-          textInput.value = typed.value;
+          if (typed.value !== typed.defaultValue) textInput.value = typed.value;
           // The popover selects all of the text as it moves the focus: put the caret back after that.
           textInput.addEventListener("focus", () => queueMicrotask(() => textInput.setSelectionRange(typed.selectionStart, typed.selectionEnd)), { once: true });
         });

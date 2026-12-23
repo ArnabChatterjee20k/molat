@@ -81,7 +81,7 @@ export interface ShownBlock {
 export interface BlockTools {
   /** Puts the tools on the block, or away. Called after every change, scroll and resize. */
   show(shown: ShownBlock | null): void;
-  /** Starts an edit. Its field goes on from what was `typed` before the tools were there. */
+  /** Starts an edit. Its field goes on from what was `typed` before the tools were there, if that isn't its `defaultValue` still. */
   start(edit: string, typed?: HTMLTextAreaElement): void;
 }
 
@@ -356,6 +356,8 @@ export class MolatBlockMenu extends EditorElement {
     const handOver = () => {
       // Left, or let go, meanwhile.
       if (this.#earlyField !== early) return;
+      // Taking the focus would cut short a word an input method is still composing. The next one can start right after it.
+      if (early.dataset.isComposing) return early.addEventListener("compositionend", () => setTimeout(handOver), { once: true });
       this.relayout();
       this.#earlyField = null;
       // A popover takes the focus a moment later; until then the keys still go here.
@@ -363,9 +365,7 @@ export class MolatBlockMenu extends EditorElement {
       tools.start(value, early);
       if (!early.matches(":focus")) early.remove();
     };
-    // Taking the focus would cut short a word an input method is still composing.
-    if (early.dataset.isComposing) early.addEventListener("compositionend", () => setTimeout(handOver), { once: true });
-    else handOver();
+    handOver();
   }
 
   /** Opens an unseen field in place of the edit's own, with the same text, and moves the focus there. */
@@ -373,7 +373,9 @@ export class MolatBlockMenu extends EditorElement {
     this.#dropEarlyField();
     const field = this.ownerDocument.createElement("textarea");
     const before = text?.(attrs) ?? "";
-    field.value = before;
+    // Tells the tools whether anything was typed.
+    field.defaultValue = before;
+    field.setSelectionRange(before.length, before.length);
     field.readOnly = !text;
     field.setAttribute("aria-label", label);
     const line = this.controller && attr === "caption" && blockElement(this.controller, id)?.querySelector("figcaption");
