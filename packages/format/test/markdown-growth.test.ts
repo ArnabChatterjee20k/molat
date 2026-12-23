@@ -51,6 +51,12 @@ describe("the Markdown reader grows linearly", () => {
     expectLinear(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024)));
   });
 
+  // Brackets are only looked up as links when the document defines one, so the shapes above never get there.
+  test.each(["[a]", "[a][", "[a][]", "[a][x]", "[a", "a]", "[", "![a]", "[[a]](", "[x]", "\\[x]"])("one paragraph of %j after a link definition grows linearly from 16 KB to 128 KB", (unit) => {
+    const defined = (size: number) => `[x]: /u\n\n${sized(unit, size)}`;
+    expectLinear(growth(defined(16 * 1024), defined(128 * 1024)));
+  });
+
   // Block shapes. The 99 markers open a chain of 198 blocks, then nine lines indented into its
   // deepest item walk every open container; the parser alone reads a chain on every line below.
   test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n${`${" ".repeat(198)}y\n`.repeat(9)}`, "- a\n  - b\n    - c\n", "- *a\n", "[a]: x\n", "> > x\n"])(
