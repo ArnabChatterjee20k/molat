@@ -75,6 +75,13 @@ no text moves, so concurrent typing ends up where its author put it.
 | `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
 
+**A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
+between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind
+the boundary of a block that was removed with the rest, where nothing shows it (#787). A binding that
+hears of such a change notes it, and `returnStrayText` deletes that boundary and what else lies between, as
+the join would have. The text is then where the join put it, and nothing is copied. `bindEditor`
+calls it when `canWrite` is set; replicas that do so at once delete the same items, and agree.
+
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text
 block goes into its neighbour's shared text while that has fewer than `textCapacity` segments

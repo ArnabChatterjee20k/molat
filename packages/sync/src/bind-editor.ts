@@ -36,8 +36,9 @@ const textOnlyOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "r
  * back, but changes listeners make in reply to it are, whatever actor they carry. This relies on
  * the editor telling listeners about changes in commit order, as `createEditor`'s editor does.
  *
- * With `canWrite`, it also has the editor repair tables. Repair ids come from the table's, so
- * replicas repairing the same doc at once write the same blocks and agree.
+ * With `canWrite`, it also has the editor repair tables, and gives back text that two changes at
+ * once left in a block that is gone. Repair ids come from the table's, so replicas repairing the
+ * same doc at once write the same blocks and agree.
  */
 export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe"> & Partial<Pick<Editor, "repairTables">>, options: EditorBindingOptions = {}): EditorBinding {
   const { onRemoteRefused, canWrite: canWriteAtFirst = false, ...bindingOptions } = options;
@@ -59,6 +60,7 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
       }
       if (result.ok) {
         remoteTransactions.add(result.value);
+        if (canWrite && !isDestroyed) binding.returnStrayText();
         if (!result.value.ops.every((op) => textOnlyOps.has(op.type))) repairTables();
         return;
       }
