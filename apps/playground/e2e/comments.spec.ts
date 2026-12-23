@@ -489,3 +489,45 @@ test("the focus on a thread in Ana's panel stays there while Ben answers it, and
   await page.keyboard.press("Enter");
   await expect(page.getByRole("textbox", { name: "Reply" })).toBeFocused();
 });
+
+for (const width of [1280, 390]) {
+  test(`Ana deletes a thread with the keyboard and takes it back, and Ben's pane follows (${width} px wide)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await commentOnWelcome(page);
+    const markIn = (pane: string) => page.locator(`#pane-${pane} [data-block-id="title"] [data-comment-thread]`);
+    const items = (pane: string) => page.locator(`#pane-${pane}-panel .molat-comment-item`);
+    const popover = page.locator(".molat-comment-popover-content[data-open]");
+    await expect(items("b")).toHaveCount(1);
+
+    await selectInAna(page, "title", 3);
+    await expect(page.getByRole("textbox", { name: "Reply" })).toBeVisible();
+    // Into the reply box, then past Reply and Resolve to Delete.
+    for (let count = 0; count < 4; count++) await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(popover).toContainText("Comment thread deleted.");
+    const undo = popover.getByRole("button", { name: "Undo" });
+    await expect(undo).toBeFocused();
+    for (const pane of ["a", "b"]) {
+      await expect(markIn(pane)).toHaveCount(0);
+      await expect(items(pane)).toHaveCount(0);
+    }
+
+    // The undo shortcut takes back the delete, not the text.
+    await page.keyboard.press("ControlOrMeta+KeyZ");
+    await expect(page.getByRole("textbox", { name: "Reply" })).toBeFocused();
+    for (const pane of ["a", "b"]) {
+      await expect(markIn(pane)).toHaveText("Welcome");
+      await expect(items(pane)).toHaveCount(1);
+    }
+
+    // Deleted for good: Escape goes back to the text, and typing goes there.
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(undo).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(undo).toBeHidden();
+    await page.keyboard.type("X");
+    await expect(page.locator('#pane-b [data-block-id="title"]')).toContainText("X");
+    await expect(markIn("a")).toHaveCount(0);
+  });
+}

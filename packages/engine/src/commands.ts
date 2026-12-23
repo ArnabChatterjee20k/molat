@@ -216,6 +216,8 @@ export interface CommandArgs {
   toggleHeaderColumn: TableCommandArgs;
   setColumnWidth: { readonly width: number | null; readonly cellId?: BlockId };
   toggleCaption: TableCommandArgs;
+  /** Makes the cell a table lacks at `row` and `column`, counted from 0 as in `tableGrid`, and puts the caret in it. */
+  insertCell: { readonly tableId: BlockId; readonly row: number; readonly column: number };
   undo: undefined;
   redo: undefined;
 }
