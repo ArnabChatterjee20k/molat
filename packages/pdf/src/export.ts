@@ -58,7 +58,8 @@ export interface PdfExportOptions {
    * Returns a picture (PNG or JPEG) of an emoji, which is copied and searched as the emoji it is. Square ones fit best; they
    * are drawn a little higher than the text. The default, `drawEmoji`, uses the device's own emoji font in a browser or
    * worker. Elsewhere pass one that reads your own pictures, or an emoji font with outlines as `fonts.fallback`. For an
-   * emoji it returns null for, the fonts are tried; without a glyph they draw "?" or a box.
+   * emoji it returns null for, the fonts are tried; without a glyph they draw "?" or a box. So are those past `maxEmoji`
+   * or `emojiTimeoutMs`.
    */
   readonly loadEmoji?: LoadEmoji;
   /**

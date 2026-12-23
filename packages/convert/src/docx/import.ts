@@ -1254,15 +1254,17 @@ function collectContentControl(sdt: XmlElement, ctx: ReadContext, quoteDepth: nu
   const content = (firstChild(sdt, "w:sdtContent")?.children ?? []).filter(isElement);
   const itemLevel = new RegExp(`^${blockquoteTag}:([0-8])$`).exec(tag)?.[1];
   if (tag === blockquoteTag || itemLevel !== undefined) {
-    // Word leaves the control empty when all in it goes.
-    if (content.length > 0) lines.push({ block: { id: ctx.createId(), type: "blockquote", children: readBody(content, ctx, quoteDepth + 1) }, role: "block", ...(itemLevel !== undefined ? { itemLevel: Number(itemLevel) } : {}) });
+    const children = readBody(content, ctx, quoteDepth + 1);
+    // Word leaves the control empty when all in it goes, and so the ones in it.
+    if (children.length > 0) lines.push({ block: { id: ctx.createId(), type: "blockquote", children }, role: "block", ...(itemLevel !== undefined ? { itemLevel: Number(itemLevel) } : {}) });
     return;
   }
   const callout = new RegExp(`^${calloutTag}(?::([a-z]+))?(?::([0-8]))?$`).exec(tag);
-  if (callout) {
-    if (content.length === 0) return;
+  // All in a callout is written with its border. Text that joined a line before it looks as that line does, and is no callout.
+  if (callout && (content[0]?.name !== "w:p" || hasBorder(firstChild(content[0], "w:pPr"), "w:left"))) {
     const tone = isCalloutTone(callout[1]) ? callout[1] : "note";
     const children = readBody(content, ctx, quoteDepth + 1);
+    if (children.length === 0) return;
     // The line that names the tone is not one of its blocks, unless it was changed to say something else.
     const [label] = children;
     const isUncommented = (inline: Inline) => !inline.marks?.some((mark) => mark.type === COMMENT_MARK);

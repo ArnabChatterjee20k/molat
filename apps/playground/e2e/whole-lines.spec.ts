@@ -108,14 +108,84 @@ test("a copy after a triple click leaves the next line as it is for what is type
   await expect.poll(() => outline(page)).toEqual(["paragraph New", "paragraph Three"]);
 });
 
-test("/table and Enter offer a table's size, not a table of contents", async ({ page, inputMode }) => {
+test("the words for a table and for columns find those first", async ({ page, inputMode }) => {
   await openWith(page, inputMode, [line("a1", "")]);
   await block(page, "a1").click();
+  const found = page.locator("ui-trigger-menu-item[data-highlighted]:visible");
+  for (const [words, value] of [["tab", "table"], ["table", "table"], ["col", "toggle"], ["colu", "columns-2"], ["columns", "columns-2"], ["contents", "table_of_contents"], ["table of", null]] as const) {
+    await page.keyboard.type(`/${words}`);
+    if (value) await expect(found, words).toHaveAttribute("value", value);
+    await page.keyboard.press("Escape");
+    for (let press = 0; press <= words.length; press++) await page.keyboard.press("Backspace");
+  }
   await page.keyboard.type("/table");
-  await expect(page.locator("ui-trigger-menu-item[data-highlighted]:visible")).toHaveAttribute("value", "table");
+  await expect(found).toHaveAttribute("value", "table");
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
   await expect(page.locator("#pane-a table")).toHaveCount(1);
+});
+
+test("what is selected after a triple click by other means is taken as it is", async ({ page, inputMode }) => {
+  const three = [line("a1", "One"), line("a2", "Two"), line("a3", "Three")];
+  const joined = ["paragraph One", "paragraph TwoThree"];
+  const pressAll = async (keys: readonly string[]) => {
+    for (const key of keys) await page.keyboard.press(key);
+  };
+  const ways: Record<string, readonly [act: () => Promise<void>, expected: readonly string[]]> = {
+    // The browser's selection ends in the second line, so End and Home go to that line's.
+    "End, Shift+Right": [() => pressAll(["End", "Shift+ArrowRight"]), joined],
+    "Right, End, Shift+Right": [() => pressAll(["ArrowRight", "End", "Shift+ArrowRight"]), joined],
+    "Home, Shift+Down": [() => pressAll(["Home", "Shift+ArrowDown"]), ["paragraph One", "paragraph Three"]],
+    "a new title, then Shift+Right": [async () => {
+      await page.keyboard.type("New");
+      await pressAll(["Shift+ArrowRight"]);
+    }, ["paragraph NewTwo", "paragraph Three"]],
+    "select all": [() => pressAll(["ControlOrMeta+a"]), ["paragraph "]],
+    "a selection the page sets": [() => page.evaluate(() => {
+      const editor = window.molatDemo.a;
+      editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "a2", offset: 3 }, head: { blockId: "a3", offset: 0 } }, addToHistory: false });
+    }), joined],
+    "the same lines, set by the page": [() => page.evaluate(() => {
+      const editor = window.molatDemo.a;
+      editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "a1", offset: 0 }, head: { blockId: "a2", offset: 0 } }, addToHistory: false });
+    }), ["paragraph Two", "paragraph Three"]],
+    "a right click on it": [async () => {
+      await block(page, "a1").click({ button: "right", position: { x: 10, y: 10 } });
+      await page.keyboard.press("Escape");
+    }, ["paragraph ", "paragraph Two", "paragraph Three"]],
+  };
+  for (const [way, [act, expected]] of Object.entries(ways)) {
+    await openWith(page, inputMode, three);
+    await block(page, "a1").click({ clickCount: 3, position: { x: 10, y: 10 } });
+    await act();
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => outline(page), way).toEqual(expected);
+  }
+});
+
+test("a match found after a triple click is replaced as found", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [line("a1", "One"), line("a2", "Two"), line("a3", "Three")]);
+  await block(page, "a1").click({ clickCount: 3 });
+  await page.keyboard.press("ControlOrMeta+f");
+  await page.keyboard.type("Thr");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => getSelection()!.toString())).toBe("Thr");
+  await page.keyboard.type("X");
+  await expect.poll(() => outline(page)).toEqual(["paragraph One", "paragraph Two", "paragraph Xee"]);
+});
+
+test("a triple-clicked line can be dropped on the line above it", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, [line("a0", "Zero"), line("a1", "One"), line("a2", "Two"), line("a3", "Three")]);
+  await block(page, "a2").click({ clickCount: 3, position: { x: 10, y: 10 } });
+  await page.waitForTimeout(300);
+  const [from, to] = [(await block(page, "a2").boundingBox())!, (await block(page, "a1").boundingBox())!];
+  await page.mouse.move(from.x + 10, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 14, from.y + from.height / 2 - 6, { steps: 3 });
+  await page.mouse.move(to.x + 2, to.y + to.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await outline(page)).filter((text) => text !== "paragraph ")).toEqual(["paragraph Zero", "paragraph Two", "paragraph One", "paragraph Three"]);
 });
 
 test("typing after a triple click in a table or column changes that cell or column only", async ({ page, inputMode }) => {

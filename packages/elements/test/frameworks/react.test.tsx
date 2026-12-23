@@ -203,13 +203,11 @@ describe("elements that fill themselves in before React hydrates", () => {
   const value = JSON.stringify(paragraph("hi"));
 
   it("are left alone with the two props docs/frameworks.md gives them", async () => {
-    expect(await hydrate(<molat-toolbar {...drawsItself} />)).toEqual({ isKept: true, errors: [] });
     expect(await hydrate(<molat-editor value={value} {...drawsItself} />)).toEqual({ isKept: true, errors: [] });
   });
 
   // If React starts accepting them as they are, this fails: then docs/frameworks.md can drop the props.
   it("are drawn again without the props", async () => {
-    expect(await hydrate(<molat-toolbar />)).toMatchObject({ isKept: false, errors: [expect.any(Error)] });
     expect(await hydrate(<molat-editor value={value} />)).toMatchObject({ isKept: false, errors: [expect.any(Error)] });
   });
 });

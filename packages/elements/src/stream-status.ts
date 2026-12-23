@@ -14,6 +14,7 @@ const SHOWN_PENDING_LENGTH = 400;
  */
 export class MolatStreamStatus extends EditorElement {
   protected static override readonly earlyProperties: readonly string[] = ["controller", "session"];
+  protected static override readonly needsController = false;
 
   #session: StreamSession | null = null;
   #unsubscribe: (() => void) | null = null;
@@ -37,11 +38,13 @@ export class MolatStreamStatus extends EditorElement {
     this.#session = session;
     this.#cancelError = null;
     this.#unsubscribe = session?.subscribe(() => this.#render()) ?? null;
+    if (session && this.isConnected) this.fillIn();
     this.#render();
   }
 
   override connectedCallback(): void {
     super.connectedCallback();
+    if (this.#session) this.fillIn();
     document.addEventListener("keydown", this.#onKeydown);
   }
 

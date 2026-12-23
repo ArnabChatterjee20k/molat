@@ -316,7 +316,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   readonly #customBlocks: readonly BlockDefinition[];
   /** Set from a mouse press until the browser has moved the focus and the caret for it. */
   #pressTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Whether the last press was a triple click, which selects whole lines. */
+  /** Whether what is selected is what a triple click left, which is whole lines: until a key, an edit or the page selects something else. */
   #hasPressedLines = false;
   /** The block of text the last press was in, when it was the second or third of a double or triple click. */
   #pressedAgain: BlockId | null = null;
@@ -637,6 +637,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   }
 
   #onChange(change: EditorChange): void {
+    // Reading what the browser selected leaves the two the same.
+    if (this.#hasPressedLines && (!change.docChanged || this.#isOwn(change))) {
+      const read = this.mapping.selectionFromDOM();
+      this.#hasPressedLines = read !== null && sameSelection(read, this.controller.selection);
+    }
     for (const op of change.transaction.ops) {
       const selection = this.#dragged && mapSelection(this.#dragged.selection, { op });
       this.#dragged = this.#dragged && selection && { ...this.#dragged, selection };
@@ -747,13 +752,15 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     return { ...selection, head: { blockId: last.id, offset: blockText(last).length } };
   }
 
-  /** Runs `take`, a copy or cut, on all the browser selected: after a triple click, with the break after the line. */
+  /** Runs `take`, a copy, cut or drag, on all the browser selected: after a triple click, with the break after the line. */
   #withLineBreak(take: () => void): void {
+    const { doc } = this.controller;
     const hadPressedLines = this.#hasPressedLines;
     this.#hasPressedLines = false;
     take();
-    this.#hasPressedLines = hadPressedLines;
-    if (hadPressedLines) this.readDOMSelection();
+    if (!hadPressedLines || this.controller.doc !== doc) return;
+    this.#hasPressedLines = true;
+    this.readDOMSelection();
   }
 
   setSelection(selection: Selection): void {
@@ -837,7 +844,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     this.#pressTimer = undefined;
     this.#pressedAgain = null;
     this.#isKeyMovingCaret = false;
-    this.#hasPressedLines = event.detail > 2;
+    // The other buttons leave what is selected.
+    if (event.button === 0) this.#hasPressedLines = event.detail > 2;
     // The browser moves the focus and the caret before it runs a timer. A press that placed no caret leaves the selection as it was.
     // With Shift held, the press extends the selection that was there, so that one has to be back first.
     if (!event.shiftKey) {
@@ -1671,6 +1679,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     // Later, it would take what this key selects for what the press left.
     this.#finishPress();
     this.#isKeyMovingCaret = event.key in LEAVING_KEYS;
+    if (this.#isKeyMovingCaret) this.#hasPressedLines = false;
     // Before the browser acts on this key: from a caret it left on a divider, it would type nothing.
     if (this.#finishLeaving) this.readDOMSelection();
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
@@ -1786,9 +1795,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     if (this.isComposing || this.#isFromCustomElement(event) || !event.dataTransfer) return;
     const selected = this.#selectedRange();
     if (!selected || !(event.target instanceof Node) || event.target.nodeType !== Node.TEXT_NODE || !selected.range.intersectsNode(event.target)) return;
-    this.readDOMSelection();
-    this.#dragged = { selection: this.controller.selection, key: Math.random().toString(36) };
-    this.#putCopy(selected, event.dataTransfer);
+    // Not put in the model: a menu that follows the selection would open again, over where this is dropped.
+    const selection = this.mapping.selectionFromDOM() ?? this.controller.selection;
+    this.#dragged = { selection, key: Math.random().toString(36) };
+    this.#putCopy(selected, event.dataTransfer, selection);
     event.dataTransfer.setData(DRAG_TYPE, this.#dragged.key);
   }
 
@@ -1852,7 +1862,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
    * Puts the selection, `range` in the DOM, in `data` as HTML, plain text and the blocks themselves. Null when it
    * can't be had as blocks, without those in `leftOut`: part of a table, or a read-only selection that runs on into the page around the editor.
    */
-  #putCopy({ range, leftOut, before, breaks }: ReturnType<typeof withoutTouchedBlocks>, data: DataTransfer): string | null {
+  #putCopy({ range, leftOut, before, breaks }: ReturnType<typeof withoutTouchedBlocks>, data: DataTransfer, selection = this.controller.selection): string | null {
     const content = breaks ? breaksIn(this.root.ownerDocument, breaks) : this.#contentOf(this.#selectedCells() ?? range, before);
     resolveAddresses(content, this.root.ownerDocument.baseURI);
     const isInside = this.root.contains(range.commonAncestorContainer);
@@ -1860,7 +1870,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const text = isInside ? null : this.root.ownerDocument.getSelection()!.toString();
     data.setData("text/plain", text === null || lettersIn(text) < lettersIn(shownTextOf(content)) ? plainTextOf(content) : text);
     data.setData("text/html", htmlOf(content));
-    const { doc, selection, schema } = this.controller;
+    const { doc, schema } = this.controller;
     const blocks = schema && isInside ? copiedBlocks(doc, selection, schema, leftOut.map((block) => block.getAttribute(BLOCK_ATTR)!)) : null;
     const written = blocks && writeBlocks(blocks, this.root.ownerDocument.baseURI);
     if (written) data.setData(BLOCKS_TYPE, written);

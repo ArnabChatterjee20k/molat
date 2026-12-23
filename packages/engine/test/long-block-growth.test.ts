@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
 import type { Actor, EditorState, Inline, Operation, Result } from "../src/index.ts";
 
-const { applyTransaction, createState, redo, undo } = await loadCounted(() => import("../src/index.ts"));
+const { applyTransaction, blockHash, createState, redo, runAgentEdit, undo } = await loadCounted(() => import("../src/index.ts"));
 
 const user: Actor = { kind: "user", id: "u1" };
 const word = "wordab";
@@ -83,4 +83,30 @@ describe("many edits to one long block in one transaction", () => {
       }
     });
   }
+});
+
+describe("many suggested removals in one long block in one edit", () => {
+  // Every removal strikes a plain stretch and takes out the agent's own insertion beside it.
+  const agent = { kind: "agent", id: "writer" } as const;
+  const removeAll = (count: number) => {
+    const content = Array.from({ length: count }, (_, i): Inline[] => [{ text: "ab" }, { text: "cd", marks: [{ type: "insertion", attrs: { suggestion: `s${i}`, author: agent } }] }]).flat();
+    const state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content }] } });
+    const expectedBlocks = { p: blockHash(state.doc.blocks[0]!) };
+    // The text before each removal has lost the two characters of every insertion taken out so far.
+    const ops = Array.from({ length: count }, (_, i): Operation => ({ type: "remove_inline", blockId: "p", offset: 2 * i, length: 4 }));
+    return () => {
+      const { doc } = must(runAgentEdit(state, { kind: "patch", ops, suggest: true, expectedBlocks }, agent));
+      const left = doc.blocks[0]!.content!;
+      expect(left).toHaveLength(count);
+      expect(left.every((inline) => "text" in inline && inline.text === "ab" && inline.marks?.[0]?.type === "deletion")).toBe(true);
+    };
+  };
+
+  it("take work that grows linearly", () => {
+    const [small, large] = [removeAll(100), removeAll(800)];
+    const growth = measureGrowth(small, large);
+    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+    const [before, after] = [countCopied(small), countCopied(large)];
+    expect(after / before, `${after} inlines copied for 800 removals, ${before} for 100`).toBeLessThan(LINEAR_LIMIT);
+  });
 });

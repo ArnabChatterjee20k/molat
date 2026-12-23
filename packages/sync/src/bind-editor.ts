@@ -84,9 +84,10 @@ export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "su
         if (canWrite && !isDestroyed) {
           const moved = binding.takeMovedText();
           if (before && moved.length > 0) editor.keepMovedText?.(before, moved);
-          binding.returnStrayText();
         }
         repairAfter(result.value);
+        // Last: the editor hears of this one only later, and must not edit in between.
+        if (canWrite && !isDestroyed) binding.returnStrayText();
         return;
       }
       if (!onRemoteRefused) throw new Error(`The editor refused a remote transaction (${result.error.code}): ${result.error.message}`);

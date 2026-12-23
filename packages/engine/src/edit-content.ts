@@ -59,6 +59,11 @@ export function lengthOf(view: DocView, block: Block): number {
   return placeIn(view, block.content!).length;
 }
 
+/** The inlines that [from, to) is in, whole, and the offset the first one starts at. To look at before the next operation only. */
+export function inlinesAcross(view: DocView, block: Block, from: number, to: number): { readonly start: number; readonly inlines: readonly Inline[] } {
+  return stretchOf(view, block.content!, from, to);
+}
+
 /** The inlines covering [from, to), cut at the edges. Not normalized. */
 export function contentBetween(view: DocView, block: Block, from: number, to: number): Inline[] {
   const { start, inlines } = stretchOf(view, block.content!, from, to);
