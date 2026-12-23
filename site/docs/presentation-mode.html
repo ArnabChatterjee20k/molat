@@ -95,7 +95,7 @@ const slides = toSlides(doc, { headingLevel: 1, splitOnRule: true, notesType: &q
 <div class="code-head"><span class="code-label">present.ts</span><button type="button" class="copy-button" data-copy-target="code-28" data-js-only hidden>Copy</button></div>
 <pre id="code-28">import &quot;@molat/elements&quot;;
 
-const deck = document.querySelector(&quot;molat-presentation&quot;);
+const deck = document.querySelector(&quot;molat-presentation&quot;)!;
 deck.controller = editor;   <span class="c">// any EditorController, such as createEditor's</span>
 deck.open();</pre>
 </div>

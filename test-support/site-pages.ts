@@ -79,6 +79,34 @@ export function textOf(page: Page, id: string): string | undefined {
   return decodeText(page.html.slice(tag.end, close).replace(/<[^>]*>/g, ""));
 }
 
+export interface TableCell {
+  readonly label: string | undefined;
+  /** The text of its column's header, or undefined when the cell is past the last column. */
+  readonly header: string | undefined;
+}
+
+/** The `<td>` cells of the page's tables in a `.table-wrap`, each with the header of its column. */
+export function tableCells(page: Page): TableCell[] {
+  const cells: TableCell[] = [];
+  let headers: string[] = [];
+  let isInHead = false;
+  let isWrapped = false;
+  let column = 0;
+  for (const [index, { name, attrs, end }] of page.tags.entries()) {
+    if (name === "table") {
+      headers = [];
+      isWrapped = page.tags[index - 1]?.attrs.get("class") === "table-wrap";
+    }
+    if (!isWrapped) continue;
+    if (name === "thead" || name === "tbody") isInHead = name === "thead";
+    else if (name === "tr") column = 0;
+    else if (name === "th" && isInHead) headers.push(decodeText(page.html.slice(end, page.html.indexOf("</th>", end)).replace(/<[^>]*>/g, "")).trim());
+    else if (name === "th") column++;
+    else if (name === "td") cells.push({ label: attrs.get("data-label"), header: headers[column++] });
+  }
+  return cells;
+}
+
 /** Every file under `dir`, as paths relative to it with "/" separators. */
 export function filesUnder(dir: string, prefix = ""): string[] {
   const found: string[] = [];
