@@ -12,6 +12,7 @@ import {
   type ClearMessage,
   type UpdateRecord,
 } from "./local-store.ts";
+import { leaveText, removeLeftText, textsLeft } from "./left-text.ts";
 import { detectPlatform } from "./platform.ts";
 
 export interface UnsavedText {
@@ -91,7 +92,9 @@ export class UnsavedTextStore {
       const release = await this.hold(key);
       if (!release) continue;
       // Read once it is held: whoever held it before may have saved and dropped it.
-      const taken = await this.readKept(key, read).catch(() => null);
+      const taken = await this.storeLeft(key)
+        .then(() => this.readKept(key, read))
+        .catch(() => null);
       if (taken === null) {
         await release();
         continue;
@@ -107,7 +110,8 @@ export class UnsavedTextStore {
 
   /**
    * Replaces the text kept before. Resolves false when a later call took its place. `isPageLeaving` writes at once,
-   * without checking first that the text wasn't cleared: a page that goes away gets no answers any more.
+   * without checking first that the text wasn't cleared, and to localStorage too: a page that goes away gets no
+   * answers any more, and its write to IndexedDB is often dropped.
    */
   async keep({ text, draftId }: UnsavedText, isPageLeaving = false): Promise<boolean> {
     const turn = ++this.turn;
@@ -121,11 +125,12 @@ export class UnsavedTextStore {
     if (this.isCleared) throw new LocalStoreError("cleared", "the local copy was cleared");
     if (turn !== this.turn) return false;
     this.isWritten = true;
-    await this.write((updates) => {
-      const record: UpdateRecord = { documentId: unsavedTextId(this.documentId), iv: null, bytes: encode(text), isSaved: false, ...(draftId === null ? {} : { draftId }) };
-      updates.put(record, this.key);
-    });
-    this.isStored = this.isStored || turn === this.turn;
+    if (isPageLeaving) leaveText(this.options.databaseName, { key: this.key, documentId: this.documentId, draftId, text });
+    await this.put(this.key, this.documentId, { text, draftId });
+    if (turn === this.turn) {
+      this.isStored = true;
+      removeLeftText(this.options.databaseName, this.key);
+    }
     return true;
   }
 
@@ -135,6 +140,7 @@ export class UnsavedTextStore {
     this.isStored = false;
     if (!this.isWritten) return;
     this.isWritten = false;
+    removeLeftText(this.options.databaseName, this.key);
     await this.write((updates) => void updates.delete(this.key));
   }
 
@@ -160,7 +166,23 @@ export class UnsavedTextStore {
         cursor.continue();
       };
     });
+    for (const left of textsLeft(this.options.databaseName)) {
+      if ((left.documentId === this.documentId || left.draftId === this.documentId) && !keys.includes(left.key)) keys.push(left.key);
+    }
     return keys.sort((left, right) => indexedDB.cmp(left, right));
+  }
+
+  /** Moves what its page wrote while it went away over the record it had. */
+  private async storeLeft(key: IDBValidKey): Promise<void> {
+    const left = textsLeft(this.options.databaseName).find((each) => each.key === key);
+    if (!left) return;
+    await this.put(key, left.documentId, left);
+    removeLeftText(this.options.databaseName, key);
+  }
+
+  private put(key: IDBValidKey, documentId: string, { text, draftId }: UnsavedText): Promise<void> {
+    const record: UpdateRecord = { documentId: unsavedTextId(documentId), iv: null, bytes: encode(text), isSaved: false, ...(draftId === null ? {} : { draftId }) };
+    return this.write((updates) => void updates.put(record, key));
   }
 
   private async readKept<T>(key: IDBValidKey, read: (kept: UnsavedText) => T | null): Promise<T | null> {

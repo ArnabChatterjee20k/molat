@@ -112,11 +112,12 @@ When someone else saved first, their version stays, and this one is kept as a ne
 
 While someone types, the edits that aren't saved yet are also written to this browser, at most once a second and when the page is hidden. After a reload, a crash or a failed `close()`, they come back when the document is opened again, and are saved then. If someone else saved the document meanwhile, the edits become a draft like after any other conflict.
 
+- **What can be lost.** A reload or a closed tab loses nothing, unless the document is too big for `localStorage` (about 5 million characters). A crash can lose the last second of typing, and more in a document so big that writing it takes over 50 ms: up to 20 times as long as a write takes.
 - **After a conflict**, open the document they were typed in, not only the draft: the edits come back with `opened.conflict` set and are saved to the draft. Opening the draft itself brings them back too.
 - **Two tabs** of one document each keep their own edits. A tab never shows or deletes the edits of another one that is still open. If several tabs crashed, each time the document is opened it brings back the edits of one of them.
 - **They are deleted** once a save succeeds, and by `opened.discard()`.
 - **Only over HTTPS** (or on localhost): on other pages the browser has no Web Locks to tell open tabs from closed ones, so there the edits are kept by `close()` only.
-- **Sign-out.** They are in the same database as a realtime copy (`molat-user-<actor id>`). Delete them with `clearLocalCopy("all", { databaseName })`, or with `{ documentId }` for one document, as [for realtime](#realtime). A document that is still open keeps nothing in this browser after that.
+- **Sign-out.** They are in the same database as a realtime copy (`molat-user-<actor id>`). Delete them with `clearLocalCopy("all", { databaseName })`, or with `{ documentId }` for one document, as [for realtime](#realtime). It also deletes what a page left in `localStorage` while it was going away, which deleting the database yourself doesn't. A document that is still open keeps nothing in this browser after that.
 
 ## No server
 

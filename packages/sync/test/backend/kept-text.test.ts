@@ -138,6 +138,50 @@ it("keeps the last keystroke when the page is hidden", async () => {
   expect(textOf((await open()).editor.doc)).toBe("last !");
 });
 
+/** As Chrome often does for a page that is unloading: its writes to IndexedDB are asked for and dropped. */
+async function leaveWithoutIndexedDB(): Promise<void> {
+  const { put } = IDBObjectStore.prototype;
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const dropped = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...record) {
+    const request = put.apply(this, record);
+    this.transaction.abort();
+    return request;
+  });
+  pages.leave();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(dropped).toHaveBeenCalled();
+  dropped.mockRestore();
+}
+
+it("a page that goes away keeps its last keystroke when the browser drops its IndexedDB write", async () => {
+  const { open, stored } = await setUp();
+  const opened = await open({ save: offline });
+  type(opened.editor, "older ");
+  await vi.advanceTimersByTimeAsync(1500);
+  type(opened.editor, "last ");
+  await leaveWithoutIndexedDB();
+
+  const again = await open();
+  expect(textOf(again.editor.doc)).toBe("last older !");
+  await again.save();
+  expect([await stored(), await keptHere(), pages.leftHere()]).toEqual(["last older !", [], []]);
+});
+
+it("clearLocalCopy also asks for and clears what a page left while it went away", async () => {
+  const { open } = await setUp();
+  type((await open({ save: offline })).editor, "last ");
+  await leaveWithoutIndexedDB();
+  for (const scope of ["all", { documentId: "doc" }] as const) {
+    await expect(clearLocalCopy(scope, { databaseName })).rejects.toMatchObject({ code: "pending-changes", documentIds: ["doc"] });
+  }
+  await clearLocalCopy({ documentId: "elsewhere" }, { databaseName, force: true });
+  await clearLocalCopy("all", { databaseName: "molat-user-grace", force: true });
+  expect(pages.leftHere()).toHaveLength(1);
+  await clearLocalCopy({ documentId: "doc" }, { databaseName, force: true });
+  expect(pages.leftHere()).toEqual([]);
+  expect(textOf((await open()).editor.doc)).toBe("!");
+});
+
 it("leaves nothing behind once a save has succeeded, also when the page was hidden before", async () => {
   const { open } = await setUp();
   const opened = await open();
@@ -148,7 +192,7 @@ it("leaves nothing behind once a save has succeeded, also when the page was hidd
   expect(await keptHere()).toEqual([]);
   pages.hide();
   await opened.close();
-  expect(await keptHere()).toEqual([]);
+  expect([await keptHere(), pages.leftHere()]).toEqual([[], []]);
 });
 
 it("of two tabs, neither brings back or deletes the other's text", async () => {

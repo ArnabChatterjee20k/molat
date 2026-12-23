@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import type { RateLimit } from "./connection.ts";
+import { removeLeftText, textsLeft } from "./left-text.ts";
 import { batchUnderLimit, splitUnderLimit } from "./update-batches.ts";
 import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
 
@@ -572,6 +573,8 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
     new LocalStoreError("pending-changes", "the local copy has edits the server hasn't confirmed", {
       documentIds: [...pending].sort(),
     });
+  const left = textsLeft(databaseName).filter((text) => documentId === null || text.documentId === documentId);
+  if (!isForced) for (const text of left.slice(0, maxReportedDocuments)) pending.add(text.documentId);
   if (pending.size > 0) throw refuse();
   const db = await openDatabase(factory, databaseName);
   try {
@@ -612,6 +615,7 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
     db.close();
   }
   if (pending.size > 0) throw refuse();
+  for (const { key } of left) removeLeftText(databaseName, key);
   announce(databaseName, { type: "cleared", documentId });
 }
 
