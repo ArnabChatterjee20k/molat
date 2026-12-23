@@ -279,6 +279,35 @@ test("each in a row can be copied and pasted, and cut", async ({ page }) => {
   }
 });
 
+test("Shift+Delete cuts: what it takes out can be pasted", async ({ page }) => {
+  const has = (id: string) => page.evaluate((id) => window.molatDemo.b.doc.blocks.some((block) => block.id === id), id);
+  const count = (type: string) => page.evaluate((type) => {
+    const inside = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...inside(block.children ?? [])]);
+    return inside(window.molatDemo.b.doc.blocks).filter((block) => block.type === type).length;
+  }, type);
+  for (const [id, type] of [["photo", "image"], ["clip", "video_player"], ["sound", "audio_player"], ["list", "file_download"]] as const) {
+    await select(page, id);
+    await page.keyboard.press("Shift+Delete");
+    await expect.poll(() => has(id), id).toBe(false);
+    await caretAtEnd(page);
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect.poll(() => count(type), id).toBe(1);
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => has(id), id).toBe(true);
+  }
+  // Text too.
+  const text = (id: string) => page.evaluate((id) => (window.molatDemo.b.doc.blocks.find((block) => block.id === id)?.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""), id);
+  await caretAtEnd(page);
+  await page.keyboard.type("one two");
+  await page.keyboard.press("ControlOrMeta+Shift+ArrowLeft");
+  await page.keyboard.press("Shift+Delete");
+  await expect.poll(() => text("end")).toBe("one ");
+  await page.keyboard.press("ControlOrMeta+v");
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect.poll(() => text("end")).toBe("one twotwo");
+});
+
 for (const key of ["Backspace", "Delete"]) {
   test(`${key} takes out each in a row, and the caret never goes to the start of the document`, async ({ page }) => {
     const has = (id: string) => page.evaluate((id) => window.molatDemo.b.doc.blocks.some((block) => block.id === id), id);

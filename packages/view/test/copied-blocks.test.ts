@@ -32,6 +32,13 @@ describe("blocks read from the clipboard", () => {
     expect(read([linked("two")], "javascript:alert(1)")).toEqual([linked("two")]);
   });
 
+  it("treat a video, a sound and a file as an image", () => {
+    const media = (src: string): Block[] => ["video_player", "audio_player", "file_download"].map((type) => ({ id: type, type, attrs: { src, name: "N" } }));
+    expect(read([p("a", "x"), ...media("javascript:alert(1)"), ...media("data:text/html,x")])).toEqual([p("a", "x")]);
+    expect(read(media("/a.mp4"), "https://other.example/docs/one")).toEqual(media("https://other.example/a.mp4"));
+    expect(read(media("/a.mp4"))).toEqual(media("/a.mp4"));
+  });
+
   it("are null when they can't be read as blocks", () => {
     const deep = (levels: number): Block => (levels === 0 ? p("a", "x") : { id: `q${levels}`, type: "blockquote", children: [deep(levels - 1)] });
     for (const blocks of [[], {}, null, [1], [null], [[]], [{ ...p("a", ""), content: [1] }], [deep(40)], Array(30_001).fill(p("a", "x"))]) expect(read(blocks)).toBeNull();

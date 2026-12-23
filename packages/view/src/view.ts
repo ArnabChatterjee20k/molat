@@ -1460,6 +1460,8 @@ class View implements EditorView, InputHost, TaskBoxHost, ContentsHost {
   /** Backspace or Delete on selected blocks. With contenteditable, Chrome sends no input for a key where no text is beside them. */
   #deleteBlocks(event: KeyboardEvent): boolean {
     if (this.#editContext || this.#isReadOnly || (event.key !== "Backspace" && event.key !== "Delete")) return false;
+    // Another key for Cut outside a Mac: the browser sends a cut event, which copies them first.
+    if (event.key === "Delete" && event.shiftKey && !this.#isApple) return false;
     this.readDOMSelection();
     if (this.controller.selection.kind !== "blocks") return false;
     event.preventDefault();
