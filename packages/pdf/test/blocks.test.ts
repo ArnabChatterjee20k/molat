@@ -274,6 +274,18 @@ describe("images", () => {
     expect(pageContents(wide)[0]!).toMatch(/q 451\.28 0 0 225\.64 72 /);
   });
 
+  it("puts an image at its place in the column, with its caption under it", async () => {
+    const placed = (attrs: Record<string, string>): Block => {
+      const block = image(pngUrl, "Hills", 200, 100);
+      return { ...block, attrs: { ...block.attrs, ...attrs } };
+    };
+    // 200 px is 150 pt, in a column 451.28 pt wide that starts at 72.
+    const lefts = await Promise.all(["left", "center", "right", "wide"].map(async (align) => Number(/q 150 0 0 75 ([\d.]+) /.exec(pageContents(await exportPdf(doc(placed({ align })), { margins: 72 }))[0]!)?.[1])));
+    expect(lefts).toEqual([72, expect.closeTo(222.64, 1), expect.closeTo(373.28, 1), 72]);
+    const read = await readPdf(await exportPdf(doc(placed({ caption: "A low sun" }), p(text("after")))));
+    expect(JSON.stringify(read)).toMatch(/A low sun.*after/);
+  });
+
   it("passes JPEG through, loads sources with loadImage, and draws a reported placeholder for what can't be drawn", async () => {
     const loaded: string[] = [];
     const skipped: SkippedImage[] = [];
