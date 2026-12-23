@@ -41,6 +41,7 @@ const PASTE_NOTICES = {
   text: "What you pasted is too large or complex to keep its formatting, so it was pasted as plain text. To keep the formatting, undo and paste it in smaller parts.",
   nothing: "What you copied is too large to paste at once. Paste it in smaller parts.",
 } as const;
+
 /** Shown below the text box while the document holds content the schema doesn't know. */
 const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
 
