@@ -29,8 +29,8 @@ export interface EditorBindingOptions extends Omit<BindingOptions, "onRemoteTran
 
 export interface EditorBinding extends YDocBinding {
   /**
-   * Call when this user's role changes. From false on, no table repair is written to the Y.Doc; true
-   * repairs what needs it at once. It doesn't stop the user's own edits: the host makes the editor read-only.
+   * Call when this user's role changes. From false on, no table repair is written to the Y.Doc; after
+   * true, what needs it is repaired as described at `canWrite`. It doesn't stop the user's own edits: the host makes the editor read-only.
    */
   setCanWrite(canWrite: boolean): void;
 }
