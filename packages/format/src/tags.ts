@@ -61,7 +61,7 @@ export const markTags: Readonly<Record<string, string>> = {
   code: "code",
 };
 
-const tagMarks: Readonly<Record<string, string>> = {
+export const tagMarks: Readonly<Record<string, string>> = {
   b: "bold",
   strong: "bold",
   i: "italic",

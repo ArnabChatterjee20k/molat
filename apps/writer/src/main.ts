@@ -7,7 +7,7 @@ import type { Actor, Block, BlockId, Doc, Editor, Point, Result } from "@molat/e
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
 import type { InputMode } from "@molat/view";
 import { caretAfter, endOfBlock } from "./agent-caret.ts";
-import { createAgentText } from "./agent-text.ts";
+import { agentWordsAfterConversion, createAgentText } from "./agent-text.ts";
 import { mountActionMenu } from "./action-menu.ts";
 import { blocksToConvert, maxConversionChars, readConvertedBlock, suggestConversion, type ConvertedType } from "./block-conversion.ts";
 import { maxDocumentFileBytes, readOpenedDocument } from "./opened-document.ts";
@@ -249,7 +249,7 @@ removePartialButton.addEventListener("click", () => {
   const removed = session.cancel();
   // The button hides itself: focus goes back to the text.
   element.view?.focus();
-  say(removed.ok ? "Removed what the agent wrote." : removed.error.message);
+  say(!removed.ok ? removed.error.message : session.keptBlockIds.length > 0 ? "Removed what the agent wrote, except what you changed." : "Removed what the agent wrote.");
 });
 document.addEventListener("keydown", (event) => {
   // An Escape that a menu used, or that closes the skills popover, is already used.
@@ -274,6 +274,9 @@ function placeToStart(at: StreamPlace): Point | null {
   return block ? endOfBlock(block) : null;
 }
 
+/** A cancelled answer leaves the paragraphs the person changed, with their words in them. */
+const cancelledMessage = (session: StreamSession): string => (session.keptBlockIds.length > 0 ? "Cancelled. What you changed in the agent's text is still here." : "Cancelled.");
+
 async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "learn" }>, at: StreamPlace, mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
   const actor = agentActor(model);
   const on = skills.active();
@@ -290,7 +293,7 @@ async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "le
   let message = "";
   try {
     const result = await session.consume(model.run({ ...task, skills: on }, abort.signal), abort.signal);
-    if (session.state === "cancelled" || abort.signal.aborted) message = "Cancelled.";
+    if (session.state === "cancelled" || abort.signal.aborted) message = cancelledMessage(session);
     else if (result.ok) message = `${mode === "direct" ? "Done." : "Suggested. Accept or reject it in the panel."}${skillNote(on)}`;
     else {
       message = result.error.message;
@@ -301,7 +304,7 @@ async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "le
       }
     }
   } catch (error) {
-    message = messageForFailure(error, abort.signal.aborted);
+    message = session.state === "cancelled" ? cancelledMessage(session) : messageForFailure(error, abort.signal.aborted);
   } finally {
     stopWatching();
     end(message);
@@ -421,6 +424,16 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
 }
 
 /** Suggests a list or a table in place of the blocks the selection is in, once the whole answer is there: half a table reads as nothing. */
+/** The words of a new list or table that were in the blocks it stands for are still whose they were. */
+function creditConversion(from: readonly BlockId[], suggestion: string): void {
+  const made = editor.doc.blocks.filter((block) => block.suggestion?.kind === "insert" && block.suggestion.suggestion === suggestion);
+  const source = from.flatMap((id) => findBlock(editor.doc, id) ?? []);
+  for (const [blockId, ranges] of agentWordsAfterConversion(source, made, agentText.in)) {
+    agentText.set(blockId, ranges);
+    kept.keepAgentText(blockId, ranges);
+  }
+}
+
 async function turnInto(to: ConvertedType): Promise<void> {
   if (active) return;
   const target = blocksToConvert(editor.doc, editor.selection, to);
@@ -437,6 +450,7 @@ async function turnInto(to: ConvertedType): Promise<void> {
     else {
       const block = readConvertedBlock(answer, to, editor.schema.spec);
       const suggested = block.ok ? suggestConversion(editor, target.value, block.value, actor) : block;
+      if (suggested.ok) creditConversion(target.value.blockIds, suggested.value);
       if (suggested.ok) await saveNote(suggested.value, askedFor(to === "list" ? "A list" : "A table", on)).catch(() => undefined);
       message = suggested.ok ? "Suggested. Accept or reject it in the panel." : suggested.error.message;
     }

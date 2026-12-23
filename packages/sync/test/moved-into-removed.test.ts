@@ -142,6 +142,43 @@ describe("a block moved into a container someone else removes at the same time",
   });
 });
 
+describe("a block moved into a list item that someone else no longer sees", () => {
+  it.each([0, 1, 2])("is still in the document when they themselves undo before they have all changes (change %i first)", (first) => {
+    const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+    const [ann, ben] = open(2, [p("x", "X"), quote("q", quote("i", p("a", "A")), quote("j", p("b", "B"), p("c", "C"))), p("z", "Z")]) as [Person, Person];
+    apply(ann, { type: "remove_block", blockId: "b" });
+    apply(ann, { type: "remove_block", blockId: "i" });
+    apply(ben, { type: "remove_block", blockId: "c" });
+    settle([ann]);
+    expect(apply(ben, { type: "move_block", blockId: "x", parentId: "j", index: 0 })).toBe(true);
+    ann.editor.run("undo");
+    receive(ben, ben.inbox.splice(first, 1)[0]!);
+    ben.editor.run("undo");
+    if (ben.editor.can("undo")) ben.editor.run("undo");
+    settle([ann, ben]);
+    expect(ann.editor.doc).toEqual(ben.editor.doc);
+    expect(ann.editor.doc).toEqual(readDoc(ann.ydoc, schema));
+    expect([...charactersIn(ann.editor.doc).keys()]).toContain("X");
+  });
+
+  it("is still in the document after they undo another removal in that list", () => {
+    const [ann, ben] = open(2, [p("x", "X"), { id: "L", type: "bullet_list", children: [item("i", p("a", "A")), item("j", p("b", "B"), p("c", "C"))] }, p("z", "Z")]) as [Person, Person];
+    apply(ann, { type: "remove_block", blockId: "b" });
+    apply(ann, { type: "remove_block", blockId: "i" });
+    apply(ben, { type: "remove_block", blockId: "c" });
+    settle([ann]);
+    // The two together left nothing in item j, so ann sees no list. Ben still sees b in it.
+    expect(shape(ann.editor.doc)).toEqual(["x", "z"]);
+    expect(apply(ben, { type: "move_block", blockId: "x", parentId: "j", index: 0 })).toBe(true);
+    expect(ann.editor.run("undo").ok).toBe(true);
+    expect(shape(ann.editor.doc)).toEqual(["x", { L: [{ i: ["a"] }] }, "z"]);
+    settle([ann, ben]);
+    expect(ann.editor.doc).toEqual(ben.editor.doc);
+    expect(ann.editor.doc).toEqual(readDoc(ann.ydoc, schema));
+    expect([...charactersIn(ann.editor.doc).keys()].sort()).toEqual(["A", "X", "Z"]);
+  });
+});
+
 // ---- Every way text goes missing ------------------------------------------------------------
 
 type Edit = "type" | "move in" | "move" | "insert" | "split" | "remove container" | "remove" | "column" | "row" | "undo" | "redo";
@@ -185,7 +222,7 @@ const mixedDocument = (): Block[] => [
 ];
 
 /** Why a character nobody removed is not shown. */
-type Cause = "put into a removed container" | "new block in a removed container" | "put into a container whose insertion was undone" | "typed into a block removed and brought back" | "typed into a removed block" | "undo or redo removed others' text" | "deleted from storage" | "hidden otherwise";
+type Cause = "put into a removed container" | "new block in a removed container" | "put into a container whose insertion was undone" | "typed into a block removed and brought back" | "typed into a removed block" | "in a block that went though nobody removed it" | "undo or redo removed others' text" | "deleted from storage" | "hidden otherwise";
 
 interface Outcome {
   readonly people: readonly Person[];
@@ -325,6 +362,7 @@ function play(count: number, steps: readonly Step[]): Outcome {
     }
     const block = stored.get(text);
     if (block === undefined) missing.set(text, "deleted from storage");
+    else if (!authors.has(text) && !isKept(block)) missing.set(text, "in a block that went though nobody removed it");
     else if (strays.has(text)) missing.set(text, "typed into a block removed and brought back");
     else if (!isKept(block)) missing.set(text, "typed into a removed block");
     else {
@@ -353,8 +391,25 @@ function expectNothingLost({ people, missing }: Outcome): void {
 const history = (people: number, kinds: readonly Edit[] = edits.map(({ edit }) => edit)): fc.Arbitrary<Step[]> => fc.array(stepOf(people, kinds), { minLength: 4, maxLength: 24 });
 
 describe("no history loses text nobody removed", () => {
+  /** What CI found, in the order it happened: some changes arrive before ones made earlier. */
+  const act = (who: number, edit: Edit, pick: number, to = 0): Step => ({ kind: "edit", who, edit, pick, to });
+  const deliver = (who: number, pick: number): Step => ({ kind: "deliver", who, pick, again: false });
+  const recorded: Step[] = [
+    act(0, "remove container", 191),
+    act(0, "move in", 273, 366),
+    act(0, "remove container", 82),
+    act(0, "type", 0),
+    act(1, "move in", 0, 407),
+    act(1, "remove container", 688),
+    deliver(1, 38),
+    deliver(0, 267),
+    act(1, "undo", 0),
+    act(0, "undo", 0),
+    deliver(0, 0),
+  ];
+
   it.each([2, 3])("%i people, with undo", (count) => {
-    fc.assert(fc.property(history(count), (steps) => expectNothingLost(play(count, steps))), { numRuns: propertyRuns() });
+    fc.assert(fc.property(history(count), (steps) => expectNothingLost(play(count, steps))), { numRuns: propertyRuns(), examples: count === 2 ? [[recorded]] : [] });
   }, 60_000);
 
   it.each([2, 3])("%i people without undo, and what someone removed stays removed", (count) => {

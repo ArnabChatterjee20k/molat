@@ -368,6 +368,16 @@ test("random documents with math and dollar signs keep them, with and without id
   }
 });
 
+test("what is inside formulas from a page isn't counted as text under the marks around them", () => {
+  const drawn = `<span class="mord">x</span>`.repeat(30);
+  const formula = `<span class="katex"><span class="katex-mathml"><math><semantics><mrow>${"<mi>x</mi>".repeat(30)}</mrow><annotation encoding="application/x-tex">x</annotation></semantics></math></span><span class="katex-html">${drawn}</span></span>`;
+  const marks = Array.from({ length: 40 }, (_, i) => `<span data-mark="m${i}">`).join("");
+  // Each formula is about 130 elements and pieces of text, and 4 elements the marks are copied for.
+  const read = fromHTML(`<p>${marks}${formula.repeat(150)}`, schema, { maxWork: 100_000 });
+  if (!read.ok) throw new Error(read.error.message);
+  expect(read.value.blocks[0]!.content).toHaveLength(150);
+});
+
 describe("hostile input", () => {
   const size = 300_000;
   // As much as a stream takes without a blank line; it refuses a longer piece without reading it.
