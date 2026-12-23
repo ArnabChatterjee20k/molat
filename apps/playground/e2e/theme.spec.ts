@@ -27,11 +27,12 @@ const dark: typeof light = {
 
 /** Opens the demo with its own `color-scheme` declaration replaced by `declared` (null: none), a chart in Ana's document and her slash menu open. */
 async function openDemo(page: Page, declared: string | null): Promise<void> {
+  const declaration = /color-scheme:\s?light dark;/;
   await page.route(/\/(\?.*)?$/, async (route) => {
     const response = await route.fetch();
     const html = await response.text();
-    expect(html).toContain("color-scheme: light dark;");
-    await route.fulfill({ response, body: html.replace("color-scheme: light dark;", declared === null ? "" : `color-scheme: ${declared};`) });
+    expect(html).toMatch(declaration);
+    await route.fulfill({ response, body: html.replace(declaration, declared === null ? "" : `color-scheme: ${declared};`) });
   });
   await page.goto("/");
   await page.waitForFunction(() => !!window.molatDemo);
