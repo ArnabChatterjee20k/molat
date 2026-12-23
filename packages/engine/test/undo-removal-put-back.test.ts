@@ -76,6 +76,7 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     ["typed over", "hello", [], "hello"],
     ["typed over since", "one two", [{ type: "remove_inline", blockId: "y", offset: 0, length: 7 }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "hello" }] }], "hello"],
     ["changed since", "one two", [{ type: "remove_inline", blockId: "y", offset: 0, length: 1 }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "t" }] }], "tne two"],
+    ["changed and then typed over since", "one two", [{ type: "insert_inline", blockId: "y", offset: 4, inlines: [{ text: "X" }] }, { type: "remove_inline", blockId: "y", offset: 0, length: 8 }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "hello" }] }], "hello"],
     ["cut short since", "one two", [{ type: "remove_inline", blockId: "y", offset: 3, length: 4 }], "one"],
     ["split since", "one two", [{ type: "split_block", blockId: "y", offset: 3, newBlockId: "n" }], "one"],
     ["put back in part, and changed since", "one", [{ type: "remove_inline", blockId: "y", offset: 0, length: 1 }], "ne two"],
@@ -89,6 +90,12 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
     let state = edit(open(quote("q", paragraph("y", "yes"))), ann, remove("q"));
     state = edit(state, bob, insert(1, quote("q", paragraph("y", "other"))), { type: "split_block", blockId: "y", offset: 0, newBlockId: "n" }, { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "es" }] });
     expect(outline(take(state).doc.blocks)).toBe("a q(y:yes n:other) z");
+  });
+
+  it("puts text back in a line that came back empty and that someone typed in", () => {
+    let state = edit(open(paragraph("y", "one two")), ann, remove("y"));
+    state = edit(state, bob, insert(1, { id: "y", type: "paragraph", content: [] }), { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "x" }] });
+    expect(outline(take(state).doc.blocks)).toBe("a y:xone two z");
   });
 
   it("stays quick when many lines came back with other text", () => {

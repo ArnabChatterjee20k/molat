@@ -68,7 +68,7 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
   await waitUntilIdle(page);
   await expect(surface.locator("h2")).toHaveText(sections);
 
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   await expect(page.locator("#status")).toContainText("6 suggestions");
   // Struck through in red, added in green.
@@ -123,7 +123,7 @@ test("Check suggests edits, the cards show reasons and alternatives, and accept,
 test("Accept all of a kind from the keyboard, then undo, brings that kind back and keeps the focus in the panel", async ({ page }) => {
   await page.getByRole("button", { name: "Draft" }).click();
   await waitUntilIdle(page);
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   const added = page.locator(".molat-editor-surface ins");
   await expect(added).toHaveCount(6);
@@ -156,7 +156,7 @@ test("a suggestion is rejected from the keyboard with Mod+Alt+Backspace", async 
   const surface = page.locator(".molat-editor-surface");
   await page.getByRole("button", { name: "Draft" }).click();
   await waitUntilIdle(page);
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   await expect(surface.locator("ins")).toHaveCount(6);
 
@@ -190,7 +190,7 @@ test("Cancel says Cancelled for Check, Rewrite and Draft even when the provider 
   const surface = page.locator(".molat-editor-surface");
   await useAbortingModel(page);
 
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
   await page.locator("#cancel").click();
   await waitUntilIdle(page);
@@ -324,7 +324,7 @@ test("installing Plain English from the built-in list changes the draft and the 
   await expect(page.locator("#status")).toContainText("Skills on: Plain English");
   await expect(surface).toContainText("In short: your work is saved on your device first");
 
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   await expect(page.locator("#status")).toContainText("6 suggestions");
   await expect(surface.locator("ins", { hasText: /^quick$/ })).toHaveCount(1);
@@ -344,7 +344,7 @@ test("Academic gives different drafting and check results than Plain English, an
   await expect(surface).toContainText("In summary, local-first persistence reduces data loss");
   await expect(surface).not.toContainText("In short: your work is saved");
 
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   await expect(page.locator("#status")).toContainText("5 suggestions");
   await expect(surface.locator("ins", { hasText: /^rapid$/ })).toHaveCount(1);
@@ -368,7 +368,7 @@ test("a skill that is installed but off changes nothing", async ({ page }) => {
   await page.getByRole("button", { name: "Draft" }).click();
   await waitUntilIdle(page);
   await expect(surface).not.toContainText("Offline-first. Zero lost work.");
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   await expect(surface.locator("ins", { hasText: /^near-instant$/ })).toHaveCount(1);
   await surface.locator("ins", { hasText: /^near-instant$/ }).hover();
@@ -397,7 +397,7 @@ test("a skill from a local file is shown in full as text, then installed, turned
   await page.getByRole("button", { name: "Draft" }).click();
   await waitUntilIdle(page);
   await expect(surface).toContainText('Written to the "Brand voice" guide.');
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   await expect(page.locator("#status")).toContainText("Skills on: Brand voice");
   await surface.locator("ins", { hasText: /^use$/ }).hover();
@@ -604,7 +604,7 @@ test("a brand voice is learned from pasted text, read in full, installed from th
   await page.getByRole("button", { name: "Draft" }).click();
   await waitUntilIdle(page);
   await expect(surface).toContainText('Written to the "Brand voice (from your sample)" guide. Sentences stay near 4 words, favouring garden.');
-  await page.getByRole("button", { name: "Check" }).click();
+  await page.getByRole("button", { name: "Check", exact: true }).click();
   await waitUntilIdle(page);
   await surface.locator("ins", { hasText: /^use$/ }).hover();
   await expect(page.locator(".molat-suggestion-card-content")).toContainText("Brand voice (from your sample)");

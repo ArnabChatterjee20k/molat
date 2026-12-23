@@ -98,7 +98,8 @@ the end marker where its text starts names it (`joined-text.ts`):
     copied the rest), goes to that block first. Without such text it goes to that block last, when no named
     one takes it.
   - A named block that isn't joined takes it too while it has no text of its own: its join was undone, but
-    its text had gone to a block someone added in between, or two people undid the join at once. If its
+    its text had gone to a block someone added in between, or two people undid the join at once. So does one whose
+    text was under another block's boundary, when someone joins that block at the same time and so deletes the boundary (#1223). If its
     segment holds another joined block's text by then, that block shows it.
 - The block shows where its entry's `parent` and `order` say, with its own type and attrs.
 - The first local operation that names it makes it an ordinary block: its entry takes the `text` and
