@@ -59,6 +59,11 @@ export interface Editor extends EditorController {
   command<N extends CommandName>(name: N, ...args: undefined extends CommandArgs[N] ? [CommandArgs[N]?] : [CommandArgs[N]]): Result;
 }
 
+/** The result of a command, with its transaction marked when the options ask to keep text that is still on its way. */
+function withLateText(applied: AppliedTransaction, options: RunOptions | undefined): AppliedTransaction {
+  return options?.keepsLateText === true ? { ...applied, transaction: { ...applied.transaction, keepsLateText: true } } : applied;
+}
+
 const localUser: Actor = { kind: "user", id: "local" };
 
 /** Creates a headless editor. Throws (with a code and fix) when the doc or selection is invalid. */
@@ -199,7 +204,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
       const result = runBlockCommand(custom, name, args, false, before, mode);
       if (!result.ok) return result;
       keepTypingRun(mode, result.value.state.doc);
-      commit(previous, result.value);
+      commit(previous, withLateText(result.value, options));
       return ok();
     }
     const result = runCommand(previous, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(beforeMode ? { suggesting: beforeMode } : {}) });
@@ -216,7 +221,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
       return result;
     }
     keepTypingRun(mode, result.value.state.doc);
-    commit(previous, result.value);
+    commit(previous, withLateText(result.value, options));
     return ok();
   }
 

@@ -211,3 +211,42 @@ test("keys go to the text at once while what plays the video is still loading", 
   await expect.poll(() => page.locator("#pane-a video").evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
   await expectKeysActOnBlock(page, "video", "Play or pause");
 });
+
+/** After a press on the empty page: the caret is in the line below, and typing goes there. */
+async function expectTypingBelow(page: Page): Promise<void> {
+  await expect(page.locator("#pane-a .molat-view")).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.molatDemo.a.selection)).toEqual({ kind: "text", anchor: { blockId: "below", offset: 0 }, head: { blockId: "below", offset: 0 } });
+  await page.keyboard.type("hello");
+  expect(await outline(page)).toEqual(["Above", "<image>", "helloBelow"]);
+}
+
+test("a click on the empty page counts too when it comes before the menu has taken the focus", async ({ page, inputMode }) => {
+  await openWith(page, inputMode, "picture");
+  await expect(menuButton(page)).toBeVisible();
+  const button = (await menuButton(page).boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: "mousePressed" | "mouseReleased", x: number, y: number) => cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  const [x, y] = [button.x + button.width / 2, button.y + button.height / 2];
+  await page.mouse.move(x, y);
+  // The page is busy while both clicks come in, so nothing runs between them.
+  await page.evaluate(() => void setTimeout(() => {
+    const end = performance.now() + 150;
+    while (performance.now() < end);
+  }, 10));
+  await Promise.all([send("mousePressed", x, y), send("mouseReleased", x, y), send("mousePressed", 4, 400), send("mouseReleased", 4, 400)]);
+  await expect(entries(page)).toHaveCount(0);
+  await expectTypingBelow(page);
+});
+
+test.describe("with a finger", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("a tap on the empty page with a menu open counts too", async ({ page, inputMode }) => {
+    await openWith(page, inputMode, "picture");
+    await menuButton(page).tap();
+    await expect(entries(page).first()).toBeVisible();
+    await page.touchscreen.tap(2, 5);
+    await expect(entries(page)).toHaveCount(0);
+    await expectTypingBelow(page);
+  });
+});
