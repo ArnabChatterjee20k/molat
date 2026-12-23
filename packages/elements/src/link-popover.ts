@@ -1,11 +1,11 @@
 import { decodeCharacterReferences, isSafeHref, isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
-import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
+import { define, EditorElement, LINK_POPOVER_CHANGE_EVENT, uniqueId, setMarkup } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
-import { focusText, isInText, screenRectOf, textHasFocus } from "./shown-views.ts";
+import { blockElement, focusText, isInText, screenRectOf, textHasFocus } from "./shown-views.ts";
 import { closeForReading, isReadOnly, runEdit } from "./read-only.ts";
 
 type PopoverElement = HTMLElement & {
@@ -108,6 +108,8 @@ export class MolatLinkPopover extends EditorElement {
   #stopWatchingFocus: (() => void) | null = null;
   /** Whether a pointer press that started in the text is still going on. */
   #isPressingText = false;
+  /** The page or shadow root the popover is in, kept so it can be told when the popover leaves. */
+  #page: Node | null = null;
 
   readonly #anchor = selectionAnchor(() => this.controller);
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
@@ -121,6 +123,18 @@ export class MolatLinkPopover extends EditorElement {
     url: HTMLElement;
     error: HTMLElement;
   };
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.#page = this.getRootNode();
+    this.#page.dispatchEvent(new CustomEvent(LINK_POPOVER_CHANGE_EVENT));
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#page?.dispatchEvent(new CustomEvent(LINK_POPOVER_CHANGE_EVENT));
+    this.#page = null;
+  }
 
   /** Whether the popover is open for editing (the caret preview doesn't count). */
   get isEditing(): boolean {
@@ -152,6 +166,7 @@ export class MolatLinkPopover extends EditorElement {
     this.#showLink(controller);
     this.#showError(null);
     markInstant(content);
+    showSelection(controller);
     void popover.api.open({ anchor: this.#anchor });
     // Already open as the preview, which didn't take focus, so opening doesn't focus the field: it gets it now.
     if (wasPreview) input.focus();
@@ -356,6 +371,14 @@ export class MolatLinkPopover extends EditorElement {
       input.removeAttribute("aria-describedby");
     }
   }
+}
+
+/** Scrolls the selected text into view when none of it is on screen (the Link button may be far above it), so the popover beside it is seen. */
+function showSelection(controller: EditorController): void {
+  const rect = screenRectOf(controller, controller.selection);
+  if (rect && rect.y + rect.height > 0 && rect.y < window.innerHeight) return;
+  const start = selectionStart(controller.selection);
+  if (start) blockElement(controller, start.blockId)?.scrollIntoView({ block: "center" });
 }
 
 /** Calls `onChange` whenever focus moves on the page, once the move has settled, and `onPress` with each pointer press's target (null once it ends). */
