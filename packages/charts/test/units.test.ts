@@ -116,7 +116,7 @@ describe("spans at or below float precision", () => {
           expect(gap).toBeLessThan(ticks.step * 1.5);
         }
       }),
-      { numRuns: propertyRuns(), examples: examples.map(([pair]) => [pair, 5, false]) },
+      { numRuns: propertyRuns(), examples: [...examples.map(([pair]): [[number, number], number, boolean] => [pair, 5, false]), [[1.794850720212183e-308, 1.7948507202123655e-308], 7, false]] },
     );
   });
 
