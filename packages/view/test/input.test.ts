@@ -172,15 +172,15 @@ describe("paste", () => {
     expect(controller.calls).toEqual([{ command: "paste", args: { html: "<p>x</p><p>y</p>", text: "x\ny" } }]);
   });
 
-  it("falls back to insertText and splitBlock without a paste command", () => {
+  it("inserts the plain text in one command without a paste command", () => {
     const { el, controller } = mount(paragraphs("ab"), at("p1", 1));
     vi.spyOn(controller, "can").mockImplementation((command) => command !== "paste");
     paste(el, { "text/plain": "x\r\ny" });
     expect(docText(controller.doc)).toBe("ax\nyb");
-    expect(controller.calls.map((c) => c.command)).toEqual(["insertText", "splitBlock", "insertText"]);
+    expect(controller.calls.map((c) => c.command)).toEqual(["insertText"]);
   });
 
-  it("stops the fallback at the first refused command (a selected block the editor won't replace)", () => {
+  it("changes nothing when the plain text is refused (a selected block the editor won't replace)", () => {
     for (const text of ["x\ny", "\ny"]) {
       const { el, controller } = mount(paragraphs("ab", "cd"), { kind: "blocks", blockIds: ["p2"] });
       vi.spyOn(controller, "can").mockImplementation((command) => command !== "paste");
@@ -190,7 +190,7 @@ describe("paste", () => {
       );
       paste(el, { "text/plain": text });
       expect(docText(controller.doc)).toBe("ab\ncd");
-      expect(vi.mocked(controller.run).mock.calls.map(([command]) => command), text).toEqual([text.startsWith("\n") ? "splitBlock" : "insertText"]);
+      expect(vi.mocked(controller.run).mock.calls.map(([command]) => command), text).toEqual(["insertText"]);
     }
   });
 });

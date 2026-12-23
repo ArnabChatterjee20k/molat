@@ -128,6 +128,24 @@ describe("a document emptied by two people (#737)", () => {
     expect(textOf(sides[0]!.editor.doc)).toEqual(["one", "two"]);
   });
 
+  it("leaves an empty paragraph when a person undoes the block they put next to it, and redo brings the block back (#1010)", () => {
+    const { sides, sync } = emptied(3);
+    const { editor } = sides[0]!;
+    apply(editor, { type: "insert_block", parentId: null, index: 0, block: p("n", "new") });
+    sync();
+    for (const [command, texts] of [["undo", [""]], ["redo", ["new"]], ["undo", [""]]] as const) {
+      expect(editor.run(command)).toMatchObject({ ok: true });
+      sync();
+      expect(textOf(editor.doc)).toEqual(texts);
+    }
+    // Someone else can go on in it, and redo leaves their text.
+    type(sides[2]!.editor, "theirs");
+    sync();
+    expect(editor.run("redo")).toMatchObject({ ok: true });
+    sync();
+    expect(textOf(editor.doc).sort()).toEqual(["new", "theirs"]);
+  });
+
   it("both undo at once", () => {
     const { sides, sync } = emptied();
     for (const { editor } of sides) editor.run("undo");

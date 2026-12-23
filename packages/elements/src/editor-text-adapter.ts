@@ -89,7 +89,7 @@ export function editorTextAdapter(controller: EditorController, surface: HTMLEle
         const blockId = caretBlockId(change.transaction.selectionBefore ?? controller.selection);
         let reported = false;
         for (const op of change.transaction.ops) {
-          const edit = textEdit(op, blockId, isSameActor(change.actor, controller.actor));
+          const edit = textEdit(op, blockId, !change.isRemote && isSameActor(change.actor, controller.actor));
           if (edit) {
             listener(edit);
             reported = true;
