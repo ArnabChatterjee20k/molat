@@ -376,7 +376,7 @@ class Session implements StreamSession {
     if (this.blockIds.length === 0) return ok();
     const controller = this.#controller;
     if (this.#writer === undefined && this.#isOneStep && !this.#hasSuggested && controller.doc === this.#docAfterInsert) {
-      const undone = controller.run("undo", undefined, { keepsLateText: true });
+      const undone = controller.run("undo");
       if (undone.ok) return undone;
     }
     const ops: Operation[] = this.blockIds.filter((id) => this.#inserted.isUntouched(controller.doc, id)).map((blockId) => ({ type: "remove_block", blockId }));
