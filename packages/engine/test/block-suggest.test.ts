@@ -1623,10 +1623,32 @@ describe("untrusted input", () => {
   });
 
   // Each new line used to read the whole document to find the splits made off the line before (#764).
-  it("inserts 4,000 lines in a document of 20,000 paragraphs within the time budget, and takes them back", () => {
+  it.each([
+    ["all off one block", () => 0],
+    ["each two off the first of the two before", (i: number) => Math.max(0, i - 2 - (i % 2) + 1)],
+    ["off each other in a nested tree", (i: number) => i & (i - 1)],
+  ])("rejects 5,000 lines split %s, by two people in turn, within the time budget (#1043)", (_name, originOf) => {
+    const blocks = Array.from({ length: 5001 }, (_, i): Block => ({
+      id: `b${i}`,
+      type: "paragraph",
+      content: [{ text: `${i} ` }],
+      ...(i === 0 ? {} : { suggestion: { kind: "split", suggestion: i % 2 ? "s1" : "s2", author: user, from: `b${originOf(i)}` } }),
+    }));
+    const reject = () => {
+      const editor = createEditor({ doc: { blocks }, actor: user });
+      expectOk(editor.run("rejectSuggestions", { suggestions: ["s1", "s2"] }));
+      return editor;
+    };
+    reject(); // warm-up
+    const { ms, value: editor } = timeFastest(reject);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect([...textBlocks(editor.doc)].map((block) => contentText(block.content!))).toEqual([blocks.map((_, i) => `${i} `).join("")]);
+  });
+
+  it("inserts 8,000 lines in a document of 20,000 paragraphs within the time budget, and takes them back", () => {
     const others = Array.from({ length: 20_000 }, (_, i) => ({ id: `o${i}`, type: "paragraph", content: [{ text: "x" }] }));
     const { doc } = createState({ doc: { blocks: [{ id: "b0", type: "paragraph", content: [{ text: "ab" }] }, ...others] } });
-    const lines = Array.from({ length: 4000 }, (_, i) => `line ${i}`);
+    const lines = Array.from({ length: 8000 }, (_, i) => `line ${i}`);
     const insert = () => {
       const editor = createEditor({ doc, selection: caretAt("b0", 1), actor: user });
       expectOk(editor.run("setSuggesting", { on: true }));
@@ -1636,8 +1658,8 @@ describe("untrusted input", () => {
     insert(); // warm-up
     const { ms, value: editor } = timeFastest(insert);
     expect(ms).toBeLessThan(timeBudgetMs());
-    expect(editor.doc.blocks).toHaveLength(20_001 + 3999);
-    expect(contentText(editor.doc.blocks[3999]!.content!)).toBe("line 3999b");
+    expect(editor.doc.blocks).toHaveLength(20_001 + 7999);
+    expect(contentText(editor.doc.blocks[7999]!.content!)).toBe("line 7999b");
     const suggestions = [...new Set([...findSuggestions(editor.doc).map((found) => found.id), ...findBlockSuggestions(editor.doc).map((found) => found.suggestion)])];
     const reviewing = createEditor({ doc: editor.doc, actor: reviewer });
     expectOk(reviewing.run("rejectSuggestions", { suggestions }));
