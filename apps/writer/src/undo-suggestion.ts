@@ -26,7 +26,8 @@ function isSameDoc(a: Doc, b: Doc): boolean {
   return a === b || (a.blocks.length === b.blocks.length && a.blocks.every((block, index) => block === b.blocks[index] || (block.id === b.blocks[index]!.id && JSON.stringify(block) === JSON.stringify(b.blocks[index]))));
 }
 
-export function createSuggestionUndo(own: Editor): SuggestionUndo {
+/** `onStep` hears when undo took the last suggestion away, and when redo brought it back. */
+export function createSuggestionUndo(own: Editor, onStep: (isUndone: boolean) => void = () => {}): SuggestionUndo {
   let last: SuggestedStep | null = null;
   let isUndone = false;
   /** Ends the watch of a run that failed or was cancelled, once the next one starts. */
@@ -51,7 +52,10 @@ export function createSuggestionUndo(own: Editor): SuggestionUndo {
         // Before the edit: the toolbar asks again while it is being applied.
         isUndone = !isUndone;
         const applied = own.apply({ ops, actor: last!.actor, addToHistory: false });
-        if (applied.ok) return ok();
+        if (applied.ok) {
+          onStep(isUndone);
+          return ok();
+        }
         last = null;
         return own.run(command, args, options);
       },

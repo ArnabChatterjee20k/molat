@@ -54,6 +54,7 @@ for (const [name, run] of [
     await surface(page).focus();
     await page.keyboard.press("Control+z");
     await expect(listed).toHaveCount(0);
+    await expect(status(page)).toHaveText("The suggestion is gone. Redo brings it back.");
     await expect(surface(page).locator("ins, del")).toHaveCount(0);
     await expect(notes(page)).toHaveText("My notes: Saved first. Merged later.");
     await page.keyboard.press("Control+z");

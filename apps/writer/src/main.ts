@@ -60,7 +60,9 @@ const starterDoc = (titleId: BlockId, notesId: BlockId): Doc => ({
 });
 
 const kept = await openKeptDraft(documentId, starterDoc("title", "notes"));
-const suggestionUndo = createSuggestionUndo(createEditor({ doc: kept.doc, actor: you }));
+const suggestionUndo = createSuggestionUndo(createEditor({ doc: kept.doc, actor: you }), (isUndone) => {
+  if (!active) say(isUndone ? "The suggestion is gone. Redo brings it back." : "The suggestion is back.");
+});
 const { editor } = suggestionUndo;
 kept.follow(editor);
 const element = document.getElementById("editor") as MolatEditor;

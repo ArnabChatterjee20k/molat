@@ -53,7 +53,7 @@ test("the toolbar stays in reach in a long text, with the find bar and a table's
 
   await page.locator("#editor p").first().tap();
   await page.getByRole("button", { name: "Insert table" }).tap();
-  await page.locator('.molat-table-grid [data-row="8"][data-column="3"]').tap();
+  await page.locator('.molat-table-grid [data-row="8"][data-column="3"]:visible').tap();
   const table = page.locator("#editor table");
   await expect(table).toBeVisible();
   await table.evaluate((element) => window.scrollBy({ top: element.getBoundingClientRect().top + 100, behavior: "instant" }));

@@ -28,8 +28,8 @@ for (const [query, made] of [
 test("a table, an equation and a picture by its address ask for what they need first", async ({ page }) => {
   const surface = page.locator(".molat-editor-surface");
   await page.keyboard.type("/table");
-  await page.keyboard.press("Enter");
-  await expect(page.locator("molat-table-picker")).toBeVisible();
+  await page.locator("molat-slash-menu").getByRole("option", { name: "Table", exact: true }).click();
+  await expect(page.locator(".molat-table-grid:visible")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(surface.locator("table")).toHaveCount(1);
 
