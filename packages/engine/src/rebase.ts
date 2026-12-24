@@ -1501,28 +1501,122 @@ function watchText(pos: TextPos, ids: Set<string>, mirrors: Set<number>): void {
   }
 }
 
-function removesAny(removed: ReadonlySet<string>, watched: ReadonlySet<string>): boolean {
-  const [small, large] = removed.size < watched.size ? [removed, watched] : [watched, removed];
+/** Whether two sets have something in common. */
+function meets<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): boolean {
+  const [small, large] = a.size < b.size ? [a, b] : [b, a];
   for (const id of small) if (large.has(id)) return true;
   return false;
 }
 
-function follow(items: readonly Tracked[], extra: readonly TextPos[], chain: Iterable<ChainLink>): void {
-  let ids: Set<string> | null = null;
-  let mirrors: Set<number> | null = null;
-  for (const link of chain) {
-    if (!ids || !mirrors) {
-      ids = new Set();
-      mirrors = new Set();
-      for (const item of items) item.watch(ids, mirrors);
-      for (const pos of extra) watchText(pos, ids, mirrors);
+/** How many links of a long chain are passed over at once when none of them matters. */
+const PART_LENGTH = 128;
+
+/**
+ * A chain that many operations follow one after another, such as the rest of the step they are in.
+ * It knows which blocks each part of it touches, so an operation passes over the parts that have
+ * nothing to do with it instead of looking at every link. Links may be added to the end later.
+ */
+export class LongChain {
+  private readonly links: readonly ChainLink[];
+  private readonly start: number;
+  private readonly parts: { readonly ids: ReadonlySet<string>; readonly mirrors: ReadonlySet<number> }[];
+
+  constructor(links: readonly ChainLink[], start = 0, parts: LongChain["parts"] = []) {
+    this.links = links;
+    this.start = start;
+    this.parts = parts;
+  }
+
+  /** The chain from its link `start` on. */
+  from(start: number): LongChain {
+    return new LongChain(this.links, start, this.parts);
+  }
+
+  /** The links in order, but not the parts of the chain that touch none of these blocks and revert none of these links. The sets may grow on the way. */
+  *around(ids: ReadonlySet<string>, mirrors: ReadonlySet<number>): Generator<ChainLink> {
+    for (let i = this.start; i < this.links.length; ) {
+      const end = i - (i % PART_LENGTH) + PART_LENGTH;
+      const part = end <= this.links.length ? this.part(end / PART_LENGTH - 1) : null;
+      if (part && !meets(part.ids, ids) && !meets(part.mirrors, mirrors)) i = end;
+      else for (; i < end && i < this.links.length; i++) yield this.links[i]!;
     }
+  }
+
+  private part(index: number): LongChain["parts"][number] {
+    let part = this.parts[index];
+    if (!part) {
+      const links = this.links.slice(index * PART_LENGTH, (index + 1) * PART_LENGTH);
+      part = this.parts[index] = {
+        ids: new Set(links.flatMap(({ applied }) => [...touchedBy(applied), ...(applied.removedIds ?? [])])),
+        mirrors: new Set(links.flatMap(({ mirror }) => (mirror === undefined ? [] : [mirror]))),
+      };
+    }
+    return part;
+  }
+}
+
+/** The blocks a text or a block can be in, or be, after an operation: those it touches, without the ones that only hold them. */
+function blocksChangedBy(op: Operation): BlockId[] {
+  if (op.type === "insert_block") return [op.block.id];
+  return [op.blockId, ...(op.type === "split_block" ? [op.newBlockId] : op.type === "merge_block" ? [op.intoBlockId] : [])];
+}
+
+/** What moves each of several items that follow one chain, so that a link only moves the items it has to do with. */
+class ItemsNear {
+  /** The items by the ids a link must touch to move them. */
+  private readonly byId = new Map<string, Set<number>>();
+  /** The items by the links whose undo can move them. */
+  private readonly byMirror = new Map<number, Set<number>>();
+
+  constructor(items: readonly Tracked[]) {
+    items.forEach((item, index) => {
+      const ids = new Set<string>();
+      const mirrors = new Set<number>();
+      item.watch(ids, mirrors);
+      this.add(index, ids, mirrors);
+    });
+  }
+
+  /** Notes that these ids and the undo of these links move an item from now on, too. */
+  add(index: number, ids: Iterable<string>, mirrors: Iterable<number>): void {
+    for (const id of ids) addTo(this.byId, id, index);
+    for (const mirror of mirrors) addTo(this.byMirror, mirror, index);
+  }
+
+  /** The items that a link may move, in order. */
+  movedBy({ applied, mirror }: ChainLink): number[] {
+    const found = new Set<number>(mirror === undefined ? [] : this.byMirror.get(mirror));
+    const from = (id: string) => this.byId.get(id)?.forEach((index) => found.add(index));
+    touchedBy(applied).forEach(from);
+    applied.removedIds?.forEach(from);
+    return [...found].sort((a, b) => a - b);
+  }
+}
+
+function addTo<K>(map: Map<K, Set<number>>, key: K, index: number): void {
+  const known = map.get(key);
+  if (known) known.add(index);
+  else map.set(key, new Set([index]));
+}
+
+function follow(items: readonly Tracked[], extra: readonly TextPos[], chain: Iterable<ChainLink> | LongChain): void {
+  if (Array.isArray(chain) && chain.length === 0) return;
+  const ids = new Set<string>();
+  const mirrors = new Set<number>();
+  for (const item of items) item.watch(ids, mirrors);
+  for (const pos of extra) watchText(pos, ids, mirrors);
+  const near = items.length > 1 ? new ItemsNear(items) : null;
+  for (const link of chain instanceof LongChain ? chain.around(ids, mirrors) : chain) {
     // Most links (other actors typing elsewhere) touch nothing followed here.
-    const watched = ids;
-    const touches = touchedBy(link.applied).some((id) => watched.has(id)) || (link.mirror !== undefined && mirrors.has(link.mirror));
+    const touches = touchedBy(link.applied).some((id) => ids.has(id)) || (link.mirror !== undefined && mirrors.has(link.mirror));
     const removed = link.applied.removedIds;
-    if (!touches && !(removed && removesAny(removed, watched))) continue;
-    for (const item of items) item.map(link);
+    if (!touches && !(removed && meets(removed, ids))) continue;
+    if (near) {
+      for (const index of near.movedBy(link)) {
+        items[index]!.map(link);
+        near.add(index, items[index]!.places.length > 0 ? touchedBy(link.applied) : blocksChangedBy(link.applied.op), canKeep(link) ? [link.id] : []);
+      }
+    } else for (const item of items) item.map(link);
     for (const pos of extra) mapText(pos, link);
     // Mapping through a link only moves positions into blocks it touches and only adds recoveries
     // for it, so growing the sets keeps them a superset without walking every position again.
@@ -1545,7 +1639,7 @@ export class Rebase {
   }
 
   /** Follows the next part of the chain. */
-  through(chain: Iterable<ChainLink>): this {
+  through(chain: Iterable<ChainLink> | LongChain): this {
     follow(this.items, [], chain);
     return this;
   }

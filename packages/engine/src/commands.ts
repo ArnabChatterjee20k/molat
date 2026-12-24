@@ -33,6 +33,7 @@ import {
   insertionsAddedTo,
   isAffectedByLater,
   LaterTextEdits,
+  LongChain,
   PointRebase,
   Rebase,
   spendWork,
@@ -4750,11 +4751,12 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const draft = startDraft(state, actor);
   draft.origin = "restore";
   const holding = holdingIn(draft, own, mode);
+  const ownChain = new LongChain(own);
   for (let k = step.end - 1; k >= step.start; k--) {
     const op = logEntry(history, k).applied.op;
     const inverse = holding.has(op) ? ok([]) : invertOperation(op);
     if (!inverse.ok) return conflict(inverse.error);
-    const rest = logRange(history, k + 1, step.end);
+    const rest = ownChain.from(k + 1 - step.start);
     pending.push(new Rebase(inverse.value, logEntry(history, k)).through(rest));
     if (op.type === "insert_block" && (addedTo.has(k) || copies.length > 0 || lastBlocks.size > 0)) ownText.set(k, new Rebase(textRemovals(op.block)).through(rest));
   }
@@ -4829,8 +4831,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const takenOut = new Set<string>();
   const moved = movedBy(own);
   const undone: ChainLink[] = [];
+  let textsPutIn: Set<string> | null = null;
+  const putInText = () => (textsPutIn ??= new Set(own.flatMap(({ applied: { op } }) => [...textsIn(op).values()])));
   // Whether a text the step moved was in a block that was removed: others can have joined it to a line there (#826).
-  const wentAlong = (text: string) => text !== "" && own.some(({ applied: { op } }) => [...textsIn(op).values()].includes(text)) && undone.some(({ applied: { op } }) => {
+  const wentAlong = (text: string) => text !== "" && putInText().has(text) && undone.some(({ applied: { op } }) => {
     if (op.type !== "remove_block" || !op.removed) return false;
     const removed = [...leavesOf([op.removed.block])].map(({ content }) => contentText(content ?? []));
     spendWork(1 + removed.length + (text.length >> 6));
@@ -4853,9 +4857,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       mirrors.push(join.id);
     }
   }
+  const undoneChain = new LongChain(undone);
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
-    const followedText = leavesCopies || lastBlocks.size > 0 || addedTo.has(k) ? ownText.get(k)?.through(undone).result() : undefined;
+    const followedText = leavesCopies || lastBlocks.size > 0 || addedTo.has(k) ? ownText.get(k)?.through(undoneChain).result() : undefined;
     const text = followedText && withoutLastCopies(followedText);
     const { op: reverted, emptyBetween } = logEntry(history, k).applied;
     if (!isPlain && reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
@@ -4863,7 +4868,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     // A suggested paste copies the rest of the line and marks the first one deleted: others may have kept only the copy.
     const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
-    const followedOps = rebase.through(undone).result();
+    const followedOps = rebase.through(undoneChain).result();
     const mapped = followedOps.length === 0 ? intoParentAgain(view(draft), reverted, later, undone) : followedOps;
     const ops = withoutLastCopies([...elsewhere, ...mapped].flatMap((op) => {
       if (op.type === "set_block") return [settings.keepIn(op, reverted, peekBlock(view(draft), op.blockId), state.schema)];
