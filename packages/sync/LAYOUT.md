@@ -146,7 +146,8 @@ the end marker where its text starts names it (`joined-text.ts`):
 (`showsHeldText`), which everyone in a document has to have the same. It is for joins of blocks whose texts aren't next to each other, which copy the text for now.
 
 Both texts stay where they are (`line-places.ts`). An end marker in the first one's text holds the second,
-`{ end: true, holds: "p2", at: <token> }`, and the entry of `p2` has the same token as `joinedAt`.
+`{ end: true, holds: "p2", at: <token>, text: <key>, start: <token> }`, and the entry of `p2` has the same token as `joinedAt`.
+`text` and `start` say where the text of `p2` is, as its entry does (`text`, `boundary`).
 
 - The text of `p2` is shown at that marker, and `p2` has no line of its own. It can hold others in turn.
 - The entry decides which marker counts, so after two joins at the same time one of them does, the same for
@@ -154,6 +155,10 @@ Both texts stay where they are (`line-places.ts`). An end marker in the first on
 - `p2` shows itself when no shown text has its marker: the other line was removed, the join was undone, or the other
   line isn't shown because it is stored under a missing block. Of blocks that hold each other in a ring, the one with
   the smallest id shows itself (of those not stored under a missing block, if there are any).
+- If someone removes `p2` at the same time as the join, its entry is gone. What was typed in it meanwhile is still under its
+  boundary, and shows at the marker whose `text` and `start` name that: a remnant. What the other person removed stays removed.
+  This is only for text that no block shows, by its entry or as loose text (see "Joined blocks"), and of markers with one place
+  the first counts, so it shows once at most. If the removal is undone, `p2` is back as it was removed, and the remnant stays where it is.
 - A block stored under a held one goes where that one was, like one stored under a removed container.
 - A `joinedAt` on a block that isn't text, or that also has `joined`, counts as absent. So does a marker with values
   that aren't strings.
@@ -169,7 +174,7 @@ How a line that holds another is edited:
 | Deleting or formatting across them | one edit in each text, in one transaction |
 | `split_block` where the held text starts, giving it back its own id (an undone join) | the marker goes, and the held block has its line again; what the line had after the held text goes to its end |
 | `split_block` elsewhere | as in any text. A marker after the split goes along. In a held text, what the line has after it is copied to the new block's end |
-| `merge_block` of another block | as for any block, at the end of the last text in the line. It writes no marker yet |
+| `merge_block` of another block | as for any block, at the end of the last text in the line, or after the last marker in the line's own text when that is a remnant: with a name in it, it would be loose text of the block named. It writes no marker yet |
 | `remove_block` | also removes the text and the entry of what the line holds |
 | `insert_block` or `split_block` with the id of a held block | first turns that join into one that copied the text (`joined`) |
 
@@ -399,6 +404,26 @@ Inserts one after another before the same block (typed lines, a paste) count up 
 their keys stay short too. Inserts that keep landing inside the last gap grow the key, the known
 worst case of fractional keys: about one character per five or six inserts when each goes before the
 last one, and up to about one per two when they alternate between going forward and back.
+
+**Lines split off a list item.** Enter in a list item puts an empty item after it and moves the split-off line in
+there. That item has no text of its own to sort by, so its key says where the split was: a key right below the one
+that any new item would get there, then the place of the line in its item and of the split in the line, as digits that
+sort as numbers (`keyForPlace`). Two people who press Enter in one item at the same moment get the same key up to
+there, so the items stay in reading order. More lines put in at that place in the same change get keys right before
+the last one, so theirs stay together. Readers only compare keys, so older ones show the same order. Such keys are
+about five characters longer, and none is made past 40.
+
+To get the same key as another client, a new item's key is written like this: the key between the item that was split
+and the key any new item would get there, the number of the line, the offset of the split, and a closing `V`. A number
+is base 62 after a letter for how many digits it has (`a` for one, `b` for two). The offset is counted before any text
+put in with the same change. If the key any new item would get begins with the first part, that part goes on as a key
+between the two until it no longer does. Example: the item `a0` has nothing after it, so any new item would get `a1`.
+Its first line is split at 8: `a0V`, `a0`, `a8` and `V` make `a0Va0a8V`. An item that someone else puts after the
+split one gets `a1`, so it comes after both halves.
+
+This holds for one Enter each. When one person presses Enter several times in an item before the other's change
+arrives, only the first new item gets such a key from the item both split, so the later ones can still mix with the
+other person's.
 
 **Collisions.** Two replicas inserting at the same place at the same time pick the same key. Both
 blocks are kept, ordered by id. When a later insert has to land between two blocks with the same
