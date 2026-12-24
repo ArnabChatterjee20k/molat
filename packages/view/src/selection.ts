@@ -670,3 +670,7 @@ export function sameSelection(a: Selection, b: Selection): boolean {
   }
   return false;
 }
+
+export function isCaret(selection: Selection): selection is Selection & { kind: "text" } {
+  return selection.kind === "text" && selection.anchor.blockId === selection.head.blockId && selection.anchor.offset === selection.head.offset;
+}
