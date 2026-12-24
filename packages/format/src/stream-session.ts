@@ -1,9 +1,12 @@
 import { createBlockId, fail, findBlock, findPlace, ok } from "@molat/engine";
-import type { Actor, Block, BlockId, Doc, EditorController, MolatError, Operation, Result, SchemaSpec, Transaction } from "@molat/engine";
+import type { Actor, Block, BlockId, Doc, EditorController, Inline, MolatError, Operation, Result, SchemaSpec, Transaction } from "@molat/engine";
 import { asTaskItem, createPartsReader, type MarkdownPartsReader, type MarkdownStreamOptions, type StreamedPart } from "./markdown/stream.ts";
 import { append } from "./append.ts";
 import { asPlainBlocks } from "./insertable.ts";
 import { holdsSuggestion, InsertedBlocks } from "./inserted-blocks.ts";
+import type { Definition } from "./markdown/block-parser.ts";
+import type { BlockEdit, Revision } from "./markdown/stream-references.ts";
+import { planEdit, type ReplacedBlocks } from "./stream-revision.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
 export type StreamPlace = { readonly after: BlockId } | "caret";
@@ -44,6 +47,7 @@ export type StreamState = "streaming" | "finished" | "cancelled" | "failed";
 /**
  * An AI answer arriving as Markdown, inserted into the document as it becomes complete blocks.
  * What the document can't hold is left out, or put in as plain text, and the answer goes on.
+ * A reference link gets its address when the definition arrives; where someone changed the text by then, the definition is shown as text.
  * Only whole, schema-valid blocks are inserted, and a list grows item by item; the unfinished rest is `pending` plain text for the
  * UI to show. All inserts of a session are one undo step, as long as nothing else changes the document in between.
  * Inserted as suggestions, there is no undo step to join: the user's undo leaves the answer, and `cancel()` takes it out.
@@ -108,6 +112,10 @@ class Session implements StreamSession {
   readonly #listeners = new Set<() => void>();
   /** The top-level block the next inserted block goes after; null for the start of the document. */
   #after: BlockId | null;
+  /** When the last block came in the place of others, those and the ones that came with it: an undo can take it out again. */
+  #besideAfter: readonly BlockId[] = [];
+  /** The block the answer started after; null for the start of the document. */
+  readonly #anchor: BlockId | null;
   /** The list inserted last, which may get further items: its last item, and the type this session gave it. */
   #list: { readonly id: BlockId; readonly lastItem: BlockId | undefined; readonly type: string } | null = null;
   /** The document right after this session's last insert, to tell whether anything else changed it since (a selection change keeps the same document). */
@@ -127,6 +135,14 @@ class Session implements StreamSession {
   /** Whether someone's edit took out the last of what is suggested, as rejecting does. */
   #isTakenOut = false;
   readonly #inserted = new InsertedBlocks();
+  /** Definitions to show once the list being written ends, as their links couldn't get the address. */
+  #unplaced: Definition[] = [];
+  /** Whether some block went in as plain text, because the document refused it. */
+  #hasPlainText = false;
+  /** Blocks that someone joined to another, which has their text now. */
+  readonly #joined = new Map<BlockId, BlockId>();
+  /** For text that an image parted from its line: the block of the line. It has that text when the edit wasn't made, or was undone. */
+  readonly #partedFrom = new Map<BlockId, BlockId>();
   /** Whether the edit being applied is this session's own. */
   #isApplying = false;
   readonly #stopFollowing: () => void;
@@ -138,6 +154,7 @@ class Session implements StreamSession {
     this.#schema = schema;
     this.#reader = reader;
     this.#after = after;
+    this.#anchor = after;
     this.#author = author;
     this.#writer = writer;
     this.#streamActor = { kind: "system", id: `stream-${this.#suggestion}` };
@@ -232,6 +249,7 @@ class Session implements StreamSession {
   /** Follows someone else's edit. */
   #follow(ops: readonly Operation[]): void {
     this.#inserted.follow(ops);
+    for (const op of ops) if (op.type === "merge_block") this.#joined.set(op.blockId, op.intoBlockId);
     if (!this.#hasSuggested || this.state !== "streaming") return;
     const takesOut = ops.some((op) => {
       if (op.type === "remove_inline") return op.removed !== undefined && holdsSuggestion({ id: op.blockId, type: "", content: op.removed }, this.#suggestion);
@@ -267,9 +285,103 @@ class Session implements StreamSession {
     if (this.#isRejected()) return this.#endCancelled();
     const put = this.#putWhatFits(read);
     if (!put.ok) return this.#fail(put.error);
+    this.#unplaced.push(...read.unplaced, ...this.#revise(read.revisions));
+    if (!read.isListOpen && this.#unplaced.length > 0) {
+      const blocks = this.#reader.definitionBlocks([...new Set(this.#unplaced)]);
+      this.#unplaced = [];
+      const shown = this.#putWhatFits({ items: [], blocks });
+      if (!shown.ok) return this.#fail(shown.error);
+    }
     if (read.error) return this.#fail(read.error);
     this.#notify();
     return ok();
+  }
+
+  /**
+   * Gives reference links written before the address that came after them, where nobody changed their block since.
+   * Returns the definitions that some link didn't get.
+   */
+  #revise(revisions: readonly Revision[]): Definition[] {
+    if (revisions.length === 0) return [];
+    const doc = this.#controller.doc;
+    const contentOps: Operation[] = [];
+    const replacements: { readonly ops: readonly Operation[]; readonly replaces: ReplacedBlocks }[] = [];
+    const tops = new Set<BlockId>();
+    const unplaced: Definition[] = [];
+    const selection = this.#controller.selection;
+    const isInUse = (id: BlockId): boolean => selection.kind === "text" && (selection.head.blockId === id || selection.anchor.blockId === id);
+    for (const { edits, definitions } of revisions) {
+      const lost: BlockEdit[] = [];
+      for (const edit of edits) {
+        const planned = planEdit(doc, edit, isInUse);
+        // A block that went in as plain text has another id. One that someone removed needs no address.
+        if (planned.state === "gone" ? this.#hasPlainText || textBlocksOf(edit).some((id) => this.#joined.has(id) || this.#isTextInLine(id)) : planned.state === "changed") lost.push(edit);
+        if (edit.type === "blocks") this.#noteParted(edit.before, edit.after);
+        if (planned.state !== "possible") continue;
+        if (planned.replaces) replacements.push({ ops: planned.ops, replaces: planned.replaces });
+        else append(contentOps, planned.ops);
+        if (planned.replaces?.parentId !== null) {
+          const top = topIndexOf(doc, edit.type === "content" ? edit.blockId : edit.before[0]!.id);
+          if (top !== undefined) tops.add(doc.blocks[top]!.id);
+        }
+      }
+      append(unplaced, usedDefinitions(lost, definitions));
+    }
+    replacements.sort((a, b) => b.replaces.index - a.replaces.index);
+    const ops = [...contentOps, ...replacements.flatMap((replacement) => replacement.ops)];
+    if (ops.length === 0) return unplaced;
+    const untouched = [...tops].filter((id) => this.#inserted.isUntouched(doc, id));
+    // What someone typed in a line that is only an image now, and arrives later, stays as a line.
+    const written = this.#write(ops, ops.some((op) => op.type === "remove_block"));
+    if (!written.ok) return revisions.flatMap(({ definitions }) => definitions);
+    const held = this.#docAfterInsert;
+    if (held) for (const id of untouched) this.#inserted.update(findBlock(held, id)!);
+    const atTop = replacements.filter(({ replaces: { parentId } }) => parentId === null);
+    if (atTop.length > 0) this.#noteReplaced(atTop.map(({ replaces: replaced }) => ({ ...replaced, after: replaced.after.map((block) => (held && findBlock(held, block.id)) || block) })));
+    return unplaced;
+  }
+
+  #noteParted(before: readonly Block[], after: readonly Block[]): void {
+    const ids = new Set(before.map(({ id }) => id));
+    let line: BlockId | undefined;
+    for (const { id, content } of after) {
+      if (ids.has(id)) line = content ? (this.#partedFrom.get(id) ?? id) : undefined;
+      else if (content && line !== undefined) this.#partedFrom.set(id, line);
+    }
+  }
+
+  /** Whether text that an image was to part from its line is still in it, with a link as it was written. */
+  #isTextInLine(id: BlockId): boolean {
+    const line = this.#partedFrom.get(id);
+    const content = line === undefined ? undefined : findBlock(this.#controller.doc, line)?.content;
+    return content?.some((inline) => "text" in inline && inline.text.includes("[")) ?? false;
+  }
+
+  /** The block that has the text of this one: another when someone joined them. */
+  #withText(id: BlockId): BlockId {
+    const seen = new Set<BlockId>();
+    for (let into = this.#joined.get(id); into !== undefined && !seen.has(id) && !findBlock(this.#controller.doc, id); into = this.#joined.get(id)) {
+      seen.add(id);
+      id = into;
+    }
+    return id;
+  }
+
+  #noteReplaced(replaced: readonly ReplacedBlocks[]): void {
+    this.#inserted.replace(replaced);
+    const gone = new Map<BlockId, readonly BlockId[]>();
+    for (const { before, after } of replaced) before.forEach((id, i) => gone.set(id, i === 0 ? after.map((block) => block.id) : []));
+    const ids = this.blockIds.flatMap((id) => gone.get(id) ?? [id]);
+    this.blockIds.length = 0;
+    append(this.blockIds, ids);
+    for (const { before, after } of replaced) {
+      const last = after[after.length - 1];
+      if (this.#after !== null && before.includes(this.#after)) {
+        this.#after = last?.id ?? ids.at(-1) ?? this.#anchor;
+        this.#besideAfter = [...before, ...after.map((block) => block.id)];
+      }
+      if (last && this.#list && before.includes(this.#list.id)) this.#list = { id: last.id, lastItem: last.children?.[last.children.length - 1]?.id, type: last.type };
+    }
   }
 
   /**
@@ -287,6 +399,7 @@ class Session implements StreamSession {
     }
     const item = items[0];
     const plain = this.#plain((item ?? blocks[0])!);
+    this.#hasPlainText = true;
     if (item && plain.length > 0) {
       const asItem = this.#put({ items: [{ ...item, children: plain }], blocks: [] });
       if (asItem.ok || !refusals.has(asItem.error.code)) return asItem;
@@ -328,7 +441,7 @@ class Session implements StreamSession {
     if (blocks.length > 0) {
       let index = 0;
       if (this.#after !== null) {
-        const top = topIndexOf(doc, this.#after);
+        const top = topIndexOf(doc, this.#withText(this.#after)) ?? this.#besideAfter.flatMap((id) => topIndexOf(doc, id) ?? []).at(-1);
         if (top === undefined) return fail("block_not_found", "The block the answer was being inserted after is gone.", "Cancel the stream and start it again.", { blockId: this.#after });
         index = top + 1;
         previous = doc.blocks[top]!.id;
@@ -338,15 +451,10 @@ class Session implements StreamSession {
       list = { id: last.id, lastItem: last.children?.[last.children.length - 1]?.id, type: last.type };
     }
     if (ops.length > 0) {
-      // Joins the undo step only when the last insert left the document as it is now.
-      const joins = !isSuggesting && this.blockIds.length > 0 && this.#docAfterInsert === doc;
-      const before = this.#controller.version;
-      const applied = this.#applyOwn({ ops, actor: this.#actorFor(isSuggesting), ...(joins ? { joinPreviousStep: true } : {}) });
-      if (!applied.ok) return applied;
+      const written = this.#write(ops);
+      if (!written.ok) return written;
       if (isSuggesting) this.#hasSuggested = true;
       else this.#hasDirect = true;
-      if (!isSuggesting && this.blockIds.length > 0 && !joins) this.#isOneStep = false;
-      this.#docAfterInsert = this.#controller.version === before + 1 ? this.#controller.doc : null;
       // As the editor holds them, unless someone answered the insert with an edit of their own, which is not what was put in.
       const asHeld = (id: BlockId): Block | undefined => this.#docAfterInsert ? findBlock(this.#docAfterInsert, id) : undefined;
       const grown = untouchedList === null ? undefined : asHeld(untouchedList);
@@ -357,8 +465,23 @@ class Session implements StreamSession {
         previous = block.id;
       }
       this.#list = isListless && part.blocks.length === 0 ? null : list;
-      if (blocks.length > 0) this.#after = blocks[blocks.length - 1]!.id;
+      if (blocks.length > 0) {
+        this.#after = blocks[blocks.length - 1]!.id;
+        this.#besideAfter = [];
+      }
     }
+    return ok();
+  }
+
+  /** Applies the operations, as part of the session's undo step when nothing else changed the document since. */
+  #write(ops: readonly Operation[], keepsLateText = false): Result {
+    const isSuggesting = this.#isSuggesting();
+    const joins = !isSuggesting && this.blockIds.length > 0 && this.#docAfterInsert === this.#controller.doc;
+    const before = this.#controller.version;
+    const applied = this.#applyOwn({ ops, actor: this.#actorFor(isSuggesting), ...(joins ? { joinPreviousStep: true } : {}), ...(keepsLateText ? { keepsLateText } : {}) });
+    if (!applied.ok) return applied;
+    if (!isSuggesting && this.blockIds.length > 0 && !joins) this.#isOneStep = false;
+    this.#docAfterInsert = this.#controller.version === before + 1 ? this.#controller.doc : null;
     return ok();
   }
 
@@ -406,6 +529,28 @@ function furtherItems(doc: Doc, written: { readonly id: BlockId; readonly lastIt
     return { index, items: items.map(asTaskItem), type: "task_list", retype };
   }
   return { index, items: hasTask ? items.map(({ attrs: _attrs, ...item }) => ({ ...item, type: "list_item" })) : items, type: written.type, retype: [] };
+}
+
+/** The text blocks that an edit changes. */
+const textBlocksOf = (edit: BlockEdit): BlockId[] => (edit.type === "content" ? [edit.blockId] : edit.before.flatMap(({ id, content }) => (content ? [id] : [])));
+
+/** The definitions whose address is in what the edits would have written. */
+function usedDefinitions(edits: readonly BlockEdit[], definitions: readonly Definition[]): Definition[] {
+  if (edits.length === 0) return [];
+  const addresses = new Set<unknown>();
+  const stack: Block[] = [];
+  const note = (content: readonly Inline[] | undefined): void => content?.forEach((inline) => inline.marks?.forEach((mark) => addresses.add(mark.attrs?.href)));
+  for (const edit of edits) {
+    if (edit.type === "content") note(edit.after);
+    else append(stack, edit.after);
+  }
+  while (stack.length > 0) {
+    const { content, attrs, children } = stack.pop()!;
+    note(content);
+    addresses.add(attrs?.src);
+    if (children) append(stack, children);
+  }
+  return definitions.filter(({ url }) => addresses.has(url));
 }
 
 /** The index in the document's top-level blocks of the block, or of the top-level block that holds it; undefined when it is not in the document. */
