@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyTransaction, contentText, createState, findSuggestions, invertOperation, redo, runCommand, undo } from "../src/index.ts";
-import type { Actor, Block, EditorState, Operation, Result } from "../src/index.ts";
+import type { Actor, Block, EditorState, Mark, Operation, Result } from "../src/index.ts";
 import { logRange } from "../src/history.ts";
 import { LongChain, Rebase } from "../src/rebase.ts";
 
@@ -17,7 +17,7 @@ function must<T>(result: Result<T>): T {
 
 /** Paragraphs in which Bob suggested to replace `words` words each. */
 const reviewed = (paragraphs: number, words: number): Block[] => {
-  const mark = (type: "insertion" | "deletion", suggestion: string) => [{ type, attrs: { suggestion, author: bob } }];
+  const mark = (type: "insertion" | "deletion", suggestion: string): Mark[] => [{ type, attrs: { suggestion, author: { kind: "user", id: "bob" } } }];
   return Array.from({ length: paragraphs }, (_, p) => ({
     id: `p${p}`,
     type: "paragraph",
