@@ -91,4 +91,65 @@ describe("lines two people suggest in one paragraph at the same moment", () => {
     resolve(pair, "reject", suggestions);
     expect(textsOf(pair.sides[1].editor.doc)).toEqual([TEXT]);
   });
+
+  /** Several changes each, before either sees the other's: "\n" for Enter, or the lines put in. */
+  function bothMake(text: string, ann: readonly (readonly [number, string])[], ben: readonly (readonly [number, string])[]): Pair {
+    const pair = new Pair([{ id: "p", type: "paragraph", content: [{ text }] }]);
+    for (const [i, changes] of [ann, ben].entries()) {
+      const { editor } = pair.sides[i as 0 | 1];
+      ok(editor.run("setSuggesting", { on: true }));
+      // From the end back, so each place is still in the first paragraph.
+      for (const [offset, put] of [...changes].sort(([a], [b]) => b - a)) {
+        const caret = { blockId: "p", offset };
+        ok(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
+        ok(put === "\n" ? editor.run("splitBlock") : editor.run("insertText", { text: put }));
+      }
+    }
+    pair.settle();
+    return pair;
+  }
+
+  const letters = "abcdefgh";
+  const inside = [1, 2, 3, 4, 5, 6, 7];
+  const two = inside.flatMap((first) => inside.filter((second) => second > first).map((second) => [first, second]));
+  it.each([
+    ["one and two", inside.map((at) => [at]), two],
+    ["two and two", two, two],
+  ])("%s Enters, wherever they are: rejecting everything gives back the text", (_name, annPlaces, benPlaces) => {
+    for (const ann of annPlaces) {
+      for (const ben of benPlaces) {
+        const pair = bothMake(letters, ann.map((at) => [at, "\n"] as const), ben.map((at) => [at, "\n"] as const));
+        const { editor } = pair.sides[0];
+        ok(editor.run("rejectSuggestions", { suggestions: suggestionsIn(editor.doc) }));
+        expect(textsOf(editor.doc), `${ann} and ${ben}`).toEqual([letters]);
+      }
+    }
+  });
+
+  it("rejecting only one person's lines keeps the other's, on both sides of them", () => {
+    for (const [rejected, left] of [[0, ["a", "bc", "defgh"]], [1, ["ab", "cdefgh"]]] as const) {
+      const pair = bothMake(letters, [[2, "\n"]], [[1, "\n"], [3, "\n"]]);
+      resolve(pair, "reject", suggestionsIn(pair.sides[0].editor.doc, `u${rejected}`));
+      expect(textsOf(pair.sides[1].editor.doc)).toEqual(left);
+      resolve(pair, "reject", suggestionsIn(pair.sides[0].editor.doc));
+      expect(textsOf(pair.sides[1].editor.doc)).toEqual([letters]);
+    }
+  });
+
+  it("accepting lines in the middle of someone's, then rejecting the rest, keeps the order", () => {
+    const pair = bothMake(letters, [[5, "\n"]], [[1, "1\n2"], [3, "\n"]]);
+    const { editor } = pair.sides[0];
+    const suggestionOf = (text: string): string => findBlockSuggestions(editor.doc).find(({ blockId }) => [...textBlocks(editor.doc)].some((block) => block.id === blockId && contentText(block.content ?? []) === text))!.suggestion;
+    expect(textsOf(editor.doc)).toEqual(["a1", "2bc", "de", "fgh"]);
+    resolve(pair, "accept", [suggestionOf("2bc")]);
+    resolve(pair, "reject", suggestionsIn(editor.doc));
+    expect(textsOf(pair.sides[1].editor.doc).join("").replace(/[0-9]/g, "")).toBe(letters);
+  });
+
+  it("several lines put in at places around each other's", () => {
+    const alphabet = "abcdefghijklmnopqrstuvwxyz";
+    const pair = bothMake(alphabet, [[2, "1\n2"], [3, "3\n4"]], [[3, "5\n6"], [25, "\n"]]);
+    resolve(pair, "reject", suggestionsIn(pair.sides[0].editor.doc));
+    expect(textsOf(pair.sides[1].editor.doc)).toEqual([alphabet]);
+  });
 });
