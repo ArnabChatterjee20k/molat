@@ -4019,6 +4019,51 @@ function intoParentAgain(doc: DocView, reverted: Operation, later: readonly Chai
   return [];
 }
 
+/** For each block a step removed, and each block in one: where the removed one was among those the step removed from the same block. */
+type RemovedOrder = ReadonlyMap<BlockId, { readonly parentId: BlockId | null; readonly rank: number }>;
+
+/** Null when the step did more than remove blocks, or nothing of them is in the document: mapping knows the order then. */
+function removedOrder(doc: DocView, own: readonly ChainLink[]): RemovedOrder | null {
+  const inParent = new Map<BlockId | null, { index: number; readonly block: Block }[]>();
+  // From the last removal to the first: each one shifts those that were after it.
+  for (const { applied: { op } } of [...own].reverse()) {
+    if (op.type !== "remove_block" || !op.removed) return null;
+    const { parentId, index, block } = op.removed;
+    const removed = inParent.get(parentId) ?? [];
+    spendWork(1 + (removed.length >> 6));
+    for (const each of removed) if (each.index >= index) each.index++;
+    removed.push({ index, block });
+    inParent.set(parentId, removed);
+  }
+  const order = new Map<BlockId, { parentId: BlockId | null; rank: number }>();
+  for (const [parentId, removed] of inParent) {
+    for (const { index: rank, block } of removed) for (const id of subtreeIds(block, new Set())) order.set(id, { parentId, rank });
+  }
+  spendWork(order.size >> 6);
+  return [...order.keys()].some((id) => peekBlock(doc, id)) ? order : null;
+}
+
+/**
+ * The index for a removed block that goes back next to others of its step: after those that were before it, and before
+ * those that were after it. Some can be there already, for what someone typed in them. As mapped when someone
+ * moved one since, or put them in another order.
+ */
+function indexInOrder(doc: DocView, order: RemovedOrder, { parentId, index, block }: Extract<Operation, { type: "insert_block" }>, isMoved: (id: BlockId) => boolean): number {
+  const own = order.get(block.id);
+  if (!own || own.parentId !== parentId) return index;
+  const siblings = peekSiblings(doc, parentId);
+  spendWork(1 + (siblings.length >> 6));
+  let from = 0;
+  let to = siblings.length;
+  for (const [i, { id }] of siblings.entries()) {
+    const other = order.get(id);
+    if (!other || other.parentId !== parentId || isMoved(id)) continue;
+    if (other.rank < own.rank) from = i + 1;
+    if (other.rank > own.rank) to = Math.min(to, i);
+  }
+  return from > to ? index : Math.max(from, Math.min(index, to));
+}
+
 /** Whether text to put back is right there already, because someone else put it there. */
 function isTextBack(doc: DocView, { blockId, offset, inlines }: Extract<Operation, { type: "insert_inline" }>, later: readonly ChainLink[]): boolean {
   const text = contentText(inlines);
@@ -4670,6 +4715,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   });
   // Others put some of what the step removed in the document again: then its text can be there again as well.
   const isPartlyBack = own.some(({ applied: { op } }) => (op.type === "remove_block" || op.type === "merge_block") && peekBlock(view(draft), op.blockId));
+  const order = removedOrder(view(draft), own);
   /** Lines the step joined to others that someone else put back already. */
   const returned = new Set<BlockId>();
   const mirrors: (number | undefined)[] = [];
@@ -4701,6 +4747,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       if (op.type === "insert_block" && reverted.type === "remove_block") {
         // Its place can be counted from more siblings than there are, when the parent came back without some.
         const fitting = { ...op, index: Math.min(op.index, peekSiblings(view(draft), op.parentId).length) };
+        if (order) fitting.index = indexInOrder(view(draft), order, fitting, (id) => movedSince().has(id));
         return putBackAround(view(draft), state.schema, fitting, later, found) ?? [fitting];
       }
       if (op.type === "split_block" && reverted.type === "merge_block" && peekBlock(view(draft), op.newBlockId)) {
