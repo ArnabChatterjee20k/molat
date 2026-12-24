@@ -162,6 +162,12 @@ describe("two people suggest, edit and resolve at the same time (property)", () 
             { side: 1, at: 5, to: 0, offset: 0, command: "insertText", delivers: 0 },
             { side: 0, at: 0, to: 0, offset: 0, command: "accept", delivers: 0 },
           ], []],
+          // Enter in a line joined to the one before while suggesting, then one of the suggestions is accepted (#1381).
+          [["quote"], [true, true], [
+            { side: 0, at: 3, to: 0, offset: 0, command: "joinBackward", delivers: 0 },
+            { side: 0, at: 7, to: 0, offset: 1, command: "splitBlock", delivers: 0 },
+            { side: 0, at: 1, to: 0, offset: 0, command: "accept", delivers: 0 },
+          ], []],
         ],
       },
     );

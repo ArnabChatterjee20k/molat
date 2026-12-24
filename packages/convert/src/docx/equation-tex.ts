@@ -2,6 +2,7 @@
 // draw: an equation with anything else in it is read as text by equation.ts, and so is one with tracked changes.
 import { commandOf, functions, largeOperators, letterShapes, limitFunctions, maxMathDepth, maxTexLength, plainLetterOf, readTex, type LetterShape } from "@molat/engine/math";
 import { childElements, firstChild, type XmlElement } from "../xml.ts";
+import { shownText, unreadParts } from "./equation.ts";
 
 /** TeX for a part of an equation, and what the part around it needs to know. */
 interface Part {
@@ -16,6 +17,11 @@ interface Part {
   readonly isRaised?: boolean;
   /** Whether it has an alignment mark. */
   readonly isAligned?: boolean;
+  /** Whether it starts or ends in a word, and whether a space was typed there: TeX leaves out a space, and "if Q" needs it. */
+  readonly startsInWord?: boolean | undefined;
+  readonly endsInWord?: boolean | undefined;
+  readonly hasSpaceBefore?: boolean | undefined;
+  readonly hasSpaceAfter?: boolean | undefined;
   /** An arrow that can take text: its command, and the text below. */
   readonly arrow?: { readonly command: string; readonly below: string };
   /** A table, by its rows and how its columns are aligned; "" for the lines of an equation array. */
@@ -29,6 +35,7 @@ interface Part {
 class Unwritable extends Error {}
 
 const nothing: Part = { tex: "" };
+const typedSpace: Part = { tex: "", hasSpaceBefore: true, hasSpaceAfter: true };
 /** Stands for Word's alignment mark until the array it is in is written. */
 const alignmentMark = "\ue000";
 
@@ -45,10 +52,31 @@ const shapeCommands = new Map<LetterShape, string>([...letterShapes].reverse().m
 const scripts = new Map<string | undefined, LetterShape>([["script", "script"], ["fraktur", "fraktur"], ["double-struck", "double-struck"], ["sans-serif", "sans-serif"], ["monospace", "monospace"]]);
 const styles = new Map<string | undefined, LetterShape>([["p", "upright"], ["b", "bold"], ["bi", "bold-italic"]]);
 
+/** Characters read as math in one file: some 5,000 equations of 50. Past this they are read as text, which costs next to nothing. */
+export const maxEquationText = 250_000;
+
+/** Reads the equations of one file as TeX, up to maxEquationText characters in all. */
+export class EquationReading {
+  #left = maxEquationText;
+
+  /** The TeX of an `m:oMath`, or null when it can't be written as TeX that is drawn or the file has had its share. */
+  tex(equation: XmlElement): string | null {
+    if (this.#left < 0) return null;
+    const elements = [equation];
+    for (let i = 0; i < elements.length; i++) {
+      this.#left -= shownText(elements[i]!).length;
+      for (const child of elements[i]!.children) if (typeof child !== "string") elements.push(child);
+    }
+    return this.#left < 0 ? null : equationTex(equation);
+  }
+}
+
 /** The TeX of an `m:oMath`, or null when it can't be written as TeX that is drawn. */
 export function equationTex(equation: XmlElement): string | null {
   try {
-    const tex = writtenPart(equation).tex.replaceAll(alignmentMark, "\\&").trim();
+    const written = writtenPart(equation).tex.replaceAll(alignmentMark, "\\&");
+    // The space of "\\ " at the end belongs to it.
+    const tex = written.trim() + (/\\\s$/.test(written) ? " " : "");
     return readTex(tex).ok ? tex : null;
   } catch (error) {
     if (error instanceof Unwritable) return null;
@@ -66,6 +94,8 @@ function writtenPart(root: XmlElement): Part {
   }
   const parts = new Map<XmlElement, Part>();
   for (let i = elements.length - 1; i >= 0; i--) {
+    // Text where the format has none would be gone without a trace.
+    if (unreadParts(elements[i]!).some((child) => parts.get(child)!.tex !== "")) throw new Unwritable();
     const part = partOf(elements[i]!, parts);
     if (part.tex.length > maxTexLength || (part.depth ?? 0) > maxMathDepth) throw new Unwritable();
     parts.set(elements[i]!, part);
@@ -85,13 +115,23 @@ function partOf(element: XmlElement, parts: ReadonlyMap<XmlElement, Part>): Part
   const inside = part("m:e");
   switch (element.name) {
     case "m:t":
-      return runPart(textIn(element), undefined);
+    case "w:t":
+    case "w:delText":
+    case "w:sym":
+    case "w:noBreakHyphen":
+    case "w:tab":
+    case "w:ptab":
+    case "w:br":
+    case "w:cr":
+      return runPart(shownText(element), undefined);
     case "m:r":
+    case "w:r":
       return partOfRun(element);
     case "m:f": {
       const [over, under] = [part("m:num"), part("m:den")];
       const type = setting("type");
-      if (type === "lin" || type === "skw") return structure(`${asOne(over)}/${asOne(under)}`, [over, under], { isOne: false, isTall: over.isTall || under.isTall });
+      // A slanted one, "skw", sets its parts apart by height, which a / doesn't.
+      if (type === "lin") return structure(`${asOne(over)}/${asOne(under)}`, [over, under], { isOne: false, isTall: over.isTall || under.isTall });
       if (type === "noBar") return structure(`\\substack{${over.tex}\\\\${asRow(under.tex)}}`, [over, under], { stacked: [over.tex, under.tex] });
       return structure(`\\frac{${over.tex}}{${under.tex}}`, [over, under]);
     }
@@ -175,8 +215,13 @@ function partOf(element: XmlElement, parts: ReadonlyMap<XmlElement, Part>): Part
       if (command) return structure(isAbove ? arrowTex(command, inside.tex, "") : arrowTex(command, "", inside.tex), [inside]);
       return structure(`\\${isAbove ? "over" : "under"}set{${runPart(sign, undefined).tex}}{${inside.tex}}`, [inside]);
     }
-    case "m:borderBox":
-      return structure(`\\boxed{${inside.tex}}`, [inside]);
+    case "m:borderBox": {
+      const [hasTop, hasBottom, hasLeft, hasRight] = [!isOn("hideTop"), !isOn("hideBot"), !isOn("hideLeft"), !isOn("hideRight")];
+      if (hasTop && hasBottom && hasLeft && hasRight) return structure(`\\boxed{${inside.tex}}`, [inside]);
+      // With some of its sides, only a line above or below can be drawn. One with none crosses out what is in it.
+      if (hasLeft || hasRight || hasTop === hasBottom) return inside;
+      return structure(`\\${hasTop ? "over" : "under"}line{${inside.tex}}`, [inside], { isTall: inside.isTall });
+    }
     case "m:phant":
       return property("show") && !isOn("show") ? structure(`\\phantom{${inside.tex}}`, [inside]) : inside;
     default:
@@ -184,7 +229,6 @@ function partOf(element: XmlElement, parts: ReadonlyMap<XmlElement, Part>): Part
   }
 }
 
-const textIn = (element: XmlElement): string => element.children.filter((node): node is string => typeof node === "string").join("");
 /** What starts a row, kept from being read as the space or star that can follow `\\`. */
 const asRow = (tex: string): string => (/^[[*]/.test(tex) ? `{}${tex}` : tex);
 const rowsTex = (rows: readonly string[]): string => ` ${rows.map(asRow).join(" \\\\ ")} `;
@@ -212,33 +256,53 @@ function nameWithLimits({ tex, takesLimits }: Part, sign: "_" | "^"): string | u
 
 /** One part after another. */
 function joined(parts: readonly Part[]): Part {
-  const written = parts.filter(({ tex }) => tex !== "");
-  if (written.length <= 1) return written[0] ?? nothing;
+  const written: Part[] = [];
+  let hasSpace = false;
+  let hasSpaceBefore = false;
+  for (const part of parts) {
+    if (part.tex === "") {
+      hasSpace ||= part.hasSpaceBefore === true;
+      continue;
+    }
+    const isAfterSpace = hasSpace || part.hasSpaceBefore === true;
+    if (written.length === 0) hasSpaceBefore = isAfterSpace;
+    written.push(isAfterSpace === (part.hasSpaceBefore === true) ? part : { ...part, hasSpaceBefore: isAfterSpace });
+    hasSpace = part.hasSpaceAfter === true;
+  }
+  if (written.length === 0) return hasSpace ? typedSpace : nothing;
+  if (written.length === 1) return hasSpace === (written[0]!.hasSpaceAfter === true) ? written[0]! : { ...written[0]!, hasSpaceAfter: hasSpace };
   if (written.length > maxTexLength) throw new Unwritable();
   const pieces: string[] = [];
   let before = nothing;
+  let [isTall, isAligned, depth] = [false, false, 0];
   for (const part of written) {
-    if (before.isRaised && part.tex.startsWith("'")) pieces.push("{}");
-    // A command ends at the first character that is no letter.
-    else if (/^[A-Za-z]/.test(part.tex) && /\\[A-Za-z]+$/.test(before.tex.slice(-30))) pieces.push(" ");
+    isTall ||= part.isTall === true;
+    isAligned ||= part.isAligned === true;
+    depth = Math.max(depth, part.depth ?? 0);
+    if (before.tex !== "" && (part.hasSpaceBefore || before.hasSpaceAfter) && (before.endsInWord || part.startsInWord)) pieces.push("\\ ");
+    else if (before.isRaised && part.tex.startsWith("'")) pieces.push("{}");
+    // A command ends at the first character that is no letter. One character is none, and has no script.
+    else if (before.tex.length > 1 && /^[A-Za-z]/.test(part.tex) && /\\[A-Za-z]+$/.test(before.tex.slice(-30))) pieces.push(" ");
     // "^n i" for whoever reads the TeX, not "^ni".
-    else if (/[_^][A-Za-z0-9]$/.test(before.tex.slice(-2)) && /^[A-Za-z0-9\\]/.test(part.tex)) pieces.push(" ");
+    else if (before.tex.length > 1 && /[_^][A-Za-z0-9]$/.test(before.tex.slice(-2)) && /^[A-Za-z0-9\\]/.test(part.tex)) pieces.push(" ");
     pieces.push(part.tex);
     before = part;
   }
-  return { tex: pieces.join(""), isTall: written.some(({ isTall }) => isTall), isAligned: written.some(({ isAligned }) => isAligned), isRaised: before.isRaised, depth: written.reduce((most, { depth = 0 }) => Math.max(most, depth), 0) };
+  return { tex: pieces.join(""), isTall, isAligned, isRaised: before.isRaised, startsInWord: written[0]!.startsInWord, endsInWord: before.endsInWord, hasSpaceBefore, hasSpaceAfter: hasSpace, depth };
 }
 
 /** A run: its text in the letters its properties ask for. */
 function partOfRun(run: XmlElement): Part {
-  const text = childElements(run, "m:t").map(textIn).join("");
+  const text = childElements(run).map(shownText).join("");
+  // Characters a font gives a meaning of its own; the text keeps them.
+  if (/[\ue000-\uf8ff]/.test(text)) throw new Unwritable();
   const properties = firstChild(run, "m:rPr");
   const valueOf = (name: string) => firstChild(properties, name)?.attrs["m:val"];
   const isWords = firstChild(properties, "m:nor") !== undefined && !/^(?:0|off|false)$/.test(valueOf("m:nor") ?? "");
   const shape = isWords ? "upright" : (scripts.get(valueOf("m:scr")) ?? styles.get(valueOf("m:sty")));
   const command = shape === "upright" ? functionCommands.get(text.trim().replace(/\s+/g, " ")) : undefined;
   if (command) return { tex: command, isOne: true, takesLimits: limitCommands.has(command) ? "_^" : undefined };
-  if (isWords && /\S/.test(text)) return { tex: `\\text{${wordsTex(text)}}`, isOne: true };
+  if (isWords && /\S/.test(text)) return { tex: `\\text{${wordsTex(text)}}`, isOne: true, startsInWord: /^\p{L}{2}/u.test(text), endsInWord: /\p{L}{2}$/u.test(text) };
   return runPart(text, shape, firstChild(properties, "m:lit") !== undefined);
 }
 
@@ -257,8 +321,15 @@ function runPart(text: string, shape: LetterShape | undefined, isLiteral = false
     if (!letters) return;
     const word = joined(letters.parts).tex;
     const command = letters.shape === "upright" ? functionCommands.get(word) : undefined;
-    parts.push({ tex: command ?? `\\${shapeCommands.get(letters.shape)}{${word}}`, isOne: true, takesLimits: command !== undefined && limitCommands.has(command) ? "_^" : undefined });
+    const isWord = command === undefined && letters.shape === "upright" && word.length > 1;
+    parts.push({ startsInWord: isWord, endsInWord: isWord, tex: command ?? `\\${shapeCommands.get(letters.shape)}{${word}}`, isOne: true, takesLimits: command !== undefined && limitCommands.has(command) ? "_^" : undefined });
     letters = null;
+  };
+  /** The plain letters that follow, all at once. */
+  const lettersFrom = (start: number): string => {
+    let end = start;
+    while (end < characters.length && /[A-Za-z]/.test(characters[end]!)) end++;
+    return characters.slice(start, end).join("");
   };
   for (let i = 0; i < characters.length; i++) {
     let character = characters[i]!;
@@ -271,13 +342,26 @@ function runPart(text: string, shape: LetterShape | undefined, isLiteral = false
     }
     const isShaped = own && own !== "italic" && (own === "upright" ? /[A-Za-z]/ : /[A-Za-z0-9\u0391-\u03f5]/).test(character);
     if (isShaped) {
-      const next = { tex: commandOf(character) ?? character };
+      // A letter such as ℝ has its shape for itself.
+      const more = character === characters[i] && /[A-Za-z]/.test(character) ? lettersFrom(i + 1) : "";
+      const next = { tex: more ? character + more : (commandOf(character) ?? character) };
+      i += more.length;
       if (letters && letters.shape !== own) endLetters();
       if (letters) letters.parts.push(next);
       else letters = { shape: own!, parts: [next] };
       continue;
     }
     endLetters();
+    if (/[A-Za-z]/.test(character)) {
+      // Not the last one before a stroke, which goes through it.
+      let more = lettersFrom(i + 1);
+      if (characters[i + 1 + more.length] === "\u0338") more = more.slice(0, -1);
+      if (more !== "") {
+        parts.push({ tex: character + more });
+        i += more.length;
+        continue;
+      }
+    }
     if (/[0-9]/.test(character)) {
       let number = character;
       while (/[0-9]/.test(characters[i + 1] ?? "") || (characters[i + 1] === "." && !number.includes(".") && /[0-9]/.test(characters[i + 2] ?? ""))) number += characters[++i];
@@ -293,12 +377,22 @@ function runPart(text: string, shape: LetterShape | undefined, isLiteral = false
   return joined(parts);
 }
 
+/** The parts of the commonest characters, which don't change: most of an equation is made of them. */
+const plainParts = new Map<string, Part>();
+
 function characterPart(character: string, isLiteral: boolean): Part {
+  if (character > "\u007f" || character === "&") return newCharacterPart(character, isLiteral);
+  let part = plainParts.get(character);
+  if (!part) plainParts.set(character, (part = newCharacterPart(character, isLiteral)));
+  return part;
+}
+
+function newCharacterPart(character: string, isLiteral: boolean): Part {
   if (character === "&") return isLiteral ? { tex: "\\&", isOne: true } : { tex: alignmentMark, isAligned: true };
   // Word's marks for a product or a function's argument are not seen.
   if (/[\u200b\u2061-\u2064\ufeff]/.test(character)) return nothing;
   const space = spaces.get(character);
-  if (space || /\s/.test(character)) return { tex: space ?? "" };
+  if (space || /\s/.test(character)) return space ? { tex: space } : typedSpace;
   if (/[$%#_]/.test(character)) return { tex: `\\${character}`, isOne: true };
   if (/[\^\u02c6]/.test(character)) return { tex: "\\text{^}", isOne: true };
   const command = commandOf(character);

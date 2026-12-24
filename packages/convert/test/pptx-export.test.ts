@@ -99,11 +99,11 @@ describe("PPTX export", () => {
     expect(slide).toMatch(/<a:rPr[^>]* b="1"[^>]*\/?>(?:(?!<a:t>).)*<a:t>Caution<\/a:t>/s);
   });
 
-  it("writes math as its TeX in code", async () => {
-    const math: Inline = { type: "math", attrs: { tex: "x^2" }, marks: [bold] };
-    const slide = slidePart(unzipText(await exportPptx(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "a < b" } }))), 1);
-    expect(paragraphs(slide)).toEqual(["so x^2", "a < b"]);
-    for (const tex of ["x^2", "a &lt; b"]) expect(slide.slice(0, slide.indexOf(`<a:t>${tex}</a:t>`)).split("<a:r>").pop()).toContain("Consolas");
+  it("writes TeX that can't be drawn as code", async () => {
+    const math: Inline = { type: "math", attrs: { tex: "\\foo^2" }, marks: [bold] };
+    const slide = slidePart(unzipText(await exportPptx(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "\\foo a < b" } }))), 1);
+    expect(paragraphs(slide)).toEqual(["so \\foo^2", "\\foo a < b"]);
+    for (const tex of ["\\foo^2", "\\foo a &lt; b"]) expect(slide.slice(0, slide.indexOf(`<a:t>${tex}</a:t>`)).split("<a:r>").pop()).toContain("Consolas");
   });
 
   it("writes a toggle open, its title in bold and the rest set in", async () => {

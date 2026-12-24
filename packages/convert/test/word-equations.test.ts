@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import { createEditor } from "@molat/engine";
 import { mathMarkup, readTex } from "@molat/engine/math";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { equationTex } from "../src/docx/equation-tex.ts";
+import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
+import { equationPieces } from "../src/docx/equation.ts";
+import { equationTex, maxEquationText } from "../src/docx/equation-tex.ts";
 import { importDocx, importDocxWithReview } from "../src/index.ts";
 import { parseXml, type XmlElement } from "../src/xml.ts";
 import { buildDocx, withoutIds, wordNamespaces } from "./kit.ts";
@@ -60,6 +61,17 @@ describe("a Word equation as TeX", () => {
     ["letters in other shapes", t("R", set("scr", "double-struck")) + t("ℝ𝐱𝑎𝛼") + t("v1", set("sty", "b")) + t("d", upright), "\\mathbb{R}\\mathbb{R}\\mathbf{x}a\\alpha\\mathbf{v1}\\mathrm{d}"],
     ["signs TeX uses itself", t("5%#$_{}\\&amp;"), "5\\%\\#\\$\\_\\{\\}\\backslash\\&"],
     ["a sign struck through", t("a=\u0338b"), "a\\not=b"],
+    ["a slanted fraction", fraction(t("a+b"), t("c+d"), set("type", "skw")), "\\frac{a+b}{c+d}"],
+    ["a term crossed out", m("borderBox", m("borderBoxPr", ["hideTop", "hideBot", "hideLeft", "hideRight", "strikeH"].map((name) => set(name, "1")).join("")) + e(t("x"))) + t("+1"), "x+1"],
+    ["a box with only its bottom line", m("borderBox", m("borderBoxPr", ["hideTop", "hideLeft", "hideRight"].map((name) => set(name, "1")).join("")) + e(t("x"))), "\\underline{x}"],
+    ["a word, a space and a letter", t("if", m("nor")) + t(" ") + m("sSub", e(t("Q")) + m("sub", t("e"))), "\\text{if}\\ Q_e"],
+    ["upright words", t("5 if x", upright), "5\\ \\mathrm{if}\\ \\mathrm{x}"],
+    ["a space beside a function or a letter", t("sin x y ") + t("cos ", upright) + t(" z"), "sinxy\\cos z"],
+    ["text in Word's own element", `<m:r><w:t>abc</w:t></m:r>` + t("+1"), "abc+1"],
+    ["a field", t("a=") + `<w:fldSimple w:instr="SEQ"><w:r><w:t>7</w:t></w:r></w:fldSimple>`, "a=7"],
+    ["a field in parts", t("a=") + `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>SEQ x</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`, "a=7"],
+    ["a line break, a hyphen and a symbol", `<m:r><m:t>a</m:t><w:br/><m:t>=b</m:t><w:noBreakHyphen/><w:sym w:font="Cambria Math" w:char="03B1"/></m:r>`, "a=b-\\alpha"],
+    ["letters of more than one shape side by side", t("ℝab\u0338c") + t("ℝab", upright), "\\mathbb{R}a\\not bc\\mathbb{R}\\mathrm{ab}"],
     ["marks that aren't seen", t("a\u2062b\u2061c"), "abc"],
   ])("reads %s", (_name, equation, tex) => {
     expect(texOfEquation(equation)).toBe(tex);
@@ -72,8 +84,23 @@ describe("a Word equation as TeX", () => {
     for (const equation of ["", t(" "), deep(60), t("x".repeat(10_001)), t("a\\b", m("nor")), fenced(e(fraction(t("a"), t("b"))), "constructor"), m("m", m("mPr", m("mcs", m("mc", m("mcPr", set("count", "1e9"))))) + m("mr", e(t("a")))), `<w:ins>${t("x")}</w:ins>`]) expect(texOfEquation(equation)).toBeNull();
   });
 
+  it("stays text when it has text where the format has none, or characters only their font explains", () => {
+    const stray = t("lost");
+    for (const equation of [
+      ...["f", "rad", "sSub", "sSup", "sSubSup", "sPre", "nary", "limLow", "limUpp", "func", "acc", "bar", "groupChr", "borderBox", "phant", "d", "eqArr", "m"].map((name) => m(name, e(t("x")) + stray)),
+      m("m", m("mr", e(t("x")) + stray)),
+      m("sSup", e(t("x")) + e(t("lost")) + m("sup", t("2"))),
+      t("a\ue000b"),
+      `<m:r><w:sym w:font="Wingdings" w:char="F0E0"/></m:r>`,
+    ]) {
+      expect(texOfEquation(equation), equation).toBeNull();
+      const shown = equationPieces(parseXml(`<m:oMath xmlns:m="${math}" xmlns:w="w">${equation}</m:oMath>`)).map((piece) => ("text" in piece ? piece.text : "")).join("");
+      expect(shown.match(/lost|a\ue000b|\uf0e0/g), equation).toHaveLength(1);
+    }
+  });
+
   it("keeps every letter and digit of any equation it reads", () => {
-    const text = fc.stringMatching(/^[a-zA-Z0-9αβΓ≤∑→+=()[\]{}'′"%#$&_^~*,. |-]{1,5}$/).chain((value) => fc.constantFrom("", upright, m("nor"), set("sty", "b"), set("scr", "script")).map((properties) => t(value.replaceAll("&", "&amp;"), properties)));
+    const text = fc.stringMatching(/^[a-zA-Z0-9αβΓ≤∑→+=()[\]{}'′"%#$&_^~*,. |-]{1,5}$/).chain((value) => fc.constantFrom("", upright, m("nor"), set("sty", "b"), set("scr", "script")).chain((properties) => fc.constantFrom("m:t", "m:t", "w:t").map((name) => t(value.replaceAll("&", "&amp;"), properties).replaceAll("m:t", name))));
     const equation = fc.letrec<{ part: string; some: string }>((tie) => ({
       some: fc.array(tie("part"), { maxLength: 3 }).map((parts) => parts.join("")),
       part: fc.oneof(
@@ -88,6 +115,8 @@ describe("a Word equation as TeX", () => {
         fc.tuple(tie("some"), tie("some"), fc.constantFrom("", "(", "[", "{", "|"), fc.constantFrom("", ")", "]", "}", "|")).map(([a, b, open, close]) => fenced(e(a) + e(b), open, close)),
         fc.tuple(tie("some"), tie("some"), fc.boolean()).map(([a, b, isMatrix]) => (isMatrix ? matrix([[a, b]]) : m("eqArr", e(a) + e(b)))),
         fc.tuple(tie("some"), fc.constantFrom("acc", "bar", "groupChr", "borderBox", "box")).map(([a, name]) => m(name, e(a))),
+        fc.tuple(tie("some"), fc.uniqueArray(fc.constantFrom("hideTop", "hideBot", "hideLeft", "hideRight", "strikeBLTR"))).map(([a, on]) => m("borderBox", m("borderBoxPr", on.map((name) => set(name, "1")).join("")) + e(a))),
+        tie("some").map((a) => `<w:fldSimple>${a}</w:fldSimple>`),
       ),
     })).some;
     /** Letters and digits, as plain ones. */
@@ -127,6 +156,24 @@ describe("a Word equation as TeX", () => {
     const { ms } = timeFastest(() => equationTex(root));
     expect(ms).toBeLessThan(timeBudgetMs());
   });
+});
+
+it.each<[string, (i: number) => string, RegExp]>([
+  ["letters and signs", (i) => t("a+".repeat(4_500) + i), /(?:a\+)+/g],
+  ["short runs", (i) => t("b").repeat(500) + t(` ${i}`), /b+/g],
+])("reads a file of many large equations in bounded time, the last ones as text with nothing lost: %s", async (_name, inner, repeated) => {
+  const [count, each] = _name === "short runs" ? [60, 500] : [400, 9_000];
+  const file = buildDocx({ body: Array.from({ length: count }, (_, i) => `<w:p><m:oMath>${inner(i)}</m:oMath></w:p>`).join("") });
+  const { ms, value } = await timeFastestAsync(() => importDocx(file));
+  expect(ms).toBeLessThan(timeBudgetMs());
+  const read = value.blocks.filter(({ content }) => content?.length).map(({ content }) => content!.map((inline) => ("text" in inline ? inline.text : String(inline.attrs?.tex))).join(""));
+  expect(read).toHaveLength(count);
+  read.forEach((shown, i) => {
+    expect(shown.match(repeated)!.join("")).toHaveLength(each);
+    expect(shown.endsWith(String(i))).toBe(true);
+  });
+  const asMath = value.blocks.filter(({ content }) => content?.some((inline) => !("text" in inline) && inline.type === "math")).length;
+  expect(asMath).toBe(Math.min(count, Math.floor(maxEquationText / inner(0).replace(/<[^>]*>/g, "").length)));
 });
 
 /** The equation parsed; built by hand where it nests deeper than the parser takes. */
