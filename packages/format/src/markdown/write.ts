@@ -2,14 +2,14 @@ import { resolveChartSources } from "@molat/charts";
 import { calloutTone, defaultSchema, findBlockSuggestions, isCalloutTone, isTextRun, partsOfToggle, TOGGLE, withSuggestionsResolved } from "@molat/engine";
 import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark, SuggestionsMode } from "@molat/engine";
 import { isPortableId, writeColumnsComment } from "../ids.ts";
-import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
+import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson, withRunExtras } from "../inline.ts";
 import { dataAttrs, dataExtra, escapeHtmlAttr, isMediaBlock, markHtml, mediaHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { writeInlineHtml } from "../html/write.ts";
-import { blockTypeToken, idsToken, suggestionTokens } from "./block-comment.ts";
+import { blockTypeToken, idsToken, readNameComment, suggestionTokens } from "./block-comment.ts";
 import { calloutMarker, readCalloutMarker } from "./callout-marker.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
-import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
+import { readInlineMarkdown, readsAsParagraphLine, readTableRow } from "./read.ts";
 import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
 import { hasMathOnlyAt, writeMathBlock, writeMathSpan } from "./math-span.ts";
 import { contentsLine, contentsLineBlock, isPlainContents } from "./contents-line.ts";
@@ -276,7 +276,8 @@ class MarkdownWriter {
 
   /**
    * A pipe table (see gfmTable). With ids, its own id is written on a line before it and its columns'
-   * ids on a `cols:` line; each row's id and each cell's go in the cell's own text.
+   * ids on a `cols:` line; each row's id and each cell's go in the cell's own text. In a cell with images, each
+   * block's comment comes after it; a row of those that wouldn't read back exactly makes it a fallback block.
    */
   private table(table: Block, path: readonly Block[]): string[] {
     const { columns, rows: tableRows } = gfmTable(table)!;
@@ -287,18 +288,28 @@ class MarkdownWriter {
       const columnIds = writeColumnsComment(columns.map((column) => column.id));
       if (columnIds) head.push(columnIds);
     }
-    const rows = tableRows.map((row) => {
-      const cells = row.children!.map((cell, c) => {
-        const paragraph = cell.children![0]!;
-        return { content: paragraph.content!, idComment: this.idComment([...(c === 0 ? [row] : []), cell, paragraph]) };
-      });
+    const line = (cells: readonly string[]): string => `| ${cells.join(" | ")} |`;
+    const rows: string[][] = [];
+    for (const row of tableRows) {
+      const cells = row.children!.map((cell, c) =>
+        cell.children!.map((block, b) => ({ block, idComment: this.idComment([...(b > 0 ? [] : c === 0 ? [row, cell] : [cell]), block]) })),
+      );
       // The reader caps delimiters per row, so a row over the cap is written in its dense form.
       const write = (isDense: boolean): string[] =>
-        cells.map(({ content, idComment }) => joinSpace(content.length ? writeInline(content, "cell", isDense, this.writesReviewMarkup) : this.withIds ? "<p></p>" : "", idComment));
-      const written = write(false);
-      return countDelimiters(written.join("")) > maxDelimiters ? write(true) : written;
-    });
-    const line = (cells: readonly string[]): string => `| ${cells.join(" | ")} |`;
+        cells.map((blocks) =>
+          blocks
+            .map(({ block: { type, attrs, content }, idComment }) => {
+              if (type === "image") return joinSpace(writeCellImage(attrs ?? {}, isDense), idComment);
+              return joinSpace(content!.length ? writeInline(content!, "cell", isDense, this.writesReviewMarkup) : this.withIds ? "<p></p>" : "", idComment);
+            })
+            .join(" "),
+        );
+      let written = write(false);
+      if (countDelimiters(written.join("")) > maxDelimiters) written = write(true);
+      const hasImages = cells.some((blocks) => blocks.some(({ block }) => block.type === "image"));
+      if (hasImages && !readsAsCells(line(written), cells)) return this.fallback(table, path);
+      rows.push(written);
+    }
     const delimiters = columns.map((column) => {
       const align = column.attrs?.align;
       return align === "left" ? ":---" : align === "right" ? "---:" : align === "center" ? ":---:" : "---";
@@ -460,7 +471,8 @@ const isBare = (block: Block): boolean => !hasAttrs(block.extra) && !block.conte
 
 /**
  * A table a GFM pipe table holds exactly: columns (alignment only), then a header row, then body
- * rows, each cell in its column with one paragraph, no spans, widths, caption or header column.
+ * rows, each cell in its column with one paragraph, or images with a paragraph with text before, between or after
+ * them, no spans, widths, caption or header column.
  * Anything else is written with the fallback syntax, which keeps every attr.
  */
 function gfmTable(table: Block): { columns: readonly Block[]; rows: readonly Block[] } | null {
@@ -480,11 +492,33 @@ function gfmTable(table: Block): { columns: readonly Block[]; rows: readonly Blo
     if ((r === 0) !== (row.attrs?.header === true) || (row.attrs?.header !== undefined && row.attrs.header !== true)) return false;
     return row.children.every((cell, c) => {
       if (cell.type !== "table_cell" || !isBare(cell) || !onlyKeys(cell.attrs, ["column"]) || cell.attrs?.column !== columns[c]!.id) return false;
-      const paragraph = cell.children?.[0];
-      return cell.children?.length === 1 && paragraph!.type === "paragraph" && !hasAttrs(paragraph!.attrs) && !hasAttrs(paragraph!.extra) && Array.isArray(paragraph!.content) && !paragraph!.children;
+      const isParagraph = ({ type, attrs, extra, content, children }: Block): boolean => type === "paragraph" && !hasAttrs(attrs) && !hasAttrs(extra) && Array.isArray(content) && !children;
+      const blocks = cell.children ?? [];
+      if (blocks.length === 1 && isParagraph(blocks[0]!)) return true;
+      return blocks.length > 0 && blocks.every((block, b) => (block.type === "image" ? isNative(block, null) : isParagraph(block) && block.content!.length > 0 && blocks[b - 1]?.type !== "paragraph"));
     });
   };
   return rows.every(isPlainRow) ? { columns, rows } : null;
+}
+
+/** Whether the cells of a written row that hold images read back as their blocks, with the names their comments give. */
+function readsAsCells(row: string, cells: readonly (readonly { readonly block: Block; readonly idComment: string }[])[]): boolean {
+  const read = readTableRow(row);
+  return cells.every((blocks, c) => {
+    if (!blocks.some(({ block }) => block.type === "image")) return true;
+    const drafts = read[c] ?? [];
+    return drafts.length === blocks.length && blocks.every(({ block, idComment }, b) => {
+      const { type, attrs, content, idPath, pathSuggestions } = drafts[b]!;
+      const names = idComment ? readNameComment(idComment) : null;
+      return (
+        type === block.type &&
+        stableJson(attrs ?? {}) === stableJson(block.attrs ?? {}) &&
+        sameInlines(withRunExtras(content ?? []), splitNewlines(block.content ?? [])) &&
+        stableJson(idPath ?? []) === stableJson(names?.idPath ?? []) &&
+        stableJson([...(pathSuggestions ?? [])]) === stableJson([...(names?.suggestions ?? [])])
+      );
+    });
+  });
 }
 
 /**
@@ -536,6 +570,12 @@ function writeImage(attrs: Attrs, asTag = false): string {
     else if (value !== undefined) extra[key] = value;
   }
   return `${tag}${dataAttrs(extra as Attrs)}>`;
+}
+
+/** An image in a table's cell: as a tag when it has a `|`, which would end the cell, or with `asTag`. */
+function writeCellImage(attrs: Attrs, asTag: boolean): string {
+  const image = writeImage(attrs, asTag);
+  return image.includes("|") ? asCellTag(writeImage(attrs, true), true) : image;
 }
 
 function writeDestination(url: string, writesReviewMarkup = false): string {

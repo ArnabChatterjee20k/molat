@@ -2,6 +2,7 @@
 import { findBlock, findPlace, INSERTION_MARK } from "@molat/engine";
 import type { Block, BlockId, Doc, Operation } from "@molat/engine";
 import { append } from "./append.ts";
+import { isSameValue } from "./same-value.ts";
 
 interface InsertedBlock {
   /** The block as the session last left it. */
@@ -24,6 +25,25 @@ export class InsertedBlocks {
   update(block: Block): void {
     const inserted = this.#blocks.get(block.id);
     if (inserted) this.#blocks.set(block.id, { ...inserted, block });
+  }
+
+  /** Notes that the session put other blocks in the place of ones that were untouched. Those with the same id stayed. */
+  replace(changes: readonly { readonly before: readonly BlockId[]; readonly after: readonly Block[] }[]): void {
+    /** For each last block of the ones before, what the block after it comes after now. */
+    const lastOf = new Map<BlockId, BlockId | null>();
+    for (const { before, after } of changes) lastOf.set(before[before.length - 1]!, after[after.length - 1]?.id ?? this.#blocks.get(before[0]!)?.previous ?? null);
+    for (const [id, inserted] of this.#blocks) {
+      const previous = inserted.previous === null ? undefined : lastOf.get(inserted.previous);
+      if (previous !== undefined && previous !== inserted.previous) this.#blocks.set(id, { ...inserted, previous });
+    }
+    for (const { before, after } of changes) {
+      let previous = this.#blocks.get(before[0]!)?.previous ?? null;
+      for (const id of before) this.#blocks.delete(id);
+      for (const block of after) {
+        this.add(block, previous);
+        previous = block.id;
+      }
+    }
   }
 
   /** Follows an edit that isn't the session's own. */
@@ -74,25 +94,4 @@ export function holdsSuggestion(top: Block, suggestion: string): boolean {
     if (block.children) append(stack, block.children);
   }
   return false;
-}
-
-const isEmptyValue = (value: unknown): boolean => value === undefined || (typeof value === "object" && value !== null && Object.keys(value).length === 0);
-
-/** Whether two JSON values are the same. The order of fields doesn't count, and a missing field is the same as an empty one. */
-function isSameValue(first: unknown, second: unknown): boolean {
-  const stack: [unknown, unknown][] = [[first, second]];
-  while (stack.length > 0) {
-    const [a, b] = stack.pop()!;
-    if (a === b || (isEmptyValue(a) && isEmptyValue(b))) continue;
-    if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false;
-    if (Array.isArray(a)) {
-      const other = b as unknown[];
-      if (a.length !== other.length) return false;
-      for (let i = 0; i < a.length; i++) if (a[i] !== other[i]) stack.push([a[i], other[i]]);
-      continue;
-    }
-    const [left, right] = [new Map(Object.entries(a)), new Map(Object.entries(b))];
-    for (const key of new Set([...left.keys(), ...right.keys()])) stack.push([left.get(key), right.get(key)]);
-  }
-  return true;
 }

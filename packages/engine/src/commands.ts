@@ -148,7 +148,7 @@ import type {
   EditorState,
   SuggestionMode,
 } from "./state.ts";
-import { leavingText, noteCopies, stepCopies } from "./copied-text.ts";
+import { lastBlockCopies, leavingText, noteCopiedBlocks, noteCopies, stepCopies } from "./copied-text.ts";
 import type { LeavingText } from "./copied-text.ts";
 import { TextOrigin } from "./text-origin.ts";
 import type { StepCopy } from "./text-origin.ts";
@@ -2617,8 +2617,10 @@ function moveContentCommand(d: Draft, args: Record<string, unknown>): void {
     for (const applied of d.run.applied.slice(start)) place = mapPoint(place, applied) ?? notApplicable("The place to move the text to went with it.");
   }
   const before = d.run.applied.length;
+  if (!isCopy && d.suggest) d.copiedBlocks = new Map();
   const inserted = insertContentAt(d, { ...readSlice({ blocks }), isMoved: !isCopy }, place);
   noteCopies(d, leaving, before);
+  if (d.copiedBlocks) noteCopiedBlocks(d, d.copiedBlocks, before);
   const head = caretOf(d);
   let anchor: Point | null = place;
   for (const applied of d.run.applied.slice(before)) anchor = anchor && mapPoint(anchor, applied, -1);
@@ -3687,7 +3689,8 @@ export function replayAroundLater(
   draft.origin = "restore";
   const mirrors: (number | undefined)[] = [];
   const undone: ChainLink[] = [];
-  // Leaving some of the text the step copied is left to mapping.
+  // Leaving some of what the step copied is left to mapping.
+  if (lastBlockCopies(own, viewOf(state.doc)).size > 0) return null;
   const copies = copiesIn(own);
   if (copies.length > 0 && withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => new TextOrigin(own, later, copies).leaveLastCopies()) !== false) return null;
   const mirrored = new Set<number>();
@@ -3729,7 +3732,7 @@ export function replayAroundLater(
   // Out of work, or not exact: mapping decides (and is bounded itself).
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
-  if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  if (mirrors.length === 0) return conflict(allGone(state.doc, own, later));
   const held = holdKeptAgain(draft, own, later, undone);
   if (!held.ok) return conflict(held.error);
   for (const applied of held.value) {
@@ -3785,9 +3788,9 @@ function textRemovals(root: Block): Operation[] {
  * An op of an undo or redo, changed so that it takes nothing along that the step didn't bring (#741).
  * `text` are the ops that take out the text `brought`, an inserted block, came with, where others
  * added to it: when it holds more than that by now, only that text goes and the block stays. So it
- * does when it holds one of the blocks `movedIn` by others, even an empty one (#780).
+ * does when it holds one of the blocks `movedIn` by others, even an empty one (#780), or of `lastBlocks`.
  */
-function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined, origin: () => TextOrigin, movedIn: () => ReadonlySet<BlockId>): readonly Operation[] {
+function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: readonly Operation[] | undefined, origin: () => TextOrigin, movedIn: () => ReadonlySet<BlockId>, lastBlocks: ReadonlySet<BlockId> = new Set()): readonly Operation[] {
   const root = op.type === "remove_block" && brought.type === "insert_block" && text ? peekBlock(view(draft), op.blockId) : undefined;
   if (!root || brought.type !== "insert_block") return [op];
   const ids = subtreeIds(root, new Set());
@@ -3803,10 +3806,10 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
     return true;
   });
   const ownIds = subtreeIds(brought.block, new Set());
-  const holdsMoved = [...ids].some((id) => !ownIds.has(id) && movedIn().has(id));
-  if (!holdsMoved && !holdsMore(root, ownLength, ownIds)) return [op];
+  const isHeld = [...ids].some((id) => lastBlocks.has(id) || (!ownIds.has(id) && movedIn().has(id)));
+  if (!isHeld && !holdsMore(root, ownLength, ownIds)) return [op];
   // Text the step moved here can come back after others removed it. It is still the step's.
-  if (!holdsMoved && holdsOnlyStepText(root, own, origin())) return [op];
+  if (!isHeld && holdsOnlyStepText(root, own, origin())) return [op];
   // Each of these edits copies its parent's list of children.
   for (const removal of own) if (removal.type === "remove_inline") spendWork(1 + (peekSiblings(view(draft), parentOf(draft, removal.blockId)).length >> 6));
   return own;
@@ -4064,6 +4067,51 @@ function intoParentAgain(doc: DocView, reverted: Operation, later: readonly Chai
   return [];
 }
 
+/** For each block a step removed, and each block in one: where the removed one was among those the step removed from the same block. */
+type RemovedOrder = ReadonlyMap<BlockId, { readonly parentId: BlockId | null; readonly rank: number }>;
+
+/** Null when the step did more than remove blocks, or nothing of them is in the document: mapping knows the order then. */
+function removedOrder(doc: DocView, own: readonly ChainLink[]): RemovedOrder | null {
+  const inParent = new Map<BlockId | null, { index: number; readonly block: Block }[]>();
+  // From the last removal to the first: each one shifts those that were after it.
+  for (const { applied: { op } } of [...own].reverse()) {
+    if (op.type !== "remove_block" || !op.removed) return null;
+    const { parentId, index, block } = op.removed;
+    const removed = inParent.get(parentId) ?? [];
+    spendWork(1 + (removed.length >> 6));
+    for (const each of removed) if (each.index >= index) each.index++;
+    removed.push({ index, block });
+    inParent.set(parentId, removed);
+  }
+  const order = new Map<BlockId, { parentId: BlockId | null; rank: number }>();
+  for (const [parentId, removed] of inParent) {
+    for (const { index: rank, block } of removed) for (const id of subtreeIds(block, new Set())) order.set(id, { parentId, rank });
+  }
+  spendWork(order.size >> 6);
+  return [...order.keys()].some((id) => peekBlock(doc, id)) ? order : null;
+}
+
+/**
+ * The index for a removed block that goes back next to others of its step: after those that were before it, and before
+ * those that were after it. Some can be there already, for what someone typed in them. As mapped when someone
+ * moved one since, or put them in another order.
+ */
+function indexInOrder(doc: DocView, order: RemovedOrder, { parentId, index, block }: Extract<Operation, { type: "insert_block" }>, isMoved: (id: BlockId) => boolean): number {
+  const own = order.get(block.id);
+  if (!own || own.parentId !== parentId) return index;
+  const siblings = peekSiblings(doc, parentId);
+  spendWork(1 + (siblings.length >> 6));
+  let from = 0;
+  let to = siblings.length;
+  for (const [i, { id }] of siblings.entries()) {
+    const other = order.get(id);
+    if (!other || other.parentId !== parentId || isMoved(id)) continue;
+    if (other.rank < own.rank) from = i + 1;
+    if (other.rank > own.rank) to = Math.min(to, i);
+  }
+  return from > to ? index : Math.max(from, Math.min(index, to));
+}
+
 /** Whether text to put back is right there already, because someone else put it there. */
 function isTextBack(doc: DocView, { blockId, offset, inlines }: Extract<Operation, { type: "insert_inline" }>, later: readonly ChainLink[]): boolean {
   const text = contentText(inlines);
@@ -4117,7 +4165,8 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
     if (change.type === "move_block") movedSince.add(change.blockId);
     if (change.type === "insert_block") for (const id of subtreeIds(change.block, new Set())) movedSince.delete(id);
   }
-  const cameBack = textsSinceBack(later, op.block, budget);
+  const cameBackEmpty = new Set<BlockId>();
+  const cameBack = textsSinceBack(later, op.block, budget, cameBackEmpty);
   // The blocks that are there, and those that held one.
   const around = new Set<BlockId>();
   const look = (block: Block): boolean => {
@@ -4143,6 +4192,8 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
     // This undo can have changed it already.
     if (since.filter(({ isThere }) => isThere).map(({ unit }) => unit).join("") !== now) since = unitsOf(now);
     const held = contentText(content);
+    // It came back without any of its text: what it has is someone else's, and goes after that (#1302).
+    if (cameBackEmpty.has(id) && !since.map(({ unit }) => unit).join("").includes(held)) return void texts.push({ type: "insert_inline", blockId: id, offset: 0, inlines: inlines(0, contentLength(content)) });
     const pieces = missingPieces(held, since.map(({ unit }) => unit).join(""), budget);
     // Someone typed over it before others got it back: what it was put back with is text of its own.
     const shared = held.length - pieces.reduce((length, { from, to }) => length + to - from, 0);
@@ -4215,8 +4266,9 @@ const unitsOf = (text: string): Unit[] => text.split("").map((unit) => ({ unit, 
 /**
  * The text each line of a removed block has had since it came back, also what was taken out again. Except
  * text it didn't hold when it was removed: a line can come back with another's, which then goes on to that one.
+ * Adds to `cameBackEmpty` the lines that came back without any text.
  */
-function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pick<Found, "comparesLeft">): Map<BlockId, Unit[]> {
+function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pick<Found, "comparesLeft">, cameBackEmpty: Set<BlockId>): Map<BlockId, Unit[]> {
   const held = new Map<BlockId, string>();
   for (const { id, content } of leavesOf([removed])) held.set(id, contentText(content ?? []));
   const texts = new Map<BlockId, Unit[]>();
@@ -4236,7 +4288,12 @@ function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pic
   };
   for (const { applied: { op } } of later) {
     if (op.type === "insert_block") {
-      for (const { id, content } of leavesOf([op.block])) if (content && held.has(id)) texts.set(id, unitsOf(contentText(content)).map((unit) => ({ ...unit, isFirst: true })));
+      for (const { id, content } of leavesOf([op.block])) {
+        if (!content || !held.has(id)) continue;
+        texts.set(id, unitsOf(contentText(content)).map((unit) => ({ ...unit, isFirst: true })));
+        if (content.length === 0) cameBackEmpty.add(id);
+        else cameBackEmpty.delete(id);
+      }
       continue;
     }
     const units = "blockId" in op ? texts.get(op.blockId) : undefined;
@@ -4250,6 +4307,7 @@ function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pic
     if (op.type === "split_block") {
       const tail = units.slice(indexAt(units, op.offset)).filter(({ isThere }) => isThere);
       if (held.has(op.newBlockId)) texts.set(op.newBlockId, tail.map(({ unit }) => ({ unit, isThere: true })));
+      cameBackEmpty.delete(op.newBlockId);
       take(op.blockId, units, tail);
     }
   }
@@ -4588,7 +4646,7 @@ function joinsIntoOwnLines(own: readonly ChainLink[], later: readonly ChainLink[
 interface Found {
   readonly staying: Set<BlockId>;
   isGuess: boolean;
-  /** Whether some of the text the step copied stays, as the last of it. Mapping by place alone can't leave it. */
+  /** Whether some of what the step copied stays, as the last of it. Mapping by place alone can't leave it. */
   leavesCopies?: boolean;
   /** How many more pairs of characters may be compared (see `missingPieces`). */
   comparesLeft: number;
@@ -4612,6 +4670,8 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   // ops, so positions the later ops collapsed come back exactly.
   const pending: Rebase[] = [];
   const copies = copiesIn(own);
+  // Pictures and the like that the step dragged and whose original others took away since stay too (#1305).
+  const lastBlocks = lastBlockCopies(own, viewOf(state.doc));
   // For blocks the step inserted that others added to: the text they came with, so that only it goes.
   const ownText = new Map<number, Rebase>();
   const draft = startDraft(state, actor);
@@ -4623,7 +4683,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (!inverse.ok) return conflict(inverse.error);
     const rest = logRange(history, k + 1, step.end);
     pending.push(new Rebase(inverse.value, logEntry(history, k)).through(rest));
-    if (op.type === "insert_block" && (addedTo.has(k) || copies.length > 0)) ownText.set(k, new Rebase(textRemovals(op.block)).through(rest));
+    if (op.type === "insert_block" && (addedTo.has(k) || copies.length > 0 || lastBlocks.size > 0)) ownText.set(k, new Rebase(textRemovals(op.block)).through(rest));
   }
   // The selection before the step comes back too, carried through the same changes.
   const selected = step.selection.kind === "text" ? [new PointRebase(step.selection.anchor), new PointRebase(step.selection.head)] : [];
@@ -4666,10 +4726,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   // Copies of text whose original others took away since stay: they are the last of it (#1120).
   const copied = copies.length > 0 ? new TextOrigin(own, later, copies) : null;
   const leavesCopies = copied?.leaveLastCopies() ?? false;
-  if (leavesCopies) {
-    followed = copied;
+  if (leavesCopies) followed = copied;
+  if (leavesCopies || lastBlocks.size > 0) {
     found.leavesCopies = true;
-    if (isPlain) return conflict({ code: "text_moved", message: "What is left of the text the step copied can't be told from the rest." });
+    if (isPlain) return conflict({ code: "text_moved", message: "What is left of what the step copied can't be told from the rest." });
   }
   const withoutLastCopies = (ops: readonly Operation[]) => (leavesCopies ? ops.flatMap((op) => (op.type === "remove_inline" ? origin().withoutLastCopies(op) : [op])) : ops);
   let movedLines: Set<BlockId> | null = null;
@@ -4705,6 +4765,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   });
   // Others put some of what the step removed in the document again: then its text can be there again as well.
   const isPartlyBack = own.some(({ applied: { op } }) => (op.type === "remove_block" || op.type === "merge_block") && peekBlock(view(draft), op.blockId));
+  const order = removedOrder(view(draft), own);
   /** Lines the step joined to others that someone else put back already. */
   const returned = new Set<BlockId>();
   const mirrors: (number | undefined)[] = [];
@@ -4721,7 +4782,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   }
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
-    const followedText = leavesCopies || addedTo.has(k) ? ownText.get(k)?.through(undone).result() : undefined;
+    const followedText = leavesCopies || lastBlocks.size > 0 || addedTo.has(k) ? ownText.get(k)?.through(undone).result() : undefined;
     const text = followedText && withoutLastCopies(followedText);
     const { op: reverted, emptyBetween } = logEntry(history, k).applied;
     if (!isPlain && reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
@@ -4736,6 +4797,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       if (op.type === "insert_block" && reverted.type === "remove_block") {
         // Its place can be counted from more siblings than there are, when the parent came back without some.
         const fitting = { ...op, index: Math.min(op.index, peekSiblings(view(draft), op.parentId).length) };
+        if (order) fitting.index = indexInOrder(view(draft), order, fitting, (id) => movedSince().has(id));
         return putBackAround(view(draft), state.schema, fitting, later, found) ?? [fitting];
       }
       if (op.type === "split_block" && reverted.type === "merge_block" && peekBlock(view(draft), op.newBlockId)) {
@@ -4758,7 +4820,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       if (isPlain) return [op];
       if (op.type === "move_block" && reverted.type === "move_block") op = moveOutBelow(view(draft), op, wraps.get(k));
       if (op.type === "move_block" && isMoveToSamePlace(reverted)) return [{ ...op, ...placeOf(view(draft), op.blockId) }];
-      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, origin, movedIn);
+      if (op.type !== "merge_block" || reverted.type !== "split_block") return keepOthersText(draft, op, reverted, text, origin, movedIn, lastBlocks);
       lines ??= new LineOrder(state.doc, added(), putIn, placed());
       return joinInOrder(view(draft), lines, op, reverted.blockId, passedOn.has(op.blockId) || isMovedSince(op.blockId) || (!lines.isEmpty(reverted.blockId) && isMovedSince(reverted.blockId)), rejoined().has(reverted.blockId));
     }));
@@ -4806,7 +4868,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       id = parentId;
     }
   }
-  if (undone.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  if (undone.length === 0) return conflict(allGone(state.doc, own, later));
   // Everything else was removed since, by others: an empty line is left, as when someone removes the last block.
   if (siblingsOf(view(draft), null).length === 0) {
     const applied = addOperation(draft, { type: "insert_block", parentId: null, index: 0, block: { id: newBlockId(draft), type: state.schema.defaultBlock, content: [] } });
@@ -4834,7 +4896,34 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   return finished.ok || finished.error.code !== "schema_violation" ? finished : conflict(finished.error);
 }
 
-/** Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. */
+/**
+ * Says that nothing the step changed can be undone any more. `details.isNothingLeft` says that it is all gone, too. That
+ * takes proof: of everything the step did, it must be known on which text it was, and none of that may be anywhere in the
+ * document. Text it took away or moved, a block's type, and blocks without text leave none to look for.
+ */
+function allGone(doc: Doc, own: readonly ChainLink[], later: readonly ChainLink[]): MolatError {
+  const isNothingLeft = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => {
+    const traced: ChainLink[] = [];
+    const marks: Mark[] = [];
+    for (const link of own) {
+      const { op } = link.applied;
+      if (op.type === "insert_inline" || (op.type === "insert_block" && [...leavesOf([op.block])].every(({ content }) => content?.length))) traced.push(link);
+      else if ((op.type === "add_mark" && op.mark.type !== "deletion") || op.type === "remove_mark") {
+        // The text a mark was put on or taken off counts as the step's: followed as if it had been put in again.
+        const { blockId, from, to } = op;
+        if (op.type === "add_mark") marks.push(op.mark);
+        for (const again of [{ type: "remove_inline", blockId, offset: from, length: to - from }, { type: "insert_inline", blockId, offset: from, inlines: [{ text: " ".repeat(to - from) }] }] as const) traced.push({ ...link, applied: { op: again } });
+      } else return false;
+    }
+    return !new TextOrigin(traced, later).isStepLeftIn(doc, traced.flatMap(({ applied: { op } }) => [...textsIn(op).values()]), marks);
+  });
+  return { code: "target_gone", message: "Everything the step changed was removed since.", ...(isNothingLeft ? { details: { isNothingLeft } } : {}) };
+}
+
+/**
+ * Drops the step the actor's undo or redo takes next, e.g. after it failed with undo_conflict. When the error's
+ * `details.cause.details.isNothingLeft` is true, an editor goes on to the step before it at once.
+ */
 export function discardHistoryStep(state: EditorState, actor: Actor, stack: "undo" | "redo"): EditorState {
   return { ...state, history: dropNext(state.history, actor, stack) };
 }

@@ -50,6 +50,8 @@ In the example above, `l1/i1/p2` is list `l1`, item `i1`, paragraph `p2`; the se
   path leaves the outer containers to get fresh ids.
 - An id comment on its own line attaches to the block right after it (used for rules, accepted for
   any block).
+- An image inside a text becomes a block at its place, so one line can hold several blocks. A single id comment
+  in it names the first of them; of several, each names the block it comes right after.
 - An id outside the character set (from HTML, say, or one starting with `$`) is not kept. When
   writing, a path holds only the ids after the last such id, so the others still match.
 
@@ -223,12 +225,16 @@ its column in `attrs.column`, with `colspan` and `rowspan` for merged cells, a h
 
 **Writing.** A table is written as a GFM pipe table exactly when GFM can hold all of it: a header
 row first (`header` on the first row only), then body rows of `table_cell`s, every cell in its own
-column and holding one paragraph, columns with at most an `align` (written `:---`, `:---:`, `---:`),
+column and holding one paragraph, or images with at most one paragraph with text before, between and after
+them (`One ![a](a.png) two`), columns with at most an `align` (written `:---`, `:---:`, `---:`),
 and no spans, widths, header columns, caption or `extra`. Every other table is written whole in the
 fallback syntax (§4): `table_caption`, `table_column`, `table_row` and cell blocks with their attrs as
 JSON. With ids, a pipe table is preceded by its own id comment and one `<!-- cols:c1 c2 -->` line
 with its columns' ids (`~` for an id Markdown can't write); each row's id and each cell's ids go in
-the cell text as before (`<!-- b:row/cell/paragraph -->`). In the fallback syntax a cell's `column`
+the cell text as before (`<!-- b:row/cell/paragraph -->`), and in a cell with images every block's own id comes
+right after it (`One <!-- b:row/cell/p1 --> ![a](a.png) <!-- b:i1 --> two <!-- b:p2 -->`). When a row with
+images would not read back exactly (text next to an image that ends in a space, say), the table is written in the
+fallback syntax. In the fallback syntax a cell's `column`
 is the id of its column, or `#N` (N-th column, from 0) when ids are not written or the id isn't
 portable.
 

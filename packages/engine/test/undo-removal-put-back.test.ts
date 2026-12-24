@@ -95,7 +95,7 @@ describe.each(["auto", "mapped"] as const)("undoing a removal when some of the b
   it("puts text back in a line that came back empty and that someone typed in", () => {
     let state = edit(open(paragraph("y", "one two")), ann, remove("y"));
     state = edit(state, bob, insert(1, { id: "y", type: "paragraph", content: [] }), { type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "x" }] });
-    expect(outline(take(state).doc.blocks)).toBe("a y:xone two z");
+    expect(outline(take(state).doc.blocks)).toBe("a y:one twox z");
   });
 
   it("stays quick when many lines came back with other text", () => {

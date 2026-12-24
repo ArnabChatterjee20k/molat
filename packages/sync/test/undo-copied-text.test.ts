@@ -40,6 +40,13 @@ class Session {
     return mine!;
   }
 
+  /** The ids of the pictures, the same for both. */
+  get pictures(): string[] {
+    const [mine, theirs] = this.people.map(({ editor }) => editor.doc.blocks.filter(({ type }) => type === "image").map(({ id }) => id));
+    expect(theirs).toEqual(mine);
+    return mine!;
+  }
+
   at([index, offset]: Place): { blockId: string; offset: number } {
     return { blockId: [...textBlocks(this.people[0]!.editor.doc)][index]!.id, offset };
   }
@@ -79,6 +86,16 @@ it("leaves what is left of the copy when someone else deleted the struck text an
   expect(session.lines).toEqual(["03", "4567"]);
   session.replay(ann, "undo");
   expect(session.lines).toEqual(["03", "4567"]);
+});
+
+it("leaves a dragged picture where it went once someone else accepted the drag, and takes the copy out while the original is there", () => {
+  for (const isAccepted of [true, false]) {
+    const session = new Session(line("a", "0123"), { id: "p", type: "image", attrs: { src: "https://example.com/a.png" } }, line("b", "4567"), line("c", "89"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 0]), head: session.at([1, 4]), to: session.at([2, 1]) });
+    if (isAccepted) session.resolve(ben, "acceptSuggestions");
+    session.replay(ann, "undo");
+    expect(session.pictures.map((id) => id === "p")).toEqual([!isAccepted]);
+  }
 });
 
 it("leaves the rest of the line in the pasted code once someone else accepted the paste", () => {
