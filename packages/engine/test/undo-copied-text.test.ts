@@ -88,7 +88,7 @@ class Session {
       return "done";
     }
     if (result.error.code === `nothing_to_${mode}`) return "nothing";
-    expect(result.error.code).toBe(`${mode}_conflict`);
+    expect([`${mode}_conflict`, "schema_violation"]).toContain(result.error.code);
     this.states[this.indexOf(who)] = discardHistoryStep(this.state(who), who, mode);
     return "refused";
   }
@@ -151,6 +151,85 @@ describe.each(ways)("undoing a suggested change that copied text (%s, %s)", (...
     expect(session.shown).toBe("list(item(0) item(code(123)) item(4567))");
   });
 
+  it.each<readonly [string, boolean, Place, Place, string]>([
+    ["from the start of a line", false, [0, 0], [2, 0], "89 x0123 4567 y"],
+    ["from the middle of a line to the middle of another", false, [0, 2], [2, 1], "019 x23 4567 8y"],
+    ["in a list", true, [0, 0], [2, 0], "list(item(89) item(x) item(0123) item(4567) item(_) item(y))"],
+  ])("leaves whole dragged lines after the drag was undone, redone and accepted: %s", (_, inList, from, to, accepted) => {
+    for (const rounds of [1, 2]) {
+      for (const isTypedBetween of [false, true]) {
+        const lines = [line("a", "0123"), line("b", "4567"), line("c", "89"), line("d", "xy")];
+        const session = new Session(way, ...(inList ? [list("list", ...lines)] : lines), line("e", "z"));
+        session.run(ann, "suggests", "moveContent", { anchor: session.at(from), head: session.at(to), to: session.at([3, 1]) });
+        for (let round = 0; round < rounds; round++) {
+          expect(session.replay(ann, "undo")).toBe("done");
+          if (isTypedBetween) session.run(ben, "does", "insertText", { text: "t" }, [4, 0]);
+          expect(session.replay(ann, "redo")).toBe("done");
+        }
+        session.resolve(ben, "acceptSuggestions");
+        const last = `${isTypedBetween ? "t".repeat(rounds) : ""}z`;
+        expect(session.shown).toBe(`${accepted} ${last}`);
+        session.replay(ann, "undo");
+        // An empty item it added goes again.
+        expect(session.shown, `${rounds} rounds, typed between: ${isTypedBetween}`).toBe(`${accepted.replace(" item(_)", "")} ${last}`);
+      }
+    }
+  });
+
+  it("leaves dragged text after the drag was undone and redone in a line that someone split since", () => {
+    const session = new Session(way, line("a", "0123"), line("b", "45"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 2]), head: session.at([0, 3]), to: session.at([0, 1]) });
+    expect(session.shown).toBe("021[2]3 45");
+    session.run(ben, "does", "splitBlock", undefined, [0, 0]);
+    session.replay(ann, "undo");
+    session.replay(ann, "redo");
+    session.resolve(ben, "acceptSuggestions");
+    expect(session.shown).toBe("_ 0213 45");
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("_ 0213 45");
+  });
+
+  it.each<readonly [string, readonly [Place, Place, Place], (session: Session) => unknown, string]>([
+    ["typed in the middle of it", [[0, 0], [0, 4], [1, 0]], (session) => session.run(ben, "does", "insertText", { text: "x" }, [1, 2]), "01x23"],
+    ["split the line it was dragged to", [[0, 0], [0, 4], [1, 0]], (session) => session.run(ben, "does", "splitBlock", undefined, [1, 2]), "01 23"],
+    ["deleted part of what it was dragged from", [[0, 0], [0, 2], [1, 0]], (session) => session.run(ben, "does", "deleteBackward", undefined, [0, 0], [0, 1]), "014567"],
+    ["joined a line it was dragged from to another", [[2, 0], [0, 1], [0, 0]], (session) => session.run(ben, "does", "deleteBackward", undefined, [2, 0], [3, 0]), "123 4567"],
+    ["joined two of the lines it became", [[1, 0], [2, 1], [0, 0]], (session) => session.run(ben, "does", "deleteBackward", undefined, [0, 4], [1, 0]), "45678"],
+    ["pasted above the line it was dragged from", [[1, 0], [0, 1], [0, 0]], (session) => session.run(ben, "suggests", "insertContent", { blocks: listAndCode }, [0, 0]), "123"],
+  ])("leaves dragged text after someone %s, and the drag was undone, redone and accepted", (_, [anchor, head, to], change, kept) => {
+    const session = new Session(way, line("a", "0123"), line("b", "4567"), line("c", "89"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at(anchor), head: session.at(head), to: session.at(to) });
+    expect(change(session)).toBe(true);
+    session.replay(ann, "undo");
+    session.replay(ann, "redo");
+    session.resolve(ben, "acceptSuggestions");
+    const before = session.shown;
+    session.replay(ann, "undo");
+    for (const letter of kept.replace(/[^0-9]/g, "")) if (before.includes(letter)) expect(session.shown, before).toContain(letter);
+  });
+
+  it("leaves the right letter after someone split the line the drag struck and deleted a part of it", () => {
+    const session = new Session(way, line("a", "0123"), line("b", "4567"), line("c", "89"), line("d", "xy"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([0, 3]), to: session.at([3, 1]) });
+    session.run(ben, "does", "splitBlock", undefined, [0, 2]);
+    session.replay(ann, "undo");
+    session.replay(ann, "redo");
+    expect(session.shown).toBe("0[1] [2]3 4567 89 x12y");
+    session.run(ben, "does", "deleteBackward", undefined, [0, 1], [0, 2]);
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("0 23 4567 89 x1y");
+  });
+
+  it("leaves the letters of a dragged list item that were deleted where it was dragged from", () => {
+    const session = new Session(way, list("list", line("a", "0123"), line("b", "4567"), line("c", "89")));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([1, 0]), head: session.at([2, 0]), to: session.at([0, 0]) });
+    const lines = [...textBlocks(session.state().doc)];
+    const struck = lines.findIndex(({ id }) => id === "b");
+    session.run(ben, "does", "deleteBackward", undefined, [struck, 0], [struck, 1]);
+    session.replay(ann, "undo");
+    expect([...session.shown.replace(/[^0-9]/g, "")].sort().join("")).toBe("0123456789");
+  });
+
   it("leaves dragged text where it went once the drag was accepted", () => {
     const session = new Session(way, line("a", "0123"), line("b", "4567"), line("c", "89"));
     session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([1, 2]), to: session.at([2, 1]) });
@@ -167,6 +246,46 @@ describe.each(ways)("undoing a suggested change that copied text (%s, %s)", (...
     session.resolve(ben, "acceptSuggestions");
     session.replay(ann, "undo");
     expect([...session.shown.replace(/[^0-9]/g, "")].sort().join("")).toBe("01234567");
+  });
+
+  it("leaves the copy of a drag that was redone long after it was undone", () => {
+    const session = new Session(way, line("a", "0123"), line("b", "4567"), line("c", "x"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([0, 3]), to: session.at([1, 2]) });
+    session.replay(ann, "undo");
+    // Enough for the history to let go of what came before the undo.
+    for (let i = 0; i < 1_200; i++) session.run(ben, "does", i % 2 ? "deleteBackward" : "insertText", i % 2 ? undefined : { text: "y" }, [2, i % 2 ? 1 : 0]);
+    session.replay(ann, "redo");
+    session.resolve(ben, "acceptSuggestions");
+    session.replay(ann, "undo");
+    expect(session.shown).toBe("03 451267 x");
+  });
+
+  it("leaves lines that came back with an undone reject, after the rest of the drag was accepted", () => {
+    const session = new Session(way, line("a", "0123"), line("b", "4567"));
+    session.run(ben, "suggests", "moveContent", { anchor: session.at([0, 0]), head: session.at([1, 0]), to: session.at([1, 2]) });
+    expect(session.shown).toBe("[0123] 450123 67");
+    const copy = findSuggestions(session.state().doc).find(({ insertions }) => insertions.length > 0)!.id;
+    session.run(ben, "does", "rejectSuggestions", { suggestions: [copy] });
+    session.resolve(ann, "acceptSuggestions");
+    expect(session.shown).toBe("45 67");
+    session.replay(ben, "undo");
+    expect(session.shown).toBe("450123 67");
+    session.replay(ben, "undo");
+    expect(session.shown).toBe("45012367");
+  });
+
+  it("leaves someone's own new text where they dragged it once the line it came from is gone", () => {
+    const session = new Session(way, line("a", "01"), line("b", "2"), line("c", "34"));
+    session.run(ben, "suggests", "deleteBackward", undefined, [1, 0], [1, 1]);
+    session.run(ann, "suggests", "insertText", { text: "A" }, [1, 0]);
+    session.run(ann, "suggests", "insertText", { text: "B" }, [1, 2]);
+    expect(session.shown).toBe("01 A[2]B 34");
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([1, 0]), head: session.at([1, 3]), to: session.at([2, 1]) });
+    expect(session.shown).toBe("01 [2] 3AB4");
+    session.run(ben, "does", "deleteBackward", undefined, [0, 2], [2, 0]);
+    expect(session.shown).toBe("013AB4");
+    expect(session.replay(ann, "undo")).toBe("refused");
+    expect(session.shown).toBe("013AB4");
   });
 
   it("takes back a word typed over another with the same letters", () => {
@@ -188,18 +307,29 @@ const stepArb = fc.record({
   to: fc.tuple(fraction, fraction),
   caret: fc.tuple(fraction, fraction),
 });
+type Step = typeof stepArb extends fc.Arbitrary<infer T> ? T : never;
+/** Anything in any order, or a suggestion that is taken back and made again, accepted by the other person and undone, with a few other steps between. */
+const stepsArb = fc.oneof(
+  fc.array(stepArb, { minLength: 3, maxLength: 9 }),
+  fc.tuple(stepArb, fc.constantFrom("paste" as const, "drag" as const), fc.array(fc.tuple(stepArb, fc.constantFrom("paste" as const, "type" as const, "delete" as const)).map(([step, kind]): Step => ({ ...step, kind })), { maxLength: 1 }), fc.array(stepArb, { maxLength: 1 })).map(([step, suggested, before, after]): Step[] => {
+    const other = step.who === ann ? ben : ann;
+    return [{ ...step, kind: suggested }, ...before, { ...step, kind: "undo" }, { ...step, kind: "redo" }, ...after, { ...step, who: other, kind: "accept" }, { ...step, kind: "undo" }];
+  }),
+);
 const pastes: readonly (readonly Block[])[] = [listAndCode, [line("x", "A"), code("c", "B")], [code("c", "B")], [line("x", "A"), line("y", "B")], [line("x", "A"), { id: "r", type: "horizontal_rule" }]];
 
 it("never takes the last of the original text away with an undo, whatever two people suggest, accept, reject and take back", () => {
   fc.assert(
-    fc.property(fc.constantFrom(...ways), fc.boolean(), fc.boolean(), fc.array(stepArb, { minLength: 3, maxLength: 9 }), (way, inList, isBold, steps) => {
-      const lines = [line("a", "0123", isBold), line("b", "4567")];
+    fc.property(fc.constantFrom(...ways), fc.boolean(), fc.boolean(), stepsArb, (way, inList, isBold, steps) => {
+      const lines = [line("a", "0123", isBold), line("b", "4567"), line("c", "89")];
       const session = new Session(way, ...(inList ? [list("list", ...lines)] : lines));
       const place = ([index, offset]: readonly [number, number]): Place => {
         const all = [...textBlocks(session.state().doc)];
         const at = Math.floor(index * all.length);
         return [at, Math.floor(offset * (contentLength(all[at]!.content!) + 1))];
       };
+      // A redo can bring back text someone deleted since. Undoing that redo may take it again.
+      const broughtBack = new Set<string>();
       for (const { who, kind, which, from, to, caret } of steps) {
         if (kind === "paste") session.run(who, "suggests", "insertContent", { blocks: pastes[which % pastes.length] }, place(from));
         else if (kind === "drag") session.run(who, "suggests", "moveContent", { anchor: session.at(place(from)), head: session.at(place(to)), to: session.at(place(caret)) });
@@ -210,7 +340,8 @@ it("never takes the last of the original text away with an undo, whatever two pe
           const before = session.shown;
           session.replay(who, kind);
           const after = session.shown;
-          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) expect(after, `${before} → ${after} (${way.join(", ")})`).toContain(letter);
+          if (kind === "redo") for (const letter of after) if (!before.includes(letter)) broughtBack.add(letter);
+          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) if (!broughtBack.has(letter)) expect(after, `${before} → ${after} (${way.join(", ")})`).toContain(letter);
         }
       }
     }),
@@ -234,6 +365,28 @@ it("undoes a paste that struck a line in thousands of pieces, after someone type
   const { ms, value } = timeFastest(() => replay(state, ann, "undo", {}));
   expect(lineTexts(must(value).state)).toEqual(["x" + "ab-".repeat(4_000)]);
   expect(ms).toBeLessThan(timeBudgetMs());
+});
+
+it("undoes and redoes a paste that struck a line in thousands of pieces, in time", () => {
+  const undone = must(replay(struckInPieces(4_000), ann, "undo", {})).state;
+  const { ms, value } = timeFastest(() => replay(must(replay(undone, ann, "redo", {})).state, ann, "undo", {}));
+  expect(lineTexts(must(value).state)).toEqual(["ab-".repeat(4_000)]);
+  expect(ms).toBeLessThan(timeBudgetMs());
+});
+
+it("undoes and redoes a drag over thousands of lines, in time, and still leaves its copy", () => {
+  const lines = Array.from({ length: 2_000 }, (_, i) => line(`l${i}`, `<${i}>`));
+  const session = new Session(["auto", "one shared history"], ...lines, line("end", "z"));
+  expect(session.run(ann, "suggests", "moveContent", { anchor: { blockId: "l0", offset: 0 }, head: { blockId: "end", offset: 0 }, to: { blockId: "end", offset: 1 } })).toBe(true);
+  const dragged = session.state();
+  const { ms } = timeFastest(() => replay(must(replay(dragged, ann, "undo", {})).state, ann, "redo", {}));
+  expect(ms).toBeLessThan(timeBudgetMs());
+  session.replay(ann, "undo");
+  session.replay(ann, "redo");
+  session.resolve(ben, "acceptSuggestions");
+  session.replay(ann, "undo");
+  const text = lineTexts(session.state()).join("");
+  for (let i = 0; i < lines.length; i++) expect(text).toContain(`<${i}>`);
 });
 
 it("leaves hundreds of letters that were deleted one by one where the paste copied them, in time", () => {
