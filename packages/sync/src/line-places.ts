@@ -3,6 +3,10 @@
 // A join of two blocks whose texts aren't next to each other leaves both texts where they are. An end marker in
 // the first one's text holds the second: its text is shown there. The second one's entry names that marker
 // (`joinedAt`), so of several markers one counts. A block shows itself again when no shown text has its marker.
+//
+// Someone can remove the second block at the same time. Its entry is gone then, but what was typed in it meanwhile
+// is still under its boundary. The marker says where that is, so the first line shows it: such a remnant is held like
+// a block, under an id of its own.
 import type { BlockId } from "@molat/engine";
 import type { Hold, Segment, Unit } from "./segments.ts";
 
@@ -14,7 +18,12 @@ export interface TextBlocks {
   readonly joinedAt: (id: BlockId) => string | undefined;
   /** Whether a block would be shown if no other held it: not one stored under a missing block, or too deep. */
   readonly hasPlace: (id: BlockId) => boolean;
+  /** The remnant at the place a marker says, unless a block shows the text there. */
+  readonly remnantAt: (hold: Hold) => BlockId | undefined;
 }
+
+/** The id of the remnant at a place. No stored block has it: half a surrogate pair doesn't survive being sent. */
+export const remnantId = ({ text, token }: NonNullable<Hold["place"]>): BlockId => `\ud800${text.length} ${text}${token}`;
 
 /** Which blocks show the text of others. */
 export interface HeldTexts {
@@ -41,26 +50,24 @@ export interface LinePart {
 
 /**
  * Works out which blocks are held, given the blocks whose segments have markers, in the order of their texts. Of two
- * markers with the token an entry names, the first counts. Blocks that hold each other in a ring would show
+ * markers with the token an entry names, or for one remnant, the first counts. Blocks that hold each other in a ring would show
  * nowhere: the one with the smallest id shows itself, of those with a place if any has one. A block whose holder is
  * shown nowhere shows itself. Linear in the markers.
  */
-export function heldTexts(holders: Iterable<BlockId>, { segmentOf, joinedAt, hasPlace }: TextBlocks): HeldTexts {
+export function heldTexts(holders: Iterable<BlockId>, { segmentOf, joinedAt, hasPlace, remnantAt }: TextBlocks): HeldTexts {
   const holderOf = new Map<BlockId, BlockId>();
-  /** The marker that shows each held block. */
-  const shownAt = new Map<BlockId, Hold>();
+  /** The held block each marker shows. */
+  const shownBy = new Map<Hold, BlockId>();
   for (const holder of holders) {
     for (const hold of segmentOf(holder)?.holds ?? []) {
-      const { block } = hold;
-      if (holderOf.has(block) || joinedAt(block) !== hold.token || segmentOf(block) === undefined) continue;
+      const isNamed = joinedAt(hold.block) === hold.token && segmentOf(hold.block) !== undefined;
+      const block = isNamed ? hold.block : remnantAt(hold);
+      if (block === undefined || holderOf.has(block)) continue;
       holderOf.set(block, holder);
-      shownAt.set(block, hold);
+      shownBy.set(hold, block);
     }
   }
-  const showItself = (id: BlockId): void => {
-    holderOf.delete(id);
-    shownAt.delete(id);
-  };
+  const showItself = (id: BlockId): void => void holderOf.delete(id);
   /** Whether each block passed shows, by itself or held. */
   const isShown = new Map<BlockId, boolean>();
   for (const start of [...holderOf.keys()]) {
@@ -104,7 +111,10 @@ export function heldTexts(holders: Iterable<BlockId>, { segmentOf, joinedAt, has
   const holding = new Set(holderOf.values());
   return {
     holderOf,
-    heldBy: (hold) => (shownAt.get(hold.block) === hold ? hold.block : undefined),
+    heldBy: (hold) => {
+      const block = shownBy.get(hold);
+      return block !== undefined && holderOf.has(block) ? block : undefined;
+    },
     lineOf: (id) => lines.get(id) ?? id,
     isHolding: (id) => holding.has(id),
   };
