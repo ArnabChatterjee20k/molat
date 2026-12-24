@@ -87,6 +87,8 @@ export interface SuggestionMode {
   mayHoldJoins?: boolean;
   /** Set while the text after the caret moves on with all that follows it in its item: what joins it still joins the same text then. */
   isMovingLineEnd?: boolean;
+  /** An item leaves its list, and the lines whose text it took in stay behind: they join nothing any more. */
+  leavesTakenIn?: boolean;
   /** While lines are added one after another: splits made off the block before are pointed at the last one afterwards. */
   isAddingLines?: boolean;
   /** Lines removed because all their text was struck: they held nothing then. */

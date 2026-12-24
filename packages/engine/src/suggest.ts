@@ -1075,8 +1075,10 @@ function joinAcrossEdge(d: Draft, block: Block): Block | undefined {
   const view = d.run.view;
   const first = keptTextIn(block, "first");
   if (!first) return undefined;
-  if (first.suggestion?.kind === "join") return first;
-  const after = keptTextNear(view, block.id, "after");
+  const isTakenIn = (line: Block) => d.suggest!.leavesTakenIn === true && line.content!.every(isStruck);
+  if (first.suggestion?.kind === "join" && !isTakenIn(first)) return first;
+  let after = keptTextNear(view, block.id, "after");
+  while (after?.suggestion?.kind === "join" && isTakenIn(after)) after = keptTextNear(view, after.id, "after");
   const host = after?.suggestion?.kind === "join" ? joinHost(view, after) : undefined;
   return host && isWithin(view, host.id, block.id) ? after : undefined;
 }
