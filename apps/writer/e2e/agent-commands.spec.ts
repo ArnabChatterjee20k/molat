@@ -82,7 +82,7 @@ test("undo and redo go through typing, a suggestion and accepting it, each in it
   }
 });
 
-for (const { name, isCancelled, count } of [{ name: "Rewrite", isCancelled: false, count: 3 }, { name: "Shorten", isCancelled: false, count: 2 }, { name: "Expand", isCancelled: false, count: 3 }, { name: "Rewrite", isCancelled: true, count: 1 }]) {
+for (const { name, isCancelled, count } of [{ name: "Rewrite", isCancelled: false, count: 3 }, { name: "Shorten", isCancelled: false, count: 2 }, { name: "Expand", isCancelled: false, count: 3 }, { name: "Rewrite", isCancelled: true, count: 1 }, { name: "Expand", isCancelled: true, count: 1 }]) {
   test(`one undo takes back all that ${name} suggested in three paragraphs${isCancelled ? ", also when it was cancelled on the way" : ""}`, async ({ page }) => {
     await writeNotes(page);
     for (const text of ["Second one. And more.", "Short."]) {
@@ -96,7 +96,7 @@ for (const { name, isCancelled, count } of [{ name: "Rewrite", isCancelled: fals
           name: "slow-second",
           isDemo: false,
           async *run(_task, signal) {
-            yield "New words";
+            yield "New words\n\n";
             if (++runs === 2) await new Promise<void>((done) => signal?.addEventListener("abort", () => done(), { once: true }));
           },
         });
@@ -107,8 +107,10 @@ for (const { name, isCancelled, count } of [{ name: "Rewrite", isCancelled: fals
     await page.keyboard.press("ControlOrMeta+a");
     await page.getByRole("button", { name, exact: true }).click();
     if (isCancelled) {
-      await expect(status(page)).toHaveText("Rewriting… (2 of 3)");
-      await page.locator("#cancel").click();
+      await expect(status(page)).toContainText("(2 of 3)");
+      // The half-written one is there and has to go.
+      await expect(surface(page).getByText("New words")).toHaveCount(2);
+      await page.locator(name === "Expand" ? ".molat-stream-status-cancel" : "#cancel").click();
     }
     await waitUntilIdle(page);
     expect(await suggested()).toBe(count);
