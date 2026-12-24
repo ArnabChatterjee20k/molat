@@ -15,6 +15,7 @@ const messages = {
   redo_conflict: "That change can't be redone, because the text has changed since.",
   too_deep: "This can't be nested any deeper.",
   too_large: "That is too much at once. Try it in smaller parts.",
+  not_loaded: "The chart panel couldn't be loaded. Check your connection and try again.",
   does_not_fit: "That can't go here. Try another place in the text.",
 } as const;
 
@@ -55,6 +56,7 @@ export function refusedEditCode({ command, error }: RefusedEdit, doc: Doc): Refu
     case "redo_conflict":
     case "too_deep":
     case "too_large":
+    case "not_loaded":
       return error.code;
     default:
       return null;

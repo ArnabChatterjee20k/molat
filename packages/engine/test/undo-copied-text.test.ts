@@ -77,6 +77,10 @@ class Session {
     return result.ok;
   }
 
+  apply(who: Actor, ops: readonly Operation[]): void {
+    this.share(who, must(applyTransaction(this.state(who), { ops, actor: who }, { time: (this.time += 5000) })));
+  }
+
   /** Accepts or rejects every suggestion, or with `only` one of them. */
   resolve(who: Actor, command: "acceptSuggestions" | "rejectSuggestions", only?: number): boolean {
     const { doc } = this.state(who);
@@ -353,6 +357,43 @@ describe.each(blockCases)("undoing a suggested drag of %s (%s, %s)", (name, ...w
     expect(count(session)).toBe(1);
     expect(session.state().doc.blocks.map(({ id }) => id)).toEqual(["a", "p", "b", "c"]);
     expect(session.state().doc.blocks[1]!.suggestion).toBeUndefined();
+  });
+});
+
+describe.each(ways)("undoing a suggested drag of the actor's own new blocks, or of several (%s, %s)", (...way) => {
+  const picture = (id: string): Block => ({ id, type: "image", attrs: { src: `https://example.com/${id}.png` } });
+  const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+
+  it.each(["typed", "accepted"] as const)("takes the copy out when the undo itself puts the original back (%s)", (since) => {
+    const session = new Session(way, line("a", "0123"), line("c", "89"));
+    session.run(ann, "suggests", "insertContent", { blocks: [quote("q", line("x", "AB"), picture("p"), line("y", "CD"), line("z", "EF"))] }, [0, 4]);
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([1, 1]), head: session.at([2, 1]), to: session.at([4, 1]) });
+    if (since === "typed") session.run(ben, "does", "insertText", { text: "!" }, [2, 0]);
+    else session.resolve(ben, "acceptSuggestions");
+    expect(session.replay(ann, "undo")).toBe("done");
+    expect(session.shown.match(/P/g)).toHaveLength(1);
+  });
+
+  it("takes the second copy out when a dragged quote's picture was dragged on", () => {
+    const session = new Session(way, line("a", "one"), quote("q", line("b", "two"), picture("p"), line("c", "three")), line("d", "four"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 3]), head: session.at([2, 4]), to: session.at([3, 4]) });
+    const before = session.shown;
+    const copy = [...textBlocks(session.state().doc)].findLastIndex(({ content }) => contentText(content!) === "two");
+    expect(copy).toBeGreaterThan(1);
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([copy, 1]), head: session.at([copy + 1, 1]), to: session.at([3, 1]) });
+    session.run(ben, "does", "insertText", { text: "x" }, [3, 0]);
+    session.replay(ann, "undo");
+    expect(session.shown.match(/P/g)).toHaveLength(before.match(/P/g)!.length);
+  });
+
+  it("leaves only the picture whose original is gone, of two in one quote", () => {
+    const session = new Session(way, line("a", "01"), quote("q", line("b", "23"), picture("p1"), line("c", "45"), picture("p2"), line("d", "67")), line("e", "89"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([3, 2]), to: session.at([4, 1]) });
+    session.apply(ben, [{ type: "remove_block", blockId: "p2" }]);
+    session.replay(ann, "undo");
+    const pictures = (blocks: readonly Block[]): unknown[] => blocks.flatMap((block) => (block.type === "image" ? [block.attrs!.src] : pictures(block.children ?? [])));
+    expect(pictures(session.state().doc.blocks)).toEqual(["https://example.com/p1.png", "https://example.com/p2.png"]);
+    expect([...textBlocks(session.state().doc)].map(({ content }) => contentText(content!))).toEqual(["01", "23", "45", "67", "8", "9"]);
   });
 });
 

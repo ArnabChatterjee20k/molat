@@ -146,6 +146,18 @@ describe("saves", () => {
     expect(again.version).toBe(blobId(fake.files.get("vault/moving.md")!));
   });
 
+  test("a commit a rule of the branch doesn't allow is forbidden, and the document stays open for editing", async () => {
+    const { fake, store } = setup();
+    const { version } = await store.save("ruled", paragraphDoc("base"), null);
+    for (const message of ["Repository rule violations found\n\nChanges must be made through a pull request.\n\n", "Could not update file: At least 1 approving review is required by reviewers with write access."]) {
+      fake.override = (request) => (request.method === "PUT" ? jsonResponse(409, { message }) : undefined);
+      expect((await rejection(store.save("ruled", paragraphDoc("mine"), version))).kind).toBe("forbidden");
+      expect((await store.load("ruled"))!.isReadOnly).not.toBe(true);
+    }
+    fake.override = undefined;
+    await store.save("ruled", paragraphDoc("mine"), version);
+  });
+
   test("a 409 where the file changed too is still a conflict", async () => {
     const { fake, store } = setup();
     const { version } = await store.save("both", paragraphDoc("base"), null);
@@ -451,6 +463,27 @@ describe("a branch of one's own", () => {
       return undefined;
     };
     expect(await other.startBranch("main")).toEqual({ isNew: false });
+  });
+
+  test("with the version someone opened, a new branch starts where the other branch last had it", async () => {
+    const fake = createFakeGitHub();
+    fake.commitFile("vault/note.md", "One\n");
+    const second = fake.commitFile("vault/note.md", vaultNote);
+    const other = fake.commitFile("vault/other.md", "Other\n");
+    const version = (await onBranch(fake, "main").load("note"))!.version;
+    await onBranch(fake, "unchanged").startBranch("main", { documentId: "note", version });
+    expect(fake.branches.get("unchanged")!.commits[0]!.sha).toBe(other);
+
+    const newest = fake.commitFile("vault/note.md", "Three\n");
+    await onBranch(fake, "changed").startBranch("main", { documentId: "note", version });
+    expect(fake.branches.get("changed")!.commits[0]!.sha).toBe(second);
+
+    // Not in the history anymore, or deleted meanwhile and never there.
+    await onBranch(fake, "unknown").startBranch("main", { documentId: "note", version: "0".repeat(40) });
+    await onBranch(fake, "missing").startBranch("main", { documentId: "nothing", version });
+    for (const name of ["unknown", "missing"]) expect(fake.branches.get(name)!.commits[0]!.sha).toBe(newest);
+    expect((await rejection(onBranch(fake, "x").startBranch("main", { documentId: "../note", version }))).kind).toBe("invalid");
+    expect(fake.branches.has("x")).toBe(false);
   });
 
   test("a refused branch or pull request says what may be wrong, not that a document changed", async () => {

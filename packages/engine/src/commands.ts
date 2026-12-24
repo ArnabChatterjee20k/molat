@@ -33,6 +33,7 @@ import {
   insertionsAddedTo,
   isAffectedByLater,
   LaterTextEdits,
+  LongChain,
   PointRebase,
   Rebase,
   spendWork,
@@ -93,6 +94,7 @@ import { COLUMN, COLUMNS, isEmptyColumn, MAX_COLUMNS, MIN_COLUMNS } from "./colu
 import { contentBetween, someBlock } from "./content-between.ts";
 import {
   copiedTail,
+  fitContent,
   insertContentAt,
   MAX_INSERT_BLOCKS,
   MAX_INSERT_TEXT,
@@ -108,10 +110,13 @@ import {
   addLinesAfter,
   holdKept,
   holdsOnlyRemoved,
+  holdsOthersInsertion,
   insertedAround,
   isGone,
   isJoinedByTextAfter,
   isOwnSuggestion,
+  isStruck,
+  joinedRun,
   joinHost,
   joinsFormerPlace,
   keepText,
@@ -872,6 +877,57 @@ function repointSplits(d: Draft, from: BlockId, to: BlockId, splits: SplitsByOri
   }
 }
 
+/**
+ * Two people who split a block at the same moment both name that block as the one they split, and each can have made more
+ * splits on either side of the other's. Among all lines split off one block, points each at the line right before it instead,
+ * as when they had seen each other's, so that rejecting them puts the text back in its order (#1043). Only where two people's
+ * lines meet, and where it matters: one of the two is rejected, or the line stays and one before it is accepted.
+ */
+function chainSplits(d: Draft, pending: readonly SuggestedBlock[], splits: SplitsByOrigin, resolving: ReadonlySet<string>, accept: boolean): void {
+  const lines = pending.filter(({ kind, from }) => kind === "split" && from !== undefined);
+  const originOf = new Map(lines.map(({ blockId, from }) => [blockId, from!]));
+  const firstBlocks = new Map<BlockId, BlockId>();
+  /** The block that all splits up to this one lead back to. */
+  const firstBlockOf = (id: BlockId): BlockId => {
+    const passed = new Set<BlockId>();
+    let first = id;
+    while (!firstBlocks.has(first) && originOf.has(first) && !passed.has(first)) {
+      passed.add(first);
+      first = originOf.get(first)!;
+    }
+    first = firstBlocks.get(first) ?? first;
+    for (const each of passed) firstBlocks.set(each, first);
+    return first;
+  };
+  const shared = new Set<BlockId>();
+  for (const [origin, ids] of splits) if (ids.length > 1) shared.add(firstBlockOf(origin));
+  if (shared.size === 0) return;
+  const lastLines = new Map<BlockId, SuggestedBlock>();
+  /** First blocks with an accepted line so far: it is an ordinary block from now on, so what comes after must not lead back past it. */
+  const cut = new Set<BlockId>();
+  for (const line of lines) {
+    const first = firstBlockOf(line.blockId);
+    if (!shared.has(first) || !blockOf(view(d), first)) continue;
+    const before = lastLines.get(first);
+    // One that was moved to before the block isn't followed by the others.
+    if (!before && compareBlocks(view(d), first, line.blockId) >= 0) continue;
+    lastLines.set(first, line);
+    const isAfterAccepted = cut.has(first);
+    const isResolved = resolving.has(line.suggestion);
+    if (accept && isResolved) cut.add(first);
+    if (!before || originOf.get(line.blockId) === before.blockId) continue;
+    if (accept ? isResolved || !isAfterAccepted : !isResolved && !resolving.has(before.suggestion)) continue;
+    step(d, { type: "set_block", blockId: line.blockId, suggestion: { ...peekBlock(view(d), line.blockId)!.suggestion!, from: before.blockId } });
+    originOf.set(line.blockId, before.blockId);
+  }
+  splits.clear();
+  for (const [id, origin] of originOf) {
+    const made = splits.get(origin);
+    if (made) made.push(id);
+    else splits.set(origin, [id]);
+  }
+}
+
 /** Marks all of a block's content as part of a pending inserted block's suggestion. */
 function markAsInserted(d: Draft, blockId: BlockId, insert: BlockSuggestion): void {
   const length = lengthOf(d, blockId);
@@ -1286,7 +1342,42 @@ function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", i
   if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
+  const isSeveralLines = lineOf(d, from.blockId) !== lineOf(d, to.blockId);
   deleteRange(d, from, to, isExplicit, removesUnknown);
+  if (isExplicit && isSeveralLines) startOver(d);
+}
+
+/** The text block that starts the line `id` is in: another one only while it is suggested to join that. */
+function lineOf(d: Draft, id: BlockId): BlockId {
+  return d.suggest ? joinHost(view(d), block(d, id))?.id ?? id : id;
+}
+
+/**
+ * When deleting several lines left nothing but an empty one, makes that a plain one: what is written next is no title.
+ * The block stays the same one, so what someone else types in it stays too.
+ */
+function startOver(d: Draft): void {
+  const line = onlyEmptyLine(d);
+  const blockType = d.state.schema.defaultBlock;
+  if (!line || (line.type === blockType && !line.attrs)) return;
+  // Someone else's suggestion about the line comes first, and so does formatting that a rejection couldn't bring back.
+  if (d.suggest && ((line.suggestion && !isOwnSuggestion(line.suggestion, d.suggest.actor)) || !fitsType(d, line.content!, specOf(d, blockType)!))) return;
+  step(d, { type: "set_block", blockId: line.id, blockType, attrs: {} });
+}
+
+/**
+ * The line that is all there is in the document, when that is empty; suggested deletions count as done. None when it is in
+ * a list or a quote: it can't be suggested to leave that together with the deletion, and accepting has to give what deleting does.
+ */
+function onlyEmptyLine(d: Draft): Block | null {
+  let line: Block | null = null;
+  for (const next of view(d).doc.blocks) {
+    if (d.suggest && isGone(next)) continue;
+    if (specOf(d, next.type)?.kind !== "text" || (line !== null && !(d.suggest && next.suggestion?.kind === "join"))) return null;
+    if (d.suggest ? !next.content!.every(isStruck) : next.content!.length > 0) return null;
+    line ??= next;
+  }
+  return line;
 }
 
 /**
@@ -1671,6 +1762,39 @@ function enterBeforeJoined(d: Draft, point: Point): Point {
   return point;
 }
 
+/**
+ * Where Enter goes while suggesting. A line suggested to join one in another container can't be split into that one, nor can
+ * it move to a new item: then what joins is struck where it is and put in the first line as new text, for Enter to split there.
+ */
+function enterInJoined(d: Draft, start: Point): Point {
+  const point = enterBeforeJoined(d, start);
+  const target = block(d, point.blockId);
+  const run = joinedRun(view(d), target);
+  const at = run.indexOf(target);
+  const [host, ...joining] = run as [Block, ...Block[]];
+  const parentId = parentOf(d, target.id);
+  const isApart = at > 0 && (parentOf(d, host.id) !== parentId || (specOf(d, target.type)?.code === true && !specOf(d, host.type)?.code));
+  const isAtStart = at > 0 && skipDeletedText(target.content!, point.offset, -1) === 0;
+  const movesAlong = isItem(d, parentId) && run.slice(isAtStart ? at : at + 1).some(({ id }) => parentOf(d, id) === parentId);
+  // What someone else suggested, or content this schema doesn't know, stays where it is.
+  if ((!isApart && !movesAlong) || joining.some((line) => !isOwnSuggestion(line.suggestion!, d.suggest!.actor) || holdsOthersInsertion(line, d.suggest!.actor) || hasUnknownAtom(d, line))) return point;
+  const textIn = (blocks: readonly Block[]) => blocks.flatMap(({ content }) => content!);
+  const joinable = (content: readonly Inline[]) => fitContent(d, copiedTail(d, content), specOf(d, host.type), true, true);
+  const caret = contentLength(textIn(run.slice(1, at))) + point.offset;
+  const all = textIn(joining);
+  const before = at === 0 ? [] : joinable(sliceContent(all, 0, caret));
+  const after = joinable(at === 0 ? all : sliceContent(all, caret, contentLength(all)));
+  const leaving = leavingText(d, joining.map(({ id }) => id), () => {
+    // The lines themselves stay joined: what someone else types in one at that moment joins the text too.
+    for (const { id } of joining) if (lengthOf(d, id) > 0) step(d, { type: "remove_inline", blockId: id, offset: 0, length: lengthOf(d, id) });
+  });
+  const end = lengthOf(d, host.id);
+  const from = d.run.applied.length;
+  if (before.length + after.length > 0) step(d, { type: "insert_inline", blockId: host.id, offset: end, inlines: [...before, ...after] });
+  noteCopies(d, leaving, from);
+  return at === 0 ? point : { blockId: host.id, offset: end + contentLength(before) };
+}
+
 /** The text block right after text block `id` when it is suggested to join it. What is suggested for removal between them is gone already. */
 function joinedAfter(d: Draft, id: BlockId): BlockId | undefined {
   let next = nextBlock(view(d), id, true);
@@ -1841,11 +1965,14 @@ function toggleTitled(d: Draft, id: BlockId, within: BlockId): BlockId | null {
   return outermost;
 }
 
+/** Whether a line stays in its item when Enter moves what follows the caret to a new one: nothing of it is left to move. */
+const isStayingBehind = (found: Block): boolean => isGone(found) || (found.suggestion?.kind === "join" && found.content!.every(isStruck));
+
 /** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
 function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   // Enter over selected blocks splits the empty block that replaced them, as typing a line break would.
   if (replaceSelectionWithCaret(d)) exitsEmptyItem = false;
-  const point = d.suggest ? enterBeforeJoined(d, requireCaret(d)) : requireCaret(d);
+  const point = d.suggest ? enterInJoined(d, requireCaret(d)) : requireCaret(d);
   const target = block(d, point.blockId);
   if (target.type === "table_caption") return notApplicable("A caption is one line.");
   const spec = specOf(d, target.type);
@@ -1872,9 +1999,11 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const place = placeOf(view(d), target.id)!;
   // While suggesting, text that is only struck reads as nothing: as the end of the line, or as an empty line.
   const isAtEnd = d.suggest ? skipDeletedText(target.content!, offset, 1) >= text.length && !isJoinedByTextAfter(view(d), target) : offset === text.length;
-  const isEmptyLine = d.suggest ? skipDeletedText(target.content!, 0, 1) >= text.length : text.length === 0;
-  const newType = isAtEnd ? spec?.next ?? target.type : target.type;
-  const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
+  const isEmptyLine = d.suggest ? joinedRun(view(d), target).every(({ content }) => content!.every(isStruck)) : text.length === 0;
+  // What follows a joined line is what follows the line it joins.
+  const host = (d.suggest && joinHost(view(d), target)) || target;
+  const next = isAtEnd ? specOf(d, host.type)?.next : undefined;
+  const typeChange = next !== undefined && (next !== target.type || host !== target) ? { newBlockType: next, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
     // Without its children: reading those here would copy the whole list again for each line of inserted text.
@@ -1892,7 +2021,10 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     const newItemId = newBlockId(d);
     step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, ...(movesTick ? { attrs: { checked: true } } : {}), children: [] } });
     if (movesTick) setTicked(d, item, false);
-    const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
+    const following = childIdsOf(view(d), itemId)!.slice(place.index + 1);
+    // The new line goes past what stays first, so that undo takes it back past that.
+    const moving = d.suggest ? following.filter((id) => !isStayingBehind(peekBlock(view(d), id)!)) : following;
+    if (moving.length < following.length) moveLineEnd(d, [newTextId], itemId, place.index + following.length);
     moveLineEnd(d, moving, newItemId);
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
@@ -1909,7 +2041,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
       return;
     }
   }
-  if (offset === 0 && !isEmptyLine) {
+  if (offset === 0 && !isEmptyLine && !isAtEnd) {
     // Enter at the start keeps the block (and its id) and opens an empty one above it.
     const id = newBlockId(d);
     // Above a toggle's title is above the toggle.
@@ -2738,6 +2870,7 @@ export function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock
   // Splits made off a block merged away are re-pointed as they go, so a later reject still finds its origin.
   const splits = splitsByOrigin(d);
   const pending = findBlockSuggestions(view(d).doc);
+  chainSplits(d, pending, splits, resolving, accept);
   const rejecting: Rejecting = { resolving, splits, places: new Map(), before: new Map(), emptying: new Set(), hasJoins: pending.some(({ kind }) => kind === "join"), attempt: skipsUnresolvable ? (id, resolve) => resolveOrClear(d, id, resolve) : (_id, resolve) => resolve() };
   const { attempt } = rejecting;
   for (const { blockId, moved } of pending) if (moved !== undefined && !rejecting.places.has(moved)) rejecting.places.set(moved, blockId);
@@ -3406,6 +3539,13 @@ function replayThrough(
   const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
   if (linear && (!linear.ok || keepsOrder(linear.value, true))) return linear;
 
+  // Mapping takes several times as long as finding out that nothing the step typed or marked is left (#1287).
+  // A line that it put in can still be there, empty.
+  if (path === "auto" && own.every(({ applied: { op } }) => op.type === "insert_inline" || op.type === "add_mark" || op.type === "remove_mark")) {
+    const gone = allGone(state.doc, own, later);
+    if (gone.details?.isNothingLeft === true) return conflict(gone);
+  }
+
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
@@ -3767,7 +3907,28 @@ function keepOthersText(draft: Draft, op: Operation, brought: Operation, text: r
   if (!isHeld && holdsOnlyStepText(root, own, origin())) return [op];
   // Each of these edits copies its parent's list of children.
   for (const removal of own) if (removal.type === "remove_inline") spendWork(1 + (peekSiblings(view(draft), parentOf(draft, removal.blockId)).length >> 6));
-  return own;
+  // It stays only for the pictures and the like that are the last of what was copied: the rest in it goes.
+  const isForLastOnly = !holdsMore(root, ownLength, ownIds) && [...ids].every((id) => ownIds.has(id));
+  return isForLastOnly ? withoutRest(draft, root, own, lastBlocks) : own;
+}
+
+/** The ops that leave only `kept` in a block, with what they are in. A table keeps its cells. `removals` take out its text. */
+function withoutRest(draft: Draft, root: Block, removals: readonly Operation[], kept: ReadonlySet<BlockId>): readonly Operation[] {
+  const holding = new Set<BlockId>();
+  for (const id of kept) for (let at: BlockId | null = id; at !== null && !holding.has(at) && peekBlock(view(draft), at); at = parentOf(draft, at)) holding.add(at);
+  const going = new Set<BlockId>();
+  const ops: Operation[] = [];
+  const stack = [root];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    for (const child of next.children ?? []) {
+      if (holding.has(child.id) || isTableStructureType(child.type) || child.type === COLUMN) stack.push(child);
+      else {
+        subtreeIds(child, going);
+        ops.push({ type: "remove_block", blockId: child.id });
+      }
+    }
+  }
+  return [...removals.filter((op) => op.type !== "remove_inline" || !going.has(op.blockId)), ...ops];
 }
 
 /** Whether a block holds more text than `length`, or an image, rule or the like that isn't one of `own`. */
@@ -4221,7 +4382,8 @@ const unitsOf = (text: string): Unit[] => text.split("").map((unit) => ({ unit, 
 /**
  * The text each line of a removed block has had since it came back, also what was taken out again. Except
  * text it didn't hold when it was removed: a line can come back with another's, which then goes on to that one.
- * Adds to `cameBackEmpty` the lines that came back without any text.
+ * Adds to `cameBackEmpty` the lines that came back as an empty line with what someone typed in it. What an empty
+ * line gets in a later change can be its own text, as someone else's undo puts it back.
  */
 function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pick<Found, "comparesLeft">, cameBackEmpty: Set<BlockId>): Map<BlockId, Unit[]> {
   const held = new Map<BlockId, string>();
@@ -4241,12 +4403,14 @@ function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pic
     for (let i = 0; i < units.length; i++) if (units[i]!.isThere && left-- === 0) return i;
     return units.length;
   };
-  for (const { applied: { op } } of later) {
+  for (const [i, { applied: { op }, change }] of later.entries()) {
     if (op.type === "insert_block") {
+      const next = later[i + 1];
+      const isTypedInNext = next !== undefined && next.change === change && next.applied.op.type === "insert_inline" && next.applied.op.blockId === op.block.id;
       for (const { id, content } of leavesOf([op.block])) {
         if (!content || !held.has(id)) continue;
         texts.set(id, unitsOf(contentText(content)).map((unit) => ({ ...unit, isFirst: true })));
-        if (content.length === 0) cameBackEmpty.add(id);
+        if (content.length === 0 && isTypedInNext) cameBackEmpty.add(id);
         else cameBackEmpty.delete(id);
       }
       continue;
@@ -4574,6 +4738,8 @@ function matchItemTypes(draft: Draft, undone: readonly Operation[]): Result<Appl
 
 /** How many texts of a step that weren't found are looked for in the document. */
 const LOST_TEXT_LIMIT = 8;
+/** How many different texts that an undo put back are counted to see whether any was gone. */
+const COMPARED_TEXT_LIMIT = 50;
 
 /**
  * The joins that brought a line the step split off into a line the step put in. That line goes with
@@ -4595,6 +4761,37 @@ function joinsIntoOwnLines(own: readonly ChainLink[], later: readonly ChainLink[
     else if (op.type === "split_block") joins.delete(op.newBlockId);
   }
   return [...joins.values()].reverse();
+}
+
+/** Counts how many more times a text is in the document after these ops than before them. */
+function gainsOf(links: readonly ChainLink[]): { readonly put: ReadonlySet<string>; readonly gainOf: (text: string) => number } {
+  const put: string[] = [];
+  const taken: string[] = [];
+  for (const { applied: { op } } of links) {
+    for (const text of textsIn(op).values()) put.push(text);
+    if (op.type !== "remove_inline" && op.type !== "remove_block") continue;
+    const inverse = invertOperation(op);
+    if (inverse.ok) for (const back of inverse.value) for (const text of textsIn(back).values()) taken.push(text);
+  }
+  const timesIn = (texts: readonly string[], text: string) =>
+    texts.reduce((times, other) => {
+      spendWork(1 + (other.length >> 6));
+      return times + other.split(text).length - 1;
+    }, 0);
+  return { put: new Set(put), gainOf: (text) => timesIn(put, text) - timesIn(taken, text) };
+}
+
+/** Whether an undo brings back none of what the step removed, and some of these texts are gone for good. */
+function losesText(own: readonly ChainLink[], later: readonly ChainLink[], undone: readonly ChainLink[], texts: readonly string[]): boolean {
+  const back = gainsOf(undone);
+  // With so many different texts put back, comparing them all is too much work, so the undo goes on.
+  if (back.put.size > COMPARED_TEXT_LIMIT || [...back.put].some((text) => text !== "" && back.gainOf(text) > 0)) return false;
+  const step = gainsOf(own);
+  // What someone's undo put back counts, but not the same word typed elsewhere, or taken out and put back since.
+  const undoneSince = new Set(later.map(({ mirror }) => mirror));
+  const since = gainsOf(later.filter(({ id, mirror }) => mirror !== undefined || undoneSince.has(id)));
+  // Text the step only moved is not gone either.
+  return texts.some((text) => step.gainOf(text) + back.gainOf(text) + Math.max(0, since.gainOf(text)) < 0);
 }
 
 /** What replaying a step finds out on the way. */
@@ -4632,11 +4829,12 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   const draft = startDraft(state, actor);
   draft.origin = "restore";
   const holding = holdingIn(draft, own, mode);
+  const ownChain = new LongChain(own);
   for (let k = step.end - 1; k >= step.start; k--) {
     const op = logEntry(history, k).applied.op;
     const inverse = holding.has(op) ? ok([]) : invertOperation(op);
     if (!inverse.ok) return conflict(inverse.error);
-    const rest = logRange(history, k + 1, step.end);
+    const rest = ownChain.from(k + 1 - step.start);
     pending.push(new Rebase(inverse.value, logEntry(history, k)).through(rest));
     if (op.type === "insert_block" && (addedTo.has(k) || copies.length > 0 || lastBlocks.size > 0)) ownText.set(k, new Rebase(textRemovals(op.block)).through(rest));
   }
@@ -4718,6 +4916,9 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     spendWork(1 + removed.length + (text.length >> 6));
     return removed.some((line) => line.includes(text));
   });
+  // Text the step removed whose line is gone. When nothing comes back, the undo says so.
+  const lineless: string[] = [];
+  let isReplacementBack = false;
   // Others put some of what the step removed in the document again: then its text can be there again as well.
   const isPartlyBack = own.some(({ applied: { op } }) => (op.type === "remove_block" || op.type === "merge_block") && peekBlock(view(draft), op.blockId));
   const order = removedOrder(view(draft), own);
@@ -4735,9 +4936,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       mirrors.push(join.id);
     }
   }
+  const undoneChain = new LongChain(undone);
   for (const [i, rebase] of pending.entries()) {
     const k = step.end - 1 - i;
-    const followedText = leavesCopies || lastBlocks.size > 0 || addedTo.has(k) ? ownText.get(k)?.through(undone).result() : undefined;
+    const followedText = leavesCopies || lastBlocks.size > 0 || addedTo.has(k) ? ownText.get(k)?.through(undoneChain).result() : undefined;
     const text = followedText && withoutLastCopies(followedText);
     const { op: reverted, emptyBetween } = logEntry(history, k).applied;
     if (!isPlain && reverted.type === "move_block" && (staying.has(reverted.blockId) || (reverted.parentId !== null && stayingIn.has(reverted.parentId)))) continue;
@@ -4745,7 +4947,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     // A suggested paste copies the rest of the line and marks the first one deleted: others may have kept only the copy.
     const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
-    const followedOps = rebase.through(undone).result();
+    const followedOps = rebase.through(undoneChain).result();
     const mapped = followedOps.length === 0 ? intoParentAgain(view(draft), reverted, later, undone) : followedOps;
     const ops = withoutLastCopies([...elsewhere, ...mapped].flatMap((op) => {
       if (op.type === "set_block") return [settings.keepIn(op, reverted, peekBlock(view(draft), op.blockId), state.schema)];
@@ -4782,7 +4984,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     if (rebase.isGuess) found.isGuess = true;
     // Without a line to join it to, the line can still go back to where that was.
     if (reverted.type === "split_block" && mapped.length > 0 && ops.length === 0) staying.add(reverted.newBlockId);
-    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block") && peekBlock(view(draft), reverted.block.id)) {
+    if (reverted.type === "insert_block" && text && !ops.some((op) => op.type === "remove_block" && op.blockId === reverted.block.id) && peekBlock(view(draft), reverted.block.id)) {
       // The step's own block stays for what others put in it: from here on it is one of theirs.
       for (const id of subtreeIds(reverted.block, new Set())) added().add(id);
       lines = null;
@@ -4794,6 +4996,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const goesByMapping = reverted.type === "merge_block" && (own.some((link) => link.id < k && link.applied.op.type === "remove_block") || movedSince().has(reverted.intoBlockId));
     // Text the step moved away can't be taken from there when the line it came from is gone.
     if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && (takenOut.has(contentText(reverted.removed)) || moved.get(k)?.some((text) => takenOut.has(text)) || wentAlong(contentText(reverted.removed)))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
+    // What replaced a text can hold it as well ("Acme" by "Acme Inc"), so counting wouldn't show that it is back.
+    const next = k + 1 < step.end ? logEntry(history, k + 1).applied.op : null;
+    if (reverted.type === "remove_inline" && ops.length > 0 && next?.type === "insert_inline" && next.blockId === reverted.blockId) isReplacementBack = true;
+    if (reverted.type === "remove_inline" && mapped.length === 0 && !moved.has(k) && lineless.length < LOST_TEXT_LIMIT && reverted.removed?.length && !peekBlock(view(draft), reverted.blockId)) lineless.push(contentText(reverted.removed));
     const texts = textsIn(reverted);
     if (reverted.type === "insert_inline" && ops.length === 0 && !isPlain && lost.length < LOST_TEXT_LIMIT) for (const text of texts.values()) lost.push(text);
     let hasTakenText = false;
@@ -4810,6 +5016,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       mirrors.push(k);
     }
   }
+  if (lineless.length > 0 && !isReplacementBack && losesText(own, later, undone, lineless)) return conflict({ code: "target_gone", message: "The lines that the step removed text from are gone." });
   // Blocks that only hold other blocks and lost the last one, or never got theirs back, go too.
   for (const link of [...undone].reverse()) {
     for (let id = emptiedBy(link.applied.op); id !== null; ) {

@@ -88,9 +88,13 @@ export function noteCopiedBlocks(d: Draft, copied: ReadonlyMap<BlockId, BlockId>
   }
 }
 
-/** The blocks without text that a step put in and that are the last there is of what it copied: the original is gone. */
+/**
+ * The blocks without text that a step put in and that are the last there is of what it copied: the original is gone.
+ * One that the step took out itself, as it does the actor's own new blocks, comes back with the undo.
+ */
 export function lastBlockCopies(own: readonly ChainLink[], doc: DocView): ReadonlySet<BlockId> {
-  return new Set(own.flatMap(({ applied: { copiedBlocks } }) => [...(copiedBlocks ?? [])].flatMap(([id, from]) => (peekBlock(doc, id) && !peekBlock(doc, from) ? [id] : []))));
+  const comesBack = new Set(own.flatMap(({ applied: { op, removedIds } }) => (op.type === "remove_block" ? [op.blockId, ...(removedIds ?? [])] : [])));
+  return new Set(own.flatMap(({ applied: { copiedBlocks } }) => [...(copiedBlocks ?? [])].flatMap(([id, from]) => (peekBlock(doc, id) && !peekBlock(doc, from) && !comesBack.has(from) ? [id] : []))));
 }
 
 const ATOM = "\uFFFC";

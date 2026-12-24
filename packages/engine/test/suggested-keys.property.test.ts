@@ -2,9 +2,10 @@
 // suggesting, every key does what it does without: accepting gives the direct edit, and rejecting the original (#715).
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { createEditor, defaultSchema, findBlockSuggestions, findSuggestions, validateDoc } from "../src/index.ts";
+import { contentLength, createEditor, defaultSchema, findBlockSuggestions, findSuggestions, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { render } from "./doc-text.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
@@ -86,5 +87,93 @@ describe("keys pressed one after another while suggesting (property)", () => {
     const suggested = press(doc, at, keys, true);
     expect(render(resolve(suggested, "acceptSuggestions"))).toBe(render(press(doc, at, keys, false)));
     expect(resolve(suggested, "rejectSuggestions")).toEqual(doc);
+  });
+});
+
+describe("Enter in text joined while suggesting", () => {
+  const line = (id: string, text: string, type = "paragraph"): Block => ({ id, type, ...(type === "heading" ? { attrs: { level: 2 } } : {}), content: text ? [{ text }] : [] });
+  const item = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children });
+  const list = (id: string, ...children: Block[]): Block => ({ id, type: "bullet_list", children });
+  const quote = (...children: Block[]): Block => ({ id: "quote", type: "blockquote", children });
+  const starts: Record<string, Block[]> = {
+    "two list items": [list("l", item("i", line("a", "ab")), item("j", line("b", "cd")), item("k", line("c", "ef")))],
+    "a list item and one with sub-items": [list("l", item("i", line("a", "ab")), item("j", line("b", "cd"), list("m", item("k", line("c", "ef")))))],
+    "two lines of a list item": [list("l", item("i", line("a", "ab"), line("b", "cd")))],
+    "a list item and a paragraph": [list("l", item("i", line("a", "ab"))), line("b", "cd")],
+    "a paragraph and a list": [line("a", "ab"), list("l", item("i", line("b", "cd")), item("j", line("c", "ef")))],
+    "a quote and a paragraph": [quote(line("a", "ab")), line("b", "cd")],
+    "a quote's line and its one-letter last line": [quote(line("a", "ab"), line("b", "c"))],
+    "a paragraph and code": [line("a", "ab"), line("b", "cd", "code_block")],
+    "a heading and a paragraph": [line("a", "ab", "heading"), line("b", "cd")],
+  };
+  const keySets: Record<string, readonly (Key | number)[]> = {
+    "at the join": ["splitBlock"],
+    "after typing at the join": ["insertText", "splitBlock"],
+    "after deleting a letter": ["deleteForward", "splitBlock"],
+    "in the middle of the joined text, then typing": [1, "splitBlock", "insertText"],
+    "at the end of the joined text, then typing": [2, "splitBlock", "insertText"],
+    "twice": ["splitBlock", "splitBlock"],
+  };
+  /** Joins line b to line a, by Backspace or Delete, then presses the keys. A number puts the caret that far into what was line b. */
+  const joinThen = (doc: Doc, join: Key, keys: readonly (Key | number)[], isSuggesting: boolean) => {
+    const caret = join === "deleteBackward" ? { blockId: "b", offset: 0 } : { blockId: "a", offset: 2 };
+    const editor = createEditor({ doc, selection: { kind: "text", anchor: caret, head: caret }, actor: user, now: () => 0 });
+    editor.run("setSuggesting", { on: isSuggesting });
+    for (const key of [join, ...keys]) {
+      if (typeof key !== "number") {
+        expect(editor.run(key, key === "insertText" ? { text: "X" } : undefined).ok, key).toBe(true);
+        continue;
+      }
+      const joined = [...textBlocks(editor.doc)].find(({ id }) => id === "b");
+      const point = joined ? { blockId: "b", offset: Math.min(key, contentLength(joined.content!)) } : { blockId: "a", offset: Math.min(2 + key, contentLength(textBlocks(editor.doc).next().value!.content!)) };
+      expect(editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: point, head: point } }).ok).toBe(true);
+    }
+    return editor;
+  };
+  // Backspace at the start of a list item takes it out of its list instead.
+  const cases = Object.keys(starts).flatMap((start) => (["deleteForward", ...(starts[start]!.some((block) => block.type === "bullet_list" && block.children!.some(({ children }) => children![0]!.id === "b")) ? [] : ["deleteBackward" as const])] as const).flatMap((join) => Object.keys(keySets).map((keys) => [start, join, keys] as const)));
+
+  it.each(cases)("%s joined with %s, Enter %s: does what it does directly", (start, join, keys) => {
+    const { doc } = createEditor({ doc: { blocks: starts[start]! } });
+    const editor = joinThen(doc, join, keySets[keys]!, true);
+    const suggested = editor.doc;
+    expect(validateDoc(suggested, defaultSchema).ok).toBe(true);
+    expect(render(resolve(suggested, "acceptSuggestions"))).toBe(render(joinThen(doc, join, keySets[keys]!, false).doc));
+    expect(resolve(suggested, "rejectSuggestions")).toEqual(doc);
+    while (editor.run("undo").ok);
+    expect(editor.doc).toEqual(doc);
+  });
+
+  it("keeps a comment in the text, and leaves text that someone else suggested to join", () => {
+    const comment = { type: "comment", attrs: { thread: "t1" } };
+    const { doc } = createEditor({ doc: { blocks: [line("a", "ab"), list("l", item("i", { id: "b", type: "paragraph", content: [{ text: "c" }, { text: "d", marks: [comment] }] }))] } });
+    const accepted = resolve(joinThen(doc, "deleteForward", [1, "splitBlock"], true).doc, "acceptSuggestions");
+    expect(accepted.blocks.map(({ content }) => content)).toEqual([[{ text: "abc" }], [{ text: "d", marks: [comment] }]]);
+
+    const joined = joinThen(doc, "deleteForward", [], true).doc;
+    const caret = { blockId: "b", offset: 1 };
+    const other = createEditor({ doc: joined, selection: { kind: "text", anchor: caret, head: caret }, actor: { kind: "user", id: "u2" } });
+    other.run("setSuggesting", { on: true });
+    expect(other.run("splitBlock").ok).toBe(false);
+    expect(other.doc).toEqual(joined);
+  });
+
+  it("takes time in line with how much was joined", () => {
+    const lines = Array.from({ length: 3_000 }, (_, i): Block => ({ ...item(`i${i}`, line(`t${i}`, "ab")) }));
+    const caret = { blockId: "t0", offset: 2 };
+    const start = createEditor({ doc: { blocks: [list("l", ...lines)] }, selection: { kind: "text", anchor: caret, head: caret }, actor: user });
+    start.run("setSuggesting", { on: true });
+    const author = { kind: "user", id: "u1" } as const;
+    const ops = lines.slice(1).map((_, i) => ({ type: "set_block" as const, blockId: `t${i + 1}`, suggestion: { kind: "join" as const, suggestion: "s1", author } }));
+    const { doc } = start;
+    const joined = createEditor({ doc, actor: user });
+    expect(joined.apply({ ops, actor: user }).ok).toBe(true);
+    const enter = () => {
+      const at = { blockId: "t1500", offset: 1 };
+      const editor = createEditor({ doc: joined.doc, selection: { kind: "text", anchor: at, head: at }, actor: user });
+      editor.run("setSuggesting", { on: true });
+      expect(editor.run("splitBlock").ok).toBe(true);
+    };
+    expect(timeFastest(enter).ms).toBeLessThan(timeBudgetMs());
   });
 });
