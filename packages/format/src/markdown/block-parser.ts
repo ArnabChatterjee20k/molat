@@ -17,8 +17,17 @@ type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "he
 /** A link reference definition: its normalized label, destination and title, escapes read. */
 export interface Definition {
   label: string;
+  /** The label as it was written. */
+  writtenLabel: string;
   url: string;
   title: string | null;
+}
+
+/** Where the inlines of a text look up the definition of a normalized label. */
+export interface LinkDefinitions {
+  get(label: string): Definition | undefined;
+  /** 0 when no label has a definition, so none needs to be looked up. */
+  readonly size: number;
 }
 
 interface ListMarker {
@@ -263,7 +272,7 @@ function readDefinitions(text: string, progress: DefinitionProgress, found: Defi
       progress.isDone = true;
       return;
     }
-    found.push({ label: definition.label, url: definition.url, title: definition.title });
+    found.push({ label: definition.label, writtenLabel: definition.writtenLabel, url: definition.url, title: definition.title });
     progress.end = definition.end;
   }
 }
@@ -308,7 +317,8 @@ function readDefinition(text: string, at: number): (Definition & { end: number }
     else if (code !== 32 && code !== 9 && code !== 10) hasContent = true;
   }
   if (!hasContent || i - at - 1 > 999 || text.charCodeAt(i + 1) !== 58 /* : */) return null;
-  const label = normalizeLabel(text.slice(at + 1, i));
+  const writtenLabel = text.slice(at + 1, i);
+  const label = normalizeLabel(writtenLabel);
   const destinationStart = skipSpaceAndOneLineEnd(text, i + 2);
   if (destinationStart >= text.length) return null;
   const destination = readDestination(text, destinationStart);
@@ -323,10 +333,10 @@ function readDefinition(text: string, at: number): (Definition & { end: number }
   if (closer !== 0) {
     const close = scanTitle(text, titleStart + 1, closer);
     if (close >= 0 && isRestOfLineBlank(text, close + 1)) {
-      return { label, url, title: unescapeString(text.slice(titleStart + 1, close)), end: lineEndAfter(text, close + 1) };
+      return { label, writtenLabel, url, title: unescapeString(text.slice(titleStart + 1, close)), end: lineEndAfter(text, close + 1) };
     }
   }
-  return withoutTitle === -1 ? null : { label, url, title: null, end: withoutTitle };
+  return withoutTitle === -1 ? null : { label, writtenLabel, url, title: null, end: withoutTitle };
 }
 
 /** What `finish` gives: the document's block tree and its definitions, first of each label. */
