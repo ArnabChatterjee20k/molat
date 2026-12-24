@@ -13,6 +13,8 @@ import {
   type Block,
   type BlockId,
   type Doc,
+  type Inline,
+  type Operation,
   type Point,
   type Selection,
 } from "@molat/engine";
@@ -141,4 +143,17 @@ export function detachedSelection(doc: Doc, anchor: CommentAnchor): Selection | 
   const from = Math.max(at, 0);
   const to = at < 0 ? 0 : at + anchor.quote.length;
   return { kind: "text", anchor: { blockId: block.id, offset: from }, head: { blockId: block.id, offset: to } };
+}
+
+/**
+ * Whether an applied operation can change which threads the text carries, or their order. Typing, deleting and
+ * formatting text without comments can't, so the whole document needn't be looked through on each key.
+ */
+export function mayChangeThreads(op: Operation): boolean {
+  const isCommented = (inline: Inline): boolean => inline.marks?.some((mark) => mark.type === COMMENT_MARK) ?? false;
+  if (op.type === "insert_inline") return op.inlines.some(isCommented);
+  if (op.type === "remove_inline") return op.removed?.some(isCommented) ?? true;
+  if (op.type === "add_mark") return op.mark.type === COMMENT_MARK || (op.previous?.some((span) => span.mark.type === COMMENT_MARK) ?? true);
+  if (op.type === "remove_mark") return op.markType === COMMENT_MARK;
+  return true;
 }

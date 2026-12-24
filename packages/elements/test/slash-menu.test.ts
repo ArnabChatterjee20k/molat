@@ -107,6 +107,31 @@ describe("<molat-slash-menu>", () => {
     expect(blockText(controller.doc.blocks[0])).toBe("");
   });
 
+  test("tries its choices only while it is open, and knows them when it opens again somewhere else", async () => {
+    const controller = createTestEditor({
+      doc: { blocks: [paragraph("", undefined, "p1"), { id: "c1", type: "code_block", content: [] }] },
+      selection: caret("p1", 0),
+    });
+    const can = vi.spyOn(controller, "can");
+    const { menu, type, press } = await mountMenu(controller);
+    const item = (value: string) => document.querySelector(`.molat-slash-menu-content ui-trigger-menu-item[value="${value}"]`)!;
+    await type("text");
+    expect(can).not.toHaveBeenCalled();
+    await type(" /");
+    expect(menu.open).toBe(true);
+    expect(item("blockquote").hasAttribute("disabled")).toBe(false);
+    expect(item("math").hasAttribute("disabled")).toBe(false);
+    await press("Escape");
+    expect(menu.open).toBe(false);
+    controller.select(caret("c1", 0));
+    can.mockClear();
+    await type("x");
+    expect(can).not.toHaveBeenCalled();
+    await type(" /");
+    expect(menu.open).toBe(true);
+    expect(item("math").hasAttribute("disabled")).toBe(true);
+  });
+
   test("choices the editor can't run are disabled", async () => {
     const { controller } = setup();
     controller.refused.add("insertAtom");
