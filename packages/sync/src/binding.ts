@@ -63,7 +63,7 @@ import { applyHeldUpdates, isUsed, placeholderOf, storePlaceholder, type Placeho
 import { comesBefore, createPlacer, firstKeyOf, isSameKey, type Placement, type Placer, type RemovedContainers, type SharedKey, type SortKey, type StoredPosition } from "./placement.ts";
 import { ComposedEdit } from "./composed-edit.ts";
 import { claimantOf, homesOf, isLoose, type LooseText, type StoredText } from "./joined-text.ts";
-import { heldTexts, lineParts, lineUnits, nothingHeld, type HeldTexts, type LinePart } from "./line-places.ts";
+import { heldTexts, lineParts, lineUnits, nothingHeld, remnantId, type HeldTexts, type LinePart } from "./line-places.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, holdEmbed, isMarker, joinEmbed, isPlainRetain, joinedRetains, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 import { deltaOf, deltaSince, inYjsIndexes, isShownContent } from "./text-delta.ts";
@@ -519,8 +519,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // Shown at the top level only because a parent cycle was broken there.
   const hoisted = new Set<BlockId>();
 
+  /** Text typed in held blocks that someone removed at the same time, by the ids it is held under (see line-places.ts). */
+  let remnants: ReadonlyMap<BlockId, TextPlace> = new Map();
+  /** The same ids by the boundary their text is under. */
+  let remnantOwners: ReadonlyMap<string, BlockId> = new Map();
   /** The segment holding a block's content: the one its entry names. */
   const segmentOf = (id: BlockId): Located | undefined => {
+    const remnant = remnants.get(id);
+    if (remnant !== undefined) {
+      const shared = sharedTexts.get(remnant.text);
+      const segment = shared?.segments.segmentOf(remnant.token);
+      return shared !== undefined && segment !== undefined ? { shared, segment } : undefined;
+    }
     const place = places.get(id);
     const shared = place === undefined ? undefined : sharedTexts.get(place.text);
     const segment = shared?.segments.segmentOf(place!.token);
@@ -537,9 +547,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     else guests.set(token, id);
   };
   /** The block a segment belongs to, whether it is shown or not. */
-  const ownerOf = (segment: Segment): BlockId | undefined => (segment.boundary === null ? undefined : (guests.get(segment.boundary.token) ?? segment.boundary.block));
+  const ownerOf = ({ boundary }: Segment): BlockId | undefined => {
+    if (boundary === null) return undefined;
+    const owner = guests.get(boundary.token) ?? boundary.block;
+    return places.get(owner)?.token === boundary.token ? owner : (remnantOwners.get(boundary.token) ?? owner);
+  };
   /** Whether the block a segment belongs to names it (otherwise no block shows it). */
-  const isLive = (segment: Segment): boolean => segment.boundary !== null && places.get(ownerOf(segment)!)?.token === segment.boundary.token;
+  const isLive = (segment: Segment): boolean => segment.boundary !== null && (places.get(ownerOf(segment)!)?.token === segment.boundary.token || remnants.has(ownerOf(segment)!));
 
   /** `claimantOf` for the entries as they are now, until `entriesChange`: many entries can name one long segment. */
   let claimants = new Map<Segment, BlockId | undefined>();
@@ -558,7 +572,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (guests.get(before.token) === id) setGuest(before.token, undefined);
     }
     const isMoved = before?.token !== place?.token || before?.text !== place?.text;
-    if (isMoved && (involved.has(id) || (place !== undefined && markers.has(place.token)))) isRuleStale = true;
+    if (isMoved && (involved.has(id) || [before, place].some((each) => each !== undefined && (markers.has(each.token) || involvedTokens.has(each.token))))) isRuleStale = true;
     if (place === undefined) return void places.delete(id);
     places.set(id, place);
     toReview.set(place.token, place.text);
@@ -685,7 +699,19 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     repositioned.clear();
     involved = new Map();
     involvedTokens = new Set();
+    remnants = remnantOwners = new Map();
     if (markers.size === 0) return nothingHeld;
+    const left = new Map<BlockId, TextPlace>();
+    for (const [token, key] of markers) {
+      for (const { place } of sharedTexts.get(key)?.segments.segmentOf(token)?.holds ?? []) {
+        if (place === undefined) continue;
+        involvedTokens.add(place.token);
+        const segment = sharedTexts.get(place.text)?.segments.segmentOf(place.token);
+        if (segment !== undefined && claimantOf(segment, storedText) === undefined && !isLive(segment)) left.set(remnantId(place), place);
+      }
+    }
+    remnants = left;
+    remnantOwners = new Map([...left].map(([id, { token }]) => [token, id]));
     const involve = (id: BlockId): void => {
       for (let at: BlockId | null | undefined = id; at !== undefined && at !== null && !involved.has(at); ) {
         const parent: BlockId | null | undefined = positionOf(at)?.parent;
@@ -706,10 +732,19 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     found.sort((a, b) => (a.key === b.key ? a.ordinal - b.ordinal : a.key < b.key ? -1 : 1));
     for (const id of involved.keys()) if (places.has(id)) involvedTokens.add(places.get(id)!.token);
     const unheld = createPlacer(positionOf);
-    return heldTexts(
+    const now = heldTexts(
       found.map(({ id }) => id),
-      { segmentOf: shownSegmentOf, joinedAt: (id) => readJoinedAt(storedEntries.get(id)), hasPlace: (id) => unheld.placementOf(id).isShown },
+      {
+        segmentOf: shownSegmentOf,
+        joinedAt: (id) => readJoinedAt(storedEntries.get(id)),
+        hasPlace: (id) => unheld.placementOf(id).isShown,
+        remnantAt: ({ place }) => (place !== undefined && left.has(remnantId(place)) ? remnantId(place) : undefined),
+      },
     );
+    // What no line shows is hidden text like any other.
+    remnants = new Map([...left].filter(([id]) => now.holderOf.has(id)));
+    remnantOwners = new Map([...remnants].map(([id, { token }]) => [token, id]));
+    return now;
   };
   /** Takes the place of a block that is held now. */
   const hide = (id: BlockId): void => {
@@ -1153,7 +1188,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const id = ownerOf(segment)!;
       const link = old.get(id);
       const wasSorted = link !== undefined && link.token === boundary.token;
-      const isShown = isLive(segment) && places.get(id)!.text === key && positions.has(id) && parentOf(id) !== undefined;
+      const isShown = isLive(segment) && positions.has(id) && places.get(id)!.text === key && parentOf(id) !== undefined;
       const parent = isShown ? parentOf(id)! : undefined;
       // Past `until`, only parents whose last key differs need their blocks sorted again.
       if (i >= until && !(wasSorted && differing.has(link.parent)) && !(parent !== undefined && differing.has(parent))) continue;
@@ -1916,8 +1951,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     /** The blocks whose text goes with the lines it is shown in. */
     const goneWith = isJoin || held === nothingHeld ? [] : shownSubtree(id).flatMap(heldIn);
-    for (const each of goneWith) settlePlaceAround(each);
+    for (const each of goneWith) if (!remnants.has(each)) settlePlaceAround(each);
     for (const each of goneWith) {
+      if (remnants.has(each)) {
+        clearText(each, "gone");
+        continue;
+      }
       const isKept = isKeepingLateText || keptInside.has(held.lineOf(each));
       if (isKept) claimText(each);
       clearText(each, "gone");
@@ -2236,19 +2275,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * `to` at most. Anything else takes two markers for one block, which only a broken or hostile peer writes.
    */
   const settleHeld = (from?: BlockId, to?: BlockId, fromLength?: number): void => {
-    const before = held;
+    const [before, remnantsBefore] = [held, remnants];
     held = heldNow();
-    for (const id of before.holderOf.keys()) {
-      if (held.holderOf.has(id) || shownParent.has(id) || !storedEntries.has(id) || isJoined(storedEntries.get(id))) continue;
-      readStored(id);
-      const was = before.lineOf(id);
-      for (const each of [id, was, ...(was === from && to !== undefined ? [to] : [])]) stale.add(each);
-    }
-    for (const id of held.holderOf.keys()) {
+    for (const id of new Set([...before.holderOf.keys(), ...held.holderOf.keys()])) {
       const [was, is] = [before.lineOf(id), held.lineOf(id)];
-      if (before.holderOf.has(id) && (was === is || (was === from && is === to))) continue;
-      hide(id);
-      for (const each of [id, was, is]) stale.add(each);
+      const isHeld = held.holderOf.has(id);
+      if (isHeld && before.holderOf.has(id) && (was === is || (was === from && is === to))) continue;
+      const lines = [was, is, ...(was === from && to !== undefined ? [to] : [])];
+      if (remnants.has(id) || remnantsBefore.has(id)) {
+        // It has no line of its own, and with no text it shows nowhere.
+        if ((segmentOf(id)?.segment.length ?? 1) > 0) for (const line of lines) if (line !== id) stale.add(line);
+        continue;
+      }
+      if (isHeld) hide(id);
+      else if (shownParent.has(id) || !storedEntries.has(id) || isJoined(storedEntries.get(id))) continue;
+      else readStored(id);
+      for (const each of [id, ...lines]) stale.add(each);
     }
     if (from !== undefined && to !== undefined && fromLength !== undefined && lineLength(from) !== fromLength) for (const id of [from, to]) stale.add(id);
     for (const id of stale) storedOtherwise.add(id);
@@ -2372,7 +2414,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const undone = held.holderOf.has(op.newBlockId) ? letGo(op.newBlockId, op.blockId, op.offset) : undefined;
         if (undone === undefined && held.holderOf.has(op.newBlockId)) copyIntoHolder(op.newBlockId);
         const isAtEnd = op.offset === lineLength(op.blockId);
-        const { block: owner, found: { shared, segment }, offset } = isAtEnd && held.isHolding(op.blockId) && undone === undefined ? { block: op.blockId, found: textSegment(op.blockId), offset: op.offset } : placeInLine(op.blockId, undone === undefined ? op.offset : 0);
+        const { block: part, found: { shared, segment }, offset } = isAtEnd && held.isHolding(op.blockId) && undone === undefined ? { block: op.blockId, found: textSegment(op.blockId), offset: op.offset } : placeInLine(op.blockId, undone === undefined ? op.offset : 0);
+        // A remnant is under the boundary of a block that is gone.
+        const owner = remnants.has(part) ? segment.boundary!.block : part;
         const parent = shownParent.get(op.blockId) ?? null;
         const token = newToken();
         const boundary: DeltaOp = { insert: boundaryEmbed({ block: op.newBlockId, token }) };
@@ -2403,7 +2447,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           // Sorts by its text: blocks split off one block stay in reading order. Its own key, the
           // original's, is used only when no block before it in the text has the same parent.
           // In a text the line only holds, it has to have a key of its own: that text is another block's.
-          sortsByText = owner === op.blockId;
+          sortsByText = part === op.blockId;
           order = sortsByText ? (shownSibling.get(op.blockId)!.order as string) : keyAt(parent, indexOfShown(op.blockId) + 1); // Its own key: see `settlePlaceAround`.
         } else {
           // At the end of a block whose text is full: an empty block in a new text, keyed after the original.
@@ -2413,7 +2457,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           order = keyAt(parent, indexOfShown(op.blockId) + 1);
         }
         // What the line has after that text comes along.
-        const after = undone === undefined && !isAtEnd && owner !== op.blockId ? takeAfter(owner) : [];
+        const after = undone === undefined && !isAtEnd && part !== op.blockId ? takeAfter(part) : [];
         if (after.length > 0) {
           const split = sharedTexts.get(textPlace.text)!;
           const own = split.segments.segmentOf(textPlace.token)!;
@@ -2444,7 +2488,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         settleCycleAround(op.blockId);
         settlePlaceAround(op.blockId);
         const end = held.isHolding(op.intoBlockId) ? partsNow(op.intoBlockId).at(-1) : undefined;
-        const into = end === undefined ? textSegment(op.intoBlockId) : segmentOf(end.block)!;
+        // Not in a remnant: with the name of a joined block in it, that block would show it (see `homesOf`).
+        const into = end === undefined || remnants.has(end.block) ? textSegment(op.intoBlockId) : segmentOf(end.block)!;
         const merged = textSegment(op.blockId);
         const { segments } = into.shared;
         // From an earlier join that was undone.
@@ -2467,7 +2512,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           const second = ownNames === 0 ? [name] : ownNames === 1 ? [] : [{ delete: ownNames - 1 }];
           edit(into.shared, [{ retain: from }, ...(start > from ? [{ delete: start - from }] : []), name, { delete: 1 }, ...second]);
         } else if (merged.segment.length > 0 || held.isHolding(op.blockId)) {
-          edit(into.shared, [{ retain: segments.indexIn(into.segment, into.segment.length) }, ...(ownNames === 0 ? [name] : []), ...copyOf(merged.segment, 0)]);
+          let at = segments.indexIn(into.segment, into.segment.length);
+          if (end !== undefined && remnants.has(end.block)) {
+            // After the marker that the line ends with.
+            let last = end.block;
+            for (let holder = held.holderOf.get(last)!; holder !== op.intoBlockId; holder = held.holderOf.get(last)!) last = holder;
+            at = Math.max(at, markerOf(last).at + 1);
+          }
+          edit(into.shared, [{ retain: at }, ...(ownNames === 0 ? [name] : []), ...copyOf(merged.segment, 0)]);
         }
         return removeBlock(op.blockId, true);
       }
@@ -3394,10 +3446,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
     }
     /** A block's segment before this change, from where its entry said its text was. */
+    const remnantsBefore = remnants;
     const segmentBefore = (id: BlockId, place = previousPlaces.has(id) ? previousPlaces.get(id) : places.get(id)): Segment | undefined => {
+      place ??= remnantsBefore.get(id);
       if (place === undefined) return undefined;
       const changed = textsBefore.get(place.text);
       const before = changed?.has(place.token) === true ? changed.get(place.token) : sharedTexts.get(place.text)?.segments.segmentOf(place.token);
+      if (remnantsBefore.has(id)) return before;
       const owner = guestsBefore.has(place.token) ? guestsBefore.get(place.token) : guests.get(place.token);
       return before !== undefined && (owner ?? before.boundary?.block) === id ? before : undefined;
     };
@@ -3470,14 +3525,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const newlyHeld: BlockId[] = [];
     if (hasMarkers()) {
       const heldBefore = held;
+      const ownersOfRemnants = remnantOwners;
       const now = isRuleDue() ? heldNow() : held;
       const affected = new Set([...touched, ...structural]);
+      if (ownersOfRemnants.size + remnantOwners.size > 0) {
+        for (const changed of textsBefore.values()) for (const token of changed.keys()) for (const owners of [ownersOfRemnants, remnantOwners]) if (owners.has(token)) affected.add(owners.get(token)!);
+      }
       held = now;
       if (now !== heldBefore) {
         for (const id of new Set([...heldBefore.holderOf.keys(), ...now.holderOf.keys()])) {
           if (heldBefore.holderOf.get(id) !== now.holderOf.get(id)) affected.add(id);
           const isHeld = now.holderOf.has(id);
-          if (heldBefore.holderOf.has(id) === isHeld) continue;
+          if (heldBefore.holderOf.has(id) === isHeld || remnants.has(id) || remnantsBefore.has(id)) continue;
           if (!previousPlaces.has(id)) previousPlaces.set(id, places.get(id));
           structural.add(id);
           if (!isHeld) readStored(id);

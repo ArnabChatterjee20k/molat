@@ -25,7 +25,8 @@ export function putMarker(ydoc: Y.Doc, block: string, token: string, into: strin
     }
     index += insert.length;
   }
-  text.insertEmbed(at!, holdEmbed({ block, token }));
+  const place = { text: entry(ydoc, block)?.get("text") as string, token: entry(ydoc, block)?.get("boundary") as string };
+  text.insertEmbed(at!, holdEmbed({ block, token, ...(place.token === undefined ? {} : { place }) }));
 }
 
 /** What a join of `block` into the line of `into` will write when they are apart. */
