@@ -97,6 +97,40 @@ molat-toolbar .molat-bar {
   flex-wrap: wrap;
 }
 
+/* For a finger: larger buttons, in one row that scrolls sideways, so the bar takes no more of a phone's height. */
+@media (pointer: coarse) {
+  .molat-bar,
+  molat-toolbar .molat-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  /* The end fades, so it shows that there is more. The last button scrolls clear of it. */
+  molat-toolbar .molat-bar {
+    padding-inline-end: 24px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+
+  molat-toolbar:empty:not([hidden]) {
+    height: 49px;
+  }
+
+  .molat-bar .molat-button {
+    flex: none;
+    height: 40px;
+  }
+
+  .molat-bar .molat-button:not(.molat-block-select-trigger) {
+    min-width: 40px;
+  }
+
+  /* Narrower, so on a phone the next button shows at the fading end. */
+  .molat-bar .molat-block-select-trigger {
+    min-width: 88px;
+  }
+}
+
 .molat-bar [data-slot="toolbar-separator"] {
   align-self: stretch;
   width: 1px;
@@ -1467,6 +1501,8 @@ molat-sync-status {
 
 .molat-menu {
   min-width: 168px;
+  /* The highlighted item shows where the focus is. */
+  outline: none;
   padding: 4px;
   transform-origin: var(--transform-origin);
   transition:
@@ -1795,6 +1831,11 @@ figure[data-unplayable]::after {
 
 .molat-slide-body .molat-file {
   color: inherit;
+}
+
+/* The system's highlight colour is a dark blue, hard to see on a dark page. */
+molat-editor .molat-view .molat-selected {
+  outline-color: var(--molat-accent);
 }
 
 /* A selected image is outlined itself, not the column it is in. */

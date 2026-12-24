@@ -223,6 +223,8 @@ export interface Draft {
   isResolving?: boolean;
   /** Set while putting in blocks copied from an editor: they may bring names neither the schema nor the document has. */
   bringsUnknown?: boolean;
+  /** Set while putting in dragged blocks: collects the block each one without text is a copy of. */
+  copiedBlocks?: Map<BlockId, BlockId>;
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
@@ -393,7 +395,7 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const history = options.dryRun
     ? state.history
     : elsewhere
-    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors), elsewhere: elsewhere.changes }
+    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors, false, true), elsewhere: elsewhere.changes }
     : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors, base?.joinPreviousStep === true);
 
 

@@ -108,7 +108,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeld
   }
   const unitsOf = (id: BlockId): Iterable<Unit> => {
     const segment = shownSegmentOf(id);
-    return segment === undefined ? [] : segment.holds.length === 0 ? segment.units : lineUnits(segment, held, shownSegmentOf);
+    return segment === undefined ? [] : segment.holds.length === 0 ? segment.units : lineUnits(id, segment, held, shownSegmentOf);
   };
   /** Whether a line has text, its own or held. */
   const hasText = (id: BlockId): boolean => {

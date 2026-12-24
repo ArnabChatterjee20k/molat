@@ -1,6 +1,8 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { invertOperation, runOperation, startRun } from "./apply-operation.ts";
 import { jsonEqual } from "./json.ts";
+import { peekBlock } from "./doc-index.ts";
+import { LaterSettings } from "./later-settings.ts";
 import { isTextRun } from "./model.ts";
 import type { Block, Doc, Inline, JsonValue } from "./model.ts";
 import type { Operation } from "./operation.ts";
@@ -91,6 +93,7 @@ function takenBack(changes: readonly Change[], before: Doc, after: Doc, schema: 
   const willReturn = new Set<number>();
   for (const { from, to } of changes) for (let id = from; id < to; id++) willReturn.add(id);
   for (const { mirror } of links) if (mirror !== undefined) willReturn.add(mirror);
+  const settings = new LaterSettings(links.filter(({ id }) => !changes.some(({ from, to }) => id >= from && id < to)));
   const isDone = withReplayLimits(willReturn, WORK_LIMIT, () => {
     for (const { from, to } of [...changes].reverse()) {
       for (let id = to - 1; id >= from; id--) {
@@ -98,7 +101,7 @@ function takenBack(changes: readonly Change[], before: Doc, after: Doc, schema: 
         const inverse = invertOperation(link.applied.op);
         if (!inverse.ok) return false;
         for (const op of new Rebase(inverse.value, link).through(links.slice(id - start + 1)).through(undone).result()) {
-          const result = runOperation(run, op);
+          const result = runOperation(run, op.type === "set_block" ? settings.keepIn(op, link.applied.op, peekBlock(run.view, op.blockId), schema) : op);
           if (!result.ok) return false;
           undone.push({ id: length + undone.length, applied: result.value, mirror: id, change: length });
           mirrors.push(id);

@@ -127,7 +127,7 @@ else console.error(result.error.code, result.error.fix);</pre>
 <tr><td data-label="Block or mark">column_layout</td><td data-label="Markdown">the fallback syntax: <code>&lt;!-- block:column_layout --&gt;</code> around a <code>&lt;!-- block:layout_column --&gt;</code> for each one, so other tools show their text one after the other</td></tr>
 <tr><td data-label="Block or mark">task list</td><td data-label="Markdown"><code>- [ ] </code> and <code>- [x] </code></td></tr>
 <tr><td data-label="Block or mark">code block, horizontal rule</td><td data-label="Markdown">fenced with backticks (info string is the language), <code>---</code></td></tr>
-<tr><td data-label="Block or mark">table</td><td data-label="Markdown">a GFM pipe table when GFM can hold all of it; otherwise the fallback syntax</td></tr>
+<tr><td data-label="Block or mark">table</td><td data-label="Markdown">a GFM pipe table when GFM can hold all of it, with text and images in its cells; otherwise the fallback syntax</td></tr>
 <tr><td data-label="Block or mark">chart</td><td data-label="Markdown">a fence with info string <code>chart</code>: the spec as JSON, then the data as CSV</td></tr>
 <tr><td data-label="Block or mark">equation</td><td data-label="Markdown">TeX between two lines of <code>$$</code>, or <code>$x^2$</code> in a line of text; prices such as <code>$5 and $10</code> stay text</td></tr>
 <tr><td data-label="Block or mark">bold, italic, strike, code, link</td><td data-label="Markdown"><code>**b**</code>, <code>*i*</code>, <code>~~s~~</code>, <code>`c`</code>, <code>[text](href)</code></td></tr>
@@ -158,7 +158,7 @@ else console.error(result.error.code, result.error.fix);</pre>
 <li><code>maxWork</code>: the most parsing work to accept, estimated in one pass over the text. Default 120,000, about 150 ms of parsing. For HTML it counts elements, attributes and pieces of text, and has no default.</li>
 <li>Past either limit, the reader returns a <code>too_large</code> error instead of working on.</li>
 </ul>
-<p>For AI answers that arrive in pieces, <code>createMarkdownStreamReader</code> turns streamed Markdown into whole blocks, and <code>startStreamSession</code> inserts them into an editor as they complete, a list item by item. If the text can't be read any further, what was finished before stays. Inserts are made as the editor's actor, so one undo removes the answer, and <code>cancel()</code> takes it back. A block someone changed while it was arriving stays, with their words in it.</p>
+<p>For AI answers that arrive in pieces, <code>createMarkdownStreamReader</code> turns streamed Markdown into whole blocks, and <code>startStreamSession</code> inserts them into an editor as they complete, a list item by item. If the text can't be read any further, what was finished before stays. What the document’s schema doesn’t know, such as the title of an image, is left out or becomes plain text, and the rest of the answer goes on. Inserts are made as the editor's actor, so one undo removes the answer, and <code>cancel()</code> takes it back. A block someone changed while it was arriving stays, with their words in it.</p>
 <p class="note">The full format is in <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/format/SPEC.md">packages/format/SPEC.md</a>. HTML goes through <code>toHTML</code> and <code>fromHTML</code> in the same package.</p>
 </section>
 

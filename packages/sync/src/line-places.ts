@@ -22,6 +22,21 @@ export interface HeldTexts {
   readonly holderOf: ReadonlyMap<BlockId, BlockId>;
   /** The block a marker shows, or undefined when it shows none. */
   heldBy(hold: Hold): BlockId | undefined;
+  /** The block whose line a block's text is in: the one at the end of its holders, or the block itself. */
+  lineOf(id: BlockId): BlockId;
+  /** Whether a block's text has a marker that shows another. */
+  isHolding(id: BlockId): boolean;
+}
+
+/** No block is held. */
+export const nothingHeld: HeldTexts = { holderOf: new Map(), heldBy: () => undefined, lineOf: (id) => id, isHolding: () => false };
+
+/** Some text of a line: the offsets [from, to) of one block's segment. */
+export interface LinePart {
+  readonly block: BlockId;
+  readonly segment: Segment;
+  readonly from: number;
+  readonly to: number;
 }
 
 /**
@@ -75,22 +90,72 @@ export function heldTexts(holders: Iterable<BlockId>, { segmentOf, joinedAt, has
       isShown.set(id, isHeld || hasPlace(id));
     }
   }
-  return { holderOf, heldBy: (hold) => (shownAt.get(hold.block) === hold ? hold.block : undefined) };
+  const lines = new Map<BlockId, BlockId>();
+  for (const start of holderOf.keys()) {
+    const passed: BlockId[] = [];
+    let at = start;
+    for (let holder = holderOf.get(at); holder !== undefined && !lines.has(at); holder = holderOf.get(at)) {
+      passed.push(at);
+      at = holder;
+    }
+    const line = lines.get(at) ?? at;
+    for (const id of passed) lines.set(id, line);
+  }
+  const holding = new Set(holderOf.values());
+  return {
+    holderOf,
+    heldBy: (hold) => (shownAt.get(hold.block) === hold ? hold.block : undefined),
+    lineOf: (id) => lines.get(id) ?? id,
+    isHolding: (id) => holding.has(id),
+  };
 }
 
-/** The segments of a line in the order they are shown, each cut where another begins. */
-export function* lineUnits(segment: Segment, held: HeldTexts, segmentOf: TextBlocks["segmentOf"]): Generator<Unit> {
-  if (segment.holds.length === 0) return yield* segment.units;
+/** A unit of a line, with where it is: `offset` counts in its block's segment. */
+interface PlacedUnit {
+  readonly block: BlockId;
+  readonly segment: Segment;
+  readonly unit: Unit;
+  readonly offset: number;
+}
+
+/** Everything in a line in the order it is shown, the segments it is made of cut where another begins. */
+function* unitsOfLine(id: BlockId, segment: Segment, held: HeldTexts, segmentOf: TextBlocks["segmentOf"]): Generator<PlacedUnit> {
   // Not by recursion: a line can hold one that holds one, and so on for as long as someone likes.
-  const open: Iterator<Unit>[] = [segment.units[Symbol.iterator]()];
+  const open = [{ block: id, segment, next: 0, offset: 0 }];
   while (open.length > 0) {
-    const next = open[open.length - 1]!.next();
-    if (next.done === true) {
+    const at = open[open.length - 1]!;
+    const unit = at.segment.units[at.next++];
+    if (unit === undefined) {
       open.pop();
       continue;
     }
-    yield next.value;
-    const block = next.value.kind === "end" && next.value.holds !== undefined ? held.heldBy(next.value.holds) : undefined;
-    if (block !== undefined) open.push(segmentOf(block)!.units[Symbol.iterator]());
+    yield { block: at.block, segment: at.segment, unit, offset: at.offset };
+    if (unit.kind !== "end") at.offset += unit.kind === "text" ? unit.text.length : 1;
+    const block = unit.kind === "end" && unit.holds !== undefined ? held.heldBy(unit.holds) : undefined;
+    if (block !== undefined) open.push({ block, segment: segmentOf(block)!, next: 0, offset: 0 });
   }
+}
+
+/** The parts of a line in the order they are shown. A block with no text has an empty one; what follows a block it holds only counts if it has text. */
+export function lineParts(id: BlockId, segment: Segment, held: HeldTexts, segmentOf: TextBlocks["segmentOf"]): LinePart[] {
+  if (segment.holds.length === 0) return [{ block: id, segment, from: 0, to: segment.length }];
+  const parts: { block: BlockId; segment: Segment; from: number; to: number }[] = [{ block: id, segment, from: 0, to: 0 }];
+  for (const { block, unit, offset } of unitsOfLine(id, segment, held, segmentOf)) {
+    if (unit.kind === "end") {
+      const next = unit.holds === undefined ? undefined : held.heldBy(unit.holds);
+      if (next !== undefined) parts.push({ block: next, segment: segmentOf(next)!, from: 0, to: 0 });
+      continue;
+    }
+    const size = unit.kind === "text" ? unit.text.length : 1;
+    const last = parts[parts.length - 1]!;
+    if (last.block === block) last.to += size;
+    else parts.push({ block, segment: block === id ? segment : segmentOf(block)!, from: offset, to: offset + size });
+  }
+  return parts;
+}
+
+/** What a line has, its end markers included. */
+export function* lineUnits(id: BlockId, segment: Segment, held: HeldTexts, segmentOf: TextBlocks["segmentOf"]): Generator<Unit> {
+  if (segment.holds.length === 0) return yield* segment.units;
+  for (const { unit } of unitsOfLine(id, segment, held, segmentOf)) yield unit;
 }

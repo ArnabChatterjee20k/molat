@@ -186,6 +186,66 @@ describe("blocks with the same text that can't all be told by an id", () => {
     expect(merges).toBeGreaterThan(propertyRuns() / 10);
   });
 
+  describe("a line typed in the file, whose text no other line has (#1156)", () => {
+    /** The file with `lines` as items of one list, or as paragraphs; `ids` has the comment each line got at the last save. */
+    const listFile = (lines: readonly string[], ids: ReadonlyMap<string, string>, isList: boolean): string =>
+      `Log <!-- b:title -->\n\n${lines.map((line) => `${isList ? "- " : ""}${line}${ids.has(line) ? ` ${ids.get(line)}` : ""}`).join(isList ? "\n" : "\n\n")}\n`;
+    /** Saves an edit of the line `edited`, to `text` or away, over a file that was `before` and has `after` now. */
+    const save = (before: readonly string[], after: readonly string[], edited: string, text: string | null, isList: boolean, isSavedAgain = false) => {
+      const commentsOf = (file: string, lines: readonly string[]): Map<string, string> => {
+        const saved = toMarkdown(readMarkdownFile(file, options).doc, { ids: true });
+        return new Map(lines.map((line) => [line, new RegExp(`(?:^|- )${line} (<!-- b:\\S+ -->)`, "m").exec(saved)![1]!]));
+      };
+      const ids = commentsOf(listFile(before, new Map(), isList), before);
+      const base = listFile(before, ids, isList);
+      const typed = listFile(after, ids, isList);
+      const theirs = isSavedAgain ? listFile(after, commentsOf(typed, after), isList) : typed;
+      const doc = readMarkdownFile(base, options).doc;
+      const changed = (blocks: readonly Block[]): Block[] => blocks.flatMap((block): Block[] => {
+        const own = block.type === "list_item" ? block.children![0]! : block;
+        const isEdited = (own.content?.[0] as { text?: string } | undefined)?.text === edited;
+        if (isEdited && text === null) return [];
+        if (isEdited && own === block) return [{ ...block, content: [{ text: text! }] }];
+        return [block.children ? { ...block, children: changed(block.children) } : block];
+      });
+      const merged = mergeIntoFile(base, { blocks: changed(doc.blocks) }, theirs, options);
+      if (!merged || merged.conflicts.length > 0) return "conflict";
+      return plain(merged.doc).split("\n").map((line) => line.replace(/^- /, "")).filter((line) => line !== "" && line !== "Log");
+    };
+
+    test.each([true, false])("can be edited after lines were typed right above and below it (in a list: %s)", (isList) => {
+      for (const isSavedAgain of [false, true]) {
+        const around = ["One", "Above", "Two", "Below", "Three"];
+        expect(save(["One", "Two", "Three"], around, "Two", "Two!", isList, isSavedAgain)).toEqual(["One", "Above", "Two!", "Below", "Three"]);
+        expect(save(["One", "Two", "Three"], around, "Two", null, isList, isSavedAgain)).toEqual(["One", "Above", "Below", "Three"]);
+        expect(save(["Two"], ["Above", "Two", "Below"], "Two", "Two!", false, isSavedAgain)).toEqual(["Above", "Two!", "Below"]);
+      }
+    });
+
+    test.each([
+      ["was deleted, and typed again in another place", ["One", "Two", "Three", "Four"], ["One", "Three", "New", "Two", "Newer", "Four"]],
+      ["is in a list where every other line was replaced", ["One", "Two", "Three"], ["New", "Two", "Newer"]],
+    ])("is still a conflict when it %s", (_, before, after) => {
+      // The id comment went with the line that was deleted, and a save gave the new line the same id.
+      expect(save(before, after, "Two", "Two!", false, true)).toBe("conflict");
+      expect(save(before, after, "Two", null, false, true)).toBe("conflict");
+    });
+
+    test("no edit is refused, whatever lines were typed around it", () => {
+      const lines = Array.from({ length: 10 }, (_, at) => `Line ${at}`);
+      fc.assert(
+        fc.property(fc.array(fc.nat(10), { minLength: 1, maxLength: 8 }), fc.nat(9), fc.boolean(), fc.boolean(), fc.boolean(), (typedAt, at, isDeleted, isList, isSavedAgain) => {
+          // A new line at the top of a list takes the list's id away, and one for the whole list is another matter.
+          const places = typedAt.map((place) => (isList ? Math.max(place, 1) : place));
+          const typed = lines.flatMap((line, index) => [...places.flatMap((place, n) => (place === index ? [`New ${n}`] : [])), line]).concat(places.flatMap((place, n) => (place === 10 ? [`New ${n}`] : [])));
+          const edited = `Line ${at}`;
+          expect(save(lines, typed, edited, isDeleted ? null : "Edited", isList, isSavedAgain)).toEqual(typed.flatMap((line) => (line !== edited ? [line] : isDeleted ? [] : ["Edited"])));
+        }),
+        { numRuns: propertyRuns() },
+      );
+    });
+  });
+
   test("a long file of equal blocks", () => {
     const base = `Log <!-- b:title -->\n\n${"x\n\n---\n\n".repeat(2_000)}`;
     const doc = readMarkdownFile(base, options).doc;

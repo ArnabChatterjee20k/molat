@@ -63,6 +63,11 @@
       molat-editor { display: block; background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 360px; }
       molat-editor .molat-editor-surface { min-height: 336px; outline: none; }
       molat-editor:focus-within { border-color: var(--page-muted); }
+      /* Stays in reach in a long text. The find bar goes below it. */
+      html { --toolbar-height: 40px; --molat-find-bar-top: calc(var(--toolbar-height) + 8px); scroll-padding-top: var(--toolbar-height); }
+      #toolbar .molat-bar { position: sticky; top: 0; z-index: 11; background: var(--page-bg); }
+      /* On paper it would lie over the text of a page. */
+      @media print { #toolbar .molat-bar { position: static; } }
       #status { font-size: 13px; color: var(--page-muted); min-height: 20px; margin: 0; }
       aside { display: flex; flex-direction: column; gap: 12px; }
       aside > section { background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; }
