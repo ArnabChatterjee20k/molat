@@ -20,34 +20,41 @@ interface Line {
 type Lists = readonly (readonly Line[])[];
 
 const typed = (text: string): Line => ({ text });
-/** The lists, with a paragraph before each that keeps them apart. */
-const fileOf = (lists: Lists): string => `Log <!-- b:title -->\n${lists.map((list, at) => `\nList ${at}: <!-- b:head${at} -->\n\n${list.map(({ text, comment }) => `- ${text}${comment ? ` ${comment}` : ""}\n`).join("")}`).join("")}`;
+type Form = "list" | "quote";
+/** The lists, with a paragraph before each that keeps them apart. As quotes, each line is a paragraph of the quote. */
+const fileOf = (lists: Lists, form: Form = "list"): string => {
+  const [sign, between] = form === "list" ? ["-", ""] : [">", ">\n"];
+  return `Log <!-- b:title -->\n${lists.map((list, at) => `\nList ${at}: <!-- b:head${at} -->\n\n${list.map(({ text, comment }) => `${sign} ${text}${comment ? ` ${comment}` : ""}\n`).join(between)}`).join("")}`;
+};
 /** The lists after an editor saved the file: every line has its comment. */
-const saved = (lists: Lists): Lists => {
-  const written = toMarkdown(readMarkdownFile(fileOf(lists), options).doc, { ids: true });
-  const comments = new Map([...written.matchAll(/^- (.*?) (<!-- b:\S+ -->)$/gm)].map(([, text, comment]) => [text!, comment!]));
+const saved = (lists: Lists, form: Form = "list"): Lists => {
+  const written = toMarkdown(readMarkdownFile(fileOf(lists, form), options).doc, { ids: true });
+  const comments = new Map([...written.matchAll(/^[->] (.*?) (<!-- b:\S+ -->)$/gm)].map(([, text, comment]) => [text!, comment!]));
   return lists.map((list) => list.map(({ text }) => ({ text, comment: comments.get(text)! })));
 };
-const textOf = (item: Block): string => (item.children![0]!.content![0] as { text: string }).text;
+const textOf = (item: Block): string => ((item.children?.[0] ?? item).content![0] as { text: string }).text;
 
 /** Saves an edit of the items of the lists over a file that was `before` and is `after` now: the lists as texts, or "conflict". */
-function save(before: Lists, after: Lists, edit: (items: readonly Block[]) => readonly Block[]): string[][] | "conflict" {
-  const doc = readMarkdownFile(fileOf(before), options).doc;
+function save(before: Lists, after: Lists, edit: (items: readonly Block[]) => readonly Block[], form: Form = "list"): string[][] | "conflict" {
+  const listType = form === "list" ? "bullet_list" : "blockquote";
+  const doc = readMarkdownFile(fileOf(before, form), options).doc;
   const ours = doc.blocks.flatMap((block): Block[] => {
-    if (block.type !== "bullet_list") return [block];
+    if (block.type !== listType) return [block];
     const children = edit(block.children!);
     return children.length > 0 ? [{ ...block, children }] : [];
   });
-  const merged = mergeIntoFile(fileOf(before), { blocks: ours }, fileOf(after), options);
+  const merged = mergeIntoFile(fileOf(before, form), { blocks: ours }, fileOf(after, form), options);
   if (!merged || merged.conflicts.length > 0) return "conflict";
-  return merged.doc.blocks.filter(({ type }) => type === "bullet_list").map(({ children }) => children!.map(textOf));
+  return merged.doc.blocks.filter(({ type }) => type === listType).map(({ children }) => children!.map(textOf));
 }
 
-const itemWith = (id: string, text: string): Block => ({ id, type: "list_item", children: [{ id: `${id}p`, type: "paragraph", content: [{ text }] }] });
+const reworded = (item: Block): Block => (item.children ? { ...item, children: item.children.map(reworded) } : { ...item, content: [{ text: "Edited" }] });
+/** An item like this one, with other text. */
+const added = (item: Block): Block => ({ ...item, id: "added", ...(item.children ? { children: [{ id: "addedp", type: "paragraph", content: [{ text: "Added" }] }] } : { content: [{ text: "Added" }] }) });
 const edits = {
-  reword: (text: string) => (items: readonly Block[]): Block[] => items.map((item) => (textOf(item) === text ? { ...item, children: [{ ...item.children![0]!, content: [{ text: "Edited" }] }] } : item)),
+  reword: (text: string) => (items: readonly Block[]): Block[] => items.map((item) => (textOf(item) === text ? reworded(item) : item)),
   delete: (text: string) => (items: readonly Block[]): Block[] => items.filter((item) => textOf(item) !== text),
-  "add after": (text: string) => (items: readonly Block[]): Block[] => items.flatMap((item) => (textOf(item) === text ? [item, itemWith("added", "Added")] : [item])),
+  "add after": (text: string) => (items: readonly Block[]): Block[] => items.flatMap((item) => (textOf(item) === text ? [item, added(item)] : [item])),
 };
 type Edit = keyof typeof edits;
 /** What a list's texts are after the edit. */
@@ -85,6 +92,21 @@ describe("a line typed at the top of a list in the file", () => {
     expect(toMarkdown(merged.doc)).toBe("- Trip\n  - Walk\n  - Bus\n  - Edited\n\n# Shop\n\n- [ ] tea\n- [ ] milk\n- [ ] Edited\n");
   });
 
+  test("merges in a quote, which keeps its id, and in a callout", () => {
+    const base = "> a <!-- b:q/a -->\n>\n> b <!-- b:b -->\n\n<!-- b:c -->\n> [!NOTE]\n> d <!-- b:d -->\n>\n> e <!-- b:e -->\n";
+    const theirs = base.replace("> a", "> New\n>\n> a").replace("> d", "> New\n>\n> d");
+    const ours = readMarkdownFile(base, options).doc.blocks.map((block) => ({ ...block, children: [block.children![0]!, reworded(block.children![1]!)] }));
+    const merged = mergeIntoFile(base, { blocks: ours }, theirs, options)!;
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.doc.blocks.map(({ id }) => id)).toEqual(["q", "c"]);
+    expect(toMarkdown(merged.doc)).toBe("> New\n>\n> a\n>\n> Edited\n\n> [!NOTE]\n> New\n>\n> d\n>\n> Edited\n");
+  });
+
+  test("is a conflict when a paragraph was typed at the top of a quote in the file and another added to it in the editor", () => {
+    const quote = saved([["a", "b"].map(typed)], "quote");
+    expect(save(quote, withTop(quote, 0, "New"), edits["add after"]("b"), "quote")).toBe("conflict");
+  });
+
   test("is a conflict when the whole list was deleted in the editor", () => {
     expect(save(abc, withTop(abc, 0, "New"), () => [])).toBe("conflict");
   });
@@ -101,7 +123,7 @@ describe("a line typed at the top of a list in the file", () => {
     expect(save(base, saved(withTop(base, 0, "New")), edits.delete("d"))).toBe("conflict");
   });
 
-  test("random changes in the file: an edit lands on its own line in its own list, or is a conflict", () => {
+  test.each<Form>(["list", "quote"])("random changes in the file to a %s: an edit lands on its own line in its own list, or is a conflict", (form) => {
     const step = fc.record({ kind: fc.constantFrom("top", "top", "top", "add", "delete", "move", "swap", "join", "split", "save"), list: fc.nat(5), item: fc.nat(9), to: fc.nat(5) });
     let atTop = 0;
     fc.assert(
@@ -124,17 +146,19 @@ describe("a line typed at the top of a list in the file", () => {
             case "swap": return withLists({ [at]: lists[to % lists.length]!, [to % lists.length]: own });
             case "join": return at + 1 < lists.length ? [...lists.slice(0, at), [...own, ...lists[at + 1]!], ...lists.slice(at + 2)] : lists;
             case "split": return on > 0 ? [...lists.slice(0, at), own.slice(0, on), own.slice(on), ...lists.slice(at + 1)] : lists;
-            default: return saved(lists);
+            default: return saved(lists, form);
           }
         };
-        const base = before.reduce(apply, saved(sizes.map((size) => Array.from({ length: size }, line))));
+        const base = before.reduce(apply, saved(sizes.map((size) => Array.from({ length: size }, line)), form));
         const theirs = outside.reduce(apply, base);
         const all = base.flat();
         const on = all[pick % all.length]!.text;
-        const merged = save(base, theirs, edits[edit](on));
+        const merged = save(base, theirs, edits[edit](on), form);
         // A list no line of which has an id can't be found, and one that was deleted in the editor is a conflict.
         const list = base.find((each) => each.some(({ text }) => text === on))!;
-        if (outside.every(({ kind }) => kind === "top") && list.some(({ comment }) => comment) && !(edit === "delete" && list.length === 1)) {
+        // In a quote only one side may add or delete.
+        const mayMerge = form === "list" ? !(edit === "delete" && list.length === 1) : edit === "reword";
+        if (outside.every(({ kind }) => kind === "top") && list.some(({ comment }) => comment) && mayMerge) {
           expect(merged).not.toBe("conflict");
           atTop++;
         }
@@ -154,7 +178,7 @@ describe("a line typed at the top of a list in the file", () => {
       }),
       { numRuns: propertyRuns() },
     );
-    expect(atTop).toBeGreaterThan(propertyRuns() / 20);
+    expect(atTop).toBeGreaterThan(propertyRuns() / (form === "list" ? 20 : 50));
   });
 
   test("a long file of lists", () => {

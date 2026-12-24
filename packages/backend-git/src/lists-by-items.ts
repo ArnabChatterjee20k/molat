@@ -1,4 +1,5 @@
-// Finds a list again in a file that changed: its id is on its first line, so a line typed above that one takes it away.
+// Finds a list or a quote again in a file that changed: its id is on its first line, so a line typed above that one
+// takes it away. Here a list stands for a quote too, and an item for a block in the quote.
 import type { Block, BlockId, SchemaSpec } from "@molat/engine";
 import { listTypesOf } from "./merge-blocks.ts";
 import type { FileDoc } from "./repeated-blocks.ts";
@@ -11,7 +12,7 @@ import { blockNames, withStableIds } from "./stable-ids.ts";
  * the list's id, as in every read. Linear in the size of the two documents.
  */
 export function withListsByItems(base: FileDoc, theirs: FileDoc, schema: SchemaSpec): FileDoc {
-  const listTypes = listTypesOf(schema);
+  const listTypes = listTypesOf(schema).add("blockquote");
   const [parentsInBase, parentsInTheirs] = [parentsOf(base.doc.blocks), parentsOf(theirs.doc.blocks)];
   if (!listsOf(base.doc.blocks, listTypes).some(({ id }) => !parentsInTheirs.has(id))) return theirs;
   const isKnown = (id: BlockId): boolean => parentsInTheirs.has(id) && !theirs.unwritten.has(id) && !base.writtenTwice.has(id) && !theirs.writtenTwice.has(id);
