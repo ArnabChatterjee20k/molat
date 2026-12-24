@@ -1,5 +1,5 @@
 import { isMediaType } from "@molat/engine";
-import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import type { BlockDefinition, BlockId, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { TOGGLE } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions, lacksAttr } from "../draft.ts";
 import { readColumnsComment } from "../ids.ts";
@@ -8,7 +8,7 @@ import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, set
 import type { ReviewToken } from "./review-markup.ts";
 import { joinLines, leadingBlanks, trailingBlanks } from "./blanks.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
-import { parseMarkdown } from "./parse.ts";
+import { type MarkdownParseOptions, parseMarkdown } from "./parse.ts";
 import type { FlowNode, ListNode, ParagraphNode, PhrasingNode, RootNode, TableNode, TextNode } from "./syntax.ts";
 import { mark, markKey, normalizeReadInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
@@ -34,28 +34,32 @@ export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOpti
 /**
  * Reads one piece of a longer Markdown text, as `fromMarkdown` does, with no blocks when it holds none. With `isInserted`,
  * the blocks are ones a local edit can insert: without what the schema doesn't know (see insertable.ts).
+ * `definitionsOf` says where its reference links look up their label. `continued` gets the ids of blocks that are from
+ * the same line of text as the block before them.
  */
-export function readMarkdownPart(text: string, schema: SchemaSpec, options: ReadOptions = {}, isInserted = false): Result<Doc> {
+export function readMarkdownPart(text: string, schema: SchemaSpec, options: ReadOptions = {}, { isInserted = false, definitionsOf, continued }: { readonly isInserted?: boolean; readonly definitionsOf?: DefinitionsOf; readonly continued?: Set<BlockId> } = {}): Result<Doc> {
   return readDoc(text, options, () => {
-    const drafts = readMarkdownDrafts(text, schema, options.maxWork, options.blocks);
-    return finishDrafts(isInserted ? insertableDrafts(drafts, schema) : drafts, schema, options, true);
+    const drafts = readMarkdownDrafts(text, schema, options.maxWork, options.blocks, definitionsOf);
+    return finishDrafts(isInserted ? insertableDrafts(drafts, schema) : drafts, schema, options, true, continued);
   });
 }
 
+type DefinitionsOf = MarkdownParseOptions["definitionsOf"];
+
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
-function parse(text: string, schema: SchemaSpec | undefined): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
+function parse(text: string, schema: SchemaSpec | undefined, definitionsOf?: DefinitionsOf): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
   // The writer's own check has no schema: it reads all the writer can write.
   const hasInlineMath = !schema || own(schema.atoms, "math") !== undefined;
   const hasMathBlocks = !schema || own(schema.blocks, "math_block")?.kind === "atom";
   const { prepareInline, tags } = reviewSetAside(text);
   const hasCallouts = own(schema?.blocks, "callout")?.kind === "container";
-  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), setAsideIn: (inline) => [...setAsideTagsIn(inline, tags)], hasCallouts, hasInlineMath, hasMathBlocks }), tags };
+  return { root: parseMarkdown(text, { maxDelimiters, prepareInline, restoreInline: (inline) => withSetAsideText(inline, tags), setAsideIn: (inline) => [...setAsideTagsIn(inline, tags)], hasCallouts, hasInlineMath, hasMathBlocks, definitionsOf }), tags };
 }
 
-export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
+export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = [], definitionsOf?: DefinitionsOf): Draft[] {
   checkLineNesting(text);
   checkMarkdownWork(withoutInlineTags(text), maxWork, text);
-  const { root, tags } = parse(text, schema);
+  const { root, tags } = parse(text, schema, definitionsOf);
   if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
   return new MarkdownReader(schema, tags, lineBlocksOf(blocks, schema)).flow(root.children);
 }
@@ -413,6 +417,7 @@ class MarkdownReader {
     }
     pushText(content.length);
     if (!isNamedApart) nameDraft(drafts[0]!, comments.at(-1)?.names);
+    for (let i = 1; i < drafts.length; i++) drafts[i]!.isContinued = true;
     return drafts;
   }
 

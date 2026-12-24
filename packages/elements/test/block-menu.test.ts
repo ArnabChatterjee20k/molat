@@ -42,6 +42,18 @@ async function page(shown = doc) {
 }
 
 describe("<molat-block-menu>", () => {
+  test("Alt+F10 opens it before the next frame has drawn its button", async () => {
+    const { editor, element, anchor, isShown, isChosen } = await page();
+    const at = { blockId: "in-outer", offset: 1 };
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: at, head: at }, addToHistory: false });
+    expect(anchor.hidden).toBe(true);
+    element.view!.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true, cancelable: true }));
+    await isShown();
+    await settle();
+    expect(document.querySelector("ui-menu-content")!.contains(document.activeElement)).toBe(true);
+    expect(isChosen("Tip")).toBe("true");
+  });
+
   test("shows only while the caret is in a callout, and names the inner one's tone", async () => {
     const { menu, anchor, putCaret, isShown, isChosen } = await page();
     expect(anchor.hidden).toBe(true);
