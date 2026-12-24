@@ -80,8 +80,8 @@ test("Remove what arrived after a failed draft keeps the paragraph the person ty
   await typeInFirstParagraph(page);
   await page.evaluate(() => document.dispatchEvent(new Event("model-fails")));
   await waitUntilIdle(page);
-  await page.locator("#remove-partial").click();
-  await expect(status(page)).toHaveText("Removed what the agent wrote, except what you changed.");
+  await page.locator("#remove-written").click();
+  await expect(status(page)).toHaveText("Removed what the agent wrote, except what you changed. Undo brings it back.");
   await expect(surface(page).locator("p", { hasText: "The first paragraph." })).toHaveText("Zebra mine The first paragraph.");
   await expect(surface(page)).not.toContainText("The second paragraph.");
 });
@@ -129,4 +129,86 @@ test("the person's words in a list made from their paragraph are still theirs", 
   await waitUntilIdle(page);
   await expect(status(page)).toHaveText("The agent has not written anything here yet.");
   await expect(surface(page).locator("del")).toHaveCount(0);
+});
+
+/** A model whose whole answer is two paragraphs. */
+async function useQuickModel(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "quick-model",
+      isDemo: false,
+      async *run() {
+        yield "The first paragraph.\n\nThe second paragraph.";
+      },
+    }),
+  );
+}
+const removeButton = (page: Page) => page.getByRole("button", { name: "Remove what the agent wrote" });
+
+for (const name of ["Draft", "Continue"]) {
+  test(`after ${name}, what the agent wrote can be removed in one step, and undo brings it back`, async ({ page, inputMode }) => {
+    await openWriter(page, inputMode);
+    await useQuickModel(page);
+    await notes(page).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" mine before");
+    const before = await surface(page).innerText();
+    await expect(removeButton(page)).toBeHidden();
+    await page.getByRole("button", { name, exact: true }).click();
+    await waitUntilIdle(page);
+    await notes(page).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" and after");
+    const written = await surface(page).innerText();
+    await removeButton(page).click();
+    await expect(status(page)).toHaveText("Removed what the agent wrote. Undo brings it back.");
+    await expect(removeButton(page)).toBeHidden();
+    expect(await surface(page).innerText()).toBe(before.replace("mine before", "mine before and after"));
+    await expect(surface(page)).toBeFocused();
+    await page.keyboard.press("Control+z");
+    await expect.poll(() => surface(page).innerText()).toBe(written);
+  });
+}
+
+test("removing what the agent wrote keeps the paragraph the person typed in", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode);
+  await useQuickModel(page);
+  await page.getByRole("button", { name: "Draft", exact: true }).click();
+  await waitUntilIdle(page);
+  await typeInFirstParagraph(page);
+  await removeButton(page).click();
+  await expect(status(page)).toHaveText("Removed what the agent wrote, except what you changed. Undo brings it back.");
+  await expect(surface(page).locator("p", { hasText: "The first paragraph." })).toHaveText("Zebra mine The first paragraph.");
+  await expect(surface(page)).not.toContainText("The second paragraph.");
+});
+
+test("with Suggest changes on, removing what the agent wrote is a suggestion too", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode);
+  await useQuickModel(page);
+  await page.getByRole("button", { name: "Draft", exact: true }).click();
+  await waitUntilIdle(page);
+  await page.evaluate(() => window.molatWriter.controller.run("setSuggesting", { on: true }));
+  await removeButton(page).click();
+  await expect(status(page)).toHaveText("Suggested removing what the agent wrote. Accept or reject it in the panel.");
+  await expect(surface(page)).toContainText("The first paragraph.");
+  await page.getByRole("button", { name: "Accept all", exact: true }).click();
+  await expect(surface(page)).not.toContainText("paragraph.");
+});
+
+test("the offer to remove goes when another document takes the place, and says so when nothing is left to remove", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode);
+  await useQuickModel(page);
+  const draft = page.getByRole("button", { name: "Draft", exact: true });
+  await draft.click();
+  await waitUntilIdle(page);
+  await expect(removeButton(page)).toBeVisible();
+  await page.locator("#start-over").click();
+  await expect(removeButton(page)).toBeHidden();
+  await draft.click();
+  await waitUntilIdle(page);
+  await surface(page).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  await removeButton(page).click();
+  await expect(status(page)).toHaveText("Nothing is left of what the agent wrote, except what you changed.");
 });

@@ -231,9 +231,9 @@ kept.onSkillsFromOtherTab(() => {
 mountSkillPicker(skills, { learn: (sample, signal) => learnSkill(chooseModel(), sample, signal) });
 /** " Skills on: A, B." while skills are on, else nothing. */
 const skillNote = (on: readonly Skill[]): string => (on.length === 0 ? "" : ` Skills on: ${on.map((skill) => skill.name).join(", ")}.`);
-const removePartialButton = byId<HTMLButtonElement>("remove-partial");
-/** The session of a draft or continue that failed partway, whose text is still in the document. */
-let partialSession: StreamSession | null = null;
+const removeWrittenButton = byId<HTMLButtonElement>("remove-written");
+/** The last run that wrote in the text itself, or that failed partway: what it wrote can be taken out. */
+let writtenSession: StreamSession | null = null;
 
 /** The suggestions the status line is about: it clears once they are all accepted or rejected. */
 let suggestionsInStatus: ReadonlySet<string> = new Set();
@@ -284,8 +284,8 @@ function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = n
   active = run;
   writer = by;
   showAgentCaret(place);
-  partialSession = null;
-  removePartialButton.hidden = true;
+  writtenSession = null;
+  removeWrittenButton.hidden = true;
   // The buttons stay enabled (a disabled button drops keyboard focus); a press while the agent works does nothing.
   for (const button of agentButtons) button.setAttribute("aria-busy", "true");
   cancelButton.hidden = run.usesStatus;
@@ -307,15 +307,18 @@ function end(message: string, about: readonly string[] = []): void {
 }
 
 cancelButton.addEventListener("click", () => active?.cancel());
-removePartialButton.addEventListener("click", () => {
-  const session = partialSession;
-  partialSession = null;
-  removePartialButton.hidden = true;
+removeWrittenButton.addEventListener("click", () => {
+  const session = writtenSession;
+  writtenSession = null;
+  removeWrittenButton.hidden = true;
   if (!session) return;
-  const removed = session.cancel();
+  const isSuggesting = editor.isActive("suggesting");
+  const removed = session.takeOut(you);
   // The button hides itself: focus goes back to the text.
   element.view?.focus();
-  say(!removed.ok ? removed.error.message : session.keptBlockIds.length > 0 ? "Removed what the agent wrote, except what you changed." : "Removed what the agent wrote.");
+  if (!removed.ok) return say(removed.error.code === "nothing_to_take_out" ? "Nothing is left of what the agent wrote, except what you changed." : removed.error.message);
+  if (isSuggesting) return say("Suggested removing what the agent wrote. Accept or reject it in the panel.");
+  say(`Removed what the agent wrote${session.keptBlockIds.length > 0 ? ", except what you changed" : ""}. Undo brings it back.`);
 });
 document.addEventListener("keydown", (event) => {
   // An Escape that a menu used, or that closes the skills popover, is already used.
@@ -395,7 +398,7 @@ async function streamBlocks(label: string, parts: readonly (BlocksToWrite | (() 
         message = result.error.message;
         // What arrived before the failure is still in the document: offer to take it out.
         if (writing.blockIds.length > 0) {
-          partialSession = writing;
+          writtenSession = writing;
           message += " What the agent wrote so far is still in the document.";
         }
       }
@@ -407,12 +410,13 @@ async function streamBlocks(label: string, parts: readonly (BlocksToWrite | (() 
     if (message !== "") break;
     const suggestion = writing.blockIds.map((id) => findBlock(editor.doc, id)?.suggestion?.suggestion).find((id) => id !== undefined);
     if (suggestion !== undefined) made.push(suggestion);
+    if (mode === "direct") writtenSession = writing;
   }
   if (message !== "") message += finishedBefore(made.length);
   else if (!session) message = "The text changed before the agent got to it. Run the command again.";
   else message = `${mode === "direct" ? "Done." : made.length > 1 ? `Suggested after ${made.length} paragraphs. Accept or reject them in the panel.` : "Suggested. Accept or reject it in the panel."}${note}${skillNote(on)}`;
   end(message, made);
-  removePartialButton.hidden = partialSession === null;
+  removeWrittenButton.hidden = writtenSession === null;
 }
 
 function showStart(): void {
@@ -688,6 +692,8 @@ kept.onCutOff((suggestion) => {
 function replaceDocument(blocks: readonly Block[], caretIn: Block): Result<unknown> {
   isDocumentReplaced = active !== null;
   active?.cancel();
+  writtenSession = null;
+  removeWrittenButton.hidden = true;
   const caret = { blockId: caretIn.id, offset: contentText(caretIn.content!).length };
   return editor.apply({
     ops: [
