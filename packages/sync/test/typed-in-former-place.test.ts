@@ -59,7 +59,7 @@ describe("text typed in a moved block's former place, while someone else resolve
     type("typed");
     resolve("acceptSuggestion");
     expect(settled()).toEqual([
-      { bullet_list: [{ list_item: ["one"] }, { list_item: ["two", "typed"] }, { list_item: ["three", { bullet_list: [{ list_item: ["four"] }] }] }] },
+      { bullet_list: [{ list_item: ["one"] }, { list_item: ["two", { bullet_list: [{ list_item: ["typed"] }] }] }, { list_item: ["three", { bullet_list: [{ list_item: ["four"] }] }] }] },
       "end",
     ]);
     // It is a line like any other: nothing is pending on it, and both can go on in it.
@@ -96,6 +96,65 @@ describe("text typed in a moved block's former place, while someone else resolve
       for (const step of steps) expect(ana.run(step).ok).toBe(true);
       const text = JSON.stringify(settled());
       for (const word of ["one", "two", "three", "four", "typed"]) expect(text, steps.join()).toContain(word);
+    }
+  });
+
+  it("ends as when the words had arrived before the move is resolved (#1286)", () => {
+    const flat = [list("l", item("a", "one"), item("b", "two"), item("c", "five")), p("last", "end")];
+    const nested = [list("l", item("a", "one"), item("b", "two", list("n", item("x", "three"))), item("c", "five")), p("last", "end")];
+    for (const [blocks, id, command] of [[flat, "b", "indent"], [nested, "b", "indent"], [outline, "c", "outdent"], [outline, "d", "outdent"]] as const) {
+      for (const end of ["acceptSuggestion", "rejectSuggestion"] as const) {
+        const [heard, unheard] = [true, false].map((isHeard) => {
+          const { ben, type, settled, resolve } = moved(blocks, id, `${id}-text`, command);
+          type("typed");
+          if (isHeard) settled();
+          resolve(end);
+          const ended = settled();
+          // Whoever types goes on in the same place.
+          expect(ben.run("splitBlock").ok).toBe(true);
+          expect(ben.run("insertText", { text: "more" }).ok).toBe(true);
+          return [ended, settled()];
+        });
+        expect(unheard, `${command} ${id} ${end}`).toEqual(heard);
+      }
+    }
+  });
+
+  it("comes before what goes back after it, whatever the ids are", () => {
+    const deep = [list("l", item("a", "one"), item("b", "two", list("n", item("c", "three"), item("d", "four"), item("e", "five"), item("f", "six")))), p("last", "end")];
+    const wordsOf = (ended: unknown) => JSON.stringify(ended).match(/three|four|five|six|typed/g);
+    // The ids of former places are random, so those of the items are first and last in their order instead.
+    for (const prefix of ["0", "zzzzzzzzz"]) {
+      const named = JSON.parse(JSON.stringify(deep), (key, value: unknown) => (key === "id" && /^[c-f]/.test(value as string) ? `${prefix}${value as string}` : value)) as Block[];
+      const idOf = (id: string) => `${prefix}${id}`;
+      for (const [id, words] of [["c", ["three", "typed", "four", "five", "six"]], ["d", ["three", "four", "typed", "five", "six"]]] as const) {
+        for (const end of ["reject", "undo"] as const) {
+          const { ana, type, settled, resolve } = moved(named, idOf(id), idOf(`${id}-text`), "outdent");
+          type("typed");
+          if (end === "reject") resolve("rejectSuggestion");
+          else expect(ana.run("undo").ok).toBe(true);
+          expect(wordsOf(settled()), `${prefix} ${id} ${end}`).toEqual(words);
+        }
+      }
+    }
+  });
+
+  it("stays in the middle of the list when an item was indented", () => {
+    const { type, settled, resolve } = moved([list("l", item("a", "one"), item("b", "two"), item("c", "five")), p("last", "end")], "b", "b-text", "indent");
+    type("typed");
+    resolve("acceptSuggestion");
+    expect(settled()).toEqual([{ bullet_list: [{ list_item: ["one", { bullet_list: [{ list_item: ["two"] }] }] }, { list_item: ["typed"] }, { list_item: ["five"] }] }, "end"]);
+  });
+
+  it("stays when the list is removed on purpose, before the text arrives", () => {
+    for (const isAcceptedFirst of [false, true]) {
+      const { ana, type, settled, resolve } = moved([list("l", item("a", "one"), item("b", "two"), item("c", "five")), p("last", "end")], "b", "b-text", "indent");
+      type("typed");
+      expect(ana.run("setSuggesting", { on: false }).ok).toBe(true);
+      if (isAcceptedFirst) resolve("acceptSuggestion");
+      expect(ana.apply({ ops: [{ type: "remove_block", blockId: "l" }], actor: ana.actor }).ok).toBe(true);
+      // Once the move is accepted the line is an item's, and an item without its list shows as a quote.
+      expect(settled()).toEqual([isAcceptedFirst ? { blockquote: ["typed"] } : "typed", "end"]);
     }
   });
 

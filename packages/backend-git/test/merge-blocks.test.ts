@@ -1,4 +1,4 @@
-import { defaultSchemaSpec, type Block, type Doc } from "@molat/engine";
+import { defaultSchemaSpec, tableGrid, type Block, type Doc } from "@molat/engine";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
@@ -397,6 +397,18 @@ describe("inside lists and tables", () => {
     expect(result.conflicts).toEqual([]);
     expect(allTexts(result.doc)).toEqual(["a1", "b1 theirs", "b2"]);
     expect(tableOf(result.doc).children![2]!.children![0]!.attrs).toEqual({ rowspan: 2 });
+  });
+
+  test("our copy of a table changed on both sides has its cells in its own columns", () => {
+    const both = (text: string): Doc => doc(table(column("c1"), column("c2"), row("r1", placed("r1c1", text, "c1", { rowspan: 2 }), placed("r1c2", "b1", "c2")), row("r2", { ...placed("r2c2", "b2", "c2"), type: "table_header" })));
+    const result = merge(both("a"), both("a ours"), both("a theirs"));
+    expect(result.conflicts).toMatchObject([{ blockId: "t", kind: "edited-on-both-sides" }]);
+    const copy = result.doc.blocks.find((block) => block.id === result.conflicts[0]!.ourCopyId)!;
+    for (const one of [tableOf(result.doc), copy]) {
+      const grid = tableGrid(one);
+      expect(grid.ok && grid.value.problems).toEqual([]);
+      expect(grid.ok && grid.value.columnCount).toBe(2);
+    }
   });
 
   test("a merged table with a grid problem neither side had is a conflict", () => {
