@@ -2210,10 +2210,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** Turns the join of a held block into one that copied its text, before its id is used again elsewhere. */
   const copyIntoHolder = (id: BlockId): void => {
-    const { found, at } = markerOf(id);
     const own = segmentOf(id)!;
     const copy = copyOf(own.segment, 0);
     removeText(own, 0, own.segment.length, "copied");
+    // Only now: the text can have been before the marker in the same shared text.
+    const { found, at } = markerOf(id);
     edit(found.shared, [{ retain: at }, { insert: joinEmbed(id) }, ...copy, { delete: 1 }]);
     const entry = storedEntries.get(id)!;
     entry.set(field.joined, true);

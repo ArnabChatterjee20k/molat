@@ -163,6 +163,28 @@ describe("an editor whose line holds another", () => {
     expect(heard).toEqual([]);
   });
 
+  it.each([
+    ["before the marker", "b", "e"],
+    ["after the marker", "e", "b"],
+  ])("keeps what it holds in its line when another split uses that id, with the held text %s", (_, id, holder) => {
+    for (const [blockId, offset] of [["d", 2], [holder, 4], [holder, 2], ["a", 1]] as const) {
+      const session = new Session(2, five, { showsHeldText: true });
+      joinApart(session.people[0]!.ydoc, id, holder);
+      session.sync();
+      const before = lines(session);
+      const heard = heardBy(session);
+      session.edit(0, { type: "split_block", blockId, offset, newBlockId: id });
+      const at = before.findIndex((line) => line.startsWith(`${blockId}:`));
+      const text = before[at]!.slice(2);
+      const after = before.toSpliced(at, 1, `${blockId}:${text.slice(0, offset)}`, `${id}:${text.slice(offset)}`);
+      expect(lines(session), `${blockId} at ${offset}`).toEqual(after);
+      session.sync();
+      expect(lines(session, 1)).toEqual(after);
+      expect(session.read(session.people[1]!.ydoc).blocks).toEqual(session.blocks(0));
+      expect(heard).toEqual([]);
+    }
+  });
+
   it("stays the line of its text when a copied join put that in a line that was removed, and it is split in what it holds", () => {
     const session = new Session(3, five, { showsHeldText: true });
     const [first, second] = [session.people[0]!.ydoc, session.people[1]!.ydoc];
@@ -267,7 +289,11 @@ describe("random histories of lines that hold others", () => {
         const letter = String.fromCharCode(0x4e00 + n);
         expect(session.edit(person, typed(block.id, at, letter))).toBe(true);
         added.push(letter);
-      } else if (kind === "split") session.edit(person, { type: "split_block", blockId: block.id, offset: at, newBlockId: `n${n}` });
+      } else if (kind === "split") {
+        // Sometimes the id of a line that another holds, as undoing a join does.
+        const heldIds = [...ydoc.getMap<Y.Map<unknown>>("blocks")].filter(([id, stored]) => stored.has("joinedAt") && !all.some((shownBlock) => shownBlock.id === id)).map(([id]) => id).sort();
+        session.edit(person, { type: "split_block", blockId: block.id, offset: at, newBlockId: (each.length % 2 === 0 ? undefined : heldIds[each.other % heldIds.length]) ?? `n${n}` });
+      }
       else if (kind === "cut" && length > 0) session.edit(person, { type: "remove_inline", blockId: block.id, offset: at, length });
       else if (kind === "bold" && length > 0) session.edit(person, { type: "add_mark", blockId: block.id, from: at, to: at + length, mark: { type: "bold" } });
       else if (kind === "join" && block !== other) session.edit(person, { type: "merge_block", blockId: block.id, intoBlockId: other.id });
