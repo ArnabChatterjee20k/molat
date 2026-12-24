@@ -31,10 +31,10 @@ const starts = {
 type Start = keyof typeof starts;
 
 /** Ann put something in the document, and Ben has it too. */
-function open(start: Start) {
+function open(start: Start | ((editor: Editor) => void)) {
   const pair = new Pair([p("title", "Title"), p("empty"), p("notes", "Notes")]);
   const [ann, ben] = pair.sides.map(({ editor }) => editor) as [Editor, Editor];
-  starts[start](ann);
+  (typeof start === "string" ? starts[start] : start)(ann);
   pair.settle();
   const type = (text: string, blockId: string, offset: number): void => {
     const point = { blockId, offset };
@@ -123,4 +123,95 @@ it("deleting a pasted block still takes what someone else types in it meanwhile"
   expect(ann.apply({ ops: [{ type: "remove_block", blockId: id }], actor: ann.actor }).ok).toBe(true);
   settle();
   expect(linesOf(ann)).toEqual(["Title", "One", "Notes"]);
+});
+
+const caretAt = (editor: Editor, blockId: string, offset: number): void => {
+  const point = { blockId, offset };
+  expect(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: point, head: point } }).ok).toBe(true);
+};
+const redoIsWhole = (ann: Editor, settle: () => void, afterUndo: readonly string[], afterRedo: readonly string[]): void => {
+  for (let round = 0; round < 2; round++) {
+    expect(ann.run("undo").ok).toBe(true);
+    settle();
+    expect(linesOf(ann).filter((line) => line !== "")).toEqual(["Title", ...afterUndo, "Notes"]);
+    expect(ann.run("redo").ok).toBe(true);
+    settle();
+    expect(linesOf(ann).filter((line) => line !== "")).toEqual(["Title", ...afterRedo, "Notes"]);
+  }
+};
+const lines = ["One", "Two", "Three", "Four"];
+const longer = {
+  "an answer": (editor: Editor): void => {
+    const session = startStreamSession({ controller: editor, schema: editor.schema.spec, at: { after: "title" } });
+    if (!session.ok) throw new Error(session.error.message);
+    expect(session.value.push(`${lines.join("\n\n")}\n\n`).ok).toBe(true);
+    expect(session.value.finish().ok).toBe(true);
+  },
+  "paragraphs pasted in an empty line": (editor: Editor): void => paste(editor, lines.map((text) => p(text, text))),
+  "a pasted list": (editor: Editor): void => paste(editor, [{ id: "list", type: "bullet_list", children: lines.map((text) => item(text, text)) }]),
+};
+
+describe.each(Object.entries(longer))("four lines of %s", (name, put) => {
+  const openLonger = () => {
+    const opened = open(put);
+    return { ...opened, idOf: (text: string) => opened.own.find((line) => line.text === text)!.id };
+  };
+
+  it("redo keeps their order, whichever line someone typed in", () => {
+    for (const [i, text] of lines.entries()) {
+      const { ann, type, settle, idOf } = openLonger();
+      type(" ben", idOf(text), text.length);
+      redoIsWhole(ann, settle, [" ben"], lines.with(i, `${text} ben`));
+    }
+  });
+
+  // Backspace at the start of a list line does something else.
+  if (name === "a pasted list") return;
+
+  it.each(["typed first", "joined first"])("redo puts back a line that someone joined to the one before, when they %s", (order) => {
+    for (const [i, text] of lines.entries()) {
+      if (i === 0) continue;
+      const { ann, ben, type, settle, idOf } = openLonger();
+      const id = idOf(text);
+      const above = lines[i - 1]!;
+      if (order === "typed first") type(" ben", id, text.length);
+      caretAt(ben, id, 0);
+      expect(ben.run("deleteBackward").ok).toBe(true);
+      if (order === "joined first") type(" ben", idOf(above), above.length + text.length);
+      expect(linesOf(ben)).toContain(`${above}${text} ben`);
+      expect(ann.run("undo").ok).toBe(true);
+      settle();
+      expect(linesOf(ann).join("")).toContain(" ben");
+      expect(ann.run("redo").ok).toBe(true);
+      settle();
+      expect(linesOf(ann).join("").replace(" ben", "")).toBe(`Title${lines.join("")}Notes`);
+      expect(linesOf(ann).join("")).toContain(" ben");
+    }
+  });
+
+  it("redo puts back both lines that someone had joined before the undo", () => {
+    for (const at of [0, 2, 8]) {
+      const { ann, ben, type, settle, idOf } = openLonger();
+      caretAt(ben, idOf("Three"), 0);
+      expect(ben.run("deleteBackward").ok).toBe(true);
+      settle();
+      type("b", idOf("Two"), at);
+      redoIsWhole(ann, settle, ["b"], ["One", "TwoThreeb", "Four"]);
+    }
+  });
+});
+
+it("redo puts back a list line that came back in a list line of someone else", () => {
+  const { ann, ben, type, settle, own } = open(longer["a pasted list"]);
+  const [one, two] = [own[0]!, own[1]!];
+  type("b", two.id, 3);
+  caretAt(ben, two.id, 0);
+  expect(ben.run("indent").ok).toBe(true);
+  caretAt(ben, one.id, 1);
+  expect(ben.run("splitBlock").ok).toBe(true);
+  expect(ann.run("undo").ok).toBe(true);
+  settle();
+  expect(ann.run("redo").ok).toBe(true);
+  settle();
+  expect(linesOf(ann)).toContain("Twob");
 });

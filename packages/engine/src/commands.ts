@@ -4143,22 +4143,27 @@ function intoParentAgain(doc: DocView, reverted: Operation, later: readonly Chai
 /** For each block a step removed, and each block in one: where the removed one was among those the step removed from the same block. */
 type RemovedOrder = ReadonlyMap<BlockId, { readonly parentId: BlockId | null; readonly rank: number }>;
 
-/** Null when the step did more than remove blocks, or nothing of them is in the document: mapping knows the order then. */
+/** The ops that leave every block where it is. */
+const placeKeepingOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "remove_inline", "add_mark", "remove_mark", "set_block"]);
+
+/** Null when the step also put blocks somewhere, or nothing of what it removed is in the document: mapping knows the order then. */
 function removedOrder(doc: DocView, own: readonly ChainLink[]): RemovedOrder | null {
-  const inParent = new Map<BlockId | null, { index: number; readonly block: Block }[]>();
+  const inParent = new Map<BlockId | null, { index: number; readonly ids: ReadonlySet<BlockId> }[]>();
   // From the last removal to the first: each one shifts those that were after it.
   for (const { applied: { op } } of [...own].reverse()) {
-    if (op.type !== "remove_block" || !op.removed) return null;
-    const { parentId, index, block } = op.removed;
+    if (placeKeepingOps.has(op.type)) continue;
+    // A join takes a line away too.
+    if ((op.type !== "remove_block" && op.type !== "merge_block") || !op.removed) return null;
+    const { parentId, index } = op.removed;
     const removed = inParent.get(parentId) ?? [];
     spendWork(1 + (removed.length >> 6));
     for (const each of removed) if (each.index >= index) each.index++;
-    removed.push({ index, block });
+    removed.push({ index, ids: "block" in op.removed ? subtreeIds(op.removed.block, new Set()) : new Set([op.blockId]) });
     inParent.set(parentId, removed);
   }
   const order = new Map<BlockId, { parentId: BlockId | null; rank: number }>();
   for (const [parentId, removed] of inParent) {
-    for (const { index: rank, block } of removed) for (const id of subtreeIds(block, new Set())) order.set(id, { parentId, rank });
+    for (const { index: rank, ids } of removed) for (const id of ids) order.set(id, { parentId, rank });
   }
   spendWork(order.size >> 6);
   return [...order.keys()].some((id) => peekBlock(doc, id)) ? order : null;
@@ -4326,6 +4331,38 @@ function putBackAround(doc: DocView, schema: Schema, op: Extract<Operation, { ty
   return ops.length + texts.length > 0 || place ? [...ops, ...texts] : null;
 }
 
+/**
+ * Text a step took out of a line before it removed that line, such as that of a line someone else had joined to it.
+ * Mapping loses it when the line is there again with only what someone else typed in it: it goes back where it was.
+ */
+function intoReturnedLine(doc: DocView, link: ChainLink, own: readonly ChainLink[], later: readonly ChainLink[], budget: Pick<Found, "comparesLeft">): readonly Operation[] {
+  const { op } = link.applied;
+  if (op.type !== "remove_inline" || !op.removed) return [];
+  const line = peekBlock(doc, op.blockId);
+  if (!line?.content) return [];
+  // The line as the step left it before it went.
+  let text: string | null = null;
+  for (const { id, applied } of [...own].reverse()) {
+    if (id <= link.id) break;
+    spendWork(1);
+    const next = applied.op;
+    if (text === null) {
+      if (next.type !== "remove_block" || !next.removed || !applied.removedIds?.has(op.blockId)) continue;
+      const cameBackEmpty = new Set<BlockId>();
+      textsSinceBack(later, next.removed.block, budget, cameBackEmpty);
+      if (!cameBackEmpty.has(op.blockId)) return [];
+      text = contentText(pathTo(next.removed.block, op.blockId)?.at(-1)?.content ?? []);
+    } else if ("blockId" in next && next.blockId === op.blockId) {
+      if (next.type !== "remove_inline" || !next.removed) return [];
+      text = text.slice(0, next.offset) + contentText(next.removed) + text.slice(next.offset);
+    }
+  }
+  if (text === null) return [];
+  const at = contentText(line.content).indexOf(text);
+  spendWork((contentText(line.content).length + text.length) >> 6);
+  return at < 0 ? [] : [{ type: "insert_inline", blockId: op.blockId, offset: at + op.offset, inlines: op.removed }];
+}
+
 /** A UTF-16 unit (or atom) that a line has or had, and whether it still does. */
 interface Unit {
   readonly unit: string;
@@ -4362,12 +4399,16 @@ function textsSinceBack(later: readonly ChainLink[], removed: Block, budget: Pic
   };
   for (const [i, { applied: { op }, change }] of later.entries()) {
     if (op.type === "insert_block") {
-      const next = later[i + 1];
-      const isTypedInNext = next !== undefined && next.change === change && next.applied.op.type === "insert_inline" && next.applied.op.blockId === op.block.id;
+      const typedIn = new Set<BlockId>();
+      for (let n = i + 1; later[n]?.change === change; n++) {
+        const next = later[n]!.applied.op;
+        if (next.type !== "insert_inline") break;
+        typedIn.add(next.blockId);
+      }
       for (const { id, content } of leavesOf([op.block])) {
         if (!content || !held.has(id)) continue;
         texts.set(id, unitsOf(contentText(content)).map((unit) => ({ ...unit, isFirst: true })));
-        if (content.length === 0 && isTypedInNext) cameBackEmpty.add(id);
+        if (content.length === 0 && typedIn.has(id)) cameBackEmpty.add(id);
         else cameBackEmpty.delete(id);
       }
       continue;
@@ -4867,7 +4908,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const inside = text && !isSuggested && reverted.type === "insert_block" ? idsWithin(view(draft), reverted.block.id) : null;
     const elsewhere = inside ? text!.filter((op) => op.type === "remove_inline" && !inside.has(op.blockId)) : [];
     const followedOps = rebase.through(undone).result();
-    const mapped = followedOps.length === 0 ? intoParentAgain(view(draft), reverted, later, undone) : followedOps;
+    const mapped = followedOps.length === 0 ? [...intoParentAgain(view(draft), reverted, later, undone), ...intoReturnedLine(view(draft), logEntry(history, k), own, later, found)] : followedOps;
     const ops = withoutLastCopies([...elsewhere, ...mapped].flatMap((op) => {
       if (op.type === "set_block") return [settings.keepIn(op, reverted, peekBlock(view(draft), op.blockId), state.schema)];
       if (op.type === "insert_block" && reverted.type === "remove_block") {

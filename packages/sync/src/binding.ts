@@ -644,7 +644,15 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (!removedKeepingText.has(id)) return false;
     const home = homes.get(id);
     const segment = home === undefined ? undefined : sharedTexts.get(home.text)?.segments.segmentOf(home.token);
-    return segment?.boundary?.block === id && isJoined(storedEntries.get(id));
+    return segment !== undefined && isJoined(storedEntries.get(id));
+  };
+
+  /** The block with the lines that only have late text empty. Adds the ops that put that text in to `typed`. */
+  const withoutLateText = (block: Block, typed: Operation[]): Block => {
+    if (block.children) return { ...block, children: block.children.map((child) => withoutLateText(child, typed)) };
+    if (!block.content?.length || !hasOnlyLateText(block.id)) return block;
+    typed.push({ type: "insert_inline", blockId: block.id, offset: 0, inlines: block.content });
+    return { ...block, content: [] };
   };
 
   /** Before a local change to a block that shows loose text: its entry claims that text, as an ordinary block's does. */
@@ -3940,9 +3948,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const block = snapshot(id);
         const taken = takenFrom(id);
         if (taken !== undefined) toSplitOff.push({ block, taken });
-        // As an empty line and then what was typed in it: an undo can then tell that its former text didn't come back (#1302).
-        else if (block.content !== undefined && hasOnlyLateText(id)) ops.push({ type: "insert_block", parentId: parent, index, block: { ...block, content: [] } }, { type: "insert_inline", blockId: id, offset: 0, inlines: block.content });
-        else ops.push({ type: "insert_block", parentId: parent, index, block });
+        else {
+          // Such lines as empty ones, and then what was typed in them: an undo can then tell that their former text didn't come back (#1302).
+          const typed: Operation[] = [];
+          ops.push({ type: "insert_block", parentId: parent, index, block: removedKeepingText.size === 0 ? block : withoutLateText(block, typed) }, ...typed);
+        }
         for (const each of toSplitOff) ops.push(...splitInto(each.block, each.taken));
         toSplitOff = [];
         continue;
