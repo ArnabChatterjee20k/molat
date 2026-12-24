@@ -18,6 +18,10 @@ export interface ChainLink {
   readonly isInferred?: boolean;
   /** The first link of the change it came in with. */
   readonly change?: number;
+  /** Whether it arrived as an edit made elsewhere: their undo of it won't say so. */
+  readonly isFromElsewhere?: boolean;
+  /** Who made it, for a change made here that is in nobody's undo steps, like the height a picture gets once it loads. */
+  readonly unrecordedBy?: string;
 }
 
 type Recovery =
@@ -635,7 +639,7 @@ function followAnchor(pos: TextPos, from: number, to: number, withJoins: boolean
 
 /** A link with only the mirror that it came with. */
 export function stated(link: ChainLink): ChainLink {
-  return link.isInferred ? { id: link.id, applied: link.applied, ...(link.change === undefined ? {} : { change: link.change }) } : link;
+  return link.isInferred ? { id: link.id, applied: link.applied, ...(link.change === undefined ? {} : { change: link.change }), ...(link.isFromElsewhere ? { isFromElsewhere: true } : {}), ...(link.unrecordedBy === undefined ? {} : { unrecordedBy: link.unrecordedBy }) } : link;
 }
 
 function mapText(pos: TextPos, link: ChainLink, isAfterText = false): void {
