@@ -103,13 +103,14 @@ function append(history: History, applied: readonly AppliedOperation[], mirrors:
     const known = mirrors?.[i];
     const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: withCopies(op, copies?.get(i)), change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...made });
+    log.entries.push({ id: history.length + i, applied: withCopies(op, copies?.get(i), known === undefined ? undefined : log.entries[known - log.base]?.applied.copiedBlocks), change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...made });
   });
   return log;
 }
 
-function withCopies(applied: AppliedOperation, copies: AppliedOperation["copies"]): AppliedOperation {
-  return copies ? { ...applied, copies } : applied;
+/** The op with what it says about copies. `copiedBlocks` are those of the op it takes back: the blocks keep their ids. */
+function withCopies(applied: AppliedOperation, copies: AppliedOperation["copies"], copiedBlocks: AppliedOperation["copiedBlocks"]): AppliedOperation {
+  return copies || copiedBlocks ? { ...applied, ...(copies ? { copies } : {}), ...(copiedBlocks ? { copiedBlocks } : {}) } : applied;
 }
 
 function logOf(entries: ChainLink[], base: number): OperationLog {
