@@ -41,7 +41,7 @@ export async function openGitHubPage(repository: Repository, documentId: string,
   // The restored text is a new commit: load it as any other.
   page.history.addEventListener("molat-history-restore", () => location.reload());
 
-  showBranch(page, documentId, opened, { name: repository.branch, into: repository.mainBranch ?? "main", person: repository.actor.id, storeOn, versionShown: seen.version });
+  showBranch(page, documentId, opened, { name: repository.branch, into: repository.mainBranch ?? "main", person: repository.actor.id, storeOn, shown: seen });
 
   let status = opened.status;
   opened.onChange(() => {
@@ -52,14 +52,26 @@ export async function openGitHubPage(repository: Repository, documentId: string,
   return opened;
 }
 
+export interface FollowedDocument {
+  readonly documents: DocumentStore;
+  /** The version the page's text was made from. */
+  version(documentId: string): string | null;
+  /** Until the returned function is called, saves reach nobody: they fail as ones that are tried again later. */
+  holdSaves(): () => void;
+}
+
+/** How long a held save waits before it is tried again. */
+const heldSaveRetryMs = 10_000;
+
 /**
  * `documents` for a page with one open document, and the version of it that the page shows: the one it opened, then the
  * one each save made. A version someone else pushed since is not it, and a save or restore on the shown version is refused.
  * A save whose answer got lost can have been made all the same: a load that finds its text is that version.
  */
-export function followingVersion(documents: DocumentStore): { readonly documents: DocumentStore; version(documentId: string): string | null } {
+export function followingVersion(documents: DocumentStore): FollowedDocument {
   const versions = new Map<string, string>();
   const unanswered = new Map<string, string>();
+  let holds = 0;
   return {
     documents: {
       async load(documentId) {
@@ -71,6 +83,9 @@ export function followingVersion(documents: DocumentStore): { readonly documents
         return loaded;
       },
       async save(documentId, doc, baseVersion) {
+        // Text an earlier visit left can be older than what this page loaded.
+        if (baseVersion !== null) versions.set(documentId, baseVersion);
+        if (holds > 0) throw new BackendError("unavailable", "a branch is being started, and the text goes there", { retryAfterMs: heldSaveRetryMs });
         try {
           const saved = await documents.save(documentId, doc, baseVersion);
           versions.set(documentId, saved.version);
@@ -84,6 +99,14 @@ export function followingVersion(documents: DocumentStore): { readonly documents
       create: (doc) => documents.create!(doc),
     },
     version: (documentId) => versions.get(documentId) ?? null,
+    holdSaves() {
+      holds++;
+      let isHeld = true;
+      return () => {
+        if (isHeld) holds--;
+        isHeld = false;
+      };
+    },
   };
 }
 
@@ -125,7 +148,8 @@ export interface OpenedBranch {
   /** Who writes, for the name offered for a branch. */
   readonly person: string;
   storeOn(branch: string): BranchStore;
-  versionShown(documentId: string): string | null;
+  /** The open document on this branch. */
+  readonly shown: Pick<FollowedDocument, "version" | "holdSaves">;
 }
 
 /** Fills in the branch bar, and says what to do when the branch turns out to be protected. */
@@ -137,40 +161,82 @@ export function showBranch(page: BranchPage, documentId: string, opened: SavedDo
   });
 }
 
+/** What a try to start a branch left there. */
+interface TextOnBranch {
+  /** The version on the branch that this page's text goes on top of. */
+  version: string | null;
+  /** Text sent without an answer, which the branch may have all the same. */
+  unanswered: string | null;
+}
+
+/** How often the text is saved on a new branch again because it changed while it was saved. */
+const maxSavesOnStart = 5;
+
 /**
- * The branch of the open document. Starting one takes along the text that isn't saved, such as what a protected branch
- * refused: it is saved on the new branch first, and only then given up here. If that fails, the page stays as it is.
+ * The branch of the open document. Starting one takes along the text that isn't saved: it goes to the new branch only, so
+ * saves here wait until that is done. If it fails, the page stays as it is, saves go on, and the same name can be tried again.
  */
 export function branchOf(page: Pick<BranchPage, "editor" | "openBranch">, documentId: string, opened: SavedDocument, on: OpenedBranch): DocumentBranch {
-  const { name, into } = on;
+  const { name, into, shown } = on;
   if (opened.isReadOnly) return { name, into };
+  const tried = new Map<string, TextOnBranch>();
+
+  /** Saves the page's text on the branch `documents` is on, and what is typed until the answer. */
+  async function saveOn(documents: BranchStore, branch: TextOnBranch): Promise<void> {
+    if (branch.unanswered !== null) {
+      const there = await documents.load(documentId);
+      if (there && JSON.stringify(there.doc) === branch.unanswered) branch.version = there.version;
+      branch.unanswered = null;
+    }
+    for (let i = 0; i < maxSavesOnStart; i++) {
+      const { doc } = opened.editor;
+      try {
+        const saved = await documents.save(documentId, doc, branch.version);
+        // The page doesn't show what a merge took in, so its text is still made from the version before.
+        if (!saved.merge) branch.version = saved.version;
+      } catch (error) {
+        if (isBackendError(error) && (error.kind === "offline" || error.kind === "unavailable")) branch.unanswered = JSON.stringify(doc);
+        throw error;
+      }
+      if (opened.editor.doc === doc) return;
+    }
+    throw new BackendError("unavailable", "the document changed while it was saved");
+  }
+
   return {
     name,
     into,
     suggestedName: [on.person, documentId].map((part) => part.replace(/[^\p{L}\p{N}_]+/gu, "-").replace(/^-|-$/g, "")).filter((part) => part !== "").join("/"),
     async start(newName) {
-      await opened.save();
-      if (opened.conflict) throw new BackendError("conflict", "someone else changed the document first");
       let documents: BranchStore;
       try {
         documents = on.storeOn(newName);
       } catch (cause) {
         throw new BackendError("invalid", "the branch's name is not valid", { cause });
       }
-      await documents.startBranch(into);
-      if (opened.status !== "saved") {
-        const wasLocked = page.editor.isLocked;
+      const wasLocked = page.editor.isLocked;
+      const letSavesGo = shown.holdSaves();
+      try {
+        // Waits for a save on its way to this branch. One that starts now only tells which version the text is made from.
+        await opened.save();
+        const version = shown.version(documentId);
+        const { isNew } = await documents.startBranch(into, version === null ? undefined : { documentId, version });
         // What is typed after this would be left behind.
         page.editor.isLocked = true;
-        try {
-          const { doc } = opened.editor;
-          await documents.save(documentId, doc, on.versionShown(documentId));
-          if (opened.editor.doc !== doc) throw new BackendError("unavailable", "the document changed while it was saved");
-        } catch (error) {
-          page.editor.isLocked = wasLocked;
-          throw error;
+        if (opened.status !== "saved" || opened.conflict || tried.has(newName)) {
+          const branch = tried.get(newName) ?? { version, unanswered: null };
+          // A branch that was there and took nothing isn't this page's: later it can still be opened as it is.
+          if (isNew) tried.set(newName, branch);
+          await saveOn(documents, branch).finally(() => {
+            if (branch.version !== version || branch.unanswered !== null) tried.set(newName, branch);
+          });
+          await opened.discard();
         }
-        await opened.discard();
+      } catch (error) {
+        page.editor.isLocked = wasLocked;
+        throw error;
+      } finally {
+        letSavesGo();
       }
       page.openBranch(newName);
     },

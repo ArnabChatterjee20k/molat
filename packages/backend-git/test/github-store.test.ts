@@ -465,6 +465,27 @@ describe("a branch of one's own", () => {
     expect(await other.startBranch("main")).toEqual({ isNew: false });
   });
 
+  test("with the version someone opened, a new branch starts where the other branch last had it", async () => {
+    const fake = createFakeGitHub();
+    fake.commitFile("vault/note.md", "One\n");
+    const second = fake.commitFile("vault/note.md", vaultNote);
+    const other = fake.commitFile("vault/other.md", "Other\n");
+    const version = (await onBranch(fake, "main").load("note"))!.version;
+    await onBranch(fake, "unchanged").startBranch("main", { documentId: "note", version });
+    expect(fake.branches.get("unchanged")!.commits[0]!.sha).toBe(other);
+
+    const newest = fake.commitFile("vault/note.md", "Three\n");
+    await onBranch(fake, "changed").startBranch("main", { documentId: "note", version });
+    expect(fake.branches.get("changed")!.commits[0]!.sha).toBe(second);
+
+    // Not in the history anymore, or deleted meanwhile and never there.
+    await onBranch(fake, "unknown").startBranch("main", { documentId: "note", version: "0".repeat(40) });
+    await onBranch(fake, "missing").startBranch("main", { documentId: "nothing", version });
+    for (const name of ["unknown", "missing"]) expect(fake.branches.get(name)!.commits[0]!.sha).toBe(newest);
+    expect((await rejection(onBranch(fake, "x").startBranch("main", { documentId: "../note", version }))).kind).toBe("invalid");
+    expect(fake.branches.has("x")).toBe(false);
+  });
+
   test("a refused branch or pull request says what may be wrong, not that a document changed", async () => {
     const fake = createFakeGitHub();
     fake.commitFile("vault/note.md", vaultNote);

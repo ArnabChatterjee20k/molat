@@ -112,7 +112,7 @@ async function openStandIn(): ReturnType<typeof openGitHubPage> {
   const seen = followingVersion(storeOn(name));
   const opened = await openPage({ identity, documents: seen.documents }, documentId, page, { starter, saveAfterMs: 200 });
   if (opened.kind !== "saved") throw new TypeError("a backend with documents only opens as a saved document");
-  showBranch(page, documentId, opened, { name, into: "main", person: user, storeOn, versionShown: seen.version });
+  showBranch(page, documentId, opened, { name, into: "main", person: user, storeOn, shown: seen });
   return opened;
 }
 

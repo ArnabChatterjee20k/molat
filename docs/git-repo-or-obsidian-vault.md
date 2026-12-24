@@ -116,6 +116,7 @@ await documents.startBranch("main"); // made from main the first time, left as i
 const { number, url, isNew } = await documents.openPullRequest("main", { title: "Rewrite the setup guide" });
 ```
 
+- `startBranch("main", { documentId, version })` starts the branch where `main` last had the document at that version. Text someone wrote on that version then goes in, also when others changed the same words on `main` meanwhile; the pull request shows that conflict.
 - Asking again while the pull request is open returns the same one, so one button can both open it and show it.
 - With nothing changed on the branch the call is `invalid`. Save in the editor first, as only saves that were already started are waited for, and check that the save succeeded: a pull request opened after a failed save doesn't have the last text.
 - The token also needs **Pull requests: Read and write**. Without it `openPullRequest` is `forbidden`, and everything else works.
@@ -189,7 +190,7 @@ bar.branch = {
 };
 ```
 
-- `start(name)` moves the document to another branch. A store is on one branch, so this makes a second store, calls its `startBranch`, saves there what the first branch didn't take, and opens the document again. `branchOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) does all of it, for `propose` too.
+- `start(name)` moves the document to another branch. A store is on one branch, so this makes a second store, calls its `startBranch` with the version the person opened, saves there what isn't saved yet, and opens the document again. Hold the automatic save meanwhile, or the text also lands on the first branch. `branchOf` in [`examples/backends/github/src/index.ts`](../examples/backends/github/src/index.ts) does all of it, for `propose` too.
 - Leave `start` and `propose` out for someone who may only read: the bar then shows the branch's name.
 - Reject with a `BackendError`: the bar says what is wrong in plain words and keeps what was typed.
 - To try it without GitHub: `npm run dev -w @molat/playground`, then `/backends.html?backend=branches`.
