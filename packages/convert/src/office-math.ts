@@ -92,10 +92,15 @@ export class OfficeMath {
     if (!reading.ok) return null;
     const writer = new Writer(isBlock);
     const math = el("m:oMath", undefined, writer.row([reading.math]));
-    if (!writer.fits) return null;
+    const length = math.length + writer.runCount * runLength;
+    if (!writer.fits) {
+      // The work was done all the same, so it counts.
+      this.#left -= length;
+      return null;
+    }
     // Nothing to see, such as {}: its TeX says more.
     if (math === "<m:oMath/>") return null;
-    return { xml: isBlock ? el("m:oMathPara", undefined, math) : math, length: math.length + writer.runCount * runLength };
+    return { xml: isBlock ? el("m:oMathPara", undefined, math) : math, length };
   }
 }
 
@@ -313,13 +318,13 @@ function leafOf({ tag, text = "", attributes }: MathNode): Leaf | null {
   switch (tag) {
     case "mi":
       // An & lines up equations unless it is marked as meant.
-      if (text === "&") return { text, style: el("m:lit") + upright };
+      if (text.includes("&")) return { text, style: el("m:lit") + upright };
       return { text, style: attributes?.mathvariant === "normal" || /^(?:..|[\u{1d400}-\u{1d7ff}])/u.test(text) ? upright : "" };
     case "mn":
       return { text, style: "" };
     case "mo":
       if (text === "mod") return { text: `\u205f${text}\u205f`, style: upright };
-      return { text, style: /[A-Za-z]/.test(text) ? upright : "" };
+      return { text, style: (text.includes("&") ? el("m:lit") : "") + (/[A-Za-z&]/.test(text) ? upright : "") };
     case "mtext":
       return { text: text.replaceAll("\u00a0", " "), style: el("m:nor") };
     case "mspace":

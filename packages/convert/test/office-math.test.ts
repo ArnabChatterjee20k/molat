@@ -58,11 +58,18 @@ describe("a formula as an Office equation", () => {
     tex`{x^2}^3+{ab}^2+{}^{14}_6C`,
     tex`a\,b\;c\quad d~e\ f\:g\enspace h`,
     tex`50\% \$ \# a\_b \& c \not= \neq`,
+    "x=5\\ ",
     tex`\boxed{E=mc^2} \phantom{x} \sum + \frac{}{}`,
   ])("reads back as the same drawing: %s", (value) => {
     const back = andBack(value);
     expect(back).not.toBeNull();
     expect(drawing(back!)).toEqual(drawing(value));
+  });
+
+  it("keeps an & in a name in aligned lines, where Office takes a plain one for an alignment mark", () => {
+    const value = tex`\begin{aligned} A &= \operatorname{R\&D} x+\operatorname*{Q\&A}_y z \\ B &= \& \end{aligned}`;
+    expect(officeMath(value)!.match(/<m:lit\/>/g)).toHaveLength(3);
+    expect(seen(drawing(andBack(value)!))).toBe("A=R&Dx+Q&AyzB=&");
   });
 
   it("puts a limit and what follows it in one function, so a fraction isn't taken apart", () => {
@@ -196,6 +203,12 @@ it("gives up on tables that ask for far more cells than they have in bounded tim
     expect(ms).toBeLessThan(timeBudgetMs());
     expect(xml).toBeNull();
   }
+});
+
+it("gives up on many formulas that are too large in bounded time", async () => {
+  const tables = (tex`\begin{matrix}` + "&".repeat(63) + "\\\\".repeat(255) + "a" + tex`\end{matrix}`).repeat(2);
+  const file = doc(...Array.from({ length: 200 }, (_, i) => ({ ...block(`${tables}${i}`), id: `m${i}` })));
+  for (const write of [exportDocx, exportPptx]) expect((await timeFastestAsync(() => write(file))).ms).toBeLessThan(timeBudgetMs());
 });
 
 describe("a Word document with formulas", () => {

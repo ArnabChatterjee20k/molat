@@ -74,7 +74,9 @@ export class EquationReading {
 /** The TeX of an `m:oMath`, or null when it can't be written as TeX that is drawn. */
 export function equationTex(equation: XmlElement): string | null {
   try {
-    const tex = writtenPart(equation).tex.replaceAll(alignmentMark, "\\&").trim();
+    const written = writtenPart(equation).tex.replaceAll(alignmentMark, "\\&");
+    // The space of "\\ " at the end belongs to it.
+    const tex = written.trim() + (/\\\s$/.test(written) ? " " : "");
     return readTex(tex).ok ? tex : null;
   } catch (error) {
     if (error instanceof Unwritable) return null;
