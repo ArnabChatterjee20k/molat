@@ -3,10 +3,10 @@
 //   at once. It is the measure to protect, so its budget stays close to it: 460 KiB. It was 481
 //   before slides, history, the review of suggestions and the sample answer's reader were left out (#1168). An
 //   `import()` that runs as soon as the page opens isn't counted, so don't use one to get under the budget.
-// - "all JavaScript", 662 KiB: every playground page and every part loaded on demand (exports, presentation, offline,
+// - "all JavaScript", 681 KiB: every playground page and every part loaded on demand (exports, presentation, offline,
 //   embeds). No page waits for all of it, but the service worker fetches it in the background for offline use. Its budget
-//   is 680 KiB: room for features, not for a dependency that doubles it. It was 660 before the demo saved Word files,
-//   whose writer is 11 KiB.
+//   is 690 KiB: room for features, not for a dependency that doubles it. It was 660 before the demo saved Word files,
+//   whose writer is 11 KiB, and 680 before equations in OpenDocument files, 3 KiB.
 // - The largest file, 160 KiB, and CSS, 6 KiB, have more room.
 // Run after `npm run build -w @molat/playground`: node test-support/bench/bundle-size.ts
 import { readdirSync, readFileSync } from "node:fs";
@@ -39,7 +39,7 @@ const firstPage = [...filesLoadedBy("index.html")].reduce((sum, file) => sum + g
 
 const measurements: Measurement[] = [
   { name: "first page's JavaScript, gzip", value: firstPage, unit: "KiB", budget: 460, envName: "MOLAT_BUNDLE_FIRST_PAGE_KIB" },
-  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 680, envName: "MOLAT_BUNDLE_JS_KIB" },
+  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 690, envName: "MOLAT_BUNDLE_JS_KIB" },
   { name: "all CSS, gzip", value: total(".css"), unit: "KiB", budget: 12, envName: "MOLAT_BUNDLE_CSS_KIB" },
   { name: "largest JavaScript file, gzip", value: largest.kib, unit: "KiB", budget: 280, envName: "MOLAT_BUNDLE_LARGEST_KIB", note: largest.name },
 ];
