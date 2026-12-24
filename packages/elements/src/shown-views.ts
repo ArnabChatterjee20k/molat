@@ -151,6 +151,12 @@ export function isInText(controller: EditorController, node: Node | null): boole
   return !!view && !!node && view.dom.contains(node);
 }
 
+/** Whether `node` is in a text box showing the controller, the one in use or another. True when nothing can tell (no view). */
+export function isShownIn(controller: EditorController, node: Node): boolean {
+  const showing = showings.get(controller);
+  return !showing || showing.views.some((view) => view.dom.contains(node));
+}
+
 /** The element a block is drawn as in the text box answering for the controller, or null when none is shown. */
 export function blockElement(controller: EditorController, id: BlockId): HTMLElement | null {
   const view = viewOf(controller);
