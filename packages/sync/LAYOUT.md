@@ -142,8 +142,8 @@ the end marker where its text starts names it (`joined-text.ts`):
 
 ### Text held by another line
 
-**Not in use yet (#1067):** nothing writes this, and `readDoc` follows it only with an internal option, until the
-editors do so too. It is for joins of blocks whose texts aren't next to each other, which copy the text for now.
+**Not in use yet (#1067):** nothing writes this, and `readDoc` and the binding follow it only with an internal option
+(`showsHeldText`), which everyone in a document has to have the same. It is for joins of blocks whose texts aren't next to each other, which copy the text for now.
 
 Both texts stay where they are (`line-places.ts`). An end marker in the first one's text holds the second,
 `{ end: true, holds: "p2", at: <token> }`, and the entry of `p2` has the same token as `joinedAt`.
@@ -158,6 +158,25 @@ Both texts stay where they are (`line-places.ts`). An end marker in the first on
 - A `joinedAt` on a block that isn't text, or that also has `joined`, counts as absent. So does a marker with values
   that aren't strings.
 - A version from before this takes the marker for a plain end marker and shows both lines.
+- Known limit: a paragraph that holds a line, and is stored in a loop of blocks with a removed one in it, can be shown
+  nowhere, and the held line with it. Editors don't write such a loop.
+
+How a line that holds another is edited:
+
+| Edit | What is written |
+|---|---|
+| Typing where the two texts meet | at the end of the first one |
+| Deleting or formatting across them | one edit in each text, in one transaction |
+| `split_block` where the held text starts, giving it back its own id (an undone join) | the marker goes, and the held block has its line again; what the line had after the held text goes to its end |
+| `split_block` elsewhere | as in any text. A marker after the split goes along. In a held text, what the line has after it is copied to the new block's end |
+| `merge_block` of another block | as for any block, at the end of the last text in the line. It writes no marker yet |
+| `remove_block` | also removes the text and the entry of what the line holds |
+| `insert_block` or `split_block` with the id of a held block | first turns that join into one that copied the text (`joined`) |
+
+A change by someone else that makes a line held reaches the editor as a join, and one that lets it show itself again as a
+split. Which lines are held is worked out again only when a change touches a marker, a block with one or named by one,
+or what such a block is stored under. That takes time in proportion to the number of markers. If a block has two markers with
+its token, or is in a ring, an edit can change which one counts. The editor then gets the lines it is about again.
 
 **A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
 between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind

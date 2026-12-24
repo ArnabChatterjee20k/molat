@@ -8,6 +8,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { holdEmbed } from "../src/segments.ts";
+import { entry, joinApart, putMarker } from "./support/held-text.ts";
 import { paragraph, shown, textOf } from "./support/session.ts";
 
 const five = [paragraph("a", "one"), paragraph("b", "two"), paragraph("c", "three"), paragraph("d", "four"), paragraph("e", "five")];
@@ -19,38 +20,6 @@ function docOf(blocks: readonly Block[], textCapacity?: number) {
   return { ydoc, binding };
 }
 
-const entry = (ydoc: Y.Doc, id: string) => ydoc.getMap<Y.Map<unknown>>("blocks").get(id)!;
-
-/** Puts a marker for `block` in the text of `into`, after `offset` of its characters (at the end by default). */
-function putMarker(ydoc: Y.Doc, block: string, token: string, into: string, offset = Infinity): void {
-  const text = ydoc.getMap<Y.Text>("texts").get(entry(ydoc, into).get("text") as string)!;
-  let index = 0;
-  let at: number | undefined;
-  let left = offset;
-  for (const { insert } of text.toDelta() as { insert: string | { boundary?: string } }[]) {
-    if (typeof insert !== "string") {
-      if (at !== undefined && insert.boundary !== undefined) break;
-      index += 1;
-      if (insert.boundary === entry(ydoc, into).get("boundary")) at = index;
-      continue;
-    }
-    if (at !== undefined) {
-      const step = Math.min(left, insert.length);
-      at = index + step;
-      left -= step;
-      if (left === 0) break;
-    }
-    index += insert.length;
-  }
-  text.insertEmbed(at!, holdEmbed({ block, token }));
-}
-
-/** What a join of `block` into `into` will write when they are apart. */
-function joinApart(ydoc: Y.Doc, block: string, into: string, token = `${block}>${into}`): void {
-  putMarker(ydoc, block, token, into);
-  entry(ydoc, block).set("joinedAt", token);
-}
-
 const read = (ydoc: Y.Doc) => shown(readDoc(ydoc, undefined, { showsHeldText: true }).blocks);
 
 describe("a line that holds the text of another", () => {
@@ -60,7 +29,7 @@ describe("a line that holds the text of another", () => {
     expect(read(ydoc)).toEqual(["a:onefour", "b:two", "c:three", "e:five"]);
   });
 
-  it("shows them as two unless it is asked to, as the editors do for now", () => {
+  it("shows them as two unless it is asked to, as editors do for now", () => {
     const { ydoc } = docOf(five);
     joinApart(ydoc, "d", "a");
     expect(shown(readDoc(ydoc).blocks)).toEqual(["a:one", "b:two", "c:three", "d:four", "e:five"]);
