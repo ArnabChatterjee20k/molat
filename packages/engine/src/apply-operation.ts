@@ -21,6 +21,26 @@ export interface AppliedOperation {
   readonly insertedAt?: BlockPlace;
   /** For merge_block: how many empty lines were between the two blocks. Not set when text was, so that undoing the merge puts none there. */
   readonly emptyBetween?: number;
+  /** For a suggested insertion that holds a copy of text its change struck elsewhere: which text. Kept in the history only, for undo. */
+  readonly copies?: readonly CopiedText[];
+  /** For a suggested insertion of dragged blocks without text, such as a picture, and for an undo or redo of one: the block each is a copy of. Kept in the history only, for undo. */
+  readonly copiedBlocks?: ReadonlyMap<BlockId, BlockId>;
+}
+
+/** A stretch of inserted text that is a copy of struck text, or the text itself, taken from elsewhere. */
+export interface CopiedText {
+  /** The line it was put in, and where it starts in what was put there. */
+  readonly blockId: BlockId;
+  readonly at: number;
+  readonly length: number;
+  /** How many ops before this one the text was struck. Below 0 in an undo or redo, which says where the text is once it is done. */
+  readonly opsBack: number;
+  /** The line that text is in, and where it starts in what that op struck there. */
+  readonly from: Point;
+  /** Set for an undo or redo: then `from` is where that text is in its line, right after that op. */
+  readonly isInLine?: boolean;
+  /** Set when it wasn't struck but really taken out, as the actor's own new text is. */
+  readonly isTakenOut?: boolean;
 }
 
 /** What a run of operations changed, for schema checks after the run. */

@@ -19,7 +19,7 @@ Y.Doc
 │       ├── text:     string                    text blocks only: key of the shared text holding its content
 │       ├── boundary: string                    text blocks only: token of its boundary in that text
 │       ├── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
-│       ├── joined: true                        only on a text block joined into another (see "Joined blocks")
+│       ├── joined: true                        only on a text block joined into another, or whose removal keeps what others are typing in it (see "Joined blocks")
 │       └── removed: true                       only on a container that was removed (see "Removed containers")
 ├── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
 └── getArray("reviewMarks"): Array<record>      comment and suggestion marks by character id (see "Review marks")
@@ -75,7 +75,7 @@ no text moves, so concurrent typing ends up where its author put it.
 | `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
 | `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary, and puts `{end, block}` on both sides of where that was; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
 | `merge_block` of blocks in different texts, or with a shown block between their segments | copies `{end, block}` and the text (as before) and clears the merged block's content |
-| `remove_block` | deletes the content and the markers that name joined blocks, **keeps the boundary and the other end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
+| `remove_block` | deletes the content and the markers that name joined blocks, **keeps the boundary and the other end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker. The empty line of a moved block's former place also keeps its entry, and with `keepsLateText` every text block does (see "Joined blocks") |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion. The empty block that keeps a moved block's former place (`moved`) goes in a shared text of its own kind instead, and nothing is placed next to it: between its neighbours it would take in the text of the block after it when a peer who hasn't heard of the move joins that block to the one before |
 
 ### Joined blocks
@@ -117,6 +117,24 @@ the end marker where its text starts names it (`joined-text.ts`):
 - Known gaps when a join copies the text (#1067). A block shows one segment, so text typed in the joined block at the
   same time hides the copy once the block it went into is removed. And when someone else splits the joined block and
   removes its first part, the copy names a block that is gone, and the split-off part is left empty.
+- **The empty line of a former place is kept the same way (#1122).** It goes when the move is accepted, rejected or undone, which
+  is nobody's choice to remove what someone else is typing there. So `remove_block` leaves its entry with `joined: true`, without its
+  suggestion, and its boundary. Text that arrives under that boundary is loose text, and shows as a line of its own where the
+  former place was. A list item (or other container) that kept a former place and holds only such lines also keeps its entry, without its
+  suggestion and not marked `removed`: like any container left empty, it shows again only once a line in it does. So the words
+  stay an item of the list, as when they had arrived first. If someone removes the list, or another block around it, on
+  purpose while the move is still suggested, the words stay as a line where that block was. If the move was accepted or rejected before
+  that, they stay in their item, which shows as any item without its list does. Within the change that resolves the move, blocks that
+  go back after such an item get an order key after its key, as with equal keys the ids would decide. If the line is put back while it
+  is still empty (undo), its new entry has the same `text` and `boundary`, so the text shows there. Each resolved move leaves one such entry per empty line, with its boundary and end marker.
+- **A cancelled answer's paragraphs are kept the same way (#1270).** Cancel removes only what nobody has changed, as far as this
+  copy knows. Someone who is offline can have typed there. So its transaction has `keepsLateText`, and `remove_block` then
+  leaves the entry of each text block with `joined: true`, without its suggestion, and its boundary. Text that arrives under that
+  boundary is loose text, and shows as a line of its own where the paragraph was. One from a list, quote or table shows in the
+  place of that (see "Removed containers"). If the block is put back (undo, redo) before any text arrived, its new
+  entry has the same `text` and `boundary`, so the text shows in it. Each such paragraph leaves about 170 bytes. A removal
+  without `keepsLateText`, as when someone deletes a block, deletes the entry, and text typed there meanwhile stays hidden.
+  Table repair sets it too (#708): nobody chose to remove the empty hidden cells it takes out.
 - A `joined` that isn't `true`, or on a block that isn't text, counts as absent. A `block` in an end marker
   that isn't a string, or names no such block, is ignored.
 - Documents from before this have neither, and read as they did. A version from before this ignores both, so
@@ -124,11 +142,12 @@ the end marker where its text starts names it (`joined-text.ts`):
 
 ### Text held by another line
 
-**Not in use yet (#1067):** nothing writes this, and `readDoc` follows it only with an internal option, until the
-editors do so too. It is for joins of blocks whose texts aren't next to each other, which copy the text for now.
+**Not in use yet (#1067):** nothing writes this, and `readDoc` and the binding follow it only with an internal option
+(`showsHeldText`), which everyone in a document has to have the same. It is for joins of blocks whose texts aren't next to each other, which copy the text for now.
 
 Both texts stay where they are (`line-places.ts`). An end marker in the first one's text holds the second,
-`{ end: true, holds: "p2", at: <token> }`, and the entry of `p2` has the same token as `joinedAt`.
+`{ end: true, holds: "p2", at: <token>, text: <key>, start: <token> }`, and the entry of `p2` has the same token as `joinedAt`.
+`text` and `start` say where the text of `p2` is, as its entry does (`text`, `boundary`).
 
 - The text of `p2` is shown at that marker, and `p2` has no line of its own. It can hold others in turn.
 - The entry decides which marker counts, so after two joins at the same time one of them does, the same for
@@ -136,10 +155,33 @@ Both texts stay where they are (`line-places.ts`). An end marker in the first on
 - `p2` shows itself when no shown text has its marker: the other line was removed, the join was undone, or the other
   line isn't shown because it is stored under a missing block. Of blocks that hold each other in a ring, the one with
   the smallest id shows itself (of those not stored under a missing block, if there are any).
+- If someone removes `p2` at the same time as the join, its entry is gone. What was typed in it meanwhile is still under its
+  boundary, and shows at the marker whose `text` and `start` name that: a remnant. What the other person removed stays removed.
+  This is only for text that no block shows, by its entry or as loose text (see "Joined blocks"), and of markers with one place
+  the first counts, so it shows once at most. If the removal is undone, `p2` is back as it was removed, and the remnant stays where it is.
 - A block stored under a held one goes where that one was, like one stored under a removed container.
 - A `joinedAt` on a block that isn't text, or that also has `joined`, counts as absent. So does a marker with values
   that aren't strings.
 - A version from before this takes the marker for a plain end marker and shows both lines.
+- Known limit: a paragraph that holds a line, and is stored in a loop of blocks with a removed one in it, can be shown
+  nowhere, and the held line with it. Editors don't write such a loop.
+
+How a line that holds another is edited:
+
+| Edit | What is written |
+|---|---|
+| Typing where the two texts meet | at the end of the first one |
+| Deleting or formatting across them | one edit in each text, in one transaction |
+| `split_block` where the held text starts, giving it back its own id (an undone join) | the marker goes, and the held block has its line again; what the line had after the held text goes to its end |
+| `split_block` elsewhere | as in any text. A marker after the split goes along. In a held text, what the line has after it is copied to the new block's end |
+| `merge_block` of another block | as for any block, at the end of the last text in the line, or after the last marker in the line's own text when that is a remnant: with a name in it, it would be loose text of the block named. It writes no marker yet |
+| `remove_block` | also removes the text and the entry of what the line holds |
+| `insert_block` or `split_block` with the id of a held block | first turns that join into one that copied the text (`joined`) |
+
+A change by someone else that makes a line held reaches the editor as a join, and one that lets it show itself again as a
+split. Which lines are held is worked out again only when a change touches a marker, a block with one or named by one,
+or what such a block is stored under. That takes time in proportion to the number of markers. If a block has two markers with
+its token, or is in a ring, an edit can change which one counts. The editor then gets the lines it is about again.
 
 **A split in a removed block, at the same moment as a join across it.** The join deletes what it sees
 between the two texts. The other person's new boundary isn't in that, so the joined text ends up behind

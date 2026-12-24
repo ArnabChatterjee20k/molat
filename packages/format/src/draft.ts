@@ -3,7 +3,7 @@ import { COLUMN, COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isMediaT
 import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, BlockSuggestion, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { withoutBlockSuggestions } from "./block-suggestion.ts";
 import { isPortableId, randomBlockId } from "./ids.ts";
-import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
+import { hasAttrs, markKey, normalizeReadInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
 import { own } from "./own.ts";
 import { append } from "./append.ts";
@@ -23,6 +23,8 @@ export interface Draft {
   extra?: Extra;
   /** For a line a custom block took: the paragraph it stays when the block's attrs or place don't fit the schema. */
   asText?: Draft;
+  /** Set when the block before it is from the same line of text: an image, or what comes after one. */
+  isContinued?: boolean;
 }
 
 export interface ReadOptions {
@@ -165,7 +167,7 @@ const columnToken = /^#(\d+)$/;
  * Checks that tables nest at most `maxTableNesting` deep, and turns each cell's `column` into the
  * index of its column in its table (`#0`, `#1`, …): readers that don't know the columns' ids write
  * it that way, and one that does names the id the column was written with. A name that matches no
- * column is left as it is. Explicit stack, linear.
+ * column is left as it is. Rows without cells go (see dropEmptyRows). Explicit stack, linear.
  */
 function anchorTableCells(drafts: readonly Draft[]): void {
   const stack: { draft: Draft; tables: number; columns: ReadonlyMap<string, number> | undefined }[] = drafts.map((draft) => ({ draft, tables: 0, columns: undefined }));
@@ -186,6 +188,7 @@ function anchorTableCells(drafts: readonly Draft[]): void {
         index++;
       }
       inner = written;
+      dropEmptyRows(draft);
     } else if (inner && cellTypes.has(draft.type)) {
       const column = draft.attrs?.column;
       const index = typeof column === "string" && !columnToken.test(column) ? inner.get(column) : undefined;
@@ -197,10 +200,33 @@ function anchorTableCells(drafts: readonly Draft[]): void {
 }
 
 /**
+ * Takes the rows without cells out of a table, as the engine refuses them, and makes each cell that spans one shorter by it,
+ * so the rows below stay where they are. Such a row is one whose every slot a merged cell from above covers. Linear.
+ */
+function dropEmptyRows(table: Draft): void {
+  const rows = (table.children ?? []).filter((child) => child.type === "table_row");
+  /** How many of the rows before each one are empty, and of all rows at the end. */
+  const emptyBefore = [0];
+  for (const row of rows) emptyBefore.push(emptyBefore.at(-1)! + (row.children?.length || row.content?.length ? 0 : 1));
+  const empty = emptyBefore.at(-1)!;
+  if (empty === 0 || empty === rows.length) return;
+  rows.forEach((row, r) => {
+    for (const cell of row.children ?? []) {
+      const rowspan = cell.attrs?.rowspan;
+      if (!cellTypes.has(cell.type) || !Number.isInteger(rowspan)) continue;
+      const lost = emptyBefore[Math.min(rows.length, r + (rowspan as number))]! - emptyBefore[r + 1]!;
+      if (lost > 0) cell.attrs = { ...cell.attrs, rowspan: (rowspan as number) - lost };
+    }
+  });
+  let r = 0;
+  table.children = table.children!.filter((child) => child.type !== "table_row" || emptyBefore[++r] === emptyBefore[r - 1]);
+}
+
+/**
  * Gives every draft an id, makes the drafts fit the schema, and returns the blocks. When nothing is left, that is one
  * empty block of the default type, as the engine refuses a document without blocks; none for `isPart`, a piece of a document.
  */
-export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}, isPart = false): Block[] {
+export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}, isPart = false, continued?: Set<BlockId>): Block[] {
   const used = new Set<string>();
   // Readers check the input's nesting; these check what they built from it.
   checkDraftDepth(drafts);
@@ -248,6 +274,7 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
     }
     if (hasAttrs(draft.extra)) block.extra = draft.extra;
     if (draft.suggestion) block.suggestion = draft.suggestion;
+    if (draft.isContinued) continued?.add(block.id);
     return block;
   };
   return fitted.map((draft) => build(draft));
@@ -268,12 +295,11 @@ const reviewMarkTypes: ReadonlySet<string> = new Set([COMMENT_MARK, INSERTION_MA
  * `keep`, drops only those whose attrs are not valid. Runs under one marks array are filtered once.
  */
 function withReviewMarksChecked(drafts: readonly Draft[], keep: boolean): void {
-  const filtered = new Map<readonly Mark[], Mark[]>();
+  const filtered = new Map<readonly Mark[], readonly Mark[]>();
   const marksWithoutReview = (marks: readonly Mark[]): readonly Mark[] => {
-    if (!marks.some((m) => reviewMarkTypes.has(m.type))) return marks;
     let result = filtered.get(marks);
     if (!result) {
-      result = marks.filter((m) => !reviewMarkTypes.has(m.type) || (keep && isValidReviewMark(m)));
+      result = marks.some((m) => reviewMarkTypes.has(m.type)) ? marks.filter((m) => !reviewMarkTypes.has(m.type) || (keep && isValidReviewMark(m))) : marks;
       filtered.set(marks, result);
     }
     return result;
@@ -518,6 +544,7 @@ function fitBlockOnce(draft: Draft, allowed: readonly string[] | null, schema: S
   if (draft.id !== undefined) fitted.id = draft.id;
   if (hasAttrs(draft.extra)) fitted.extra = draft.extra;
   if (draft.suggestion) fitted.suggestion = draft.suggestion;
+  if (draft.isContinued) fitted.isContinued = true;
   const attrs = fitAttrs(draft.attrs, spec?.attrs);
   if (attrs) fitted.attrs = attrs;
   if (spec && !attrs && !fitted.extra && lacksAttr(attrs, spec.attrs)) {
@@ -599,8 +626,9 @@ function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attr
 function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaSpec): Inline[] {
   const fitted: Inline[] = [];
   const isUnknownBlock = spec === anyContent;
+  const fit = markFitOf(spec, schema);
   for (const inline of withRunExtras(inlines)) {
-    const marks = fitMarks(inline.marks ?? [], spec, schema);
+    const marks = fitMarks(inline.marks ?? noMarks, fit, schema);
     if (isTextRun(inline)) {
       fitted.push(withExtra(withMarks({ text: inline.text }, marks), inline.extra));
       continue;
@@ -614,7 +642,7 @@ function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaS
     }
     fitted.push(withExtra(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks), inline.extra));
   }
-  return normalizeInlines(fitted);
+  return normalizeReadInlines(fitted);
 }
 
 /** Each schema's mark types by their place in it, built once per schema rather than once per inline. */
@@ -635,27 +663,70 @@ function markOrderOf(schema: SchemaSpec): ReadonlyMap<string, number> {
  * overlap. Of two types that exclude each other, the inner one wins too, so code in bold text stays
  * code. A mark the block doesn't allow is dropped.
  */
-function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): Mark[] {
-  if (marks.length === 0) return [];
-  const order = markOrderOf(schema);
-  const byType = new Map<string, Mark[]>();
-  for (const m of marks) {
-    const markSpec = own(schema.marks, m.type);
-    if (hasUnsafeUrl(m.attrs) || (markSpec && spec.marks && !spec.marks.includes(m.type))) continue;
+function fitMarks(marks: readonly Mark[], fit: MarkFit, schema: SchemaSpec): readonly Mark[] {
+  if (marks.length === 0) return noMarks;
+  let fitted = fit.lists.get(marks);
+  if (!fitted) fit.lists.set(marks, (fitted = fitMarkList(marks, fit, schema)));
+  return fitted;
+}
+
+const noMarks: readonly Mark[] = [];
+
+/** What marks were made into in the text of one kind of block. Readers give all inlines under the same tags one array, and elements inside share its marks. */
+interface MarkFit {
+  readonly spec: BlockSpec;
+  readonly lists: WeakMap<readonly Mark[], readonly Mark[]>;
+  /** Null for a mark that is dropped. */
+  readonly single: WeakMap<Mark, Mark | null>;
+}
+
+const markFits = new WeakMap<SchemaSpec, WeakMap<BlockSpec, MarkFit>>();
+
+function markFitOf(spec: BlockSpec, schema: SchemaSpec): MarkFit {
+  let bySpec = markFits.get(schema);
+  if (!bySpec) markFits.set(schema, (bySpec = new WeakMap()));
+  let fit = bySpec.get(spec);
+  if (!fit) bySpec.set(spec, (fit = { spec, lists: new WeakMap(), single: new WeakMap() }));
+  return fit;
+}
+
+/** One mark as it fits the block, or null when it doesn't. */
+function fitMark(m: Mark, { spec, single }: MarkFit, schema: SchemaSpec): Mark | null {
+  let fitted = single.get(m);
+  if (fitted !== undefined) return fitted;
+  fitted = null;
+  const markSpec = own(schema.marks, m.type);
+  if (!hasUnsafeUrl(m.attrs) && !(markSpec && spec.marks && !spec.marks.includes(m.type))) {
     const attrs = fitAttrs(m.attrs as Draft["attrs"], spec === anyContent ? undefined : markSpec?.attrs);
-    if (spec !== anyContent && lacksAttr(attrs, markSpec?.attrs)) continue;
-    const fitted = withExtra<Mark>(attrs ? { type: m.type, attrs } : { type: m.type }, m.extra);
-    const sameType = byType.get(m.type) ?? [];
-    byType.delete(m.type); // Set again below, so the types stay ordered by their innermost mark.
-    byType.set(m.type, !markSpec || markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);
+    if (spec === anyContent || !lacksAttr(attrs, markSpec?.attrs)) fitted = withExtra<Mark>(attrs ? { type: m.type, attrs } : { type: m.type }, m.extra);
   }
-  const kept: Mark[] = [];
-  const rank = (type: string): number => order.get(type) ?? order.size;
-  for (const type of [...byType.keys()].reverse()) {
-    for (const m of byType.get(type)!) {
-      const clashes = kept.some((k) => own(schema.marks, k.type)?.excludes?.includes(m.type) || own(schema.marks, m.type)?.excludes?.includes(k.type));
-      if (!clashes && !kept.some((k) => markKey(k) === markKey(m))) kept.push(m);
-    }
+  single.set(m, fitted);
+  return fitted;
+}
+
+function fitMarkList(marks: readonly Mark[], fit: MarkFit, schema: SchemaSpec): Mark[] {
+  const order = markOrderOf(schema);
+  /** Each type's turn, from the innermost out; undefined for one that a type further in excludes. */
+  const turns = new Map<string, number | undefined>();
+  /** The types that the marks kept so far exclude. */
+  const excluded = new Set<string>();
+  const kept = new Map<string, { mark: Mark; key: string; rank: number; turn: number; at: number }>();
+  for (let at = marks.length - 1; at >= 0; at--) {
+    const mark = fitMark(marks[at]!, fit, schema);
+    if (!mark) continue;
+    const { type } = mark;
+    const markSpec = own(schema.marks, type);
+    let turn = turns.get(type);
+    if (!turns.has(type)) {
+      const isExcluded = excluded.has(type) || markSpec?.excludes?.some((other) => turns.get(other) !== undefined);
+      turn = isExcluded ? undefined : turns.size;
+      turns.set(type, turn);
+      if (!isExcluded) for (const other of markSpec?.excludes ?? []) excluded.add(other);
+    } else if (markSpec && !markSpec.allowsOverlap) continue;
+    if (turn === undefined) continue;
+    const key = markKey(mark);
+    kept.set(key, { mark, key, rank: order.get(type) ?? order.size, turn, at });
   }
-  return kept.sort((a, b) => rank(a.type) - rank(b.type) || markKey(a).localeCompare(markKey(b)));
+  // Two keys can compare as equal though they differ, by characters that don't count in sorting.
+  return [...kept.values()].sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key) || a.turn - b.turn || a.at - b.at).map(({ mark }) => mark);
 }

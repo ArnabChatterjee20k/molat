@@ -1,12 +1,13 @@
-import { createBlockId, ok, TOGGLE } from "@molat/engine";
-import type { Block, BlockDefinition, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
+import { createBlockId, ok, TOGGLE, withOwnColumns } from "@molat/engine";
+import type { Block, BlockDefinition, BlockId, Inline, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { mayOpenMath, settlesMath } from "./math-span.ts";
 import { unmatchedDetailsTags } from "./details.ts";
-import { ReadFailure } from "../draft.ts";
-import { type Block as ParsedBlock, BlockParser, UpcomingLines } from "./block-parser.ts";
+import { type Draft, finishDrafts, ReadFailure } from "../draft.ts";
+import { insertableDrafts } from "../insertable.ts";
+import { countBlocks, type PartReading, type Revision, StreamReferences } from "./stream-references.ts";
+import { type Block as ParsedBlock, BlockParser, type Definition, UpcomingLines } from "./block-parser.ts";
 import { readMarkdownPart } from "./read.ts";
-import { append } from "../append.ts";
 import { own } from "../own.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
@@ -60,6 +61,12 @@ export interface StreamedPart {
   /** Further items of the list that the last block returned before was, when that list goes on. */
   readonly items: readonly Block[];
   readonly blocks: readonly Block[];
+  /** What blocks returned before become, now that the definitions of their reference links are known. */
+  readonly revisions: readonly Revision[];
+  /** Definitions of links that were returned before and can't be revised: their address is to be shown as text. */
+  readonly unplaced: readonly Definition[];
+  /** Whether the last list goes on, so nothing can come after it yet. */
+  readonly isListOpen: boolean;
   /** Why the text can't be read any further. What was finished before is in `items` and `blocks`. */
   readonly error: MolatError | null;
 }
@@ -68,6 +75,8 @@ export interface StreamedPart {
 export interface MarkdownPartsReader {
   push(text: string): StreamedPart;
   finish(): StreamedPart;
+  /** The definitions as a paragraph to show, a line for each; no block when there are none. */
+  definitionBlocks(definitions: readonly Definition[]): Block[];
   readonly pending: string;
 }
 
@@ -75,12 +84,13 @@ export interface MarkdownPartsReader {
  * A reader for streamed Markdown. The block parser says where a top-level block ends, so
  * the blocks are the ones `fromMarkdown` reads. A block is returned at the blank line after it, except that a list
  * waits for the next line to show it doesn't go on, and a code fence is returned at its closing line. A link
- * reference works only when its definition came before it, close enough to be read with it. Work and memory stay linear in the text
+ * reference works when its definition comes before it or is read with it. A block that was returned before can't
+ * change, so a definition that comes later is returned as a paragraph with its address (`startStreamSession` gives the link its address instead). Work and memory stay linear in the text
  * received, and the unfinished tail never passes `maxPendingLength`.
  */
 export function createMarkdownStreamReader(schema: SchemaSpec, options: MarkdownStreamOptions = {}): MarkdownStreamReader {
   const reader = createPartsReader(schema, options, false);
-  const blocksOf = ({ blocks, error }: StreamedPart): Result<readonly Block[]> => (error ? { ok: false, error } : ok(blocks));
+  const blocksOf = ({ blocks, unplaced, error }: StreamedPart): Result<readonly Block[]> => (error ? { ok: false, error } : ok([...blocks, ...reader.definitionBlocks(unplaced)]));
   return {
     push: (text) => blocksOf(reader.push(text)),
     finish: () => blocksOf(reader.finish()),
@@ -90,8 +100,11 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   };
 }
 
-/** The reader behind `createMarkdownStreamReader`; the items of a top-level list come one by one when `splitsLists`. */
-export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOptions, splitsLists: boolean): MarkdownPartsReader {
+/**
+ * The reader behind `createMarkdownStreamReader`. With `isInserted`, for a document that is being edited: the items of a
+ * top-level list come one by one, and the blocks hold nothing the schema doesn't know.
+ */
+export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOptions, isInserted: boolean): MarkdownPartsReader {
   const maxPending = options.maxPendingLength ?? DEFAULT_MAX_PENDING_LENGTH;
   const maxBlocks = options.maxBlocks ?? DEFAULT_MAX_STREAM_BLOCKS;
   const issued = new Set<BlockId>();
@@ -140,18 +153,38 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
   let held: string[] = [];
   let heldLength = 0;
 
+  const readPart = (text: string, reading: PartReading) =>
+    readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] }, { isInserted, definitionsOf: reading.definitionsOf, continued: reading.continued });
+  const references = new StreamReferences({
+    canRevise: isInserted,
+    read: readPart,
+    withFreshIds: (block) => withFreshIds(block, issued, options.isIdTaken),
+    addBlocks: (count) => {
+      if (produced + count > maxBlocks) return false;
+      produced += count;
+      return true;
+    },
+  });
+
+  /** What a call returns. */
+  const partOf = (out: Finished, error: MolatError | null): StreamedPart => {
+    const revisions = references.revise(finished || error !== null);
+    return { ...out, revisions, unplaced: references.takeUnplaced(), isListOpen: isInList && !finished && error === null, error };
+  };
+
   const stop = (error: MolatError, out: Finished = { items: [], blocks: [] }): StreamedPart => {
     failure = error;
     unit = tail = "";
     ready = [];
     held = [];
-    return { ...out, error };
+    return partOf(out, error);
   };
 
   const isList = (block: Block | undefined): boolean => block !== undefined && own(schema.blocks, block.type)?.list === true;
 
   const readText = ({ text, isListOpen }: ReadyText, out: Finished): MolatError | null => {
-    const read = readMarkdownPart(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY, blocks: options.blocks ?? [] });
+    const reading = references.startReading();
+    const read = readPart(text, reading);
     if (!read.ok) return read.error;
     const { blocks } = read.value;
     const goesOn = isInList && isList(blocks[0]);
@@ -159,17 +192,20 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
     // The first list only holds further items of the one before.
     const items = goesOn ? (blocks[0]!.children ?? []) : [];
     const starts = goesOn ? blocks.slice(1) : blocks;
+    const given: Block[] = [];
     for (const [i, block] of [...items, ...starts].entries()) {
       produced += countBlocks([block]);
       if (produced > maxBlocks) {
         return { code: "stream_too_long", message: `The stream produced more than ${maxBlocks} blocks.`, fix: "Ask for a shorter answer, or raise maxBlocks.", details: { maxBlocks } };
       }
       const fresh = withFreshIds(block, issued, options.isIdTaken);
+      given.push(fresh);
       const list = i < items.length ? out.blocks.length - 1 : null;
       if (list === null) out.blocks.push(fresh);
       else if (list === -1) out.items.push(fresh);
       else out.blocks[list] = withItem(out.blocks[list]!, fresh);
     }
+    references.note(text, given.slice(0, items.length), given.slice(items.length), [...items, ...starts], reading);
     return null;
   };
 
@@ -273,7 +309,7 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
     const top = parser.openTop;
     // After a blank line, a list or indented code ends when a line doesn't go on with it.
     const mayEnd = isAfterBlank && openBlocks === 0 && (top?.kind === "list" || top?.kind === "indentedCode");
-    const item = splitsLists && openBlocks === 0 && top?.kind === "list" ? top.lastChild : null;
+    const item = isInserted && openBlocks === 0 && top?.kind === "list" ? top.lastChild : null;
     follow(line, upcoming);
     // The line starts the list's next item, so the ones before it are finished.
     if (item && !isTooDeep && parser.openTop === top && top!.lastChild !== item) release(unit, true);
@@ -323,7 +359,7 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
       const out: Finished = { items: [], blocks: [] };
       const error = takeLines(text, out);
       const readError = readReady(out);
-      return error || readError ? stop((error ?? readError)!, out) : { ...out, error: null };
+      return error || readError ? stop((error ?? readError)!, out) : partOf(out, null);
     },
     finish() {
       if (failure) return stop(failure);
@@ -339,12 +375,28 @@ export function createPartsReader(schema: SchemaSpec, options: MarkdownStreamOpt
       error ??= followHeld(held.length);
       if (!error) endUnit();
       const readError = readReady(out);
-      return error || readError ? stop((error ?? readError)!, out) : { ...out, error: null };
+      return error || readError ? stop((error ?? readError)!, out) : partOf(out, null);
+    },
+    definitionBlocks(definitions) {
+      if (definitions.length === 0) return [];
+      return finishDrafts(insertableDrafts([definitionsDraft(definitions, schema)], schema), schema, {}, true).map((block) => withFreshIds(block, issued, options.isIdTaken));
     },
     get pending() {
       return unit + held.map((line) => `${line}\n`).join("") + tail;
     },
   };
+}
+
+/** The definitions as they were written, a line for each, with their addresses as links. */
+function definitionsDraft(definitions: readonly Definition[], schema: SchemaSpec): Draft {
+  const lineEnd: Inline = own(schema.atoms, "hard_break") ? { type: "hard_break" } : { text: " " };
+  const content = definitions.flatMap(({ writtenLabel, url, title }, i): Inline[] => [
+    ...(i > 0 ? [lineEnd] : []),
+    { text: `[${writtenLabel.replace(/\s+/g, " ").trim()}]: ` },
+    { text: url, marks: [{ type: "link", attrs: { href: url } }] },
+    ...(title ? [{ text: ` "${title.replace(/\s+/g, " ")}"` }] : []),
+  ]);
+  return { type: schema.defaultBlock, content };
 }
 
 function tooLarge(maxPending: number): MolatError {
@@ -378,21 +430,10 @@ function withItem(list: Block, item: Block): Block {
   return list;
 }
 
-function countBlocks(blocks: readonly Block[]): number {
-  let count = 0;
-  const stack = [...blocks];
-  while (stack.length) {
-    const block = stack.pop()!;
-    count++;
-    if (block.children) append(stack, block.children);
-  }
-  return count;
-}
-
 /** The block with new ids all the way down: ids written in model text never reach the document. */
 function withFreshIds(block: Block, issued: Set<BlockId>, isIdTaken: ((id: BlockId) => boolean) | undefined): Block {
   const id = createBlockId((candidate) => issued.has(candidate) || (isIdTaken?.(candidate) ?? false));
   issued.add(id);
   const { children, ...rest } = block;
-  return children ? { ...rest, id, children: children.map((child) => withFreshIds(child, issued, isIdTaken)) } : { ...rest, id };
+  return children ? { ...rest, id, children: withOwnColumns(block, children.map((child) => withFreshIds(child, issued, isIdTaken))) } : { ...rest, id };
 }

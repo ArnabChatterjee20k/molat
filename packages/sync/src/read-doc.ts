@@ -2,11 +2,11 @@ import { defaultSchemaSpec, type Block, type BlockId, type Doc, type SchemaSpec 
 import * as Y from "yjs";
 import { blocksOf, field, isBlockId, isContainerType, hasOwnContent, isChildAllowed, isJoined, isKindInDoubt, isRemovedContainer, kindByContent, leftOutBlocks, markEncodingFor, readJoinedAt, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readStoredText, readTextPlace, readType, textsOf, unitInlines, type BlockKind, type TextPlace } from "./layout.ts";
 import { claimantOf, homesOf, type LooseText, type StoredText } from "./joined-text.ts";
-import { heldTexts, lineUnits } from "./line-places.ts";
+import { heldTexts, lineUnits, remnantId } from "./line-places.ts";
 import { comesBefore, createPlacer, textSortKeys, type SharedKey, type SortKey, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { placeholderOf } from "./placeholder.ts";
 import { shownContent, shownFormsOf } from "./shown-form.ts";
-import { SegmentedText, type Segment, type Unit } from "./segments.ts";
+import { SegmentedText, type Hold, type Segment, type Unit } from "./segments.ts";
 import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
 
 export interface ReadDocOptions {
@@ -87,7 +87,16 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeld
   }
   const shownSegmentOf = (id: BlockId): Segment | undefined => segments.get(id)?.segment;
   const holders: BlockId[] = [];
+  const remnantAt = ({ place }: Hold): BlockId | undefined => (place !== undefined && segments.has(remnantId(place)) ? remnantId(place) : undefined);
   if (showsHeldText) {
+    for (const shared of texts.values()) {
+      for (const { place } of shared.all().flatMap(({ holds }) => holds)) {
+        const segment = place === undefined ? undefined : segmentAt(place);
+        if (place === undefined || segment === undefined || shownBy.has(segment)) continue;
+        shownBy.set(segment, remnantId(place));
+        segments.set(remnantId(place), { text: place.text, segment });
+      }
+    }
     // By key: the map's own order depends on how the updates arrived.
     for (const key of [...texts.keys()].sort()) {
       for (const segment of texts.get(key)!.all()) {
@@ -99,7 +108,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeld
   const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id) ?? removedPlaces.get(id);
   // Which text blocks have a place depends only on what they are stored under, so before anything is held.
   const unheld = createPlacer(positionOf);
-  const held = heldTexts(holders, { segmentOf: shownSegmentOf, joinedAt: (id) => readJoinedAt(entries.get(id)), hasPlace: (id) => unheld.placementOf(id).isShown });
+  const held = heldTexts(holders, { segmentOf: shownSegmentOf, joinedAt: (id) => readJoinedAt(entries.get(id)), hasPlace: (id) => unheld.placementOf(id).isShown, remnantAt });
   // A held block is part of another's line and has no place of its own. What is stored under it goes where it was.
   for (const id of [...held.holderOf.keys()]) {
     const position = positions.get(id);
@@ -108,7 +117,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec, { onLeftOut, showsHeld
   }
   const unitsOf = (id: BlockId): Iterable<Unit> => {
     const segment = shownSegmentOf(id);
-    return segment === undefined ? [] : segment.holds.length === 0 ? segment.units : lineUnits(segment, held, shownSegmentOf);
+    return segment === undefined ? [] : segment.holds.length === 0 ? segment.units : lineUnits(id, segment, held, shownSegmentOf);
   };
   /** Whether a line has text, its own or held. */
   const hasText = (id: BlockId): boolean => {

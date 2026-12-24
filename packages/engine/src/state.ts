@@ -1,3 +1,4 @@
+import type { LeavingText } from "./copied-text.ts";
 import { quotedId } from "./quoted-id.ts";
 import { checkOffsets, commitRun, invertOperation, runMarkOperations, runOperation, startRun } from "./apply-operation.ts";
 import type { AppliedOperation, OperationRun } from "./apply-operation.ts";
@@ -92,6 +93,8 @@ export interface SuggestionMode {
   emptied?: Set<BlockId>;
   /** The blocks this transaction suggested removing. */
   removed?: Set<BlockId>;
+  /** Set to be told what text is struck or taken out (see copied-text.ts). */
+  leaving?: LeavingText[];
   /** Runs once the transaction's edits are made: a block moved back to where it came from is no longer suggested to move, and suggested removals say what their blocks hold by then. */
   readonly settle: (draft: Draft) => Result;
   /** Applies an op as a suggestion. */
@@ -220,6 +223,8 @@ export interface Draft {
   isResolving?: boolean;
   /** Set while putting in blocks copied from an editor: they may bring names neither the schema nor the document has. */
   bringsUnknown?: boolean;
+  /** Set while putting in dragged blocks: collects the block each one without text is a copy of. */
+  copiedBlocks?: Map<BlockId, BlockId>;
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
@@ -390,7 +395,7 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const history = options.dryRun
     ? state.history
     : elsewhere
-    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors), elsewhere: elsewhere.changes }
+    ? { ...recordHistory(state.history, actor, "skip", elsewhere.known?.applied ?? run.applied, selectionBefore, time, elsewhere.known?.mirrors, false, true), elsewhere: elsewhere.changes }
     : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors, base?.joinPreviousStep === true);
 
 

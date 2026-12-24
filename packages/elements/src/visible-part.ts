@@ -16,13 +16,19 @@ export function visiblePart(element: Element): Edges | null {
     [left, top] = [Math.max(left, edges.left), Math.max(top, edges.top)];
     [right, bottom] = [Math.min(right, edges.right), Math.min(bottom, edges.bottom)];
   };
-  cut({ left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight });
+  // What the page keeps free at its top is covered, by a toolbar that stays there for one.
+  const covered = Number.parseFloat(win.getComputedStyle(element.ownerDocument.documentElement).scrollPaddingTop) || 0;
+  cut({ left: 0, top: covered, right: win.innerWidth, bottom: win.innerHeight });
   for (let box = parentOf(element); box; box = parentOf(box)) {
     // The page's own scrolling is the window's.
     if (box === box.ownerDocument.body || box === box.ownerDocument.documentElement) break;
-    const { overflowX, overflowY } = win.getComputedStyle(box);
+    const { display, position, overflowX, overflowY } = win.getComputedStyle(box);
+    // Has no box of its own, so it neither cuts nor is fixed.
+    if (display === "contents") continue;
     // Either one that isn't visible makes the box cut both ways.
     if (![overflowX, overflowY].every((overflow) => overflow === "visible" || overflow === "")) cut(box.getBoundingClientRect());
+    // Placed in the window, such as a full-screen editor: the boxes around it don't cut it.
+    if (position === "fixed") break;
   }
   return right > left && bottom > top ? { left, top, right, bottom } : null;
 }

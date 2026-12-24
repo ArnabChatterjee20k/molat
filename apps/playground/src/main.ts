@@ -5,17 +5,17 @@ import "@molat/elements/editing";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
 import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
-import type { CommentStore } from "@molat/backend";
-import { createMolatAssetStore } from "@molat/backend-molat";
+import type { AssetStore, CommentStore } from "@molat/backend";
 import { createMemoryBackend } from "@molat/backend/memory";
 import type { MolatEditor, MolatMentionMenu, MolatSlashMenu, MolatStreamStatus, MolatSyncStatus, Person, SyncStatusSource } from "@molat/elements";
-import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
+import { createEditor, findSuggestions, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc, type YDocBinding } from "@molat/sync";
 import type { InputMode } from "@molat/view";
 import * as Y from "yjs";
 import { CopyConnection } from "../../landing-demo/src/copy-connection.ts";
+import type { FileFormat } from "./document-file.ts";
 import { OfflineComments } from "./offline-comments.ts";
-import { offerFile } from "./save-file.ts";
+import { makeFile } from "./save-file.ts";
 import { shareCarets } from "./shared-carets.ts";
 
 declare global {
@@ -105,7 +105,9 @@ const documentId = "playground-welcome";
 // With `#token=<token for playground-welcome>` in the address, images, videos, sounds and files are uploaded to molat-server
 // (proxied at /assets by the dev and preview servers) and inserted. Without it they take a link only.
 const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
-const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
+/** molat-server's store of files. Its code is loaded with the first upload: most visits have no server. */
+const loadAssets = async () => (await import("@molat/backend-molat")).createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken! } });
+const assets: AssetStore | null = serverToken === null ? null : { upload: async (...file) => (await loadAssets()).upload(...file), remove: async (...file) => (await loadAssets()).remove?.(...file) };
 
 /** A made-up picture: a plain square of one color, so nothing is loaded from elsewhere. */
 function picture(color: string): string {
@@ -142,7 +144,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
   element.documentId = documentId;
   element.authorNames = (author) => names.get(author.id);
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-find-bar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-math-popover, molat-chart-panel")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-find-bar, molat-bubble-menu, molat-slash-menu, molat-emoji-menu, molat-mention-menu, molat-link-popover, molat-table-menu, molat-block-menu, molat-math-popover, molat-chart-panel, molat-suggestion-card, molat-suggestions-panel")) {
     control.controller = editor;
   }
   // Typing "@" lists these people. An app would pass a function that asks its server instead.
@@ -154,6 +156,10 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor, comments: CommentStore
     control.store = comments;
     control.documentId = documentId;
   }
+  // The card and the panel that accept or reject suggestions are loaded with the first one: the page doesn't need them to open.
+  const stop = editor.subscribe(() => {
+    if (findSuggestions(editor.doc).length > 0) import("@molat/elements").then(stop, () => console.error("The suggestions panel could not be loaded. The next edit tries again."));
+  });
   return { editor, binding };
 }
 
@@ -237,9 +243,15 @@ document.getElementById("stream-sample")!.addEventListener("click", async () => 
   isAnswerLoading = false;
 });
 
-// The converters are loaded when a file is asked for: the page doesn't need them to open.
-offerFile("download-epub", "document.epub", "application/epub+zip", async () => (await import("@molat/convert")).exportEpub(window.molatDemo.a.doc));
-offerFile("download-odt", "document.odt", "application/vnd.oasis.opendocument.text", async () => (await import("@molat/convert")).exportOdt(window.molatDemo.a.doc, { blocks: [chartBlock] }));
+// What makes the files is loaded when one is asked for: the page doesn't need it to open.
+const downloadMenu = document.getElementById("download-menu")!;
+downloadMenu.addEventListener("action", (event) => {
+  const format = (event as CustomEvent<{ value: FileFormat }>).detail.value;
+  void makeFile(`document.${format}`, async () => (await import("./document-file.ts")).documentFile(format, window.molatDemo.a.doc));
+});
+// No animation from the keyboard.
+const downloadChoices = downloadMenu.querySelector("ui-menu-content")!;
+for (const type of ["pointerdown", "keydown"]) for (const part of [downloadMenu, downloadChoices]) part.addEventListener(type, () => downloadChoices.toggleAttribute("data-molat-instant", type === "keydown"), { capture: true });
 
 // "Open ODT": the file's document takes the place of this one, as one edit of Ana's: Ben sees it, and one undo brings the old one back.
 const odtFile = document.getElementById("odt-file") as HTMLInputElement;
@@ -252,19 +264,9 @@ odtFile.addEventListener("change", async () => {
   if (!file) return;
   fileStatus.textContent = `Opening ${file.name}…`;
   try {
-    const { importOdt } = await import("@molat/convert");
-    const { blocks } = await importOdt(await file.arrayBuffer());
-    if (readOnlyToggle.checked) {
-      fileStatus.textContent = "";
-      return;
-    }
-    const editor = window.molatDemo.a;
-    const result = editor.apply({
-      ops: [...editor.doc.blocks.map((block) => ({ type: "remove_block" as const, blockId: block.id })), ...blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block }))],
-      actor: editor.actor,
-    });
-    fileStatus.textContent = result.ok ? `Opened ${file.name}` : `${result.error.message} ${result.error.fix}`;
-  } catch (error) {
-    fileStatus.textContent = error instanceof Error && "fix" in error ? `${error.message} ${error.fix}` : `${file.name} could not be opened.`;
+    const { openOdt } = await import("./document-file.ts");
+    fileStatus.textContent = await openOdt(file, window.molatDemo.a, () => !readOnlyToggle.checked);
+  } catch {
+    fileStatus.textContent = `${file.name} could not be opened.`;
   }
 });

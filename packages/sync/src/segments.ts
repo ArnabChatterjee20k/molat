@@ -25,6 +25,8 @@ export interface Hold {
   readonly block: BlockId;
   /** Tells this marker apart from others that hold the same block: its entry names the one that counts. */
   readonly token: string;
+  /** Where that text is: its shared text and boundary. For when someone removes the block, and with it the entry that says so. */
+  readonly place?: { readonly text: string; readonly token: string };
 }
 
 export interface Segment {
@@ -88,8 +90,8 @@ export function joinEmbed(block: BlockId): { readonly end: true; readonly block:
 }
 
 /** An end marker where the text of a block joined from elsewhere is shown (see line-places.ts). */
-export function holdEmbed({ block, token }: Hold): { readonly end: true; readonly holds: BlockId; readonly at: string } {
-  return { end: true, holds: block, at: token };
+export function holdEmbed({ block, token, place }: Hold): { readonly end: true; readonly holds: BlockId; readonly at: string; readonly text?: string; readonly start?: string } {
+  return { end: true, holds: block, at: token, ...(place === undefined ? {} : { text: place.text, start: place.token }) };
 }
 
 export function boundaryEmbed(boundary: Boundary): BoundaryEmbed {
@@ -217,6 +219,57 @@ export function piecesOf(segment: Segment): Piece[] {
   return pieces;
 }
 
+/** A segment being put together from whole stretches of others. It ends up as `buildSegment` makes it from their items. */
+class SegmentBuilder {
+  private units: Unit[] = [];
+  private readonly named: BlockId[] = [];
+  private length = 0;
+  private markers = 0;
+  /** How many of `named` have text after them. */
+  private followed = 0;
+  private startsWithText = false;
+  private holds: Hold[] | undefined;
+  private readonly boundary: Boundary | null;
+
+  constructor(boundary: Boundary | null) {
+    this.boundary = boundary;
+  }
+
+  private count(unit: Unit): void {
+    if (unit.kind === "end") {
+      this.markers++;
+      if (unit.block !== undefined) this.named.push(unit.block);
+      if (unit.holds !== undefined) (this.holds ??= []).push(unit.holds);
+      return;
+    }
+    if (this.named.length === 0) this.startsWithText = true;
+    this.followed = this.named.length;
+    this.length += sizeOf(unit);
+  }
+
+  add(unit: Unit): void {
+    this.count(unit);
+    const last = this.units[this.units.length - 1];
+    if (unit.kind === "text" && last?.kind === "text" && sameAttributes(last.attributes, unit.attributes)) {
+      this.units[this.units.length - 1] = { kind: "text", text: last.text + unit.text, attributes: last.attributes };
+    } else this.units.push(unit);
+  }
+
+  /** Adds the units of a segment from `start` on. Only the first can join what is there. */
+  addFrom(all: readonly Unit[], start: number): void {
+    if (start === all.length) return;
+    this.add(all[start]!);
+    if (start + 1 === all.length) return;
+    this.units = this.units.concat(all.slice(start + 1));
+    for (let i = start + 1; i < all.length; i++) this.count(all[i]!);
+  }
+
+  finish(): Segment {
+    const { boundary, units, length, named } = this;
+    return { boundary, units, length, size: (boundary === null ? 0 : 1) + length + this.markers, named, joined: named.slice(0, this.followed), startsWithText: this.startsWithText, holds: this.holds ?? noHolds };
+  }
+}
+
 /** Segments per chunk a `SegmentedText` aims for. */
 const chunkTarget = 64;
 
@@ -336,8 +389,9 @@ export class SegmentedText {
    * join), right before that. There is a name on each side of a joined block's old boundary (see joined-text.ts),
    * so the new one comes before the old, and text someone types right after the old one at the same time after it.
    * The name of `owner`, the block that has the segment, stays with it: it can be what makes the segment its own.
+   * A marker that shows another block's text (`isShown`) is before that text, so the new boundary comes before it too.
    */
-  indexBefore(segment: Segment, offset: number, block: BlockId, owner: BlockId): number {
+  indexBefore(segment: Segment, offset: number, block: BlockId, owner: BlockId, isShown: (hold: Hold) => boolean = () => false): number {
     let at = this.indexIn(segment, offset);
     let before = 0;
     let firstName: number | undefined;
@@ -346,6 +400,7 @@ export class SegmentedText {
       if (unit.kind !== "end") before += sizeOf(unit);
       else if (before === offset) {
         if (unit.block === block) return at;
+        if (unit.holds !== undefined && isShown(unit.holds)) return firstName ?? at;
         firstName = unit.block === undefined || unit.block === owner ? undefined : (firstName ?? at);
         at++;
       }
@@ -387,21 +442,140 @@ export class SegmentedText {
     return undefined;
   }
 
+  /**
+   * Skips the segments a leading plain retain of `ops` passes over whole, which stay as they are. The walk starts at the
+   * last of them (kept unless content after a deleted boundary joins it), so its cost follows the change, not the text
+   * before it. Returns that one's ordinal.
+   */
+  private passOver(ops: DeltaOp[]): number {
+    const leading = ops[0];
+    if (leading === undefined || !isPlainRetain(leading) || this.at(0)!.size > 0) return 0;
+    const base = this.ordinalEndingAfter(leading.retain) - 1;
+    if (base < 1) return 0;
+    ops[0] = { retain: leading.retain - this.startOf(this.at(base)!) };
+    return base;
+  }
+
+  /**
+   * `apply` for the editor's own edit, where nobody asks what became of each unit. A line that many others were joined
+   * into has a marker for each, so an edit there takes over the units it leaves alone as they are.
+   */
+  edit(delta: readonly DeltaOp[]): Pick<TextChange, "from" | "to" | "consumed"> & { readonly built: readonly Segment[] } {
+    const ops = joinedRetains(delta);
+    const applied = (): ReturnType<SegmentedText["edit"]> => {
+      const { from, to, consumed, rebuilt } = this.apply(delta);
+      return { from, to, consumed, built: [...rebuilt.keys()] };
+    };
+    if (ops.some((op) => "retain" in op && op.attributes !== undefined)) return applied();
+    const base = this.passOver(ops);
+    const out: Segment[] = [];
+    const built = new Set<Segment>();
+    const consumed = new Set<Segment>();
+    let next = base > 0 ? base : this.at(0)!.boundary === null && this.at(0)!.size === 0 ? 1 : 0;
+    /** What is left of the segment being taken apart: from `unit` on (-1: its boundary), without the first `cut` characters of that. */
+    let rest: Segment | undefined;
+    let unit = 0;
+    let cut = 0;
+    let builder: SegmentBuilder | null = null;
+
+    const take = (): void => {
+      rest = this.at(next++);
+      if (rest === undefined) throw new RangeError("sync: a text change goes past the end of the shared text");
+      consumed.add(rest);
+      unit = rest.boundary === null ? 0 : -1;
+      cut = 0;
+    };
+    const close = (): void => {
+      if (builder === null) return;
+      const segment = builder.finish();
+      out.push(segment);
+      built.add(segment);
+      builder = null;
+    };
+    const open = (boundary: Boundary): void => {
+      close();
+      builder = new SegmentBuilder(boundary);
+    };
+    /** Where content goes: right after a deleted boundary, it joins the segment before that. */
+    const current = (): SegmentBuilder => {
+      if (builder !== null) return builder;
+      const last = out.pop();
+      builder = new SegmentBuilder(last?.boundary ?? null);
+      if (last !== undefined) {
+        if (!built.delete(last)) consumed.add(last);
+        builder.addFrom(last.units, 0);
+      }
+      return builder;
+    };
+    /** Goes past `size` of what is left, keeping it or not. False where that cuts a character in two. */
+    const pass = (size: number, isKept: boolean): boolean => {
+      let remaining = size;
+      while (remaining > 0) {
+        if (rest === undefined || unit === rest.units.length) {
+          const segment = this.at(next);
+          if (segment !== undefined && segment.boundary !== null && isKept && segment.size <= remaining) {
+            // Untouched segment: keep it as it is.
+            close();
+            out.push(segment);
+            next++;
+            remaining -= segment.size;
+          } else take();
+          continue;
+        }
+        if (unit === -1) {
+          if (isKept) open(rest.boundary!);
+          unit = 0;
+          remaining--;
+          continue;
+        }
+        const each = rest.units[unit]!;
+        const left = sizeOf(each) - cut;
+        const step = Math.min(left, remaining);
+        if (each.kind === "text" && step < left && isHighSurrogate(each.text.charCodeAt(cut + step - 1)) && isLowSurrogate(each.text.charCodeAt(cut + step))) return false;
+        if (isKept) current().add(each.kind === "text" && step < each.text.length ? { ...each, text: each.text.slice(cut, cut + step) } : each);
+        remaining -= step;
+        cut += step;
+        if (step < left) continue;
+        unit++;
+        cut = 0;
+      }
+      return true;
+    };
+    const keepRest = (): void => {
+      if (rest === undefined || unit === rest.units.length) return;
+      const each = rest.units[unit]!;
+      if (each.kind === "text" && cut > 0) {
+        current().add({ ...each, text: each.text.slice(cut) });
+        unit++;
+      }
+      current().addFrom(rest.units, unit);
+    };
+
+    for (const op of ops) {
+      if ("insert" in op) {
+        const item = newItem(op.insert, op.attributes);
+        if (item.kind === "boundary") open(item.boundary);
+        else current().add(item.kind === "text" ? { kind: "text", text: item.text, attributes: item.attributes } : item.kind === "atom" ? { kind: "atom", embed: item.embed, attributes: item.attributes } : item);
+        continue;
+      }
+      // Nothing has changed yet, and `apply` knows what becomes of the two halves of a character.
+      if (!("retain" in op ? pass(op.retain, true) : pass(op.delete, false))) return applied();
+    }
+    keepRest();
+    // The rest is unchanged, except that the first segment left joins an open one when it has no boundary.
+    if (next < this.count && this.at(next)!.boundary === null) {
+      take();
+      keepRest();
+    }
+    close();
+    this.replace(base, next, out, consumed, built);
+    return { from: base, to: base + out.length, consumed, built: [...built] };
+  }
+
   /** Applies a Y.Text delta (a change event's, or one about to be applied to the Y.Text). */
   apply(delta: readonly DeltaOp[]): TextChange {
     const ops = joinedRetains(delta);
-    // Segments a leading plain retain passes over whole stay as they are. The walk starts at the
-    // last of them (kept unless content after a deleted boundary joins it, see `emit`), so its
-    // cost follows the change, not the text before it.
-    let base = 0;
-    const leading = ops[0];
-    if (leading !== undefined && isPlainRetain(leading) && this.at(0)!.size === 0) {
-      const passed = this.ordinalEndingAfter(leading.retain) - 1;
-      if (passed >= 1) {
-        base = passed;
-        ops[0] = { retain: leading.retain - this.startOf(this.at(base)!) };
-      }
-    }
+    const base = this.passOver(ops);
     const out: Segment[] = [];
     const built = new Map<Segment, Item[]>();
     const consumed = new Set<Segment>();
@@ -488,6 +662,14 @@ export class SegmentedText {
     if (next < this.count && this.at(next)!.boundary === null) take();
     for (const item of queue.reverse()) emit(item);
     close();
+    const before = this.replace(base, next, out, consumed, built);
+    const rebuilt = new Map<Segment, readonly Piece[]>();
+    for (const [segment, items] of built) rebuilt.set(segment, items.filter((item): item is Piece => item.kind === "text" || item.kind === "atom"));
+    return { rebuilt, consumed, before, from: base, to: base + out.length };
+  }
+
+  /** Puts `out` in place of the segments from `base` up to `next`, and brings the tokens up to date. Returns the segment each changed token had. */
+  private replace(base: number, next: number, out: Segment[], consumed: ReadonlySet<Segment>, built: { has(segment: Segment): boolean }): Map<string, Segment | undefined> {
     if (base === 0) {
       // The text's first segment has no boundary.
       const first = out.length > 0 ? out[0] : this.at(next);
@@ -528,9 +710,7 @@ export class SegmentedText {
       this.byToken = new Map();
       for (const segment of this.all()) if (segment.boundary !== null && !this.byToken.has(segment.boundary.token)) this.byToken.set(segment.boundary.token, segment);
     }
-    const rebuilt = new Map<Segment, readonly Piece[]>();
-    for (const [segment, items] of built) rebuilt.set(segment, items.filter((item): item is Piece => item.kind === "text" || item.kind === "atom"));
-    return { rebuilt, consumed, before, from: base, to: base + out.length };
+    return before;
   }
 
   /** Brings the chunks' `first` and `start` up to date. Linear in the number of chunks. */
@@ -662,11 +842,12 @@ function newItem(insert: string | object, attributes: Attributes | undefined): I
   const boundary = asBoundary(insert);
   if (boundary !== undefined) return { kind: "boundary", boundary };
   if (isEnd(insert)) {
-    const { block, holds, at } = insert as { block?: unknown; holds?: unknown; at?: unknown };
+    const { block, holds, at, text, start } = insert as { block?: unknown; holds?: unknown; at?: unknown; text?: unknown; start?: unknown };
+    const place = typeof text === "string" && typeof start === "string" ? { place: { text, token: start } } : {};
     return {
       kind: "end",
       ...(typeof block === "string" ? { block } : {}),
-      ...(typeof holds === "string" && typeof at === "string" ? { holds: { block: holds, token: at } } : {}),
+      ...(typeof holds === "string" && typeof at === "string" ? { holds: { block: holds, token: at, ...place } } : {}),
     };
   }
   return { kind: "atom", embed: insert, attributes: cleanAttributes(attributes), origin: null };

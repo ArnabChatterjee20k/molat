@@ -38,7 +38,7 @@ export const MIN_COLUMN_WIDTH = 24;
 /** Most column handles drawn for one table; a wider table is resized from its menu's width commands only. */
 const MAX_HANDLES = 64;
 const HANDLE_WIDTH = 9;
-const BUTTON_SIZE = 28;
+const BUTTON_HEIGHT = 28;
 /** How far, in pixels, a column edge may sit past the table's box and still get a handle (rounding at the last edge). */
 const EDGE_SLACK = 1;
 /** Frames the menu waits for a table it can't measure before it stays hidden until the next change. */
@@ -170,6 +170,8 @@ export class MolatTableMenu extends EditorElement {
 
   /** Opens the menu and moves focus into it, when the selection is in a table. Returns whether it did. */
   focusFloatingMenu(): boolean {
+    // The key can come before the frame that puts the button at the table.
+    if (this.#frame) this.#relayout();
     if (!this.#current || this.#tools.hidden) return false;
     markInstant(this.#content, true);
     void this.#menu().api.open();
@@ -194,18 +196,22 @@ export class MolatTableMenu extends EditorElement {
   #scheduleLayout(): void {
     const layout = () => {
       this.#frame = 0;
-      const controller = this.controller;
-      if (controller && this.#current && !this.#drag) this.#layout(controller, this.#current);
+      this.#relayout();
     };
     if (this.#frame) return;
     if (typeof requestAnimationFrame === "undefined") return layout();
     this.#frame = requestAnimationFrame(layout);
   }
 
+  #relayout(): void {
+    if (this.controller && this.#current && !this.#drag) this.#layout(this.controller, this.#current);
+  }
+
   /**
    * Puts the menu button above the table and a handle on each column's right edge that is inside
-   * the table's box (a wide table scrolls; edges scrolled out of view get no handle). Reads every
-   * rect first, then writes styles, so the page lays out once.
+   * the part of the table's box that shows (a wide table scrolls, and so may the text box; edges
+   * scrolled out of view get no handle). Reads every rect first, then writes styles, so the page lays out
+   * once, and once more when the tools appear: the button has no width before.
    */
   #layout(controller: EditorController, at: TableAtSelection): void {
     const rect = screenRectOf(controller, at.table.id);
@@ -224,6 +230,9 @@ export class MolatTableMenu extends EditorElement {
       this.#hideOutOfView(controller);
       return;
     }
+    // The table from left to right, without what is scrolled out of view.
+    const left = Math.max(rect.x, visible?.left ?? rect.x);
+    const right = Math.min(rect.x + rect.width, visible?.right ?? window.innerWidth);
     const wanted: { cellId: string; x: number; width: number }[] = [];
     const grid = tableGrid(at.table);
     if (grid.ok) {
@@ -234,11 +243,10 @@ export class MolatTableMenu extends EditorElement {
         if (!cellRect) continue;
         done.add(cell.column);
         const edge = cellRect.x + cellRect.width;
-        if (edge < rect.x - EDGE_SLACK || edge > rect.x + rect.width + EDGE_SLACK) continue;
+        if (edge < left - EDGE_SLACK || edge > right + EDGE_SLACK) continue;
         wanted.push({ cellId: cell.block.id, x: edge, width: cellRect.width });
       }
     }
-    const viewportWidth = window.innerWidth;
 
     // The top of a table that is partly scrolled away: the button stays on the part that shows.
     const isTopCut = visible !== null && visible.top > rect.y;
@@ -246,9 +254,9 @@ export class MolatTableMenu extends EditorElement {
     const bottom = Math.min(rect.y + rect.height, visible?.bottom ?? Infinity);
 
     this.#tools.hidden = false;
-    const right = Math.min(rect.x + rect.width, viewportWidth);
-    this.#anchorBox.style.left = `${Math.max(0, right - BUTTON_SIZE)}px`;
-    this.#anchorBox.style.top = `${Math.max(4, isTopCut ? visible!.top + 4 : rect.y - BUTTON_SIZE - 2)}px`;
+    // When only a sliver of the table's end shows, the button starts where the sliver does.
+    this.#anchorBox.style.left = `${Math.max(left > rect.x ? left : 0, right - this.#anchorBox.offsetWidth)}px`;
+    this.#anchorBox.style.top = `${Math.max(4, isTopCut ? visible!.top + 4 : rect.y - BUTTON_HEIGHT - 2)}px`;
     const handles = [...this.#handles.children] as HTMLElement[];
     while (handles.length > wanted.length) handles.pop()!.remove();
     wanted.forEach((column, index) => {

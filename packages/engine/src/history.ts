@@ -1,5 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { invertOperation } from "./apply-operation.ts";
+import { copiesAgain } from "./copied-text.ts";
 import { Rebase } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText } from "./inline.ts";
@@ -94,7 +95,7 @@ export function logRange(history: History, from: number, to: number = history.le
   return history.log.entries.slice(from - history.log.base, to - history.log.base);
 }
 
-function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, isFromElsewhere: boolean): OperationLog {
+function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly (number | undefined)[] | undefined, isFromElsewhere: boolean, made: Pick<ChainLink, "isFromElsewhere" | "unrecordedBy">, copies?: ReadonlyMap<number, AppliedOperation["copies"]>): OperationLog {
   let log = history.log;
   // Another state built on the same log already appended past this one: branch off a copy.
   if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
@@ -102,9 +103,14 @@ function append(history: History, applied: readonly AppliedOperation[], mirrors:
     const known = mirrors?.[i];
     const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
+    log.entries.push({ id: history.length + i, applied: withCopies(op, copies?.get(i), known === undefined ? undefined : log.entries[known - log.base]?.applied.copiedBlocks), change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}), ...made });
   });
   return log;
+}
+
+/** The op with what it says about copies. `copiedBlocks` are those of the op it takes back: the blocks keep their ids. */
+function withCopies(applied: AppliedOperation, copies: AppliedOperation["copies"], copiedBlocks: AppliedOperation["copiedBlocks"]): AppliedOperation {
+  return copies || copiedBlocks ? { ...applied, ...(copies ? { copies } : {}), ...(copiedBlocks ? { copiedBlocks } : {}) } : applied;
 }
 
 function logOf(entries: ChainLink[], base: number): OperationLog {
@@ -248,13 +254,16 @@ export type HistoryMode = "record" | "skip" | "undo" | "redo";
  * The history after a transaction: logs its applied operations and records (or extends) the
  * actor's undo step. "skip" only logs them (remote changes); "undo" and "redo" move the step across.
  * `mirrors[i]` is the id of the log entry that `applied[i]` reverts, for undo and redo.
+ * `isRemote` tells skipped changes from elsewhere from those made here.
  */
-export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly (number | undefined)[], joinsPreviousStep = false): History {
+export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly (number | undefined)[], joinsPreviousStep = false, isRemote = false): History {
   // Undo and redo always pop their step, even when it applied nothing, so a step can never get stuck on top.
   if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
   const start = history.length;
   const length = start + applied.length;
-  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip") : history.log;
+  const replayed = mode === "undo" || mode === "redo" ? nextStep(history, actor, mode) : undefined;
+  const copies = replayed && mirrors ? copiesAgain(logRange(history, replayed.start, replayed.end), logRange(history, replayed.end), applied, mirrors) : undefined;
+  const log = applied.length > 0 ? append(history, applied, mirrors, mode === "skip", mode !== "skip" ? {} : isRemote ? { isFromElsewhere: true } : { unrecordedBy: actorKey(actor) }, copies) : history.log;
   if (mode === "skip") return { ...history, ...trim(log, history.actors, length), length };
 
   const key = actorKey(actor);

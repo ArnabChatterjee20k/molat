@@ -534,3 +534,54 @@ test("a list pasted over a line, while suggesting: the line can be kept and the 
   await expect(last.locator("del")).toHaveCount(0);
   await expect(surface.locator("li", { hasText: "pasted item" })).toHaveCount(1);
 });
+
+for (const press of ["click", "tap"] as const) {
+  test.describe(`with a ${press}`, () => {
+    test.use({ hasTouch: press === "tap" });
+
+    test("the first one on a suggestion shows its card, and so does one after the card was dismissed", async ({ page }) => {
+      const leap = page.locator('.molat-editor-surface ins[data-suggestion="s-leap"]');
+      const card = page.locator(".molat-suggestion-card-content");
+      await leap[press]();
+      await expect(page.locator(".molat-editor-surface")).toBeFocused();
+      await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+      await expect(card).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(card).toBeHidden();
+      await leap[press]();
+      await expect(card).toBeVisible();
+      // Above the card, which covers the lines below its words: how many depends on the fonts.
+      await page.locator('[data-block-id="title"]')[press]();
+      await expect(card).toBeHidden();
+    });
+  });
+}
+
+test("Enter in text that Delete joined from the next list item starts a new item there", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  await page.evaluate(() => {
+    const editor = window.molatSuggestions.controller;
+    const item = (id: string, text: string) => ({ id: `item-${id}`, type: "list_item", children: [{ id, type: "paragraph", content: [{ text }] }] });
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: editor.doc.blocks.length, block: { id: "chores", type: "bullet_list", children: [item("milk", "milk"), item("bread", "bread")] } }], actor: { kind: "user", id: "ben" }, addToHistory: false });
+  });
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+  await surface.locator('[data-block-id="milk"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Delete");
+  // The first press goes from the end of "milk" to the start of "bread".
+  for (let i = 0; i < 2; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("X");
+
+  const items = () => page.evaluate(() => {
+    const editor = window.molatSuggestions.controller;
+    const list = editor.doc.blocks.find(({ id }) => id === "chores");
+    return list!.children!.map(({ children }) => children![0]!.content!.map((inline) => ("text" in inline && !inline.marks?.some(({ type }) => type === "deletion") ? inline.text : "")).join(""));
+  });
+  await expect.poll(items).toEqual(["milkb", "Xread", ""]);
+  await expect(surface.locator('[data-block-id="bread"] del')).toHaveText("bread");
+  // One press takes back what was typed, the next the Enter.
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(items).toEqual(["milk", "bread"]);
+});

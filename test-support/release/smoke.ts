@@ -56,6 +56,22 @@ const freePort = (): Promise<number> =>
     });
   });
 
+/** A message only the reader of TeX has, to tell the script it is in. */
+const inTexReader = "isn't supported here.";
+
+/** Scrolls to the equations at the end of the document. What reads them, about 8 KiB, is in none of the `scripts` the page has loaded until then. */
+async function showEquations(page: Page, scripts: readonly Promise<string>[]): Promise<void> {
+  const hasTexReader = async () => (await Promise.all(scripts)).some((script) => script.includes(inTexReader));
+  const blanks = page.locator("molat-editor .molat-math-blank");
+  if ((await blanks.count()) !== 2) throw new Error("The equations below the screen aren't left blank.");
+  if (await hasTexReader()) throw new Error("The page loads what reads equations before one is near.");
+  await blanks.last().scrollIntoViewIfNeeded();
+  await page.locator("molat-editor math msup").waitFor();
+  await page.locator("molat-editor math mfrac").waitFor();
+  if (!(await hasTexReader())) throw new Error("The equations are drawn, but no script holds what reads them: the check above finds nothing.");
+  await page.waitForFunction(() => document.querySelector("#markdown")!.textContent!.trimEnd().endsWith("In a line: $E = mc^2$\n\n$$\n\\frac{1}{2}\n$$"));
+}
+
 /** Uses what the Vite app has beside text: a chart, a picture's caption, whose tools load when asked for, and a PDF. */
 async function useBlocksAndPdf(page: Page): Promise<void> {
   await page.locator("molat-chart svg").first().waitFor();
@@ -69,7 +85,7 @@ async function useBlocksAndPdf(page: Page): Promise<void> {
   await page.locator("output", { hasText: "%PDF-" }).waitFor();
 }
 
-/** Starts the built app and uses its editor in Chromium: typing, bold, colored code and the emoji menu, then `more`. */
+/** Starts the built app and uses its editor in Chromium: typing, bold, colored code, the emoji menu and equations, then `more`. */
 async function typeInEditor(app: string, command: string, args: (port: string) => string[], more?: (page: Page) => Promise<void>): Promise<void> {
   const port = String(await freePort());
   const server: ChildProcess = spawn(process.execPath, [join(app, "node_modules", command), ...args(port)], { cwd: app, stdio: "ignore" });
@@ -87,6 +103,8 @@ async function typeInEditor(app: string, command: string, args: (port: string) =
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(error.message));
     page.on("console", (message) => ["error", "warning"].includes(message.type()) && problems.push(message.text()));
+    const scripts: Promise<string>[] = [];
+    page.on("response", (response) => response.request().resourceType() === "script" && scripts.push(response.text().catch(() => "")));
     await page.goto(url);
     await page.getByRole("textbox", { name: "Notes" }).getByText("Hello").click();
     await page.keyboard.press("End");
@@ -102,6 +120,7 @@ async function typeInEditor(app: string, command: string, args: (port: string) =
       await page.getByRole("option", { name: "smile" }).first().waitFor();
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => /^# Notes\n\nHello \*\*world.*\p{Emoji_Presentation}/u.test(document.querySelector("#markdown")!.textContent!));
+      await showEquations(page, scripts);
       await more?.(page);
     } catch (error) {
       throw new Error(`${error}\nThe document:\n${await page.locator("#markdown").textContent()}\nThe page reported:\n${problems.join("\n")}`);

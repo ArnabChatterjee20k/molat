@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
+import { strFromU8, unzipSync } from "fflate";
 import { expect, test } from "./fixtures.ts";
 
 type PaneId = "a" | "b";
@@ -597,19 +598,94 @@ test("a heading in the document is larger than its text, and not in the pane tit
   }
 });
 
-test("Download EPUB saves the document as a book", async ({ page }) => {
-  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download EPUB" }).click()]);
-  expect(download.suggestedFilename()).toBe("document.epub");
-  // The file type and the entry names are stored as plain text.
-  const content = readFileSync((await download.path())!).toString("latin1");
-  expect(content.slice(30, 58)).toBe("mimetypeapplication/epub+zip");
-  expect(content).toContain("EPUB/chapter-1.xhtml");
+/** Downloads the document in the format the menu calls `item`, and reads the file. */
+async function downloaded(page: Page, item: string): Promise<{ name: string; buffer: Buffer }> {
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: item, exact: true }).click()]);
+  return { name: download.suggestedFilename(), buffer: readFileSync((await download.path())!) };
+}
+
+const pngStart = "89504e470d0a1a0a";
+
+test("the Download menu saves the document as Word, PDF, OpenDocument and an e-book, each with its picture", async ({ page }) => {
+  const word = await downloaded(page, "Word (.docx)");
+  expect(word.name).toBe("document.docx");
+  const wordFiles = unzipSync(word.buffer);
+  expect(strFromU8(wordFiles["word/document.xml"]!)).toContain("Welcome to Molat");
+  // Not every program that opens these takes an SVG: the picture is drawn as a PNG.
+  expect(Buffer.from(wordFiles["word/media/image1.png"]!.slice(0, 8)).toString("hex")).toBe(pngStart);
+
+  const pdf = await downloaded(page, "PDF");
+  expect(pdf.name).toBe("document.pdf");
+  expect(pdf.buffer.toString("latin1").slice(0, 5)).toBe("%PDF-");
+  expect(pdf.buffer.toString("latin1")).toMatch(/\/Subtype\s*\/Image[^>]*\/Width 640/);
+
+  const odt = await downloaded(page, "OpenDocument (.odt)");
+  expect(odt.name).toBe("document.odt");
+  expect(Buffer.from(unzipSync(odt.buffer)["Pictures/image1.png"]!.slice(0, 8)).toString("hex")).toBe(pngStart);
+
+  const book = await downloaded(page, "E-book (.epub)");
+  expect(book.name).toBe("document.epub");
+  // The file type is stored first, as plain text.
+  expect(book.buffer.toString("latin1").slice(30, 58)).toBe("mimetypeapplication/epub+zip");
+  const bookFiles = unzipSync(book.buffer);
+  expect(Object.keys(bookFiles)).toContain("EPUB/chapter-1.xhtml");
+  expect(Object.keys(bookFiles).filter((name) => /image-\d+\.svg$/.test(name))).toHaveLength(1);
 });
 
-test("Download ODT saves a file that Open ODT brings back, and one undo takes that away", async ({ page }) => {
-  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download ODT" }).click()]);
-  expect(download.suggestedFilename()).toBe("document.odt");
-  const saved = { name: "document.odt", mimeType: "application/vnd.oasis.opendocument.text", buffer: readFileSync((await download.path())!) };
+test("a download asks for no picture of another site, and writes the alt text of one that can't be had", async ({ page }) => {
+  await page.route("https://pictures.example/**", (route) => route.abort());
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const picture = (id: string, src: string) => ({ type: "insert_block" as const, parentId: null, index: 0, block: { id, type: "image", attrs: { src, alt: `alt of ${id}`, width: 20, height: 20 } } });
+    editor.apply({ ops: [picture("elsewhere", "https://pictures.example/a.png"), picture("gone", "./no-such-picture.png")], actor: editor.actor });
+  });
+  await expect(page.locator('#pane-a [data-block-id="elsewhere"]')).toBeAttached();
+  const asked: string[] = [];
+  page.on("request", (request) => asked.push(request.url()));
+  const odt = await downloaded(page, "OpenDocument (.odt)");
+  const xml = strFromU8(unzipSync(odt.buffer)["content.xml"]!);
+  expect(asked.filter((url) => url.startsWith("https://pictures.example/"))).toEqual([]);
+  expect(xml).toContain(">alt of gone</text:p>");
+  // Linked, as the page does.
+  expect(xml).toContain('xlink:href="https://pictures.example/a.png"');
+});
+
+test("a picture without a size keeps its shape in each file, and a damaged one leaves its alt text", async ({ page }) => {
+  await page.route("**/broken.png", (route) => route.fulfill({ contentType: "image/png", body: "not a picture" }));
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const picture = (id: string, src: string) => ({ type: "insert_block" as const, parentId: null, index: 0, block: { id, type: "image", attrs: { src, alt: `alt of ${id}` } } });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "photo" }, picture("broken", "./broken.png"), picture("hills", "./hills.svg")], actor: editor.actor });
+  });
+  const odt = strFromU8(unzipSync((await downloaded(page, "OpenDocument (.odt)")).buffer)["content.xml"]!);
+  const word = strFromU8(unzipSync((await downloaded(page, "Word (.docx)")).buffer)["word/document.xml"]!);
+  const [, width, height] = /svg:width="([\d.]+)in" svg:height="([\d.]+)in"/.exec(odt)!;
+  const [, cx, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"/.exec(word)!;
+  // hills.svg is 640 by 360.
+  expect(Number(width) / Number(height)).toBeCloseTo(16 / 9, 2);
+  expect(Number(cx) / Number(cy)).toBeCloseTo(16 / 9, 2);
+  expect(odt.match(/<draw:frame/g)).toHaveLength(1);
+  expect(odt).toContain(">alt of broken</text:p>");
+  expect(word.match(/<w:drawing>/g)).toHaveLength(1);
+  expect(word).toContain("alt of broken");
+});
+
+test("the Download menu animates for a mouse and not for a key", async ({ page }) => {
+  const button = page.getByRole("button", { name: "Download", exact: true });
+  const menu = page.getByRole("menu", { name: "Download" });
+  await button.click();
+  await expect(menu).not.toHaveAttribute("data-molat-instant");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await button.press("Enter");
+  await expect(menu).toHaveAttribute("data-molat-instant");
+  expect(await menu.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe("0s");
+});
+
+test("the OpenDocument download is a file that Open ODT brings back, and one undo takes that away", async ({ page }) => {
+  const { buffer } = await downloaded(page, "OpenDocument (.odt)");
+  const saved = { name: "document.odt", mimeType: "application/vnd.oasis.opendocument.text", buffer };
   expect(saved.buffer.toString("latin1").slice(30, 77)).toBe("mimetypeapplication/vnd.oasis.opendocument.text");
 
   await page.evaluate(() => {
@@ -645,7 +721,7 @@ test("the sample answer arrives after the caret's block, for both people, and on
   const before = await types("b");
   await page.getByRole("button", { name: "Stream sample answer" }).click();
   await expect(page.locator("#pane-b").getByText("That is all.")).toBeVisible({ timeout: 15_000 });
-  expect(await types("b")).toHaveLength(before.length + 7);
+  expect(await types("b")).toHaveLength(before.length + 8);
   await page.evaluate(() => window.molatDemo.a.run("undo"));
   await expect.poll(() => types("b")).toEqual(before);
 });

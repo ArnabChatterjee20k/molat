@@ -97,6 +97,41 @@ molat-toolbar .molat-bar {
   flex-wrap: wrap;
 }
 
+/* For a finger: larger buttons, in one row that scrolls sideways, so the bar takes no more of a phone's height. */
+@media (pointer: coarse) {
+  .molat-bar,
+  molat-toolbar .molat-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  /* The end fades, so it shows that there is more. The last button scrolls clear of it. */
+  molat-toolbar .molat-bar {
+    padding-inline-end: 24px;
+    scroll-padding-inline-end: 24px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+
+  molat-toolbar:empty:not([hidden]) {
+    height: 49px;
+  }
+
+  .molat-bar .molat-button {
+    flex: none;
+    height: 40px;
+  }
+
+  .molat-bar .molat-button:not(.molat-block-select-trigger) {
+    min-width: 40px;
+  }
+
+  /* Narrower, so on a phone the next button shows at the fading end. */
+  .molat-bar .molat-block-select-trigger {
+    min-width: 88px;
+  }
+}
+
 .molat-bar [data-slot="toolbar-separator"] {
   align-self: stretch;
   width: 1px;
@@ -195,6 +230,7 @@ molat-toolbar .molat-bar {
 /* Bubble menu and link popover: grow out of the selection, leave faster than they came. */
 
 .molat-bubble-menu-content,
+.molat-branch-content,
 .molat-link-popover-content,
 .molat-math-popover-content,
 .molat-chart-panel-content,
@@ -207,6 +243,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-bubble-menu-content[data-starting-style],
+.molat-branch-content[data-starting-style],
 .molat-link-popover-content[data-starting-style],
 .molat-math-popover-content[data-starting-style],
 .molat-chart-panel-content[data-starting-style],
@@ -216,6 +253,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-bubble-menu-content[data-ending-style],
+.molat-branch-content[data-ending-style],
 .molat-link-popover-content[data-ending-style],
 .molat-math-popover-content[data-ending-style],
 .molat-chart-panel-content[data-ending-style],
@@ -227,6 +265,7 @@ molat-toolbar .molat-bar {
 
 /* Opened or closed from the keyboard (data-molat-instant, set by the elements): no motion. */
 .molat-bubble-menu-content[data-molat-instant],
+.molat-branch-content[data-molat-instant],
 .molat-link-popover-content[data-molat-instant],
 .molat-math-popover-content[data-molat-instant],
 .molat-chart-panel-content[data-molat-instant],
@@ -661,6 +700,142 @@ molat-toolbar .molat-bar {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
+}
+
+/* Branch bar: the document's branch, and the question "Start a branch" or "Propose changes" asks. */
+
+.molat-branch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  /* As high as its button, also once a link has taken the button's place. */
+  min-height: 28px;
+  font: 400 13px/1.4 var(--molat-font);
+  color: var(--molat-text);
+}
+
+.molat-branch-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--molat-text-muted);
+}
+
+.molat-branch-name [data-slot="name"] {
+  overflow-wrap: anywhere;
+}
+
+.molat-branch-bar .molat-button,
+.molat-branch-content .molat-button {
+  width: auto;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.molat-branch-bar .molat-branch-trigger,
+.molat-branch-content .molat-button {
+  box-shadow: inset 0 0 0 1px var(--molat-border);
+}
+
+.molat-branch-bar [hidden] {
+  display: none;
+}
+
+.molat-branch-link {
+  border-radius: 4px;
+  color: var(--molat-accent);
+}
+
+.molat-branch-link:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: 2px;
+}
+
+.molat-branch-content {
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 16px));
+  padding: 12px;
+  font-weight: 400;
+}
+
+.molat-branch-title {
+  display: block;
+  font-weight: 600;
+}
+
+.molat-branch-explanation {
+  display: block;
+  margin: 4px 0 12px;
+  color: var(--molat-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.molat-branch-label {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 500;
+}
+
+.molat-branch-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--molat-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 400 13px/1 var(--molat-font);
+}
+
+.molat-branch-input:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -1px;
+}
+
+.molat-branch-input[aria-invalid="true"] {
+  border-color: var(--molat-danger);
+}
+
+/* Safari on a phone zooms into a field with smaller text. */
+@media (pointer: coarse) {
+  .molat-branch-input {
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .molat-branch-bar {
+    min-height: 40px;
+  }
+
+  .molat-branch-bar .molat-button,
+  .molat-branch-content .molat-button {
+    height: 40px;
+  }
+}
+
+.molat-branch-error {
+  margin: 8px 0 0;
+  color: var(--molat-danger);
+  overflow-wrap: anywhere;
+}
+
+.molat-branch-error:empty {
+  display: none;
+}
+
+.molat-branch-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.molat-branch-content .molat-branch-submit {
+  background: var(--molat-text);
+  color: var(--molat-surface);
 }
 
 /* Find bar: has room of its own above the text, so it covers no match in the first lines, which can't scroll clear of it.
@@ -1467,6 +1642,8 @@ molat-sync-status {
 
 .molat-menu {
   min-width: 168px;
+  /* The highlighted item shows where the focus is. */
+  outline: none;
   padding: 4px;
   transform-origin: var(--transform-origin);
   transition:
@@ -1795,6 +1972,11 @@ figure[data-unplayable]::after {
 
 .molat-slide-body .molat-file {
   color: inherit;
+}
+
+/* The system's highlight colour is a dark blue, hard to see on a dark page. */
+molat-editor .molat-view .molat-selected {
+  outline-color: var(--molat-accent);
 }
 
 /* A selected image is outlined itself, not the column it is in. */

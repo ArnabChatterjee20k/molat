@@ -1,6 +1,8 @@
 // The insertContent command: puts a slice of blocks (a paste) at the caret. See insertContentAt.
 import { createBlockId } from "./block-id.ts";
 import { abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { leavingText, noteCopies } from "./copied-text.ts";
+import type { LeavingText } from "./copied-text.ts";
 import { childIdsOf, lastTextIn, placeOf } from "./doc-index.ts";
 import { contentLength, inlineLength, sliceContent, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
@@ -24,7 +26,7 @@ import {
   moveLineEnd,
   removeEmptied,
 } from "./suggest.ts";
-import { isTableStructureType } from "./table.ts";
+import { isTableStructureType, withOwnColumns } from "./table.ts";
 import { outermostUnknownBlock } from "./unknown.ts";
 
 /** Most blocks, counting nested ones, a slice (or the lines of one inserted text) may hold: about what one shared document can. */
@@ -114,7 +116,7 @@ function freshId(d: Draft, used: Set<BlockId>): BlockId {
  * Content moved within the document (`isMoved`) keeps them, and is refused where an atom, comment or suggestion would be left out:
  * it leaves its old place, so it would be gone.
  */
-function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean, isMoved = false): Inline[] {
+export function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean, isMoved = false): Inline[] {
   const schema = d.state.schema;
   const allowedMarks = spec?.marks ? new Set(spec.marks) : null;
   const allowedAtoms = spec?.atoms ? new Set(spec.atoms) : null;
@@ -166,8 +168,9 @@ function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, isMoved = false
   if (sourceSpec.kind === "text") return { id, type, ...attrs, content: fitContent(d, source.content ?? [], schema.blocks.get(type), true, isMoved), ...extra };
   if (sourceSpec.kind === "container") {
     const children = (source.children ?? []).map((child) => cloneBlock(d, used, child, isMoved));
-    return { id, type, ...attrs, children: source.type === "table" ? withNewColumns(source.children ?? [], children) : children, ...extra };
+    return { id, type, ...attrs, children: withOwnColumns(source, children), ...extra };
   }
+  d.copiedBlocks?.set(id, source.id);
   return { id, type, ...attrs, ...extra };
 }
 
@@ -177,30 +180,8 @@ function cloneUnknown(d: Draft, used: Set<BlockId>, { suggestion: _, ...source }
     ...source,
     id: freshId(d, used),
     ...(source.content ? { content: source.content.map((inline) => (inline.marks ? withMarks(inline, inline.marks.filter((mark) => !isReviewMark(mark.type))) : inline)) } : {}),
-    ...(source.children ? { children: source.children.map((child) => cloneUnknown(d, used, child)) } : {}),
+    ...(source.children ? { children: withOwnColumns(source, source.children.map((child) => cloneUnknown(d, used, child))) } : {}),
   };
-}
-
-/**
- * A cloned table's rows with each cell's `column` attr pointing at the clone of the column it named.
- * A cell naming a column the table doesn't have loses the attr, so it takes the next free slot.
- */
-function withNewColumns(sources: readonly Block[], clones: readonly Block[]): Block[] {
-  const columnIds = new Map<string, BlockId>();
-  sources.forEach((source, i) => {
-    // The first of two columns with one id is the one a table's grid uses.
-    if (source.type === "table_column" && !columnIds.has(source.id)) columnIds.set(source.id, clones[i]!.id);
-  });
-  if (columnIds.size === 0) return [...clones];
-  const retarget = (cell: Block): Block => {
-    const old = cell.attrs?.column;
-    if (old === undefined) return cell;
-    const { column: _dropped, ...rest } = cell.attrs!;
-    const next = typeof old === "string" ? columnIds.get(old) : undefined;
-    const attrs = next === undefined ? rest : { ...rest, column: next };
-    return { ...cell, attrs };
-  };
-  return clones.map((clone) => (clone.type === "table_row" && clone.children ? { ...clone, children: clone.children.map(retarget) } : clone));
 }
 
 /** The text of a slice's text blocks in reading order, one line each, for places that hold only plain text. */
@@ -397,8 +378,9 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
     splitsTail = !joinsElsewhere && canSplitTail(d, target, tail, tailStart);
   }
   if (!splitsTail) tail = copied;
+  let leaving: readonly LeavingText[] = [];
   if (targetLength > point.offset && !splitsTail) {
-    if (d.suggest) removeUnstruck(d, target.id, point.offset, sliceContent(target.content, point.offset, targetLength));
+    if (d.suggest) leaving = leavingText(d, [target.id], () => removeUnstruck(d, target.id, point.offset, sliceContent(target.content!, point.offset, targetLength)));
     else step(d, { type: "remove_inline", blockId: target.id, offset: point.offset, length: targetLength - point.offset });
   }
 
@@ -469,11 +451,13 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
     return inserted;
   }
 
+  const beforeTail = d.run.applied.length;
   const laterSiblings = isListMode ? block(d, itemId!).children!.slice(placeOf(view(d), target.id)!.index + 1) : [];
   if (inserted.length === 0) {
     // Nothing to place (an empty list): the text after the caret goes back where it was.
     const back = fitContent(d, tail, targetSpec, false);
     if (back.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: caretPoint.offset, inlines: back });
+    noteCopies(d, leaving, beforeTail);
     setCaret(d, caretPoint);
     return inserted;
   }
@@ -507,6 +491,7 @@ export function insertContentAt(d: Draft, slice: Slice, point: Point): readonly 
     }
     after = { blockId: textId, offset: 0 };
   }
+  noteCopies(d, leaving, beforeTail);
 
   // A block that held nothing and was not joined to the first pasted block gives way to the pasted ones.
   if (wasEmpty && !isHeadMerged) {

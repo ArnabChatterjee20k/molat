@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 import { createEditor, isTextRun } from "@molat/engine";
 import type { Block, Doc, Editor, Mark } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { toHTML } from "@molat/format";
 import { defaultSchemaSpec, MAX_INSERT_BLOCKS, tableGrid } from "@molat/engine";
 import { MolatEditor } from "../src/editor.ts";
 import { readPastedHtml, withoutUnknownNames } from "../src/paste-html.ts";
+import { loadPasteReader } from "../src/paste-reader.ts";
+
+// As once the caret has been in an editor; paste-reader.test.ts pastes before that.
+beforeAll(async () => void (await loadPasteReader()));
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -438,6 +442,7 @@ describe("pasting hostile HTML", () => {
     ["unmatched markup", "<a href=".repeat(20_000) + "<p>".repeat(20_000)],
     ["very many blocks", "<p>a</p>".repeat(MAX_INSERT_BLOCKS + 1)],
     ["many short runs under many marks", Array.from({ length: 190 }, (_, i) => `<span data-mark="m${i}">`).join("") + "<i>x</i>".repeat(200_000)],
+    ["many line breaks under many marks", Array.from({ length: 90 }, (_, i) => `<span data-mark="m${i}">`).join("") + "x<br>".repeat(2_000)],
     ["one tag with very many attributes", `<p ${Array.from({ length: 700_000 }, (_, i) => `a${i}`).join(" ")}>x</p>`],
     ["markup up to the longest read", "<b>x</b>".repeat(1_249_999)],
     ["HTML longer than is read", "<p>a</p>".repeat(1_250_001)],
