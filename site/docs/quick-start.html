@@ -69,7 +69,7 @@
 <p class="breadcrumb">Get started <span aria-hidden="true">/</span> <span>Quick start</span></p>
 <div class="page-head">
 <h1>Quick start</h1>
-<p class="lede">Run the editor from the repository, open the playground, and start a collaboration server on your machine.</p>
+<p class="lede">Run the editor from the repository, open the playground, start a collaboration server on your machine, and put the editor in a project of your own.</p>
 </div>
 <div class="callout" role="note"><span class="dot dot-yellow"></span><span><strong>Early development.</strong> Molat isn't on npm yet, and no license has been chosen, so you run it from a clone of the repository.</span></div>
 <section id="install" class="prose">
@@ -116,8 +116,48 @@ npm install</pre>
 <p class="note"><a href="molat-server.html">molat-server</a> covers its routes, tokens and settings.</p>
 </section>
 
+<section id="own-project" class="prose">
+<h2><span class="step-number">4</span>Use Molat in your own project</h2>
+<p>Pack Molat the way npm would have it, then install the packages in a folder beside the clone:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="own-install" data-js-only hidden>Copy</button></div>
+<pre id="own-install">node test-support/release/pack.ts ../molat-packages
+mkdir ../my-notes
+cd ../my-notes
+npm init -y
+npm install vite yjs ../molat-packages/*.tgz</pre>
+</div>
+<p>Add a page with a toolbar and an editor. It keeps the text in the browser:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">index.html</span><button type="button" class="copy-button" data-copy-target="own-page" data-js-only hidden>Copy</button></div>
+<pre id="own-page">&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+  &lt;meta charset="utf-8" /&gt;
+  &lt;title&gt;Notes&lt;/title&gt;
+  &lt;molat-toolbar&gt;&lt;/molat-toolbar&gt;
+  &lt;molat-editor aria-label="Notes"&gt;&lt;/molat-editor&gt;
+  &lt;script type="module"&gt;
+    import "@molat/elements";
+    import "@molat/elements/styles.css";
+    import { createDoc } from "@molat/engine";
+
+    const editor = document.querySelector("molat-editor");
+    editor.doc = localStorage.notes ? JSON.parse(localStorage.notes) : createDoc();
+    document.querySelector("molat-toolbar").controller = editor.controller;
+
+    // Runs once typing has paused. Save the document wherever you like.
+    editor.addEventListener("molat-doc-change", (event) =&gt; {
+      localStorage.notes = JSON.stringify(event.detail.doc);
+    });
+  &lt;/script&gt;
+&lt;/html&gt;</pre>
+</div>
+<p>Run <code>npx vite</code> and open the address it prints. An editor without a <code>doc</code> shows nothing, which is why the page starts with <code>createDoc()</code>. To save somewhere else, see <a href="bring-your-own-backend.html">Bring your own backend</a>.</p>
+<p class="note">After you update the clone, pack again, delete <code>node_modules/@molat</code> and <code>package-lock.json</code> in your project, and install again. The version number doesn't change yet, so npm would keep the old packages.</p>
+</section>
+
 <section id="check" class="prose">
-<h2><span class="step-number">4</span>Check a change</h2>
+<h2><span class="step-number">5</span>Check a change</h2>
 <div class="code-panel">
 <div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-43" data-js-only hidden>Copy</button></div>
 <pre id="code-43">npm run typecheck
@@ -137,6 +177,7 @@ npx vitest run packages/engine</pre>
 <a href="#install">Clone and install</a>
 <a href="#playground">Open the playground</a>
 <a href="#server">Start molat-server</a>
+<a href="#own-project">Use Molat in your own project</a>
 <a href="#check">Check a change</a>
 </nav>
 </aside>

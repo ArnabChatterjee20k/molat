@@ -168,6 +168,7 @@ const documents = createGitHubStore({
 <tr><td data-label="GitHub answers">429, or 403 with a rate limit</td><td data-label="Kind"><code>rate-limited</code></td><td data-label="What it means">Wait <code>retryAfterMs</code>, from <code>retry-after</code> or <code>x-ratelimit-reset</code> (at most an hour; 60 s with no hint).</td></tr>
 <tr><td data-label="GitHub answers">404</td><td data-label="Kind"><code>not-found</code></td><td data-label="What it means">The repository, branch or file isn't there, or the token can't see it. A missing file is <code>null</code> from <code>load</code>.</td></tr>
 <tr><td data-label="GitHub answers">409, or 422 for an existing file</td><td data-label="Kind"><code>conflict</code></td><td data-label="What it means">The file changed since it was loaded, or a merge found blocks changed on both sides.</td></tr>
+<tr><td data-label="GitHub answers">409 that names a rule of the branch</td><td data-label="Kind"><code>forbidden</code></td><td data-label="What it means">The branch is protected. Save to a branch of your own.</td></tr>
 <tr><td data-label="GitHub answers">409 with the file unchanged</td><td data-label="Kind"><code>unavailable</code></td><td data-label="What it means">Only the branch moved: save again after <code>retryAfterMs</code> (500 ms).</td></tr>
 <tr><td data-label="GitHub answers">5xx, or no answer in time</td><td data-label="Kind"><code>unavailable</code>, <code>offline</code></td><td data-label="What it means">Try again later.</td></tr>
 </tbody>
@@ -199,6 +200,7 @@ panel.addEventListener(&quot;molat-history-restore&quot;, async (event) =&gt; {
 <ul>
 <li><strong>Changes</strong> lists what a version changed since the one before it, block by block: added, removed, changed (with the words), moved and formatted. It needs <code>loadAt</code>, which both Git stores have.</li>
 <li>Restore asks first, then saves the old version as a new one on top of <code>version</code>, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.</li>
+<li><strong>With <code>connectBackend</code></strong>, which saves for you, restore on top of the version the page shows, after a last save. <code>historyOf</code> in <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/examples/backends/github/src/index.ts"><code>examples/backends/github</code></a> does that. Without a version, Restore is refused.</li>
 <li>Changing <code>documentId</code> or <code>history</code> closes the question. A restore that finishes after the change doesn't touch <code>version</code> and isn't reported, because the panel shows another document now.</li>
 <li>Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.</li>
 </ul>
