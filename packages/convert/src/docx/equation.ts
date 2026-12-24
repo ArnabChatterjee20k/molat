@@ -7,11 +7,53 @@ export type EquationPiece = { readonly text: string } | { readonly change: XmlEl
 
 const nothing: XmlElement = { name: "", attrs: {}, children: [] };
 
+interface PartNames {
+  readonly one?: readonly string[];
+  readonly more?: string;
+}
+
+/** The parts each structure has; `more` for one it has any number of. All that an element not named here holds is read. */
+const partNames = new Map<string, PartNames>([
+  ["m:f", { one: ["m:num", "m:den"] }],
+  ["m:rad", { one: ["m:deg", "m:e"] }],
+  ...["m:sSub", "m:sSup", "m:sSubSup", "m:nary"].map((name) => [name, { one: ["m:e", "m:sub", "m:sup"] }] as const),
+  ...["m:limLow", "m:limUpp"].map((name) => [name, { one: ["m:e", "m:lim"] }] as const),
+  ["m:func", { one: ["m:fName", "m:e"] }],
+  ...["m:d", "m:eqArr"].map((name) => [name, { more: "m:e" }] as const),
+  ["m:m", { more: "m:mr" }],
+]);
+/** Those that only TeX has a form for. */
+const partNamesInTex = new Map<string, PartNames>([
+  ["m:sPre", { one: ["m:e", "m:sub", "m:sup"] }],
+  ...["m:acc", "m:bar", "m:groupChr", "m:borderBox", "m:phant"].map((name) => [name, { one: ["m:e"] }] as const),
+]);
+
+/** What a structure holds besides its parts: properties, and in a file that breaks the format perhaps text. */
+export function unreadParts(element: XmlElement): XmlElement[] {
+  const names: PartNames | undefined = partNames.get(element.name) ?? partNamesInTex.get(element.name);
+  if (!names) return [];
+  const seen = new Set<string>();
+  const unread: XmlElement[] = [];
+  for (const child of childrenOf(element)) {
+    if (child.name === "m:mr" && names.more === "m:mr") unread.push(...childrenOf(child).filter(({ name }) => name !== "m:e"));
+    else if (child.name !== names.more && (!names.one?.includes(child.name) || seen.has(child.name))) unread.push(child);
+    seen.add(child.name);
+  }
+  return unread;
+}
+
 /**
  * The text of an `m:oMath` or `m:oMathPara`, in one piece where nothing is tracked in it. Recurses as deep as the
  * file's elements nest, which the XML parser caps.
  */
 export function equationPieces(element: XmlElement): EquationPiece[] {
+  const pieces = structurePieces(element);
+  // Text where the format has none goes after the rest, so none is lost.
+  const unread = partNames.has(element.name) ? unreadParts(element) : [];
+  return unread.length > 0 ? joined([pieces, ...unread.map(equationPieces)]) : pieces;
+}
+
+function structurePieces(element: XmlElement): EquationPiece[] {
   // The signs of a structure, such as a fraction's line, are tracked in its properties.
   const own = trackedSigns(element);
   const sign = (text: string): EquationPiece[] => (text === "" ? [] : own ? [{ change: own, pieces: [{ text }] }] : [{ text }]);
@@ -25,7 +67,13 @@ export function equationPieces(element: XmlElement): EquationPiece[] {
     case "m:t":
     case "w:t":
     case "w:delText":
-      return sign(element.children.filter((node): node is string => typeof node === "string").join(""));
+    case "w:sym":
+    case "w:noBreakHyphen":
+    case "w:tab":
+    case "w:ptab":
+    case "w:br":
+    case "w:cr":
+      return sign(shownText(element));
     case "w:ins":
     case "w:del":
     case "w:moveFrom":
@@ -57,6 +105,29 @@ export function equationPieces(element: XmlElement): EquationPiece[] {
       return joined([sign("["), list(childElements(element, "m:mr").map((row) => list(parts(row, "m:e"), ", ")), "; "), sign("]")]);
     default:
       return joined(childrenOf(element).map(equationPieces));
+  }
+}
+
+/** What an element of a run shows as text: "" for one that shows none. */
+export function shownText(element: XmlElement): string {
+  switch (element.name) {
+    case "m:t":
+    case "w:t":
+    case "w:delText":
+      return element.children.filter((node): node is string => typeof node === "string").join("");
+    case "w:sym": {
+      const code = parseInt(element.attrs["w:char"] ?? "", 16);
+      return Number.isFinite(code) ? String.fromCharCode(code) : "";
+    }
+    case "w:noBreakHyphen":
+      return "-";
+    case "w:tab":
+    case "w:ptab":
+    case "w:br":
+    case "w:cr":
+      return " ";
+    default:
+      return "";
   }
 }
 

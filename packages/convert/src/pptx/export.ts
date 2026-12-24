@@ -2,12 +2,14 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
-import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
+import { mathAsCode, mathBlockAsCode, texOf } from "@molat/engine/math";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
 import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, mediaAsText, partsOfToggle, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
 import { withCaptionParagraphs } from "../captions.ts";
 import { checkExportSize } from "../export-size.ts";
 import { withNestingCapped } from "../nesting.ts";
+import { officeMathFor, officeMathNamespace } from "../math-writer.ts";
+import type { OfficeMath } from "../office-math.ts";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, imageLoadConcurrency, mapWithLimit, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -89,6 +91,8 @@ type ImagePart = { readonly kind: "embedded"; readonly target: string } | { read
 
 interface PackageContext {
   readonly chartFiles: LoadedChartFiles;
+  /** Writes formulas; null when the document has none. */
+  readonly math: OfficeMath | null;
   readonly images: Map<string, ImagePart>;
   readonly imagePixelSizes: Map<string, { width: number; height: number } | null>;
   readonly media: Map<string, Uint8Array>;
@@ -122,6 +126,8 @@ interface TextLine {
   readonly size: number;
   readonly isBold: boolean;
   readonly isCode: boolean;
+  /** Whether it is one formula, on a line of its own. */
+  readonly isEquation?: boolean;
   readonly isQuote: boolean;
   readonly align?: ImageAlign;
 }
@@ -159,8 +165,9 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
   });
   const budget: DrawingBudget = { chartFiles, charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
   // Notes hold no pictures, so a caption there is text.
-  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null) }));
-  const ctx: PackageContext = { chartFiles, images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
+  const math = await officeMathFor(written.blocks, maxEquationXml);
+  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget, math), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null, null) }));
+  const ctx: PackageContext = { chartFiles, math, images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
     contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),
     ctx,
@@ -249,7 +256,7 @@ interface Frame {
  * overflow the call stack; indents stop growing past PowerPoint's nine levels. Without a budget (speaker notes,
  * a table's cells) charts and tables are written as text.
  */
-function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudget | null): SlideContent {
+function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudget | null, equations: OfficeMath | null): SlideContent {
   const lines: TextLine[] = [];
   const figures: SlideFigure[] = [];
   const stack: Frame[] = [];
@@ -275,8 +282,9 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
         line(block.content ?? [], { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
       case "math_block":
-        // Its TeX as code: PowerPoint's own math is a format of its own.
-        line(mathBlockAsCode(block).content!, { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
+        if (equations?.reserve(texOf(block.attrs))) line([{ type: "math", attrs: { tex: texOf(block.attrs) } }], { isEquation: true });
+        // TeX that can't be an equation is code, over as many lines and slides as it takes.
+        else line(mathBlockAsCode(block).content!, { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
       case "image":
         figures.push({ kind: "image", block });
@@ -292,7 +300,7 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
         break;
       case "table": {
         const pictures: SlideFigure[] = [];
-        const table = budget && slideTable<TextLine>(block, budget.tableSlots, (cell) => cellText(cell, pictures));
+        const table = budget && slideTable<TextLine>(block, budget.tableSlots, (cell) => cellText(cell, pictures, equations));
         if (!table) {
           pushAll(block.children ?? [], { left, level, isQuote });
           break;
@@ -373,8 +381,8 @@ function spendOnChart(block: Block, budget: DrawingBudget): boolean {
 }
 
 /** A cell's paragraphs. Pictures in it go on the slide, since a PowerPoint cell holds only text. */
-function cellText(cell: Block, pictures: SlideFigure[]): CellText<TextLine> {
-  const { lines, figures } = flatten(cell.children ?? [], bodySize, null);
+function cellText(cell: Block, pictures: SlideFigure[], equations: OfficeMath | null): CellText<TextLine> {
+  const { lines, figures } = flatten(cell.children ?? [], bodySize, null, equations);
   pictures.push(...figures);
   return { lines, lengths: lines.flatMap((line) => rowWidths(line.content)) };
 }
@@ -386,6 +394,19 @@ function widthOf(character: string): number {
   return wideCharacter.test(character) ? 1 / characterWidth : 1;
 }
 
+/** About how wide each row of a formula is, in characters. A fraction or a sum takes the room of two rows. */
+function formulaWidths(tex: string): number[] {
+  const widths = tex.slice(0, maxMeasuredTex).split("\\\\").map((row) => row.replace(/\\(?:begin|end)\{\w+\*?\}|[{}^_&\s]/g, "").replace(/\\[A-Za-z]+/g, "x").length);
+  if (/\\(?:[dt]?frac|[dt]?binom|sum|prod|int)(?![A-Za-z])/.test(tex)) widths.push(0);
+  return widths;
+}
+
+/** Characters of equations in one file, on top of the TeX each is written as too: about 1,000 long ones. Past this they are code. */
+const maxEquationXml = 4_000_000;
+
+/** TeX past this doesn't count for the room a formula takes; no slide has room for more. */
+const maxMeasuredTex = 10_000;
+
 /** How wide each row of the content is, in average characters, when only its own line breaks start a row. */
 function rowWidths(content: readonly Inline[]): number[] {
   const widths = [0];
@@ -393,7 +414,11 @@ function rowWidths(content: readonly Inline[]): number[] {
   for (const inline of content) {
     if (!isTextRun(inline)) {
       if (inline.type === "hard_break") widths.push(0);
-      else add(1);
+      else if (inline.type === "math") {
+        const [first, ...later] = formulaWidths(texOf(inline.attrs));
+        add(first!);
+        widths.push(...later);
+      } else add(1);
       continue;
     }
     for (const character of inline.text) {
@@ -584,7 +609,8 @@ function splitContent(content: readonly Inline[], rows: number, across: number):
   };
   for (const [index, inline] of content.entries()) {
     if (!isTextRun(inline)) {
-      used += inline.type === "hard_break" ? across : 1;
+      const rowsOfFormula = inline.type === "math" ? formulaWidths(texOf(inline.attrs)) : [1];
+      used += inline.type === "hard_break" ? across : (rowsOfFormula.length - 1) * across + rowsOfFormula.at(-1)!;
       if (used >= room && index + 1 < content.length) return cutAt(index, 0);
       if (inline.type === "hard_break" && used > room / 2) space = { index, at: 0 };
       continue;
@@ -645,12 +671,18 @@ const placeOnSlide = (area: Box, height: number, figures: readonly SlideFigure[]
 function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelationships, ctx: PackageContext): string {
   let shapeId = 1;
   let shapes = "";
-  if (slide?.title) shapes += titleShapeXml(++shapeId, slide.title.content ?? [], rels);
+  if (slide?.title) {
+    const [id, title] = [++shapeId, slide.title.content ?? []];
+    shapes += withEquations((math) => titleShapeXml(id, title, rels, math), ctx);
+  }
   const figures = visibleFigures(content, ctx);
   // The empty line an editor keeps after a chart or a table is no text to make room for.
   const hasText = figures.some((figure) => figure.kind !== "image") ? content.lines.some((line) => line.content.length > 0 || line.bullet) : content.lines.length > 0;
   const area = bodyAreaOf(slide);
-  const textXml = (box: Box) => textShapeXml(++shapeId, "Content", box, content.lines, content.textScale ?? textScaleIn(content.lines, box), rels);
+  const textXml = (box: Box) => {
+    const [id, scale] = [++shapeId, content.textScale ?? textScaleIn(content.lines, box)];
+    return withEquations((math) => textShapeXml(id, "Content", box, content.lines, scale, rels, math), ctx);
+  };
   if (figures.every((figure) => figure.kind === "image")) {
     const [textArea, pictureArea] = hasText && figures.length > 0 ? halves(area) : [area, area];
     if (hasText || figures.length === 0) shapes += textXml(textArea);
@@ -664,7 +696,8 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
     if (hasText) shapes += textXml(placed.text);
     for (const { figure, box, size } of placed.figures) {
       if (figure.kind === "table") {
-        shapes += tableXml(figure.table, box, size, ++shapeId, (lines, isHeader) => lines.map((line) => paragraphXml(cellLine(line, size, isHeader), rels, 0)).join(""));
+        const id = ++shapeId;
+        shapes += withEquations((math) => tableXml(figure.table, box, size, id, (lines, isHeader) => lines.map((line) => paragraphXml(cellLine(line, size, isHeader), rels, { before: 0, math })).join("")), ctx);
       } else if (figure.kind === "chart") {
         const chart = renderedChart(figure.block, box, ctx.chartFiles);
         if (chart) shapes += chartXml(chart, box, () => ++shapeId);
@@ -683,13 +716,24 @@ function slideXml(slide: Slide | null, content: SlideContent, rels: PartRelation
   );
 }
 
+/**
+ * A shape, with its formulas as equations for programs that know them and as TeX for the others. PowerPoint writes
+ * the whole shape both ways too.
+ */
+function withEquations(shape: (math: OfficeMath | null) => string, { math }: PackageContext): string {
+  const xml = shape(math);
+  if (!xml.includes("<a14:m>")) return xml;
+  const drawing2010 = "http://schemas.microsoft.com/office/drawing/2010/main";
+  return el("mc:AlternateContent", { "xmlns:mc": "http://schemas.openxmlformats.org/markup-compatibility/2006" }, el("mc:Choice", { "xmlns:a14": drawing2010, Requires: "a14" }, xml) + el("mc:Fallback", undefined, shape(null)));
+}
+
 /** A cell's line at the size its table is set in. */
 function cellLine(line: TextLine, size: number, isHeader: boolean): TextLine {
   const scale = size / bodySize;
   return { ...line, size: Math.round(line.size * scale), left: Math.round(line.left * scale), isBold: line.isBold || isHeader };
 }
 
-function titleShapeXml(id: number, content: readonly Inline[], rels: PartRelationships): string {
+function titleShapeXml(id: number, content: readonly Inline[], rels: PartRelationships, math: OfficeMath | null): string {
   return el(
     "p:sp",
     undefined,
@@ -699,7 +743,7 @@ function titleShapeXml(id: number, content: readonly Inline[], rels: PartRelatio
       el("p:cNvPr", { id, name: `Title ${id - 1}` }) + el("p:cNvSpPr", undefined, el("a:spLocks", { noGrp: 1 })) + el("p:nvPr", undefined, el("p:ph", { type: "title" })),
     ) +
       el("p:spPr", undefined, transformXml(titleBox)) +
-      el("p:txBody", undefined, el("a:bodyPr", undefined, el("a:normAutofit")) + el("a:lstStyle") + el("a:p", undefined, runsXml(content, {}, rels) + el("a:endParaRPr", { lang: "en-US" }))),
+      el("p:txBody", undefined, el("a:bodyPr", undefined, el("a:normAutofit")) + el("a:lstStyle") + el("a:p", undefined, runsXml(content, { math }, rels) + el("a:endParaRPr", { lang: "en-US" }))),
   );
 }
 
@@ -710,10 +754,10 @@ const textBoxStyle = el(
   Array.from({ length: 9 }, (_, level) => el(`a:lvl${level + 1}pPr`, undefined, el("a:defRPr", undefined, el("a:latin", { typeface: "+mn-lt" })))).join(""),
 );
 
-function textShapeXml(id: number, name: string, box: Box, lines: readonly TextLine[], scale: number, rels: PartRelationships): string {
+function textShapeXml(id: number, name: string, box: Box, lines: readonly TextLine[], scale: number, rels: PartRelationships, math: OfficeMath | null = null): string {
   // Some programs carry on in the font of the code before a line, so a line after code names its own.
   const firstCode = lines.findIndex((line) => line.isCode || line.content.some((inline) => inline.marks?.some((mark) => mark.type === "code")));
-  const paragraphs = lines.length > 0 ? lines.map((line, index) => paragraphXml(line, rels, spaceBefore, firstCode >= 0 && index > firstCode)).join("") : el("a:p", undefined, el("a:endParaRPr", { lang: "en-US", sz: bodySize }));
+  const paragraphs = lines.length > 0 ? lines.map((line, index) => paragraphXml(line, rels, { isAfterCode: firstCode >= 0 && index > firstCode, math })).join("") : el("a:p", undefined, el("a:endParaRPr", { lang: "en-US", sz: bodySize }));
   return el(
     "p:sp",
     undefined,
@@ -761,7 +805,7 @@ function transformXml(box: Box): string {
   return el("a:xfrm", undefined, el("a:off", { x: box.x, y: box.y }) + el("a:ext", { cx: box.cx, cy: box.cy }));
 }
 
-function paragraphXml(line: TextLine, rels: PartRelationships, before = spaceBefore, isAfterCode = false): string {
+function paragraphXml(line: TextLine, rels: PartRelationships, { before = spaceBefore, isAfterCode = false, math = null }: { readonly before?: number; readonly isAfterCode?: boolean; readonly math?: OfficeMath | null } = {}): string {
   let bullet: string;
   if (line.bullet?.kind === "number") bullet = el("a:buFont", { typeface: "+mj-lt" }) + el("a:buAutoNum", { type: "arabicPeriod", startAt: line.bullet.startAt });
   else if (line.bullet?.kind === "char") bullet = (line.bullet.font ? el("a:buFont", { typeface: line.bullet.font }) : "") + el("a:buChar", { char: line.bullet.char });
@@ -772,7 +816,7 @@ function paragraphXml(line: TextLine, rels: PartRelationships, before = spaceBef
     { marL: line.left, indent: hanging ? -hanging : 0, lvl: line.level || undefined, algn: line.align === "center" ? "ctr" : line.align === "right" ? "r" : undefined },
     el("a:spcBef", undefined, el("a:spcPts", { val: before })) + bullet,
   );
-  const base: RunBase = { size: line.size, isBold: line.isBold, isItalic: line.isQuote, isCode: line.isCode, isAfterCode };
+  const base: RunBase = { size: line.size, isBold: line.isBold, isItalic: line.isQuote, isCode: line.isCode, isAfterCode, isEquation: line.isEquation === true, math };
   return el("a:p", undefined, props + runsXml(line.content, base, rels) + el("a:endParaRPr", { lang: "en-US", sz: line.size }));
 }
 
@@ -783,6 +827,10 @@ interface RunBase {
   readonly isCode?: boolean;
   /** Code comes before it in its text box. */
   readonly isAfterCode?: boolean;
+  /** Whether a formula here is the only thing on its line. */
+  readonly isEquation?: boolean;
+  /** Writes formulas as equations; without it they are TeX in code. */
+  readonly math?: OfficeMath | null;
 }
 
 /** The run's link target, when documents may link to it; a refused link, or one within the page, is written as plain text. */
@@ -801,6 +849,11 @@ function runsXml(content: readonly Inline[], base: RunBase, rels: PartRelationsh
     } else {
       const formula = mathAsCode(inline);
       if (formula) {
+        const equation = base.math?.xml(formula.text, base.isEquation === true, (isSlanted) => el("a:rPr", { lang: "en-US", sz: base.size, b: base.isBold ? 1 : undefined, i: isSlanted ? 1 : 0 }, el("a:latin", { typeface: "Cambria Math" })));
+        if (equation) {
+          xml += el("a14:m", undefined, equation.replace(/^<m:\w+/, `$& xmlns:m="${officeMathNamespace}"`));
+          continue;
+        }
         xml += textRunsXml(formula.text, formula.marks ?? [], base, rels);
         continue;
       }

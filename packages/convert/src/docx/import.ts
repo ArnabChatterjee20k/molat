@@ -29,7 +29,7 @@ import {
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
 import { equationPieces, type EquationPiece } from "./equation.ts";
-import type { equationTex } from "./equation-tex.ts";
+import type { EquationReading } from "./equation-tex.ts";
 import { LeftOut, plainTextOf, type DocxLeftOut } from "./left-out.ts";
 import { addParagraph, placeBoxesAfterJoined, readBlockSuggestions, type ParagraphFlow, type Revision, type TrackedParagraph } from "./tracked-reading.ts";
 import {
@@ -141,7 +141,7 @@ export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, optio
     tableCellCount: 0,
     notes: { byKey: new Map(), references: [] },
     boxBlocks: new WeakSet(),
-    equationTex: [mainPath, pathOfType("/footnotes"), pathOfType("/endnotes")].some((path) => holdsEquation(files, path)) ? (await import("./equation-tex.ts")).equationTex : null,
+    equations: [mainPath, pathOfType("/footnotes"), pathOfType("/endnotes")].some((path) => holdsEquation(files, path)) ? new (await import("./equation-tex.ts")).EquationReading() : null,
     leftOut: new LeftOut(),
     review: {
       authorOf,
@@ -706,8 +706,8 @@ interface ReadContext {
   readonly notes: Notes;
   /** Blocks that came from text boxes: they stand next to a paragraph and are no part of it. */
   readonly boxBlocks: WeakSet<MutableBlock>;
-  /** Equations as TeX; null when the file has none. */
-  readonly equationTex: typeof equationTex | null;
+  /** Reads equations as TeX; null when the file has none. */
+  readonly equations: EquationReading | null;
   readonly leftOut: LeftOut;
   readonly review: ReviewReading;
 }
@@ -1593,7 +1593,7 @@ function isEquation(inline: Inline): inline is InlineAtom & { readonly attrs: { 
 /** Equations as math, or as text with the changes tracked in it, with the comments and suggestions open here. */
 function equationInlines(element: XmlElement, ctx: ReadContext): Inline[] {
   if (element.name === "m:oMathPara") return childElements(element).flatMap((child) => equationInlines(child, ctx));
-  const tex = element.name === "m:oMath" ? ctx.equationTex?.(element) : undefined;
+  const tex = element.name === "m:oMath" ? ctx.equations?.tex(element) : undefined;
   const inlines: Inline[] = [];
   const sink: InlineSink = { push: (inline) => inlines.push(inline), block: () => undefined, checkbox: () => undefined };
   const read = (piece: EquationPiece): void => ("text" in piece ? pushMarked(piece, sink, ctx) : withRevision(piece.change, ctx.review, () => piece.pieces.forEach(read)));
