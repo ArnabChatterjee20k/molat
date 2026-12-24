@@ -751,15 +751,17 @@ function saveFile(file: Blob, name: string, note: string): void {
   URL.revokeObjectURL(link.href);
   say(`Downloaded ${name}.${note}`);
 }
-let isMakingFile = false;
+/** The names of the files being made. */
+const inTheMaking = new Set<string>();
 /** What makes the file is loaded with the first one, so this fails without a network. */
 async function downloadAs(format: "docx" | "pdf"): Promise<void> {
-  if (isMakingFile) return;
-  isMakingFile = true;
   // The text as it is at the press, also when someone writes on meanwhile.
   const { doc } = editor;
   const name = documentFileName(doc, format);
   say(`Making ${name}…`);
+  // Pressed again while it is on its way; the other format is made too.
+  if (inTheMaking.has(name)) return;
+  inTheMaking.add(name);
   try {
     const { documentFile: fileOf } = await import("../../playground/src/document-file.ts");
     saveFile(await fileOf(format, doc), name, leftOutNote(doc));
@@ -767,7 +769,7 @@ async function downloadAs(format: "docx" | "pdf"): Promise<void> {
     console.error(error);
     say(`${name} could not be made. Try again.`);
   } finally {
-    isMakingFile = false;
+    inTheMaking.delete(name);
   }
 }
 byId("draft").addEventListener("click", draft);

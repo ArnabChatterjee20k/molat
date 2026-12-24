@@ -68,3 +68,19 @@ test("without a network the status line says that the file could not be made, an
   const word = await downloaded(page, "Download PDF");
   expect(word.name).toBe("launch-post-offline-sync.pdf");
 });
+
+test("on a slow connection a second format chosen while the first is still loading comes too, and one chosen twice comes once", async ({ page, inputMode }) => {
+  let letThrough = (): void => {};
+  const isLetThrough = new Promise<void>((resolve) => (letThrough = resolve));
+  await page.route(/document-file/, async (route) => (await isLetThrough, await route.continue()));
+  await openWriter(page, inputMode);
+  const names: string[] = [];
+  page.on("download", (download) => names.push(download.suggestedFilename()));
+  for (const [item, extension] of [["Download Word", "docx"], ["Download Word", "docx"], ["Download PDF", "pdf"]] as const) {
+    await choose(page, item);
+    await expect(status(page)).toHaveText(`Making launch-post-offline-sync.${extension}…`);
+  }
+  letThrough();
+  await expect.poll(() => [...names].sort()).toEqual(["launch-post-offline-sync.docx", "launch-post-offline-sync.pdf"]);
+  await expect(status(page)).toHaveText(/^Downloaded /);
+});
