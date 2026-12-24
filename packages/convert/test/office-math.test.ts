@@ -107,6 +107,46 @@ describe("a formula as an Office equation", () => {
     expect(same).toBeGreaterThan(propertyRuns() / 3);
   });
 
+  const lines = (count: number, line = "a&=b") => tex`\begin{aligned}` + Array(count).fill(line).join("\\\\") + tex`\end{aligned}`;
+  const matrix = (columns: number, rows: number, name = "pmatrix") => `\\begin{${name}}` + Array(rows).fill(Array(columns).fill("a").join("&")).join("\\\\") + `\\end{${name}}`;
+  it.each<[string, string, string, string]>([
+    ["aligned lines", lines(64), lines(65), "m:eqArr"],
+    ["columns", matrix(64, 1), matrix(65, 1), "m:m"],
+    ["rows", matrix(1, 256), matrix(1, 257), "m:m"],
+    ["rows of cases", matrix(2, 256, "cases"), matrix(2, 257, "cases"), "m:m"],
+    ["gathered lines", matrix(1, 256, "gathered"), matrix(1, 257, "gathered"), "m:m"],
+    ["parts in brackets", tex`\left(a` + tex`\middle|a`.repeat(63) + tex`\right)`, tex`\left(a` + tex`\middle|a`.repeat(64) + tex`\right)`, "m:d"],
+    ["cells in all", tex`\frac{${matrix(50, 1)}}{x}`, (tex`\begin{matrix}` + "&".repeat(63) + "\\\\".repeat(255) + "a" + tex`\end{matrix}`).repeat(2), "m:m"],
+  ])("writes as many %s as Office has room for, and code past that", async (_name, most, tooMany, tag) => {
+    expect(readTex(tooMany).ok).toBe(true);
+    for (const inside of [(value: string) => value, (value: string) => tex`\sqrt{\frac{1}{${value}}}`]) {
+      for (const isBlock of [true, false]) {
+        expect(officeMath(inside(most), isBlock)).toContain(`<${tag}>`);
+        expect(officeMath(inside(tooMany), isBlock)).toBeNull();
+      }
+    }
+    for (const place of [block, (value: string) => p(text("so "), inline(value))]) {
+      const word = async (value: string) => unzipText(await exportDocx(doc(place(value))))["word/document.xml"]!;
+      expect(await word(most)).toContain("<m:oMath>");
+      expect(await word(tooMany)).not.toContain("<m:oMath>");
+      const slides = async (value: string) => Object.entries(unzipText(await exportPptx(doc(place(value))))).filter(([name]) => name.startsWith("ppt/slides/slide")).map(([, xml]) => xml).join("");
+      expect(await slides(most)).toContain("<a14:m>");
+      expect(await slides(tooMany)).not.toContain("<a14:m>");
+    }
+  });
+
+  it("names each sign with one character, as the format asks", () => {
+    const pairs = ["()", "[]", "||", "⟨⟩", "⌊⌋", "⌈⌉"].map(([open, close]) => tex`\left${open} \frac{a}{b} \right${close}`);
+    const named = ["\\{", "\\|", "\\langle", "\\lfloor", "\\lceil", "\\uparrow", "\\Vert", "/", "\\backslash"].map((sign) => tex`\left${sign} x \middle${sign} y \right${sign}`);
+    const marked = ["hat", "check", "tilde", "acute", "grave", "dot", "ddot", "dddot", "breve", "bar", "vec", "mathring", "widehat", "widetilde", "overline", "underline", "overbrace", "underbrace", "overrightarrow", "overleftarrow", "overleftrightarrow", "underrightarrow"].map((name) => `\\${name}{ab}`);
+    const large = ["sum", "prod", "coprod", "int", "iint", "iiint", "oint", "bigcup", "bigcap", "bigoplus", "bigotimes", "bigvee", "bigwedge"].map((name) => `\\${name}_a^b x`);
+    const written = [...pairs, ...named, ...marked, ...large].map((value) => officeMath(value)).filter((xml) => xml !== null);
+    expect(written.length).toBeGreaterThan(40);
+    const signs = [...written.join("").matchAll(/<m:(?:chr|begChr|endChr|sepChr) m:val="([^"]*)"/g)].map(([, sign]) => sign!);
+    expect(signs.length).toBeGreaterThan(50);
+    for (const sign of signs) expect(sign.length, sign).toBeLessThanOrEqual(1);
+  });
+
   it("stops when a document has had its share, which leaves the rest as code", () => {
     const writer = new OfficeMath();
     const long = "x_1".repeat(3_000);
@@ -121,7 +161,7 @@ describe("a formula as an Office equation", () => {
     ["functions in a row", "\\sin ".repeat(1_900) + "x"],
     ["deep fractions and brackets", "\\left(\\frac{\\sum ".repeat(9) + "x" + "}{y}\\right)".repeat(9)],
     ["primes, scripts and letters", "x'_1^2".repeat(1_000)],
-    ["one long row among many short ones", tex`\begin{matrix}` + "a&".repeat(2_000) + "\\\\a".repeat(1_900) + tex`\end{matrix}`],
+    ["wide tables with little in them", (tex`\begin{matrix}` + "&".repeat(63) + "\\\\".repeat(250) + "a" + tex`\end{matrix}`)],
   ])("writes %s in bounded time, no deeper than a reader takes", (_name, value) => {
     expect(readTex(value).ok).toBe(true);
     const { ms, value: xml } = timeFastest(() => officeMath(value));
@@ -134,6 +174,17 @@ describe("a formula as an Office equation", () => {
     }
     expect(deepest).toBeLessThan(150);
   });
+});
+
+it("gives up on tables that ask for far more cells than they have in bounded time", () => {
+  const long = tex`\begin{matrix}` + "a&".repeat(2_000) + "\\\\a".repeat(1_800) + tex`\end{matrix}`;
+  const many = (tex`\begin{matrix}` + "&".repeat(63) + "\\\\".repeat(255) + "a" + tex`\end{matrix}`).repeat(15);
+  for (const value of [long, many]) {
+    expect(readTex(value).ok).toBe(true);
+    const { ms, value: xml } = timeFastest(() => officeMath(value));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(xml).toBeNull();
+  }
 });
 
 describe("a Word document with formulas", () => {

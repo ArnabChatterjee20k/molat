@@ -2,7 +2,7 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { type LoadChartFile, loadChartFiles, type LoadedChartFiles, resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
-import { mathAsCode, mathBlockAsCode, readTex, texOf } from "@molat/engine/math";
+import { mathAsCode, mathBlockAsCode, texOf } from "@molat/engine/math";
 import type { Block, Doc, ImageAlign, Inline, Mark } from "@molat/engine";
 import { calloutTone, calloutTones, imageAlign, imageCaption, isTextRun, mediaAsText, partsOfToggle, withSuggestionsResolved, withContentsWritten } from "@molat/engine";
 import { withCaptionParagraphs } from "../captions.ts";
@@ -165,7 +165,9 @@ export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Pro
   });
   const budget: DrawingBudget = { chartFiles, charts: maxCharts, chartShapes: maxChartShapes, chartCsvLength: maxChartCsvLength, tableSlots: maxTableSlots };
   // Notes hold no pictures, so a caption there is text.
-  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null) }));
+  // Tells which equation blocks can be written, before the slides are laid out.
+  const equations = await officeMathFor(written.blocks);
+  const contents = slides.map((slide) => ({ slide, body: flatten(slide.body, bodySize, budget, equations), notes: flatten(withCaptionParagraphs(withNestingCapped(slide.notes)), notesSize, null, null) }));
   const ctx: PackageContext = { chartFiles, math: await officeMathFor(written.blocks), images: new Map(), imagePixelSizes: new Map(), media: new Map(), mediaExtensions: new Map() };
   await loadImages(
     contents.flatMap((content) => content.body.figures).flatMap((figure) => (figure.kind === "image" ? [figure.block] : [])),
@@ -255,7 +257,7 @@ interface Frame {
  * overflow the call stack; indents stop growing past PowerPoint's nine levels. Without a budget (speaker notes,
  * a table's cells) charts and tables are written as text.
  */
-function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudget | null): SlideContent {
+function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudget | null, equations: OfficeMath | null): SlideContent {
   const lines: TextLine[] = [];
   const figures: SlideFigure[] = [];
   const stack: Frame[] = [];
@@ -281,8 +283,8 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
         line(block.content ?? [], { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
       case "math_block":
-        if (readTex(texOf(block.attrs)).ok) line([{ type: "math", attrs: { tex: texOf(block.attrs) } }], { isEquation: true });
-        // TeX that can't be drawn is code, over as many lines and slides as it takes.
+        if (equations?.xml(texOf(block.attrs), true, () => "")) line([{ type: "math", attrs: { tex: texOf(block.attrs) } }], { isEquation: true });
+        // TeX that can't be an equation is code, over as many lines and slides as it takes.
         else line(mathBlockAsCode(block).content!, { size: Math.round((baseSize * codeSize) / bodySize), isCode: true });
         break;
       case "image":
@@ -299,7 +301,7 @@ function flatten(blocks: readonly Block[], baseSize: number, budget: DrawingBudg
         break;
       case "table": {
         const pictures: SlideFigure[] = [];
-        const table = budget && slideTable<TextLine>(block, budget.tableSlots, (cell) => cellText(cell, pictures));
+        const table = budget && slideTable<TextLine>(block, budget.tableSlots, (cell) => cellText(cell, pictures, equations));
         if (!table) {
           pushAll(block.children ?? [], { left, level, isQuote });
           break;
@@ -380,8 +382,8 @@ function spendOnChart(block: Block, budget: DrawingBudget): boolean {
 }
 
 /** A cell's paragraphs. Pictures in it go on the slide, since a PowerPoint cell holds only text. */
-function cellText(cell: Block, pictures: SlideFigure[]): CellText<TextLine> {
-  const { lines, figures } = flatten(cell.children ?? [], bodySize, null);
+function cellText(cell: Block, pictures: SlideFigure[], equations: OfficeMath | null): CellText<TextLine> {
+  const { lines, figures } = flatten(cell.children ?? [], bodySize, null, equations);
   pictures.push(...figures);
   return { lines, lengths: lines.flatMap((line) => rowWidths(line.content)) };
 }

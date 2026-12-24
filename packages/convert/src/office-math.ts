@@ -19,16 +19,26 @@ const accentMarks = new Map([["^", "\u0302"], ["ˇ", "\u030c"], ["~", "\u0303"],
 /** The space character closest to each width, in em. */
 const spaceCharacters = new Map([["0.1667em", "\u2009"], ["0.2222em", "\u205f"], ["0.25em", "\u2005"], ["0.2778em", "\u2004"], ["0.3333em", "\u00a0"], ["0.5em", "\u2002"], ["1em", "\u2003"], ["2em", "\u2003\u2003"]]);
 
+/** How many parts Office math has room for; a file with more is damaged. */
+const maxLines = 64;
+const maxColumns = 64;
+const maxRows = 256;
+const maxBracketParts = 64;
+/** Cells in all tables of a formula: one long row makes every row as long. */
+const maxTableCells = 20_000;
+
 /** Writes the formulas of one document, up to maxDrawnMath characters in all. */
 export class OfficeMath {
   #left = maxDrawnMath;
 
-  /** `tex` as an `m:oMath` (`isBlock`: in an `m:oMathPara`), or null when it can't be drawn or the document has had its share. */
+  /** `tex` as an `m:oMath` (`isBlock`: in an `m:oMathPara`), or null when it can't be drawn, Office has no room for it or the document has had its share. */
   xml(tex: string, isBlock: boolean, runProperties: RunProperties): string | null {
     if (this.#left <= 0) return null;
     const reading = readTex(tex);
     if (!reading.ok) return null;
-    const math = el("m:oMath", undefined, new Writer(isBlock, runProperties).row([reading.math]));
+    const writer = new Writer(isBlock, runProperties);
+    const math = el("m:oMath", undefined, writer.row([reading.math]));
+    if (!writer.fits) return null;
     // Nothing to see, such as {}: its TeX says more.
     if (math === "<m:oMath/>") return null;
     this.#left -= math.length;
@@ -46,6 +56,9 @@ interface Leaf {
 class Writer {
   readonly #isBlock: boolean;
   readonly #runProperties: RunProperties;
+  #cells = 0;
+  /** False once a structure has more parts than Office math has room for. */
+  fits = true;
   /** How many sums and functions hold what is being written. */
   #held = 0;
 
@@ -192,6 +205,7 @@ class Writer {
         parts.push([]);
       } else parts.at(-1)!.push(node);
     }
+    if (parts.length > maxBracketParts) this.fits = false;
     const settings = val("begChr", open ? all[0]!.text! : "") + (separator && val("sepChr", separator)) + val("endChr", close ? all.at(-1)!.text! : "");
     return el("m:d", undefined, properties("d", settings) + parts.map((part) => el("m:e", undefined, this.row(part) || this.#part(undefined))).join(""));
   }
@@ -201,20 +215,20 @@ class Writer {
     const cell = (at: MathNode | undefined): string => (at && this.row(childrenOf(at))) || this.#part(undefined);
     if (node.attributes?.columnspacing === "0em") {
       // Lines aligned at their marks.
+      if (rows.length > maxLines) this.fits = false;
       const mark = this.#run({ text: "&", style: "" });
       return el("m:eqArr", undefined, rows.map((cells) => el("m:e", undefined, cells.map((each) => this.row(childrenOf(each))).join(mark) || this.#part(undefined))).join(""));
     }
     const width = Math.max(...rows.map((cells) => cells.length));
-    // A formula could ask for far more cells than it has, with one long row among many short ones.
-    if (width * rows.length > maxTableCells) return rows.map((cells) => cells.map(cell).join("")).join("");
+    this.#cells += width * rows.length;
+    if (width > maxColumns || rows.length > maxRows || this.#cells > maxTableCells) this.fits = false;
+    if (!this.fits) return "";
     const alignOf = (column: number): string => rows.find((cells) => cells[column])?.[column]!.attributes?.columnalign ?? "center";
     const columns = Array.from({ length: width }, (_, column) => el("m:mc", undefined, el("m:mcPr", undefined, val("count", 1) + val("mcJc", alignOf(column))))).join("");
     const lines = rows.map((cells) => el("m:mr", undefined, Array.from({ length: width }, (_, column) => el("m:e", undefined, cell(cells[column]))).join("")));
     return el("m:m", undefined, properties("m", el("m:mcs", undefined, columns)) + lines.join(""));
   }
 }
-
-const maxTableCells = 10_000;
 
 const isStretched = (node: MathNode | undefined): boolean => node?.tag === "mo" && node.attributes?.fence === "true";
 const isNothing = (node: MathNode): boolean => node.tag === "mrow" && childrenOf(node).length === 0;
