@@ -1501,6 +1501,8 @@ molat-sync-status {
 
 .molat-menu {
   min-width: 168px;
+  /* The highlighted item shows where the focus is. */
+  outline: none;
   padding: 4px;
   transform-origin: var(--transform-origin);
   transition:
@@ -1829,6 +1831,11 @@ figure[data-unplayable]::after {
 
 .molat-slide-body .molat-file {
   color: inherit;
+}
+
+/* The system's highlight colour is a dark blue, hard to see on a dark page. */
+molat-editor .molat-view .molat-selected {
+  outline-color: var(--molat-accent);
 }
 
 /* A selected image is outlined itself, not the column it is in. */
