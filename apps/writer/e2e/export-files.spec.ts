@@ -112,6 +112,8 @@ test("a second press after an edit, while the first file is still being made, gi
   await choose(page, "Download Word");
   letThrough();
   await expect(status(page)).toHaveText(/^Downloaded /);
-  expect(downloads).toHaveLength(1);
+  // The browser can tell of the file a moment after the page does.
+  await expect.poll(() => downloads.length).toBeGreaterThan(0);
   expect(strFromU8(unzipSync(readFileSync(await downloads[0]!.path()))["word/document.xml"]!)).toContain("Written meanwhile.");
+  expect(downloads).toHaveLength(1);
 });
