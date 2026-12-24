@@ -34,9 +34,9 @@ export const styleNames = {
   link: "Internet link",
 } as const;
 
-export function manifestXml(images: ReadonlyMap<string, { readonly mime: string }>): string {
+export function manifestXml(images: ReadonlyMap<string, { readonly mime: string }>, equationFolders: Iterable<string>): string {
   const entry = (path: string, mime: string, version?: string) => el("manifest:file-entry", { "manifest:full-path": path, "manifest:version": version, "manifest:media-type": mime });
-  const entries = [entry("/", odtMime, "1.2"), entry("content.xml", "text/xml"), entry("styles.xml", "text/xml"), ...[...images].map(([path, { mime }]) => entry(path, mime))];
+  const entries = [entry("/", odtMime, "1.2"), entry("content.xml", "text/xml"), entry("styles.xml", "text/xml"), ...[...images].map(([path, { mime }]) => entry(path, mime)), ...[...equationFolders].flatMap((folder) => [entry(`${folder}/`, "application/vnd.oasis.opendocument.formula", "1.2"), entry(`${folder}/content.xml`, "text/xml")])];
   return xmlDeclaration + el("manifest:manifest", { "xmlns:manifest": "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0", "manifest:version": "1.2" }, entries.join(""));
 }
 

@@ -35,12 +35,12 @@ describe("ODT export", () => {
     for (const path of ["content.xml", "styles.xml", "META-INF/manifest.xml"]) await expect(prettyXml(files[path]!)).toMatchFileSnapshot(`golden/odt/${path.replace("/", "_")}`);
   });
 
-  it("writes math as its TeX in code, which reads back as code", async () => {
-    const math = { type: "math", attrs: { tex: "x^2" } };
-    const back = await importOdt(await exportOdt(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "a < b\nc" } })));
+  it("writes math it can't draw as its TeX in code, which reads back as code", async () => {
+    const math = { type: "math", attrs: { tex: "\\foo^2" } };
+    const back = await importOdt(await exportOdt(doc(p(text("so "), math), { id: "m", type: "math_block", attrs: { tex: "\\foo < b\nc" } })));
     expect(back.blocks.map(({ type, content }) => ({ type, content }))).toEqual([
-      { type: "paragraph", content: [{ text: "so " }, { text: "x^2", marks: [{ type: "code" }] }] },
-      { type: "code_block", content: [{ text: "a < b\nc" }] },
+      { type: "paragraph", content: [{ text: "so " }, { text: "\\foo^2", marks: [{ type: "code" }] }] },
+      { type: "code_block", content: [{ text: "\\foo < b\nc" }] },
     ]);
   });
 

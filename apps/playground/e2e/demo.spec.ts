@@ -660,12 +660,14 @@ test("a picture without a size keeps its shape in each file, and a damaged one l
   });
   const odt = strFromU8(unzipSync((await downloaded(page, "OpenDocument (.odt)")).buffer)["content.xml"]!);
   const word = strFromU8(unzipSync((await downloaded(page, "Word (.docx)")).buffer)["word/document.xml"]!);
-  const [, width, height] = /svg:width="([\d.]+)in" svg:height="([\d.]+)in"/.exec(odt)!;
+  // Equations are frames too, so the picture's own is looked for.
+  const pictures = [...odt.matchAll(/<draw:frame [^>]*svg:width="([\d.]+)in" svg:height="([\d.]+)in"[^>]*><draw:image /g)];
+  expect(pictures).toHaveLength(1);
+  const [, width, height] = pictures[0]!;
   const [, cx, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"/.exec(word)!;
   // hills.svg is 640 by 360.
   expect(Number(width) / Number(height)).toBeCloseTo(16 / 9, 2);
   expect(Number(cx) / Number(cy)).toBeCloseTo(16 / 9, 2);
-  expect(odt.match(/<draw:frame/g)).toHaveLength(1);
   expect(odt).toContain(">alt of broken</text:p>");
   expect(word.match(/<w:drawing>/g)).toHaveLength(1);
   expect(word).toContain("alt of broken");
