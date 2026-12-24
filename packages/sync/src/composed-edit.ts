@@ -24,6 +24,8 @@ interface EndMarker {
   readonly kind: "end";
   /** The block whose text starts here (see joined-text.ts). */
   readonly block?: string;
+  /** Set when another block's text is shown here (see line-places.ts). */
+  readonly holds?: object;
 }
 
 /** Stored text to delete, with the formatting it has. */
@@ -88,7 +90,7 @@ export class ComposedEdit {
       const part = this.#after.pop()!;
       left -= sizeOf(part);
       if (isContent(part) && part.isNew) continue;
-      if ("kind" in part && part.kind === "end" && part.block !== undefined) {
+      if ("kind" in part && part.kind === "end" && (part.block !== undefined || part.holds !== undefined)) {
         // It says whose text follows, and can outlive that text (see `removeText` in binding.ts).
         deleted.push(part);
         continue;

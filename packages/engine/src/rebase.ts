@@ -1201,7 +1201,7 @@ export function isAffectedByLater(step: readonly ChainLink[], later: readonly Ch
   return false;
 }
 
-/** The blocks and parents that the ops of a step touch, with the blocks inside those it inserted: undoing that takes them too. And the lines it copied text from, which can be in one it struck. */
+/** The blocks and parents that the ops of a step touch, with the blocks inside those it inserted: undoing that takes them too. And the lines and blocks it copied, which can be in one it struck. */
 function blocksOfStep(step: readonly ChainLink[]): Set<string> {
   const ids = new Set<string>();
   for (const { applied } of step) {
@@ -1209,6 +1209,7 @@ function blocksOfStep(step: readonly ChainLink[]): Set<string> {
     for (const id of applied.removedIds ?? []) ids.add(id);
     if (applied.op.type === "insert_block") subtreeIds(applied.op.block, ids);
     for (const { from } of applied.copies ?? []) ids.add(from.blockId);
+    for (const from of applied.copiedBlocks?.values() ?? []) ids.add(from);
   }
   return ids;
 }

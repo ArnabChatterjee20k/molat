@@ -1,7 +1,7 @@
 // What the toolbar and menus do through a controller, refused while the <molat-editor> answering for it is
 // read-only. The controller itself stays open: commands the app runs on it are the app's to decide.
 import { fail, type EditorController, type Result, type RunOptions } from "@molat/engine";
-import { focusText, isReadOnly } from "./shown-views.ts";
+import { focusText, isReadOnly, shownView } from "./shown-views.ts";
 
 export { isReadOnly } from "./shown-views.ts";
 
@@ -10,10 +10,15 @@ export function canEdit(controller: EditorController, command: string, args?: Re
   return !isReadOnly(controller) && controller.can(command, args);
 }
 
-/** Runs a control's command, unless the text is read-only (it can become so while a menu or field is open). */
+/**
+ * Runs a control's command, unless the text is read-only (it can become so while a menu or field is open). Why an undo or
+ * redo did nothing shows beside the text, as after their keys; for other commands the control says it.
+ */
 export function runEdit(controller: EditorController, command: string, args?: Readonly<Record<string, unknown>>, options?: RunOptions): Result {
   if (isReadOnly(controller)) return fail("read_only", "The document is read-only here.");
-  return controller.run(command, args, options);
+  const result = controller.run(command, args, options);
+  if (!result.ok && (command === "undo" || command === "redo")) shownView(controller)?.tellRefused({ command, error: result.error });
+  return result;
 }
 
 /** Closes a popup that edits the text because the text became read-only. Focus that was in it goes to the text. */

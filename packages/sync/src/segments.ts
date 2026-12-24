@@ -387,8 +387,9 @@ export class SegmentedText {
    * join), right before that. There is a name on each side of a joined block's old boundary (see joined-text.ts),
    * so the new one comes before the old, and text someone types right after the old one at the same time after it.
    * The name of `owner`, the block that has the segment, stays with it: it can be what makes the segment its own.
+   * A marker that shows another block's text (`isShown`) is before that text, so the new boundary comes before it too.
    */
-  indexBefore(segment: Segment, offset: number, block: BlockId, owner: BlockId): number {
+  indexBefore(segment: Segment, offset: number, block: BlockId, owner: BlockId, isShown: (hold: Hold) => boolean = () => false): number {
     let at = this.indexIn(segment, offset);
     let before = 0;
     let firstName: number | undefined;
@@ -397,6 +398,7 @@ export class SegmentedText {
       if (unit.kind !== "end") before += sizeOf(unit);
       else if (before === offset) {
         if (unit.block === block) return at;
+        if (unit.holds !== undefined && isShown(unit.holds)) return firstName ?? at;
         firstName = unit.block === undefined || unit.block === owner ? undefined : (firstName ?? at);
         at++;
       }
@@ -456,9 +458,13 @@ export class SegmentedText {
    * `apply` for the editor's own edit, where nobody asks what became of each unit. A line that many others were joined
    * into has a marker for each, so an edit there takes over the units it leaves alone as they are.
    */
-  edit(delta: readonly DeltaOp[]): Pick<TextChange, "from" | "to"> {
+  edit(delta: readonly DeltaOp[]): Pick<TextChange, "from" | "to" | "consumed"> & { readonly built: readonly Segment[] } {
     const ops = joinedRetains(delta);
-    if (ops.some((op) => "retain" in op && op.attributes !== undefined)) return this.apply(delta);
+    const applied = (): ReturnType<SegmentedText["edit"]> => {
+      const { from, to, consumed, rebuilt } = this.apply(delta);
+      return { from, to, consumed, built: [...rebuilt.keys()] };
+    };
+    if (ops.some((op) => "retain" in op && op.attributes !== undefined)) return applied();
     const base = this.passOver(ops);
     const out: Segment[] = [];
     const built = new Set<Segment>();
@@ -551,7 +557,7 @@ export class SegmentedText {
         continue;
       }
       // Nothing has changed yet, and `apply` knows what becomes of the two halves of a character.
-      if (!("retain" in op ? pass(op.retain, true) : pass(op.delete, false))) return this.apply(delta);
+      if (!("retain" in op ? pass(op.retain, true) : pass(op.delete, false))) return applied();
     }
     keepRest();
     // The rest is unchanged, except that the first segment left joins an open one when it has no boundary.
@@ -561,7 +567,7 @@ export class SegmentedText {
     }
     close();
     this.replace(base, next, out, consumed, built);
-    return { from: base, to: base + out.length };
+    return { from: base, to: base + out.length, consumed, built: [...built] };
   }
 
   /** Applies a Y.Text delta (a change event's, or one about to be applied to the Y.Text). */
