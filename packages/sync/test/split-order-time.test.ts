@@ -67,9 +67,10 @@ describe("many split-off blocks in one shared text", () => {
 });
 
 // #195: each split or remove re-sorted and re-read the whole shared text, so these took quadratic
-// time (8,000 splits about 10 s, a batch of 8,000 removes about 6.6 s).
+// time (8,000 splits about 10 s, a batch of 8,000 removes about 6.6 s). split-order-growth.test.ts counts
+// that work; the times here cover what it can't count, such as the arrays Yjs moves.
 describe("splitting and removing many blocks of one shared text", () => {
-  const count = 3000;
+  const count = 1500;
 
   /** A binding whose one block `b0` has `count + 2` characters. */
   function longBlock(): { ydoc: Y.Doc; binding: YDocBinding } {

@@ -29,6 +29,7 @@
       .pane-name { margin: 0; font-size: 13px; font-weight: 600; color: var(--page-muted); }
       .pane molat-editor { display: block; background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 320px; }
       .pane molat-editor .molat-editor-surface { min-height: 296px; outline: none; }
+      .pane molat-suggestions-panel:not(:defined) { display: none; }
       .pane molat-editor:focus-within { border-color: var(--page-muted); }
     </style>
   </head>
@@ -60,8 +61,15 @@
         </div>
         <div class="pane-actions">
           <button type="button" id="stream-sample" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Stream sample answer</button>
-          <button type="button" id="download-epub" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Download EPUB</button>
-          <button type="button" id="download-odt" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Download ODT</button>
+          <ui-menu id="download-menu">
+            <ui-menu-trigger><button type="button" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Download</button></ui-menu-trigger>
+            <ui-menu-content class="molat-menu" aria-label="Download" side="bottom" align="start" side-offset="4" collision-padding="8">
+              <ui-menu-item value="docx">Word (.docx)</ui-menu-item>
+              <ui-menu-item value="pdf">PDF</ui-menu-item>
+              <ui-menu-item value="odt">OpenDocument (.odt)</ui-menu-item>
+              <ui-menu-item value="epub">E-book (.epub)</ui-menu-item>
+            </ui-menu-content>
+          </ui-menu>
           <button type="button" id="open-odt" class="molat-button" style="border: 1px solid var(--pane-border); padding-inline: 10px;">Open ODT</button>
           <input type="file" id="odt-file" accept=".odt,application/vnd.oasis.opendocument.text" aria-label="ODT file to open" hidden />
           <label class="read-only-toggle"><input type="checkbox" id="read-only-toggle" /> Read-only</label>
@@ -80,6 +88,8 @@
         <molat-math-popover></molat-math-popover>
         <molat-link-popover id="pane-a-links"></molat-link-popover>
         <molat-comment-popover id="pane-a-comments"></molat-comment-popover>
+        <molat-suggestion-card></molat-suggestion-card>
+        <molat-suggestions-panel aria-label="Suggestions"></molat-suggestions-panel>
         <molat-comment-panel id="pane-a-panel"></molat-comment-panel>
         <molat-chart-panel surface="pane-a"></molat-chart-panel>
       </section>
@@ -97,6 +107,8 @@
         <molat-math-popover></molat-math-popover>
         <molat-link-popover id="pane-b-links"></molat-link-popover>
         <molat-comment-popover id="pane-b-comments"></molat-comment-popover>
+        <molat-suggestion-card></molat-suggestion-card>
+        <molat-suggestions-panel aria-label="Suggestions"></molat-suggestions-panel>
         <molat-comment-panel id="pane-b-panel"></molat-comment-panel>
         <molat-chart-panel surface="pane-b"></molat-chart-panel>
       </section>

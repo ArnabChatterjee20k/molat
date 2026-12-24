@@ -5,9 +5,11 @@
 // is gone, because someone accepted or deleted it, the copy is all that is left of those words, and undoing the change
 // may not take it (#1120). The letters alone don't tell a copy: a word typed over another can share them.
 import type { AppliedOperation, CopiedText } from "./apply-operation.ts";
+import { peekBlock } from "./doc-index.ts";
+import type { DocView } from "./doc-index.ts";
 import { contentText } from "./inline.ts";
 import type { Block, BlockId } from "./model.ts";
-import { REPLAY_WORK_LIMIT, withReplayLimits } from "./rebase.ts";
+import { REPLAY_WORK_LIMIT, subtreeIds, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import type { Draft } from "./state.ts";
 import { TextOrigin } from "./text-origin.ts";
@@ -73,6 +75,26 @@ export function noteCopies(d: Draft, leaving: readonly LeavingText[], start: num
     }
     if (copies.length > 0) applied[i] = { ...applied[i]!, copies };
   }
+}
+
+/** Notes in the draft's ops from `start` on which blocks without text they put in, and what each is a copy of. */
+export function noteCopiedBlocks(d: Draft, copied: ReadonlyMap<BlockId, BlockId>, start: number): void {
+  const { applied } = d.run;
+  for (let i = start; copied.size > 0 && i < applied.length; i++) {
+    const { op } = applied[i]!;
+    if (op.type !== "insert_block") continue;
+    const copiedBlocks = new Map([...subtreeIds(op.block, new Set())].flatMap((id) => (copied.has(id) ? [[id, copied.get(id)!] as const] : [])));
+    if (copiedBlocks.size > 0) applied[i] = { ...applied[i]!, copiedBlocks };
+  }
+}
+
+/**
+ * The blocks without text that a step put in and that are the last there is of what it copied: the original is gone.
+ * One that the step took out itself, as it does the actor's own new blocks, comes back with the undo.
+ */
+export function lastBlockCopies(own: readonly ChainLink[], doc: DocView): ReadonlySet<BlockId> {
+  const comesBack = new Set(own.flatMap(({ applied: { op, removedIds } }) => (op.type === "remove_block" ? [op.blockId, ...(removedIds ?? [])] : [])));
+  return new Set(own.flatMap(({ applied: { copiedBlocks } }) => [...(copiedBlocks ?? [])].flatMap(([id, from]) => (peekBlock(doc, id) && !peekBlock(doc, from) && !comesBack.has(from) ? [id] : []))));
 }
 
 const ATOM = "\uFFFC";

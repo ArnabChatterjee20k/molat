@@ -2,7 +2,7 @@
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import type { MolatBlockMenu, MolatEditor, MolatFindBar, MolatLinkPopover, MolatMathPopover, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatTableMenu, MolatToolbar } from "@molat/elements";
-import { blockHash, contentText, createBlockId, createEditor, findBlock, textBlocks } from "@molat/engine";
+import { blockHash, contentText, createBlockId, createEditor, findBlock, findBlockSuggestions, findSuggestions, textBlocks } from "@molat/engine";
 import type { Actor, Block, BlockId, Doc, Editor, Point, Result } from "@molat/engine";
 import { startStreamSession, toMarkdown, type StreamPlace, type StreamSession } from "@molat/format";
 import type { InputMode } from "@molat/view";
@@ -10,10 +10,12 @@ import { caretAfter, endOfBlock } from "./agent-caret.ts";
 import { agentWordsAfterConversion, createAgentText } from "./agent-text.ts";
 import { mountActionMenu } from "./action-menu.ts";
 import { blocksToConvert, maxConversionChars, readConvertedBlock, suggestConversion, type ConvertedType } from "./block-conversion.ts";
+import { commandTargets, isSameText, maxCommandTargets, targetNow, textBlocksIn, type CommandTarget } from "./command-targets.ts";
+import { documentMarkdown, markdownFileName } from "./document-markdown.ts";
 import { maxDocumentFileBytes, readOpenedDocument } from "./opened-document.ts";
 import { createMemoryBackend } from "@molat/backend/memory";
 import { applyCheckEdits, checkLimits, kindLabels, parseCheckResult } from "./check-result.ts";
-import { startSuggestedReplacement, takeOutReplacement } from "./replace-stream.ts";
+import { startSuggestedReplacement, takeOutReplacement, type SuggestedReplacement } from "./replace-stream.ts";
 import { openKeptDraft, type SuggestionNote } from "./kept-draft.ts";
 import { truncateUnits } from "./plain-text.ts";
 import { learnSkill } from "./brand-voice.ts";
@@ -160,8 +162,27 @@ function chooseModel(isDemoOnly = false): WriterModel {
   return createProviderModel(providerField.value as ProviderChoice, apiKey, modelField.value.trim());
 }
 
+type Start = "brief" | "outline" | "document";
+const startChoices = [...document.querySelectorAll<HTMLInputElement>('input[name="start-from"]')];
+const chosenStart = (): Start => (startChoices.find((choice) => choice.checked)?.value ?? "brief") as Start;
+const isDemoModel = (): boolean => apiKey === "" || params.get("model") === "stub";
+
 function drawBadge(): void {
-  badge.textContent = apiKey === "" || params.get("model") === "stub" ? "Demo model" : `${providerField.value} (your key)`;
+  badge.textContent = isDemoModel() ? "Demo model" : `${providerField.value} (your key)`;
+  showDemoNote();
+}
+
+/** At the brief, before someone writes one for nothing. */
+function showDemoNote(): void {
+  byId("demo-note").hidden = !isDemoModel() || chosenStart() !== "brief";
+}
+
+/** What a run of the demo model writes that isn't from what the person asked for. */
+function demoNote(task: BlocksTask, model: WriterModel): string {
+  if (!model.isDemo) return "";
+  if (task.kind === "outline") return " The demo model only fills in your outline.";
+  const next = isDemoModel() ? " For text of your own, add a key under Model." : " Press Draft for text of your own.";
+  return task.kind === "draft" ? ` The demo model always writes this sample.${next}` : ` The demo model always adds this sample text.${next}`;
 }
 
 for (const choice of providerChoices) providerField.append(new Option(choice, choice));
@@ -171,6 +192,10 @@ byId<HTMLFormElement>("key-form").addEventListener("submit", (event) => {
   keyField.value = "";
   byId("key-state").textContent = apiKey === "" ? "No key: the demo model answers." : "Key set for this tab. It is kept in memory only.";
   drawBadge();
+});
+byId("add-key").addEventListener("click", () => {
+  document.querySelector<HTMLDetailsElement>("details.model")!.open = true;
+  keyField.focus();
 });
 byId("key-remove").addEventListener("click", () => {
   apiKey = "";
@@ -210,14 +235,29 @@ const removePartialButton = byId<HTMLButtonElement>("remove-partial");
 /** The session of a draft or continue that failed partway, whose text is still in the document. */
 let partialSession: StreamSession | null = null;
 
-function say(text: string): void {
-  statusLine.textContent = text;
+/** The suggestions the status line is about: it clears once they are all accepted or rejected. */
+let suggestionsInStatus: ReadonlySet<string> = new Set();
+function isAnyWaiting(suggestions: ReadonlySet<string>): boolean {
+  return findSuggestions(editor.doc).some(({ id }) => suggestions.has(id)) || findBlockSuggestions(editor.doc).some(({ suggestion }) => suggestions.has(suggestion));
 }
+function say(text: string, about: readonly string[] = []): void {
+  suggestionsInStatus = new Set(about);
+  // Accepted or rejected before there was anything to say about them.
+  statusLine.textContent = about.length > 0 && !isAnyWaiting(suggestionsInStatus) ? "" : text;
+}
+editor.subscribe((change) => {
+  if (change.docChanged && suggestionsInStatus.size > 0 && !isAnyWaiting(suggestionsInStatus)) say("");
+});
 
 // The toolbar has more rows in a narrow window. What scrolls into view stops below it.
 const toolbar = byId("toolbar");
 const toolbarHeight = (): number => toolbar.firstElementChild?.getBoundingClientRect().height ?? 0;
 new ResizeObserver(() => document.documentElement.style.setProperty("--toolbar-height", `${toolbarHeight()}px`)).observe(toolbar.parentElement!);
+
+// The commands and the status line stay at the bottom of the window. What scrolls into view stops above them.
+const commandBar = byId("command-bar");
+const commandBarHeight = (): number => commandBar.getBoundingClientRect().height;
+new ResizeObserver(() => document.documentElement.style.setProperty("--command-bar-height", `${commandBarHeight()}px`)).observe(commandBar);
 
 /** Scrolls to a place in the text that is off screen: on a phone, the buttons and the text they write in don't fit together. */
 function bringIntoView(place: Point): void {
@@ -226,7 +266,17 @@ function bringIntoView(place: Point): void {
   // Less than the window while a keyboard is up.
   const seen = window.visualViewport ?? { offsetTop: 0, height: window.innerHeight };
   const y = at.y - seen.offsetTop;
-  if (y < toolbarHeight() || y > seen.height * 0.75) window.scrollBy({ top: y - seen.height / 3, behavior: "instant" });
+  if (y < toolbarHeight() || y > Math.min(seen.height * 0.75, seen.height - commandBarHeight())) window.scrollBy({ top: y - seen.height / 3, behavior: "instant" });
+}
+
+/** Whether the person is still where they are now: not in a field outside the text since, and they haven't scrolled. */
+function watchForLeaving(): () => boolean {
+  // Below the text, and not in view all the time as the commands are.
+  const endOfText = (): number => element.getBoundingClientRect().bottom;
+  const [scroll, bottom] = [window.scrollY, endOfText()];
+  // Text growing above the window changes one of the two, a person's scroll both.
+  const hasScrolled = (): boolean => Math.abs(window.scrollY - scroll) > 1 && Math.abs(endOfText() - bottom) > 1;
+  return () => !hasScrolled() && !document.activeElement?.matches("input, textarea");
 }
 
 /** `place` is where the agent starts writing, when it writes in the text. */
@@ -242,7 +292,8 @@ function begin(label: string, run: ActiveRun, by: Actor, place: Point | null = n
   say(label);
 }
 
-function end(message: string): void {
+/** `about`: the suggestions the message asks to accept or reject. */
+function end(message: string, about: readonly string[] = []): void {
   active = null;
   writer = null;
   showAgentCaret(null);
@@ -251,7 +302,7 @@ function end(message: string): void {
   // Cancel hides itself when the run ends: focus goes back to the text instead of the page.
   if (document.activeElement === cancelButton) element.view?.focus();
   cancelButton.hidden = true;
-  if (!isDocumentReplaced) say(message);
+  if (!isDocumentReplaced) say(message, about);
   isDocumentReplaced = false;
 }
 
@@ -292,48 +343,81 @@ function placeToStart(at: StreamPlace): Point | null {
 /** A cancelled answer leaves the paragraphs the person changed, with their words in them. */
 const cancelledMessage = (session: StreamSession): string => (session.keptBlockIds.length > 0 ? "Cancelled. What you changed in the agent's text is still here." : "Cancelled.");
 
-async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "learn" }>, at: StreamPlace, mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
-  const actor = agentActor(model);
-  const on = skills.active();
-  const started = startStreamSession({ controller: editor, schema: editor.schema.spec, at, ...(mode === "direct" ? { actor } : { asSuggestion: { author: actor } }) });
-  if (!started.ok) return say(started.error.message);
-  const session = started.value;
-  const abort = new AbortController();
-  streamStatus.session = session;
-  // Cancel from the status element ends the model's stream too.
-  const stopWatching = session.subscribe(() => {
-    if (session.state === "cancelled") abort.abort();
-  });
-  const place = placeToStart(at);
-  begin(`${label}${skillNote(on)}`, { cancel: () => void session.cancel(), usesStatus: true }, actor, place);
-  if (place) bringIntoView(place);
-  let message = "";
-  try {
-    const result = await session.consume(model.run({ ...task, skills: on }, abort.signal), abort.signal);
-    if (session.state === "cancelled" || abort.signal.aborted) message = cancelledMessage(session);
-    else if (result.ok) message = `${mode === "direct" ? "Done." : "Suggested. Accept or reject it in the panel."}${skillNote(on)}`;
-    else {
-      message = result.error.message;
-      // What arrived before the failure is still in the document: offer to take it out.
-      if (session.blockIds.length > 0) {
-        partialSession = session;
-        message += " What the agent wrote so far is still in the document.";
-      }
-    }
-  } catch (error) {
-    message = session.state === "cancelled" ? cancelledMessage(session) : messageForFailure(error, abort.signal.aborted);
-  } finally {
-    stopWatching();
-    end(message);
-    removePartialButton.hidden = partialSession === null;
-  }
+type BlocksTask = Exclude<WriterTask, { kind: "learn" }>;
+interface BlocksToWrite {
+  readonly task: BlocksTask;
+  readonly at: StreamPlace;
 }
 
-type Start = "brief" | "outline" | "document";
-const startChoices = [...document.querySelectorAll<HTMLInputElement>('input[name="start-from"]')];
-const chosenStart = (): Start => (startChoices.find((choice) => choice.checked)?.value ?? "brief") as Start;
+/** What a stopped run leaves behind: the suggestions it had finished. */
+const finishedBefore = (count: number): string => (count === 0 ? "" : count === 1 ? " The suggestion made before that is still here." : ` The ${count} suggestions made before that are still here.`);
+/** The label of a run, with how far it is when it has several paragraphs to go through. */
+const progressLabel = (label: string, index: number, count: number): string => (count === 1 ? label : `${label} (${index + 1} of ${count})`);
+
+/** Writes an answer for each of `parts`, one after the other. A part that is a function is asked for at its turn, and left out when it gives null. */
+async function streamBlocks(label: string, parts: readonly (BlocksToWrite | (() => BlocksToWrite | null))[], mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
+  const actor = agentActor(model);
+  const on = skills.active();
+  const abort = new AbortController();
+  const made: string[] = [];
+  let session: StreamSession | null = null;
+  let message = "";
+  let note = "";
+  for (const [index, part] of parts.entries()) {
+    const current = typeof part === "function" ? part() : part;
+    if (!current) continue;
+    const { task, at } = current;
+    const started = startStreamSession({ controller: editor, schema: editor.schema.spec, at, ...(mode === "direct" ? { actor } : { asSuggestion: { author: actor } }) });
+    if (!started.ok) {
+      message = started.error.message;
+      break;
+    }
+    const writing = (session = started.value);
+    note = demoNote(task, model);
+    const place = placeToStart(at);
+    const saying = `${progressLabel(label, index, parts.length)}${skillNote(on)}`;
+    if (active) {
+      say(saying);
+      showAgentCaret(place);
+    } else {
+      begin(saying, { cancel: () => void session?.cancel(), usesStatus: true }, actor, place);
+      if (place) bringIntoView(place);
+    }
+    streamStatus.session = writing;
+    // Cancel from the status element ends the model's stream too.
+    const stopWatching = writing.subscribe(() => {
+      if (writing.state === "cancelled") abort.abort();
+    });
+    try {
+      const result = await writing.consume(model.run({ ...task, skills: on }, abort.signal), abort.signal);
+      if (writing.state === "cancelled" || abort.signal.aborted) message = cancelledMessage(writing);
+      else if (!result.ok) {
+        message = result.error.message;
+        // What arrived before the failure is still in the document: offer to take it out.
+        if (writing.blockIds.length > 0) {
+          partialSession = writing;
+          message += " What the agent wrote so far is still in the document.";
+        }
+      }
+    } catch (error) {
+      message = writing.state === "cancelled" ? cancelledMessage(writing) : messageForFailure(error, abort.signal.aborted);
+    } finally {
+      stopWatching();
+    }
+    if (message !== "") break;
+    const suggestion = writing.blockIds.map((id) => findBlock(editor.doc, id)?.suggestion?.suggestion).find((id) => id !== undefined);
+    if (suggestion !== undefined) made.push(suggestion);
+  }
+  if (message !== "") message += finishedBefore(made.length);
+  else if (!session) message = "The text changed before the agent got to it. Run the command again.";
+  else message = `${mode === "direct" ? "Done." : made.length > 1 ? `Suggested after ${made.length} paragraphs. Accept or reject them in the panel.` : "Suggested. Accept or reject it in the panel."}${note}${skillNote(on)}`;
+  end(message, made);
+  removePartialButton.hidden = partialSession === null;
+}
+
 function showStart(): void {
   for (const part of document.querySelectorAll<HTMLElement>("[data-start]")) part.hidden = !part.dataset.start!.split(" ").includes(chosenStart());
+  showDemoNote();
 }
 for (const choice of startChoices) choice.addEventListener("change", showStart);
 // The browser may bring back an earlier choice after a reload.
@@ -345,102 +429,139 @@ function draft(): void {
   const text = (isOutline ? outlineField : briefField).value.trim();
   if (text === "") return say(isOutline ? "Write an outline first." : "Write a brief first.");
   const first = editor.doc.blocks[0];
-  void streamBlocks("Drafting…", isOutline ? { kind: "outline", outline: text } : { kind: "draft", brief: text }, first ? { after: first.id } : "caret", "direct");
+  void streamBlocks("Drafting…", [{ task: isOutline ? { kind: "outline", outline: text } : { kind: "draft", brief: text }, at: first ? { after: first.id } : "caret" }], "direct");
 }
 
-// ---- Commands on the selection or the block with the caret.
+// ---- Commands on the selected paragraphs or the block with the caret.
 
-interface CommandTarget {
-  readonly blockId: BlockId;
-  readonly from: number;
-  readonly to: number;
-  readonly text: string;
-}
-
-/** The words the person means: the selected words in one block, else the whole block the caret is in. */
-function commandTarget(): CommandTarget | null {
-  const selection = editor.selection;
-  let blockId: BlockId | undefined;
-  let range: { from: number; to: number } | null = null;
-  if (selection.kind === "text") {
-    blockId = selection.head.blockId;
-    if (selection.anchor.blockId === blockId && selection.anchor.offset !== selection.head.offset) {
-      range = { from: Math.min(selection.anchor.offset, selection.head.offset), to: Math.max(selection.anchor.offset, selection.head.offset) };
-    }
-  } else blockId = selection.blockIds[0];
-  const block = blockId === undefined ? undefined : findBlock(editor.doc, blockId);
-  if (!block?.content) return null;
-  const full = contentText(block.content);
-  const { from, to } = range ?? { from: 0, to: full.length };
-  const text = full.slice(from, to);
-  return text.trim() === "" ? null : { blockId: block.id, from, to, text };
-}
-
-function targetOrSay(): CommandTarget | null {
-  const target = commandTarget();
-  if (!target) say("Put the caret in a paragraph with text, or select some words.");
-  return target;
+function targetsOrSay(): readonly CommandTarget[] | null {
+  const targets = commandTargets(editor.doc, editor.selection);
+  if (targets.length > 0) return targets;
+  say("Put the caret in a paragraph with text, or select some words.");
+  return null;
 }
 
 async function runCommand(command: WriterCommand): Promise<void> {
   if (active) return;
-  const target = targetOrSay();
-  if (!target) return;
-  const task = { kind: "command", command, text: target.text } as const;
-  if (command === "continue") return streamBlocks("Continuing…", task, { after: target.blockId }, "direct");
-  if (command === "expand") return streamBlocks("Expanding…", task, { after: target.blockId }, "suggested");
-  return command === "rewrite" ? replaceWords(target, task, "Rewriting…", "Rewrite") : replaceWords(target, task, "Shortening…", "Shorter");
+  const targets = targetsOrSay();
+  if (!targets) return;
+  const taskFor = (text: string) => ({ kind: "command", command, text }) as const;
+  if (command === "continue") {
+    // It goes on from where the selection ends.
+    const { blockId, text } = targets.at(-1)!;
+    return streamBlocks("Continuing…", [{ task: taskFor(text), at: { after: blockId } }], "direct");
+  }
+  if (targets.length > maxCommandTargets) return sayTooMany();
+  if (command === "expand") {
+    return streamBlocks("Expanding…", targets.map((target) => () => {
+      const now = targetNow(editor.doc, target);
+      return now && { task: taskFor(now.text), at: { after: now.blockId } };
+    }), "suggested");
+  }
+  if (command === "rewrite") return replaceWords(targets, taskFor, { label: "Rewriting…", what: "Rewrite", unchanged: "The agent found nothing to rewrite. Your text is as it was." });
+  return replaceWords(targets, taskFor, { label: "Shortening…", what: "Shorter", unchanged: "The agent found nothing to shorten. Your text is as it was." });
 }
+
+const sayTooMany = (): void => say(`That is more than ${maxCommandTargets} paragraphs. Select fewer.`);
 
 async function changeTone(tone: Tone): Promise<void> {
   if (active) return;
-  const target = targetOrSay();
-  if (target) return replaceWords(target, { kind: "tone", tone, text: target.text }, "Changing the tone…", `A more ${tone} tone`);
+  const targets = targetsOrSay();
+  if (!targets) return;
+  if (targets.length > maxCommandTargets) return sayTooMany();
+  return replaceWords(targets, (text) => ({ kind: "tone", tone, text }), { label: "Changing the tone…", what: `A more ${tone} tone`, unchanged: `The agent found nothing to make more ${tone}. Your text is as it was.` });
 }
 
 /** The note on a suggestion the person asked for. */
 const askedFor = (what: string, on: readonly Skill[]): SuggestionNote => ({ reason: `${what}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) });
 
-/** Suggests what the model answers in place of the target's words, as it arrives. */
-async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { kind: "command" | "tone" }>, label: string, what: string): Promise<void> {
+interface ReplacementWords {
+  /** What the status line says while it runs. */
+  readonly label: string;
+  /** Names the change on the suggestion's card. */
+  readonly what: string;
+  /** What the status line says when every answer is the text it was for. */
+  readonly unchanged: string;
+}
+
+/** Suggests what the model answers in place of each target's words, as it arrives, one target after the other. */
+async function replaceWords(targets: readonly CommandTarget[], taskFor: (text: string) => Extract<WriterTask, { kind: "command" | "tone" }>, { label, what, unchanged }: ReplacementWords): Promise<void> {
   const model = chooseModel();
   const actor = agentActor(model);
   const on = skills.active();
-  const started = startSuggestedReplacement(editor, target, actor);
-  if (!started.ok) return say(started.error.message);
-  const replacement = started.value;
-  const isWritten = kept.startWriting(replacement.suggestion);
+  const isStillHere = watchForLeaving();
   const abort = new AbortController();
-  begin(`${label}${skillNote(on)}`, { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false }, actor, { blockId: target.blockId, offset: target.to });
-  let message = "";
-  try {
-    for await (const piece of model.run({ ...task, skills: on }, abort.signal)) {
-      if (abort.signal.aborted) break;
-      const pushed = replacement.push(piece);
-      if (!pushed.ok) {
-        replacement.cancel();
-        message = pushed.error.message;
-        break;
+  let writing: SuggestedReplacement | null = null;
+  begin(`${progressLabel(label, 0, targets.length)}${skillNote(on)}`, { cancel: () => (abort.abort(), void writing?.cancel()), usesStatus: false }, actor, { blockId: targets[0]!.blockId, offset: targets[0]!.to });
+  const made: string[] = [];
+  let same = 0;
+  /** Why the last paragraph that was left out was. */
+  let problem = "";
+  let failure = "";
+  for (const [index, asked] of targets.entries()) {
+    const target = targetNow(editor.doc, asked);
+    if (!target) {
+      problem = "The text changed before the agent got to it.";
+      continue;
+    }
+    const started = startSuggestedReplacement(editor, target, actor);
+    if (!started.ok) {
+      problem = started.error.message;
+      continue;
+    }
+    const replacement = (writing = started.value);
+    const isWritten = kept.startWriting(replacement.suggestion);
+    if (index > 0) {
+      say(`${progressLabel(label, index, targets.length)}${skillNote(on)}`);
+      showAgentCaret({ blockId: target.blockId, offset: target.to });
+    }
+    try {
+      let answer = "";
+      let refused = "";
+      for await (const piece of model.run({ ...taskFor(target.text), skills: on }, abort.signal)) {
+        if (abort.signal.aborted) break;
+        const pushed = replacement.push(piece);
+        if (!pushed.ok) {
+          replacement.cancel();
+          refused = pushed.error.message;
+          break;
+        }
+        answer += piece;
       }
+      if (abort.signal.aborted) failure = "Cancelled.";
+      else if (refused !== "") problem = refused;
+      else {
+        const finished = replacement.finish();
+        if (!finished.ok) problem = finished.error.message;
+        else if (isSameText(answer, target.text)) {
+          replacement.cancel();
+          same++;
+        } else {
+          await saveNote(replacement.suggestion, askedFor(what, on)).catch(() => undefined);
+          made.push(replacement.suggestion);
+        }
+      }
+    } catch (error) {
+      replacement.cancel();
+      failure = messageForFailure(error, abort.signal.aborted);
+    } finally {
+      isWritten();
+      writing = null;
     }
-    if (abort.signal.aborted) message = "Cancelled.";
-    else if (message === "") {
-      const finished = replacement.finish();
-      if (finished.ok) {
-        await saveNote(replacement.suggestion, askedFor(what, on)).catch(() => undefined);
-        message = "Suggested. Accept or reject it on the card.";
-        // Only now: Cancel is by the buttons. The card shows only while the caret is still in that text.
-        const { selection } = editor;
-        if (selection.kind === "text" && selection.head.blockId === target.blockId) bringIntoView(selection.head);
-      } else message = finished.error.message;
-    }
-  } catch (error) {
-    replacement.cancel();
-    message = messageForFailure(error, abort.signal.aborted);
-  } finally {
-    isWritten();
-    end(message);
+    if (abort.signal.aborted && failure === "") failure = "Cancelled.";
+    if (failure !== "") break;
   }
+  if (failure !== "") return end(`${failure}${finishedBefore(made.length)}`, made);
+  if (made.length === 0) return end(same > 0 && problem === "" ? unchanged : problem);
+  if (targets.length === 1) {
+    // Only now: Cancel is by the buttons. The card shows only while the caret is still in that text.
+    const { selection } = editor;
+    if (selection.kind === "text" && selection.head.blockId === targets[0]!.blockId && isStillHere()) bringIntoView(selection.head);
+    return end("Suggested. Accept or reject it on the card.", made);
+  }
+  const left = targets.length - made.length - same;
+  const others = [...(same > 0 ? [`${same} had nothing to change`] : []), ...(left > 0 ? [`${left} left out: ${problem.charAt(0).toLowerCase()}${problem.slice(1).replace(/\.$/, "")}`] : [])];
+  end(`Suggested in ${made.length} of ${targets.length} paragraphs${others.length > 0 ? ` (${others.join("; ")})` : ""}. Accept or reject in the panel.`, made);
 }
 
 /** Suggests a list or a table in place of the blocks the selection is in, once the whole answer is there: half a table reads as nothing. */
@@ -464,6 +585,7 @@ async function turnInto(to: ConvertedType): Promise<void> {
   const abort = new AbortController();
   begin(`Turning it into a ${to}…${skillNote(on)}`, { cancel: () => abort.abort(), usesStatus: false }, actor, placeToStart({ after: target.value.blockIds.at(-1)! }));
   let message = "";
+  let made: string[] = [];
   try {
     const answer = await collectAnswer(model.run({ kind: "convert", to, markdown: target.value.markdown, skills: on }, abort.signal), maxConversionChars);
     if (abort.signal.aborted) message = "Cancelled.";
@@ -472,12 +594,13 @@ async function turnInto(to: ConvertedType): Promise<void> {
       const suggested = block.ok ? suggestConversion(editor, target.value, block.value, actor) : block;
       if (suggested.ok) creditConversion(target.value.blockIds, suggested.value);
       if (suggested.ok) await saveNote(suggested.value, askedFor(to === "list" ? "A list" : "A table", on)).catch(() => undefined);
+      if (suggested.ok) made = [suggested.value];
       message = suggested.ok ? "Suggested. Accept or reject it in the panel." : suggested.error.message;
     }
   } catch (error) {
     message = messageForFailure(error, abort.signal.aborted);
   } finally {
-    end(message);
+    end(message, made);
   }
 }
 
@@ -488,17 +611,10 @@ const scopeNames: Record<CheckScope, string> = { document: "the document", selec
 
 /** The text blocks the selection covers; none when it is only a caret. */
 function selectedTextBlocks(): readonly Block[] {
-  const selection = editor.selection;
+  const { selection } = editor;
   if (selection.kind !== "text") return [];
   const { anchor, head } = selection;
-  if (anchor.blockId === head.blockId) {
-    const only = anchor.offset === head.offset ? undefined : findBlock(editor.doc, head.blockId);
-    return only?.content ? [only] : [];
-  }
-  const all = [...textBlocks(editor.doc)];
-  const first = all.findIndex((block) => block.id === anchor.blockId);
-  const last = all.findIndex((block) => block.id === head.blockId);
-  return first === -1 || last === -1 ? [] : all.slice(Math.min(first, last), Math.max(first, last) + 1);
+  return anchor.blockId === head.blockId && anchor.offset === head.offset ? [] : textBlocksIn(editor.doc, selection);
 }
 
 /** The text blocks with words of the agent in them. */
@@ -527,6 +643,7 @@ async function runCheck(asked?: CheckScope): Promise<void> {
   const abort = new AbortController();
   begin(`Checking ${scopeNames[scope]}…${skillNote(on)}`, { cancel: () => abort.abort(), usesStatus: false }, actor);
   let message = "";
+  let made: readonly string[] = [];
   try {
     const answer = await collectAnswer(model.run({ kind: "check", markdown, skills: on }, abort.signal), checkLimits.maxChars);
     if (abort.signal.aborted) message = "Cancelled.";
@@ -545,13 +662,14 @@ async function runCheck(asked?: CheckScope): Promise<void> {
         const ownWords = outcome.skipped.filter(({ why }) => why === "not_asked").length;
         const skipped = outcome.skipped.length - ownWords + parsed.value.dropped;
         const count = outcome.applied.length;
+        made = outcome.applied.map(({ suggestion }) => suggestion);
         message = `Checked ${scopeNames[scope]}: ${count} suggestion${count === 1 ? "" : "s"}${ownWords > 0 ? `, ${ownWords} about your own words left out` : ""}${skipped > 0 ? `, ${skipped} skipped (the words were not found once, or the text changed)` : ""}.${skillNote(on)}`;
       }
     }
   } catch (error) {
     message = messageForFailure(error, abort.signal.aborted);
   } finally {
-    end(message);
+    end(message, made);
   }
 }
 
@@ -611,12 +729,30 @@ async function openDocument(file: File): Promise<void> {
   if (result.ok) element.view?.focus();
   say(result.ok ? `Opened ${truncateUnits(file.name, 80)}. Undo brings your earlier text back.` : result.error.message);
 }
+async function copyMarkdown(): Promise<void> {
+  const { markdown, note } = documentMarkdown(editor.doc);
+  try {
+    await navigator.clipboard.writeText(markdown);
+    say(`Copied as Markdown.${note}`);
+  } catch {
+    say("The browser didn't let the page copy. Use Download Markdown instead.");
+  }
+}
+function downloadMarkdown(): void {
+  const { markdown, note } = documentMarkdown(editor.doc);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown" }));
+  link.download = markdownFileName(editor.doc);
+  link.click();
+  URL.revokeObjectURL(link.href);
+  say(`Downloaded ${link.download}.${note}`);
+}
 byId("draft").addEventListener("click", draft);
 // The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
 byId("try-it").addEventListener("click", () => {
   if (active) return;
   const first = editor.doc.blocks[0];
-  void streamBlocks("Drafting with the demo model…", { kind: "draft", brief: tryItBrief }, first ? { after: first.id } : "caret", "direct", chooseModel(true));
+  void streamBlocks("Drafting with the demo model…", [{ task: { kind: "draft", brief: tryItBrief }, at: first ? { after: first.id } : "caret" }], "direct", chooseModel(true));
 });
 for (const field of [briefField, outlineField]) {
   field.addEventListener("keydown", (event) => {
@@ -634,6 +770,7 @@ mountActionMenu(byId("tone-menu"), (value) => {
   if (tone) void changeTone(tone);
 }, focusText);
 mountActionMenu(byId("convert-menu"), (value) => void turnInto(value === "table" ? "table" : "list"), focusText);
+mountActionMenu(byId("export-menu"), (value) => (value === "copy" ? void copyMarkdown() : downloadMarkdown()), focusText);
 mountActionMenu(byId("check-menu"), (value) => {
   const scope = (Object.keys(scopeNames) as CheckScope[]).find((known) => known === value);
   if (scope) void runCheck(scope);

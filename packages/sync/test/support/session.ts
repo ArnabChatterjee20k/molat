@@ -1,7 +1,7 @@
 // People editing one document of paragraphs, each with an editor on their own copy, with undo.
 import { expect } from "vitest";
 import * as Y from "yjs";
-import { createEditor, type Block, type Editor, type Operation } from "@molat/engine";
+import { createEditor, type Block, type Doc, type Editor, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../../src/index.ts";
 
 export const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: text === "" ? [] : [{ text }] });
@@ -18,17 +18,19 @@ export interface Person {
 
 export class Session {
   readonly people: readonly Person[];
+  readonly #options: { readonly showsHeldText?: boolean };
 
-  constructor(count: number, blocks: readonly Block[]) {
+  constructor(count: number, blocks: readonly Block[], options: { readonly showsHeldText?: boolean; readonly textCapacity?: number } = {}) {
+    this.#options = options;
     const first = new Y.Doc();
     first.clientID = 100;
-    bindYDoc(first, { onRemoteTransaction: () => {} }).applyOperations(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
+    bindYDoc(first, { ...options, onRemoteTransaction: () => {} }).applyOperations(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
     this.people = Array.from({ length: count }, (_, n) => {
       const ydoc = new Y.Doc();
       ydoc.clientID = n + 1;
       Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(first));
-      const editor = createEditor({ doc: readDoc(ydoc), actor: { kind: "user", id: `person ${n}` } });
-      bindEditor(ydoc, editor);
+      const editor = createEditor({ doc: this.read(ydoc), actor: { kind: "user", id: `person ${n}` } });
+      bindEditor(ydoc, editor, options);
       return { ydoc, editor, inbox: new Map() };
     });
     this.people.forEach(({ ydoc }, from) =>
@@ -37,6 +39,11 @@ export class Session {
         this.people.forEach(({ inbox }, to) => to !== from && inbox.set(from, [...(inbox.get(from) ?? []), update]));
       }),
     );
+  }
+
+  /** What everyone's copy of a document shows. */
+  read(ydoc: Y.Doc): Doc {
+    return readDoc(ydoc, undefined, this.#options);
   }
 
   blocks(person: number): readonly Block[] {
@@ -67,21 +74,32 @@ export class Session {
     if (waiting.length > 0) Y.applyUpdate(this.people[person]!.ydoc, waiting[pick % waiting.length]!.shift()!, "peer");
   }
 
+  /** Delivers any one update that waits, before those it may depend on. Now and then one again that has arrived. */
+  deliverOutOfOrder(person: number, pick: number): void {
+    const { ydoc, inbox } = this.people[person]!;
+    const waiting = [...inbox.values()].filter((updates) => updates.length > 0);
+    const from = waiting[pick % waiting.length];
+    if (from === undefined) return;
+    const at = (pick >> 2) % from.length;
+    Y.applyUpdate(ydoc, from[at]!, "peer");
+    if (pick % 5 > 0) from.splice(at, 1);
+  }
+
   /** Delivers everything; every editor, every `readDoc` and a new editor must then show the same. */
   sync(pick: () => number = () => 0): void {
     const waiting = () => this.people.map((_, n) => n).filter((n) => [...this.people[n]!.inbox.values()].some((updates) => updates.length > 0));
     for (let people = waiting(); people.length > 0; people = waiting()) this.deliver(people[pick() % people.length]!, pick());
     const [{ ydoc, editor }] = this.people as [Person];
     for (const person of this.people) {
-      expect(readDoc(person.ydoc)).toEqual(readDoc(ydoc));
-      expect(shown(person.editor.doc.blocks)).toEqual(shown(readDoc(ydoc).blocks));
+      expect(this.read(person.ydoc)).toEqual(this.read(ydoc));
+      expect(shown(person.editor.doc.blocks)).toEqual(shown(this.read(ydoc).blocks));
     }
     const before = Y.encodeStateVector(ydoc);
     const opened = new Y.Doc();
     Y.applyUpdate(opened, Y.encodeStateAsUpdate(ydoc));
-    bindYDoc(opened, { onRemoteTransaction: () => expect.unreachable("opening shows something else") });
+    bindYDoc(opened, { ...this.#options, onRemoteTransaction: () => expect.unreachable("opening shows something else") });
     // Watching writes nothing.
     expect(Y.encodeStateVector(opened)).toEqual(before);
-    expect(readDoc(opened).blocks.length).toBe(editor.doc.blocks.length);
+    expect(this.read(opened).blocks.length).toBe(editor.doc.blocks.length);
   }
 }

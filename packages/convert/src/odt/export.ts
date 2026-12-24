@@ -2,7 +2,7 @@
 import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, tableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
+import { imageAlign, isTextRun, tableGrid, textFormOf, withContentsWritten, withSuggestionsResolved } from "@molat/engine";
 import { mathAsCode, mathBlockAsCode } from "@molat/engine/math";
 import { chartForDocx, chartTitle, maxCharts } from "../docx/chart.ts";
 import { chartPictureName, emuPerPixel, highlightNames } from "../docx/conventions.ts";
@@ -11,7 +11,7 @@ import { checkExportSize } from "../export-size.ts";
 import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
-import { columnTwips, headingLevel, inlineText, isHardBreak, pictureExtent, pictureSize } from "../writing.ts";
+import { columnTwips, headingLevel, inlineText, isHardBreak, pictureExtent, pictureName, pictureSize } from "../writing.ts";
 import { el, escapeText } from "../xml.ts";
 import { codeBlockStyleName, defaultHighlightHex, listStyleNames, odtMime, quoteSectionName, taskGlyphs, type ListKind } from "./conventions.ts";
 import { boldProps, contentXml, encodedStyleName, imageDescription, italicProps, manifestXml, styleNames, stylesXml } from "./parts.ts";
@@ -19,7 +19,7 @@ import { boldProps, contentXml, encodedStyleName, imageDescription, italicProps,
 export interface OdtExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only. An image that is not loaded is
-   * written as a picture linked to its `src` if that is an http(s) URL, and left out otherwise. Sources that fail
+   * written as a picture linked to its `src` if that is an http(s) URL, and as its alt text otherwise. Sources that fail
    * `isSafeImageUrl` are never loaded or linked, except `data:` ones, which are only ever embedded.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
@@ -34,6 +34,8 @@ interface ExportContext {
   readonly media: Map<string, ImageBytes>;
   /** What each image source is written as: a path in the package or a web address. */
   readonly images: Map<string, { readonly href: string; readonly pixelSize: { width: number; height: number } | null }>;
+  /** The image each caption's paragraph belongs to. */
+  readonly captioned: ReadonlyMap<Block, Block>;
   readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
   /** Automatic styles, by the XML after their name; the value is the name. */
   readonly automaticStyles: Map<string, string>;
@@ -72,10 +74,14 @@ export async function exportOdt(input: Doc, options: OdtExportOptions = {}): Pro
   checkExportSize(input.blocks);
   // A chart that follows a table is written with the table's data as it is now.
   const doc = withContentsWritten(resolveChartSources(withSuggestionsResolved(input, options.suggestions ?? "original")));
-  const blocks = withCaptionParagraphs(withNestingCapped(doc.blocks));
+  const captioned = new Map<Block, Block>();
+  const blocks = withCaptionParagraphs(withNestingCapped(doc.blocks), (made, from) => {
+    if (from.type === "image") captioned.set(made, from);
+  });
   const ctx: ExportContext = {
     media: new Map(),
     images: new Map(),
+    captioned,
     customBlocks: new Map((options.blocks ?? []).map((block) => [block.type, block])),
     automaticStyles: new Map(),
     codeBlockStyles: new Set(),
@@ -235,10 +241,17 @@ function pictureXml(href: string, name: string, size: { width: number; height: n
   );
 }
 
-function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
+/** Where an image and its caption stand: as the image says, or else as what is around it. */
+const placeOfImage = (image: Block, around: Placement): Placement => ({ ...around, align: imageAlign(image.attrs) ?? around.align });
+
+function imageXml(block: Block, around: Placement, ctx: ExportContext): string {
+  const place = placeOfImage(block, around);
   const { src, alt } = block.attrs ?? {};
   const image = typeof src === "string" ? ctx.images.get(src) : undefined;
-  if (!image) return "";
+  if (!image) {
+    const name = pictureName(block);
+    return name && paragraphXml([{ text: name }], place, ctx);
+  }
   const picture = pictureXml(image.href, `Picture ${++ctx.pictureCount}`, pictureSize(block, image.pixelSize), typeof alt === "string" ? alt : "");
   return paragraphElement("text:p", { "text:style-name": paragraphStyle(place, ctx) }, picture, ctx);
 }
@@ -283,7 +296,8 @@ function blockPieces(block: Block, place: Placement, ctx: ExportContext): Piece[
     default: {
       const definition = ctx.customBlocks.get(block.type);
       const content = (definition ? textFormOf(definition, block) : null) ?? block.content;
-      if (content) return inItem(paragraphXml(content, place, ctx));
+      const image = ctx.captioned.get(block);
+      if (content) return inItem(paragraphXml(content, image ? placeOfImage(image, place) : place, ctx));
       // Unknown types keep their children's text.
       return piecesOf(block.children ?? [], place, ctx);
     }

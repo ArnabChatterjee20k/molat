@@ -24,9 +24,13 @@ const boldList = () => list("list", line("a", "0123", true), line("b", "4567"));
 const listAndCode = [list("l", line("x", "A")), code("c", "B")];
 
 const names: Readonly<Record<string, string>> = { bullet_list: "list", list_item: "item", code_block: "code" };
-/** The document in one line, with struck text in brackets. */
+/** The document in one line, with struck text in brackets, and a rule as - and other blocks without text as P. */
 const shown = (blocks: readonly Block[]): string =>
   blocks.map((block) => {
+    if (!block.content && !block.children) {
+      const sign = block.type === "horizontal_rule" ? "-" : "P";
+      return block.suggestion?.kind === "remove" ? `[${sign}]` : sign;
+    }
     if (block.children) return `${names[block.type]}(${shown(block.children)})`;
     const text = (block.content ?? []).map((inline) => (inline.marks?.some(({ type }) => type === "deletion") ? `[${contentText([inline])}]` : contentText([inline]))).join("");
     return block.type === "code_block" ? `code(${text})` : text || "_";
@@ -71,6 +75,10 @@ class Session {
     const result = runCommand(selected, command, args, who, { time: (this.time += 5000), ...(how === "suggests" ? { suggesting: createSuggestionMode(who, null) } : {}) });
     if (result.ok) this.share(who, result.value);
     return result.ok;
+  }
+
+  apply(who: Actor, ops: readonly Operation[]): void {
+    this.share(who, must(applyTransaction(this.state(who), { ops, actor: who }, { time: (this.time += 5000) })));
   }
 
   /** Accepts or rejects every suggestion, or with `only` one of them. */
@@ -298,6 +306,97 @@ describe.each(ways)("undoing a suggested change that copied text (%s, %s)", (...
   });
 });
 
+const blocksWithoutText: Readonly<Record<string, Omit<Block, "id">>> = {
+  "a picture": { type: "image", attrs: { src: "https://example.com/a.png" } },
+  "a rule": { type: "horizontal_rule" },
+  "an equation": { type: "math_block", attrs: { tex: "x^2" } },
+  "a file": { type: "file_download", attrs: { src: "https://example.com/a.zip", name: "a.zip" } },
+  "a video": { type: "video_player", attrs: { src: "https://example.com/a.mp4" } },
+  "a table of contents": { type: "table_of_contents" },
+  "a picture in a quote": { type: "blockquote", children: [{ id: "inner", type: "image", attrs: { src: "https://example.com/a.png" } }] },
+};
+const blockCases = ways.flatMap((way) => Object.keys(blocksWithoutText).map((name) => [name, ...way] as const));
+
+describe.each(blockCases)("undoing a suggested drag of %s (%s, %s)", (name, ...way) => {
+  const { type } = blocksWithoutText[name]!;
+  /** How many there are, not counting one struck for removal. */
+  const count = (session: Session) => {
+    const typesIn = (blocks: readonly Block[]): string[] => blocks.flatMap((block) => (block.suggestion?.kind === "remove" ? [] : [block.type, ...typesIn(block.children ?? [])]));
+    return typesIn(session.state().doc.blocks).filter((one) => one === type).length;
+  };
+  const dragged = () => {
+    const session = new Session(way, line("a", "0123"), { id: "p", ...blocksWithoutText[name]! }, line("b", "4567"), line("c", "89"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 0]), head: session.at([1, 4]), to: session.at([2, 1]) });
+    expect(count(session)).toBe(1);
+    return session;
+  };
+
+  it("leaves it where it went once the drag was accepted", () => {
+    const session = dragged();
+    session.resolve(ben, "acceptSuggestions");
+    const before = session.shown;
+    session.replay(ann, "undo");
+    expect(count(session)).toBe(1);
+    expect(session.shown.replace(/[^0-9P]/g, "")).toBe(before.replace(/[^0-9P]/g, ""));
+  });
+
+  it("leaves it once the drag was undone, made again and accepted", () => {
+    const session = dragged();
+    session.replay(ann, "undo");
+    session.replay(ann, "redo");
+    session.resolve(ben, "acceptSuggestions");
+    session.replay(ann, "undo");
+    expect(count(session)).toBe(1);
+  });
+
+  it("takes the copy out while the original is there, or is there again", () => {
+    const session = dragged();
+    session.resolve(ben, "acceptSuggestions");
+    session.replay(ben, "undo");
+    expect(session.replay(ann, "undo")).toBe("done");
+    expect(count(session)).toBe(1);
+    expect(session.state().doc.blocks.map(({ id }) => id)).toEqual(["a", "p", "b", "c"]);
+    expect(session.state().doc.blocks[1]!.suggestion).toBeUndefined();
+  });
+});
+
+describe.each(ways)("undoing a suggested drag of the actor's own new blocks, or of several (%s, %s)", (...way) => {
+  const picture = (id: string): Block => ({ id, type: "image", attrs: { src: `https://example.com/${id}.png` } });
+  const quote = (id: string, ...children: Block[]): Block => ({ id, type: "blockquote", children });
+
+  it.each(["typed", "accepted"] as const)("takes the copy out when the undo itself puts the original back (%s)", (since) => {
+    const session = new Session(way, line("a", "0123"), line("c", "89"));
+    session.run(ann, "suggests", "insertContent", { blocks: [quote("q", line("x", "AB"), picture("p"), line("y", "CD"), line("z", "EF"))] }, [0, 4]);
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([1, 1]), head: session.at([2, 1]), to: session.at([4, 1]) });
+    if (since === "typed") session.run(ben, "does", "insertText", { text: "!" }, [2, 0]);
+    else session.resolve(ben, "acceptSuggestions");
+    expect(session.replay(ann, "undo")).toBe("done");
+    expect(session.shown.match(/P/g)).toHaveLength(1);
+  });
+
+  it("takes the second copy out when a dragged quote's picture was dragged on", () => {
+    const session = new Session(way, line("a", "one"), quote("q", line("b", "two"), picture("p"), line("c", "three")), line("d", "four"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 3]), head: session.at([2, 4]), to: session.at([3, 4]) });
+    const before = session.shown;
+    const copy = [...textBlocks(session.state().doc)].findLastIndex(({ content }) => contentText(content!) === "two");
+    expect(copy).toBeGreaterThan(1);
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([copy, 1]), head: session.at([copy + 1, 1]), to: session.at([3, 1]) });
+    session.run(ben, "does", "insertText", { text: "x" }, [3, 0]);
+    session.replay(ann, "undo");
+    expect(session.shown.match(/P/g)).toHaveLength(before.match(/P/g)!.length);
+  });
+
+  it("leaves only the picture whose original is gone, of two in one quote", () => {
+    const session = new Session(way, line("a", "01"), quote("q", line("b", "23"), picture("p1"), line("c", "45"), picture("p2"), line("d", "67")), line("e", "89"));
+    session.run(ann, "suggests", "moveContent", { anchor: session.at([0, 1]), head: session.at([3, 2]), to: session.at([4, 1]) });
+    session.apply(ben, [{ type: "remove_block", blockId: "p2" }]);
+    session.replay(ann, "undo");
+    const pictures = (blocks: readonly Block[]): unknown[] => blocks.flatMap((block) => (block.type === "image" ? [block.attrs!.src] : pictures(block.children ?? [])));
+    expect(pictures(session.state().doc.blocks)).toEqual(["https://example.com/p1.png", "https://example.com/p2.png"]);
+    expect([...textBlocks(session.state().doc)].map(({ content }) => contentText(content!))).toEqual(["01", "23", "45", "67", "8", "9"]);
+  });
+});
+
 const fraction = fc.nat(99).map((n) => n / 100);
 const stepArb = fc.record({
   who: fc.constantFrom(ann, ben),
@@ -322,7 +421,8 @@ it("never takes the last of the original text away with an undo, whatever two pe
   fc.assert(
     fc.property(fc.constantFrom(...ways), fc.boolean(), fc.boolean(), stepsArb, (way, inList, isBold, steps) => {
       const lines = [line("a", "0123", isBold), line("b", "4567"), line("c", "89")];
-      const session = new Session(way, ...(inList ? [list("list", ...lines)] : lines));
+      const picture: Block = { id: "p", type: "image", attrs: { src: "https://example.com/a.png" } };
+      const session = new Session(way, ...(inList ? [list("list", ...lines)] : [lines[0]!, picture, ...lines.slice(1)]));
       const place = ([index, offset]: readonly [number, number]): Place => {
         const all = [...textBlocks(session.state().doc)];
         const at = Math.floor(index * all.length);
@@ -341,7 +441,7 @@ it("never takes the last of the original text away with an undo, whatever two pe
           session.replay(who, kind);
           const after = session.shown;
           if (kind === "redo") for (const letter of after) if (!before.includes(letter)) broughtBack.add(letter);
-          if (kind === "undo") for (const letter of before.replace(/[^0-9]/g, "")) if (!broughtBack.has(letter)) expect(after, `${before} → ${after} (${way.join(", ")})`).toContain(letter);
+          if (kind === "undo") for (const letter of before.replace(/[^0-9P]/g, "")) if (!broughtBack.has(letter)) expect(after, `${before} → ${after} (${way.join(", ")})`).toContain(letter);
         }
       }
     }),

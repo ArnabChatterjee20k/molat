@@ -48,6 +48,14 @@ const CSS = `
 @media (hover: hover) { .molat-view .molat-toggle-button:hover { opacity: 1; background-color: color-mix(in srgb, currentColor 10%, transparent); } }
 .molat-view .molat-toggle-button::before, .molat-view [data-type="toggle"]:not([data-toggle-open])::before { content: ""; position: absolute; width: 0.5em; height: 0.6em; background-color: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); forced-color-adjust: none; }
 .molat-view .molat-toggle-button::before { inset: 0; margin: auto; }
+@media (pointer: coarse) {
+.molat-view li > [data-task-box] { position: relative; }
+.molat-view li > [data-task-box]::after { content: ""; position: absolute; width: 40px; height: 40px; inset-inline-end: -0.5em; top: calc(50% - 20px); }
+.molat-view [data-toggle-open] { margin-block: calc(0.75em - 8px); padding-block: 8px; padding-inline-start: 40px; }
+.molat-view .molat-toggle-button { inset-inline-start: 0; width: 40px; height: calc(1lh * var(--molat-toggle-title-size) + 16px); }
+.molat-view .molat-toggle-button::before { margin-inline-end: 0.625em; }
+.molat-view [data-toggle-open="false"] > .molat-toggle-button::after { margin-block-start: 8px; }
+}
 .molat-view [data-type="toggle"]:not([data-toggle-open])::before { inset-inline-start: 0.375em; top: calc((1lh * var(--molat-toggle-title-size) - 0.6em) / 2); }
 .molat-view [data-toggle-open="true"] > .molat-toggle-button::before, .molat-view [data-type="toggle"]:not([data-toggle-open])::before { transform: rotate(90deg); }
 .molat-view pre[data-type="code_block"] { white-space: pre-wrap; padding: 1em; border-radius: 8px; background-color: color-mix(in srgb, currentColor 5%, transparent); }
@@ -86,6 +94,8 @@ const CSS = `
 :where(.molat-view blockquote) { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 3px solid color-mix(in srgb, currentColor 25%, transparent); }
 .molat-view .molat-table > table { border-collapse: collapse; }
 .molat-view .molat-table :is(td, th) { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); padding: 0.25em 0.5em; min-width: 2em; vertical-align: top; }
+/* Room to type in an empty cell. Not on a slide, on paper or for a reader, where a wide table would be cut off. */
+@media screen { .molat-view[role="textbox"]:not([aria-readonly]) .molat-table col:not([style*="width"]) { min-width: 5.5em; } }
 .molat-view .molat-table th { font-weight: 600; text-align: start; background-color: color-mix(in srgb, currentColor 7%, transparent); }
 .molat-view .molat-table [hidden] { display: none !important; }
 .molat-view[role="textbox"]:not([aria-readonly]) .molat-table [data-molat-gap] { cursor: text; }

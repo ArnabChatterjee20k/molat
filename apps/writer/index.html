@@ -44,8 +44,18 @@
       .open-document span { flex: 1 1 260px; font-size: 13px; color: var(--page-muted); }
       .kept { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--page-muted); }
       .kept button { font-size: 13px; }
-      .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-      .actions .spacer { flex: 1; }
+      .demo-note { margin: 0; font-size: 13px; color: var(--page-muted); }
+      .demo-note[hidden] { display: none; }
+      .demo-note button { padding: 0; border: 0; background: none; color: var(--accent); font-size: inherit; text-decoration: underline; }
+      .document { min-width: 0; display: flex; flex-direction: column; }
+      /* Stays in reach under a long text, as the toolbar does above it, but never above the text. */
+      .command-bar { position: sticky; bottom: 0; z-index: 8; padding: 8px 0; background: var(--page-bg); border-top: 1px solid var(--pane-border); }
+      molat-stream-status { bottom: calc(var(--command-bar-height) + 4px); }
+      .actions { display: flex; gap: 8px; align-items: flex-start; }
+      .commands { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+      /* A menu has no box of its own: its button is what takes room in the row. */
+      .commands > .molat-button, .commands > ui-menu .molat-button { flex: none; font-size: 14px; white-space: nowrap; }
+      @media (max-width: 760px) { .commands { flex-wrap: nowrap; overflow-x: auto; } }
       .check { display: flex; gap: 1px; }
       .check > button { border-start-end-radius: 0; border-end-end-radius: 0; }
       .check ui-menu button { border-start-start-radius: 0; border-end-start-radius: 0; padding: 0 7px; }
@@ -64,9 +74,11 @@
       molat-editor .molat-editor-surface { min-height: 336px; outline: none; }
       molat-editor:focus-within { border-color: var(--page-muted); }
       /* Stays in reach in a long text. The find bar goes below it. */
-      html { --toolbar-height: 40px; --molat-find-bar-top: calc(var(--toolbar-height) + 8px); scroll-padding-top: var(--toolbar-height); }
+      html { --toolbar-height: 40px; --command-bar-height: 80px; scroll-padding-bottom: var(--command-bar-height); --molat-find-bar-top: calc(var(--toolbar-height) + 8px); scroll-padding-top: var(--toolbar-height); }
       #toolbar .molat-bar { position: sticky; top: 0; z-index: 11; background: var(--page-bg); }
-      #status { font-size: 13px; color: var(--page-muted); min-height: 20px; margin: 0; }
+      /* On paper it would lie over the text of a page. */
+      @media print { #toolbar .molat-bar, .command-bar { position: static; } }
+      #status { font-size: 13px; color: var(--page-muted); min-height: 20px; margin: 4px 0 0; }
       aside { display: flex; flex-direction: column; gap: 12px; }
       aside > section { background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; }
       aside h2 { font-size: 14px; margin: 0 0 8px; }
@@ -136,6 +148,7 @@
 - How to turn it on</textarea>
           <button type="button" class="molat-button primary" id="draft" data-agent>Draft</button>
         </div>
+        <p class="demo-note" id="demo-note">The demo model always writes the same sample about offline sync, whatever the brief. <button type="button" id="add-key">Add a key</button> for text from your own.</p>
         <div class="open-document" data-start="document" hidden>
           <button type="button" class="molat-button primary" id="open-document">Choose a file…</button>
           <input type="file" id="document-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
@@ -147,87 +160,99 @@
         </div>
         <molat-toolbar id="toolbar" aria-label="Formatting"></molat-toolbar>
         <molat-find-bar id="find-bar"></molat-find-bar>
-        <molat-editor id="editor" aria-label="Document"></molat-editor>
-        <molat-table-menu id="table-menu"></molat-table-menu>
-        <molat-block-menu id="block-menu"></molat-block-menu>
-        <molat-math-popover id="math-popover"></molat-math-popover>
-        <molat-link-popover id="links"></molat-link-popover>
-        <molat-stream-status id="stream-status"></molat-stream-status>
-        <div class="actions">
-          <button type="button" class="molat-button" id="cmd-rewrite" data-agent>Rewrite</button>
-          <button type="button" class="molat-button" id="cmd-shorten" data-agent>Shorten</button>
-          <button type="button" class="molat-button" id="cmd-expand" data-agent>Expand</button>
-          <button type="button" class="molat-button" id="cmd-continue" data-agent>Continue</button>
-          <ui-menu id="tone-menu">
-            <ui-menu-trigger><button type="button" class="molat-button" data-agent>Change tone…</button></ui-menu-trigger>
-            <ui-menu-content class="molat-menu" aria-label="Change tone" side="bottom" align="start" side-offset="4" collision-padding="8" final-focus="none">
-              <ui-menu-item value="friendly">Friendly</ui-menu-item>
-              <ui-menu-item value="formal">Formal</ui-menu-item>
-              <ui-menu-item value="confident">Confident</ui-menu-item>
-              <ui-menu-item value="direct">Direct</ui-menu-item>
-            </ui-menu-content>
-          </ui-menu>
-          <ui-menu id="convert-menu">
-            <ui-menu-trigger><button type="button" class="molat-button" data-agent>Turn into…</button></ui-menu-trigger>
-            <ui-menu-content class="molat-menu" aria-label="Turn into" side="bottom" align="start" side-offset="4" collision-padding="8" final-focus="none">
-              <ui-menu-item value="list">List</ui-menu-item>
-              <ui-menu-item value="table">Table</ui-menu-item>
-            </ui-menu-content>
-          </ui-menu>
-          <button type="button" class="molat-button" id="skills-button" popovertarget="skills-popover">Skills</button>
-          <div id="skills-popover" class="skills-popover" popover aria-label="Writing skills">
-            <h2>Writing skills</h2>
-            <p class="note">A skill is a style guide in Markdown. It only shapes the wording: it cannot run anything or change where text goes. Installed skills are kept in this browser with your document.</p>
-            <ul id="skills-installed"></ul>
-            <h3>Built in</h3>
-            <ul id="skills-builtin"></ul>
-            <h3>From a file</h3>
-            <div class="row">
-              <button type="button" class="molat-button" id="skill-file-button">Choose a .md file…</button>
-              <input type="file" id="skill-file" accept=".md,.markdown,text/markdown,text/plain" hidden />
-            </div>
-            <p class="note">Or drop a file here.</p>
-            <h3>From a web address</h3>
-            <form id="skill-url-form" class="row" autocomplete="off">
-              <input type="text" id="skill-url" inputmode="url" spellcheck="false" aria-label="Web address of a skill" placeholder="https://github.com/owner/repo or a link to a .md file" />
-              <button type="submit" class="molat-button" id="skill-url-button">Read it</button>
-            </form>
-            <p class="note">https only, no sign-in. Many sites do not let other pages read their files: then download the file and choose it above.</p>
-            <h3>Learn from a sample</h3>
-            <textarea id="skill-sample" rows="4" maxlength="32768" aria-label="A sample of your writing" placeholder="Paste a few paragraphs of your own writing (up to 32,768 characters)."></textarea>
-            <div class="row">
-              <button type="button" class="molat-button" id="sample-file-button">Choose a .md or .txt file…</button>
-              <input type="file" id="sample-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
-              <button type="button" class="molat-button" id="sample-build">Build skill</button>
-            </div>
-            <p class="note">The demo model works out sentence length and favourite words on this device. With your own key, the sample is sent to that provider. You read the result before installing it.</p>
-            <section id="skill-preview" hidden>
-              <h3 id="skill-preview-title"></h3>
-              <p id="skill-preview-source"></p>
-              <pre id="skill-preview-text"></pre>
-              <div class="row">
-                <button type="button" class="molat-button primary" id="skill-install">Install</button>
-                <button type="button" class="molat-button" id="skill-preview-close">Cancel</button>
+        <div class="document">
+          <molat-editor id="editor" aria-label="Document"></molat-editor>
+          <molat-table-menu id="table-menu"></molat-table-menu>
+          <molat-block-menu id="block-menu"></molat-block-menu>
+          <molat-math-popover id="math-popover"></molat-math-popover>
+          <molat-link-popover id="links"></molat-link-popover>
+          <molat-stream-status id="stream-status"></molat-stream-status>
+          <div class="command-bar" id="command-bar">
+            <div class="actions">
+              <div class="commands">
+                <button type="button" class="molat-button" id="cmd-rewrite" data-agent>Rewrite</button>
+                <button type="button" class="molat-button" id="cmd-shorten" data-agent>Shorten</button>
+                <button type="button" class="molat-button" id="cmd-expand" data-agent>Expand</button>
+                <button type="button" class="molat-button" id="cmd-continue" data-agent>Continue</button>
+                <ui-menu id="tone-menu">
+                  <ui-menu-trigger><button type="button" class="molat-button" data-agent>Change tone…</button></ui-menu-trigger>
+                  <ui-menu-content class="molat-menu" aria-label="Change tone" side="top" align="start" side-offset="4" collision-padding="8" final-focus="none">
+                    <ui-menu-item value="friendly">Friendly</ui-menu-item>
+                    <ui-menu-item value="formal">Formal</ui-menu-item>
+                    <ui-menu-item value="confident">Confident</ui-menu-item>
+                    <ui-menu-item value="direct">Direct</ui-menu-item>
+                  </ui-menu-content>
+                </ui-menu>
+                <ui-menu id="convert-menu">
+                  <ui-menu-trigger><button type="button" class="molat-button" data-agent>Turn into…</button></ui-menu-trigger>
+                  <ui-menu-content class="molat-menu" aria-label="Turn into" side="top" align="start" side-offset="4" collision-padding="8" final-focus="none">
+                    <ui-menu-item value="list">List</ui-menu-item>
+                    <ui-menu-item value="table">Table</ui-menu-item>
+                  </ui-menu-content>
+                </ui-menu>
+                <button type="button" class="molat-button" id="skills-button" popovertarget="skills-popover">Skills</button>
+                <div id="skills-popover" class="skills-popover" popover aria-label="Writing skills">
+                  <h2>Writing skills</h2>
+                  <p class="note">A skill is a style guide in Markdown. It only shapes the wording: it cannot run anything or change where text goes. Installed skills are kept in this browser with your document.</p>
+                  <ul id="skills-installed"></ul>
+                  <h3>Built in</h3>
+                  <ul id="skills-builtin"></ul>
+                  <h3>From a file</h3>
+                  <div class="row">
+                    <button type="button" class="molat-button" id="skill-file-button">Choose a .md file…</button>
+                    <input type="file" id="skill-file" accept=".md,.markdown,text/markdown,text/plain" hidden />
+                  </div>
+                  <p class="note">Or drop a file here.</p>
+                  <h3>From a web address</h3>
+                  <form id="skill-url-form" class="row" autocomplete="off">
+                    <input type="text" id="skill-url" inputmode="url" spellcheck="false" aria-label="Web address of a skill" placeholder="https://github.com/owner/repo or a link to a .md file" />
+                    <button type="submit" class="molat-button" id="skill-url-button">Read it</button>
+                  </form>
+                  <p class="note">https only, no sign-in. Many sites do not let other pages read their files: then download the file and choose it above.</p>
+                  <h3>Learn from a sample</h3>
+                  <textarea id="skill-sample" rows="4" maxlength="32768" aria-label="A sample of your writing" placeholder="Paste a few paragraphs of your own writing (up to 32,768 characters)."></textarea>
+                  <div class="row">
+                    <button type="button" class="molat-button" id="sample-file-button">Choose a .md or .txt file…</button>
+                    <input type="file" id="sample-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+                    <button type="button" class="molat-button" id="sample-build">Build skill</button>
+                  </div>
+                  <p class="note">The demo model works out sentence length and favourite words on this device. With your own key, the sample is sent to that provider. You read the result before installing it.</p>
+                  <section id="skill-preview" hidden>
+                    <h3 id="skill-preview-title"></h3>
+                    <p id="skill-preview-source"></p>
+                    <pre id="skill-preview-text"></pre>
+                    <div class="row">
+                      <button type="button" class="molat-button primary" id="skill-install">Install</button>
+                      <button type="button" class="molat-button" id="skill-preview-close">Cancel</button>
+                    </div>
+                  </section>
+                  <p id="skills-message"></p>
+                </div>
+                <ui-menu id="export-menu">
+                  <ui-menu-trigger><button type="button" class="molat-button">Export…</button></ui-menu-trigger>
+                  <ui-menu-content class="molat-menu" aria-label="Export" side="top" align="start" side-offset="4" collision-padding="8" final-focus="none">
+                    <ui-menu-item value="copy">Copy as Markdown</ui-menu-item>
+                    <ui-menu-item value="download">Download Markdown</ui-menu-item>
+                  </ui-menu-content>
+                </ui-menu>
               </div>
-            </section>
-            <p id="skills-message"></p>
-          </div>
-          <span class="spacer"></span>
-          <div class="check">
-            <button type="button" class="molat-button primary" id="check" data-agent>Check</button>
-            <ui-menu id="check-menu">
-              <ui-menu-trigger><button type="button" class="molat-button primary" aria-label="Choose what to check" data-agent><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button></ui-menu-trigger>
-              <ui-menu-content class="molat-menu" aria-label="Choose what to check" side="bottom" align="end" side-offset="4" collision-padding="8" final-focus="none">
-                <ui-menu-item value="document">The whole document</ui-menu-item>
-                <ui-menu-item value="agent">Only what the agent wrote</ui-menu-item>
-                <ui-menu-item value="selection">The selection</ui-menu-item>
-              </ui-menu-content>
-            </ui-menu>
+              <div class="check">
+                <button type="button" class="molat-button primary" id="check" data-agent>Check</button>
+                <ui-menu id="check-menu">
+                  <ui-menu-trigger><button type="button" class="molat-button primary" aria-label="Choose what to check" data-agent><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg></button></ui-menu-trigger>
+                  <ui-menu-content class="molat-menu" aria-label="Choose what to check" side="top" align="end" side-offset="4" collision-padding="8" final-focus="none">
+                    <ui-menu-item value="document">The whole document</ui-menu-item>
+                    <ui-menu-item value="agent">Only what the agent wrote</ui-menu-item>
+                    <ui-menu-item value="selection">The selection</ui-menu-item>
+                  </ui-menu-content>
+                </ui-menu>
+              </div>
+            </div>
+            <p id="status"></p>
+            <button type="button" class="molat-button" id="cancel" hidden>Cancel</button>
+            <button type="button" class="molat-button" id="remove-partial" hidden>Remove what the agent wrote</button>
           </div>
         </div>
-        <p id="status"></p>
-        <button type="button" class="molat-button" id="cancel" hidden>Cancel</button>
-        <button type="button" class="molat-button" id="remove-partial" hidden>Remove what the agent wrote</button>
         <molat-suggestion-card id="card"></molat-suggestion-card>
       </div>
       <aside>
