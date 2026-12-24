@@ -54,7 +54,6 @@ for (const [name, run] of [
     await surface(page).focus();
     await page.keyboard.press("Control+z");
     await expect(listed).toHaveCount(0);
-    await expect(status(page)).toHaveText("The suggestion is gone. Redo brings it back.");
     await expect(surface(page).locator("ins, del")).toHaveCount(0);
     await expect(notes(page)).toHaveText("My notes: Saved first. Merged later.");
     await page.keyboard.press("Control+z");
@@ -66,6 +65,22 @@ for (const [name, run] of [
     expect(await surface(page).innerText()).toBe(suggested);
   });
 }
+
+test("undo and redo go through typing, a suggestion and accepting it, each in its turn", async ({ page }) => {
+  await writeNotes(page);
+  const texts = [await notes(page).innerText()];
+  await page.getByRole("button", { name: "Shorten" }).click();
+  await waitUntilIdle(page);
+  texts.push(await notes(page).innerText());
+  await page.locator("#panel").getByRole("button", { name: "Accept", exact: true }).first().click();
+  await expect(surface(page).locator("ins, del")).toHaveCount(0);
+  texts.push(await notes(page).innerText());
+  await surface(page).focus();
+  for (const [key, at] of [["Control+z", 1], ["Control+z", 0], ["Control+Shift+z", 1], ["Control+Shift+z", 2]] as const) {
+    await page.keyboard.press(key);
+    await expect.poll(() => notes(page).innerText()).toBe(texts[at]);
+  }
+});
 
 test("the toolbar's Undo takes away a suggestion that is the only thing to undo", async ({ page }) => {
   const undo = page.locator("#toolbar").getByRole("button", { name: "Undo", exact: true });

@@ -21,7 +21,6 @@ import { messageForFailure } from "./run-message.ts";
 import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
-import { createSuggestionUndo } from "./undo-suggestion.ts";
 import { createStubModel } from "./stub-model.ts";
 import { collectAnswer, createProviderModel, providerChoices, tones, type ProviderChoice, type WriterCommand, type Tone, type WriterModel, type WriterTask } from "./writer-model.ts";
 
@@ -60,10 +59,7 @@ const starterDoc = (titleId: BlockId, notesId: BlockId): Doc => ({
 });
 
 const kept = await openKeptDraft(documentId, starterDoc("title", "notes"));
-const suggestionUndo = createSuggestionUndo(createEditor({ doc: kept.doc, actor: you }), (isUndone) => {
-  if (!active) say(isUndone ? "The suggestion is gone. Redo brings it back." : "The suggestion is back.");
-});
-const { editor } = suggestionUndo;
+const editor = createEditor({ doc: kept.doc, actor: you });
 kept.follow(editor);
 const element = document.getElementById("editor") as MolatEditor;
 element.viewOptions = { actor: you, input };
@@ -290,6 +286,12 @@ document.addEventListener("keydown", (event) => {
 // A press on these buttons keeps the caret and the selection where they are.
 for (const button of document.querySelectorAll("button")) button.addEventListener("mousedown", (event) => event.preventDefault());
 
+/** Follows a run from now on. Call the result when its suggestions are finished: one undo of the person takes them all, unless someone edited meanwhile. */
+function undoableFrom(actor: Actor): () => void {
+  const since = editor.state.history.length;
+  return () => void editor.adoptSteps(actor, since);
+}
+
 function agentActor(model: WriterModel): Actor {
   return { kind: "agent", id: "molat-writer", model: model.name, runId: `run-${createBlockId()}` };
 }
@@ -309,7 +311,7 @@ const cancelledMessage = (session: StreamSession): string => (session.keptBlockI
 async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "learn" }>, at: StreamPlace, mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
   const actor = agentActor(model);
   const on = skills.active();
-  const isFinished = suggestionUndo.watch(actor);
+  const isFinished = undoableFrom(actor);
   const started = startStreamSession({ controller: editor, schema: editor.schema.spec, at, ...(mode === "direct" ? { actor } : { asSuggestion: { author: actor } }) });
   if (!started.ok) return say(started.error.message);
   const session = started.value;
@@ -423,7 +425,7 @@ async function replaceWords(target: CommandTarget, task: Extract<WriterTask, { k
   const model = chooseModel();
   const actor = agentActor(model);
   const on = skills.active();
-  const isFinished = suggestionUndo.watch(actor);
+  const isFinished = undoableFrom(actor);
   const started = startSuggestedReplacement(editor, target, actor);
   if (!started.ok) return say(started.error.message);
   const replacement = started.value;
@@ -489,7 +491,7 @@ async function turnInto(to: ConvertedType): Promise<void> {
     if (abort.signal.aborted) message = "Cancelled.";
     else {
       const block = readConvertedBlock(answer, to, editor.schema.spec);
-      const isFinished = suggestionUndo.watch(actor);
+      const isFinished = undoableFrom(actor);
       const suggested = block.ok ? suggestConversion(editor, target.value, block.value, actor) : block;
       if (suggested.ok) isFinished();
       if (suggested.ok) creditConversion(target.value.blockIds, suggested.value);
@@ -556,7 +558,7 @@ async function runCheck(asked?: CheckScope): Promise<void> {
       const parsed = parseCheckResult(answer, on.map((skill) => skill.name));
       if (!parsed.ok) message = parsed.error.message;
       else {
-        const isFinished = suggestionUndo.watch(actor);
+        const isFinished = undoableFrom(actor);
         const outcome = await applyCheckEdits(editor, parsed.value.edits, {
           actor,
           shown,

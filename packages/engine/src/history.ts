@@ -316,3 +316,22 @@ export function dropNext(history: History, actor: Actor, stack: "undo" | "redo")
 export function setNextAside(history: History, actor: Actor, stack: "undo" | "redo"): History {
   return withNext(history, actor, stack, (step) => [{ ...step, setAsideAt: history.length }]);
 }
+
+/**
+ * The history with everything logged since it was `since` long as one undo step of `to`, when all of it is steps of
+ * `from`; else null. As with any new edit, `to` has nothing to redo after it.
+ */
+export function adoptSteps(history: History, from: Actor, to: Actor, since: number): History | null {
+  const theirs = historyOf(history, from);
+  let count = theirs.undo.length;
+  let start = history.length;
+  while (start > since && count > 0 && theirs.undo[count - 1]!.end === start) start = theirs.undo[--count]!.start;
+  const first = theirs.undo[count];
+  if (start !== since || !first) return null;
+  const own = historyOf(history, to);
+  const step: HistoryStep = { start, end: history.length, selection: first.selection, time: theirs.undo.at(-1)!.time };
+  const actors = new Map(history.actors);
+  actors.set(actorKey(from), { ...theirs, undo: theirs.undo.slice(0, count) });
+  actors.set(actorKey(to), { undo: [...own.undo.slice(own.undo.length >= HISTORY_DEPTH ? 1 : 0), step], redo: [] });
+  return { ...history, actors };
+}
