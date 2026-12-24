@@ -35,8 +35,6 @@ function seed(ydoc: Y.Doc, doc: Doc): void {
   binding.destroy();
 }
 
-const edits = (count: number): string => `${count} ${count === 1 ? "edit" : "edits"}`;
-
 export class DemoSession {
   readonly agentText = new AgentText();
   readonly log = new TransactionLog();
@@ -81,9 +79,9 @@ export class DemoSession {
     return this.#connection.isOnline;
   }
 
-  /** The visitor's changes held back until the connection returns. */
-  get waitingEdits(): number {
-    return this.#connection.waitingIn(this.#visitor.ydoc);
+  /** Whether edits of the visitor are held back until the connection returns. How many isn't told: each key press is one. */
+  get hasWaitingEdits(): boolean {
+    return this.#connection.waitingIn(this.#visitor.ydoc) > 0;
   }
 
   get agentStatus(): AgentStatus {
@@ -127,7 +125,8 @@ export class DemoSession {
   /** Brings the two copies together: each gets exactly what it is missing. */
   goOnline(): void {
     if (this.isOnline) return;
-    this.log.note(`online · ${edits(this.waitingEdits)} sent, ${edits(this.#connection.waitingIn(this.#agent.ydoc))} received`);
+    const crossing = [...(this.hasWaitingEdits ? ["your edits sent"] : []), ...(this.#connection.waitingIn(this.#agent.ydoc) > 0 ? ["the agent's received"] : [])];
+    this.log.note(`online · ${crossing.join(", ") || "nothing was waiting"}`);
     this.#connection.goOnline();
     // Shared again, so the visitor's copy takes it as news.
     this.#agent.presence.setSelection(this.agentStatus === "typing" ? this.#agent.editor.selection : null);

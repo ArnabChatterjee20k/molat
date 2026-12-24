@@ -1,4 +1,5 @@
 // The chart block's editor panel, in a real browser: insert the sample chart, open the panel, change the type, apply.
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 
 test("inserts the sample chart, opens its panel, changes the type and applies it in one undo step", async ({ page, inputMode }) => {
@@ -178,4 +179,68 @@ test("shows the file row only on a chart with a file, and deletes an upload that
   await panel.locator('[data-action="cancel"]').click();
   await expect(panel).toBeHidden();
   expect(removed).toEqual(["https://files.example/1.csv"]);
+});
+
+test.describe("before the panel is loaded", () => {
+  /** A chart selected with a click, between two lines, with the panel's file held back until `load` is called. */
+  async function openPage(page: Page, inputMode: string): Promise<{ chart: Locator; panel: Locator; load(isFound?: boolean): Promise<void> }> {
+    let load!: (isFound: boolean) => void;
+    const isFound = new Promise<boolean>((resolve) => (load = resolve));
+    await page.route(/\/chart-panel(-[^/]*)?\.(ts|js)/, async (route) => (/on-demand/.test(route.request().url()) || (await isFound) ? route.continue() : route.abort()));
+    await page.goto(`/?input=${inputMode}`);
+    await page.waitForFunction(() => !!window.molatDemo);
+    await page.evaluate(() => {
+      const editor = window.molatDemo.a;
+      const caret = { blockId: "start", offset: 0 };
+      editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+      editor.run("insertChart", { sample: true });
+    });
+    const chart = page.locator("#pane-a molat-chart");
+    await expect(chart.locator("svg").first()).toBeVisible();
+    await chart.click({ position: { x: 2, y: 40 } });
+    await expect(chart).toHaveClass(/molat-selected/);
+    return { chart, panel: page.locator(".molat-chart-panel-content:visible"), load: async (found = true) => load(found) };
+  }
+  const docOf = (page: Page) => page.evaluate(() => window.molatDemo.a.doc);
+
+  test("Enter on a selected chart keeps it and opens the panel once it's there (#1364)", async ({ page, inputMode }) => {
+    const { panel, load } = await openPage(page, inputMode);
+    const before = await docOf(page);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    expect(await docOf(page)).toEqual(before);
+    await load();
+    await expect(panel).toBeVisible();
+    await expect.poll(() => panel.evaluate((element) => element.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    expect(await docOf(page)).toEqual(before);
+  });
+
+  test("the panel stays closed when the person writes elsewhere in the meantime", async ({ page, inputMode }) => {
+    const { chart, panel, load } = await openPage(page, inputMode);
+    await chart.locator("button.edit").click();
+    await page.locator('#pane-a [data-block-id="title"]').click();
+    await page.keyboard.type("abc");
+    const loaded = page.waitForResponse(/\/chart-panel(-[^/]*)?\.(ts|js)/);
+    await load();
+    await loaded;
+    await expect(page.locator("molat-chart-panel[surface=pane-a] molat-loaded-chart-panel")).toBeAttached();
+    await page.keyboard.type("def");
+    await expect(page.locator('#pane-a [data-block-id="title"]')).toContainText("abcdef");
+    await expect(panel).toHaveCount(0);
+    await chart.locator("button.edit").click();
+    await expect(panel).toBeVisible();
+  });
+
+  test("a panel that can't be loaded leaves the chart, and the page says so", async ({ page, inputMode }) => {
+    const { panel, load } = await openPage(page, inputMode);
+    const before = await docOf(page);
+    await load(false);
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#pane-a .molat-refused-edit")).toHaveText("The chart panel couldn't be loaded. Check your connection and try again.");
+    await page.keyboard.press("Enter");
+    expect(await docOf(page)).toEqual(before);
+    await expect(panel).toHaveCount(0);
+  });
 });
