@@ -20,6 +20,7 @@ import { own } from "../own.ts";
 import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
 import { canReadLine, offeredLine, readBlockLine, withoutNames } from "./custom-block.ts";
 import { contentsLineBlock } from "./contents-line.ts";
+import { insertableDrafts } from "../insertable.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
@@ -30,9 +31,15 @@ export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOpti
   return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options));
 }
 
-/** Reads one piece of a longer Markdown text, as `fromMarkdown` does, with no blocks when it holds none. */
-export function readMarkdownPart(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options, true));
+/**
+ * Reads one piece of a longer Markdown text, as `fromMarkdown` does, with no blocks when it holds none. With `isInserted`,
+ * the blocks are ones a local edit can insert: without what the schema doesn't know (see insertable.ts).
+ */
+export function readMarkdownPart(text: string, schema: SchemaSpec, options: ReadOptions = {}, isInserted = false): Result<Doc> {
+  return readDoc(text, options, () => {
+    const drafts = readMarkdownDrafts(text, schema, options.maxWork, options.blocks);
+    return finishDrafts(isInserted ? insertableDrafts(drafts, schema) : drafts, schema, options, true);
+  });
 }
 
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
