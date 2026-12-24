@@ -550,7 +550,8 @@ for (const press of ["click", "tap"] as const) {
       await expect(card).toBeHidden();
       await leap[press]();
       await expect(card).toBeVisible();
-      await page.locator('[data-block-id="first-half"]')[press]();
+      // Above the card, which covers the lines below its words: how many depends on the fonts.
+      await page.locator('[data-block-id="title"]')[press]();
       await expect(card).toBeHidden();
     });
   });
