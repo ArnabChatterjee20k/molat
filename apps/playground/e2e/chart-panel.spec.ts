@@ -33,6 +33,34 @@ test("inserts the sample chart, opens its panel, changes the type and applies it
   expect(await chartType()).toBe("line");
 });
 
+test("Edit chart pressed before the panel has loaded opens it once it has, also after a failed load", async ({ page, inputMode }) => {
+  let failures = 1;
+  let letGo = () => {};
+  const held = new Promise<void>((resolve) => (letGo = resolve));
+  const asked: string[] = [];
+  await page.route(/chart-panel[^/]*\.js/, async (route) => {
+    asked.push(route.request().url());
+    if (failures-- > 0) return route.abort();
+    await held;
+    return route.continue();
+  });
+  await page.goto(`/?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  expect(asked).toEqual([]);
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const caret = { blockId: "start", offset: 0 };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+    editor.run("insertChart", { sample: true });
+  });
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  const panel = page.locator(".molat-chart-panel-content:visible");
+  await page.locator("#pane-a molat-chart button.edit").click();
+  await expect(panel).toHaveCount(0);
+  letGo();
+  await expect(panel).toBeVisible();
+});
+
 test("a chart selected with a click shows its outline, and no text selection over its labels", async ({ page, inputMode }) => {
   await page.goto(`/?input=${inputMode}`);
   await page.waitForFunction(() => !!window.molatDemo);

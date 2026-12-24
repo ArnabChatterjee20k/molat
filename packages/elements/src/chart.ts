@@ -55,6 +55,27 @@ let chartCount = 0;
 /** Sent (bubbling, composed) when the person asks to edit the chart: the Edit chart button, or Enter on the focused chart. */
 export const CHART_EDIT_EVENT = "molat-chart-edit";
 
+/** Loads the panel that edits charts, on a page that doesn't load it at once (see `loadPanelWithFirstChart`). */
+let loadPanel: (() => Promise<unknown>) | null = null;
+let panelLoading: Promise<unknown> | null = null;
+
+/** Has `load` bring in the panel that edits charts with the first chart shown in an editor. When it fails, the next chart or press of Edit chart tries again. */
+export function loadPanelWithFirstChart(load: () => Promise<unknown>): void {
+  loadPanel = load;
+}
+
+/** Starts loading the panel where that is still to do. Null when it is there. */
+function panelOnItsWay(): Promise<unknown> | null {
+  if (!loadPanel) return null;
+  return (panelLoading ??= loadPanel().then(
+    () => (loadPanel = null),
+    () => {
+      panelLoading = null;
+      console.error("The panel that edits charts could not be loaded. The next press of Edit chart tries again.");
+    },
+  ));
+}
+
 /** A colour from the chart's own palette or spec: #rrggbb, or a light-dark() pair of them. Anything else is not used for styling. */
 const isChartColor = (value: string | undefined): value is string => value !== undefined && /^(?:#[0-9a-f]{6}|light-dark\(#[0-9a-f]{6}, #[0-9a-f]{6}\))$/i.test(value);
 
@@ -240,7 +261,7 @@ export class MolatChart extends ElementBase {
 
   /** Whether the block is in an editor's text box (not a slide or a preview): only then it offers Edit chart. */
   #markEditable(): void {
-    this.toggleAttribute("data-editable", this.hasAttribute("data-block-id") && this.#isInEditor());
+    if (this.toggleAttribute("data-editable", this.hasAttribute("data-block-id") && this.#isInEditor())) void panelOnItsWay();
   }
 
   /** Asked of the parent: the renderer sets `contenteditable="false"` on the chart itself, on slides too. */
@@ -256,7 +277,11 @@ export class MolatChart extends ElementBase {
   #askToEdit(): void {
     const blockId = this.getAttribute("data-block-id");
     if (blockId === null || this.closest('[aria-readonly="true"]')) return;
-    this.dispatchEvent(new CustomEvent(CHART_EDIT_EVENT, { bubbles: true, composed: true, detail: { blockId } }));
+    const ask = () => this.dispatchEvent(new CustomEvent(CHART_EDIT_EVENT, { bubbles: true, composed: true, detail: { blockId } }));
+    // Pressed before the panel is there: it opens once it is.
+    const loading = panelOnItsWay();
+    if (loading) void loading.then(ask);
+    else ask();
   }
 
   /** Starts fetching the attached data file when the chart has a new one; returns what is known about it now. */
