@@ -183,8 +183,12 @@ test.describe("on a phone", () => {
       const button = (label: string) => pane(page, "a").getByRole("button", { name: label, exact: true });
       const benRemovesTheLine = () => page.evaluate(() => void window.molatDemo.b.apply({ ops: [{ type: "remove_block", blockId: "start" }], actor: window.molatDemo.b.actor }));
       await ana(page).locator('[data-block-id="start"]').tap();
-      await page.keyboard.type("hello");
-      if (name === "Redo") await button("Undo").tap();
+      // Not typing for Undo: nothing is left of typed text once its line is gone, so undo passes over it and says nothing.
+      if (name === "Undo") await page.keyboard.press("Backspace");
+      else {
+        await page.keyboard.type("hello");
+        await button("Undo").tap();
+      }
       await benRemovesTheLine();
       await expect(ana(page).locator('[data-block-id="start"]')).toHaveCount(0);
       await button(name).tap();
