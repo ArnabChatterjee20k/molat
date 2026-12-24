@@ -1,5 +1,5 @@
 // The document as a file, and a file as the document. main.ts loads this when one is asked for, and each converter is
-// loaded with the first file that needs it.
+// loaded with the first file that needs it. Molat Writer makes its Word and PDF files here too.
 import type { Doc, Editor } from "@molat/engine";
 
 export type FileFormat = "docx" | "pdf" | "odt" | "epub";

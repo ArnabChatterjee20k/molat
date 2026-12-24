@@ -1,0 +1,70 @@
+// The document as a Word or PDF file, from the Export menu.
+import { readFileSync } from "node:fs";
+import type { Page } from "@playwright/test";
+import { strFromU8, unzipSync } from "fflate";
+import { expect, openWriter, test, waitUntilIdle } from "./fixtures.ts";
+
+const status = (page: Page) => page.locator("#status");
+const command = (page: Page, name: string) => page.locator(".command-bar").getByRole("button", { name, exact: true });
+
+async function choose(page: Page, item: string): Promise<void> {
+  await command(page, "Export…").click();
+  await page.getByRole("menuitem", { name: item, exact: true }).click();
+}
+async function downloaded(page: Page, item: string): Promise<{ name: string; buffer: Buffer }> {
+  const downloading = page.waitForEvent("download");
+  await choose(page, item);
+  const download = await downloading;
+  return { name: download.suggestedFilename(), buffer: readFileSync(await download.path()) };
+}
+
+test("Word and PDF have the text without waiting suggestions, and what makes them loads with the first file", async ({ page, inputMode }) => {
+  const loaded: string[] = [];
+  page.on("request", (request) => loaded.push(request.url()));
+  await openWriter(page, inputMode, "&stubDelay=0");
+  await page.locator('[data-block-id="notes"]').click();
+  await command(page, "Rewrite").click();
+  await waitUntilIdle(page);
+  await command(page, "Export…").click();
+  await page.keyboard.press("Escape");
+  const before = loaded.length;
+
+  const word = await downloaded(page, "Download Word");
+  expect(word.name).toBe("launch-post-offline-sync.docx");
+  await expect(status(page)).toHaveText("Downloaded launch-post-offline-sync.docx. It has your text without the suggestion you haven't accepted.");
+  const text = strFromU8(unzipSync(word.buffer)["word/document.xml"]!);
+  expect(text).toContain("Launch post: offline sync");
+  expect(text).toContain("My notes:");
+  expect(text).not.toContain("Put simply");
+  expect(loaded.slice(before).filter((url) => url.endsWith(".js"))).not.toHaveLength(0);
+
+  const pdf = await downloaded(page, "Download PDF");
+  expect(pdf.name).toBe("launch-post-offline-sync.pdf");
+  expect(pdf.buffer.toString("latin1").slice(0, 5)).toBe("%PDF-");
+  await expect(status(page)).toHaveText("Downloaded launch-post-offline-sync.pdf. It has your text without the suggestion you haven't accepted.");
+});
+
+test("a picture in the document is in the Word file", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode);
+  const picture = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    [canvas.width, canvas.height] = [40, 20];
+    return canvas.toDataURL("image/png");
+  });
+  await page.evaluate((src) => {
+    const editor = window.molatWriter.controller;
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 2, block: { id: "photo", type: "image", attrs: { src, alt: "A photo" } } }], actor: editor.actor });
+  }, picture);
+  const files = unzipSync((await downloaded(page, "Download Word")).buffer);
+  expect(Object.keys(files).filter((name) => name.startsWith("word/media/"))).toHaveLength(1);
+});
+
+test("without a network the status line says that the file could not be made, and the next press works", async ({ page, context, inputMode }) => {
+  await openWriter(page, inputMode);
+  await context.setOffline(true);
+  await choose(page, "Download PDF");
+  await expect(status(page)).toHaveText("launch-post-offline-sync.pdf could not be made. Try again.");
+  await context.setOffline(false);
+  const word = await downloaded(page, "Download PDF");
+  expect(word.name).toBe("launch-post-offline-sync.pdf");
+});
