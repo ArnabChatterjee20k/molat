@@ -60,8 +60,9 @@ export function editsUnsureBlock(base: FileDoc, ours: Doc, theirs: FileDoc): boo
  * - its id is written twice in a file, or was written in `base` and is on a block without one in `theirs`;
  * - its id is gone from `theirs`, where a block that is or may be new there has the same text: only the id may be gone;
  * - it had no id in `base`, and where the blocks with its text are differs between the two files;
- * - its id is written in both files but follows from its text there, and nothing around the block is the same as before,
- *   or a block with its text had no id in `base` and where those are differs;
+ * - its id is written in both files but follows from its text there, and nothing around the block is the same as before.
+ *   When no other block has its text, lines that were typed around it don't count (see `keptAround`);
+ * - its id is written like that, a block with its text had no id in `base`, and where those are differs;
  * - it is a list or item whose id isn't its own, and some of what it had is elsewhere, all of it is gone, or
  *   what it starts with is unsure.
  */
@@ -72,12 +73,17 @@ function unsureBlocks(base: FileDoc, inBase: ReadonlyMap<BlockId, Spot>, theirs:
   const isMoved = (name: string): boolean => repeated.has(name) && before.get(name) !== after.get(name);
   const unwrittenNames = new Set([...base.unwritten].map((id) => baseNames.get(inBase.get(id)!.block)!));
   const stableInTheirs = stableIdsOf(theirs.doc, theirNames);
+  const [keptInBase, keptInTheirs] = [keptAround(base.doc, inTheirs, true), keptAround(theirs.doc, inBase, false)];
   /** Whether an id written in both files may be on another block now. */
   const mayBeAnother = (id: BlockId): boolean => {
     if (!stableInTheirs.has(id)) return false;
     const [was, now] = [inBase.get(id)!, inTheirs.get(id)!];
     const name = baseNames.get(was.block)!;
-    return (was.previous !== now.previous && was.next !== now.next) || (unwrittenNames.has(name) && isMoved(name));
+    if (unwrittenNames.has(name) && isMoved(name)) return true;
+    if (was.previous === now.previous || was.next === now.next) return false;
+    const [keptBefore, keptNow] = [keptInBase.get(id)!, keptInTheirs.get(id)!];
+    const isSameSpot = (["previous", "next"] as const).some((side) => keptBefore[side] !== null && keptBefore[side] === keptNow[side]);
+    return repeated.has(name) || !isSameSpot;
   };
   const newNames = new Set<string>();
   for (const [{ id }, name] of theirNames) if (theirs.unwritten.has(id) || !inBase.has(id) || base.unwritten.has(id) || mayBeAnother(id)) newNames.add(name);
@@ -151,6 +157,40 @@ function placesOf(doc: Doc, names: ReadonlyMap<Block, string>, repeated: Readonl
   walk(doc.blocks, 0);
   endStretch("");
   return new Map([...places].map(([name, all]) => [name, all.join(" ")]));
+}
+
+/**
+ * The nearest block before and after each block of `doc` that `other` has in the same parent: what stays around it when
+ * lines are typed. Where there is none, the parent it is in. With `isPast`, null when a block between them is gone.
+ */
+function keptAround(doc: Doc, other: ReadonlyMap<BlockId, Spot>, isPast: boolean): Map<BlockId, Kept> {
+  const kept = new Map<BlockId, Kept>();
+  const walk = (blocks: readonly Block[], parent: BlockId | undefined): void => {
+    const end = `in ${parent ?? ""}`;
+    const nearest = (ids: readonly BlockId[]): (string | null)[] => {
+      let last: string | null = end;
+      return ids.map((id) => {
+        const before = last;
+        const now = other.get(id);
+        if (now && now.parent?.id === parent) last = id;
+        else if (isPast) last = null;
+        return before;
+      });
+    };
+    const ids = blocks.map(({ id }) => id);
+    const [previous, next] = [nearest(ids), nearest([...ids].reverse()).reverse()];
+    blocks.forEach(({ id, children }, at) => {
+      kept.set(id, { previous: previous[at]!, next: next[at]! });
+      if (children) walk(children, id);
+    });
+  };
+  walk(doc.blocks, undefined);
+  return kept;
+}
+
+interface Kept {
+  readonly previous: string | null;
+  readonly next: string | null;
 }
 
 /** Where a block is: what it is in, and the block before and after it there (at an end, what it is in). */
