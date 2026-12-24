@@ -36,7 +36,7 @@ export interface EditorOptions {
  * How many logged changes one undo or redo may look through again to get past steps with nothing left in the
  * document (about a quarter of a second): each such step looks through all that came after it.
  */
-const EMPTY_STEPS_LIMIT = 50_000;
+const EMPTY_STEPS_LIMIT = 35_000;
 
 /** A headless editor: an EditorController over an EditorState, with no DOM. */
 export interface Editor extends EditorController {

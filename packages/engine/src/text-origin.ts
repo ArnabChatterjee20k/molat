@@ -1,6 +1,7 @@
-import type { Block, BlockId } from "./model.ts";
+import { findBlock } from "./doc-index.ts";
+import type { Block, BlockId, Doc, Mark } from "./model.ts";
 import type { Operation } from "./operation.ts";
-import { contentLength, contentText } from "./inline.ts";
+import { contentLength, contentText, markEqual } from "./inline.ts";
 import { spendWork } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 
@@ -17,6 +18,8 @@ interface Run {
   readonly length: number;
   readonly origin: Origin | TakenText;
   readonly at: number;
+  /** Set for text that came in with other edits or by an undo: it can have been moved here from anywhere. */
+  readonly isMaybeMoved?: boolean;
   /** The line it was in before that was joined to the one it is in. */
   readonly joinedFrom?: BlockId;
   /** The part this is of what the step struck and copied: which `copies` entry, where in it, and which of the two. */
@@ -346,10 +349,36 @@ export class TextOrigin {
     return pieces;
   }
 
-  /** Whether any of a line's text is the step's, also in the middle of other text that moved with it, or can't be told from it. */
-  holdsStepText({ id, content }: Block): boolean {
-    const runs = this.lines.get(id);
-    return runs !== undefined && cutOut(runs.slice(), 0, contentText(content ?? []).length).some((run) => this.isOf(run, "step", 0, true));
+  /**
+   * Whether anything of the step is in the document, or can be: its text, a mark it added in a line that changed since,
+   * or text others put in that shares two letters in a row with the step's. One will do when that text can have been
+   * moved, or when the step had only one. `texts` is what the step typed, and spaces where it put `marks`.
+   */
+  isStepLeftIn(doc: Doc, texts: readonly string[], marks: readonly Mark[]): boolean {
+    // Which text the marks were on shows only in what was taken out.
+    const takenOut = [...this.taken.values()].flatMap((byLine) => [...byLine.values()].flatMap(({ text, runs }) => this.piecesOf(text, runs, "step").map(([piece]) => piece)));
+    const known = new Set([...texts, ...takenOut].flatMap((text) => [...lettersIn(text, 1), ...lettersIn(text, 2)]));
+    const isShort = texts.some((text) => text.length === 1);
+    // Lines that nothing touched hold none of it.
+    for (const [id, runs] of this.lines) {
+      const content = findBlock(doc, id)?.content;
+      if (!content) continue;
+      if (content.some((inline) => inline.marks?.some((mark) => marks.some((added) => markEqual(added, mark))))) return true;
+      const text = contentText(content);
+      const there = cutOut(runs.slice(), 0, text.length);
+      if (there.some((run) => this.isOf(run, "step", 0, true))) return true;
+      if (this.piecesOf(text, there, "since").some(([piece, { isMaybeMoved }]) => lettersIn(piece, isShort || isMaybeMoved ? 1 : 2).some((letters) => known.has(letters)))) return true;
+    }
+    return false;
+  }
+
+  /** The stretches of a text that come from there, or can. */
+  private piecesOf(text: string, runs: readonly Run[], origin: Origin): [text: string, run: Run][] {
+    let at = 0;
+    return runs.flatMap((run) => {
+      const piece = text.slice(at, (at += run.length));
+      return this.isOf(run, origin, 0, true) ? [[piece, run]] : [];
+    });
   }
 
   /** The changes of others arrive whole: text one moves can be put in before it is taken out. */
@@ -361,7 +390,8 @@ export class TextOrigin {
     links.forEach(({ applied: { op }, mirror }, i) => {
       if (op.type === "split_block" && this.removedLines.has(op.newBlockId)) returned.add(op.newBlockId);
       this.take(op, takenBy[i]!);
-      this.put(op, (blockId, text) => this.arriving(blockId, text, mirror, moved, returned));
+      const isMaybeMoved = links.length > 1 || mirror !== undefined;
+      this.put(op, (blockId, text) => this.arriving(blockId, text, mirror, moved, returned).map((run) => ({ ...run, isMaybeMoved })));
     });
   }
 
@@ -481,6 +511,12 @@ function addTo<T>(lists: Map<number, T[]>, key: number, item: T): void {
   const list = lists.get(key);
   if (list) list.push(item);
   else lists.set(key, [item]);
+}
+
+/** Every `count` letters in a row, apart from spaces. */
+function lettersIn(text: string, count: number): string[] {
+  spendWork(text.length);
+  return Array.from({ length: Math.max(0, text.length + 1 - count) }, (_, i) => text.slice(i, i + count)).filter((letters) => letters.trim() !== "");
 }
 
 /** The first of these ranges, in order and apart from each other, that ends after `offset`. */

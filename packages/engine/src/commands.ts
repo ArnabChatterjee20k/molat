@@ -4759,21 +4759,27 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   return finished.ok || finished.error.code !== "schema_violation" ? finished : conflict(finished.error);
 }
 
-/** Ops that take nothing out of the document or from its place. */
-const addingOps: ReadonlySet<Operation["type"]> = new Set(["insert_inline", "insert_block", "add_mark", "remove_mark", "set_block"]);
-
 /**
- * Says that nothing the step changed is in the document any more. `details.isNothingLeft` says that nothing of the
- * actor's is lost by that either: the step only added text, formatting or a block type, also not as a suggested removal,
- * and none of its text is anywhere else by now.
+ * Says that nothing the step changed can be undone any more. `details.isNothingLeft` says that it is all gone, too. That
+ * takes proof: of everything the step did, it must be known on which text it was, and none of that may be anywhere in the
+ * document. Text it took away or moved, a block's type, and blocks without text leave none to look for.
  */
 function allGone(doc: Doc, own: readonly ChainLink[], later: readonly ChainLink[]): MolatError {
-  const isAdding = own.every(({ applied: { op } }) => addingOps.has(op.type) && !(op.type === "add_mark" && op.mark.type === "deletion") && !(op.type === "set_block" && op.suggestion));
-  const hasText = isAdding && own.some(({ applied: { op } }) => [...textsIn(op).values()].some((text) => text !== ""));
-  const isNothingLeft = isAdding && (!hasText || withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => {
-    const origin = new TextOrigin(own, later);
-    return ![...textBlocks(doc)].some((block) => origin.holdsStepText(block));
-  }) === true);
+  const isNothingLeft = withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => {
+    const traced: ChainLink[] = [];
+    const marks: Mark[] = [];
+    for (const link of own) {
+      const { op } = link.applied;
+      if (op.type === "insert_inline" || (op.type === "insert_block" && [...leavesOf([op.block])].every(({ content }) => content?.length))) traced.push(link);
+      else if ((op.type === "add_mark" && op.mark.type !== "deletion") || op.type === "remove_mark") {
+        // The text a mark was put on or taken off counts as the step's: followed as if it had been put in again.
+        const { blockId, from, to } = op;
+        if (op.type === "add_mark") marks.push(op.mark);
+        for (const again of [{ type: "remove_inline", blockId, offset: from, length: to - from }, { type: "insert_inline", blockId, offset: from, inlines: [{ text: " ".repeat(to - from) }] }] as const) traced.push({ ...link, applied: { op: again } });
+      } else return false;
+    }
+    return !new TextOrigin(traced, later).isStepLeftIn(doc, traced.flatMap(({ applied: { op } }) => [...textsIn(op).values()]), marks);
+  });
   return { code: "target_gone", message: "Everything the step changed was removed since.", ...(isNothingLeft ? { details: { isNothingLeft } } : {}) };
 }
 
