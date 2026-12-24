@@ -120,4 +120,19 @@ test.describe("on a phone", () => {
     await pane(page, "a").getByRole("button", { name: "Find", exact: true }).tap();
     await expect(pane(page, "a").locator(".molat-find-bar")).toBeVisible();
   });
+
+  for (const [name, message] of [["Undo", /^That change can't be undone/], ["Redo", /^That change can't be redone/]] as const) {
+    test(`${name} in the toolbar says why it did nothing, as its key does`, async ({ page }) => {
+      const button = (label: string) => pane(page, "a").getByRole("button", { name: label, exact: true });
+      const benRemovesTheLine = () => page.evaluate(() => void window.molatDemo.b.apply({ ops: [{ type: "remove_block", blockId: "start" }], actor: window.molatDemo.b.actor }));
+      await ana(page).locator('[data-block-id="start"]').tap();
+      await page.keyboard.type("hello");
+      if (name === "Redo") await button("Undo").tap();
+      await benRemovesTheLine();
+      await expect(ana(page).locator('[data-block-id="start"]')).toHaveCount(0);
+      await button(name).tap();
+      await expect(ana(page).locator(".molat-refused-edit-message")).toHaveText(message);
+      await expect(ana(page).locator(".molat-refused-edit-message")).toBeInViewport({ ratio: 1 });
+    });
+  }
 });
