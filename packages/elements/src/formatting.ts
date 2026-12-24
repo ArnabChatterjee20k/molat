@@ -7,7 +7,7 @@ import { commentedText } from "./comment-text.ts";
 import { COMMENTS_CHANGE_EVENT, FIND_BAR_CHANGE_EVENT, findCommentPopover, findFindBar, findLinkPopover, LINK_POPOVER_CHANGE_EVENT } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
-import { focusText } from "./shown-views.ts";
+import { focusText, shownView, textHasFocus } from "./shown-views.ts";
 import { canEdit, isReadOnly, runEdit } from "./read-only.ts";
 
 export interface Hint {
@@ -131,6 +131,17 @@ export function connectControls(
 ): () => void {
   const events = new AbortController();
   const { signal } = events;
+
+  // Words selected just before the press may not have reached the model yet: a busy page hears of the press first.
+  // Read now, before the click, so the controls are also on or off for those words by then.
+  root.addEventListener(
+    "pointerdown",
+    () => {
+      const editor = controller();
+      if (editor && textHasFocus(editor)) shownView(editor)?.readDOMSelection();
+    },
+    { capture: true, signal },
+  );
 
   // Pressing a control with a pointer keeps focus, and so the selection, in the editor.
   root.addEventListener(
