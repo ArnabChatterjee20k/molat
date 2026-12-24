@@ -104,31 +104,56 @@
       @keyframes show-loading { from { opacity: 0; } }
     </style>
     <script>
-      // On a slow connection this page is there long before its script. A button pressed meanwhile is kept, and main.ts
-      // presses it once it can do its work. Kept too: the key form's, whose own submit would load the page anew.
+      // On a slow connection this page is there long before its script. The last button pressed meanwhile is kept, and
+      // main.ts presses it once it can do its work. Doing something else since takes it back.
       window.earlyPresses = new Set();
       (() => {
         const page = document.documentElement;
-        const tell = (text) => (document.getElementById("loading").textContent = text);
+        const presses = window.earlyPresses;
+        let isSlow = false;
         let hasFailed = false;
-        const keep = (event, id) => {
-          event.preventDefault();
-          if (hasFailed) return;
-          window.earlyPresses.add(id);
-          tell("Loading the editor… What you pressed starts as soon as it is here.");
+        const tell = () => {
+          const line = document.getElementById("loading");
+          const text = hasFailed
+            ? "The editor couldn't be loaded. Check your connection, then reload the page."
+            : `${isSlow ? "Still loading" : "Loading"} the editor…${presses.size > 0 ? " What you pressed starts as soon as it is here." : ""}`;
+          if (line && line.textContent !== text) line.textContent = text;
         };
-        document.addEventListener("click", (event) => {
+        /** Forgets what was pressed. The key stays in use for a draft asked for after it, unless `isAll`. */
+        const takeBack = (isAll) => {
+          for (const id of [...presses]) if (isAll || id !== "key-use") presses.delete(id);
+        };
+        const whileLoading = (type, listener) =>
+          window.addEventListener(type, (event) => {
+            if (page.hasAttribute("data-ready")) return;
+            listener(event);
+            tell();
+          }, true);
+        const keep = (event, id) => {
+          // The key form's own submit would load the page anew.
+          event.preventDefault();
+          takeBack(id.startsWith("key-"));
+          if (!hasFailed) presses.add(id);
+        };
+        whileLoading("click", (event) => {
           const button = event.target.closest("#try-it, #draft, #add-key, #key-use, #key-remove");
-          if (button && !page.hasAttribute("data-ready")) keep(event, button.id);
+          if (button) keep(event, button.id);
+          else if (event.target.closest("summary")) takeBack(false);
         });
-        document.addEventListener("keydown", (event) => {
-          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target.id === "brief" && !page.hasAttribute("data-ready")) keep(event, "draft");
+        whileLoading("keydown", (event) => {
+          if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target.id === "brief") keep(event, "draft");
         });
-        window.addEventListener("error", (event) => {
-          if (!(event.target instanceof HTMLScriptElement) || page.hasAttribute("data-ready")) return;
+        // Typing, and choosing what to start from.
+        whileLoading("input", (event) => takeBack(event.target.closest("#key-form") !== null));
+        whileLoading("error", (event) => {
+          if (!(event.target instanceof HTMLScriptElement)) return;
           hasFailed = true;
-          tell("The editor couldn't be loaded. Check your connection, then reload the page.");
-        }, true);
+          takeBack(true);
+        });
+        setTimeout(() => {
+          isSlow = true;
+          if (!page.hasAttribute("data-ready")) tell();
+        }, 10_000);
       })();
     </script>
   </head>

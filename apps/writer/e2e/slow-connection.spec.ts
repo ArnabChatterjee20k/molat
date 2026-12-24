@@ -2,6 +2,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test, waitUntilIdle, type InputModeOption } from "./fixtures.ts";
 
+const kept = "Loading the editor… What you pressed starts as soon as it is here.";
 const surface = (page: Page) => page.locator(".molat-editor-surface");
 
 /** Opens the page with its script held back. Call the result to let it through. */
@@ -23,7 +24,7 @@ for (const press of ["the button", "Ctrl+Enter"]) {
     await page.locator("#brief").fill("A note about tea");
     if (press === "Ctrl+Enter") await page.keyboard.press("ControlOrMeta+Enter");
     else await page.getByRole("button", { name: "Draft", exact: true }).click();
-    await expect(page.locator("#loading")).toHaveText("Loading the editor… What you pressed starts as soon as it is here.");
+    await expect(page.locator("#loading")).toHaveText(kept);
     await letThrough();
     await waitUntilIdle(page);
     await expect(surface(page).getByRole("heading", { name: "How it works" })).toBeVisible();
@@ -38,6 +39,54 @@ test("Try it, pressed three times before the script is there, drafts once", asyn
   await letThrough();
   await waitUntilIdle(page);
   await expect(surface(page).getByRole("heading", { name: "How it works" })).toHaveCount(1);
+});
+
+test("writing on, or choosing something else, after an early press takes it back", async ({ page, inputMode }) => {
+  const letThrough = await openWithoutScript(page, inputMode);
+  const loading = page.locator("#loading");
+  const press = () => page.getByRole("button", { name: "Draft", exact: true }).click();
+  for (const goOn of [
+    () => page.locator("#brief").pressSequentially("More"),
+    () => page.getByRole("radio", { name: "An outline" }).check(),
+    () => page.getByText("Model", { exact: true }).click(),
+  ]) {
+    await press();
+    await expect(loading).toHaveText(kept);
+    await goOn();
+    await expect(loading).toHaveText("Loading the editor…");
+  }
+  await letThrough();
+  await expect(page.locator("#outline")).toBeVisible();
+  expect(await page.evaluate(() => [window.molatWriter.isBusy(), window.molatWriter.changes.length])).toEqual([false, 0]);
+});
+
+test("of two early presses only the last counts, but a key given before Draft is used for it", async ({ page, inputMode }) => {
+  const letThrough = await openWithoutScript(page, inputMode);
+  const presses = () => page.evaluate(() => [...window.earlyPresses]);
+  await page.getByRole("button", { name: "Draft", exact: true }).click();
+  await page.getByRole("button", { name: "Add a key" }).click();
+  expect(await presses()).toEqual(["add-key"]);
+  await page.getByText("Model", { exact: true }).click();
+  await page.locator("#key").fill("test-key");
+  await page.getByRole("button", { name: "Use key" }).click();
+  await page.getByRole("button", { name: "Try it with the demo model" }).click();
+  expect(await presses()).toEqual(["key-use", "try-it"]);
+  await letThrough();
+  await expect(page.locator("#key-state")).toHaveText("Key set for this tab. It is kept in memory only.");
+  await waitUntilIdle(page);
+  await expect(surface(page).getByRole("heading", { name: "How it works" })).toHaveCount(1);
+});
+
+test("after ten seconds the page says it is still loading, and a press is still kept", async ({ page, inputMode }) => {
+  await page.clock.install();
+  const letThrough = await openWithoutScript(page, inputMode);
+  await page.getByRole("button", { name: "Draft", exact: true }).click();
+  await page.clock.fastForward(10_000);
+  await expect(page.locator("#loading")).toHaveText("Still loading the editor… What you pressed starts as soon as it is here.");
+  await page.clock.resume();
+  await letThrough();
+  await waitUntilIdle(page);
+  await expect(surface(page).getByRole("heading", { name: "How it works" })).toBeVisible();
 });
 
 test("a key given before the script is there is used, and isn't lost to a new load of the page", async ({ page, inputMode }) => {

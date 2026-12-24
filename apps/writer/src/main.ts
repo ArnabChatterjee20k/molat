@@ -28,7 +28,7 @@ import { collectAnswer, createProviderModel, providerChoices, tones, type Provid
 
 declare global {
   interface Window {
-    /** The ids of the buttons pressed before this script ran, in order. index.html keeps them. */
+    /** The ids of the buttons pressed before this script ran and not taken back since, in order. index.html keeps them. */
     earlyPresses: Set<string>;
     /** The editor and what happened to it, for e2e tests and poking in the console. */
     molatWriter: {
