@@ -109,16 +109,20 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
     await page.keyboard.press("ControlOrMeta+Home");
     for (const part of [command(page, "Rewrite"), command(page, "Check"), status(page)]) await expect(part).toBeInViewport({ ratio: 1 });
     const bar = page.locator("#command-bar");
-    for (let press = 0; press < 25; press++) {
+    // How many lines there are depends on the machine's font.
+    let block: string | undefined;
+    for (let press = 0; block !== "notes" && press < 100; press++) {
       await page.keyboard.press("ArrowDown");
       const caret = await page.evaluate(() => {
         const { selection } = window.molatWriter.controller;
         const view = (document.getElementById("editor") as HTMLElement & { view: { rectOf(selection: unknown): { y: number; height: number } | null } }).view;
         const at = view.rectOf(selection);
-        return at && at.y + at.height;
+        return { block: selection.kind === "text" ? selection.head.blockId : undefined, bottom: at && at.y + at.height };
       });
-      expect(caret).toBeLessThanOrEqual((await bar.boundingBox())!.y);
+      block = caret.block;
+      expect(caret.bottom).toBeLessThanOrEqual((await bar.boundingBox())!.y);
     }
+    expect(block).toBe("notes");
     await expect(notes(page)).toBeInViewport();
   });
 }
