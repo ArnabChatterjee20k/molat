@@ -24,16 +24,20 @@ export interface WaitingPaste {
 
 export class WaitingPastes {
   #waiting: WaitingPaste[] = [];
+  /** The one undo took back last, for redo, until the person changes something. */
+  #takenBack: WaitingPaste | null = null;
 
   add(content: PastedContent, doc: Doc, schema: Schema | undefined, place: Selection): WaitingPaste {
     const paste: WaitingPaste = { content, place, replaced: selectedIn(doc, schema, place), state: "loading", isLastEdit: true };
     this.#waiting.push(paste);
+    this.#takenBack = null;
     return paste;
   }
 
   follow(change: EditorChange, isOwn: boolean): void {
     if (!change.docChanged) return;
-    for (const paste of this.#waiting) {
+    if (isOwn) this.#takenBack = null;
+    for (const paste of this.#takenBack ? [...this.#waiting, this.#takenBack] : this.#waiting) {
       if (isOwn) paste.isLastEdit = false;
       for (const op of change.transaction.ops) paste.place &&= placeAfter(paste.place, op);
     }
@@ -58,12 +62,21 @@ export class WaitingPastes {
   /** Forgets the last paste, if the person changed nothing since. */
   takeBack(): boolean {
     if (!this.#waiting.at(-1)?.isLastEdit) return false;
-    this.#waiting.pop();
+    this.#takenBack = this.#waiting.pop()!;
+    return true;
+  }
+
+  /** Has the paste that was forgotten wait again, if the person changed nothing since. */
+  putBack(): boolean {
+    if (!this.#takenBack) return false;
+    this.#waiting.push(this.#takenBack);
+    this.#takenBack = null;
     return true;
   }
 
   clear(): void {
     this.#waiting = [];
+    this.#takenBack = null;
   }
 }
 

@@ -47,7 +47,9 @@ function paste(el: HTMLElement, data: Record<string, string>): void {
 const pasteHtml = (el: HTMLElement, html: string, text = "plain") => paste(el, { "text/html": html, "text/plain": text });
 const type = (controller: TestEditor, text: string) => controller.run("insertText", { text });
 
-const undo = (el: HTMLElement) => el.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }));
+const history = (el: HTMLElement, inputType: string) => el.dispatchEvent(new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true }));
+const undo = (el: HTMLElement) => history(el, "historyUndo");
+const redo = (el: HTMLElement) => history(el, "historyRedo");
 
 /** Someone else's edit. */
 const remote = (controller: TestEditor, ...ops: Parameters<TestEditor["applyRemote"]>[0]["ops"][number][]) => controller.applyRemote({ ops, actor: { kind: "user", id: "other" } });
@@ -232,5 +234,55 @@ describe("a paste that waits for its reader", () => {
     pasteHtml(el, "X");
     await load();
     expect(docText(controller.doc)).toBe("at\nuXb");
+  });
+
+  it("goes in as plain text when loading takes too long, once, also when what reads it comes later", async () => {
+    vi.useFakeTimers();
+    try {
+      let load = () => {};
+      const loading = new Promise<void>((resolve) => (load = resolve));
+      const { el, controller, losses } = mount(paragraphs("ab"), at("p1", 1), { loadPasteReader: () => loading });
+      pasteHtml(el, "<b>X</b>", "1");
+      await vi.advanceTimersByTimeAsync(1000);
+      pasteHtml(el, "<b>Y</b>", "2");
+      expect(docText(controller.doc)).toBe("ab");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(docText(controller.doc)).toBe("a1b");
+      expect(losses).toEqual(["formatting not loaded"]);
+      load();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(docText(controller.doc)).toBe("a1<b>Y</b>b");
+      expect(losses).toEqual(["formatting not loaded"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("comes back with redo after undo took it back, loaded meanwhile or not", async () => {
+    const { el, controller, load } = mount(paragraphs("ab"), at("p1", 1));
+    pasteHtml(el, "X");
+    undo(el);
+    redo(el);
+    await load();
+    expect(docText(controller.doc)).toBe("aXb");
+    view!.destroy();
+
+    const late = mount(paragraphs("ab"), at("p1", 1));
+    pasteHtml(late.el, "X");
+    undo(late.el);
+    remote(late.controller, { type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: ">" }] });
+    await late.load();
+    expect(docText(late.controller.doc)).toBe(">ab");
+    redo(late.el);
+    expect(docText(late.controller.doc)).toBe(">aXb");
+    view!.destroy();
+
+    const typed = mount(paragraphs("ab"), at("p1", 1));
+    pasteHtml(typed.el, "X");
+    undo(typed.el);
+    type(typed.controller, "t");
+    redo(typed.el);
+    await typed.load();
+    expect(docText(typed.controller.doc)).toBe("atb");
   });
 });

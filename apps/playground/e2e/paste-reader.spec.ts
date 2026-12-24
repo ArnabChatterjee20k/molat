@@ -91,3 +91,24 @@ test("when it can't be loaded the plain text goes in and the page says so; the n
   await paste(page, { "text/html": "<ul><li>one</li></ul>" });
   await expect.poll(() => lines(page)).toEqual(["paragraph: Start writing here: ", "bullet_list: one"]);
 });
+
+test("when loading hangs, the plain text goes in after a moment and the page says so, and the reader coming later adds nothing", async ({ page, inputMode }) => {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route(reader, async (route: Route) => {
+    await released;
+    await route.continue();
+  });
+  await page.goto(`/?input=${inputMode}`);
+  await goToLine(page);
+  await paste(page, { "text/html": "<ul><li>one</li></ul>", "text/plain": "- one" });
+  await expect(notice(page)).toHaveText(/^The formatting of what you pasted couldn't be loaded/);
+  expect(await lines(page)).toEqual(["paragraph: Start writing here: - one"]);
+  const loaded = page.waitForResponse(reader);
+  release();
+  await (await loaded).finished();
+  // It is there once a paste goes in as a list.
+  await page.keyboard.press("ControlOrMeta+z");
+  await paste(page, { "text/html": "<ul><li>two</li></ul>" });
+  await expect.poll(() => lines(page)).toEqual(["paragraph: Start writing here: ", "bullet_list: two"]);
+});
