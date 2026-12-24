@@ -1,13 +1,17 @@
 // @vitest-environment happy-dom
 import { createEditor, isTextRun } from "@molat/engine";
 import type { Block, Doc, Editor, Mark } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { toHTML } from "@molat/format";
 import { defaultSchemaSpec, MAX_INSERT_BLOCKS, tableGrid } from "@molat/engine";
 import { MolatEditor } from "../src/editor.ts";
 import { readPastedHtml, withoutUnknownNames } from "../src/paste-html.ts";
+import { loadPasteReader } from "../src/paste-reader.ts";
+
+// As once the caret has been in an editor; paste-reader.test.ts pastes before that.
+beforeAll(async () => void (await loadPasteReader()));
 
 afterEach(() => {
   document.body.replaceChildren();
