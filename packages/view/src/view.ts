@@ -59,10 +59,13 @@ export interface RefusedEdit {
   /** The controller's own error. Its wording is for code and agents, not for the person typing. */
   readonly error: MolatError;
 }
+/** How long a paste waits for what reads it. */
+const PASTE_WAIT_MS = 1500;
+
 /**
  * What a paste lost. "formatting": it is too large or can't be read, so only its plain text went in.
  * "too large": none of it went in. "refused": it can't go in where the caret or selection is.
- * "formatting not loaded": what reads it couldn't be loaded (see `loadPasteReader`), so only its plain text went in.
+ * "formatting not loaded": what reads it couldn't be loaded, or not soon enough (see `loadPasteReader`), so only its plain text went in.
  * "not loaded": the same, and it had no plain text, so none of it went in.
  */
 export type PasteLoss = "formatting" | "too large" | "refused" | "formatting not loaded" | "not loaded";
@@ -109,7 +112,8 @@ export interface ViewOptions {
   /**
    * For readers whose code loads later: called before pasted HTML is read ("html"), and before plain text with a tab is
    * ("text"). Return null when the reader is there, and the paste goes in at once. Return a promise to have the paste
-   * wait: it goes in at the place it was made. If the promise rejects, the plain text does, and `onPasteLoss` is told.
+   * wait: it goes in at the place it was made. If the promise rejects, or takes longer than 1.5 seconds, the plain text
+   * does, and `onPasteLoss` is told.
    */
   readonly loadPasteReader?: (kind: "html" | "text") => Promise<unknown> | null;
   /**
@@ -1056,6 +1060,10 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   run(command: string, args?: Readonly<Record<string, unknown>>, hasFallback = false): boolean {
     if (this.#isReadOnly && command !== READING_COMMAND) return false;
     if (command === "undo" && this.#waitingPastes.takeBack()) return true;
+    if (command === "redo" && this.#waitingPastes.putBack()) {
+      this.#pasteLoaded();
+      return true;
+    }
     const result = this.controller.run(command, args);
     if (!result.ok && !hasFallback) this.tellRefused({ command, error: result.error });
     return result.ok;
@@ -1220,14 +1228,18 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     else if (!canRead && isRead) this.#onPasteLoss?.(text ? "formatting not loaded" : "not loaded");
   }
 
-  /** Keeps a paste until what reads it is loaded, or can't be. */
+  /** Keeps a paste until what reads it is loaded, can't be, or takes longer than a person waits before pasting again. */
   async #pasteAfter(loading: Promise<unknown>, content: PastedContent): Promise<void> {
     const { doc, schema, selection } = this.controller;
     const paste = this.#waitingPastes.add(content, doc, schema, selection);
-    paste.state = await loading.then(
-      () => "loaded" as const,
-      () => "failed" as const,
-    );
+    const tooSlow = new Promise<"failed">((resolve) => setTimeout(resolve, PASTE_WAIT_MS, "failed"));
+    paste.state = await Promise.race([
+      tooSlow,
+      loading.then(
+        () => "loaded" as const,
+        () => "failed" as const,
+      ),
+    ]);
     this.#pasteLoaded();
   }
 
