@@ -54,7 +54,7 @@ export interface StreamSession {
   readonly pending: string;
   /** The top-level blocks inserted so far, in order. */
   readonly blockIds: readonly BlockId[];
-  /** After the session was cancelled: what is still in the document of the blocks it inserted, because someone had changed them. */
+  /** After the session was cancelled or taken out: what is still in the document of the blocks it inserted, because someone had changed them. */
   readonly keptBlockIds: readonly BlockId[];
   /** The error that failed the session, when `state` is `failed`. */
   readonly error: MolatError | undefined;
@@ -68,6 +68,11 @@ export interface StreamSession {
    * goes, and arrives only later, stays as a line of its own. Works while streaming and after a failure.
    */
   cancel(): Result;
+  /**
+   * Takes a finished or failed answer out again because `by` asks for it, as one undo step of theirs. What someone changed
+   * stays, as with `cancel()`. Fails when nothing is left that can go. After an undo it can be taken out again.
+   */
+  takeOut(by: Actor): Result;
   /**
    * Reads a stream of text pieces to its end, then finishes. Returns ok when the stream finished or
    * was cancelled, and the failure otherwise. Aborting `signal` cancels the session.
@@ -189,6 +194,16 @@ class Session implements StreamSession {
     const removed = this.#removeInserted();
     if (!removed.ok) return removed;
     return this.#endCancelled();
+  }
+
+  takeOut(by: Actor): Result {
+    if (this.state !== "finished" && this.state !== "failed") return fail("stream_not_finished", `The session is ${this.state}.`, "Cancel a streaming session. One that was cancelled has nothing left to take out.");
+    const ops = this.#removalsIn(this.#controller.doc);
+    if (ops.length === 0) return fail("nothing_to_take_out", "Nothing is left of the answer that nobody has changed.", "Edit the document instead.");
+    const removed = this.#applyOwn({ ops, actor: by, keepsLateText: true });
+    if (!removed.ok) return removed;
+    this.keptBlockIds = this.#inserted.leftIn(this.#controller.doc);
+    return ok();
   }
 
   async consume(stream: AsyncIterable<string>, signal?: AbortSignal): Promise<Result> {
@@ -371,6 +386,11 @@ class Session implements StreamSession {
     }
   }
 
+  /** Takes out each inserted block that nobody changed. */
+  #removalsIn(doc: Doc): Operation[] {
+    return this.blockIds.filter((id) => this.#inserted.isUntouched(doc, id)).map((blockId) => ({ type: "remove_block", blockId }));
+  }
+
   /** Undoes the session's one step when it is still the newest change, else removes the blocks it inserted that nobody changed. Removed directly, even in suggestion mode. */
   #removeInserted(): Result {
     if (this.blockIds.length === 0) return ok();
@@ -379,7 +399,7 @@ class Session implements StreamSession {
       const undone = controller.run("undo", undefined, { keepsLateText: true });
       if (undone.ok) return undone;
     }
-    const ops: Operation[] = this.blockIds.filter((id) => this.#inserted.isUntouched(controller.doc, id)).map((blockId) => ({ type: "remove_block", blockId }));
+    const ops = this.#removalsIn(controller.doc);
     if (ops.length === 0) return ok();
     // What was suggested must not come back through the person's undo, so the removal is not a history step.
     const removed = this.#applyOwn({ ops, actor: this.#actorFor(this.#writer === undefined && controller.isActive("suggesting")), keepsLateText: true, ...(this.#hasSuggested ? { addToHistory: false } : {}) });

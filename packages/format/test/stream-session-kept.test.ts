@@ -232,3 +232,54 @@ test("a long list that arrives item by item is cancelled quickly", () => {
   run();
   expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
 });
+
+describe("taking out an answer that is finished", () => {
+  test("what the agent wrote goes, what the person typed stays, and one undo brings it back", () => {
+    const { editor, session } = started("the agent's own");
+    session.push("One\n\nTwo\n\nThree");
+    expect(session.takeOut(you)).toMatchObject({ ok: false, error: { code: "stream_not_finished" } });
+    expect(session.finish().ok).toBe(true);
+    apply(editor, [typed(session.blockIds[1]!, 3, " mine"), typed("notes", 5, " too")]);
+    const { doc } = editor;
+    expect(session.takeOut(you).ok).toBe(true);
+    expect(textsIn(editor)).toEqual(["Title", "Two mine", "Notes too"]);
+    expect(session.keptBlockIds).toEqual([session.blockIds[1]]);
+    expect(session.takeOut(you)).toMatchObject({ ok: false, error: { code: "nothing_to_take_out" } });
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc).toEqual(doc);
+    expect(editor.run("redo").ok).toBe(true);
+    expect(textsIn(editor)).toEqual(["Title", "Two mine", "Notes too"]);
+    editor.run("undo");
+    expect(session.takeOut(you).ok).toBe(true);
+  });
+
+  test("whatever people did to it, nothing they typed is lost, and undo brings back the text as it was", () => {
+    const step = fc.record({ kind: fc.constantFrom("type", "type", "remote", "split", "merge", "move", "undo", "redo"), block: fc.nat(), at: fc.nat() });
+    fc.assert(
+      fc.property(fc.array(step, { maxLength: 12 }), (steps) => {
+        const { editor, session } = started("the agent's own", [paragraph("title", "t"), paragraph("notes", "n")]);
+        session.push("ONE\n\nTWO\n\n- A\n- B\n\nTHREE");
+        session.finish();
+        steps.forEach(({ kind, block, at }, index) => {
+          const blocks = [...textBlocks(editor.doc)];
+          const target = blocks[block % blocks.length]!;
+          const offset = at % (contentText(target.content!).length + 1);
+          if (kind === "type") editor.apply({ ops: [typed(target.id, offset, "abcdefgh"[index % 8]!)], actor: you });
+          else if (kind === "remote") editor.applyRemote({ ops: [typed(target.id, offset, "z")], actor: other });
+          else if (kind === "split") editor.apply({ ops: [{ type: "split_block", blockId: target.id, offset, newBlockId: `n${index}` }], actor: you });
+          else if (kind === "merge" && blocks[0] !== target) editor.apply({ ops: [{ type: "merge_block", blockId: target.id, intoBlockId: blocks[blocks.indexOf(target) - 1]!.id }], actor: you });
+          else if (kind === "move") editor.apply({ ops: [{ type: "move_block", blockId: editor.doc.blocks[block % editor.doc.blocks.length]!.id, parentId: null, index: at % editor.doc.blocks.length }], actor: you });
+          else if (kind === "undo" || kind === "redo") editor.run(kind);
+        });
+        const small = (): string => [...textsIn(editor).join("")].filter((letter) => letter >= "a").sort().join("");
+        const [typedBefore, textsBefore] = [small(), textsIn(editor)];
+        const { ok } = session.takeOut(you);
+        expect(small()).toBe(typedBefore);
+        if (!ok) return;
+        expect(editor.run("undo").ok).toBe(true);
+        expect(textsIn(editor)).toEqual(textsBefore);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
