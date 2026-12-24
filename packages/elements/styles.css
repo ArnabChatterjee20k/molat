@@ -109,6 +109,7 @@ molat-toolbar .molat-bar {
   /* The end fades, so it shows that there is more. The last button scrolls clear of it. */
   molat-toolbar .molat-bar {
     padding-inline-end: 24px;
+    scroll-padding-inline-end: 24px;
     mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
   }
 
