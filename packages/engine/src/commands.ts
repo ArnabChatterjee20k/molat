@@ -3406,6 +3406,13 @@ function replayThrough(
   const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
   if (linear && (!linear.ok || keepsOrder(linear.value, true))) return linear;
 
+  // Mapping takes several times as long as finding out that nothing the step typed or marked is left (#1287).
+  // A line that it put in can still be there, empty.
+  if (path === "auto" && own.every(({ applied: { op } }) => op.type === "insert_inline" || op.type === "add_mark" || op.type === "remove_mark")) {
+    const gone = allGone(state.doc, own, later);
+    if (gone.details?.isNothingLeft === true) return conflict(gone);
+  }
+
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
