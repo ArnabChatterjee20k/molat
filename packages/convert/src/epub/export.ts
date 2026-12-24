@@ -11,7 +11,7 @@ import { checkExportSize } from "../export-size.ts";
 import { withCaptionParagraphs } from "../captions.ts";
 import { withNestingCapped } from "../nesting.ts";
 import { isExportableHref } from "../url.ts";
-import { headingLevel, inlineText, isHardBreak } from "../writing.ts";
+import { headingLevel, inlineText, isHardBreak, pictureName } from "../writing.ts";
 import { escapeText } from "../xml.ts";
 import { bookImage } from "./image.ts";
 import {
@@ -314,11 +314,10 @@ function imageXml(block: Block, id: string | undefined, ctx: ExportContext): str
     return caption ? element("figure", attrs, content + element("figcaption", undefined, escapeText(caption))) : element("p", attrs, content);
   };
   if (name) return placed(element("img", { src: name, alt: altText, width: cssPixels(width), height: cssPixels(height) }));
-  const label = visibleText(altText);
+  const label = pictureName(block);
   const href = typeof src === "string" && /^https?:/i.test(src) ? hrefXml(src, ctx) : undefined;
-  if (href) return placed(element("a", { href }, escapeText(label || "Image")));
-  // An image that can't be shown or linked still leaves its name, so the reader knows one was here.
-  if (label || src) return placed(escapeText(label || "Image"));
+  if (href) return placed(element("a", { href }, escapeText(label)));
+  if (label) return placed(escapeText(label));
   if (caption) return element("p", { id }, escapeText(caption));
   if (id) ctx.writtenIds.delete(id);
   return "";
