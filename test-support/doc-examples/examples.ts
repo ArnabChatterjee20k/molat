@@ -17,7 +17,7 @@ export interface Example {
 const codeLanguages: ReadonlyMap<string, Example["language"]> = new Map([["ts", "ts"], ["typescript", "ts"], ["tsx", "tsx"], ["js", "js"], ["javascript", "js"], ["jsx", "jsx"]]);
 
 /** What a block on a site page that isn't JavaScript or TypeScript starts with: a command, a request or Markdown. */
-const otherText = /^(?:git |npm |npx |docker |curl |POST |[A-Z_]+=|#|a \{\+\+)/;
+const otherText = /^(?:git |node |npm |npx |docker |curl |POST |[A-Z_]+=|#|a \{\+\+)/;
 
 /** The fenced blocks of a Markdown file, with their language. */
 export function readMarkdownExamples(file: string, markdown: string): Example[] {
