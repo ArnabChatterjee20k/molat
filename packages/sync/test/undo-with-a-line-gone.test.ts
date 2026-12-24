@@ -104,6 +104,66 @@ describe("undoing a step over several lines when one of them is gone", () => {
     expect(lines()).toEqual(["one foo", "Milk", "foo two"]);
   });
 
+  const selectRange = (editor: Editor, blockId: BlockId, from: number, to: number) => editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId, offset: from }, head: { blockId, offset: to } } });
+
+  it("undoes a list pasted over a word that the other person's undo put back since", () => {
+    const { ann, ben, lines } = start([line("a", "Call the bank"), { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [line("m", "Buy milk today")] }] }]);
+    selectRange(ann, "m", 0, 0);
+    run(ann, "insertContent", { blocks: [list("Tea")] });
+    lines();
+    selectRange(ben, [...textBlocks(ben.doc)].find(({ content }) => contentText(content!) === "Buy milk today")!.id, 9, 14);
+    run(ben, "insertContent", { blocks: [list("Eggs")] });
+    lines();
+    run(ann, "undo");
+    expect(lines()).toEqual(["Call the bank", "Buy milk today", "Eggs"]);
+    run(ben, "undo");
+    expect(lines()).toEqual(["Call the bank", "Buy milk today"]);
+  });
+
+  it.each(["typed the same word elsewhere", "deleted the same word elsewhere and took that back"])("is still refused when someone %s since", (how) => {
+    const { ann, ben, lines } = start([line("a", "Buy milk"), line("b", "Buy tea")]);
+    selectRange(ann, "a", 0, 3);
+    run(ann, "insertContent", { blocks: [list("A")] });
+    lines();
+    select(ben, "a");
+    run(ben, "insertContent", { blocks: [list("B")] });
+    if (how.startsWith("typed")) {
+      selectRange(ben, "b", 7, 7);
+      run(ben, "insertText", { text: " Buy" });
+    } else {
+      selectRange(ben, "b", 0, 3);
+      run(ben, "deleteBackward");
+      run(ben, "undo");
+    }
+    const before = lines();
+    expect(ann.command("undo")).toMatchObject({ ok: false, error: { code: "undo_conflict" } });
+    expect(lines()).toEqual(before);
+  });
+
+  const removeLast = (ben: Editor) => {
+    const end = (blockId: BlockId) => ({ blockId, offset: contentText(findBlock(ben.doc, blockId)!.content!).length });
+    ben.apply({ ops: [], actor: ben.actor, selectionAfter: { kind: "text", anchor: end("b"), head: end("c") } });
+    run(ben, "deleteBackward");
+  };
+  // Each new text holds the old one, so the old one seems to be there all along.
+  describe.each(["Acme Inc", "The Acme"])("a replace-all of 'Acme' with '%s'", (text) => {
+    it.each([
+      { how: "deleted", last: "by Acme", change: removeLast },
+      { how: "removed as a block", last: "by Acme", change: (ben: Editor) => ben.apply({ ops: [{ type: "remove_block", blockId: "c" }], actor: ben.actor }) },
+      { how: "pasted over", last: "by Acme", change: (ben: Editor) => run(ben, "insertContent", { blocks: [list("Milk")] }) },
+      { how: "deleted, with the word in lower case there", last: "by acme", change: removeLast },
+    ])("is undone in the other lines after the last one was $how", ({ how, last, change }) => {
+      const { ann, ben, lines } = start([line("a", "Acme makes"), line("b", "from Acme"), line("c", last), line("z", "End")]);
+      run(ann, "replaceText", { text, ranges: [{ blockId: "a", from: 0, to: 4 }, { blockId: "b", from: 5, to: 9 }, { blockId: "c", from: 3, to: 7 }] });
+      lines();
+      select(ben, "c");
+      change(ben);
+      lines();
+      run(ann, "undo");
+      expect(lines()).toEqual(["Acme makes", "from Acme", ...(how === "pasted over" ? ["Milk"] : []), "End"]);
+    });
+  });
+
   it("is refused when the only line it took text from gave way to someone's list, and their undo still works", () => {
     const { ann, ben, lines } = start([line("a", "Buy milk"), line("b", "End")]);
     expect(ann.apply({ ops: [], actor: ann.actor, selectionAfter: { kind: "text", anchor: { blockId: "a", offset: 0 }, head: { blockId: "a", offset: 3 } } }).ok).toBe(true);

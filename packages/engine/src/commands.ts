@@ -4529,8 +4529,8 @@ function matchItemTypes(draft: Draft, undone: readonly Operation[]): Result<Appl
 
 /** How many texts of a step that weren't found are looked for in the document. */
 const LOST_TEXT_LIMIT = 8;
-/** How many texts that a step removed are looked at to see whether it moved them. */
-const REMOVED_TEXT_LIMIT = 200;
+/** How many different texts that an undo put back are counted to see whether any was gone. */
+const COMPARED_TEXT_LIMIT = 50;
 
 /**
  * The joins that brought a line the step split off into a line the step put in. That line goes with
@@ -4554,42 +4554,36 @@ function joinsIntoOwnLines(own: readonly ChainLink[], later: readonly ChainLink[
   return [...joins.values()].reverse();
 }
 
-/** The lines that went with a table row, column or cell someone removed. */
-function linesInRemovedCells(later: readonly ChainLink[]): Set<BlockId> {
-  const lines = new Set<BlockId>();
-  for (const { applied: { op } } of later) {
-    if (op.type !== "remove_block" || !op.removed) continue;
-    const isCell = tableParts.has(op.removed.block.type);
-    for (const { id } of leavesOf([op.removed.block])) {
-      spendWork(1);
-      if (isCell) lines.add(id);
-      else lines.delete(id);
-    }
+/** Counts how many more times a text is in the document after these ops than before them. */
+function gainsOf(links: readonly ChainLink[]): { readonly put: ReadonlySet<string>; readonly gainOf: (text: string) => number } {
+  const put: string[] = [];
+  const taken: string[] = [];
+  for (const { applied: { op } } of links) {
+    for (const text of textsIn(op).values()) put.push(text);
+    if (op.type !== "remove_inline" && op.type !== "remove_block") continue;
+    const inverse = invertOperation(op);
+    if (inverse.ok) for (const back of inverse.value) for (const text of textsIn(back).values()) taken.push(text);
   }
-  return lines;
+  const timesIn = (texts: readonly string[], text: string) =>
+    texts.reduce((times, other) => {
+      spendWork(1 + (other.length >> 6));
+      return times + other.split(text).length - 1;
+    }, 0);
+  return { put: new Set(put), gainOf: (text) => timesIn(put, text) - timesIn(taken, text) };
 }
 
-/** Text that an op of a step took out of a line. */
-interface RemovedText {
-  readonly id: number;
-  readonly blockId: BlockId;
-  readonly text: string;
+/** Whether an undo brings back none of what the step removed, and some of these texts are gone for good. */
+function losesText(own: readonly ChainLink[], later: readonly ChainLink[], undone: readonly ChainLink[], texts: readonly string[]): boolean {
+  const back = gainsOf(undone);
+  // With so many different texts put back, comparing them all is too much work, so the undo goes on.
+  if (back.put.size > COMPARED_TEXT_LIMIT || [...back.put].some((text) => text !== "" && back.gainOf(text) > 0)) return false;
+  const step = gainsOf(own);
+  // What someone's undo put back counts, but not the same word typed elsewhere, or taken out and put back since.
+  const undoneSince = new Set(later.map(({ mirror }) => mirror));
+  const since = gainsOf(later.filter(({ id, mirror }) => mirror !== undefined || undoneSince.has(id)));
+  // Text the step only moved is not gone either.
+  return texts.some((text) => step.gainOf(text) + back.gainOf(text) + Math.max(0, since.gainOf(text)) < 0);
 }
-
-/** Whether a step loses text for good: some of what it removed is `lineless`, and none is `backInLine`. */
-function losesText(own: readonly ChainLink[], later: readonly ChainLink[], lineless: readonly RemovedText[], backInLine: readonly RemovedText[]): boolean {
-  // Someone who removes a table row wants it gone, with what was in it.
-  const inCells = linesInRemovedCells(later);
-  const put = own.flatMap(({ id, applied: { op } }) => [...textsIn(op)].map(([blockId, text]) => ({ id, blockId, text })));
-  // A paste puts the rest of the line elsewhere, next to what was pasted. A word in the middle of that can hold the same letters.
-  const isMoved = ({ id, blockId, text }: RemovedText) => {
-    spendWork(1 + (put.length >> 4));
-    return put.some((other) => other.id > id && other.blockId !== blockId && (other.text.startsWith(text) || other.text.endsWith(text)));
-  };
-  return lineless.some((removed) => !inCells.has(removed.blockId) && !isMoved(removed)) && !backInLine.some((removed) => !isMoved(removed));
-}
-
-const tableParts: ReadonlySet<string> = new Set(["table_row", "table_column", "table_cell"]);
 
 /** What replaying a step finds out on the way. */
 interface Found {
@@ -4712,10 +4706,9 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     spendWork(1 + removed.length + (text.length >> 6));
     return removed.some((line) => line.includes(text));
   });
-  // Text the step removed can't go back when its line is gone. When none of it comes back, the undo says so.
-  const lineless: RemovedText[] = [];
-  const backInLine: RemovedText[] = [];
-  let isBlockBack = false;
+  // Text the step removed whose line is gone. When nothing comes back, the undo says so.
+  const lineless: string[] = [];
+  let isReplacementBack = false;
   // Others put some of what the step removed in the document again: then its text can be there again as well.
   const isPartlyBack = own.some(({ applied: { op } }) => (op.type === "remove_block" || op.type === "merge_block") && peekBlock(view(draft), op.blockId));
   /** Lines the step joined to others that someone else put back already. */
@@ -4790,10 +4783,10 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
     const goesByMapping = reverted.type === "merge_block" && (own.some((link) => link.id < k && link.applied.op.type === "remove_block") || movedSince().has(reverted.intoBlockId));
     // Text the step moved away can't be taken from there when the line it came from is gone.
     if (reverted.type === "remove_inline" && ops.length === 0 && reverted.removed && (takenOut.has(contentText(reverted.removed)) || moved.get(k)?.some((text) => takenOut.has(text)) || wentAlong(contentText(reverted.removed)))) return conflict({ code: "target_gone", message: "The line that the step took text from was removed since." });
-    if (reverted.type === "remove_inline" && reverted.removed?.length && !moved.has(k)) {
-      const texts = mapped.length > 0 ? backInLine : peekBlock(view(draft), reverted.blockId) ? null : lineless;
-      if (texts && texts.length < REMOVED_TEXT_LIMIT) texts.push({ id: k, blockId: reverted.blockId, text: contentText(reverted.removed) });
-    } else if (reverted.type === "remove_block" && mapped.length > 0 && reverted.removed && holdsText(reverted.removed.block)) isBlockBack = true;
+    // What replaced a text can hold it as well ("Acme" by "Acme Inc"), so counting wouldn't show that it is back.
+    const next = k + 1 < step.end ? logEntry(history, k + 1).applied.op : null;
+    if (reverted.type === "remove_inline" && ops.length > 0 && next?.type === "insert_inline" && next.blockId === reverted.blockId) isReplacementBack = true;
+    if (reverted.type === "remove_inline" && mapped.length === 0 && !moved.has(k) && lineless.length < LOST_TEXT_LIMIT && reverted.removed?.length && !peekBlock(view(draft), reverted.blockId)) lineless.push(contentText(reverted.removed));
     const texts = textsIn(reverted);
     if (reverted.type === "insert_inline" && ops.length === 0 && !isPlain && lost.length < LOST_TEXT_LIMIT) for (const text of texts.values()) lost.push(text);
     let hasTakenText = false;
@@ -4810,7 +4803,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
       mirrors.push(k);
     }
   }
-  if (lineless.length > 0 && !isBlockBack && losesText(own, later, lineless, backInLine)) return conflict({ code: "target_gone", message: "The lines that the step removed text from are gone." });
+  if (lineless.length > 0 && !isReplacementBack && losesText(own, later, undone, lineless)) return conflict({ code: "target_gone", message: "The lines that the step removed text from are gone." });
   // Blocks that only hold other blocks and lost the last one, or never got theirs back, go too.
   for (const link of [...undone].reverse()) {
     for (let id = emptiedBy(link.applied.op); id !== null; ) {
