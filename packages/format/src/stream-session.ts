@@ -7,6 +7,7 @@ import { holdsSuggestion, InsertedBlocks } from "./inserted-blocks.ts";
 import type { Definition } from "./markdown/block-parser.ts";
 import type { BlockEdit, Revision } from "./markdown/stream-references.ts";
 import { planEdit, type ReplacedBlocks } from "./stream-revision.ts";
+import { topOf, WritingPlace } from "./writing-place.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
 export type StreamPlace = { readonly after: BlockId } | "caret";
@@ -110,14 +111,14 @@ class Session implements StreamSession {
   readonly #schema: SchemaSpec;
   readonly #reader: MarkdownPartsReader;
   readonly #listeners = new Set<() => void>();
-  /** The top-level block the next inserted block goes after; null for the start of the document. */
-  #after: BlockId | null;
-  /** When the last block came in the place of others, those and the ones that came with it: an undo can take it out again. */
-  #besideAfter: readonly BlockId[] = [];
+  /** Where the next block goes. */
+  readonly #place: WritingPlace;
+  /** The block written last; null before the first when the answer starts the document. */
+  #last: BlockId | null;
   /** The block the answer started after; null for the start of the document. */
   readonly #anchor: BlockId | null;
   /** The list inserted last, which may get further items: its last item, and the type this session gave it. */
-  #list: { readonly id: BlockId; readonly lastItem: BlockId | undefined; readonly type: string } | null = null;
+  #list: WrittenList | null = null;
   /** The document right after this session's last insert, to tell whether anything else changed it since (a selection change keeps the same document). */
   #docAfterInsert: Doc | null = null;
   /** Whether every insert joined the one undo step. */
@@ -139,8 +140,6 @@ class Session implements StreamSession {
   #unplaced: Definition[] = [];
   /** Whether some block went in as plain text, because the document refused it. */
   #hasPlainText = false;
-  /** Blocks that someone joined to another, which has their text now. */
-  readonly #joined = new Map<BlockId, BlockId>();
   /** For text that an image parted from its line: the block of the line. It has that text when the edit wasn't made, or was undone. */
   readonly #partedFrom = new Map<BlockId, BlockId>();
   /** Whether the edit being applied is this session's own. */
@@ -153,7 +152,8 @@ class Session implements StreamSession {
     this.#controller = controller;
     this.#schema = schema;
     this.#reader = reader;
-    this.#after = after;
+    this.#place = new WritingPlace(controller.doc, after);
+    this.#last = after;
     this.#anchor = after;
     this.#author = author;
     this.#writer = writer;
@@ -249,7 +249,7 @@ class Session implements StreamSession {
   /** Follows someone else's edit. */
   #follow(ops: readonly Operation[]): void {
     this.#inserted.follow(ops);
-    for (const op of ops) if (op.type === "merge_block") this.#joined.set(op.blockId, op.intoBlockId);
+    this.#place.follow(this.#controller.doc, ops);
     if (!this.#hasSuggested || this.state !== "streaming") return;
     const takesOut = ops.some((op) => {
       if (op.type === "remove_inline") return op.removed !== undefined && holdsSuggestion({ id: op.blockId, type: "", content: op.removed }, this.#suggestion);
@@ -260,16 +260,14 @@ class Session implements StreamSession {
 
   /** Whether anything in the document is still suggested by this session. */
   #isSuggested(): boolean {
-    return this.blockIds.some((id) => {
-      const block = findBlock(this.#controller.doc, id);
-      return block !== undefined && holdsSuggestion(block, this.#suggestion);
-    });
+    const { doc } = this.#controller;
+    return this.#inserted.leftIn(doc).some((id) => holdsSuggestion(findBlock(doc, id)!, this.#suggestion));
   }
 
   /** Whether someone rejected the suggested answer: nothing of it is left in the document but what others put in its blocks. */
   #isRejected(): boolean {
     if (!this.#hasSuggested) return false;
-    if (this.blockIds.every((id) => findBlock(this.#controller.doc, id) === undefined)) return true;
+    if (this.blockIds.every((id) => !this.#place.hasTextOf(id)) && this.#inserted.leftIn(this.#controller.doc).length === 0) return true;
     return this.#isTakenOut && !this.#hasDirect && !this.#isSuggested();
   }
 
@@ -315,7 +313,7 @@ class Session implements StreamSession {
       for (const edit of edits) {
         const planned = planEdit(doc, edit, isInUse);
         // A block that went in as plain text has another id. One that someone removed needs no address.
-        if (planned.state === "gone" ? this.#hasPlainText || textBlocksOf(edit).some((id) => this.#joined.has(id) || this.#isTextInLine(id)) : planned.state === "changed") lost.push(edit);
+        if (planned.state === "gone" ? this.#hasPlainText || textBlocksOf(edit).some((id) => this.#place.isJoined(id) || this.#isTextInLine(id)) : planned.state === "changed") lost.push(edit);
         if (edit.type === "blocks") this.#noteParted(edit.before, edit.after);
         if (planned.state !== "possible") continue;
         if (planned.replaces) replacements.push({ ops: planned.ops, replaces: planned.replaces });
@@ -357,16 +355,6 @@ class Session implements StreamSession {
     return content?.some((inline) => "text" in inline && inline.text.includes("[")) ?? false;
   }
 
-  /** The block that has the text of this one: another when someone joined them. */
-  #withText(id: BlockId): BlockId {
-    const seen = new Set<BlockId>();
-    for (let into = this.#joined.get(id); into !== undefined && !seen.has(id) && !findBlock(this.#controller.doc, id); into = this.#joined.get(id)) {
-      seen.add(id);
-      id = into;
-    }
-    return id;
-  }
-
   #noteReplaced(replaced: readonly ReplacedBlocks[]): void {
     this.#inserted.replace(replaced);
     const gone = new Map<BlockId, readonly BlockId[]>();
@@ -376,9 +364,11 @@ class Session implements StreamSession {
     append(this.blockIds, ids);
     for (const { before, after } of replaced) {
       const last = after[after.length - 1];
-      if (this.#after !== null && before.includes(this.#after)) {
-        this.#after = last?.id ?? ids.at(-1) ?? this.#anchor;
-        this.#besideAfter = [...before, ...after.map((block) => block.id)];
+      if (this.#last !== null && before.includes(this.#last)) {
+        this.#last = last?.id ?? ids.at(-1) ?? this.#anchor;
+        const beside = [...before, ...after.map((block) => block.id)];
+        if (last) this.#place.moveAfter(this.#controller.doc, last, beside);
+        else this.#place.moveBack(this.#controller.doc, this.#last, beside);
       }
       if (last && this.#list && before.includes(this.#list.id)) this.#list = { id: last.id, lastItem: last.children?.[last.children.length - 1]?.id, type: last.type };
     }
@@ -410,6 +400,14 @@ class Session implements StreamSession {
     return asBlocks.ok ? asBlocks : put;
   }
 
+  /** A list with these further items of the one written last. */
+  #listOf(items: readonly Block[]): Block {
+    const { type } = this.#list!;
+    const isTask = type === "task_list" || items.some((item) => item.type === "task_item");
+    const id = createBlockId((taken) => findBlock(this.#controller.doc, taken) !== undefined);
+    return { id, type: isTask ? "task_list" : type, children: isTask ? items.map(asTaskItem) : items };
+  }
+
   /** The block's text, as blocks any document takes. */
   #plain(block: Block): Block[] {
     return asPlainBlocks(block, this.#schema, () => createBlockId((id) => findBlock(this.#controller.doc, id) !== undefined));
@@ -420,16 +418,22 @@ class Session implements StreamSession {
     const isSuggesting = this.#isSuggesting();
     const suggested = (block: Block): Block => (isSuggesting ? { ...block, suggestion: { kind: "insert", suggestion: this.#suggestion, author: authorOf(this.#suggestionAuthor()) } } : block);
     const doc = this.#controller.doc;
+    // Edits made in reply to the session's own aren't followed one by one.
+    this.#place.follow(doc, []);
     const ops: Operation[] = [];
     let list = this.#list;
     // The list these items belong to couldn't go in, so they are text as well.
     const isListless = part.items.length > 0 && !list;
-    const read = isListless ? { items: [], blocks: [...part.items.flatMap((item) => this.#plain(item)), ...part.blocks] } : part;
+    let read = isListless ? { items: [], blocks: [...part.items.flatMap((item) => this.#plain(item)), ...part.blocks] } : part;
+    if (read.items.length > 0 && list) {
+      list = listNow(doc, list, this.#place.top);
+      // Someone took the list away, or lines out of its end: the rest is a list of its own.
+      if (!list) read = { items: [], blocks: [this.#listOf(read.items), ...read.blocks] };
+    }
     /** The list that gets more items, when nobody has changed it. */
     let untouchedList: BlockId | null = null;
     if (read.items.length > 0 && list) {
-      const further = furtherItems(doc, list, read.items);
-      if (!further) return fail("block_not_found", "The list the answer was being written in is gone.", "Cancel the stream and start it again.", { blockId: list.id });
+      const further = furtherItems(findBlock(doc, list.id)!, list, read.items);
       ops.push(...further.retype);
       // Suggested themselves too: the engine counts an item put in a suggested list later as not new with it, and rejecting would keep it.
       further.items.forEach((item, i) => ops.push({ type: "insert_block", parentId: list!.id, index: further.index + i, block: suggested(item) }));
@@ -439,13 +443,8 @@ class Session implements StreamSession {
     const blocks = read.blocks;
     let previous: BlockId | null = null;
     if (blocks.length > 0) {
-      let index = 0;
-      if (this.#after !== null) {
-        const top = topIndexOf(doc, this.#withText(this.#after)) ?? this.#besideAfter.flatMap((id) => topIndexOf(doc, id) ?? []).at(-1);
-        if (top === undefined) return fail("block_not_found", "The block the answer was being inserted after is gone.", "Cancel the stream and start it again.", { blockId: this.#after });
-        index = top + 1;
-        previous = doc.blocks[top]!.id;
-      }
+      previous = this.#place.top;
+      const index = previous === null ? 0 : findPlace(doc, previous)!.index + 1;
       blocks.forEach((block, i) => ops.push({ type: "insert_block", parentId: null, index: index + i, block: suggested(block) }));
       const last = blocks[blocks.length - 1]!;
       list = { id: last.id, lastItem: last.children?.[last.children.length - 1]?.id, type: last.type };
@@ -465,10 +464,11 @@ class Session implements StreamSession {
         previous = block.id;
       }
       this.#list = isListless && part.blocks.length === 0 ? null : list;
-      if (blocks.length > 0) {
-        this.#after = blocks[blocks.length - 1]!.id;
-        this.#besideAfter = [];
-      }
+      const lastBlock = blocks[blocks.length - 1];
+      if (lastBlock) {
+        this.#last = lastBlock.id;
+        this.#place.moveAfter(this.#controller.doc, lastBlock);
+      } else this.#place.growTo(this.#controller.doc, read.items[read.items.length - 1]!);
     }
     return ok();
   }
@@ -510,14 +510,29 @@ class Session implements StreamSession {
   }
 }
 
+/** A list the session wrote: its last item, and the type the session gave it. */
+interface WrittenList {
+  readonly id: BlockId;
+  readonly lastItem: BlockId | undefined;
+  readonly type: string;
+}
+
+const listTypes: ReadonlySet<string> = new Set(["bullet_list", "ordered_list", "task_list"]);
+
+/** The list that gets further items: the one written, or the part of it that has its last item. Null when `top`, the block to go on after, isn't or doesn't hold one. */
+function listNow(doc: Doc, written: WrittenList, top: BlockId | null): WrittenList | null {
+  const holder = written.lastItem === undefined ? undefined : findPlace(doc, written.lastItem)?.parentId;
+  if (holder && holder === top && listTypes.has(findBlock(doc, holder)!.type)) return { ...written, id: holder };
+  const list = findBlock(doc, written.id);
+  return list && listTypes.has(list.type) && topOf(doc, list.id) === top ? written : null;
+}
+
 /**
  * Where further items of a list go and what they become there: after the last one this session wrote, or at the end when
  * that is gone. `retype` makes a list that this session wrote without check boxes a task list once an item has one, as
- * the whole text reads. A list whose type someone changed keeps it. Null when the list is gone.
+ * the whole text reads. A list whose type someone changed keeps it.
  */
-function furtherItems(doc: Doc, written: { readonly id: BlockId; readonly lastItem: BlockId | undefined; readonly type: string }, items: readonly Block[]): { index: number; items: readonly Block[]; type: string; retype: Operation[] } | null {
-  const list = findBlock(doc, written.id);
-  if (!list) return null;
+function furtherItems(list: Block, written: WrittenList, items: readonly Block[]): { index: number; items: readonly Block[]; type: string; retype: Operation[] } {
   const children = list.children ?? [];
   const last = children.findIndex((child) => child.id === written.lastItem);
   const index = last === -1 ? children.length : last + 1;
