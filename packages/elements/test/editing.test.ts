@@ -8,6 +8,7 @@ test("the elements for writing are every one the playground's first page has, wi
   const page = readFileSync(join(import.meta.dirname, "../../../apps/playground/index.html"), "utf8");
   const used = [...new Set(Array.from(page.matchAll(/<(molat-[a-z-]+)/g), ([, tag]) => tag!))];
   expect(used).toContain("molat-editor");
-  expect(used.filter((tag) => !customElements.get(tag))).toEqual([]);
+  // These two are loaded with the first suggestion.
+  expect(used.filter((tag) => !customElements.get(tag))).toEqual(["molat-suggestion-card", "molat-suggestions-panel"]);
   for (const tag of ["molat-presentation", "molat-presenter", "molat-history-panel", "molat-suggestions-panel"]) expect(customElements.get(tag), tag).toBeUndefined();
 });

@@ -157,6 +157,8 @@ export interface EditorView {
    */
   drawnRangeOf(selection: Selection): Range | null;
   focus(): void;
+  /** Reports a refused command that a control ran, such as the toolbar's Undo, to `onEditRefused`, as after its key. */
+  tellRefused(refused: RefusedEdit): void;
   /** Whether what people do in the text (typing, paste, cut, drop, undo, shortcuts) leaves the document as it is. */
   readonly isReadOnly: boolean;
   /**
@@ -1039,7 +1041,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
   run(command: string, args?: Readonly<Record<string, unknown>>, hasFallback = false): boolean {
     if (this.#isReadOnly && command !== READING_COMMAND) return false;
     const result = this.controller.run(command, args);
-    if (!result.ok && !hasFallback) this.#tellRefused({ command, error: result.error });
+    if (!result.ok && !hasFallback) this.tellRefused({ command, error: result.error });
     return result.ok;
   }
 
@@ -1052,11 +1054,11 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const result = this.controller.run(command, args);
     if (result.ok) return false;
     if (result.error.code !== "suggestion_unsupported") return true;
-    this.#tellRefused({ command, error: result.error });
+    this.tellRefused({ command, error: result.error });
     return false;
   }
 
-  #tellRefused(refused: RefusedEdit): void {
+  tellRefused(refused: RefusedEdit): void {
     try {
       this.#onEditRefused?.(refused);
     } catch (error) {
@@ -1185,7 +1187,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
       if (!pasted.ok && pasted.error.code === "suggestion_unsupported" && this.#pasteLines(lines.split("\n"))) return;
       if (!pasted.ok && pasted.error.code === "too_large") return this.#onPasteLoss?.("too large");
       if (!pasted.ok) {
-        this.#tellRefused({ command: "insertText", error: pasted.error });
+        this.tellRefused({ command: "insertText", error: pasted.error });
         return this.#onPasteLoss?.("refused");
       }
     }
@@ -1245,7 +1247,7 @@ class View implements EditorView, InputHost, TaskBoxHost, ToggleHost, ContentsHo
     const fitting = fittingBlocks(blocks, (some) => this.controller.can("insertContent", { blocks: some, isCopied }), this.#schema?.defaultBlock ?? "paragraph");
     const saysSomething = fitting.some((block) => !block.content || block.content.length > 0);
     if (saysSomething && this.run("insertContent", { blocks: fitting, isCopied }, true)) return "pasted";
-    if (!hasMore) this.#tellRefused({ command: "insertContent", error: pasted.error });
+    if (!hasMore) this.tellRefused({ command: "insertContent", error: pasted.error });
     return "nothing fits";
   }
 
