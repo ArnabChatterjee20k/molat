@@ -751,25 +751,31 @@ function saveFile(file: Blob, name: string, note: string): void {
   URL.revokeObjectURL(link.href);
   say(`Downloaded ${name}.${note}`);
 }
-/** The names of the files being made. */
-const inTheMaking = new Set<string>();
+type FileFormat = "docx" | "pdf";
+/** The text each file being made is to have: the one at the last press. */
+const inTheMaking = new Map<FileFormat, Doc>();
 /** What makes the file is loaded with the first one, so this fails without a network. */
-async function downloadAs(format: "docx" | "pdf"): Promise<void> {
+async function downloadAs(format: FileFormat): Promise<void> {
+  const isBeingMade = inTheMaking.has(format);
   // The text as it is at the press, also when someone writes on meanwhile.
-  const { doc } = editor;
-  const name = documentFileName(doc, format);
-  say(`Making ${name}…`);
-  // Pressed again while it is on its way; the other format is made too.
-  if (inTheMaking.has(name)) return;
-  inTheMaking.add(name);
+  let { doc } = editor;
+  inTheMaking.set(format, doc);
+  say(`Making ${documentFileName(doc, format)}…`);
+  // Pressed again while it is on its way: that one gets the newer text. The other format is made too.
+  if (isBeingMade) return;
   try {
     const { documentFile: fileOf } = await import("../../playground/src/document-file.ts");
-    saveFile(await fileOf(format, doc), name, leftOutNote(doc));
+    let made: Awaited<ReturnType<typeof fileOf>>;
+    do {
+      doc = inTheMaking.get(format)!;
+      made = await fileOf(format, doc);
+    } while (inTheMaking.get(format) !== doc);
+    saveFile(made.file, documentFileName(doc, format), made.note + leftOutNote(doc));
   } catch (error) {
     console.error(error);
-    say(`${name} could not be made. Try again.`);
+    say(`${documentFileName(inTheMaking.get(format)!, format)} could not be made. Try again.`);
   } finally {
-    inTheMaking.delete(name);
+    inTheMaking.delete(format);
   }
 }
 byId("draft").addEventListener("click", draft);

@@ -46,7 +46,7 @@ interface InlineLook {
 
 interface Glyph {
   readonly char: string;
-  /** What is written for it when that isn't `char`: a picture's character in its face. */
+  /** What is written for it when that isn't `char`: a picture's character in its face, or a plain space for a special one. */
   readonly written?: string;
   readonly look: InlineLook;
   readonly choice: FaceChoice;
@@ -170,19 +170,19 @@ function shape(content: readonly Inline[], style: TextBlockStyle, fonts: FontSet
     const inline = mathAsCode(shown) ?? shown;
     const look = looksOf(inline.marks, style);
     const size = style.size * look.scale;
-    const pick = fonts.pickerFor(look);
     const text = inlineText(inline).replace(/\r\n?/g, "\n").replace(/\t/g, " ".repeat(tabSpaces));
     for (const part of splitAtEmoji(text, fonts)) {
       const picture = part.isPicture ? fonts.pictureOf(part.text) : undefined;
       if (picture) glyphs.push({ char: part.text, written: picture.char, look, choice: picture.choice, width: (picture.advance * size) / 1000, isSpace: false, isHardBreak: false, breaksAfter: isAnywhere });
-      else shapeText(part.text, look, size, pick, isAnywhere, glyphs);
+      else shapeText(part.text, look, size, fonts, isAnywhere, glyphs);
     }
   }
   if (!isAnywhere) markWordBreaks(glyphs);
   return glyphs;
 }
 
-function shapeText(text: string, look: InlineLook, size: number, pick: ReturnType<FontSet["pickerFor"]>, isAnywhere: boolean, glyphs: Glyph[]): void {
+function shapeText(text: string, look: InlineLook, size: number, fonts: FontSet, isAnywhere: boolean, glyphs: Glyph[]): void {
+  const pick = fonts.pickerFor(look);
   for (const char of text) {
     const codePoint = char.codePointAt(0)!;
     if (char === "\n") {
@@ -198,10 +198,12 @@ function shapeText(text: string, look: InlineLook, size: number, pick: ReturnTyp
     }
     const isZeroWidthSpace = codePoint === 0x200b;
     if (!isZeroWidthSpace && codePoint > 0x7f && isDefaultIgnorable(char)) continue;
-    const { choice, advance } = pick(codePoint);
+    // A thin or other special space no font has is drawn as a plain one, not as "?".
+    const isPlainSpace = !isZeroWidthSpace && codePoint > 0x7f && /\p{Z}/u.test(char) && !fonts.hasGlyph(codePoint);
+    const { choice, advance } = pick(isPlainSpace ? 0x20 : codePoint);
     const width = isZeroWidthSpace ? 0 : (advance * size) / 1000;
     const isSpace = codePoint === 0x20 || codePoint === 0x3000 || isZeroWidthSpace;
-    glyphs.push({ char, look, choice, width, isSpace, isHardBreak: false, breaksAfter: isAnywhere || isSpace });
+    glyphs.push({ char, ...(isPlainSpace ? { written: " " } : {}), look, choice, width, isSpace, isHardBreak: false, breaksAfter: isAnywhere || isSpace });
   }
 }
 

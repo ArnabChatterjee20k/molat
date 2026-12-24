@@ -1,6 +1,6 @@
 // The document as a Word or PDF file, from the Export menu.
 import { readFileSync } from "node:fs";
-import type { Page } from "@playwright/test";
+import type { Download, Page } from "@playwright/test";
 import { strFromU8, unzipSync } from "fflate";
 import { expect, openWriter, test, waitUntilIdle } from "./fixtures.ts";
 
@@ -83,4 +83,35 @@ test("on a slow connection a second format chosen while the first is still loadi
   letThrough();
   await expect.poll(() => [...names].sort()).toEqual(["launch-post-offline-sync.docx", "launch-post-offline-sync.pdf"]);
   await expect(status(page)).toHaveText(/^Downloaded /);
+});
+
+test("the status line names the characters the PDF can't show, and Word has them", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode);
+  await page.locator('[data-block-id="notes"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Łódź → Zürich");
+  await downloaded(page, "Download PDF");
+  await expect(status(page)).toHaveText("Downloaded launch-post-offline-sync.pdf. The PDF can't show some characters (Ł ź →). Download as Word to keep them.");
+  const word = await downloaded(page, "Download Word");
+  await expect(status(page)).toHaveText("Downloaded launch-post-offline-sync.docx.");
+  expect(strFromU8(unzipSync(word.buffer)["word/document.xml"]!)).toContain("Łódź → Zürich");
+});
+
+test("a second press after an edit, while the first file is still being made, gives the newer text once", async ({ page, inputMode }) => {
+  let letThrough = (): void => {};
+  const isLetThrough = new Promise<void>((resolve) => (letThrough = resolve));
+  await page.route(/document-file/, async (route) => (await isLetThrough, await route.continue()));
+  await openWriter(page, inputMode);
+  const downloads: Download[] = [];
+  page.on("download", (download) => downloads.push(download));
+  await choose(page, "Download Word");
+  await expect(status(page)).toHaveText(/^Making /);
+  await page.locator('[data-block-id="notes"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Written meanwhile.");
+  await choose(page, "Download Word");
+  letThrough();
+  await expect(status(page)).toHaveText(/^Downloaded /);
+  expect(downloads).toHaveLength(1);
+  expect(strFromU8(unzipSync(readFileSync(await downloads[0]!.path()))["word/document.xml"]!)).toContain("Written meanwhile.");
 });
